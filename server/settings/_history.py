@@ -235,4 +235,13 @@ DEFAULT_CHANGES: tuple[DefaultChange, ...] = (
             "mcp__plugin_clickhouse-loom*."
         ),
     ),
+    DefaultChange(
+        version="1.5.0",
+        name="conversation_search_excerpt_chars",
+        old=240,
+        new=200,
+        why=(
+            "A centred 200-character excerpt carries the match; the prompt budget holds more turns."
+        ),
+    ),
 )

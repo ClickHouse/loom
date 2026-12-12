@@ -60,7 +60,10 @@ before ClickHouse applies it; watch `system.mutations`.
 - **`loom lexical-stats-rebuild --org ORG --namespace NS`** recomputes the BM25 document
   frequencies from live rows. The term-frequency views see only inserts, so supersession,
   tombstones and bulk deletes leave stale vocabulary behind until this runs
-  (`--no-memory` / `--no-knowledge` skip a side). It writes immediately.
+  (`--no-memory` / `--no-knowledge` / `--no-sessions` skip a side). It writes
+  immediately. `--backfill`, with no org or namespace, fills the session statistics of
+  every namespace after an upgrade the migration refused to fill at boot
+  ([upgrades](./upgrades.md#session-searchs-word-indexes-and-statistics)).
 - **`loom reextract --org ORG --namespace SRC --into DST`** replays a namespace's stored
   `set_from_messages` transcripts through a running server's current extractor into
   another namespace (`--token` is a writer token for `DST`, else `$LOOM_API_KEY`, else

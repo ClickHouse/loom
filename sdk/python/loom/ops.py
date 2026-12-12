@@ -11100,47 +11100,67 @@ class ConversationSavedStatusOutput(TypedDict, total=False):
 
 
 class ConversationSearchInput(TypedDict, total=False):
-    "Rank conversation messages by embedding similarity to `query`."
+    "Find recorded user and assistant turns by words, phrase or meaning."
 
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
-    query: Required[str]
+    query: NotRequired[str]
+    phrase: NotRequired[Optional[str]]
+    search_mode: NotRequired[Literal["hybrid", "semantic", "lexical"]]
+    order: NotRequired[Optional[Literal["relevance", "recent"]]]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+    mine: NotRequired[bool]
     thread_id: NotRequired[Optional[str]]
     run_id: NotRequired[Optional[str]]
     role: NotRequired[Optional[Literal["user", "assistant", "system", "tool"]]]
     user_id: NotRequired[Optional[str]]
     top_k: NotRequired[int]
     namespace_scope: NotRequired[Literal["this", "all_mine"]]
+    lexical_weight: NotRequired[float]
 
 
 class ConversationSearchBody(TypedDict, total=False):
-    "Rank conversation messages by embedding similarity to `query`."
+    "Find recorded user and assistant turns by words, phrase or meaning."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
-    query: Required[str]
+    query: NotRequired[str]
+    phrase: NotRequired[Optional[str]]
+    search_mode: NotRequired[Literal["hybrid", "semantic", "lexical"]]
+    order: NotRequired[Optional[Literal["relevance", "recent"]]]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+    mine: NotRequired[bool]
     thread_id: NotRequired[Optional[str]]
     run_id: NotRequired[Optional[str]]
     role: NotRequired[Optional[Literal["user", "assistant", "system", "tool"]]]
     user_id: NotRequired[Optional[str]]
     top_k: NotRequired[int]
     namespace_scope: NotRequired[Literal["this", "all_mine"]]
+    lexical_weight: NotRequired[float]
 
 
 class ConversationSearchOutput(TypedDict, total=False):
     hits: Required[list["ConversationHit"]]
     namespaces_skipped: NotRequired[list[str]]
+    lexical_truncated: NotRequired[bool]
 
 
 class ConversationHit(TypedDict, total=False):
+    ref: Required[str]
     thread_id: Required[str]
-    msg_id: Required[str]
-    role: Required[Literal["user", "assistant", "system", "tool"]]
-    content_excerpt: Required[str]
+    msg_id: NotRequired[str]
+    said: Required[Literal["user", "assistant"]]
     ts: Required[str]  # date-time as ISO-8601 text
+    title: NotRequired[str]
+    by: NotRequired[str]
+    content_excerpt: Required[str]
     namespace: NotRequired[str]
+    source: NotRequired[Literal["conversation", "evidence"]]
+    match: Required[Literal["lexical", "semantic", "both"]]
 
 
 class ConversationSearchSavedMessagesInput(TypedDict, total=False):
@@ -18506,6 +18526,7 @@ class MemoryGetOutput(TypedDict, total=False):
     session_id: NotRequired[str]
     status: NotRequired[Optional[str]]
     code: NotRequired[list["CodeLink"]]
+    events: NotRequired[list["EventRef"]]
     instruction_refs: NotRequired[list["InstructionRef"]]
     superseded_by: NotRequired[str]
     duplicate_of: NotRequired[str]
@@ -18532,6 +18553,18 @@ class MemoryGetOutput(TypedDict, total=False):
     locked_by: NotRequired[str]
     recall_by_agent: NotRequired[list["RecallByAgent"]]
     sensitivity: NotRequired[str]
+
+
+class EventRef(TypedDict, total=False):
+    "One ref of a memory as memory.get serves it."
+
+    ref: Required[str]
+    kind: Required[Literal["unknown", "pr", "issue", "branch"]]
+    state: Required[Literal["unknown", "open", "merged", "closed"]]
+    state_reason: NotRequired[str]
+    at: NotRequired[Optional[str]]
+    cue: NotRequired[str]
+    marks: NotRequired[bool]
 
 
 class InstructionRef(TypedDict, total=False):
@@ -19915,6 +19948,7 @@ class MemoryHealthInput(TypedDict, total=False):
     run_id: NotRequired[str]
     silent_after_days: NotRequired[int]
     top_k: NotRequired[int]
+    events_only: NotRequired[bool]
 
 
 class MemoryHealthBody(TypedDict, total=False):
@@ -19928,6 +19962,7 @@ class MemoryHealthBody(TypedDict, total=False):
     run_id: NotRequired[str]
     silent_after_days: NotRequired[int]
     top_k: NotRequired[int]
+    events_only: NotRequired[bool]
 
 
 class MemoryHealthOutput(TypedDict, total=False):
@@ -19971,6 +20006,25 @@ class MemoryHealthStaleness(TypedDict, total=False):
     pinned: NotRequired[int]
     days_since_reinforced_p50: NotRequired[int]
     days_since_reinforced_p90: NotRequired[int]
+    event_flagged: NotRequired[int]
+    event_flagged_lower_bound: NotRequired[bool]
+    event_flagged_rows: NotRequired[list["EventStaleSample"]]
+    event_coverage: NotRequired[list["EventCoverage"]]
+
+
+class EventStaleSample(TypedDict, total=False):
+    "One out-of-date memory and the event that makes it so."
+
+    memory_key: Required[str]
+    memory_id: Required[str]
+    ref: Required[str]
+    kind: Required[str]
+    state: Required[str]
+    state_reason: NotRequired[str]
+    event_at: Required[str]  # date-time as ISO-8601 text
+    cue: Required[str]
+    by: Required[str]
+    phrase: Required[str]
 
 
 class MemoryHealthFootprint(TypedDict, total=False):

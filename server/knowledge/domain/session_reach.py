@@ -13,9 +13,10 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
-_DAY_S = 86_400
+_DAY_S = 86_400  # not a setting: the seconds in a day
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,13 +40,23 @@ class Reach:
     mine: tuple[str, ...]
     by_ns: Mapping[str, NamespaceReach]
 
-    def split(self) -> tuple[list[str], list[str]]:
+    def split(self, *, mine: bool = False) -> tuple[list[str], list[str]]:
         """(everyone, mine_only): the namespaces where every session is read, and those
-        where only the writer list's are. A caller with an empty writer list gets no
+        where only the writer list's are. `mine` (a search for the caller's own sessions)
+        puts every namespace in mine_only. A caller with an empty writer list gets no
         mine_only namespace: no row is theirs."""
-        everyone = [ns for ns, r in self.by_ns.items() if r.everyone]
-        mine_only = [ns for ns, r in self.by_ns.items() if not r.everyone] if self.mine else []
-        return everyone, mine_only
+        everyone = [ns for ns, r in self.by_ns.items() if r.everyone and not mine]
+        mine_only = [ns for ns, r in self.by_ns.items() if mine or not r.everyone]
+        return everyone, mine_only if self.mine else []
+
+    def floor_months(self) -> dict[str, int]:
+        """namespace -> the month (YYYYMM, UTC) its retention window starts in, for each
+        namespace that has a window: the first month of word statistics read for it."""
+        return {
+            ns: int(datetime.fromtimestamp(r.not_before_s, UTC).strftime("%Y%m"))
+            for ns, r in self.by_ns.items()
+            if r.not_before_s > 0
+        }
 
 
 def reach_from_rows(
@@ -97,12 +108,15 @@ _RETENTION_SQL = (
 )
 
 
-def reach_sql(reach: Reach, params: dict[str, Any], *, time_column: str = "") -> str:
+def reach_sql(
+    reach: Reach, params: dict[str, Any], *, time_column: str = "", mine: bool = False
+) -> str:
     """The reach predicate of a statement over `reach`'s namespaces, its values bound into
     `params`. With `time_column`, a turn before its namespace's retention window is left
-    out too (the term is dropped when no namespace has a window). The arrays are bound, so
-    the statement text is the same for any number of namespaces."""
-    everyone, mine_only = reach.split()
+    out too (the term is dropped when no namespace has a window). `mine` keeps only the
+    caller's own turns in every namespace. The arrays are bound, so the statement text is
+    the same for any number of namespaces."""
+    everyone, mine_only = reach.split(mine=mine)
     params["reach_everyone"] = everyone
     params["reach_mine_ns"] = mine_only
     params["reach_writers"] = list(reach.mine)

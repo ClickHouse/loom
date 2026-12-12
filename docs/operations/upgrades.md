@@ -241,6 +241,39 @@ read is bounded. A rare word in a namespace with more unbuilt rows than the boun
 kept as typed until the build reaches them. The `memory_spelling_build` check of
 `ops.health` warns, naming the command, while any part lacks a column or an index.
 
+## Session search's word indexes and statistics
+
+Two migrations add what `conversation.search` ranks words with
+([searching past sessions](../features/conversations-and-sessions.md#searching-past-sessions)).
+
+The first adds a text index on `loom.conversations` (`content_text`, on
+`lowerUTF8(content)`) and one on `loom.memory_evidence` (`content_lc_text`), and creates
+`loom.session_term_freq` with the two views that fill it on insert. It changes metadata
+only. Parts written before it stay without the indexes until they are built, out of band,
+a partition at a time; until then the search reads those parts by scan:
+
+```bash
+python -P -m scripts.ops.materialize_partitions --table conversations --index content_text --yes
+python -P -m scripts.ops.materialize_partitions --table memory_evidence --index content_lc_text --yes
+```
+
+Each build reads the partition's text once and writes only the index files.
+
+The second fills the statistics of the turns written before the views, in two
+statements that each stop after 240 seconds. Before it runs, the migration runner counts
+the rows of both tables from part metadata (every row, deleted and tool turns included).
+Past one million it refuses the boot with a message naming the command below, and the
+previous build keeps serving. Run it with this build's CLI against the same database:
+
+```bash
+loom lexical-stats-rebuild --backfill
+```
+
+It fills one namespace and month at a time, prints `k/N namespaces` as it goes, and
+marks each namespace when it is done, so a stopped run resumes where it stopped. It ends
+by writing the mark the migration reads; migrate again, and the migration then reads
+nothing and is recorded.
+
 ## The refresh grant at boot
 
 Every Loom process refuses to boot when its ClickHouse user lacks `SYSTEM REFRESH VIEW` on
@@ -931,9 +964,11 @@ suite accepts proposals on its keys unchecked; nothing is turned off before the
 rollback, and the stored requirement applies again once the newer build serves
 (rule 102). A publish that build serves writes no `knowledge.suites.requirement` audit
 row: a key, a prefix or a case it removes from a required suite shows only in the
-counts of its `knowledge.suites.publish` row. A namespace erasure
-the previous build runs leaves the namespace's promoted rows live; step 14 of the upgrade
-procedure lists them once the newer build serves again (rule 45).
+counts of its `knowledge.suites.publish` row. A namespace erasure the previous build
+runs once session word search exists leaves the namespace's rows of
+`loom.session_term_freq`, hashed terms and counts; run the erasure again once the
+newer build serves (rule 212). A namespace erasure the previous build runs leaves the
+namespace's promoted rows live; step 14 of the upgrade procedure lists them once the newer build serves again (rule 45).
 After a rollback to a build without bot token maximums, every bot's tokens last an hour,
 and a bot that build saves keeps 3600 as its maximum; reapply a shorter or longer one
 once the newer build serves
