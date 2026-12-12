@@ -19,6 +19,7 @@ from server.memory.domain import proposal_policy as pp
 from server.memory.domain import temporal_sql as ts
 from server.observability.audit import digest
 from tests.unit.memory_store import heads_from
+from tests.unit.proposal_caller import decide_as_caller, own_namespace
 from tests.unit.proposal_history import no_text_history
 
 _HASH = sha256_value("candidate fact")
@@ -112,6 +113,7 @@ def repo(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     )
     monkeypatch.setattr(authz.CachedGate, "admits", admits)
     monkeypatch.setattr(aliases, "read_aliases", subjects)
+    own_namespace(monkeypatch, False)
 
     rows = {
         "p1": _proposal_row("p1", "proposed"),
@@ -149,7 +151,7 @@ def repo(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     monkeypatch.setattr("server.memory.store.write_fence.memory_rows_by_identity_keys", _heads)
 
-    async def _mirror(batch: list[dict[str, Any]], *, ch: Any = None) -> int:
+    async def _mirror(batch: list[dict[str, Any]], *, ch: Any = None, **_: Any) -> int:
         seen["mirror"].extend(batch)
         return len(batch)
 
@@ -188,7 +190,7 @@ def test_a_proposal_cannot_be_accepted_without_a_human_principal(
     monkeypatch.setattr(context, "current_auth", lambda: auth)
     ch = _CH()
     with pytest.raises(HTTPException) as failure:
-        asyncio.run(p.decide("o", "n", ["p1"], "accept", actor="process:author", ch=ch))
+        asyncio.run(decide_as_caller("o", "n", ["p1"], "accept", actor="process:author", ch=ch))
     assert failure.value.status_code == 403
     assert ch.inserts == []
     assert repo["announced"] == []
@@ -209,7 +211,7 @@ def test_a_human_cannot_accept_their_own_proposal(
     repo["rows"]["p1"] = repo["rows"]["p1"].model_copy(update={"actor": "human:t"})
     ch = _CH()
     out = asyncio.run(
-        p.decide(
+        decide_as_caller(
             "o",
             "n",
             ["p1"],
@@ -223,11 +225,13 @@ def test_a_human_cannot_accept_their_own_proposal(
     assert ch.inserts == []
 
 
-def test_proposal_decisions_require_administrator_access() -> None:
+def test_proposal_decisions_need_a_writer_and_the_handler_decides_the_rest() -> None:
+    """A writer reaches the op: in a namespace that is its own it decides the session
+    memories it wrote; everything else stays an administrator's (`proposals.Decider`)."""
     from server.memory.api.ops_proposals import memory_proposal_decide
     from server.operations.base import Role
 
-    assert memory_proposal_decide.required_role is Role.ADMIN
+    assert memory_proposal_decide.required_role is Role.WRITER
 
 
 def test_graded_runs_cannot_automatically_accept_a_proposal(
@@ -259,7 +263,7 @@ def test_graded_runs_cannot_automatically_accept_a_proposal(
 def test_decide_changes_only_proposals_and_mirrors_every_decided_row(repo: dict[str, Any]) -> None:
     ch = _CH()
     out = asyncio.run(
-        p.decide(
+        decide_as_caller(
             "o",
             "n",
             ["p1", "fact", "gone"],
@@ -288,7 +292,7 @@ def test_an_accepted_proposal_that_met_a_contradiction_lands_conflicted(
 ) -> None:
     ch = _CH()
     asyncio.run(
-        p.decide(
+        decide_as_caller(
             "o",
             "n",
             ["p2"],
@@ -310,7 +314,7 @@ def test_an_accepted_proposal_that_met_a_contradiction_lands_conflicted(
 def test_reject_records_the_reason(repo: dict[str, Any]) -> None:
     ch = _CH()
     asyncio.run(
-        p.decide(
+        decide_as_caller(
             "o",
             "n",
             ["p1"],
@@ -330,7 +334,7 @@ def test_the_reject_audit_row_holds_the_reasons_hash_not_its_text(repo: dict[str
     which it does not, keeps its hash and length."""
     reason = "Dana Reyes says the vault code 4417 is wrong"
     asyncio.run(
-        p.decide(
+        decide_as_caller(
             "o",
             "n",
             ["p1"],
@@ -359,6 +363,7 @@ def test_a_policy_decision_audit_row_records_the_policy(
             ["p1"],
             "reject",
             actor="process:proposal_policy",
+            decider=p.INTERNAL,
             reason=f"owner policy: {policy.model_dump_json()}",
             policy=policy,
             ch=_CH(),
@@ -377,7 +382,7 @@ def test_a_policy_decision_audit_row_records_the_policy(
 def test_an_accepted_proposal_is_announced_as_written(repo: dict[str, Any]) -> None:
     """The proposal was never served: accepting it is the key's first served write."""
     asyncio.run(
-        p.decide(
+        decide_as_caller(
             "o",
             "n",
             ["p1", "fact"],
@@ -393,7 +398,7 @@ def test_an_accepted_proposal_is_announced_as_written(repo: dict[str, Any]) -> N
 def test_a_rejected_proposal_is_not_announced(repo: dict[str, Any]) -> None:
     """A rejected proposal was never served or announced: nothing changed for a reader."""
     asyncio.run(
-        p.decide(
+        decide_as_caller(
             "o",
             "n",
             ["p1"],
@@ -505,7 +510,7 @@ def test_a_proposal_supersedes_nothing_on_any_refines_path(monkeypatch: pytest.M
 
 def test_acceptance_requires_the_reviewed_content_hash(repo):
     ch = _CH()
-    out = asyncio.run(p.decide("o", "n", ["p1"], "accept", actor="human:t", ch=ch))
+    out = asyncio.run(decide_as_caller("o", "n", ["p1"], "accept", actor="human:t", ch=ch))
     assert not out[0].decided and out[0].code == "hash_required"
     assert ch.inserts == []
 
@@ -514,7 +519,9 @@ def test_an_agent_cannot_replace_the_content_after_it_was_reviewed(repo):
     repo["rows"]["p1"] = repo["rows"]["p1"].model_copy(update={"value": "replacement fact"})
     ch = _CH()
     out = asyncio.run(
-        p.decide("o", "n", ["p1"], "accept", actor="human:t", approved_sha256={"p1": _HASH}, ch=ch)
+        decide_as_caller(
+            "o", "n", ["p1"], "accept", actor="human:t", approved_sha256={"p1": _HASH}, ch=ch
+        )
     )
     assert not out[0].decided and out[0].code == "changed" and ch.inserts == []
 
@@ -527,7 +534,7 @@ def test_an_unreadable_alias_directory_cannot_establish_an_independent_reviewer(
     ch = _CH()
     with pytest.raises(TimeoutError):
         asyncio.run(
-            p.decide(
+            decide_as_caller(
                 "o", "n", ["p1"], "accept", actor="human:t", approved_sha256={"p1": _HASH}, ch=ch
             )
         )
@@ -542,7 +549,9 @@ def test_a_linked_alias_cannot_approve_its_own_proposal(repo, monkeypatch):
     repo["rows"]["p1"] = repo["rows"]["p1"].model_copy(update={"actor": "human:CONTACT"})
     ch = _CH()
     out = asyncio.run(
-        p.decide("o", "n", ["p1"], "accept", actor="human:t", approved_sha256={"p1": _HASH}, ch=ch)
+        decide_as_caller(
+            "o", "n", ["p1"], "accept", actor="human:t", approved_sha256={"p1": _HASH}, ch=ch
+        )
     )
     assert not out[0].decided and out[0].code == "not_independent" and ch.inserts == []
 
@@ -552,7 +561,9 @@ def test_a_human_administrator_can_accept_what_a_pipeline_proposed(repo):
     repo["rows"]["p1"] = repo["rows"]["p1"].model_copy(update={"actor": "process:consolidation"})
     ch = _CH()
     out = asyncio.run(
-        p.decide("o", "n", ["p1"], "accept", actor="human:t", approved_sha256={"p1": _HASH}, ch=ch)
+        decide_as_caller(
+            "o", "n", ["p1"], "accept", actor="human:t", approved_sha256={"p1": _HASH}, ch=ch
+        )
     )
     assert out[0].decided and len(ch.inserts) == 1
 

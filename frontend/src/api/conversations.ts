@@ -11,10 +11,15 @@ export type ChatRole = "user" | "assistant" | "system" | "tool";
 export interface ConversationHit {
   thread_id: string;
   msg_id: string;
-  role: ChatRole;
+  // Who spoke. Absent from a previous build's answer during a rolling upgrade.
+  said?: "user" | "assistant";
+  // Up to 200 characters centred on the first match; a cut end reads "…".
   content_excerpt: string;
   ts: string;
   namespace?: string; // populated on cross-namespace search
+  ref?: string; // session:<id>#<n>
+  title?: string;
+  by?: string; // who said it, when not the caller
 }
 
 export type SearchScope = "this" | "all_mine";

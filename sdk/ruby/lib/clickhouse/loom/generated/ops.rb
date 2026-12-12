@@ -101,7 +101,7 @@ module ClickHouse
         "conversation.list_saved_messages" => OpSpec.new("conversation.list_saved_messages", "conversation", "list_saved_messages", true, true, "viewer", "experimental", %w[org namespace agent user_id conversation_id limit cursor fields].freeze, %w[org namespace agent user_id].freeze),
         "conversation.save_message" => OpSpec.new("conversation.save_message", "conversation", "save_message", true, false, "writer", "experimental", %w[org namespace agent conversation_id message_id role content user_id].freeze, %w[org namespace agent conversation_id message_id role content user_id].freeze),
         "conversation.saved_status" => OpSpec.new("conversation.saved_status", "conversation", "saved_status", true, true, "viewer", "experimental", %w[org namespace agent user_id conversation_id message_ids].freeze, %w[org namespace agent user_id conversation_id message_ids].freeze),
-        "conversation.search" => OpSpec.new("conversation.search", "conversation", "search", true, true, "viewer", "experimental", %w[org namespace agent query thread_id run_id role user_id top_k namespace_scope].freeze, %w[org namespace agent query].freeze),
+        "conversation.search" => OpSpec.new("conversation.search", "conversation", "search", true, true, "viewer", "experimental", %w[org namespace agent query phrase search_mode order since until mine thread_id run_id role user_id top_k namespace_scope lexical_weight].freeze, %w[org namespace agent].freeze),
         "conversation.search_saved_messages" => OpSpec.new("conversation.search_saved_messages", "conversation", "search_saved_messages", true, true, "viewer", "experimental", %w[org namespace agent user_id query conversation_id role top_k search_mode lexical_weight].freeze, %w[org namespace agent user_id query].freeze),
         "conversation.set_logging" => OpSpec.new("conversation.set_logging", "conversation", "set_logging", true, false, "writer", "experimental", %w[org namespace enabled].freeze, %w[org namespace enabled].freeze),
         "conversation.threads" => OpSpec.new("conversation.threads", "conversation", "threads", true, true, "viewer", "stable", %w[org namespace agent window_days limit offset fields].freeze, %w[org namespace].freeze),
@@ -293,6 +293,7 @@ module ClickHouse
         "memory.import_curated" => OpSpec.new("memory.import_curated", "memory", "import_curated", false, false, "writer", "experimental", %w[org namespace content source_uri heading_level extra_tags].freeze, %w[org namespace content].freeze),
         "memory.import_evidence" => OpSpec.new("memory.import_evidence", "memory", "import_evidence", false, false, "writer", "stable", %w[org namespace agent user_id chunks digests source_trace].freeze, %w[org namespace agent].freeze),
         "memory.inspect" => OpSpec.new("memory.inspect", "memory", "inspect_", true, true, "viewer", "experimental", %w[org namespace subject id sample_limit window_seconds].freeze, %w[org namespace subject id].freeze),
+        "memory.instructions_plan" => OpSpec.new("memory.instructions_plan", "memory", "instructions_plan", true, true, "viewer", "experimental", %w[org namespaces optional_namespaces include_taken_up repo files target_path client memory_ids limit count_only user_id].freeze, %w[org repo].freeze),
         "memory.instructions_sync" => OpSpec.new("memory.instructions_sync", "memory", "instructions_sync", true, false, "viewer", "experimental", %w[org repo repo_name commit committed_at markers declined kept undeclined namespaces optional_namespaces include_taken_up].freeze, %w[org repo].freeze),
         "memory.keys" => OpSpec.new("memory.keys", "memory", "keys", true, true, "viewer", "experimental", %w[org namespace limit].freeze, %w[org namespace].freeze),
         "memory.lineage" => OpSpec.new("memory.lineage", "memory", "lineage", true, true, "viewer", "experimental", %w[org namespace agent user_id session_id run_id memory_key scope candidate_match_window_s].freeze, %w[org namespace agent memory_key].freeze),
@@ -306,8 +307,8 @@ module ClickHouse
         "memory.owner_report" => OpSpec.new("memory.owner_report", "memory", "owner_report", true, true, "viewer", "experimental", %w[org user_id namespace since_hours limit].freeze, %w[org].freeze),
         "memory.pin" => OpSpec.new("memory.pin", "memory", "pin", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id memory_key memory_type value tags entities relations files confidence source_trace source_class source_resource_id ttl_seconds clear_expiry on_expire expire_reason valid_at valid_to pinned classify if_match_sha256 char_limit sensitivity dry_run proposed citations].freeze, %w[org namespace agent memory_key value].freeze),
         "memory.promote" => OpSpec.new("memory.promote", "memory", "promote", false, false, "admin", "experimental", %w[org namespace agent user_id session_id memory_key target_key rationale approver reversible_for_days promoted_from_candidate_id approved_sha256].freeze, %w[org namespace agent memory_key].freeze),
-        "memory.proposal_decide" => OpSpec.new("memory.proposal_decide", "memory", "proposal_decide", true, false, "admin", "experimental", %w[org namespace memory_keys decision approved_sha256 reason].freeze, %w[org namespace memory_keys decision].freeze),
-        "memory.proposals" => OpSpec.new("memory.proposals", "memory", "proposals", true, true, "viewer", "experimental", %w[org namespace prefix tags memory_keys only limit order cursor count_only].freeze, %w[org namespace].freeze),
+        "memory.proposal_decide" => OpSpec.new("memory.proposal_decide", "memory", "proposal_decide", true, false, "writer", "experimental", %w[org namespace memory_keys decision approved_sha256 reason].freeze, %w[org namespace memory_keys decision].freeze),
+        "memory.proposals" => OpSpec.new("memory.proposals", "memory", "proposals", true, true, "viewer", "experimental", %w[org namespace prefix tags memory_keys only limit order cursor count_only mine].freeze, %w[org namespace].freeze),
         "memory.provenance" => OpSpec.new("memory.provenance", "memory", "provenance", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id memory_key].freeze, %w[org namespace agent memory_key].freeze),
         "memory.recall" => OpSpec.new("memory.recall", "memory", "recall", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id query since until thread role match order top_k cursor offset max_chars read_scope].freeze, %w[org namespace agent].freeze),
         "memory.record.conflicts" => OpSpec.new("memory.record.conflicts", "memory", "record_conflicts", true, true, "viewer", "experimental", %w[org namespace schema_name memory_key open_only limit].freeze, %w[org namespace].freeze),
@@ -1118,8 +1119,8 @@ module ClickHouse
         end
 
         # `conversation.search` (viewer, read-only, experimental).
-        # Rank conversation messages by embedding similarity to `query`.
-        # Required: org, namespace, agent, query.
+        # Find recorded user and assistant turns by words, phrase or meaning.
+        # Required: org, namespace, agent.
         def search(body = nil, request_options: nil, **fields)
           call_op("conversation.search", body, fields, request_options)
         end
@@ -2457,6 +2458,13 @@ module ClickHouse
           call_op("memory.inspect", body, fields, request_options)
         end
 
+        # `memory.instructions_plan` (viewer, read-only, experimental).
+        # Plan the rules from Loom for one instruction file of a repository.
+        # Required: org, repo.
+        def instructions_plan(body = nil, request_options: nil, **fields)
+          call_op("memory.instructions_plan", body, fields, request_options)
+        end
+
         # `memory.instructions_sync` (viewer, writes, Idempotency-Key, experimental).
         # Record which memories a repository's instruction files carry at one default-branch
         # Required: org, repo.
@@ -2546,7 +2554,7 @@ module ClickHouse
           call_op("memory.promote", body, fields, request_options)
         end
 
-        # `memory.proposal_decide` (admin, writes, Idempotency-Key, experimental).
+        # `memory.proposal_decide` (writer, writes, Idempotency-Key, experimental).
         # Required: org, namespace, memory_keys, decision.
         def proposal_decide(body = nil, request_options: nil, **fields)
           call_op("memory.proposal_decide", body, fields, request_options)

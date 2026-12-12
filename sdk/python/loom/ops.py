@@ -326,6 +326,7 @@ OpName = Literal[
     "memory.import_curated",
     "memory.import_evidence",
     "memory.inspect",
+    "memory.instructions_plan",
     "memory.instructions_sync",
     "memory.keys",
     "memory.lineage",
@@ -806,6 +807,7 @@ OP_NAMES: tuple[str, ...] = (
     "memory.import_curated",
     "memory.import_evidence",
     "memory.inspect",
+    "memory.instructions_plan",
     "memory.instructions_sync",
     "memory.keys",
     "memory.lineage",
@@ -4406,6 +4408,18 @@ OPS: dict[str, OpSpec] = {
         False,
         True,
     ),
+    "memory.instructions_plan": OpSpec(
+        "memory.instructions_plan",
+        "MemoryInstructionsPlanInput",
+        "MemoryInstructionsPlanBody",
+        "MemoryInstructionsPlanOutput",
+        True,
+        "viewer",
+        "experimental",
+        4000,
+        False,
+        True,
+    ),
     "memory.instructions_sync": OpSpec(
         "memory.instructions_sync",
         "MemoryInstructionsSyncInput",
@@ -4568,7 +4582,7 @@ OPS: dict[str, OpSpec] = {
         "MemoryProposalDecideBody",
         "MemoryProposalDecideOutput",
         True,
-        "admin",
+        "writer",
         "experimental",
         800,
         True,
@@ -11086,47 +11100,67 @@ class ConversationSavedStatusOutput(TypedDict, total=False):
 
 
 class ConversationSearchInput(TypedDict, total=False):
-    "Rank conversation messages by embedding similarity to `query`."
+    "Find recorded user and assistant turns by words, phrase or meaning."
 
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
-    query: Required[str]
+    query: NotRequired[str]
+    phrase: NotRequired[Optional[str]]
+    search_mode: NotRequired[Literal["hybrid", "semantic", "lexical"]]
+    order: NotRequired[Optional[Literal["relevance", "recent"]]]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+    mine: NotRequired[bool]
     thread_id: NotRequired[Optional[str]]
     run_id: NotRequired[Optional[str]]
     role: NotRequired[Optional[Literal["user", "assistant", "system", "tool"]]]
     user_id: NotRequired[Optional[str]]
     top_k: NotRequired[int]
     namespace_scope: NotRequired[Literal["this", "all_mine"]]
+    lexical_weight: NotRequired[float]
 
 
 class ConversationSearchBody(TypedDict, total=False):
-    "Rank conversation messages by embedding similarity to `query`."
+    "Find recorded user and assistant turns by words, phrase or meaning."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
-    query: Required[str]
+    query: NotRequired[str]
+    phrase: NotRequired[Optional[str]]
+    search_mode: NotRequired[Literal["hybrid", "semantic", "lexical"]]
+    order: NotRequired[Optional[Literal["relevance", "recent"]]]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+    mine: NotRequired[bool]
     thread_id: NotRequired[Optional[str]]
     run_id: NotRequired[Optional[str]]
     role: NotRequired[Optional[Literal["user", "assistant", "system", "tool"]]]
     user_id: NotRequired[Optional[str]]
     top_k: NotRequired[int]
     namespace_scope: NotRequired[Literal["this", "all_mine"]]
+    lexical_weight: NotRequired[float]
 
 
 class ConversationSearchOutput(TypedDict, total=False):
     hits: Required[list["ConversationHit"]]
     namespaces_skipped: NotRequired[list[str]]
+    lexical_truncated: NotRequired[bool]
 
 
 class ConversationHit(TypedDict, total=False):
+    ref: Required[str]
     thread_id: Required[str]
-    msg_id: Required[str]
-    role: Required[Literal["user", "assistant", "system", "tool"]]
-    content_excerpt: Required[str]
+    msg_id: NotRequired[str]
+    said: Required[Literal["user", "assistant"]]
     ts: Required[str]  # date-time as ISO-8601 text
+    title: NotRequired[str]
+    by: NotRequired[str]
+    content_excerpt: Required[str]
     namespace: NotRequired[str]
+    source: NotRequired[Literal["conversation", "evidence"]]
+    match: Required[Literal["lexical", "semantic", "both"]]
 
 
 class ConversationSearchSavedMessagesInput(TypedDict, total=False):
@@ -20311,6 +20345,147 @@ class InspectSettings(TypedDict, total=False):
     extraction_instructions_refs: NotRequired[list[str]]
 
 
+class MemoryInstructionsPlanInput(TypedDict, total=False):
+    "Plan the rules from Loom for one instruction file of a repository."
+
+    org: Required[str]
+    namespaces: NotRequired[list[str]]
+    optional_namespaces: NotRequired[list[str]]
+    include_taken_up: NotRequired[bool]
+    repo: Required[str]
+    files: NotRequired[list["InstructionFile"]]
+    target_path: NotRequired[str]
+    client: NotRequired[str]
+    memory_ids: NotRequired[list[str]]
+    limit: NotRequired[int]
+    count_only: NotRequired[bool]
+    user_id: NotRequired[str]
+
+
+class InstructionFile(TypedDict, total=False):
+    path: Required[str]
+    text: Required[str]
+
+
+class MemoryInstructionsPlanBody(TypedDict, total=False):
+    "Plan the rules from Loom for one instruction file of a repository."
+
+    org: NotRequired[str]
+    namespaces: NotRequired[list[str]]
+    optional_namespaces: NotRequired[list[str]]
+    include_taken_up: NotRequired[bool]
+    repo: Required[str]
+    files: NotRequired[list["InstructionFile"]]
+    target_path: NotRequired[str]
+    client: NotRequired[str]
+    memory_ids: NotRequired[list[str]]
+    limit: NotRequired[int]
+    count_only: NotRequired[bool]
+    user_id: NotRequired[str]
+
+
+class MemoryInstructionsPlanOutput(TypedDict, total=False):
+    repo: Required[str]
+    target_path: Required[str]
+    base_sha256: Required[str]
+    edits: NotRequired[list["InstructionEdit"]]
+    new_text: NotRequired[Optional[str]]
+    diff: NotRequired[str]
+    added: NotRequired[list["InstructionLine"]]
+    updated: NotRequired[list["InstructionLine"]]
+    removed: NotRequired[list["InstructionLine"]]
+    already_stated: NotRequired[list["InstructionLine"]]
+    close: NotRequired[list["InstructionLine"]]
+    refused: NotRequired[list["InstructionRefusal"]]
+    reason: NotRequired[
+        Literal[
+            "",
+            "no_namespace",
+            "not_readable",
+            "no_repo_tagged_memories",
+            "none_eligible",
+            "no_room",
+            "only_close",
+            "all_stated",
+        ]
+    ]
+    refused_namespace: NotRequired[str]
+    scanned: NotRequired["InstructionsScanned"]
+    unavailable: NotRequired[list[str]]
+    notes: NotRequired[list[Literal["over_200_lines", "over_32_kib", "cut_at_32_kib"]]]
+    lines_after: NotRequired[int]
+
+
+class InstructionEdit(TypedDict, total=False):
+    "One line edit of the target's text as received, in the order to apply: descending"
+
+    op: Required[Literal["insert", "replace", "remove", "mark"]]
+    line: Required[int]
+    lines: NotRequired[list[str]]
+    marker: NotRequired[str]
+
+
+class InstructionLine(TypedDict, total=False):
+    memory_id: Required[str]
+    marker: Required[str]
+    key: Required[str]
+    namespace: Required[str]
+    own_namespace: NotRequired[bool]
+    served_days: NotRequired[int]
+    text: NotRequired[str]
+    path: NotRequired[str]
+    line: NotRequired[int]
+    line_text: NotRequired[str]
+    reason: NotRequired[str]
+    applied: NotRequired[bool]
+    also_in: NotRequired[str]
+
+
+class InstructionRefusal(TypedDict, total=False):
+    memory_id: Required[str]
+    reason: Required[
+        Literal[
+            "not_found",
+            "not_tagged_for_repo",
+            "said_by_assistant",
+            "undecided",
+            "not_active",
+            "expired",
+            "declined",
+            "sensitive",
+            "another_user",
+            "procedural",
+            "not_text",
+            "multi_line",
+            "too_long",
+            "has_html_comment",
+            "id_prefix_collision",
+            "ambiguous_prefix",
+            "past_32_kib",
+        ]
+    ]
+    detail: NotRequired[str]
+
+
+class InstructionsScanned(TypedDict, total=False):
+    "What the plan looked at. Each memory counted in `repo_tagged` is counted once more,"
+
+    namespaces: NotRequired[list[str]]
+    repo_tagged: NotRequired[int]
+    eligible: NotRequired[int]
+    marked: NotRequired[int]
+    already_stated: NotRequired[int]
+    declined: NotRequired[int]
+    said_by_assistant: NotRequired[int]
+    undecided: NotRequired[int]
+    other: NotRequired[int]
+    waiting_review: NotRequired[int]
+    addable: NotRequired[int]
+    more_ready: NotRequired[int]
+    looked_at: NotRequired[int]
+    truncated: NotRequired[bool]
+
+
 class MemoryInstructionsSyncInput(TypedDict, total=False):
     "Record which memories a repository's instruction files carry at one default-branch"
 
@@ -21065,7 +21240,7 @@ class MemoryProposalDecideInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     memory_keys: Required[list[str]]
-    decision: Required[Literal["accept", "reject"]]
+    decision: Required[Literal["accept", "reject", "reopen"]]
     approved_sha256: NotRequired[dict[str, str]]
     reason: NotRequired[str]
 
@@ -21074,7 +21249,7 @@ class MemoryProposalDecideBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     memory_keys: Required[list[str]]
-    decision: Required[Literal["accept", "reject"]]
+    decision: Required[Literal["accept", "reject", "reopen"]]
     approved_sha256: NotRequired[dict[str, str]]
     reason: NotRequired[str]
 
@@ -21123,6 +21298,7 @@ class MemoryProposalsInput(TypedDict, total=False):
     order: NotRequired[Literal["newest", "oldest"]]
     cursor: NotRequired[str]
     count_only: NotRequired[bool]
+    mine: NotRequired[bool]
 
 
 class MemoryProposalsBody(TypedDict, total=False):
@@ -21136,6 +21312,7 @@ class MemoryProposalsBody(TypedDict, total=False):
     order: NotRequired[Literal["newest", "oldest"]]
     cursor: NotRequired[str]
     count_only: NotRequired[bool]
+    mine: NotRequired[bool]
 
 
 class MemoryProposalsOutput(TypedDict, total=False):
@@ -21173,6 +21350,7 @@ class MemoryProposal(TypedDict, total=False):
     source: NotRequired[Optional["ProposalSource"]]
     same_text_keys: NotRequired[list[str]]
     same_text_total: NotRequired[int]
+    kept_tags: NotRequired[list[str]]
 
 
 class ProposalAdviceReason(TypedDict, total=False):
@@ -22260,6 +22438,7 @@ class MemorySetFromMessagesOutput(TypedDict, total=False):
     about_other: NotRequired[int]
     premise_facts: NotRequired[int]
     learning_candidates: NotRequired[int]
+    adopted: NotRequired[int]
     ignored_args: NotRequired[list[str]]
     segmenter: NotRequired[str]
     cached_tokens_in: NotRequired[int]

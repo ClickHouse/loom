@@ -66,9 +66,11 @@ starts one asyncio task per enabled spec and owns its loop:
   hour, and a leg that keeps failing reaches its third failing pass, and
   DEGRADED, about three hours after the first. The retry is the whole pass,
   work that succeeded included; the doubling bounds how often it reruns. A
-  worker whose interval is no longer than that setting keeps its interval. A
-  pass that did work in a private source scope (`private_sync.scope`) leaves
-  the failure streak as it was and is never DEGRADED.
+  worker whose interval is no longer than that setting keeps its interval, and
+  so does a pass whose worker reaches its failed legs again in its own order
+  (`pass_context.skip_partial_retry()`). A pass that did work in a private
+  source scope (`private_sync.scope`) leaves the failure streak as it was and
+  is never DEGRADED.
 - **Idle interval.** A clean pass that found nothing to do
   (`pass_context.mark_idle()`) waits the row's idle interval when it has one,
   so a worker whose work arrives in bursts polls often while there is work and

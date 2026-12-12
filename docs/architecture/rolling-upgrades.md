@@ -3906,10 +3906,18 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `value_json` field of `namespace.snapshot` and a read of a row whose text is no
      object (an import keeps an object beside a string value) read the column under
      either build: they render such a string of a row N-1 stored in ClickHouse's
-     spelling. Such a row holds no embedding row under either build, since the embeddings
-     insert admits a row only when the hash it stored is the hash of the object in its
-     column: `memory.search` and `context.pack` return it once a `memory.set` of its key
-     on N stores it again. A rollback changes no data: N-1 serves as written the rows
+     spelling. Such a row holds no embedding row from N-1, whose embeddings insert admits
+     a row only when the hash it stored is the hash of the object in its column. N reads
+     a version written without a new value as it serves the row, the column's object
+     with each string as the row's text holds it, in the embeddings insert, the commit
+     checks and the refusal check: `memory.search` and `context.pack` return the row
+     once N writes its embedding row, as a `memory.set` of its key on N does. A refusal
+     record of a deleted object is the digest of the object. N-1 takes it of the column's
+     object and checks a row by its column. N records the digest of each reading, the
+     column's object and the object with each string as the row's text holds it, and its
+     check inspects both, so a record of either build refuses a restored or carried
+     version of the row on a replica of either build. A rollback
+     changes no data: N-1 serves as written the rows
      whose value N stored and renders its own as before.
      `tests/integration/test_structured_value_strings.py` checks N's reading,
      `tests/integration/test_carried_version_stored_text.py` the text a version of N
@@ -4112,6 +4120,24 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      it.
      `tests/unit/test_org_suspension.py` checks the wait, and the mixed-version gate does
      not check this rule.
+
+212. **Session word search** (migrations `199_session_lexical.sql` and
+     `200_session_term_backfill.sql`): nothing is gated. N-1's inserts into
+     `loom.conversations` and `loom.memory_evidence` feed N's two term views and build the
+     text indexes into their parts, so the word statistics stay complete while N-1 serves,
+     and N-1 reads none of the new objects. N-1's namespace erasure does not know
+     `loom.session_term_freq` and leaves its rows, which hold hashed terms and turn counts,
+     no words; run the erasure again once N serves
+     ([rollback note](../operations/upgrades.md#rollback)). On the wire, an N hit of
+     `conversation.search` names its speaker `said` where N-1's names it `role`: N's
+     dashboard shows an N-1 hit with no speaker label and no ref, and N-1's dashboard shows
+     an N hit with an empty label. N-1 names `phrase`, `search_mode`, `since`, `until`,
+     `mine` and `order` in `ignored_args` and answers by meaning, and refuses a call with
+     no `query`, which its model requires. On MCP, an N-1 replica keeps
+     `conversation.search` hidden and answers `loom_op conversation.search` with its
+     "call loom_search" redirect, so MCP clients see the op only once every replica runs
+     N. A rollback leaves the indexes, the table and its views in place, and N-1 keeps
+     feeding them.
 
 ## What checks them
 
