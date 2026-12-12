@@ -79,16 +79,28 @@ async def test_reconcile_keeps_a_folder_inherited_dialect_until_the_parse_decide
     # row (0.9) that the parse no longer produces is tombstoned like any facet
     repo = _Repo([_live_dialect(ld.CONF_FOLDER)])
     wrote = await _reconcile_facets(
-        repo, "o", "n", "q.sql", [Facet("statement_kind", "SELECT", 1, 1, 1.0)], "b" * 40
+        repo,
+        "o",
+        "n",
+        "q.sql",
+        [Facet("statement_kind", "SELECT", 1, 1, 1.0)],
+        "b" * 40,
+        table="code_test_facets",
     )
     assert wrote and [r["facet_kind"] for r in repo.inserted[0][1]] == ["statement_kind"]
     repo = _Repo([_live_dialect(ld.CONF_CLEAR)])
-    await _reconcile_facets(repo, "o", "n", "q.sql", [], "b" * 40)
+    await _reconcile_facets(repo, "o", "n", "q.sql", [], "b" * 40, table="code_test_facets")
     assert repo.inserted[0][1][0]["tombstoned_at"] is not None
     # the parse now decides the dialect itself: the folder's row is replaced
     repo = _Repo([_live_dialect(ld.CONF_FOLDER)])
     await _reconcile_facets(
-        repo, "o", "n", "q.sql", [Facet("dialect", "mysql", 0, 1, 0.9)], "b" * 40
+        repo,
+        "o",
+        "n",
+        "q.sql",
+        [Facet("dialect", "mysql", 0, 1, 0.9)],
+        "b" * 40,
+        table="code_test_facets",
     )
     kinds = sorted((r["name"], r["tombstoned_at"] is not None) for r in repo.inserted[0][1])
     assert kinds == [("mysql", False), ("postgres", True)]
