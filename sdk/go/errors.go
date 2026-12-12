@@ -49,6 +49,7 @@ type Error struct {
 	authTerminal   bool
 	authFailure    bool
 	authForget     bool
+	authUnspent    bool
 }
 
 // Unwrap returns the transport or response-read error when available.

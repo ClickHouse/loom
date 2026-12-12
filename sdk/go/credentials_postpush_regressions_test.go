@@ -219,7 +219,7 @@ func TestCredentialCancelledExchangePreservesErrorAndTokens(t *testing.T) {
 					t.Fatal(readErr)
 				}
 				entry, _, entryErr := data.entry("work")
-				want := "old-refresh"
+				want := ""
 				if success {
 					want = "new-refresh"
 				}

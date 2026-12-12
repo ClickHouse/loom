@@ -141,7 +141,7 @@ func TestCredentialNoHomeDoesNotReadRelativeFiles(t *testing.T) {
 	credentialHome(t)
 	t.Setenv("HOME", "")
 	t.Setenv("USERPROFILE", "")
-	if client := New(Config{}); client.authErr == nil || client.auth != nil {
+	if client := New(Config{}); client.authErr != nil || client.auth != nil {
 		t.Fatal("missing home selected credentials")
 	}
 	if client := New(Config{APIKey: "static"}); client.authErr != nil || client.apiKey != "static" {
@@ -239,9 +239,10 @@ func TestCredentialPersistenceFailureStopsOrdinaryRetry(t *testing.T) {
 		t.Fatalf("err=%v exchanges=%d operations=%d", err, exchanges.Load(), operations.Load())
 	}
 	after, readErr := os.ReadFile(filepath.Join(moved, "credentials"))
-	if readErr != nil || string(before) != string(after) {
-		t.Fatalf("original credentials changed: %v", readErr)
+	if readErr != nil {
+		t.Fatal(readErr)
 	}
+	assertSpentCredentialFile(t, before, after)
 }
 
 func TestCredentialCancellationDuringDiscoverySendsNoExchange(t *testing.T) {

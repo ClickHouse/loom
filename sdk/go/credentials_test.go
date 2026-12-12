@@ -118,7 +118,7 @@ func TestCredentialFallbackAndMalformedFiles(t *testing.T) {
 	if err := os.WriteFile(tokenPath, []byte(" cli-key \nignored"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got := New(Config{}).apiKey; got != "cli-key" {
+	if got := New(Config{}).apiKey; got != "" {
 		t.Fatalf("key=%q", got)
 	}
 	if err := os.WriteFile(path, []byte("not JSON"), 0600); err != nil {
@@ -152,7 +152,7 @@ func TestCredentialServerMatching(t *testing.T) {
 		{"http://example", "https://example", false},
 		{"https://example/a", "https://example/b", false},
 		{"https://user@example", "https://example", false},
-		{"https://example/?x=1", "https://example", false},
+		{"https://example/?x=1", "https://example", true},
 	} {
 		if got := sameCredentialServer(test.a, test.b); got != test.same {
 			t.Errorf("%s vs %s=%v", test.a, test.b, got)
@@ -390,7 +390,7 @@ func TestCredentialExchangeFailuresAreTerminalAndPreserveFile(t *testing.T) {
 			if !errors.As(err, &failure) {
 				t.Fatalf("err=%v", err)
 			}
-			if test.name != "old build" && failure.Retryable {
+			if failure.Retryable {
 				t.Fatal("uncertain refresh marked retryable")
 			}
 			if exchanges.Load() != 1 || operations.Load() != 0 {
@@ -405,8 +405,8 @@ func TestCredentialExchangeFailuresAreTerminalAndPreserveFile(t *testing.T) {
 				if _, exists := data.profiles["work"]; exists || len(data.profiles["other"]) == 0 {
 					t.Fatal("invalid_grant deleted wrong profiles")
 				}
-			} else if string(before) != string(after) {
-				t.Fatal("failed exchange overwrote credentials")
+			} else {
+				assertSpentCredentialFile(t, before, after)
 			}
 		})
 	}

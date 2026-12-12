@@ -125,7 +125,6 @@ func (c *clientTransport) sendAuthenticated(
 			return nil, authenticationError(err, op, *requestID)
 		}
 		next.Header.Set("Authorization", "Bearer "+token)
-		next.Header.Set("X-Request-Id", *requestID)
 		req = next
 	}
 }

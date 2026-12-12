@@ -36,7 +36,7 @@ type Config struct {
 	// BaseURL is the server; blank reads LOOM_BASE_URL, then DefaultBaseURL.
 	BaseURL string
 	// APIKey is the bearer token; blank reads LOOM_API_KEY, then a matching
-	// loom login session or the CLI token file.
+	// loom login session. Legacy CLI tokens must be supplied explicitly.
 	APIKey string
 	// Profile uses a loom login session and its server. It cannot be combined
 	// with an explicit APIKey or a BaseURL for a different server.
@@ -89,7 +89,7 @@ func New(cfg Config) *Client {
 	var auth *storedSession
 	var authErr error
 	if homeErr != nil || !filepath.IsAbs(home) {
-		if strings.TrimSpace(cfg.Profile) != "" || apiKey == "" {
+		if strings.TrimSpace(cfg.Profile) != "" {
 			authErr = authInvalid("cannot locate credentials directory")
 		}
 	} else {

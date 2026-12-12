@@ -100,17 +100,15 @@ func resolveCredentials(cfg Config, baseURL, path string) (string, string, *stor
 		baseURL = entry.Server
 	}
 	if found && sameCredentialServer(baseURL, entry.Server) {
-		return baseURL, "", &storedSession{path: path, profile: profile, server: entry.Server, now: time.Now}, nil
+		u, _ := url.Parse(baseURL)
+		u.RawQuery, u.ForceQuery = "", false
+		baseURL = u.String()
+		return baseURL, "", &storedSession{path: path, profile: profile, server: baseURL, now: time.Now}, nil
 	}
 	if explicit {
 		return baseURL, "", nil, authInvalid("invalid profile server")
 	}
-	raw, err := os.ReadFile(filepath.Join(filepath.Dir(path), "token"))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return baseURL, "", nil, authUnavailable("cannot read CLI token file", false)
-	}
-	token, _, _ := strings.Cut(string(raw), "\n")
-	return baseURL, strings.TrimSpace(token), nil, nil
+	return baseURL, "", nil, nil
 }
 
 func credentialOrigin(raw string) (string, error) {
@@ -143,7 +141,7 @@ func sameCredentialServer(a, b string) bool {
 	u, _ := url.Parse(a)
 	v, _ := url.Parse(b)
 	return errA == nil && errB == nil && originA == originB &&
-		u.RawQuery == "" && v.RawQuery == "" && strings.TrimRight(u.EscapedPath(), "/") == strings.TrimRight(v.EscapedPath(), "/")
+		strings.TrimRight(u.EscapedPath(), "/") == strings.TrimRight(v.EscapedPath(), "/")
 }
 
 func (s *storedSession) read() (*credentialFile, sessionEntry, error) {
@@ -158,6 +156,9 @@ func (s *storedSession) read() (*credentialFile, sessionEntry, error) {
 	if !found || !sameCredentialServer(entry.Server, s.server) {
 		return nil, entry, authInvalid("profile is missing or changed server; run loom login")
 	}
+	if !validCredentialToken(entry.RefreshToken) {
+		return data, entry, authInvalid("session has no usable refresh token; run loom login")
+	}
 	return data, entry, nil
 }
 
@@ -169,13 +170,15 @@ func (s *storedSession) token(ctx context.Context, refused string) (string, erro
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	_, entry, err := s.read()
-	if err != nil {
+	data, entry, err := s.read()
+	if err != nil && data == nil {
 		return "", err
 	}
-	if s.usable(entry, refused) {
+	if err == nil && s.usable(entry, refused) {
 		return entry.AccessToken, nil
 	}
+	// An empty refresh token can belong to an exchange still holding the lock.
+	// Wait for that owner and reread; never use its old access token.
 	type result struct {
 		token string
 		err   error
@@ -222,9 +225,6 @@ func (s *storedSession) refresh(ctx context.Context, refused string) (string, er
 	if s.usable(entry, refused) {
 		return entry.AccessToken, nil
 	}
-	if entry.RefreshToken == "" {
-		return "", authInvalid("session has no refresh token; run loom login")
-	}
 	if err := lock.reserve(ctx); err != nil {
 		return "", err
 	}
@@ -244,6 +244,17 @@ func (s *storedSession) refresh(ctx context.Context, refused string) (string, er
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(data.profiles[s.profile], &fields) != nil {
+		return "", authUnavailable("cannot update session credentials", false)
+	}
+	// A response can be lost after rotation. Remove the old secret before
+	// sending so another caller cannot replay it, even after this process exits.
+	fields["refresh_token"] = json.RawMessage(`""`)
+	data.profiles[s.profile], _ = json.Marshal(fields)
+	if err := s.write(data, lock); err != nil {
+		return "", err
+	}
 	exchangeCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
 	defer cancel()
 	tokens, marked, err := s.exchange(exchangeCtx, endpoint, entry)
@@ -254,12 +265,14 @@ func (s *storedSession) refresh(ctx context.Context, refused string) (string, er
 			if writeErr := s.write(data, lock); writeErr != nil {
 				return "", writeErr
 			}
+		} else if failure != nil && failure.authUnspent {
+			fields["refresh_token"], _ = json.Marshal(entry.RefreshToken)
+			data.profiles[s.profile], _ = json.Marshal(fields)
+			if writeErr := s.write(data, lock); writeErr != nil {
+				return "", writeErr
+			}
 		}
 		return "", err
-	}
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(data.profiles[s.profile], &fields) != nil {
-		return "", authUnavailable("cannot update session credentials", false)
 	}
 	for name, value := range map[string]any{
 		"access_token": tokens.AccessToken, "refresh_token": tokens.RefreshToken,
@@ -351,6 +364,7 @@ func (s *storedSession) exchange(ctx context.Context, endpoint string, entry ses
 				continue
 			}
 			failure := authUnavailable("session exchange failed; run loom login if it persists", notSent)
+			failure.authUnspent = notSent
 			failure.cause = credentialRequestCause(err)
 			return refreshedTokens{}, false, failure
 		}
@@ -363,7 +377,7 @@ func (s *storedSession) exchangeResponse(resp *http.Response, entry sessionEntry
 	defer resp.Body.Close()
 	_, marked := resp.Header[http.CanonicalHeaderKey("Loom-Sessions")]
 	if entry.Marked && resp.StatusCode >= 400 && resp.StatusCode < 500 && !marked {
-		return refreshedTokens{}, false, authUnavailable("server build does not recognize this session; retry later", true)
+		return refreshedTokens{}, false, authUnavailable("server build does not recognize this session; run loom login", false)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, credentialResponseLimit+1))
 	if err != nil || len(raw) > credentialResponseLimit {
@@ -386,7 +400,9 @@ func (s *storedSession) exchangeResponse(resp *http.Response, entry sessionEntry
 		}
 		// A proxy's 503 does not establish whether the token was spent.
 		unspent := resp.StatusCode == 503 && marked && code == "temporarily_unavailable"
-		return refreshedTokens{}, false, authUnavailable("session exchange was unavailable", unspent)
+		failure := authUnavailable("session exchange was unavailable", unspent)
+		failure.authUnspent = unspent
+		return refreshedTokens{}, false, failure
 	}
 	tokens := refreshedTokens{ExpiresIn: 3600}
 	if json.Unmarshal(fields["access_token"], &tokens.AccessToken) != nil ||

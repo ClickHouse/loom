@@ -1,0 +1,266 @@
+package loom
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func assertSpentCredentialFile(t *testing.T, before, after []byte) {
+	t.Helper()
+	var expected, actual map[string]any
+	if err := json.Unmarshal(before, &expected); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(after, &actual); err != nil {
+		t.Fatal(err)
+	}
+	expected["profiles"].(map[string]any)["work"].(map[string]any)["refresh_token"] = ""
+	if !reflect.DeepEqual(expected, actual) {
+		t.Fatal("spent credentials changed fields other than the refresh token")
+	}
+}
+
+func TestCredentialPreExchangePersistenceFailureSendsNothing(t *testing.T) {
+	path := credentialHome(t)
+	var exchanges atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/.well-known/oauth-authorization-server" {
+			if err := os.Rename(path, path+".saved"); err != nil {
+				t.Error(err)
+			}
+			if err := os.Mkdir(path, 0700); err != nil {
+				t.Error(err)
+			}
+			serveDiscovery(w, r)
+		} else {
+			exchanges.Add(1)
+		}
+	}))
+	defer server.Close()
+	saveTestSession(t, path, server.URL, -1)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = New(Config{Profile: "work"}).Get(context.Background(), "key")
+	var failure *Error
+	if !errors.As(err, &failure) || failure.Retryable || exchanges.Load() != 0 {
+		t.Fatalf("error=%v exchanges=%d", err, exchanges.Load())
+	}
+	after, err := os.ReadFile(path + ".saved")
+	if err != nil || string(before) != string(after) {
+		t.Fatalf("original credentials changed: %v", err)
+	}
+}
+
+func TestCredentialLockWaiterRejectsSpentSession(t *testing.T) {
+	path := credentialHome(t)
+	saveTestSession(t, path, "http://example.invalid", 30)
+	lock, err := acquireCredentialLock(context.Background(), filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if lock != nil {
+			lock.close()
+		}
+	}()
+	client := New(Config{Profile: "work", HTTPClient: &http.Client{Transport: retryRoundTripper(
+		func(*http.Request) (*http.Response, error) {
+			t.Error("waiter sent an HTTP request")
+			return nil, errors.New("unexpected request")
+		})}})
+	initialRead := make(chan struct{})
+	client.auth.now = func() time.Time {
+		close(initialRead)
+		return time.Now()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := client.Get(ctx, "key"); done <- err }()
+	<-initialRead
+	if err := lock.reserve(ctx); err != nil {
+		t.Fatal(err)
+	}
+	data, err := readCredentialFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data.profiles["work"], &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["refresh_token"] = json.RawMessage(`""`)
+	data.profiles["work"], _ = json.Marshal(fields)
+	if err := client.auth.write(data, lock); err != nil {
+		t.Fatal(err)
+	}
+	// Release before waiting for the blocked worker, but keep deferred cleanup
+	// for every earlier failure.
+	lock.close()
+	lock = nil
+	var failure *Error
+	if err := <-done; !errors.As(err, &failure) || failure.Code != "AUTH_INVALID" {
+		t.Fatalf("waiter error=%v", err)
+	}
+}
+
+func TestCredentialImplicitSelectionNeverReadsLegacyToken(t *testing.T) {
+	path := credentialHome(t)
+	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "token"), []byte("private-cli-token"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "" {
+			t.Errorf("anonymous request sent credentials: %q", got)
+		}
+		_, _ = io.WriteString(w, `{"found":false}`)
+	}))
+	defer server.Close()
+	for _, saved := range []bool{false, true} {
+		if saved {
+			saveTestSession(t, path, "https://another.example", 3600)
+			t.Setenv("LOOM_PROFILE", "work")
+		}
+		if _, err := New(Config{BaseURL: server.URL}).Get(context.Background(), "key"); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestCredentialLostRefreshStopsSubsequentCallers(t *testing.T) {
+	for _, route := range []string{"json", "upload", "download"} {
+		for _, mode := range []string{"expired", "live margin", "after 401"} {
+			t.Run(route+"/"+mode, func(t *testing.T) {
+				path := credentialHome(t)
+				var exchanges, operations atomic.Int32
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/.well-known/oauth-authorization-server":
+						serveDiscovery(w, r)
+					case "/oauth/token":
+						exchanges.Add(1)
+						conn, _, err := w.(http.Hijacker).Hijack()
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						_ = conn.Close()
+					default:
+						operations.Add(1)
+						w.WriteHeader(401)
+					}
+				}))
+				defer server.Close()
+				seconds := int64(-1)
+				if mode == "live margin" {
+					seconds = 30
+				} else if mode == "after 401" {
+					seconds = 3600
+				}
+				saveTestSession(t, path, server.URL, seconds)
+				cfg := Config{Profile: "work", Org: "org", Namespace: "docs"}
+				client := New(cfg)
+				if err := callCredentialRoute(context.Background(), client, route); err == nil {
+					t.Fatal("lost refresh succeeded")
+				}
+				for _, next := range []*Client{client, client.WithRun("run"), New(cfg)} {
+					var failure *Error
+					err := callCredentialRoute(context.Background(), next, route)
+					if !errors.As(err, &failure) || failure.Code != "AUTH_INVALID" {
+						t.Errorf("subsequent caller error=%v", err)
+					}
+				}
+				wantOps := int32(0)
+				if mode == "after 401" {
+					wantOps = 1
+				}
+				if exchanges.Load() != 1 || operations.Load() != wantOps {
+					t.Fatalf("exchanges=%d operations=%d", exchanges.Load(), operations.Load())
+				}
+			})
+		}
+	}
+}
+
+func TestCredentialAnonymousRequestWithoutHome(t *testing.T) {
+	credentialHome(t)
+	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			t.Error("anonymous request carried authorization")
+		}
+		_, _ = io.WriteString(w, `{"found":false}`)
+	}))
+	defer server.Close()
+	if _, err := New(Config{BaseURL: server.URL}).Get(context.Background(), "key"); err != nil {
+		t.Fatal(err)
+	}
+	if client := New(Config{Profile: "work"}); client.authErr == nil {
+		t.Fatal("explicit profile without home succeeded")
+	}
+}
+
+func TestCredentialStoredQueryUsesServerPath(t *testing.T) {
+	path := credentialHome(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/proxy/v1/memory.get" || r.URL.RawQuery != "" {
+			t.Errorf("operation URL=%s", r.URL)
+		}
+		if r.Header.Get("Authorization") != "Bearer old-access" {
+			t.Error("stored token was not selected")
+		}
+		_, _ = io.WriteString(w, `{"found":false}`)
+	}))
+	defer server.Close()
+	saveTestSession(t, path, server.URL+"/proxy?login=1", 3600)
+	t.Setenv("LOOM_PROFILE", "work")
+	for _, cfg := range []Config{{Profile: "work"}, {BaseURL: server.URL + "/proxy"}} {
+		if _, err := New(cfg).Get(context.Background(), "key"); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestCredential401PreservesCallerIDAndResponseMetadata(t *testing.T) {
+	path := credentialHome(t)
+	var ids []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/.well-known/oauth-authorization-server":
+			serveDiscovery(w, r)
+		case "/oauth/token":
+			serveRefresh(t, w, r)
+		default:
+			ids = append(ids, r.Header.Get("X-Request-Id"))
+			if len(ids) == 1 {
+				w.Header().Set("X-Request-Id", "refusal-id")
+				w.WriteHeader(401)
+				return
+			}
+			w.Header().Set("X-Request-Id", "success-id")
+			_, _ = io.WriteString(w, `{"found":false}`)
+		}
+	}))
+	defer server.Close()
+	saveTestSession(t, path, server.URL, 3600)
+	ctx, capture := WithResponseMetadata(WithRequestID(context.Background(), "caller-id"))
+	if _, err := New(Config{Profile: "work"}).Get(ctx, "key"); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(ids, []string{"caller-id", "caller-id"}) || capture.Snapshot().RequestID != "success-id" {
+		t.Fatalf("request IDs=%v response metadata=%+v", ids, capture.Snapshot())
+	}
+}

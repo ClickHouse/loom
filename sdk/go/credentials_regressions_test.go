@@ -183,11 +183,19 @@ func TestCredentialProxy503DoesNotReplayRotation(t *testing.T) {
 				if mode == "after 401" {
 					wantOperations = 1
 				}
-				if readErr != nil || string(after) != string(before) || exchanges.Load() != 1 ||
+				if readErr != nil || exchanges.Load() != 1 ||
 					operations.Load() != wantOperations || !errors.As(err, &failure) ||
 					failure.Code != "AUTH_UNAVAILABLE" || failure.Retryable {
 					t.Fatalf("proxy refusal: exchanges=%d operations=%d unchanged=%v error=%v read=%v",
 						exchanges.Load(), operations.Load(), string(after) == string(before), err, readErr)
+				}
+				assertSpentCredentialFile(t, before, after)
+				for _, next := range []*Client{client, client.WithRun("run"), New(Config{Profile: "work", Org: "org", Namespace: "docs"})} {
+					err := callCredentialRoute(ctx, next, route)
+					if !errors.As(err, &failure) || failure.Code != "AUTH_INVALID" ||
+						exchanges.Load() != 1 || operations.Load() != wantOperations {
+						t.Fatalf("spent token reused: exchanges=%d operations=%d error=%v", exchanges.Load(), operations.Load(), err)
+					}
 				}
 			})
 		}
