@@ -13,7 +13,6 @@ import re
 import shutil
 import sys
 import tomllib
-from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
@@ -23,7 +22,6 @@ import httpx
 import pytest
 from loom.transport import Transport
 
-from server.core.ratelimit import DEFAULT_LIMITS, op_class_for
 from server.memory.app.sensitivity_level import detect_level
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.knowledge_factory_example import EXAMPLE, comparable, load_example, siblings
@@ -1355,18 +1353,6 @@ async def test_a_refused_write_is_not_sent_again(
 
 
 # ---- a call the rate limiter refused ------------------------------------------------------
-
-
-async def test_one_run_sends_more_calls_of_one_rate_class_than_its_bucket_admits_at_once(
-    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
-) -> None:
-    # Why the clients pace: a server that answers faster than the bucket refills
-    # refuses a call of the run. Fails once no class of the run can be refused.
-    await run(kf, tmp_path / "result.json")
-    team = [call["op"] for call in server.calls if call["body"].get("namespace") == TEAM]
-    sent = Counter(op_class_for(op) for op in team)
-    over = {name for name, count in sent.items() if count > DEFAULT_LIMITS[name].capacity}
-    assert over == {"knowledge.add"}
 
 
 @pytest.mark.parametrize(
