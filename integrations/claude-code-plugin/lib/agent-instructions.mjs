@@ -43,18 +43,16 @@ const END = "<!-- loom:end -->";
 const BLOCK_RE = /<!-- loom:start[^>\n]*-->(?:(?!<!-- loom:start)[\s\S])*?<!-- loom:end -->/;
 /** A marker's opening, whole or cut short: outside a block it is unpaired. */
 const MARKER_RE = /<!-- loom:(?:start|end)/;
-/** The first line of a block `loom instructions sync` writes, and its last.
- *  The header line is the sync command's whole: a source path, a 12-digit
- *  digest and the closing `-->`, alone on its line. A line starts and ends
- *  only at `\n`, as for the sync command's `re.M` (the `m` flag also breaks
- *  one at `\r`, U+2028 and U+2029). A header line inside a code fence counts,
- *  as it does for the sync command, so both take the same block for the
- *  generated one. A header with no end after it is none, nor is one with
- *  placeholders, such as a fenced example of the format: the sync command
- *  calls either file malformed. */
+/** The header line `loom instructions sync` writes, matched whole and alone
+ *  on its line. A line breaks only at `\n`, as for the sync command's `re.M`
+ *  (the `m` flag also breaks one at `\r`, U+2028 and U+2029). Fence-blind, as
+ *  BLOCK_RE is. */
 const SYNC_LINE_RE =
   /(?<![^\n])<!-- loom-sync: generated from [^\s()]+ \(sha256:[0-9a-f]{12}\);[^\n]*-->[ \t]*\r?(?![^\n])/;
+/** The generated block's last line. */
 const SYNC_END = "<!-- loom-sync: end -->";
+/** The opening the header line and the end line share. */
+const SYNC_PREFIX = "<!-- loom-sync:";
 const BOM = "\uFEFF";
 
 // Nothing has searched the index for the agent: the block says when a search
@@ -85,6 +83,19 @@ export function instructionBlock() {
   return [START, "", "## Loom", "", ...LINES, "", END].join("\n");
 }
 
+/** Where the block `loom instructions sync` generated starts in `text`, or
+ *  -1: the block the sync command parses, one header line with its end after
+ *  that line and no other `<!-- loom-sync:` in the text. A header inside a code
+ *  fence counts, as it does for the sync command, so both take the same block.
+ *  A file the sync command calls malformed has none: a header with no end
+ *  after it, one with placeholders such as a fenced example of the format, a
+ *  second header or a second end. */
+function generatedAt(text) {
+  if (text.split(SYNC_PREFIX).length !== 3) return -1;
+  const header = SYNC_LINE_RE.exec(text);
+  return header && text.includes(SYNC_END, header.index + header[0].length) ? header.index : -1;
+}
+
 /** `text` holding `block`: in place of the block it has, else above a block
  *  `loom instructions sync` generated, which stays last, else after its last
  *  line. The block takes the line ending the file uses. A byte order mark
@@ -94,8 +105,8 @@ export function withBlock(text, block) {
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
   const own = block.replaceAll("\n", eol);
   if (BLOCK_RE.test(text)) return text.replace(BLOCK_RE, () => own);
-  const at = text.search(SYNC_LINE_RE);
-  if (at >= 0 && text.includes(SYNC_END, at)) {
+  const at = generatedAt(text);
+  if (at >= 0) {
     const before = text.slice(0, at);
     const gap = !before || before.endsWith(eol + eol) ? "" : eol;
     return `${before}${gap}${own}${eol}${eol}${text.slice(at)}`;

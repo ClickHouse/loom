@@ -149,6 +149,7 @@ test("withoutBlock undoes withBlock", () => {
   assert.equal(withoutBlock(`# Rules\n\n${BLOCK}\n\n## After\n`), "# Rules\n\n## After\n");
   assert.equal(withoutBlock(`${BLOCK}\n\n## After\n`), "## After\n");
   assert.equal(withoutBlock("# Rules\n"), "# Rules\n", "no block: unchanged");
+  assert.equal(withoutBlock(`﻿${BLOCK}\n\n## After\n`), "﻿## After\n", "a byte order mark is no text above");
 });
 
 /** A block `loom instructions sync` generated: it stays the file's last. */
@@ -182,15 +183,24 @@ test("withBlock puts a missing block above a block loom instructions sync genera
   const fenced = (t) => `# Rules\n\n\`\`\`md\n${t}\n\`\`\`\n`;
   assert.equal(withBlock(fenced(SYNC), BLOCK), fenced(`\n${BLOCK}\n\n${SYNC}`));
   // A header with no end after it is no generated block: the sync command calls that file malformed.
-  const header = SYNC.split("\n")[0];
+  const [header, end] = [SYNC.split("\n")[0], SYNC.split("\n").at(-1)];
   assert.equal(withBlock(fenced(header), BLOCK), `${fenced(header)}\n${BLOCK}\n`);
   // Nor is a header with placeholders, as a fenced example of the format has: the sync command finds no header.
   const placeholder = header.replace("AGENTS.md (sha256:3f2a9c1e7b4d)", "{source} (sha256:{digest})");
-  const example = fenced(`${placeholder}\n<!-- loom-sync: end -->`);
+  const example = fenced(`${placeholder}\n${end}`);
   assert.equal(withBlock(example, BLOCK), `${example}\n${BLOCK}\n`);
   // The header's words inside a line are none either, and a line starts only after a line feed.
   for (const quoted of [`Sync writes \`${header}\`.\n`, `# Rules\r${SYNC}\n`, `# Rules ${SYNC}\n`]) {
     assert.equal(withBlock(quoted, BLOCK), `${quoted}\n${BLOCK}\n`);
+  }
+  // Nor is a block in a file with a second header or a second end, or a header line that holds the end:
+  // the sync command calls each file malformed, and setup writes nothing into a quote of the header.
+  for (const malformed of [
+    `${fenced(header)}\n${SYNC}\n`,
+    `Sync ends with \`${end}\`.\n\n${SYNC}\n`,
+    `${header} ${end}\n`,
+  ]) {
+    assert.equal(withBlock(malformed, BLOCK), `${malformed}\n${BLOCK}\n`);
   }
 });
 
