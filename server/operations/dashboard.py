@@ -311,14 +311,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.source.worker_link": (
             "Experimental source worker setup; the dashboard has no team source view yet"
         ),
-        "knowledge.source.worker_preview": (
-            "Experimental source worker setup; the dashboard has no worker source setup view yet"
-        ),
         "knowledge.source.worker_profiles": (
             "Experimental source worker setup; the dashboard has no worker approval view yet"
-        ),
-        "knowledge.source.worker_register": (
-            "Experimental source worker setup; the dashboard has no worker source setup view yet"
         ),
         "knowledge.source.worker_resources": (
             "Experimental source worker setup; the dashboard has no resource picker yet"
