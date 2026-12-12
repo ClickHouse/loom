@@ -57,8 +57,12 @@ VOLATILE = {
 }
 # What differs between two runs inside the entry of one opt-in stage, by the stage: the
 # usage report of the skill stage counts principals as a lower bound and holds the time
-# of the last fetch. Outside that entry the names are compared as they are.
-STAGE_VOLATILE = {"skill": frozenset({"subjects", "last_at"})}
+# of the last fetch, and the required-suite stage records the sentence the server gave
+# for each acceptance it held. Outside that entry the names are compared as they are.
+STAGE_VOLATILE = {
+    "skill": frozenset({"subjects", "last_at"}),
+    "required-suite": frozenset({"reason"}),
+}
 # A list of names or ids, compared by its length.
 COUNTED = frozenset({"promotion_events", "collections", "correction_ids"})
 # The file under the fixture folder that holds each case's expected result.
@@ -73,6 +77,7 @@ OVERLAYS: dict[str, dict[str, str]] = {
         "--transport mcp": "stage-mcp-run/expected.json",
         "--stage stewardship": "stage-stewardship/expected.json",
         "--stage skill": "stage-skill/expected.json",
+        "--stage required-suite": "stage-required-suite/expected.json",
     },
     "two-source": {},
     "dispute": {},
