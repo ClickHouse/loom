@@ -624,7 +624,8 @@ async def _end_unbuilt(
     """Empty the marks `_mark_unbuilt` wrote from `base` for the files of `built`, which a
     run from that base has just built. Each marked file this run did not apply holds what
     it held at `base`, which the module's rows describe: a window that reverts a change
-    to a module that would not build names none of its files."""
+    to a module that would not build names none of its files, and one that changes the
+    module's `go.mod` or `go.sum` applies every file of it (`run_go_monorepo_delta.sh`)."""
     if not built:
         return
     # The run's apply may have just marked a file it skipped over one of these: a read

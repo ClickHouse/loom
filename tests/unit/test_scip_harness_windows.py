@@ -636,6 +636,46 @@ def test_a_module_directory_ending_in_a_newline_is_still_indexed(tmp_path: Path)
     assert [f["path"] for f in delta["files"]] == [f"{module}/x.go"]
 
 
+@pytest.mark.parametrize("name", ["go.mod", "go.sum"])
+@pytest.mark.parametrize("deleted", [False, True], ids=["", "with a deletion"])
+def test_a_go_window_that_changes_the_module_file_indexes_every_document(
+    tmp_path: Path, name: str, deleted: bool
+) -> None:
+    """A changed `go.mod` or `go.sum` can move any edge of the module (a dependency's
+    version, its API), with no Go source changed, and the worker runs the module for it
+    (`modules_for_window`). The module builds and its delta holds every document, so a
+    retry whose window reverted its Go changes but kept the module file's applies them
+    all instead of ending their marks over the old build's edges."""
+    w = _Window(tmp_path, "go")
+    (w.repo / name).write_text("module example.com/m\n\nrequire example.com/dep v1.2.0\n")
+    if deleted:
+        _git(w.repo, "rm", "-q", w.path("b"))
+    head = _commit(w.repo, f"edit {name}")
+    kept = [w.path("a")] if deleted else [w.path("a"), w.path("b")]
+    delta = w.run(head, kept)
+    assert delta is not None and w.indexed, w.output
+    assert [f["path"] for f in delta["files"]] == kept
+    assert delta["deleted_files"] == ([w.path("b")] if deleted else [])
+    assert delta["base"] == w.base
+
+
+def test_a_nested_modules_go_mod_rebuilds_that_module_alone(tmp_path: Path) -> None:
+    """The module file is the module's own: `sub/go.mod` changes `sub`, and the root
+    module, whose window holds no change of its own, writes no delta."""
+    w = _Window(tmp_path, "go")
+    (w.repo / "sub").mkdir()
+    (w.repo / "sub" / "go.mod").write_text("module example.com/sub\n")
+    (w.repo / "sub" / "x.go").write_text("package sub\n")
+    w.base = _commit(w.repo, "add a nested module")
+    (w.repo / "sub" / "go.mod").write_text("module example.com/sub\n\ngo 1.22\n")
+    head = _commit(w.repo, "edit sub/go.mod")
+    w.run(head, ["x.go"])
+    out = tmp_path / "out"
+    assert not (out / ".json").exists(), w.output
+    delta = json.loads((out / "sub.json").read_text())
+    assert [f["path"] for f in delta["files"]] == ["sub/x.go"]
+
+
 @pytest.mark.parametrize(
     ("module", "sibling"),
     [("svc[old]", "svco"), ("svc*", "svc-new"), ("svc?", "svcs"), ("a\\b", "ab"), (":svc", "svc")],

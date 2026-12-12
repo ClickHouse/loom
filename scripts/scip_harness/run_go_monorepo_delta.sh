@@ -9,7 +9,8 @@
 #   DELTA_OUT_DIR  DELTA_OUT_DIR=/path run_go_monorepo_delta.sh <checkout> --full <head>
 #                  DELTA_OUT_DIR=/path run_go_monorepo_delta.sh <checkout> <base> <head>
 #                  (per module, only the Go files the window
-#                  changed or deleted; a module with none is skipped)
+#                  changed or deleted, or every document of a module whose own
+#                  go.mod or go.sum it changed; a module with neither is skipped)
 #
 # Env: LOOM_API_KEY (writer; upload mode), SCIP_GO, PYTHON, GOFLAGS, MODULES_FILE
 # (a NUL-separated list of module dirs to run instead of every go.mod; e.g. the ones
@@ -134,7 +135,7 @@ run_module() {
   local args=(--index "$work/index.scip" --commit "$HEAD_SHA" --producer scip-go
     --path-prefix "$prefix" --source-root "$CHECKOUT")
   [[ "${EXCLUDE_GENERATED:-1}" == "1" ]] && args+=(--exclude-generated)
-  local window=0
+  local window=0 every=0
   if [[ "$BASE" == "--full" || -z "$BASE" ]]; then
     args+=(--full)
   else
@@ -144,16 +145,27 @@ run_module() {
     # prefix), so the delta tombstones what the window removed. The suffix matches in
     # upper or lower case, as compiler_tiers.owns_path reads it; the module's directory
     # exactly, whatever characters it holds.
-    local spec
+    local spec rc=0
     literal_pathspec spec "$prefix"
     (cd "$CHECKOUT" && window_files "$work" "$BASE" "$HEAD_SHA" "${prefix:+$spec/}*.[gG][oO]")
-    if [[ ! -s "$work/changed.txt" && ! -s "$work/deleted.txt" ]]; then
+    # A changed go.mod or go.sum can move any edge of the module (a dependency's version
+    # or API) with no Go file changed, and the worker runs the module for it: the module
+    # builds and its delta holds every document.
+    git -C "$CHECKOUT" diff --quiet --end-of-options "$BASE" "$HEAD_SHA" -- \
+      "${prefix:+$spec/}go.mod" "${prefix:+$spec/}go.sum" || rc=$?
+    if ((rc == 1)); then
+      every=1
+    elif ((rc != 0)); then
+      echo "$(dir_token "$dir"): git diff of its module files failed (exit $rc)" >&2
+      return 1
+    elif [[ ! -s "$work/changed.txt" && ! -s "$work/deleted.txt" ]]; then
       echo "skip $(dir_token "$dir") (no Go change in window)"
       return 0
     fi
-    args+=(--base "$BASE" --changed-files "$work/changed.txt" --deleted-files "$work/deleted.txt")
+    args+=(--base "$BASE" --deleted-files "$work/deleted.txt")
+    ((every)) || args+=(--changed-files "$work/changed.txt")
   fi
-  if ((window)) && [[ ! -s "$work/changed.txt" ]]; then
+  if ((window && !every)) && [[ ! -s "$work/changed.txt" ]]; then
     : >"$work/index.scip" # only deletions: an empty Index, no scip-go run
   elif ! (cd "$CHECKOUT/$dir" && go mod download >"$work/download.log" 2>&1); then
     echo "skip $(dir_token "$dir"): go mod download failed: $(tail -1 "$work/download.log")" >&2

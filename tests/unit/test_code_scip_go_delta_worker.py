@@ -925,6 +925,24 @@ async def test_a_retry_that_builds_its_module_ends_the_marks_of_its_base(
 
 
 @pytest.mark.asyncio
+async def test_a_retry_whose_build_fails_again_keeps_the_marks_of_its_base(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """A retry whose window reverted its Go changes but kept a changed `go.mod` or
+    `go.sum` builds the module (`run_go_monorepo_delta.sh`), so its build can fail again:
+    the marks it wrote from its base stand, and the module stays owed from that base."""
+    state = {
+        "git_head": "c" * 40,
+        "scip_commit_go": "c" * 40,
+        "scip_commit_go_retry": json.dumps({"svc": "a" * 40}),
+        "scip_stale:go:svc/old.go": f"unbuilt:{'a' * 40}",
+    }
+    await _marking_pass(monkeypatch, tmp_path, state, "broken", {"svc/old.go"})
+    assert _marks(state) == {"scip_stale:go:svc/old.go": f"unbuilt:{'a' * 40}"}
+    assert json.loads(state["scip_commit_go_retry"]) == {"svc": "a" * 40}
+
+
+@pytest.mark.asyncio
 async def test_a_pass_that_builds_every_module_marks_nothing(monkeypatch, tmp_path: Path) -> None:
     state = {"git_head": "c" * 40, "scip_commit_go": "b" * 40}
     repo, _ = await _marking_pass(monkeypatch, tmp_path, state, "ok", {"svc/old.go"})

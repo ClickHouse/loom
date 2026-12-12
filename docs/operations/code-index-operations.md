@@ -1643,7 +1643,9 @@ unreachable or held), so each changed Go file of that module that holds compiler
 (in a full run, each file of the module that does) is marked stale, as a skipped document
 is, and answers name it in `scip_stale_files`. The mark ends when a delta of the module
 applies the file, or when a later run from the same base builds the module (a retry,
-including one whose window reverted the change). An unreachable module that no failed or
+including one whose window reverted the change). A window that changes a module's own
+`go.mod` or `go.sum` builds the module and applies every file of it, even with no Go file
+changed, since a dependency's version can move any of its edges. An unreachable module that no failed or
 held module keeps owed is not retried, so once its dependency can be fetched, the files
 it left marked stay so until each changes again or a full run of the tier applies it.
 The next pass runs in full once the watermark is gone:
