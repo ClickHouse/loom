@@ -28,6 +28,7 @@ from server.memory.api.models_bulk import (
 from server.memory.api.models_crud import MemoryDeleteInput
 from server.memory.app.assistant_learnings import file_assistant_rules
 from server.memory.app.pipeline_state import PipelineStep, StepCallable, WorkflowState
+from server.memory.domain import memory_stage
 from server.memory.domain.decision_schema import CONSTRAINT_TAG
 from server.memory.domain.extracted_facts import (
     _disambiguate_key,
@@ -633,16 +634,11 @@ async def _step_drop_activity_narration(
     return state
 
 
-# The plugins tag every capture with the client that ran the session
-# (`source:claude-code`, `source:codex`, …); a trajectory replay carries its
-# own instructions. Only those transcripts are coding sessions.
-_CODING_SOURCES = ("source:claude-code", "source:codex", "source:cursor")
-
-
 def _is_session_capture(state: WorkflowState) -> bool:
     """A coding plugin's capture of a session's own turns (not a trajectory replay,
-    whose turns are tool actions read under their own instructions)."""
-    return any(str(t).lower().startswith(_CODING_SOURCES) for t in (state.extra_tags or []))
+    whose turns are tool actions read under their own instructions): the plugins tag
+    every capture with the client that ran the session (`memory_stage.CODING_SOURCES`)."""
+    return memory_stage.is_coding_capture(state.extra_tags or ())
 
 
 def _is_coding_capture(state: WorkflowState) -> bool:
