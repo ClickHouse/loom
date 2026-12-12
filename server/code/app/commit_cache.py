@@ -19,6 +19,7 @@ from functools import partial
 from typing import Any
 
 from server.code.store.index import CodeRepo
+from server.core.background import TaskSet
 from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 from server.settings import settings
@@ -29,10 +30,13 @@ _KIND = re.compile(r"[a-z][a-z0-9_]{0,31}")
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 # (org, namespace, key, commit): one entry of one kind
 type _Entry = tuple[str, str, str, str]
-# What a build answers: its payload's canonical JSON and the degradation notes it took.
-type _Built = tuple[str, list[degradations.Entry]]
-# The build of each entry in flight in this process
-_RUNNING: dict[_Entry, asyncio.Task[_Built]] = {}
+# What a fill answers: the payload's canonical JSON and the degradation notes its build
+# took, none for a payload read from the table.
+type _Filled = tuple[str, list[degradations.Entry]]
+# The fill (a table read, then a build on a miss) of each entry in flight in this process
+_RUNNING: dict[_Entry, asyncio.Task[_Filled]] = {}
+# The table writes of built payloads, which their callers do not wait for
+_TASKS = TaskSet()
 # One JSON text for a value whatever order its mappings were built in. Unescaped, it can
 # hold a lone surrogate (a label read from JSON), so it is hashed and measured with
 # `surrogatepass`; the store refuses such a row, which costs one rebuild.
@@ -74,40 +78,51 @@ class CommitCache:
     ) -> dict[str, Any] | None:
         """The payload stored for `parts` at `commit` (a full sha), a fresh object on every
         call; None on a miss, a failed read or a malformed commit."""
-        return await self._lookup((org, ns, self.key(parts), commit))
+        entry = (org, ns, self.key(parts), commit)
+        if (text := self._l1.get(entry)) is None:
+            text = await self._read(entry)
+        return None if text is None else _payload(text)
 
-    async def _lookup(self, entry: _Entry) -> dict[str, Any] | None:
+    async def _read(self, entry: _Entry) -> str | None:
+        """The table's text for `entry`, put in the process cache; None on a miss, a failed
+        read, a row that is no JSON object or a malformed commit."""
         org, ns, key, commit = entry
         if not _COMMIT.fullmatch(commit):
             return None
-        if (text := self._l1.get(entry)) is not None:
-            return _payload(text)
         try:
             text = await CodeRepo().commit_cache_row(org, ns, key, commit=commit)
         except Exception as e:  # noqa: BLE001 — a cache read never fails the build it saves
             logger.debug("commit cache %s: read failed: %s", self.kind, e)
             return None
-        if text is None or (payload := _payload(text)) is None:
+        if text is None or _payload(text) is None:
             return None
         self._l1.put(entry, text)
-        return payload
+        return text
 
     async def put(
         self, org: str, ns: str, parts: Mapping[str, Any], *, commit: str, payload: dict[str, Any]
     ) -> None:
         """Store `payload` for `parts` at `commit` in both levels; a payload over
         `code_search_memo_max_payload_bytes` stays in the process cache only."""
-        await self._store((org, ns, self.key(parts), commit), canonical_json(payload))
+        entry = (org, ns, self.key(parts), commit)
+        text = canonical_json(payload)
+        if self._keep(entry, text):
+            await self._write(entry, text)
 
-    async def _store(self, entry: _Entry, text: str) -> None:
-        org, ns, key, commit = entry
-        if not _COMMIT.fullmatch(commit):
-            return
+    def _keep(self, entry: _Entry, text: str) -> bool:
+        """Put `text` in the process cache; True when the table takes it too. A malformed
+        commit is kept nowhere, a payload over the cap in the process cache only."""
+        if not _COMMIT.fullmatch(entry[3]):
+            return False
         self._l1.put(entry, text)
         cap = settings.code_search_memo_max_payload_bytes
         if cap and (size := len(text.encode("utf-8", "surrogatepass"))) > cap:
             logger.debug("commit cache %s: %d bytes kept in process only", self.kind, size)
-            return
+            return False
+        return True
+
+    async def _write(self, entry: _Entry, text: str) -> None:
+        org, ns, key, commit = entry
         try:
             await CodeRepo().insert_commit_cache_row(
                 org, ns, key, commit=commit, kind=self.kind, payload=text
@@ -125,42 +140,46 @@ class CommitCache:
         build: Callable[[], Awaitable[dict[str, Any]]],
     ) -> dict[str, Any]:
         """The stored payload, else `build()`'s, as a fresh object parsed from its canonical
-        JSON on either path, so a built answer has the shape a stored one has. Concurrent
-        misses of one entry in this process share one build, which a caller's cancellation
-        does not stop, and a call that arrives while it runs joins it without a read; a
-        failed build raises in each of them, and the next call builds again. The build is
+        JSON on either path, so a built answer has the shape a stored one has. Past the
+        process cache, concurrent calls for one entry in this process share one fill: one
+        table read and, on a miss, one build, which a caller's cancellation does not stop.
+        A failed build raises in each of them, and the next call builds again. The build is
         stored only when it noted no degradation and called no `degradations.unkeepable()`
-        (as a build whose graph stamp moved does), and each caller's response lists its
-        notes."""
-        flight = (org, ns, self.key(parts), commit)
-        if (task := _RUNNING.get(flight)) is None:
-            if (hit := await self._lookup(flight)) is not None:
-                return hit
-            # The lookup awaited, so another caller may have started the build meanwhile.
-            if (task := _RUNNING.get(flight)) is None:
-                task = asyncio.create_task(
-                    self._build(flight, build), name=f"code.commit.{self.kind}"
-                )
-                _RUNNING[flight] = task
-                task.add_done_callback(partial(_finished, flight))
+        (as a build whose graph stamp moved does), each caller's response lists its notes,
+        and its table write runs in the background."""
+        entry = (org, ns, self.key(parts), commit)
+        if (text := self._l1.get(entry)) is None:
+            text = await self._join(entry, build)
+        payload: dict[str, Any] = json.loads(text)
+        return payload
+
+    async def _join(self, entry: _Entry, build: Callable[[], Awaitable[dict[str, Any]]]) -> str:
+        """The text of the entry's fill in flight, else of one this call starts. It is
+        registered before the first await, so a concurrent call joins it instead of
+        starting a fill of its own."""
+        if (task := _RUNNING.get(entry)) is None:
+            task = asyncio.create_task(self._fill(entry, build), name=f"code.commit.{self.kind}")
+            _RUNNING[entry] = task
+            task.add_done_callback(partial(_finished, entry))
         text, noted = await asyncio.shield(task)
         degradations.restore(noted)
-        built: dict[str, Any] = json.loads(text)
-        return built
+        return text
 
-    async def _build(self, entry: _Entry, build: Callable[[], Awaitable[dict[str, Any]]]) -> _Built:
+    async def _fill(self, entry: _Entry, build: Callable[[], Awaitable[dict[str, Any]]]) -> _Filled:
+        if (text := await self._read(entry)) is not None:
+            return text, []
         with degradations.scoped() as noted:
             text = canonical_json(await build())
             kept = degradations.keepable()
-        if kept:
-            await self._store(entry, text)
+        if kept and self._keep(entry, text):
+            _TASKS.spawn(self._write(entry, text), name=f"code.commit.{self.kind}.put")
         return text, noted
 
 
-def _finished(flight: _Entry, task: asyncio.Task[_Built]) -> None:
-    """Forget a finished build. Its failure is each waiter's; reading it here keeps a build
+def _finished(entry: _Entry, task: asyncio.Task[_Filled]) -> None:
+    """Forget a finished fill. Its failure is each waiter's; reading it here keeps a fill
     every waiter left from being logged as a failure nobody retrieved."""
-    _RUNNING.pop(flight, None)
+    _RUNNING.pop(entry, None)
     if not task.cancelled():
         task.exception()
 

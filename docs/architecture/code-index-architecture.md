@@ -852,11 +852,12 @@ work again, on any replica.
   canonical JSON, whether the call built it or found it stored, so a datetime arrives as
   its string and a tuple as a list on both paths.
 - **Failure.** A failed read or write of the table costs one rebuild, never the request.
-  Concurrent misses of one entry in a process share one build (`get_or_build`), which a
-  caller's cancellation does not stop, and a call that arrives while it runs joins it
-  without reading either level. A build that noted a degradation, or called
-  `degradations.unkeepable()` because the index moved under it, is served with its notes
-  to every caller that waited for it and is not stored.
+  Concurrent calls in a process that miss its cache for one entry share one table read
+  and, on a miss, one build (`get_or_build`), which a caller's cancellation does not
+  stop. The build's table write runs in the background, so no caller waits for it. A
+  build that noted a degradation, or called `degradations.unkeepable()` because the index
+  moved under it, is served with its notes to every caller that waited for it and is not
+  stored.
 - **Graph stamp.** Graph rows change while `git_head` stays put: a compiler tier lands, or
   a repair rewrites the name table. `graph_stamp(state)`
   (`server/code/domain/index/graph_stamp.py`) digests the index state rows the graph

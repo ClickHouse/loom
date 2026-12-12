@@ -1,5 +1,5 @@
 """The coding-agent clients Loom attributes code calls to, and the six that run a code
-hook. Pure: install output, doctor, the report's notes and the docs table read it."""
+hook. Pure."""
 
 from __future__ import annotations
 
@@ -35,9 +35,8 @@ class HookClient:
 
     @property
     def install_hint(self) -> str:
-        """How this client gets its code hook, for the report's notes: the Claude Code and
-        Codex hooks ship with the plugin, so `loom install` (MCP only for them) is the wrong
-        advice."""
+        """How this client gets its code hook: the Claude Code and Codex hooks ship with the
+        plugin, so `loom install` (MCP only for them) is the wrong advice."""
         if self.id in PLUGIN_HOOK_CLIENTS:
             return "install or enable the Loom plugin; LOOM_SHUNT_REPORT=off also stops hook events"
         return f"loom install --client {self.id}"

@@ -1,6 +1,6 @@
-"""Who made a code call and from where: the session, client, actor and origin a code
-trace row, an outcome row and a hook event carry. Read from the request's declared
-invocation values and its token, never from a body field that names the actor."""
+"""Who made a code call and from where: its session, client, actor and origin, read from
+the request's declared invocation values and its token, never from a body field that
+names the actor."""
 
 from __future__ import annotations
 

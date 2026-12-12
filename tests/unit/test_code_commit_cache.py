@@ -1,10 +1,12 @@
 """The per-commit payload cache of the code ops (`server/code/app/commit_cache.py`): the
-caller's process cache first, then `loom.code_commit_cache`, one build per entry at a time."""
+caller's process cache first, then `loom.code_commit_cache`, one read and one build per
+entry at a time."""
 
 from __future__ import annotations
 
 import asyncio
 import re
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -28,7 +30,8 @@ OTHER = "b" * 40
 
 
 class _Store:
-    """The two statements CommitCache sends, recorded."""
+    """The two statements CommitCache sends, recorded. A read answers what the table held
+    when it was sent and suspends before it answers, as a round trip does."""
 
     def __init__(self) -> None:
         self.rows: dict[tuple[str, str, str, str], str] = {}
@@ -36,16 +39,23 @@ class _Store:
         self.inserts: list[dict[str, Any]] = []
         self.read_error: Exception | None = None
         self.write_error: Exception | None = None
+        self.stall: asyncio.Event | None = None  # the next read answers once it is set
+        self.write_gate: asyncio.Event | None = None  # every write waits for it
 
     async def commit_cache_row(self, org: str, ns: str, key: str, *, commit: str) -> str | None:
         self.reads.append((org, ns, key, commit))
         if self.read_error is not None:
             raise self.read_error
-        return self.rows.get((org, ns, key, commit))
+        text = self.rows.get((org, ns, key, commit))
+        stall, self.stall = self.stall, None
+        await (stall.wait() if stall is not None else asyncio.sleep(0))
+        return text
 
     async def insert_commit_cache_row(
         self, org: str, ns: str, key: str, *, commit: str, kind: str, payload: str
     ) -> None:
+        if self.write_gate is not None:
+            await self.write_gate.wait()
         if self.write_error is not None:
             raise self.write_error
         payload.encode()  # as the driver does: a lone surrogate raises
@@ -56,10 +66,18 @@ class _Store:
 
 
 @pytest.fixture
-def store(monkeypatch) -> _Store:
+async def store(monkeypatch) -> AsyncIterator[_Store]:
     stub = _Store()
     monkeypatch.setattr(cc, "CodeRepo", lambda: stub)
-    return stub
+    yield stub
+    if stub.write_gate is not None:
+        stub.write_gate.set()
+    await _written()
+
+
+async def _written() -> None:
+    """Wait for the table writes the builds left running."""
+    await asyncio.gather(*cc._TASKS)
 
 
 def _l1(kind: str = "diagram") -> TtlCache[tuple[str, str, str, str], str]:
@@ -156,6 +174,13 @@ async def test_an_l2_write_failure_keeps_the_process_entry(store):
     await cache.put("acme", "repo", {"x": 1}, commit=SHA, payload={"v": 1})
     assert await cache.get("acme", "repo", {"x": 1}, commit=SHA) == {"v": 1}
 
+    async def build() -> dict[str, Any]:
+        return {"v": 2}
+
+    assert await cache.get_or_build("acme", "repo", {"x": 2}, commit=SHA, build=build) == {"v": 2}
+    await _written()  # the build's failed write raises nowhere
+    assert await cache.get("acme", "repo", {"x": 2}, commit=SHA) == {"v": 2}
+
 
 async def test_a_payload_over_the_cap_stays_in_the_process_cache(store, monkeypatch):
     monkeypatch.setattr(settings, "code_search_memo_max_payload_bytes", 64)
@@ -184,6 +209,7 @@ async def test_a_lone_surrogate_in_a_part_or_a_payload_raises_nowhere(store, mon
     got = await cache.get_or_build("acme", "repo", {"x": 1}, commit=SHA, build=build)
     assert got == {"label": "\ud800"}
     await cache.put("acme", "repo", {"x": 2}, commit=SHA, payload={"label": "\ud800"})
+    await _written()
     assert store.inserts == []
     assert await cache.get("acme", "repo", {"x": 2}, commit=SHA) == {"label": "\ud800"}
 
@@ -237,15 +263,62 @@ async def test_concurrent_misses_of_one_entry_share_one_build(store):
         *(cache.get_or_build("acme", "repo", {"x": 1}, commit=SHA, build=build) for _ in range(10))
     )
     assert runs == 1
-    assert len(store.reads) == 1, "a caller that arrives during the build joins it unread"
+    assert len(store.reads) == 1, "the callers share one table read"
     assert got == [{"rows": [1]}] * 10
     assert len({id(g) for g in got}) == 10, "each caller gets its own copy"
+    await _written()
     assert len(store.inserts) == 1
     assert cc._RUNNING == {}
     assert await cache.get_or_build("acme", "repo", {"x": 1}, commit=SHA, build=build) == {
         "rows": [1]
     }
     assert runs == 1, "a later call is served by the cache"
+
+
+async def test_a_call_during_a_pending_read_joins_it_and_the_entry_is_built_once(store):
+    # A slow read that misses must not leave room for a second call to read, build and
+    # finish meanwhile, and then for the first call to build the entry again.
+    cache = _cache()
+    stall = store.stall = asyncio.Event()
+    runs = 0
+
+    async def build() -> dict[str, Any]:
+        nonlocal runs
+        runs += 1
+        return {"rows": [1]}
+
+    def call() -> asyncio.Task[dict[str, Any]]:
+        return asyncio.create_task(
+            cache.get_or_build("acme", "repo", {"x": 1}, commit=SHA, build=build)
+        )
+
+    first = call()
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert len(store.reads) == 1, "the first call's read is pending"
+    second = call()
+    for _ in range(5):
+        await asyncio.sleep(0)
+    stall.set()
+    assert await first == await second == {"rows": [1]}
+    assert runs == 1
+    assert len(store.reads) == 1
+
+
+async def test_a_built_reply_does_not_wait_for_its_table_write(store):
+    cache = _cache()
+    gate = store.write_gate = asyncio.Event()
+
+    async def build() -> dict[str, Any]:
+        return {"v": 1}
+
+    got = cache.get_or_build("acme", "repo", {"x": 1}, commit=SHA, build=build)
+    assert await asyncio.wait_for(got, timeout=1) == {"v": 1}
+    assert store.inserts == [], "the write is still pending"
+    assert await cache.get("acme", "repo", {"x": 1}, commit=SHA) == {"v": 1}
+    gate.set()
+    await _written()
+    assert len(store.inserts) == 1
 
 
 async def test_a_built_answer_has_the_shape_a_stored_one_has(store):
@@ -315,6 +388,7 @@ async def test_a_cancelled_waiter_does_not_cancel_the_build(store):
     release.set()
     assert await second == {"v": 1}
     assert runs == 1
+    await _written()
     assert len(store.inserts) == 1
 
 
