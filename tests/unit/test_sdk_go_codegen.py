@@ -213,5 +213,8 @@ def test_a_uint64_that_also_takes_a_decimal_string_stays_uint64_in_go() -> None:
 
     # JavaScript sends a report's target version as a string; Go's uint64 holds it exactly.
     assert field("KnowledgeReportsSubmitInput", "TargetVersion") == "*uint64"
+    # A hit of a report's search takes and serves a version over the same range.
+    assert field("KnowledgeReportSearchHit", "Version") == "*uint64"
+    assert field("KnowledgeReportSearchHitServed", "Version") == "*uint64"
     # A number-or-string field without the UInt64 mark keeps the raw JSON.
     assert field("MemoryDeleteVersionInput", "Version") == "json.RawMessage"

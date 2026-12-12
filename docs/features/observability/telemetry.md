@@ -557,6 +557,7 @@ These catch a search that is fast and wrong, which HTTP metrics cannot see.
 | `loom.search.bm25_stats_failures`       | counter   | BM25 corpus-statistics reads that failed open (the lexical leg ran unweighted), by plane and error    |
 | `loom.knowledge.lexical_tie_group`      | counter   | ranked lexical pages of `knowledge.search`, by `resolution`: how ties at the page's cut were ordered  |
 | `loom.memory.search.enumeration_shaped` | counter   | searches phrased to enumerate stored records as a class; a signal, not a refusal                      |
+| `loom.memory.graph.support_rereads`     | counter   | hops and path frontiers read again with every pair tested for a live row, by `loom.operation`         |
 
 - `resolution` of `loom.knowledge.lexical_tie_group`: `none` (the page's cut split no
   group of chunks of one score), `rows` (the group's rows were read and ordered by exact

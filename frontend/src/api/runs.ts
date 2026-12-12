@@ -334,3 +334,118 @@ export async function getRevisionRuns(
     run_namespaces: item.runNamespaces,
   });
 }
+
+/** The run-row fields a comparison filters on: each lists exact values, and an empty list
+ *  takes any. An empty string in a list takes the runs that recorded none. */
+export interface CompareRevisionsTaskSet {
+  agent: string[];
+  environment: string[];
+  model: string[];
+  consumer: string[];
+}
+
+/** The values of one run field on one side: up to ten with the runs of each, the most
+ *  frequent first, and `other`, the runs that hold any other value. */
+export interface CompareRevisionsValues {
+  top: { value: string; runs: number }[];
+  other: number;
+}
+
+/** One side of a comparison: the runs that were served its revision and not the other.
+ *  Wire shapes mirror server/tasks/api/models_revision.py. Every figure is the server's. */
+export interface CompareRevisionsSide {
+  versions: string[];
+  runs: number;
+  // Under exactly `pass`, `fail` and `ungraded`.
+  grades: Record<string, number>;
+  // Null when no run of the side is graded, as is the interval.
+  pass_share: number | null;
+  pass_share_interval: { low: number; high: number } | null;
+  // Null for a document and a skill.
+  reported: number | null;
+  retrieved_only: number | null;
+  reliance_unknown: number | null;
+  // Null when no run of the side holds a duration.
+  duration_ms_p50: number | null;
+  duration_ms_p90: number | null;
+  runs_without_duration: number;
+  values: Record<keyof CompareRevisionsTaskSet, CompareRevisionsValues>;
+  runs_examined: number;
+  runs_elsewhere: number;
+  runs_ambiguous: number;
+  session_runs: number;
+  // `agent_execution_usd` is null when no run of the side has a known cost.
+  cost: { agent_execution_usd: number | null; turns: number; runs_with_cost: number; runs_cost_unknown: number };
+}
+
+/** The result sets one suite revision holds for one side's content, with the newest set's cases. */
+export interface CompareRevisionsSuiteCounts {
+  sets: number;
+  passed: number;
+  failed: number;
+  unavailable: number;
+}
+
+export interface CompareRevisionsSuite {
+  suite: string;
+  revision: number;
+  // Null when the suite revision holds no set for that side's content.
+  baseline: CompareRevisionsSuiteCounts | null;
+  compared: CompareRevisionsSuiteCounts | null;
+}
+
+export interface CompareRevisionsResponse {
+  // False when the record holds no read of one of the two versions: both sides are null.
+  found: boolean;
+  kind: string;
+  key: string;
+  since: string;
+  until: string;
+  baseline: CompareRevisionsSide | null;
+  compared: CompareRevisionsSide | null;
+  // `baseline`, `compared` or both; empty when found.
+  missing: string[];
+  truncated: boolean;
+  served_both: number;
+  outside_task_set: number;
+  // The task-set fields whose values differ between the sides.
+  differs: string[];
+  cost_not_included: string[];
+  shared_preparation: string;
+  // Null unless the caller administers the namespace and the item is a memory.
+  suites: CompareRevisionsSuite[] | null;
+  suites_note: string;
+  suites_truncated: boolean;
+  statement: string;
+  note: string;
+}
+
+/** Two revisions of one item compared by the runs each was served between `since` and
+ *  `until`, from the run rows of the item's namespace and of `runNamespaces`, inside
+ *  `taskSet`. `baseline` and `compared` are one version of each revision, as decimal text. */
+export async function compareRevisions(
+  id: { org: string; namespace: string },
+  body: {
+    kind: RevisionRunsKind;
+    key: string;
+    baseline: string;
+    compared: string;
+    taskSet: CompareRevisionsTaskSet;
+    runNamespaces: readonly string[];
+    since: string;
+    until: string;
+  },
+): Promise<CompareRevisionsResponse> {
+  return post<CompareRevisionsResponse>("/v1/run.compare_revisions", {
+    org: id.org,
+    namespace: id.namespace,
+    kind: body.kind,
+    key: body.key,
+    baseline: body.baseline,
+    compared: body.compared,
+    task_set: body.taskSet,
+    run_namespaces: body.runNamespaces,
+    since: body.since,
+    until: body.until,
+  });
+}

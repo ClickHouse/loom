@@ -485,7 +485,7 @@
         "kind": "extension",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "skill_stage"
+        "needs": "--stage skill"
       },
       "stewardship": {
         "kind": "extension",

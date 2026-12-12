@@ -40,6 +40,7 @@ export type View =
   | "tasks"
   | "setup"
   | "connected-accounts"
+  | "worker-connect"
   | "admin:review_queue"
   | "admin:health"
   | "admin:guardrails"
@@ -68,6 +69,7 @@ export const ALL_VIEWS: View[] = [
   "tasks",
   "setup",
   "connected-accounts",
+  "worker-connect",
   "admin:review_queue",
   "admin:health",
   "admin:guardrails",
@@ -91,6 +93,8 @@ const CANONICAL_PATH: Partial<Record<View, string>> = {
   browse: "spaces",
   setup: "settings",
   "connected-accounts": "settings/connected-accounts",
+  // Where a source worker profile's authorization server sends the browser back.
+  "worker-connect": "worker-connect/callback",
 };
 
 /** View → URL path segment, e.g. "admin:health" → "admin/health". */
@@ -140,13 +144,16 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // their replays.
   memories: ["memory"],
   // The Library also carries the place it shows (`?collection=`, or `?place=all`),
-  // whether its Sources section is open (`?sources=open`), the list's date range (`from`,
-  // `to`) and the filter row of its passage search (the `passage_` keys).
+  // whether its Sources section is open (`?sources=open`), how a connection of the person's
+  // own worker account ended (`?worker_account=`, which the section says once and drops),
+  // the list's date range (`from`, `to`) and the filter row of its passage search (the
+  // `passage_` keys).
   knowledge: [
     "doc",
     "collection",
     "place",
     "sources",
+    "worker_account",
     "from",
     "to",
     "passage_from",
@@ -343,8 +350,10 @@ export const SWITCH_CLEARS = [
   "candidate",
   // A disputed name is one namespace's.
   "term",
-  // The Library's open Sources section lists one namespace's sources.
+  // The Library's open Sources section lists one namespace's sources, and how a connection
+  // of a worker account ended is about one namespace's collection.
   "sources",
+  "worker_account",
   ...HANDOFF_QUERY_KEYS,
 ];
 // A collection is the org's, not a namespace's: an entry made in another namespace keeps it,
