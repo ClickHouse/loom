@@ -51,6 +51,7 @@ CACHE_NAMES = frozenset(
         "auth.device_polls",
         "auth.ended",
         "auth.grants",
+        "auth.inheriting_tokens",
         "auth.org_values",
         "auth.personal_namespace",
         "auth.sa_creators",

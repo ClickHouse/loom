@@ -12,8 +12,11 @@ import pytest
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.domain.conversations import LISTED_MARGIN_CHARS, THREAD_EXCERPT_CHARS
 from server.knowledge.store import conversations as conversation_repo
+from tests.unit.session_reach_fakes import everyone
 
 _AT = datetime(2026, 6, 1, 9, 0)
+
+REACH = everyone("ns")
 
 
 class StubCH:
@@ -34,7 +37,7 @@ class StubCH:
 async def test_substring_search_spans_every_agent_on_a_wildcard() -> None:
     ch = StubCH()
     await conversation_repo.search_substring(
-        "o", ["ns"], "bot", "deploy", scope=WHOLE_NAMESPACE, ch=ch
+        "o", ["ns"], "bot", "deploy", scope=WHOLE_NAMESPACE, reach=REACH, ch=ch
     )
     sql, params = ch.calls[-1]
     assert "agent = {agent:String}" in sql
@@ -42,7 +45,7 @@ async def test_substring_search_spans_every_agent_on_a_wildcard() -> None:
 
     for star in ("*", "-"):
         await conversation_repo.search_substring(
-            "o", ["ns"], star, "deploy", scope=WHOLE_NAMESPACE, ch=ch
+            "o", ["ns"], star, "deploy", scope=WHOLE_NAMESPACE, reach=REACH, ch=ch
         )
         sql, params = ch.calls[-1]
         assert "agent = {agent:String}" not in sql
@@ -53,8 +56,12 @@ async def test_substring_search_spans_every_agent_on_a_wildcard() -> None:
 async def test_thread_reads_drop_the_agent_filter_for_any_agent() -> None:
     reads = (
         lambda agent, ch: conversation_repo.fetch_thread("o", "ns", agent, "t-1", ch=ch),
-        lambda agent, ch: conversation_repo.count_thread_msgs("o", "ns", agent, "t-1", ch=ch),
-        lambda agent, ch: conversation_repo.list_thread("o", "ns", agent, "t-1", ch=ch),
+        lambda agent, ch: conversation_repo.count_thread_msgs(
+            "o", "ns", agent, "t-1", reach=REACH, ch=ch
+        ),
+        lambda agent, ch: conversation_repo.list_thread(
+            "o", "ns", agent, "t-1", reach=REACH, ch=ch
+        ),
     )
     for read in reads:
         ch = StubCH()
@@ -74,7 +81,7 @@ async def test_thread_reads_drop_the_agent_filter_for_any_agent() -> None:
 async def test_a_thread_counts_each_turn_once() -> None:
     # Two agents logging the same turn store one content-hashed msg_id twice.
     ch = StubCH()
-    await conversation_repo.count_thread_msgs("o", "ns", None, "t-1", ch=ch)
+    await conversation_repo.count_thread_msgs("o", "ns", None, "t-1", reach=REACH, ch=ch)
     sql, _ = ch.calls[-1]
     # A turn is its id and its content: msg_id is unique per agent only, and a client may
     # number its own turns, so two agents' different turns can share one.
@@ -84,12 +91,12 @@ async def test_a_thread_counts_each_turn_once() -> None:
 @pytest.mark.asyncio
 async def test_a_thread_read_across_agents_returns_a_shared_turn_once() -> None:
     ch = StubCH()
-    await conversation_repo.list_thread("o", "ns", None, "t-1", ch=ch)
+    await conversation_repo.list_thread("o", "ns", None, "t-1", reach=REACH, ch=ch)
     sql, _ = ch.calls[-1]
     assert "LIMIT 1 BY msg_id, cityHash64(content)" in sql
 
     # One agent never logs a msg_id twice (conversation.append checks), so its read needs no collapse.
-    await conversation_repo.list_thread("o", "ns", "bot", "t-1", ch=ch)
+    await conversation_repo.list_thread("o", "ns", "bot", "t-1", reach=REACH, ch=ch)
     sql, _ = ch.calls[-1]
     assert "LIMIT 1 BY" not in sql
 
@@ -102,7 +109,7 @@ async def test_a_paged_read_across_agents_collapses_before_the_cursor() -> None:
 
     ch = StubCH()
     await conversation_repo.list_thread(
-        "o", "ns", None, "t-1", after=(datetime(2026, 6, 1, 9, 0), "m1"), ch=ch
+        "o", "ns", None, "t-1", after=(datetime(2026, 6, 1, 9, 0), "m1"), reach=REACH, ch=ch
     )
     sql, _ = ch.calls[-1]
     inner, _, outer = sql.partition("LIMIT 1 BY msg_id, cityHash64(content)")
@@ -241,7 +248,7 @@ async def test_a_read_across_agents_orders_two_turns_that_tie_on_time_and_id() -
     # Two agents' different turns can share a client-chosen msg_id and a millisecond: the
     # content hash breaks the tie, so offsets and page order are stable.
     ch = StubCH()
-    await conversation_repo.list_thread("o", "ns", None, "t-1", ch=ch)
+    await conversation_repo.list_thread("o", "ns", None, "t-1", reach=REACH, ch=ch)
     sql, _ = ch.calls[-1]
     assert sql.count("ORDER BY ts ASC, msg_id ASC, cityHash64(content) ASC") == 2
 
@@ -275,7 +282,7 @@ async def test_a_paged_read_for_one_agent_is_one_statement() -> None:
 
     ch = StubCH()
     await conversation_repo.list_thread(
-        "o", "ns", "bot", "t-1", after=(datetime(2026, 6, 1, 9, 0), "m1"), ch=ch
+        "o", "ns", "bot", "t-1", after=(datetime(2026, 6, 1, 9, 0), "m1"), reach=REACH, ch=ch
     )
     sql, params = ch.calls[-1]
     assert sql.count("WHERE") == 1
@@ -287,7 +294,7 @@ async def test_a_paged_read_for_one_agent_is_one_statement() -> None:
 async def test_one_agents_count_is_the_rows_its_list_pages_through() -> None:
     # A named agent's list does not collapse copies, so its count does not either.
     ch = StubCH()
-    await conversation_repo.count_thread_msgs("o", "ns", "bot", "t-1", ch=ch)
+    await conversation_repo.count_thread_msgs("o", "ns", "bot", "t-1", reach=REACH, ch=ch)
     sql, _ = ch.calls[-1]
     assert "count() AS n" in sql
 
@@ -298,7 +305,7 @@ async def test_a_substring_search_across_agents_collapses_before_its_limit() -> 
     # than match; the turn key is the full text, as the thread read's.
     ch = StubCH()
     await conversation_repo.search_substring(
-        "o", ["ns"], "*", "deploy", limit=5, scope=WHOLE_NAMESPACE, ch=ch
+        "o", ["ns"], "*", "deploy", limit=5, scope=WHOLE_NAMESPACE, reach=REACH, ch=ch
     )
     sql, _ = ch.calls[-1]
     assert sql.index("LIMIT 1 BY namespace, thread_id, msg_id, cityHash64(content)") < sql.index(
@@ -306,7 +313,7 @@ async def test_a_substring_search_across_agents_collapses_before_its_limit() -> 
     )
 
     await conversation_repo.search_substring(
-        "o", ["ns"], "bot", "deploy", limit=5, scope=WHOLE_NAMESPACE, ch=ch
+        "o", ["ns"], "bot", "deploy", limit=5, scope=WHOLE_NAMESPACE, reach=REACH, ch=ch
     )
     sql, _ = ch.calls[-1]
     assert "LIMIT 1 BY" not in sql
@@ -318,7 +325,7 @@ async def test_a_substring_hit_names_a_shared_turns_first_copy() -> None:
     # same copy: the collapse runs oldest first, the page newest first.
     ch = StubCH()
     await conversation_repo.search_substring(
-        "o", ["ns"], "*", "deploy", limit=5, scope=WHOLE_NAMESPACE, ch=ch
+        "o", ["ns"], "*", "deploy", limit=5, scope=WHOLE_NAMESPACE, reach=REACH, ch=ch
     )
     sql, _ = ch.calls[-1]
     inner, _, outer = sql.partition("LIMIT 1 BY")
@@ -331,11 +338,11 @@ async def test_a_shared_turns_first_copy_is_the_same_row_on_every_read() -> None
     # Two agents can log a turn in one millisecond: the agent breaks that tie, so the copy a
     # read keeps does not depend on which part ClickHouse delivers first.
     ch = StubCH()
-    await conversation_repo.list_thread("o", "ns", None, "t-1", ch=ch)
+    await conversation_repo.list_thread("o", "ns", None, "t-1", reach=REACH, ch=ch)
     inner = ch.calls[-1][0].partition("LIMIT 1 BY")[0]
     assert "ORDER BY ts ASC, msg_id ASC, cityHash64(content) ASC, agent ASC" in inner
     await conversation_repo.search_substring(
-        "o", ["ns"], "*", "deploy", limit=5, scope=WHOLE_NAMESPACE, ch=ch
+        "o", ["ns"], "*", "deploy", limit=5, scope=WHOLE_NAMESPACE, reach=REACH, ch=ch
     )
     inner = ch.calls[-1][0].partition("LIMIT 1 BY")[0]
     assert "ORDER BY ts ASC, agent ASC" in inner

@@ -86,6 +86,13 @@ its caller names the same person as the delegated creator; an answer's child los
 Mirrored source registration remains unavailable while the document-access and session
 protections are incomplete ([document sources](document-sources.md#who-may-read)).
 
+The same rule names the person behind a credential for raw sessions
+(`server/auth/own_namespace.py`, `person_behind`): a sign-in, a personal token, or a root
+token that is not a service account and acts for nobody else (`loom mint-token --subject
+<email> --user-token`). A general service-account token (a Standard or capture dashboard
+token, `loom mint-token` without `--user-token`), an admin-minted token and every child
+token name nobody, so each is its own writer ([session reach](#session-reach)).
+
 **Signing keys.** `LOOM_JWT_SECRET` is the root secret: it signs as kid `default` and
 seals the private half of every other key in `loom.signing_keys`, so a database reader
 without it cannot mint tokens. Every process loads the keyring at boot and every
@@ -604,6 +611,49 @@ namespace reads the writing agent, the sampled key, the fact reported as harmful
 middle entity of a path, through the body the suite sends as another tenant, so an empty
 answer never passes. `curator.` is a covered group: `curator.status` needs the admin role,
 so it is not a read-only op, and the group is what brings it into the walk.
+
+### Session reach
+
+Every raw turn records its writer: a `loom.conversations` row, its `loom.conversation_embeddings`
+row and a `loom.memory_evidence` row carry `writer`, set to `session_owner()`
+(`server/memory/app/provenance.py`). That is `human:<subject>` for the person behind the
+credential (`person_behind`), else the token's own actor (`process:sa:...`). A deferred
+extraction stores the owner when it is queued and stamps it on replay. A row with no writer
+(`''`, written before writers were recorded or by the previous build) is nobody's.
+
+`conversation.search`, `conversation.get`, `conversation.list` and `memory.recall` read inside
+the caller's session reach (`server/knowledge/app/session_reach.py`):
+
+- In a namespace that is the caller's own, or whose Record conversations switch is on, the
+  caller reads every session.
+- Elsewhere the caller reads only turns whose `writer` is in its writer list, and never a turn
+  with no writer.
+- A turn older than its namespace's retention window (the namespace's days, else the org's,
+  else the deployment's) is left out of search before the sweep removes it.
+
+The writer list is `session_owner()` alone for a token, so a token never reads its creator's
+or a sibling token's sessions. For a person it adds the unrevoked tokens the person made that
+read through the person's grants (`inherit_creator_grants`), read from
+`loom.service_accounts` and cached for the revocation refresh interval. Those tokens already
+read whatever the person reads. A registry that cannot be read leaves the person alone in the
+list, which shows fewer sessions, never more. A namespace directory that cannot be read
+refuses the read with 503.
+
+**Own.** `caller_owns` (`server/auth/own_namespace.py`) decides whether a namespace is the
+caller's own. It is own when the person behind the credential is its `owner_email` and the
+namespace is a personal one (`personal-`, `u-`, `col-me-`) or is named after its owner (self
+sign-up and single sign-on accounts, a claimed agent sign-up). An agent sign-up's own service
+account owns its namespace. With sign-in off every namespace is own. A registry that cannot be
+read is not own. `namespace.get` answers `own`, and `own_with_personal_token` when the
+namespace is not own but the person who made this token, or whom a default `loom mint-token`
+token names, owns it: a "My coding agent" token would be own there. It grants nothing.
+`server.identity.app.namespace.namespace_is_own` reads the directory row for a caller that
+holds only the name.
+
+**Why not the `creator` claim.** Every delegated token carries `creator`, including an org
+admin's shared CI token and a narrow token a person hands to a tool. Reading as the creator
+would give each of them the creator's private sessions. The signed `reads_as_creator` claim
+is the one statement that a token is the person.
 
 ### Authority kept past a request
 

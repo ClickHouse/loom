@@ -21742,6 +21742,8 @@ impl ConversationSearchSavedMessagesInput {
 pub struct ConversationSetLoggingOutput {
     pub namespace: String,
     pub enabled: bool,
+    #[serde(default = "default_conversation_set_logging_output_set_at")]
+    pub set_at: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -58755,6 +58757,14 @@ pub struct NamespaceGetOutput {
     pub active: Option<bool>,
     #[serde(default = "default_namespace_get_output_conversation_logging_enabled")]
     pub conversation_logging_enabled: Option<bool>,
+    #[serde(default = "default_namespace_get_output_conversation_logging_set_at")]
+    pub conversation_logging_set_at: Integer,
+    #[serde(default = "default_namespace_get_output_logging_never_set")]
+    pub logging_never_set: bool,
+    #[serde(default = "default_namespace_get_output_own")]
+    pub own: bool,
+    #[serde(default = "default_namespace_get_output_own_with_personal_token")]
+    pub own_with_personal_token: bool,
     #[serde(default = "default_namespace_get_output_capture_generation_io")]
     pub capture_generation_io: Option<bool>,
     #[serde(default = "default_namespace_get_output_coverage_sweep")]
@@ -81766,6 +81776,9 @@ fn default_conversation_hit_namespace() -> String {
 fn default_conversation_search_output_namespaces_skipped() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_conversation_set_logging_output_set_at() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_conversation_unsave_message_output_removed() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -87025,6 +87038,18 @@ fn default_namespace_get_output_active() -> Option<bool> {
 }
 fn default_namespace_get_output_conversation_logging_enabled() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_get_output_conversation_logging_set_at() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_namespace_get_output_logging_never_set() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_namespace_get_output_own() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_namespace_get_output_own_with_personal_token() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_namespace_get_output_capture_generation_io() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")

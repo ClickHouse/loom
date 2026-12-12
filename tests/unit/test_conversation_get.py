@@ -12,6 +12,16 @@ from datetime import datetime
 
 import pytest
 
+from tests.unit.session_reach_fakes import no_directory_rows
+
+
+@pytest.fixture(autouse=True)
+def _no_namespace_directory(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Session reach reads the namespace directory; these tests have none."""
+    from server.knowledge.store import conversations as conversation_repo
+
+    monkeypatch.setattr(conversation_repo, "session_reach_rows", no_directory_rows)
+
 
 def _thread(
     *,
@@ -208,6 +218,7 @@ async def test_thread_found_with_messages_paginated(
         after=None,
         limit=500,
         order="asc",
+        reach=None,
         ch=None,
     ):
         captured["limit"] = limit

@@ -1,0 +1,129 @@
+"""Session reach against a server that enforces auth: in a shared namespace with recording
+off, each member reads only the sessions they wrote; with recording on, every session.
+
+Two people write a turn each while recording is on, then an admin turns it off. The
+second member's conversation search, thread read and `memory.recall` then hold no turn of
+the first member's, and the same reads find both once recording is on again (the positive
+control, so an empty answer cannot pass by accident)."""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+import httpx
+import pytest
+
+from tests.integration._eventually import wait_until
+from tests.integration._resources import unique_org
+
+
+def _post(base: str, token: str | None, op: str, body: dict[str, Any]) -> httpx.Response:
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    return httpx.post(f"{base}/v1/{op}", json=body, headers=headers, timeout=60)
+
+
+class _Team:
+    """A shared namespace, its admin and two members, each a person."""
+
+    def __init__(self, base: str) -> None:
+        from server.auth.jwt import mint_token
+
+        if _post(base, None, "namespace.list_mine", {}).status_code != 401:
+            pytest.skip("needs a server that enforces auth (LOOM_AUTH_REQUIRED=true)")
+        self.base = base
+        self.nonce = uuid.uuid4().hex[:10]
+        self.org, self.ns = unique_org("reach"), f"team-{self.nonce}"
+
+        def person(name: str, role: str) -> str:
+            return mint_token(
+                subject=f"{name}-{self.nonce}@example.com",
+                org=self.org,
+                namespaces=[self.ns],
+                roles=[role],
+                ttl_seconds=900,
+                is_service_account=False,
+            )
+
+        self.admin, self.ana, self.ben = (
+            person("admin", "admin"),
+            person("ana", "writer"),
+            (person("ben", "writer")),
+        )
+        self.ok(self.admin, "conversation.set_logging", {"enabled": True})
+
+    def ok(self, token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        r = _post(self.base, token, op, {"org": self.org, "namespace": self.ns, **body})
+        assert r.status_code == 200, (op, r.status_code, r.text[:300])
+        return dict(r.json())
+
+    def say(self, token: str, thread: str, text: str) -> None:
+        turn = {"agent": "a", "thread_id": thread, "role": "user", "content": text}
+        self.ok(token, "conversation.append", turn)
+        messages = [{"role": "user", "content": text}]
+        self.ok(
+            token,
+            "memory.set_from_messages",
+            {"agent": "a", "session_id": thread, "messages": messages},
+        )
+
+    def recording(self, on: bool) -> None:
+        self.ok(self.admin, "conversation.set_logging", {"enabled": on})
+
+    def threads_found(self, token: str) -> set[str]:
+        query = f"rollout window {self.nonce}"
+        hits = self.ok(token, "conversation.search", {"agent": "*", "query": query, "top_k": 20})
+        return {h["thread_id"] for h in hits["hits"]}
+
+    def messages(self, token: str, thread: str) -> int:
+        got = self.ok(
+            token, "conversation.get", {"agent": "*", "thread_id": thread, "include_messages": True}
+        )
+        return len(got.get("messages") or [])
+
+    def recalled(self, token: str) -> set[str]:
+        out = self.ok(token, "memory.recall", {"agent": "*", "query": f"rollout {self.nonce}"})
+        return {t["session_id"] for t in out["turns"]}
+
+
+@pytest.fixture
+def team(control_plane_url: str) -> _Team:
+    t = _Team(control_plane_url)
+    t.say(t.ana, f"ana-{t.nonce}", f"Ana's rollout window {t.nonce} is Tuesday")
+    t.say(t.ben, f"ben-{t.nonce}", f"Ben's rollout window {t.nonce} is Friday")
+    ana_thread, ben_thread = f"ana-{t.nonce}", f"ben-{t.nonce}"
+    wait_until(
+        lambda: t.threads_found(t.admin) >= {ana_thread, ben_thread},
+        description="both turns searchable",
+    )
+    wait_until(
+        lambda: t.recalled(t.admin) >= {ana_thread, ben_thread},
+        description="both turns' evidence recallable",
+    )
+    return t
+
+
+def test_a_member_reads_only_their_own_sessions_with_recording_off(team: _Team) -> None:
+    ana, ben = f"ana-{team.nonce}", f"ben-{team.nonce}"
+    team.recording(False)
+    assert team.threads_found(team.ben) == {ben}
+    assert team.threads_found(team.ana) == {ana}
+    assert team.messages(team.ben, ana) == 0
+    assert team.messages(team.ben, ben) == 1
+    assert team.recalled(team.ben) == {ben}
+    assert team.recalled(team.ana) == {ana}
+
+
+def test_recording_on_reads_every_session(team: _Team) -> None:
+    ana, ben = f"ana-{team.nonce}", f"ben-{team.nonce}"
+    team.recording(False)
+    team.recording(True)
+    assert team.threads_found(team.ben) == {ana, ben}
+    assert team.messages(team.ben, ana) == 1
+    assert team.recalled(team.ben) == {ana, ben}
+
+
+def test_namespace_get_answers_own_and_the_change_time(team: _Team) -> None:
+    got = team.ok(team.ben, "namespace.get", {})
+    assert got["own"] is False and got["logging_never_set"] is False
+    assert got["conversation_logging_set_at"] > 0
