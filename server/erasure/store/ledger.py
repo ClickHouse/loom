@@ -334,13 +334,13 @@ async def unfinished_reaching(
     """The erasures unfinished since `since_s` that may reach a row of `namespace`: its own,
     the user scopes of `user_id` (of every user when None), and every other scope, which
     the caller parses (namespace lists). `skip_abandoned` leaves out a saga the recovery
-    worker gave up on; resumed, it is `in_progress` again. Each row has `scope_type`,
-    `scope_value` and `purge`."""
+    worker gave up on; resumed, it is `in_progress` again. Each row has `scope_type` and
+    `scope_value`."""
     ch = ch or _default_client()
     with sequential_reads():
         return await ch.query_all(
             f"""
-            SELECT scope_type, scope_value, purge
+            SELECT scope_type, scope_value
             FROM loom.erasure_requests FINAL
             WHERE {UNFINISHED_REACHING}
             """,

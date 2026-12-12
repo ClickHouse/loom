@@ -2235,17 +2235,17 @@ claim held by another run of the same saga writes nothing and answers `in_progre
 `_recover_one` does not abandon it. The exhausted sweep (`list_unabandoned_exhausted`)
 still can, when that run checkpointed an earlier step at the attempts budget before it
 stepped aside. Configured external backends (Langfuse traces and ClickStack rows)
-are steps too and fail the saga closed. A namespace erasure tombstones the namespace's
-promoted rows in `loom.shared` (`shared.tombstone`) and deletes their history in
+are steps too and fail the saga closed. A namespace erasure deletes the namespace's
+promoted rows in `loom.shared` (`shared.tombstone`) and their history in
 `loom.shared_versions` (`shared_versions.delete`); a user erasure matches both by
-provenance, and its census counts the history rows of the copies promoted from the
-user's memories, and of those promoted from a summary of them that `loom.memory` still
-names when the census runs. Under a purge it names none, and a summary rebuilt without
-the user, which only the deleted history named, is not counted. A namespace scope that
-holds a document mirror is erased as a purge, in one
-pass over the named namespaces and their mirrors, whatever the request asked. After the
-Loom steps that erase the mirrors' rows, `knowledge_mirrors.forget` writes the mirrors
-`deleted` ([document sources](document-sources.md#the-mirror)).
+provenance, and its census counts the history rows of the copies promoted from the user's
+memories, and of those promoted from a summary of them that `loom.memory` still names when
+the census runs. By then `memory.retire` has deleted those summaries, so it names none,
+and a summary rebuilt without the user, which only the deleted history named, is not
+counted. A namespace scope that holds a document mirror is erased in one pass over the
+named namespaces and their mirrors. After the Loom steps that erase the mirrors' rows,
+`knowledge_mirrors.forget` writes the mirrors `deleted`
+([document sources](document-sources.md#the-mirror)).
 
 The last step is a residue census over every table the read paths touch and, with a
 document bucket configured, the bucket objects left under the erased namespaces
@@ -2253,12 +2253,12 @@ document bucket configured, the bucket objects left under the erased namespaces
 namespace); a non-zero count re-opens `documents.tombstone`. The registry is in
 `server/erasure/store/census.py`:
 
-| List                     | Holds                                                                                                                                                                                       |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `_CENSUS`                | One `Substrate(table, live, user_pred, ns_step, user_step, final)` per table that can hold content in scope. Any live row in scope fails the saga.                                          |
-| `STEP_ONLY_TABLES`       | Tables a step clears that the census does not count (the shared embeddings a user erasure tombstones, consolidated tombstones, term aggregates, session outcomes, the code index purge, …). |
-| `CANONICAL_OWNER_TABLES` | Authentication registries keyed by canonical sign-in subject, erased by their owning lifecycle rather than a memory `user_id` or namespace saga.                                            |
-| `NO_MEMORY_CONTENT`      | Every other table, each with the reason it holds no content in scope.                                                                                                                       |
+| List                     | Holds                                                                                                                                                                                    |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `_CENSUS`                | One `Substrate(table, live, user_pred, ns_step, user_step, final)` per table that can hold content in scope. Any row in scope fails the saga.                                            |
+| `STEP_ONLY_TABLES`       | Tables a step clears that the census does not count (the shared embeddings a user erasure deletes, consolidated tombstones, term aggregates, session outcomes, the code index purge, …). |
+| `CANONICAL_OWNER_TABLES` | Authentication registries keyed by canonical sign-in subject, erased by their owning lifecycle rather than a memory `user_id` or namespace saga.                                         |
+| `NO_MEMORY_CONTENT`      | Every other table, each with the reason it holds no content in scope.                                                                                                                    |
 
 The row links (`entity_triple_rows`, `entity_edge_rows`, `entity_type_rows`) carry the
 row's writer as `user_id`, so a user's erasure finds them after the row itself is gone.
@@ -2311,9 +2311,10 @@ owns stays cancelled.
 The terminal row carries `residue_count`, `residue` (per table, and the object count),
 `verified_at` and `census` (every count, zeros included, when the census counted every
 store). A resumed saga re-runs the owning step of any table the last census found rows in,
-and always re-runs `verify.residue`. `purge=true` hard-deletes: lightweight `DELETE FROM` on
-the tables in `LIGHTWEIGHT_PURGE_TABLES`, `ALTER TABLE … DELETE` on the rest, each mutation
-tagged and polled to completion. `tests/unit/test_every_table_is_classified.py` fails on a
+and always re-runs `verify.residue`. Every step deletes, none tombstones: lightweight
+`DELETE FROM` on the tables in `LIGHTWEIGHT_PURGE_TABLES`, `ALTER TABLE … DELETE` on the
+rest, each mutation tagged and polled to completion, and the census counts every row of
+the scope. `tests/unit/test_every_table_is_classified.py` fails on a
 table in none of the four lists.
 
 A user-scope step reaches a table with no `user_id` column through a predicate that holds
@@ -2331,10 +2332,10 @@ the stamp, so each slice waits for its own mutation, two steps that submit one s
 wait for their own, and a step re-run after a crash re-reads its slices and waits for any
 of its own still pending.
 
-The user-scope steps read the user's memory keys from `loom.memory`, so a user purge
-tombstones those rows in `memory.tombstone` and deletes them in `memory.retire`, after the
-last step that reads them; the consolidated summaries built from them are deleted there
-too, after their vectors and code links.
+The user-scope steps read the user's memory keys from `loom.memory`, so a user erasure
+stamps those rows in `memory.tombstone`, which hides them from every read, and deletes
+them in `memory.retire`, after the last step that reads them; the consolidated summaries
+built from them are deleted there too, after their vectors and code links.
 
 The steps that reach the user's chunks, entity vectors, graph rows and version history
 treat those summaries as the user's rows, and the census counts them the same way:
@@ -2346,22 +2347,18 @@ treat those summaries as the user's rows, and the census counts them the same wa
 - `memory_versions.delete` runs after the cache steps, which find an answer that quoted a
   summary by its history.
 - `shared_embeddings.tombstone` runs before `shared.tombstone`: it finds the search rows
-  through the shared rows, which a purge deletes.
-- `memory.retire` retires a summary written since, its shared copies and the answers that
-  quoted it; in a purge it also runs the chunk, vector, graph-link and history steps again
-  before it deletes the rows that name the summary.
+  through the shared rows, which `shared.tombstone` deletes.
+- `memory.retire` also takes a summary written since, its shared copies and the answers
+  that quoted it: it runs the chunk, vector, graph-link and history steps again before it
+  deletes the rows that name the summary.
 
 A `src:` tag names a key, not its writer: where two users of a namespace hold the same
 key, erasing one also takes a summary built from the other's row, with its history,
 chunks, entity vectors and graph links, the graph rows only those links held, and the
 namespace-wide copies promoted from it, which nothing promotes again. A copy of a summary
 rebuilt without the user goes too, as its history still names the user: a copy does not
-record which version it took. The erasure takes every summary that may quote the user;
-the summary's current row is only tombstoned outside a purge, and consolidation rebuilds
-it from the rows that remain.
-Outside a purge the user's tombstoned keys stay, so such a rebuild counts as the user's
-too, and so does a summary `memory.restore` revives: a saga still running retires it
-again, and a later census of the erasure reports it.
+record which version it took. The erasure takes every summary that may quote the user,
+and consolidation rebuilds it from the rows that remain.
 
 Under the Postgres authority the journal's revisions of a summary go with it when its
 current head names the user; a summary rebuilt without the user keeps its older

@@ -1,7 +1,7 @@
 """The erasure saga (server/erasure/store/): every step's
 count + mutation under both scopes, as a single namespace and a namespace
-list, tombstone vs purge (DELETE), lightweight vs part-rewrite; the census
-(the Substrate registry), the exports, the request ledger reads."""
+list, lightweight vs part-rewrite; the census (the Substrate registry), the
+exports, the request ledger reads."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ STEP_MODULES = (
     "server.erasure.store.steps_ledgers",
     "server.erasure.store.steps_index_vectors",
 )
-# A partition drop is one statement, under a purge or not, inside a saga or not.
+# A partition drop is one statement, inside a saga or not.
 ONE_FORM_MODULES = ("server.erasure.store.steps_index_vectors",)
 CENSUS_MODULE = "server.erasure.store.census"
 EXPORTS_MODULE = "server.erasure.store.exports"
@@ -103,7 +103,7 @@ async def _run_steps(
     from server.erasure.store import mutations as erasure_mutations
 
     saga = "erasure-corpus" if c["saga"] else ""
-    with erasure_mutations.purge_scope(c["purge"]), erasure_mutations.saga_scope(saga):
+    with erasure_mutations.saga_scope(saga):
         for fn in _steps(module, suffix):
             # A user step scoped to the namespaces it claimed (the label scrub) takes them.
             claimed = (["n", "n2"],) if "namespaces" in inspect.signature(fn).parameters else ()
@@ -141,6 +141,10 @@ async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     scope_type = "user_id" if c["scope"] == "user_id" else "namespace"
     spellings = ["alice"] if scope_type == "user_id" else None
     await erasure_census.residue_census(ORG, scope_type, scope_value, ch=ch, spellings=spellings)
+    # the rows a read serves, which `loom erasure-re-verify --purge` counts
+    await erasure_census.table_residue(
+        ORG, scope_type, scope_value, ch=ch, spellings=spellings, live_only=True
+    )
     from server.erasure.store import steps_pg
 
     names = scope_value if isinstance(scope_value, list) else [scope_value]
@@ -264,21 +268,14 @@ def cases() -> list[Case]:
                 f"erasure.{leaf}_by_namespace",
                 module,
                 functools.partial(_by_namespace, module),
-                {
-                    "namespaces": ("one", "list"),
-                    "purge": forms,
-                    "saga": forms,
-                },
+                {"namespaces": ("one", "list"), "saga": forms},
                 rows=_ROWS,
             ),
             Case(
                 f"erasure.{leaf}_by_user",
                 module,
                 functools.partial(_by_user, module),
-                {
-                    "purge": forms,
-                    "saga": forms,
-                },
+                {"saga": forms},
                 rows=_ROWS,
             ),
         ]

@@ -170,13 +170,13 @@ async def test_a_restore_taken_back_counts_a_delete_only_for_a_row_that_landed(
     monkeypatch.setattr(documents_repo, "get_one", get_one)
     monkeypatch.setattr(documents_repo, "_default_client", lambda: funnel)
     monkeypatch.setattr(restore, "_relist", relist)
-    await restore._undo(_doc(deleted=True), [], 4, datetime(2026, 1, 2), purge=False)
+    await restore._undo(_doc(deleted=True), [], 4, datetime(2026, 1, 2), erased=False)
     assert funnel.inserted[-1]["superseded_at"] is not None
     assert org_quota.usage("o", org_quota.DOCUMENTS) == 1
 
 
 class _PurgeUndo:
-    """A restore's undo under a purge, of the row it restored at version 4 over the
+    """A restore's undo under an erasure, of the row it restored at version 4 over the
     tombstone at 3: the head read answers `before` until the row's delete, `after` once
     it is in, and a read that answers an exception raises it."""
 
@@ -212,7 +212,7 @@ class _PurgeUndo:
         self.relisted.append(only_version)
 
     async def run(self) -> None:
-        await restore._undo(_doc(deleted=True), [1, 2], 4, datetime(2026, 1, 2), purge=True)
+        await restore._undo(_doc(deleted=True), [1, 2], 4, datetime(2026, 1, 2), erased=True)
 
 
 @pytest.mark.parametrize("landed", [False, True])

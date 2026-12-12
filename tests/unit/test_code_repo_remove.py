@@ -208,15 +208,11 @@ async def test_remove_retires_registry_directory_and_rows(plane) -> None:
         CodeRepoRemoveInput(org=ORG, namespace="code-widgets", confirm="code-widgets")
     )
     assert out.registry_deactivated and out.directory_deactivated
-    # The rows leave through a detached, loom-only purge saga
+    # The rows leave through a detached, loom-only saga
     assert out.purged_tables == 2 and out.erasure_id == "era-1"
     (req,) = plane.sagas
-    assert req.scope_type == "namespace_list" and req.purge and not req.external
-    assert json.loads(req.scope_value) == {
-        "namespaces": ["code-widgets"],
-        "purge": True,
-        "external": False,
-    }
+    assert req.scope_type == "namespace_list" and not req.external
+    assert json.loads(req.scope_value) == {"namespaces": ["code-widgets"], "external": False}
     assert req.requester == "alice@x"
     assert (
         plane.inserted

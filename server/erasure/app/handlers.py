@@ -40,7 +40,7 @@ from server.erasure.api.erasure import (
 from server.erasure.app.saga import audit_namespace, begin_erasure, run_saga, saga_session
 from server.erasure.domain.failure_reason import caller_audit_subject, shown_reason
 from server.erasure.domain.receipts import codes_only
-from server.erasure.domain.scopes import applied_purge, names_reserved, only_reserved, shown_scope
+from server.erasure.domain.scopes import names_purge, names_reserved, only_reserved, shown_scope
 from server.erasure.store import exports as erasure_exports
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store.rows import RequestStatusRow
@@ -106,6 +106,7 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
                 )
             )
 
+    ignored = _removed_purge(input)
     async with saga_session():
         input, row, erasure_id, now = await begin_erasure(input)
         out = await run_saga(
@@ -115,6 +116,7 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
             requested_at=now,
             previously_completed=set(),
         )
+    out.ignored_args = ignored
     return (
         ErasureRequestOutput.model_validate(codes_only(out.model_dump()))
         if row.get("mirror_marked")
@@ -122,17 +124,22 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
     )
 
 
+def _removed_purge(input: ErasureRequestInput) -> list[str]:
+    """`["purge"]` when the request sent the removed field, or a namespace list's object
+    carries it: every erasure deletes, whatever it says."""
+    in_list = input.scope_type == "namespace_list" and names_purge(input.scope_value)
+    return ["purge"] if "purge" in input.model_fields_set or in_list else []
+
+
 async def erase_namespace(org: str, namespace: str, *, requester: str) -> ErasureRequestOutput:
-    """A purging erasure of one namespace, for an op that deletes it with what it
-    holds (`collection.delete`, whose transport checked admin on it): its rows
-    leave the disk, not just the readable set. A one-name `namespace_list` scope,
-    the scope a purge rides on (and a resume reads it back from)."""
+    """An erasure of one namespace, as a one-name `namespace_list` scope, for an op
+    that deletes it with what it holds (`collection.delete`, whose transport checked
+    admin on it)."""
     input = ErasureRequestInput(
         org=org,
         scope_type="namespace_list",
-        scope_value=json.dumps({"namespaces": [namespace], "purge": True}),
+        scope_value=json.dumps({"namespaces": [namespace]}),
         requester=requester,
-        purge=True,
     )
     async with saga_session():
         input, row, erasure_id, now = await begin_erasure(input)
@@ -476,9 +483,7 @@ async def handle_erasure_status(input: ErasureStatusInput) -> ErasureStatusOutpu
         residue=_parse_counts(row.get("residue")) or {},
         verified_at=row.get("verified_at"),
         census=_parse_counts(row.get("census")),
-        purge=applied_purge(
-            str(row["scope_type"]), str(row["scope_value"]), bool(row.get("purge"))
-        ),
+        purge=bool(row.get("purge")),
     )
     if str(row["scope_type"]) == "user_id":
         out.sources_without_reader, out.sources_without_reader_truncated = await _sources_left(

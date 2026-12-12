@@ -1,16 +1,18 @@
 """erasure.request + erasure.status — scoped deletion.
 
 Verifies:
-  - user_id erasure tombstones memory + memory_embeddings; scrubs agent_events
+  - user_id erasure deletes memory + memory_embeddings, leaving no tombstone; scrubs
+    agent_events
   - user_id erasure deletes the exposure rows of the user's reads
   - other users' data is untouched
   - audit_log gets erasure.started + erasure.completed rows with chain
   - erasure.status returns the final state
-  - namespace erasure tombstones the namespace's memory + chunks
+  - namespace erasure deletes the namespace's memory + chunks, leaving no tombstone
   - other namespaces unaffected
   - a completed erasure carries its receipt: a zero census that the status and the
-    erasure.completed audit row repeat, and the purge it applied
-  - a single-namespace erasure that asked to purge reports purge false
+    erasure.completed audit row repeat, and that it deleted
+  - a request that names the removed `purge` hears it in `ignored_args`
+  - `memory.delete` still tombstones: delete is not erase
   - a ledger row past 89 days is not served
   - an erasure drops the index table's partitions of the namespaces in scope and its
     census counts none left; another namespace's index stays
@@ -74,8 +76,9 @@ async def admin_agent(control_plane_url: str, mint_test_token):
 
 @pytest.mark.slow
 @pytest.mark.asyncio
-async def test_user_id_erasure_tombstones_memory(admin_agent, ch_client) -> None:
-    """Alice's preferences + semantic memory get tombstoned; Bob's untouched."""
+async def test_user_id_erasure_deletes_memory(admin_agent, ch_client) -> None:
+    """Alice's preferences + semantic memory are deleted, every version, and no tombstone
+    is left; Bob's untouched."""
     from loom import Agent
 
     ns = admin_agent.namespace
@@ -97,7 +100,7 @@ async def test_user_id_erasure_tombstones_memory(admin_agent, ch_client) -> None
         # user_id filter). bob's True would merge into alice's row
         # and never reach loom.memory under bob's user_id.
         await a.memory.set("prefers_yaml", "yaml-please", memory_type="preference", user_id="bob")
-        # The ClickHouse tombstone assertions require the committed seeds to be published.
+        # The ClickHouse assertions require the committed seeds to be published.
         listed = await a.memory.list(user_id=target_user)
         assert {"prefers_json", "favorite_table"} <= {
             row["memory_key"] for row in listed["entries"]
@@ -112,7 +115,9 @@ async def test_user_id_erasure_tombstones_memory(admin_agent, ch_client) -> None
 
     # Find the per-step rows in the response
     steps = {s["step"]: s for s in result["steps"]}
-    assert steps["memory.tombstone"]["rows_affected"] >= 2
+    # `memory.tombstone` stamps the rows the later steps read the keys from;
+    # `memory.retire` deletes them and counts them
+    assert steps["memory.retire"]["rows_affected"] >= 2
     assert (
         steps["memory_embeddings.tombstone"]["rows_affected"] >= 2
     )  # both prefs+semantic embedded
@@ -122,21 +127,16 @@ async def test_user_id_erasure_tombstones_memory(admin_agent, ch_client) -> None
     assert "langfuse.delete_user" in steps
     assert "clickstack.delete_user" in steps
 
-    # CH check: alice's rows now have tombstoned_at set
-    rows = ch_client.query(
-        """
-        SELECT user_id, tombstoned_at
-        FROM loom.memory FINAL
-        WHERE org = 'erasure-test-org' AND namespace = {ns:String}
-        """,
-        parameters={"ns": ns},
-    ).result_rows
-    alice_rows = [r for r in rows if r[0] == target_user]
-    bob_rows = [r for r in rows if r[0] == "bob"]
-    assert len(alice_rows) >= 2
-    assert all(r[1] is not None for r in alice_rows), "alice's rows must be tombstoned"
-    assert len(bob_rows) >= 1
-    assert all(r[1] is None for r in bob_rows), "bob's rows must NOT be tombstoned"
+    # CH check: no row of alice's is left, not even a tombstone; bob's stays live
+    for table in ("loom.memory", "loom.memory_embeddings"):
+        rows = ch_client.query(
+            f"SELECT user_id, tombstoned_at FROM {table}"
+            " WHERE org = 'erasure-test-org' AND namespace = {ns:String}",
+            parameters={"ns": ns},
+        ).result_rows
+        assert not [r for r in rows if r[0] == target_user], (table, rows)
+        bob_rows = [r for r in rows if r[0] == "bob"]
+        assert bob_rows and all(r[1] is None for r in bob_rows), (table, rows)
 
 
 @pytest.mark.slow
@@ -383,8 +383,9 @@ async def test_status_for_unknown_id_returns_none(admin_agent) -> None:
 
 @pytest.mark.slow
 @pytest.mark.asyncio
-async def test_namespace_erasure_tombstones_only_target(admin_agent, ch_client) -> None:
-    """Erasing namespace X must not affect namespace Y."""
+async def test_namespace_erasure_deletes_only_target(admin_agent, ch_client) -> None:
+    """Erasing namespace X deletes every row of it, leaving no tombstone or superseded
+    chunk, and must not affect namespace Y."""
     from loom import Agent
 
     ns_target = f"erase-me-{uuid.uuid4().hex[:6]}"
@@ -414,33 +415,23 @@ async def test_namespace_erasure_tombstones_only_target(admin_agent, ch_client) 
     assert steps["memory.tombstone"]["rows_affected"] >= 1
     assert steps["chunks.supersede"]["rows_affected"] >= 1
 
-    # Target memory rows tombstoned; keeper untouched
-    rows = ch_client.query(
-        """
-        SELECT namespace, tombstoned_at
-        FROM loom.memory FINAL
-        WHERE org = 'erasure-test-org' AND namespace IN ({t:String}, {k:String})
-        """,
-        parameters={"t": ns_target, "k": ns_keeper},
-    ).result_rows
-    target_rows = [r for r in rows if r[0] == ns_target]
-    keeper_rows = [r for r in rows if r[0] == ns_keeper]
-    assert all(r[1] is not None for r in target_rows)
-    assert all(r[1] is None for r in keeper_rows)
-
-    # Target chunks superseded; keeper not
-    rows = ch_client.query(
-        """
-        SELECT namespace, doc_superseded_at
-        FROM loom.chunks
-        WHERE org = 'erasure-test-org' AND namespace IN ({t:String}, {k:String})
-        """,
-        parameters={"t": ns_target, "k": ns_keeper},
-    ).result_rows
-    target_chunks = [r for r in rows if r[0] == ns_target]
-    keeper_chunks = [r for r in rows if r[0] == ns_keeper]
-    assert all(r[1] is not None for r in target_chunks)
-    assert all(r[1] is None for r in keeper_chunks)
+    # No target row is left, not even a tombstone or a superseded version; keeper live
+    for table, retired in (
+        ("loom.memory", "tombstoned_at"),
+        ("loom.memory_embeddings", "tombstoned_at"),
+        ("loom.chunks", "doc_superseded_at"),
+        ("loom.documents", "superseded_at"),
+    ):
+        rows = ch_client.query(
+            f"SELECT namespace, {retired} FROM {table}"
+            " WHERE org = 'erasure-test-org' AND namespace IN ({t:String}, {k:String})",
+            parameters={"t": ns_target, "k": ns_keeper},
+        ).result_rows
+        assert not [r for r in rows if r[0] == ns_target], (table, rows)
+        keeper = [r for r in rows if r[0] == ns_keeper]
+        assert keeper and all(r[1] is None for r in keeper), (table, rows)
+    # and the census counted every row of the scope: all zero
+    assert result["census"] and set(result["census"].values()) == {0}
 
 
 # ============================================================
@@ -451,7 +442,7 @@ async def test_namespace_erasure_tombstones_only_target(admin_agent, ch_client) 
 @pytest.mark.slow
 @pytest.mark.asyncio
 async def test_a_completed_erasure_carries_its_receipt(admin_agent, ch_client) -> None:
-    """Every substrate the census counted, each at zero, with the purge the saga applied;
+    """Every substrate the census counted, each at zero, and that the saga deleted;
     the request's answer, the status and the audit row agree."""
     target = f"rita-{uuid.uuid4().hex[:6]}"
     await admin_agent.memory.set(
@@ -463,11 +454,11 @@ async def test_a_completed_erasure_carries_its_receipt(admin_agent, ch_client) -
     census = result["census"]
     assert census and set(census.values()) == {0}, census
     assert {"loom.memory", "loom.memory_versions", "loom.conversations"} <= set(census)
-    assert result["purge"] is False
+    assert result["purge"] is True and result["ignored_args"] == []
 
     status = await admin_agent.erasure.status(result["erasure_id"])
     assert status["census"] == census
-    assert status["purge"] is False
+    assert status["purge"] is True
     assert status["verified_at"] is not None and status["residue"] == {}
     # The audit row keeps a copy of the counts that outlives the ledger row.
     audited = ch_client.query(
@@ -505,8 +496,8 @@ async def test_a_ledger_row_past_89_days_is_not_served(admin_agent, ch_client) -
 
 @pytest.mark.slow
 @pytest.mark.asyncio
-async def test_a_single_namespace_erasure_says_it_did_not_purge(admin_agent) -> None:
-    """A single namespace's saga never purges, whatever was asked: the receipt says what ran."""
+async def test_a_request_naming_the_removed_purge_hears_it_ignored(admin_agent) -> None:
+    """Every saga deletes, whatever was asked: `purge` is accepted, unused and named."""
     ns = f"rcpt-{uuid.uuid4().hex[:6]}"
     result = await admin_agent.transport.post(
         "/v1/erasure.request",
@@ -515,13 +506,36 @@ async def test_a_single_namespace_erasure_says_it_did_not_purge(admin_agent) -> 
             "scope_type": "namespace",
             "scope_value": ns,
             "requester": "ops@example.com",
-            "purge": True,
+            "purge": False,
         },
     )
     assert result["status"] == "completed"
-    assert result["purge"] is False
+    assert result["purge"] is True and result["ignored_args"] == ["purge"]
     status = await admin_agent.erasure.status(result["erasure_id"])
-    assert status["purge"] is False and status["census"] and set(status["census"].values()) == {0}
+    assert status["purge"] is True and status["census"] and set(status["census"].values()) == {0}
+
+
+@pytest.mark.slow
+@pytest.mark.asyncio
+async def test_memory_delete_still_tombstones_and_an_erasure_deletes_the_tombstone(
+    admin_agent,
+) -> None:
+    """Delete is not erase: a point delete keeps its row, tombstoned; the user's erasure
+    then leaves no row at all, the tombstone included."""
+    user = f"tess-{uuid.uuid4().hex[:6]}"
+    await admin_agent.memory.set("scratch", "to delete", memory_type="semantic", user_id=user)
+    await admin_agent.memory.delete("scratch", user_id=user)
+
+    async def keys() -> set[str]:
+        out = await admin_agent.erasure.export_user_id(
+            user, requester="ops@example.com", include_tombstoned=True
+        )
+        return {r["memory_key"] for r in out["memory"]["rows"]}
+
+    assert "scratch" in await keys()
+    result = await admin_agent.erasure.request_user_id(user, requester="ops@example.com")
+    assert result["status"] == "completed"
+    assert "scratch" not in await keys()
 
 
 # ============================================================

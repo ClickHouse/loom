@@ -1,5 +1,5 @@
 """Verified forgetting: the derived substrates get saga
-steps, and the saga's last step is a census that fails on any live row.
+steps, and the saga's last step is a census that fails on any row left in scope.
 CH-free — a stub client records the SQL and feeds back counts."""
 
 from __future__ import annotations
@@ -54,10 +54,11 @@ class _StubCH:
 
 
 def _tables(ch: _StubCH) -> list[str]:
-    return [sql.split("ALTER TABLE")[1].split()[0] for sql, _ in ch.execute_calls]
+    """The table of each mutation: `ALTER TABLE t …`, or a lightweight `DELETE FROM t`."""
+    return [sql.split()[2] for sql, _ in ch.execute_calls]
 
 
-def test_source_links_tombstone_both_tables_in_namespace_scope() -> None:
+def test_source_links_delete_both_tables_in_namespace_scope() -> None:
     ch = _StubCH([2, 3])
     n = asyncio.run(graph_steps.tombstone_source_links_by_namespace("o", "ns", ch=ch))
     assert n == 5
@@ -66,8 +67,8 @@ def test_source_links_tombstone_both_tables_in_namespace_scope() -> None:
         "loom.memory_chunk_sources",
     ]
     for sql, params in ch.execute_calls:
-        assert "UPDATE tombstoned_at" in sql and "namespace = {ns:String}" in sql
-        assert "tombstoned_at IS NULL" in sql and params["ns"] == "ns"
+        assert "DELETE" in sql and "namespace = {ns:String}" in sql
+        assert "tombstoned_at" not in sql and params["ns"] == "ns"
 
 
 def test_user_scope_reaches_link_tables_through_parent_keys() -> None:
@@ -134,13 +135,31 @@ def test_summaries_and_communities() -> None:
     assert n == 7 and _tables(ch) == ["loom.entity_communities"]
 
 
-def test_census_covers_every_substrate_and_uses_final_on_soft_deleted_tables() -> None:
+def test_census_covers_every_substrate_and_counts_every_row() -> None:
     ch = _StubCH([0] * 66)
     out = asyncio.run(erasure_census.residue_census("o", "namespace", "ns", ch=ch))
     assert set(out) == set(erasure_census.census_tables("namespace"))
     # every namespace-scoped substrate, entity, cache, chunk-link and code table, and the
     # org's instance transfers
     assert len(out) == 91 and sum(out.values()) == 0
+    # A tombstoned row is residue too: no count reads FINAL or a live predicate.
+    for sql, _ in ch.query_one_calls:
+        assert " FINAL" not in sql and "tombstoned_at" not in sql, sql
+        assert "superseded_at IS NULL" not in sql, sql
+    for sql, params in ch.query_one_calls:
+        # no namespace column: counted org-wide
+        if "FROM loom.idempotency" in sql or "FROM loom.instance_transfer_orgs" in sql:
+            assert "namespace" not in sql
+            continue
+        assert "namespace = {ns:String}" in sql and params["ns"] == "ns"
+
+
+def test_the_live_count_uses_final_on_soft_deleted_tables() -> None:
+    """The rows a read serves (`live_only`), which `loom erasure-re-verify --purge`
+    checks for before it runs an older build's saga again."""
+    ch = _StubCH([0] * 66)
+    out = asyncio.run(erasure_census.table_residue("o", "namespace", "ns", ch=ch, live_only=True))
+    assert sum(out.values()) == 0
     by_table = {sql.split("FROM ")[1].split()[0]: sql for sql, _ in ch.query_one_calls}
     assert (
         " FINAL" in by_table["loom.memory"] and "tombstoned_at IS NULL" in by_table["loom.memory"]
@@ -164,12 +183,6 @@ def test_census_covers_every_substrate_and_uses_final_on_soft_deleted_tables() -
     )
     assert " FINAL" in by_table["loom.documents"]
     assert "blob_erased_at IS NULL" in by_table["loom.documents"]
-    for sql, params in ch.query_one_calls:
-        # no namespace column: counted org-wide
-        if "FROM loom.idempotency" in sql or "FROM loom.instance_transfer_orgs" in sql:
-            assert "namespace" not in sql
-            continue
-        assert "namespace = {ns:String}" in sql and params["ns"] == "ns"
 
 
 def _outbox_row(event_type: str) -> str:

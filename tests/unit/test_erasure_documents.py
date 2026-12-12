@@ -1,7 +1,7 @@
 """Unit tests for the document/blob erasure saga steps.
 
 CH-free: a stub client records the SQL it's handed. Verifies the
-document-tombstone step reuses the read-filtered `superseded_at` guard and the
+documents step deletes every row of the scope and the
 blob-erase step deletes the scope's loom.document_blobs rows, then stamps
 `blob_erased_at`, both idempotently.
 """
@@ -50,15 +50,14 @@ class StubCH:
 
 
 # ----------------------------------------------------------------------
-# documents.tombstone — supersede whole-document rows
+# documents.tombstone — delete whole-document rows
 # ----------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_tombstone_documents_uses_superseded_at_guard(monkeypatch) -> None:
-    """The document tombstone reuses the read-filtered `superseded_at`
-    column (so the doc stops surfacing) and shares the same WHERE for
-    count + mutation."""
+async def test_tombstone_documents_deletes_every_version(monkeypatch) -> None:
+    """Every row of the scope goes, a superseded version too, by the same WHERE for
+    count and mutation."""
     ch = StubCH()
     ch.query_one_returns.extend([{"n": 0}, {"n": 0}, {"n": 0}, {"n": 4}])
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
@@ -67,19 +66,17 @@ async def test_tombstone_documents_uses_superseded_at_guard(monkeypatch) -> None
 
     assert n == 4
     sel_sql, sel_params = ch.query_one_calls[3]
-    assert "FROM loom.documents FINAL" in sel_sql
-    assert "superseded_at IS NULL" in sel_sql
+    assert "FROM loom.documents" in sel_sql and "superseded_at" not in sel_sql
     assert sel_params["org"] == "clickhouse"
     assert sel_params["ns"] == "ns-a"
     mut_sql, _ = ch.execute_calls[0]
-    assert "ALTER TABLE loom.documents" in mut_sql
-    assert "UPDATE superseded_at" in mut_sql
+    assert "ALTER TABLE loom.documents DELETE" in " ".join(mut_sql.split())
     assert "mutations_sync = 0" in mut_sql
 
 
 @pytest.mark.asyncio
 async def test_tombstone_documents_idempotent_zero_count(monkeypatch) -> None:
-    """Re-run with nothing left to supersede → no ALTER fires."""
+    """Re-run with nothing left to delete → no ALTER fires."""
     ch = StubCH()
     ch.query_one_returns.append({"n": 0})
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
@@ -168,7 +165,7 @@ async def test_erase_blobs_binds_a_namespace_list_as_an_array(monkeypatch) -> No
 @pytest.mark.asyncio
 async def test_tombstone_documents_erases_the_blobs_first(monkeypatch) -> None:
     """The documents step owns the census rows of both tables, so it erases
-    the originals — before the rows a purge deletes."""
+    the originals — before it deletes the rows."""
     ch = StubCH()
     ch.query_one_returns.extend([{"n": 1}, {"n": 1}, {"n": 0}, {"n": 1}])
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
@@ -178,12 +175,12 @@ async def test_tombstone_documents_erases_the_blobs_first(monkeypatch) -> None:
     assert n == 1
     assert "loom.document_blobs" in ch.execute_calls[0][0]
     assert "UPDATE blob_erased_at" in ch.execute_calls[1][0]
-    assert "UPDATE superseded_at" in ch.execute_calls[2][0]
+    assert "ALTER TABLE loom.documents DELETE" in " ".join(ch.execute_calls[2][0].split())
 
 
 @pytest.mark.asyncio
-async def test_purge_deletes_documents_and_chunks(monkeypatch) -> None:
-    """A purge census counts every row, so the knowledge steps delete every
+async def test_an_erasure_deletes_documents_and_chunks(monkeypatch) -> None:
+    """The census counts every row, so the knowledge steps delete every
     row of the scope, superseded ones included."""
     from server.erasure.store import mutations as erasure_mutations
     from server.erasure.store import steps_memory as memory_steps
@@ -192,9 +189,8 @@ async def test_purge_deletes_documents_and_chunks(monkeypatch) -> None:
     ch.query_one_returns.extend([{"n": 0}, {"n": 0}, {"n": 0}, {"n": 3}, {"n": 5}])
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr(erasure_mutations, "_default_client", lambda: ch)
-    with erasure_mutations.purge_scope(True):
-        assert await saga_steps._step_tombstone_documents_by_ns("o", ["a", "b"]) == 3
-        assert await memory_steps.supersede_chunks_by_namespace("o", ["a", "b"]) == 5
+    assert await saga_steps._step_tombstone_documents_by_ns("o", ["a", "b"]) == 3
+    assert await memory_steps.supersede_chunks_by_namespace("o", ["a", "b"]) == 5
     counts = [sql for sql, _ in ch.query_one_calls][3:]
     assert "loom.documents" in counts[0] and "superseded_at" not in counts[0]
     assert "loom.chunks" in counts[1] and "doc_superseded_at" not in counts[1]

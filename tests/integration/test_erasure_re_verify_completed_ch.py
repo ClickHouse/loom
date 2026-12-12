@@ -169,6 +169,7 @@ def _args(org: str, erasure_id: str, since: datetime) -> argparse.Namespace:
         batch=200,
         show=20,
         requester="itest",
+        purge=False,
         completed_since=since,
     )
 

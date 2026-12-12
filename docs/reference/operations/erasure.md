@@ -67,10 +67,10 @@ Erase the rows about a user or namespace (the audit trail is kept).
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `scope_type` | `Literal['user_id', 'namespace', 'namespace_list']` | required | What `scope_value` names: `user_id` (one user across the org's namespaces, org admin only), `namespace` (one namespace, admin on it) or `namespace_list` (several, org admin only). |
-| `scope_value` | `str` | required | The user id, namespace or (for `namespace_list`) a JSON array of 1–500 names or {"namespaces": [...], "purge": bool}; only a platform admin with auth on may name a mirror or a code store (`acl-` or `crs-` and 24 hex digits). |
+| `scope_value` | `str` | required | The user id, namespace or (for `namespace_list`) a JSON array of 1–500 names or {"namespaces": [...], "external": bool}; only a platform admin with auth on may name a mirror or a code store (`acl-` or `crs-` and 24 hex digits). |
 | `requester` | `str` | required | email or service account that requested the erasure |
 | `urgency` | `Literal['normal', 'urgent']` | `'normal'` | `normal` or `urgent`; recorded on the saga's ledger row, the saga runs the same either way. |
-| `purge` | `bool` | `False` | Hard-delete the rows of the soft-delete tables (memory, embeddings, chunks, documents, summaries, links) instead of stamping tombstoned_at: a tombstone keeps the bytes in every FINAL read and merge; a purge takes them out of the parts. |
+| `purge` | `bool` | `False` | Removed, as every erasure deletes its scope's rows and none tombstones them: accepted, unused and named in `ignored_args`, as is a `purge` key of a namespace list's object. |
 | `external` | `bool` | `True` | External backends (Langfuse traces by tag, ClickStack OTel rows, …) run for every namespace of the scope and fail the saga closed. |
 
 | Output field | Type | Meaning |
@@ -80,13 +80,14 @@ Erase the rows about a user or namespace (the audit trail is kept).
 | `steps` | `list[_ErasureStepResult]` | Per-step row counts; empty for a withheld mirror receipt, disclosing no failed stage. |
 | `requested_at` | `datetime` | When the saga was registered (UTC). |
 | `completed_at` | `datetime \| None` | When the saga reached its terminal state (UTC); `None` while it runs. |
-| `residue_count` | `int` | Live residue count; zero for a withheld mirror receipt, so zero alone does not prove absence. |
-| `residue` | `dict[str, int]` | Nonzero live counts by substrate; `{}` for a withheld mirror receipt does not prove absence. |
+| `residue_count` | `int` | Rows left in scope; zero for a withheld mirror receipt, so zero alone does not prove absence. |
+| `residue` | `dict[str, int]` | Nonzero counts by substrate; `{}` for a withheld mirror receipt does not prove absence. |
 | `verified_at` | `datetime \| None` | Census completion time (UTC), or `None` when incomplete, never run or withheld; only status/list to a flat platform admin expose marked evidence. |
 | `census` | `dict[str, int] \| None` | Complete census counts including zeros, or `None` when unavailable or withheld. |
-| `purge` | `bool` | The scope's delete-or-tombstone mode (a single namespace's is tombstone whatever was asked); a scope that holds a mirror is deleted whatever this says. |
+| `purge` | `bool` | Always true: every erasure deletes its scope's rows and never tombstones them. |
 | `failure_reason` | `str` | Failure reason, or `""` on success; withheld mirror receipts use `ERASURE_FAILED` for every cause. |
 | `steps_completed` | `list[str]` | Names of the steps finished so far, sorted; empty for a withheld mirror receipt. |
+| `ignored_args` | `list[str]` | Request fields the server did not apply: the removed `purge`. |
 
 ## `erasure.status`
 
@@ -111,11 +112,11 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `requested_at` | `datetime \| None` | When the saga was registered (UTC). |
 | `completed_at` | `datetime \| None` | When the saga reached its terminal state (UTC); `None` while in progress. |
 | `failure_reason` | `str \| None` | Failure reason, or `None` without a failure; withheld mirror receipts use `ERASURE_FAILED` for every cause. |
-| `residue_count` | `int` | Live residue count; zero for a withheld mirror receipt, so zero alone does not prove absence. |
-| `residue` | `dict[str, int]` | Nonzero live counts by substrate; `{}` for a withheld mirror receipt does not prove absence. |
+| `residue_count` | `int` | Rows left in scope; zero for a withheld mirror receipt, so zero alone does not prove absence. |
+| `residue` | `dict[str, int]` | Nonzero counts by substrate; `{}` for a withheld mirror receipt does not prove absence. |
 | `verified_at` | `datetime \| None` | Census completion time (UTC), or `None` when incomplete, never run or withheld; a flat platform admin retains marked evidence. |
 | `census` | `dict[str, int] \| None` | Complete census counts including zeros, or `None` when unavailable or withheld. |
-| `purge` | `bool` | The scope's delete-or-tombstone mode (a single namespace's is tombstone whatever was asked); a scope that holds a mirror is deleted whatever this says. |
+| `purge` | `bool` | Whether the saga deleted its scope's rows: true for every saga this build runs; false for one an older build may have tombstoned (`loom erasure-re-verify --purge`). |
 | `sources_without_reader` | `list[SourceWithoutReader] \| None` | For a `user_id` erasure, the org's active sources (at most 100) in collections no person, group, agent or everyone grant reads now; `[]` for none or another scope, `None` when it could not be read. |
 | `sources_without_reader_truncated` | `bool` | True when the list is not whole: the org's collections hold more than the 1000 sources examined, or more than 100 of those have no reader. |
 

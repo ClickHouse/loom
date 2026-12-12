@@ -436,7 +436,7 @@ authority holds counts, its publication to ClickHouse owed or not. These rows li
 long as the audit log keeps rows (`LOOM_RETENTION_AUDIT_LOG_DAYS`).
 
 An erasure that runs on the target while an import is unfinished removes what the target
-holds then, and a purge leaves no row for a later run to find: as after a
+holds then, and leaves no row for a later run to find: as after a
 [restore](backup-and-recovery.md#undoing-changes-inside-a-namespace), run the same
 erasure again once the import finishes.
 

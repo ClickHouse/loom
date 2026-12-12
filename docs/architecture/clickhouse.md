@@ -1544,12 +1544,12 @@ namespace's `memory_embeddings` rows once an hour and gives the largest of each 
 rows with no tombstone, at or above `memory_vector_index_min_rows` of them, an index, up
 to `memory_vector_index_max_namespaces_per_org` (0, the default, turns the index off and
 drops every partition). A namespace keeps its index down to half the floor, so the
-choice does not flap. An erasure tombstones every version, so an erased namespace counts
-no live row. The selection writes nothing while a process below the index's migration is
-live: such a process writes search documents with no index row. A failed count is tried
-again an hour later, and the build runs either way. The partitions are bounded by the
-cap times the orgs times the two scopes, and the build's cache check sums the graphs of
-both index tables, which share ClickHouse's index cache.
+choice does not flap. An erasure deletes every row, so an erased namespace counts none.
+The selection writes nothing while a process below the index's migration is live: such a
+process writes search documents with no index row. A failed count is tried again an hour
+later, and the build runs either way. The partitions are bounded by the cap times the
+orgs times the two scopes, and the build's cache check sums the graphs of both index
+tables, which share ClickHouse's index cache.
 
 ## Text indexes and lexical search
 
@@ -1721,8 +1721,8 @@ instance transfer's stored bundle and older versions.
   The chunks then read as live through
   [the live-chunk predicate](#the-live-chunk-predicate), on builds N-1 and N alike. No
   materialized view writes the table, and a row another retirement wrote stays. When it
-  takes itself back under a purge that may cover the document, it also deletes the one
-  `loom.documents` row it wrote (by its `version`), so the purge leaves no copy of the
+  takes itself back under an erasure that may cover the document, it also deletes the one
+  `loom.documents` row it wrote (by its `version`), so the erasure leaves no copy of the
   content.
 
 - **The retired-version purge** (`knowledge_retired_purge`,
@@ -1895,12 +1895,12 @@ instance transfer's stored bundle and older versions.
   fold, and there is nothing to repair. The usage events remain authoritative; the
   totals are their sum.
 
-- **Erasure purges** remove rows. On `erasure/store/mutations.py::LIGHTWEIGHT_PURGE_TABLES` (vector,
-  chunk, summary and evidence tables, and read receipts) a purge uses lightweight
-  `DELETE FROM`, which writes only the row mask: rows vanish from every read at once and
-  bytes leave at the next merge.
-  Narrow tables keep `ALTER TABLE … DELETE`. The
-  saga polls each mutation by an embedded tag, and a residue census checks the result.
+- **Erasure deletes** remove rows. On
+  `erasure/store/mutations.py::LIGHTWEIGHT_PURGE_TABLES` (vector, chunk, summary and
+  evidence tables, and read receipts) an erasure uses lightweight `DELETE FROM`, which
+  writes only the row mask: rows vanish from every read at once and bytes leave at the
+  next merge. Narrow tables keep `ALTER TABLE … DELETE`. The saga polls each mutation by
+  an embedded tag, and a residue census checks the result.
 - **A refused knowledge write's own chunks**: under the Postgres authority, a write
   refused because an erasure removed the document it was built from deletes the chunk
   rows it inserted (lightweight `DELETE FROM loom.chunks` by source and version,
@@ -1937,11 +1937,12 @@ instance transfer's stored bundle and older versions.
 - **Orphaned vector retirement** deletes cache versions below the caller's cutoff by
   the complete vector sort key, across all creation partitions. A missing authoritative
   source or matching erasure policy cannot be represented by a newly inserted marker:
-  even an empty marker would recreate residue after a purge. Admission fences stay held
-  until the synchronous lightweight delete is acknowledged; equal and newer versions stay.
+  even an empty marker would recreate residue after an erasure. Admission fences stay
+  held until the synchronous lightweight delete is acknowledged; equal and newer
+  versions stay.
 - **Shared canonical retirement** uses the same bounded lightweight deletion when its
   shared head is absent, source identities are unproven or erasure policy matches. The
-  cutoff preserves a later promotion and avoids writing a tombstone after a purge.
+  cutoff preserves a later promotion and avoids writing a tombstone after an erasure.
 - **Refused extraction jobs** end through a control-only `ALTER TABLE … UPDATE` on the
   exact identity, queue id, source version and payload hash. It writes a fixed reason and
   terminal status without copying transcript bytes or creating a row. Unrelated jobs in

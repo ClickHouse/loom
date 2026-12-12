@@ -586,7 +586,7 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
     who may call. Refuses an entry the operator's LOOM_CODE_REPOS_JSON owns — that one is
     retired by editing the deployment — and needs `confirm` equal to the namespace, so a
     mis-clicked op cannot purge an index. The rows leave through an erasure saga: a detached
-    `namespace_list` purge over the one namespace, loom-only, checkpointed, resumed by
+    `namespace_list` erasure of the one namespace, loom-only, checkpointed, resumed by
     erasure_recovery if the process dies, and proven by the residue census."""
     # Not behind the code switch: a retirement only deletes, so a maintainer can
     # remove an index on a deployment that has code intelligence off.
@@ -637,7 +637,6 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
         input.org,
         [input.namespace],
         requester=current_caller()[0] or "code.repo.remove",
-        purge=True,
         external=False,
     )
     mirror_removed = await retire.remove_mirror_if_orphaned(cfg, configured_repos())

@@ -618,9 +618,8 @@ the vector scans every other org waits on. Three bounds keep that cost per tenan
   counts the most the fact leg's scan of the namespace reads: every row of
   `memory_embeddings`, both scopes, tombstones, unmerged versions and another model's rows
   included. Chunk vectors, which the chunk leg scans beside it, are not counted. A delete
-  keeps its tombstone row, so it does not shrink the count; an org admin's `erasure.request`
-  over a `namespace_list` with `purge: true` removes every row of the namespaces it names,
-  for ones being retired (one namespace's erasure only tombstones). It is a flag, not a
+  keeps its tombstone row, so it does not shrink the count; an `erasure.request` of the
+  namespace removes every row of it, for one being retired. It is a flag, not a
   bound: the write is stored, and one that stores nothing (a merge) is not flagged. The
   write never waits for the count: each process counts in the background and judges a write
   by its last count, so a write before the namespace's first count in the process, or after
@@ -637,8 +636,8 @@ the vector scans every other org waits on. Three bounds keep that cost per tenan
   only writer, or `session_ids: ["-"]` over rows written with no session, scans as much as
   the refused search. It is judged on the flag's count, so a process's first such search,
   or one after a failed count, serves. Deletes keep tombstone rows and do not bring a
-  namespace back under the line; an org admin's `erasure.request` over a `namespace_list`
-  with `purge: true` does, and a narrowed read serves either way. A search with
+  namespace back under the line; an erasure of the namespace does, and a narrowed read
+  serves either way. A search with
   `namespace_scope: taken_up` that reads its namespaces whole does not read a taken-up
   namespace past the ceiling, on the same count, and names it in `namespaces_skipped`. Ops that search inside,
   such as `memory.ask` and `context.pack`, are not refused. The dashboard's header search
@@ -718,15 +717,16 @@ a cut-off restore, which no signature ties to a writer).
 
 It reads the ledger before writing the row and again after: when the second read finds an
 erasure, it takes back what it wrote, and it does the same when anything fails once it
-starts writing. Under a purge it deletes its own row, so no copy of the content is left.
-When a merge has folded the delete's row into it, that leaves the source with no row: a
-purge that covers the document would leave none either, and one that only may cover it
-(an unreadable list, or any user's purge for a cut-off restore's leftovers) costs the
-document's retired row, which is the fail-closed choice.
-Otherwise, and when the ledger cannot be read, it writes the row back retired, keeping any
-mark an erasure put on it meanwhile: deleting it could leave the source with no row, since
-a merge may fold the delete's row into it at any moment. When no row of the source is left
-(a purge took them all), it writes nothing back.
+starts writing. When an erasure may cover the document it deletes its own row, as the
+erasure deletes every row it reaches, so no copy of the content is left. When a merge has
+folded the delete's row into it, that leaves the source with no row: an erasure that
+covers the document would leave none either, and one that only may cover it (an unreadable
+list, or any user's erasure for a cut-off restore's leftovers) costs the document's
+retired row, which is the fail-closed choice. Otherwise, and when the ledger cannot be
+read, it writes the row back retired, keeping any mark an erasure put on it meanwhile:
+deleting it could leave the source with no row, since a merge may fold the delete's row
+into it at any moment. When no row of the source is left (an erasure took them all), it
+writes nothing back.
 
 Under the Postgres authority restore writes through the document heads ([storage
 authority](storage-authority.md#knowledge-documents)). It refuses, retryably, while a
@@ -734,9 +734,9 @@ publication of the source may still land in ClickHouse (one owed, or one the del
 worker took over and settled within the insert bound of its lease), since a delete's
 retirement of the chunks could otherwise land after it brought them back. Its write-back
 commits over the version it read, so a text write that took the source meanwhile refuses
-it (409). One that commits and cannot publish is undone and answers 503. A purge undo
-also takes back the restored head and its delivery, and waits out that delivery's lease
-before it deletes the ClickHouse row.
+it (409). One that commits and cannot publish is undone and answers 503. An undo that
+deletes its row also takes back the restored head and its delivery, and waits out that
+delivery's lease before it deletes the ClickHouse row.
 
 Restore writes its own audit row, and waits for it, before its first write. The delete's
 retirement rows are the only other record of when the document was deleted, and the
@@ -761,8 +761,8 @@ What it cannot take back:
 - An erasure that registers and completes between its two ledger reads, followed by a
   failure of the undo (or of the second read and the undo, or the process ending between
   them): the row stays live, and a later call answers `live`.
-- A purge the undo cannot read the ledger for leaves the row retired: the purge's residue
-  census, which counts every row, reports it only if it runs after the undo.
+- An erasure the undo cannot read the ledger for leaves the row retired: the erasure's
+  residue census, which counts every row, reports it only if it runs after the undo.
 - The original sweep deletes an original no live row names once it is old enough, and
   checks only its age at the delete. A sweep pass that read the namespace while the
   document was deleted can delete the original after restore found it, so the restored

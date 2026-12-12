@@ -24,7 +24,6 @@ from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.mutations import (
     namespaces_of,
     ns_list_predicate,
-    purge_mode,
     recorded_at,
 )
 from server.erasure.store.predicates import (
@@ -83,9 +82,11 @@ CANONICAL_OWNER_TABLES: dict[str, str] = {
 }
 
 
-# One census row per substrate: the live predicate the census counts ("1" =
+# One census row per substrate: the predicate of the rows a read serves ("1" =
 # every row), the user-scope predicate (None → namespace-only), and the saga
-# step that owns it in each scope. Zero live rows in scope is the only pass.
+# step that owns it in each scope. The census counts every row in scope, a
+# tombstoned one too, and zero is the only pass; `live` is for the count of
+# what a read serves (`table_residue(live_only=True)`).
 @dataclass(frozen=True)
 class Substrate:
     table: str
@@ -104,6 +105,8 @@ class Substrate:
     # Counted with sequential consistency: a replica behind an acknowledged write would
     # count zero and pass the census with the row live.
     sequential: bool = False
+    # The rows of the scope no count takes as residue (None: every row is).
+    not_residue: str | None = None
 
     def counted_in(self, scope_type: str) -> bool:
         return scope_type == "namespace" or self.user_pred is not None
@@ -121,7 +124,7 @@ _CENSUS: tuple[Substrate, ...] = (
     # before the settled deletion, including historical credential versions.
     Substrate("loom.knowledge_source_push", "1", None, "knowledge_source_push.delete", None),
     # In the user scope `memory.tombstone` only stamps these rows, which the later steps
-    # read the user's keys from; `memory.retire` owns them and, in a purge, deletes them.
+    # read the user's keys from; `memory.retire` owns them and deletes them.
     # A live summary built from the user's memories counts too: `memory.retire` retires
     # one written since `consolidated.tombstone`.
     Substrate(
@@ -135,7 +138,7 @@ _CENSUS: tuple[Substrate, ...] = (
     # the user's own memories and those promoted from a summary of them. The summaries
     # are read at census time from loom.memory's tombstoned rows, their history deleted:
     # a summary rebuilt without the user, which only the deleted history named, is not
-    # counted, and under a purge the rows are gone and that half reads 0, as
+    # counted, and once `memory.retire` has deleted them that half reads 0, as
     # `USER_CHUNKS` does.
     Substrate(
         "loom.shared_versions",
@@ -271,8 +274,9 @@ _CENSUS: tuple[Substrate, ...] = (
     # The three derived tables reach the user scope through the keys of the window they
     # quote (cache, precedents) or the entities only the user's memories or summaries of
     # them linked (communities) — parent-key predicates, as for the graph links. Read at
-    # census time from loom.memory's tombstoned rows and the edge links; under a purge
-    # the memory rows are gone and the predicates read 0, as `USER_CHUNKS` does.
+    # census time from loom.memory's tombstoned rows and the edge links; once
+    # `memory.retire` has deleted the memory rows the predicates read 0, as
+    # `USER_CHUNKS` does.
     Substrate(
         "loom.entity_communities",
         "1",
@@ -467,15 +471,16 @@ _CENSUS: tuple[Substrate, ...] = (
         "delete_version_checks.delete",
     ),
     # Memory webhook events: a row's identity, key and id, never its text; read for 3
-    # days, a day's part dropped within about 4 (the TTL drops whole parts). The
-    # saga's own memory.erased announcements (no key, user '-') are not residue.
+    # days, a day's part dropped within about 4 (the TTL drops whole parts). An
+    # erasure's own memory.erased announcements (no key, user '-') are not residue.
     Substrate(
         "loom.memory_webhook_outbox",
-        "event_type != 'memory.erased'",
+        "1",
         UID,
         "memory_webhook_outbox.delete",
         "memory_webhook_outbox.delete",
         final=False,
+        not_residue="event_type = 'memory.erased'",
     ),
     Substrate("loom.entity_degree", "1", None, "entity_graph.delete", None),
     # In the user scope: a bot rule left with no supporter, and a curator's draft whose
@@ -1209,7 +1214,7 @@ async def residue_census(
     ch: _CHClient | None = None,
     spellings: Sequence[str] | None = None,
 ) -> dict[str, int]:
-    """Live rows still in scope, per substrate: ClickHouse's tables (`table_residue`),
+    """Rows still in scope, per substrate: ClickHouse's tables (`table_residue`),
     the Postgres authority's and, while a `loom authority migrate` pre-copy exists, its
     rows (`authority_copy.residue`). A user scope's `spellings` are the user's spellings,
     the user id among them, lower-cased: what a step keyed by spelling deletes under.
@@ -1228,10 +1233,13 @@ async def table_residue(
     *,
     ch: _CHClient | None = None,
     spellings: Sequence[str] | None = None,
+    live_only: bool = False,
 ) -> dict[str, int]:
-    """Live rows still in scope per ClickHouse table. One count() per table; FINAL
-    on the ReplacingMergeTree tables so an un-merged tombstone row does not
-    read as live."""
+    """Rows still in scope per ClickHouse table, one count() per table: every row, a
+    tombstoned one too, since an erasure deletes them all. `live_only` counts the rows
+    a read serves instead (FINAL on the ReplacingMergeTree tables, so an un-merged
+    tombstone does not read as live): `loom erasure-re-verify --purge` re-runs an
+    older build's saga only over a scope that holds none."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
     ns_list = isinstance(scope_value, (list, tuple))
@@ -1250,9 +1258,6 @@ async def table_residue(
         # Where the count of the user's read receipts stops (`RECEIPT_READER_UP_TO`).
         params["recorded_at"] = recorded_at()
     out: dict[str, int] = {}
-    # A purge leaves nothing behind, so its census counts every row, not the
-    # live ones.
-    purge = purge_mode()
     for sub in _CENSUS:
         table, live = sub.table, sub.live
         if scope_type != "namespace":
@@ -1263,7 +1268,7 @@ async def table_residue(
                 pred = ns_list_predicate(pred)
         if pred is None:
             continue
-        if purge:
+        if not live_only:
             live = "1"
         final = " FINAL" if live != "1" and sub.final else ""
         with (
@@ -1272,7 +1277,8 @@ async def table_residue(
         ):
             row = await ch.query_one(
                 f"SELECT count() AS n FROM {table}{final} "
-                f"WHERE org = {{org:String}} AND {pred} AND {live}",
+                f"WHERE org = {{org:String}} AND {pred} AND {live}"
+                + (f" AND NOT ({sub.not_residue})" if sub.not_residue else ""),
                 params=params,
             )
         out[table] = int((row or {}).get("n") or 0)

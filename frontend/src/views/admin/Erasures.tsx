@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
-import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Link } from "@clickhouse/click-ui/Link";
 import { Table } from "@clickhouse/click-ui/Table";
 import { TextField } from "@clickhouse/click-ui/TextField";
@@ -278,7 +277,6 @@ function ScopeDialog({
   const [sent, setSent] = useState<ErasureScope | null>(null);
   const busy = sent !== null;
   const [userId, setUserId] = useState("");
-  const [purge, setPurge] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Closed by the gate, the dialog dismisses its open confirm, so nothing is sent below it.
   const gone = useRef<AbortController | null>(null);
@@ -300,17 +298,13 @@ function ScopeDialog({
   const ready = !busy && scopes.includes(kind) && scope.scope_value !== "" && !userError;
   const target = kind === "namespace" ? `namespace ${scope.scope_value}` : `user ${scope.scope_value} across the org`;
   const erase = mode === "request";
-  // Only a user's erasure purges; a namespace's tombstones whatever is asked.
-  const purges = erase && kind === "user_id" && purge;
 
   const submit = async () => {
     if (!ready) return;
     if (erase) {
       const ok = await confirmAction({
         title: `Erase everything for ${target}?`,
-        message: purges
-          ? "Every row is hard-deleted, in every table and external backend. Nothing can be restored."
-          : "Memories can be restored for 14 days from Memories → Recently deleted; everything else, external backends included, is gone.",
+        message: "Every row is deleted, in every table and external backend. Nothing can be restored.",
         confirmLabel: "Erase",
         danger: true,
         signal: gone.current?.signal,
@@ -323,7 +317,7 @@ function ScopeDialog({
     const signal = AbortSignal.timeout(LONG_CALL_MS);
     try {
       if (erase) {
-        const r = await requestErasure(identity.org, scope, requester, purges, signal);
+        const r = await requestErasure(identity.org, scope, requester, signal);
         if (r.status === "in_progress") toast(STILL_RUNNING, "info");
         else if (r.status === "failed") toast(`Erasure failed: ${r.failure_reason}`, "error");
         else toast(`Erasure ${r.status}`, "ok");
@@ -399,14 +393,6 @@ function ScopeDialog({
               onChange={setUserId}
               disabled={busy}
               {...fieldError("erasure-user-id-error", userError)}
-            />
-          )}
-          {erase && kind === "user_id" && (
-            <Checkbox
-              label="Purge: hard-delete with no restore window"
-              checked={purge}
-              onCheckedChange={(c) => setPurge(c === true)}
-              disabled={busy}
             />
           )}
           {error && <Alert role="alert" state="danger" text={error} />}

@@ -621,17 +621,16 @@ export interface ErasureRequestResult {
   failure_reason: string;
 }
 
-/** POST /v1/erasure.request: runs the delete saga and answers when it ends, or
- *  `in_progress` when another run of it is still at work. `purge` hard-deletes instead
- *  of tombstoning, with no restore window. */
+/** POST /v1/erasure.request: runs the delete saga, which deletes every row of the scope
+ *  with no restore window, and answers when it ends, or `in_progress` when another run
+ *  of it is still at work. */
 export async function requestErasure(
   org: string,
   scope: ErasureScope,
   requester: string,
-  purge: boolean,
   signal?: AbortSignal,
 ): Promise<ErasureRequestResult> {
-  return post("/v1/erasure.request", { org, ...scope, requester, purge }, signal);
+  return post("/v1/erasure.request", { org, ...scope, requester }, signal);
 }
 
 /** Mirrors `server/erasure/api/erasure.py::ErasureStatusOutput` (the parts shown). */

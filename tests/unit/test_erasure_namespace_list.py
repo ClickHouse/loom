@@ -1,6 +1,5 @@
 """Erasure over a list of namespaces: one saga, one mutation per
-table for the whole list; `purge` deletes where a single-namespace erasure
-would tombstone."""
+table for the whole list, deleting the rows as a single-namespace erasure does."""
 
 from __future__ import annotations
 
@@ -11,7 +10,7 @@ from typing import Any
 import pytest
 
 from server.erasure.api.erasure import ErasureRequestInput
-from server.erasure.domain.scopes import parse_namespace_list, parse_purge_flag
+from server.erasure.domain.scopes import names_purge, parse_namespace_list
 from server.erasure.store import census as erasure_census
 from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import steps_graph as graph_steps
@@ -60,7 +59,7 @@ async def test_a_list_in_ns_becomes_one_in_predicate_for_count_and_mutation() ->
     assert "namespace IN {ns:Array(String)}" in csql and "namespace = {ns:String}" not in csql
     assert "namespace IN {ns:Array(String)}" in msql
     assert cparams["ns"] == ["lme-a", "lme-b"] and mparams["ns"] == ["lme-a", "lme-b"]
-    assert "UPDATE tombstoned_at" in msql  # no purge: a tombstone, as for one namespace
+    assert "ALTER TABLE loom.memory DELETE WHERE" in msql  # deleted, as for one namespace
 
 
 async def test_a_single_namespace_keeps_the_equality_predicate() -> None:
@@ -70,18 +69,12 @@ async def test_a_single_namespace_keeps_the_equality_predicate() -> None:
     assert ch.queries[0][1]["ns"] == "lme-a"
 
 
-async def test_purge_mode_turns_tombstones_into_deletes_and_leaves_deletes_alone() -> None:
+async def test_a_wide_table_is_deleted_lightweight_and_a_narrow_one_by_mutation() -> None:
     ch = _CH()
-    with erasure_mutations.purge_scope(True):
-        await memory_steps.tombstone_embeddings_by_namespace("o", ["a", "b"], ch=ch)
-        await memory_steps.delete_memory_versions_by_namespace("o", ["a", "b"], ch=ch)
-    # The wide table purges with a lightweight DELETE.
+    await memory_steps.tombstone_embeddings_by_namespace("o", ["a", "b"], ch=ch)
+    await memory_steps.delete_memory_versions_by_namespace("o", ["a", "b"], ch=ch)
     assert ch.commands[0][0].lstrip().startswith("DELETE FROM loom.memory_embeddings")
     assert ch.commands[1][0].startswith("ALTER TABLE loom.memory_versions DELETE WHERE")
-    # outside the saga the mode is off again
-    ch2 = _CH()
-    await memory_steps.tombstone_embeddings_by_namespace("o", "a", ch=ch2)
-    assert "UPDATE tombstoned_at" in ch2.commands[0][0]
 
 
 async def test_residue_census_counts_the_whole_list() -> None:
@@ -104,8 +97,9 @@ async def test_residue_census_counts_the_whole_list() -> None:
 def test_parse_namespace_list_accepts_array_or_object_and_folds_duplicates() -> None:
     assert parse_namespace_list('["a", "b", "a"]') == ["a", "b"]
     assert parse_namespace_list('{"namespaces": [" x ", "y"], "purge": true}') == ["x", "y"]
-    assert parse_purge_flag('{"namespaces": ["x"], "purge": true}') is True
-    assert parse_purge_flag('["x"]', default=False) is False
+    # the removed key is read only to name it in `ignored_args`
+    assert names_purge('{"namespaces": ["x"], "purge": false}') is True
+    assert names_purge('{"namespaces": ["x"]}') is False and names_purge('["x"]') is False
     with pytest.raises(ValueError):
         parse_namespace_list("not json")
     with pytest.raises(ValueError):
@@ -113,10 +107,9 @@ def test_parse_namespace_list_accepts_array_or_object_and_folds_duplicates() -> 
 
 
 def test_request_validator_rejects_empty_or_oversized_lists() -> None:
-    ok = ErasureRequestInput(
-        org="o", scope_type="namespace_list", scope_value='["a","b"]', requester="r", purge=True
+    ErasureRequestInput(
+        org="o", scope_type="namespace_list", scope_value='["a","b"]', requester="r"
     )
-    assert ok.purge is True
     with pytest.raises(ValueError):
         ErasureRequestInput(org="o", scope_type="namespace_list", scope_value="[]", requester="r")
     with pytest.raises(ValueError):
@@ -130,14 +123,13 @@ def test_request_validator_rejects_empty_or_oversized_lists() -> None:
     ErasureRequestInput(org="o", scope_type="namespace", scope_value="ns", requester="r")
 
 
-async def test_saga_dispatch_passes_the_list_and_purge_to_the_namespace_saga(monkeypatch) -> None:
+async def test_saga_dispatch_passes_the_list_to_the_namespace_saga(monkeypatch) -> None:
     import server.erasure.app.saga as h
 
     seen: dict[str, Any] = {}
 
     async def fake_saga(org, namespace, *, completed, row, verify=None, external=True):
         seen["namespace"] = namespace
-        seen["purge"] = erasure_mutations.purge_mode()
         return []
 
     async def fake_checkpoint(**kw):
@@ -152,7 +144,7 @@ async def test_saga_dispatch_passes_the_list_and_purge_to_the_namespace_saga(mon
     inp = ErasureRequestInput(
         org="o",
         scope_type="namespace_list",
-        scope_value='{"namespaces": ["lme-1", "lme-2"], "purge": true}',
+        scope_value='{"namespaces": ["lme-1", "lme-2"]}',
         requester="cli",
     )
     out = await h.run_saga(
@@ -162,8 +154,7 @@ async def test_saga_dispatch_passes_the_list_and_purge_to_the_namespace_saga(mon
         requested_at=h.datetime.now(h.UTC).replace(tzinfo=None),
         previously_completed=set(),
     )
-    assert seen["namespace"] == ["lme-1", "lme-2"] and seen["purge"] is True
-    assert erasure_mutations.purge_mode() is False  # reset after the saga
+    assert seen["namespace"] == ["lme-1", "lme-2"]
     assert out.status == "completed"
 
 
@@ -231,7 +222,7 @@ async def test_gc_run_keeps_the_client_for_the_sagas_and_the_after_footprint(mon
             calls.append("disconnect")
 
     async def fake_erase(inp):
-        calls.append(f"erase:{inp.scope_type}:{inp.purge}")
+        calls.append(f"erase:{inp.scope_type}")
         return SimpleNamespace(
             erasure_id="e",
             status="completed",
@@ -247,13 +238,12 @@ async def test_gc_run_keeps_the_client_for_the_sagas_and_the_after_footprint(mon
         exclude_prefix=None,
         show=5,
         erase=True,
-        no_purge=False,
         batch=200,
         requester="t",
     )
     rc = await hygiene._gc_run(_CH(), args, prefixes=("lme-",), explicit=())
     assert rc == 0
-    assert calls == ["scan", "parts", "erase:namespace_list:True", "parts"]
+    assert calls == ["scan", "parts", "erase:namespace_list", "parts"]
     assert "disconnect" not in calls
 
 
@@ -304,32 +294,6 @@ async def test_count_then_mutate_still_returns_the_count_and_skips_the_alter_at_
     ch = _CH(count=0)
     n = await memory_steps.tombstone_memory_by_namespace("o", ["lme-a"], ch=ch)
     assert n == 0 and ch.commands == [] and ch.polls == []
-
-
-def test_the_handler_keeps_a_purge_written_inside_scope_value() -> None:
-    """The CLI writes purge into the scope_value object; the handler's re-fold
-    reads the object first, so a namespaces-gc run deletes the rows instead
-    of tombstoning them on `input.purge` (False)."""
-    inp = ErasureRequestInput(
-        org="o",
-        scope_type="namespace_list",
-        scope_value='{"namespaces": ["lme-1"], "purge": true}',
-        requester="cli",
-    )
-    folded = inp.model_copy(
-        update={
-            "purge": parse_purge_flag(inp.scope_value, default=bool(inp.purge)),
-            "scope_value": json.dumps(
-                {
-                    "namespaces": parse_namespace_list(inp.scope_value),
-                    "purge": parse_purge_flag(inp.scope_value, default=bool(inp.purge)),
-                }
-            ),
-        }
-    )
-    assert folded.purge is True and json.loads(folded.scope_value)["purge"] is True
-    # and the field still wins when the object says nothing
-    assert parse_purge_flag('["lme-1"]', default=True) is True
 
 
 # ---------------------------------------------------------------------------
@@ -409,7 +373,7 @@ async def test_saga_dispatch_reads_external_from_scope_value(monkeypatch) -> Non
     inp = ErasureRequestInput(
         org="o",
         scope_type="namespace_list",
-        scope_value='{"namespaces": ["lme-1"], "purge": true, "external": false}',
+        scope_value='{"namespaces": ["lme-1"], "external": false}',
         requester="cli",
     )
     await h.run_saga(
@@ -423,26 +387,19 @@ async def test_saga_dispatch_reads_external_from_scope_value(monkeypatch) -> Non
 
 
 # ---------------------------------------------------------------------------
-# A purge removes every row of the scope, the entity
+# An erasure removes every row of the scope, the entity
 # graph included, and its census counts every row.
 # ---------------------------------------------------------------------------
 
 
-async def test_purge_counts_and_deletes_tombstoned_rows_too() -> None:
+async def test_an_erasure_counts_and_deletes_tombstoned_rows_too() -> None:
     ch = _CH()
-    with erasure_mutations.purge_scope(True):
-        await memory_steps.tombstone_memory_by_namespace("o", ["lme-a"], ch=ch)
+    await memory_steps.tombstone_memory_by_namespace("o", ["lme-a"], ch=ch)
     csql, _ = ch.queries[0]
     msql, _ = ch.commands[0]
-    assert "tombstoned_at IS NULL" not in csql and "tombstoned_at IS NULL" not in msql
+    assert "tombstoned_at" not in csql and "tombstoned_at" not in msql
+    assert " FINAL" not in csql
     assert "ALTER TABLE loom.memory DELETE WHERE" in msql
-    # without purge the live predicate stays on both
-    ch2 = _CH()
-    await memory_steps.tombstone_memory_by_namespace("o", ["lme-a"], ch=ch2)
-    assert (
-        "tombstoned_at IS NULL" in ch2.queries[0][0]
-        and "tombstoned_at IS NULL" in ch2.commands[0][0]
-    )
 
 
 async def test_the_entity_graph_is_deleted_by_namespace() -> None:
@@ -477,16 +434,17 @@ async def test_the_namespace_saga_runs_the_entity_graph_step(monkeypatch) -> Non
     assert calls.index("entity_graph.delete") == calls.index("graph_links.delete") + 1
 
 
-async def test_a_purge_census_counts_every_row_not_only_live_ones() -> None:
+async def test_the_census_counts_every_row_not_only_live_ones() -> None:
     ch = _CH(count=0)
-    with erasure_mutations.purge_scope(True):
-        await erasure_census.residue_census("o", "namespace", ["lme-a"], ch=ch)
+    await erasure_census.residue_census("o", "namespace", ["lme-a"], ch=ch)
     assert ch.queries and all(
         "tombstoned_at IS NULL" not in q[0] and " FINAL" not in q[0] for q in ch.queries
     )
+    # the rows a read serves, which `loom erasure-re-verify --purge` checks for
     ch2 = _CH(count=0)
-    await erasure_census.residue_census("o", "namespace", ["lme-a"], ch=ch2)
-    assert any("tombstoned_at IS NULL" in q[0] for q in ch2.queries)
+    await erasure_census.table_residue("o", "namespace", ["lme-a"], ch=ch2, live_only=True)
+    memory = next(q for q, _ in ch2.queries if "FROM loom.memory " in q + " ")
+    assert "FROM loom.memory FINAL" in memory and "tombstoned_at IS NULL" in memory
 
 
 # ---------------------------------------------------------------------------
@@ -628,7 +586,7 @@ async def test_gc_run_erases_explicit_names_even_when_the_memory_table_has_no_ro
 ) -> None:
     """A namespace whose loom.memory rows are already gone can still hold rows
     in the side tables (500 embedding rows re-emitted by a worker after the
-    purge); an explicit --namespace is erased whether or not the scan sees it."""
+    erasure); an explicit --namespace is erased whether or not the scan sees it."""
     import argparse
 
     from server.cli import hygiene
@@ -651,7 +609,6 @@ async def test_gc_run_erases_explicit_names_even_when_the_memory_table_has_no_ro
         exclude_prefix=None,
         show=5,
         erase=True,
-        no_purge=False,
         batch=200,
         requester="t",
         skip_external=True,
@@ -693,7 +650,6 @@ async def test_gc_run_does_not_readd_explicit_names_the_scan_fenced_off(monkeypa
         exclude_prefix=["keep-"],
         show=5,
         erase=True,
-        no_purge=False,
         batch=200,
         requester="t",
         skip_external=True,

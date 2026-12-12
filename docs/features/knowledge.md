@@ -3353,13 +3353,13 @@ are live again. `restored: true` comes with `chunks_restored`, the chunks search
 and `original`: `kept` (the stored original downloads again), `gone` (the sweep had
 removed it, so the restored document has none) or `none`. Otherwise `reason` says why:
 
-| `reason`            | Meaning                                                                                                                                    |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `not_found`         | The namespace holds no document at this `source_uri` (never written, or removed by a purge or a retention TTL).                            |
-| `live`              | Nothing to restore. `doc_id` and `revision` name the live version, which may be a later write.                                             |
-| `revision_mismatch` | The deleted document is not at `if_revision`.                                                                                              |
-| `not_restorable`    | A delete did not retire it (an erasure superseded it, or it has no chunks), an erasure reached it or its original, or one still covers it. |
-| `expired`           | The delete is more than 89 days old.                                                                                                       |
+| `reason`            | Meaning                                                                                                            |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `not_found`         | The namespace holds no document at this `source_uri` (never written, or removed by an erasure or a retention TTL). |
+| `live`              | Nothing to restore. `doc_id` and `revision` name the live version, which may be a later write.                     |
+| `revision_mismatch` | The deleted document is not at `if_revision`.                                                                      |
+| `not_restorable`    | A delete did not retire it (it has no chunks), an erasure reached its original, or one still covers it.            |
+| `expired`           | The delete is more than 89 days old.                                                                               |
 
 Restore asks for the signature a delete leaves (chunks of the document's revision,
 listed as retired at the row's own `superseded_at`) and reads the erasure ledger

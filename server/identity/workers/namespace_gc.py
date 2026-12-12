@@ -36,7 +36,6 @@ class GcConfig:
     # The worker keeps the saga to loom tables; `loom namespaces-gc --erase`
     # also reaches the external backends.
     external: bool = False
-    purge: bool = True
     # Narrowing for a one-off run from the CLI; the worker leaves both unset.
     org: str | None = None
     namespaces: tuple[str, ...] = ()
@@ -117,9 +116,7 @@ async def _erase(cands: list[BenchGcCandidate], cfg: GcConfig, result: GcResult)
 
     for org, names in _batches(cands, cfg.batch)[: cfg.sagas_per_pass]:
         try:
-            out = await erase_namespaces(
-                org, names, requester=cfg.requester, purge=cfg.purge, external=cfg.external
-            )
+            out = await erase_namespaces(org, names, requester=cfg.requester, external=cfg.external)
         except pg.PgSessionBusyError:
             # Another saga holds this process's long session; nothing was recorded.
             result.stopped_on = "long_session_busy"

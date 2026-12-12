@@ -214,7 +214,6 @@ async def test_the_user_steps_and_a_clear_mutate_replicated_tables(
     raw: Any, db: str, ch: Any
 ) -> None:
     from server.erasure.store import steps_graph, steps_memory
-    from server.erasure.store.mutations import purge_scope
     from server.memory.store.lifecycle import bulk_tombstone_scope
 
     org = unique_org("erasure-repl")
@@ -231,8 +230,7 @@ async def test_the_user_steps_and_a_clear_mutate_replicated_tables(
     assert await steps_memory.tombstone_shared_embeddings_by_user(org, USER, ch=ch) == 1
     assert await steps_memory.tombstone_shared_by_user(org, USER, ch=ch) == 1
     assert await steps_memory.delete_memory_versions_by_user(org, USER, ch=ch) == 2
-    with purge_scope(True):
-        assert await steps_memory.tombstone_documents_by_user(org, USER, ch=ch) == 1
+    assert await steps_memory.tombstone_documents_by_user(org, USER, ch=ch) == 1
     counts = await bulk_tombstone_scope(org=org, namespace=NS, user_id=USER, ch=ch)
     assert counts == {"loom.memory": 1, "loom.memory_embeddings": 1, "locked_skipped": 1}
 

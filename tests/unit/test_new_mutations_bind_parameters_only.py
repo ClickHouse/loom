@@ -48,14 +48,10 @@ def _refused(statements: list[str]) -> list[str]:
     return out
 
 
-@pytest.mark.parametrize("purge", [False, True])
-async def test_every_user_erasure_step_mutates_by_bound_parameters_only(
-    run: Any,
-    purge: bool,
-) -> None:
+async def test_every_user_erasure_step_mutates_by_bound_parameters_only(run: Any) -> None:
     """The user saga end to end: every read answers one row, so every step reaches every
     mutation it can issue, each slice of it included."""
-    await run("user_id", "alice", purge=purge)
+    await run("user_id", "alice")
     mutations = [sql for sql in run.ch.executed if _MUTATION.match(sql)]
     assert len(mutations) > 40  # the stub's rows took every step to its mutations
     assert _refused(mutations) == []
@@ -63,7 +59,7 @@ async def test_every_user_erasure_step_mutates_by_bound_parameters_only(
 
 @pytest.mark.parametrize(
     ("scope_type", "scope_value"),
-    [("namespace", "a"), ("namespace_list", _ns_list(purge=True, external=False))],
+    [("namespace", "a"), ("namespace_list", _ns_list(external=False))],
 )
 async def test_every_namespace_erasure_step_mutates_by_bound_parameters_only(
     run: Any,

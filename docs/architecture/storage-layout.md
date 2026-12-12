@@ -509,9 +509,9 @@ message's tombstone and its saved state, to Postgres
   `user_id` (`ReplacingMergeTree(ts)`, the later insert winning a `ts` tie, with today's
   agent-less hand-off rule). The saver's erasure, the census and `conversation_search`
   keep matching the row's own `user_id`.
-- **Threads.** `conversation_threads` does not move: its tombstones stay mutations, a
-  thread delete's and an erasure's, which set `tombstoned_at` on every version of the
-  row. A write that reads the row before a tombstone and inserts after it
+- **Threads.** `conversation_threads` does not move: a thread delete's tombstone stays
+  a mutation, which sets `tombstoned_at` on every version of the row, and an erasure
+  deletes the rows. A write that reads the row before a tombstone and inserts after it
   (`conversation.update`, the titler) undoes it; that race is today's code, and no wave
   changes it.
 - **No mutations.** Wave 3 rewrites `conversations.tombstone`

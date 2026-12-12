@@ -134,7 +134,7 @@ The writers of `loom.entity_edges` filter lexical junk (pronouns, interjections,
 verbs, contraction fragments, two-character tokens) out of the graph.
 
 A namespace whose graph outlived its memories is listed by
-`loom erasure-re-verify --org ORG --orphan-graph` and purged with `--erase`.
+`loom erasure-re-verify --org ORG --orphan-graph` and erased with `--erase`.
 
 ## Erasure
 
@@ -148,8 +148,8 @@ for 89 days, dropped at 90). After its steps it runs a residue census over every
 read paths touch; any row still in scope fails the saga, and the final row carries
 `residue_count`, `residue`, `verified_at` and `census`. A backend that cannot confirm
 deletion fails the saga closed; the `erasure_recovery` worker retries it idempotently until
-`max_attempts`, then leaves it `failed`. `purge: true` hard-deletes instead of tombstoning
-(for throwaway namespaces; no restore window). `external: false` skips the external backends
+`max_attempts`, then leaves it `failed`. Every saga deletes the rows in scope, a tombstoned
+one too, and leaves no restore window. `external: false` skips the external backends
 and is accepted only for `namespace_list`. What erasure promises, and what it does not, is
 in [retention and erasure](../features/memory/retention-and-erasure.md).
 
@@ -160,21 +160,20 @@ WHERE status != 'completed' ORDER BY requested_at DESC LIMIT 20;
 ```
 
 `loom erasure-re-verify --org ORG` prints each failed saga's last reason and a fresh
-census of its scope, read-only (`--id` for one saga), a user saga's with the `purge` it
-was requested with. `--resume` re-runs failed sagas from their checkpoint, the same
-way, past the recovery worker's attempts budget; a step that owns a table the last
-census found rows in runs again even if the checkpoint lists it as done.
+census of its scope, read-only (`--id` for one saga). `--resume` re-runs failed sagas
+from their checkpoint, past the recovery worker's attempts budget; a step that owns a
+table the last census found rows in runs again even if the checkpoint lists it as done.
 `--skip-external` (with `--resume`, failed `namespace_list` sagas only; refused with
-`--completed-since`) finishes the Loom tables when an external backend keeps failing.
-`--completed-since <ISO timestamp>` takes the completed sagas whose census ran at or
-after that time instead of the failed ones (UTC unless the timestamp names an offset):
-after a rollout, the erasures the previous build ran, and any erasure whose census a
-read receipt landed after. For those it counts, and with `--resume` deletes, three
-things in the saga's scope: the orphan row links (rows of `entity_triple_rows`,
-`entity_edge_rows` and `entity_type_rows` whose memory has no live row and no row
-written since the saga's census), the read receipts that landed after the census: a
-namespace's stamped before the second its census finished in, a user's stamped up to
-the second the erasure was recorded in
+`--completed-since` and `--purge`) finishes the Loom tables when an external backend
+keeps failing. `--completed-since <ISO timestamp>` takes the completed sagas whose
+census ran at or after that time instead of the failed ones (UTC unless the timestamp
+names an offset): after a rollout, the erasures the previous build ran, and any erasure
+whose census a read receipt landed after. For those it counts, and with `--resume`
+deletes, three things in the saga's scope: the orphan row links (rows of
+`entity_triple_rows`, `entity_edge_rows` and `entity_type_rows` whose memory has no live
+row and no row written since the saga's census), the read receipts that landed after the
+census: a namespace's stamped before the second its census finished in, a user's stamped
+up to the second the erasure was recorded in
 ([read receipts](../architecture/read-receipts.md#erasure)), and the
 rows of the history of shared copies (`loom.shared_versions`) stamped before the second
 the census finished in, which an erasure run by a build without the table left: a
@@ -195,6 +194,17 @@ receipt count timed out, set a higher `LOOM_CH_TIMEOUT_DDL_S` for the command. `
 and `--id`, with ids read from `loom.erasure_requests`, reach the other sagas. If a saga
 cannot be recovered, issue the same `erasure.request` again; the operation is
 idempotent.
+
+`--purge` takes the completed sagas an older build may have tombstoned rather than
+deleted: those whose ledger row says `purge` false, and every single-namespace saga, which
+an older build tombstoned whatever it recorded. With `--completed-since` it takes only
+those whose census ran since then. For each it counts every row its scope still holds, a
+tombstoned one too, and with `--resume` runs the saga again from its checkpoint, reopening
+the steps that own a table with rows left. A scope that holds a row a read serves is not
+run again, as that row was written after the saga completed and a run would delete it: the
+command names its tables and exits 1, and a new `erasure.request` for that scope deletes
+everything in it. The ledger keeps a saga for 90 days, so an erasure older than that is
+not found.
 
 ### ClickStack erasure index
 

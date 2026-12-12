@@ -26,7 +26,6 @@ from server.erasure.store.mutations import (
     delete_scoped,
     namespaces_of,
     ns_list_predicate,
-    tombstone_scoped,
 )
 from server.erasure.store.predicates import (
     COPY_RULE_NS_EQ,
@@ -98,24 +97,18 @@ async def delete_source_push_by_namespace(
 # (org, namespace) and reach the user axis where the table carries one.
 # ---------------------------------------------------------------------------
 
-# Raw turns: a plain MergeTree with `tombstoned_at` (no FINAL); the thread and
-# embedding tables are RMTs.
-_CONVERSATION_TOMBSTONE = (
-    ("loom.conversations", False),
-    ("loom.conversation_threads", True),
-    ("loom.conversation_embeddings", True),
+# Raw turns, their threads and their embeddings.
+_CONVERSATION_TABLES = (
+    "loom.conversations",
+    "loom.conversation_threads",
+    "loom.conversation_embeddings",
 )
 
 
 async def _conversations_scoped(
     org: str, scope_where: str, params: dict[str, Any], ch: _CHClient | None
 ) -> int:
-    total = 0
-    for table, final in _CONVERSATION_TOMBSTONE:
-        total += await tombstone_scoped(
-            table, org=org, scope_where=scope_where, params=params, ch=ch, final=final
-        )
-    return total
+    return await _delete_many(_CONVERSATION_TABLES, org, scope_where, params, ch)
 
 
 async def tombstone_conversations_by_namespace(
@@ -134,8 +127,8 @@ async def tombstone_context_blobs_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
     """Parked context (context.offload): the caller's own text under its
-    identity, RMT with `tombstoned_at`; expires on its own TTL otherwise."""
-    return await tombstone_scoped(
+    identity; expires on its own TTL otherwise."""
+    return await delete_scoped(
         "loom.context_blobs", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
     )
 
@@ -143,7 +136,7 @@ async def tombstone_context_blobs_by_namespace(
 async def tombstone_context_blobs_by_user(
     org: str, user_id: str, *, ch: _CHClient | None = None
 ) -> int:
-    return await tombstone_scoped(
+    return await delete_scoped(
         "loom.context_blobs", org=org, scope_where=UID, params={"uid": user_id}, ch=ch
     )
 
@@ -233,7 +226,6 @@ async def drop_instance_transfers(
                 mutation_where=named,
                 params=params,
                 final=False,
-                lightweight=True,
                 ch=ch,
             )
             await ch.execute(
@@ -262,7 +254,6 @@ async def drop_instance_transfers(
                 mutation_where=older,
                 params=params,
                 final=False,
-                lightweight=True,
                 ch=ch,
             )
             total += await delete_scoped(
@@ -358,7 +349,7 @@ async def delete_read_receipts_by_namespace(
 ) -> int:
     where, params = _namespace_receipts(namespace, before)
     return await delete_scoped(
-        "loom.read_receipts", org=org, scope_where=where, params=params, ch=ch, lightweight=True
+        "loom.read_receipts", org=org, scope_where=where, params=params, ch=ch
     )
 
 
@@ -380,7 +371,7 @@ async def delete_read_receipts_by_user(
     # scope sets nothing and the read deadline stands.
     with statement_timeout(class_timeout_s("ddl")):
         return await delete_scoped(
-            "loom.read_receipts", org=org, scope_where=where, params=params, ch=ch, lightweight=True
+            "loom.read_receipts", org=org, scope_where=where, params=params, ch=ch
         )
 
 
@@ -1163,9 +1154,8 @@ async def delete_agent_runs_by_user(org: str, user_id: str, *, ch: _CHClient | N
 
 
 # Curation tables name the namespace's memory keys (and, for operator edges,
-# an explanation and evidence text); admin-authored, no user axis; all three
-# are tombstoned through `tombstoned_at`.
-_CURATION_TOMBSTONE = (
+# an explanation and evidence text); admin-authored, no user axis.
+_CURATION_TABLES = (
     "loom.operator_edges",
     "loom.conflict_allowlist",
     "loom.memory_categories",
@@ -1175,12 +1165,7 @@ _CURATION_TOMBSTONE = (
 async def tombstone_curation_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    total = 0
-    for table in _CURATION_TOMBSTONE:
-        total += await tombstone_scoped(
-            table, org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
-        )
-    return total
+    return await _delete_many(_CURATION_TABLES, org, NS_EQ, {"ns": namespace}, ch)
 
 
 async def delete_consolidation_runs_by_namespace(
@@ -1233,6 +1218,4 @@ async def delete_embedding_cache_for_org(org: str, *, ch: _CHClient | None = Non
     so any erasure in the org clears them all, as it clears the search trace's
     query text (a cache: the cost is misses). Rows a build before `org` wrote
     carry '', which this build's reads never find; the 30-day TTL takes them."""
-    return await delete_scoped(
-        "loom.embedding_cache", org=org, scope_where="1", params={}, ch=ch, lightweight=True
-    )
+    return await delete_scoped("loom.embedding_cache", org=org, scope_where="1", params={}, ch=ch)

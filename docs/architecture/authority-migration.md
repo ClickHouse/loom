@@ -161,10 +161,10 @@ revision lands with its head, through `loom.memory_versions_mv`, so on the serve
 took the insert a head read first finds its revision among those read later; on another
 replica the two parts arrive by separate fetches, and a head's can come first. A live
 head that finds none rolls the copy back, which counts as a failed verification, and
-the next try waits for the replica to fetch the revision. A head a ClickHouse-authority
-erasure tombstoned in place has lost its own revision (the erasure deletes the history it
-covers, and a summary that quoted the user may keep older ones); a Postgres-authority
-erasure deletes such a head, so the copy leaves it out.
+the next try waits for the replica to fetch the revision. A head an older build's
+ClickHouse-authority erasure tombstoned in place has lost its own revision (the erasure
+deletes the history it covers, and a summary that quoted the user may keep older ones);
+a Postgres-authority erasure deletes such a head, so the copy leaves it out.
 
 The mover reads a scope a page at a time in sort-key order, each page after the last
 one's key spelled as nested comparisons that the primary index narrows on, and stages

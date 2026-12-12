@@ -108,17 +108,11 @@ def parse_external_flag(scope_value: str, default: bool = True) -> bool:
     return _scope_flag(scope_value, "external", default)
 
 
-def parse_purge_flag(scope_value: str, default: bool = False) -> bool:
-    return _scope_flag(scope_value, "purge", default)
-
-
-def applied_purge(scope_type: str, scope_value: str, requested: bool) -> bool:
-    """Whether a saga of this scope deletes rather than tombstones: a user's as requested,
-    a namespace list's from its scope (`requested` when the scope does not say), a
-    single namespace's never. A scope that holds a mirror is purged whatever this says
-    (`saga_steps.erased_scope`)."""
-    if scope_type == "user_id":
-        return requested
-    if scope_type == "namespace_list":
-        return parse_purge_flag(scope_value, default=requested)
-    return False
+def names_purge(scope_value: str) -> bool:
+    """Whether a `namespace_list` scope_value object still carries the removed `purge`
+    key, which the request names in `ignored_args`: every erasure deletes."""
+    try:
+        parsed = json.loads(scope_value or "")
+    except json.JSONDecodeError:
+        return False
+    return isinstance(parsed, dict) and "purge" in parsed

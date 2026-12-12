@@ -148,7 +148,7 @@ def test_behavioral_refuses_a_namespace_it_did_not_mint(monkeypatch, capsys) -> 
     monkeypatch.setattr(b, "_try", _no_wire)
     args = SimpleNamespace(namespace="team-notes", org="o", token="t")
     assert b.behavioral(args) == 2
-    assert "purges" in capsys.readouterr().err
+    assert "erases its namespace" in capsys.readouterr().err
 
 
 def test_writing_modes_need_an_explicit_org(monkeypatch) -> None:

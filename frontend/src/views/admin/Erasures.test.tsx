@@ -139,17 +139,15 @@ describe("ErasuresPanel", () => {
     render(<ErasuresPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "Erase data" }));
     const dialog = await screen.findByRole("dialog", { name: "Erase data" });
-    // A namespace admin is not an org admin: the namespace is the only scope, which purges
-    // nothing.
+    // A namespace admin is not an org admin: the namespace is the only scope.
     expect(within(dialog).queryByRole("radiogroup")).toBeNull();
-    expect(within(dialog).queryByRole("checkbox", { name: /Purge/ })).toBeNull();
+    expect(within(dialog).queryByRole("checkbox")).toBeNull();
     await userEvent.click(within(dialog).getByRole("button", { name: "Erase" }));
     await waitFor(() =>
       expect(api.requestErasure).toHaveBeenCalledWith(
         "dev",
         { scope_type: "namespace", scope_value: "ns1" },
         "alice",
-        false,
         expect.anything(),
       ),
     );
@@ -226,14 +224,14 @@ describe("ErasuresPanel", () => {
     expect(within(dialog).getByRole("button", { name: "Erase" })).toBeDisabled();
     await userEvent.clear(field);
     await userEvent.type(field, "bob");
-    await userEvent.click(within(dialog).getByRole("checkbox", { name: /Purge/ }));
+    // Every erasure deletes: no option asks for less.
+    expect(within(dialog).queryByRole("checkbox")).toBeNull();
     await userEvent.click(within(dialog).getByRole("button", { name: "Erase" }));
     await waitFor(() =>
       expect(api.requestErasure).toHaveBeenCalledWith(
         "dev",
         { scope_type: "user_id", scope_value: "bob" },
         "alice",
-        true,
         expect.anything(),
       ),
     );
@@ -264,14 +262,16 @@ describe("ErasuresPanel", () => {
     await userEvent.type(within(dialog).getByLabelText("User id"), "bob");
     await userEvent.click(within(dialog).getByRole("button", { name: "Erase" }));
     expect(confirmAction).toHaveBeenCalledWith(
-      expect.objectContaining({ title: "Erase everything for user bob across the org?" }),
+      expect.objectContaining({
+        title: "Erase everything for user bob across the org?",
+        message: "Every row is deleted, in every table and external backend. Nothing can be restored.",
+      }),
     );
     await waitFor(() =>
       expect(api.requestErasure).toHaveBeenCalledWith(
         "dev",
         { scope_type: "user_id", scope_value: "bob" },
         "alice",
-        false,
         expect.anything(),
       ),
     );
@@ -382,7 +382,7 @@ describe("ErasuresPanel", () => {
     expect(api.requestErasure).not.toHaveBeenCalled();
   });
 
-  it("holds a running erasure's scope, user and purge, and starts no second one", async () => {
+  it("holds a running erasure's scope and user, and starts no second one", async () => {
     signIn(["org_admin"]);
     vi.mocked(api.requestErasure).mockImplementationOnce(() => new Promise(() => undefined));
     render(<ErasuresPanel />);
@@ -395,7 +395,6 @@ describe("ErasuresPanel", () => {
     for (const radio of within(dialog).getAllByRole("radio")) expect(radio).toBeDisabled();
     expect(within(dialog).getByLabelText("User id")).toBeDisabled();
     expect(within(dialog).getByLabelText("User id")).toHaveValue("bob");
-    expect(within(dialog).getByRole("checkbox", { name: /Purge/ })).toBeDisabled();
     const erase = within(dialog).getByRole("button", { name: "Erase" });
     expect(erase).toBeDisabled();
     await userEvent.click(erase);

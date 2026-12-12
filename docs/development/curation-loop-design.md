@@ -170,7 +170,7 @@ history** source list for namespace admins.
 ## Erasure and audit
 
 Definitions follow memory and shared-layer erasure, history and audit paths. Namespace
-erasure tombstones promoted rows. Historical source redaction also scrubs shared copies
+erasure deletes promoted rows. Historical source redaction also scrubs shared copies
 of that text, unless a live source still holds it. See [the shared
 layer](../concepts/identities-and-namespaces.md#agent-written-rows-and-the-shared-layer).
 

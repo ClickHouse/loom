@@ -38,7 +38,7 @@ from server.erasure.store import steps_ledgers as ledger_steps
 from server.erasure.store import steps_memory as memory_steps
 from server.erasure.store import steps_pg as pg_steps
 from server.erasure.store import steps_principals as principal_steps
-from server.erasure.store.mutations import current_saga, namespaces_of, purge_scope, recorded
+from server.erasure.store.mutations import current_saga, namespaces_of, recorded
 from server.knowledge.app import mirrors as knowledge_mirrors
 from server.knowledge.app.mcp_worker_credentials import revoke_for_namespaces
 from server.knowledge.app.sources import retire_sources_of
@@ -183,8 +183,8 @@ async def _step_delete_code_links_by_ns(org: str, namespace: _NS) -> int:
 
 
 async def _step_tombstone_documents_by_ns(org: str, namespace: _NS) -> int:
-    """Erase the namespace's uploaded originals, then supersede its
-    whole-document rows (a purge deletes them). The originals go first, while
+    """Erase the namespace's uploaded originals, then delete its
+    whole-document rows. The originals go first, while
     the rows their erasure is stamped on still exist. One step owns both, so
     the census rows for loom.documents and loom.document_blobs re-open it."""
     await _step_erase_blobs_by_ns(org, namespace)
@@ -307,15 +307,14 @@ async def erased_scope(
     org: str, scope_type: str, scope_value: _NS, *, ch: _CHClient | None = None
 ) -> AsyncIterator[_NS]:
     """The scope a namespace step erases and a census counts: when it holds a mirror,
-    every named namespace and every mirror they have had, as a purge."""
+    every named namespace and every mirror they have had."""
     names = namespaces_of(scope_value) if scope_type == "namespace" else []
     mirrors = list(await _mirrors_of(org, names, ch=ch))
     if not mirrors and not any(is_mirror_name(ns) for ns in names):
         yield scope_value
         return
-    with purge_scope(True):
-        # A scope that names one of its own mirrors lists it once.
-        yield list(dict.fromkeys([*names, *mirrors]))
+    # A scope that names one of its own mirrors lists it once.
+    yield list(dict.fromkeys([*names, *mirrors]))
 
 
 async def _step_forget_mirrors_by_ns(org: str, namespace: _NS) -> int:
@@ -518,7 +517,7 @@ async def _step_forget_copy_by_user(org: str, user_id: str) -> int:
     return await authority_copy.forget_user(copy, org, user_id)
 
 
-# The steps that run after the memory steps; each deletes or tombstones its own tables.
+# The steps that run after the memory steps; each deletes its own tables.
 _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("conversations.tombstone", ledger_steps.tombstone_conversations_by_namespace),
     ("context_blobs.tombstone", ledger_steps.tombstone_context_blobs_by_namespace),
@@ -619,11 +618,12 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("consolidated.tombstone", graph_steps.tombstone_consolidated_dependents_by_user),
     ("code_links.delete", _step_delete_code_links_by_user),
     ("working_memory.tombstone", memory_steps.tombstone_working_memory_by_user),
-    # The search rows first: they are found through the shared rows, which a purge deletes.
+    # The search rows first: they are found through the shared rows, which the next steps
+    # delete.
     ("shared_embeddings.tombstone", memory_steps.tombstone_shared_embeddings_by_user),
     # The memory index's partitions of every namespace that holds a vector or a memory
     # row of the user, after the last step that removes the search documents they are
-    # copies of, and before `memory.retire`, which deletes those memory rows in a purge.
+    # copies of, and before `memory.retire`, which deletes those memory rows.
     ("memory_vectors.drop", _step_drop_memory_vectors_by_user),
     ("shared.tombstone", memory_steps.tombstone_shared_by_user),
     # The history a read at a past record time serves a shared copy from.
@@ -650,8 +650,8 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("summaries.tombstone", graph_steps.tombstone_summaries_by_user),
     ("records.tombstone", graph_steps.tombstone_records_by_user),
     ("session_outcomes.delete", memory_steps.delete_session_outcomes_by_user),
-    # Last of the steps that find rows by the user's memory keys: a purge deletes
-    # the memory rows here, not in `memory.tombstone`, so those steps can read them.
+    # Last of the steps that find rows by the user's memory keys: the memory rows are
+    # deleted here, not in `memory.tombstone`, so those steps can read them.
     ("memory.retire", graph_steps.retire_memory_by_user),
     # The knowledge the user wrote, in any namespace of the org; chunks first, as for a
     # namespace.
@@ -728,8 +728,8 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("query_nodes.delete", memory_steps.delete_query_nodes_by_namespace),
     ("session_outcomes.delete", memory_steps.delete_session_outcomes_by_namespace),
     ("term_aggregates.delete", memory_steps.delete_term_aggregates_by_namespace),
-    # The chunk supersede hides the RAG-projected text; documents.tombstone then
-    # deletes the original blob bytes and tombstones the whole-document rows.
+    # The chunks go first; documents.tombstone then deletes the original blob bytes and
+    # the whole-document rows.
     ("chunks.supersede", memory_steps.supersede_chunks_by_namespace),
     ("chunk_vectors.drop", _step_drop_chunk_vectors_by_ns),
     ("memory_vectors.drop", _step_drop_memory_vectors_by_ns),
