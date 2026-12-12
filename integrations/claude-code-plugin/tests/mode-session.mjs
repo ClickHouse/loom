@@ -19,7 +19,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { instructionBlock, promptsGetPointers } from "../lib/agent-instructions.mjs";
-import { promptPointersSetting } from "../lib/loom-client.mjs";
+import { promptPointersSetting, repoIdentity } from "../lib/loom-client.mjs";
 import { hostStarts } from "./hook-if.mjs";
 import { hostEnv } from "./host-env.mjs";
 
@@ -81,8 +81,9 @@ async function stub(listed) {
 }
 
 /** A checkout of `origin` set up for Loom: its instruction files hold the
- *  block, or there is none where its prompts get pointers (`pointers`). */
-function sandbox(pointers, origin) {
+ *  block, or there is none where its prompts get pointers (`pointers`). The
+ *  home's config holds `offerState` as the repository's rules offer state. */
+function sandbox(pointers, origin, offerState) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-mode-session-")));
   const home = path.join(dir, "home");
   const tmp = path.join(dir, "tmp");
@@ -91,6 +92,10 @@ function sandbox(pointers, origin) {
     fs.mkdirSync(d, { recursive: true });
   }
   fs.writeFileSync(path.join(home, ".loom", "token"), TOKEN, { mode: 0o600 });
+  // Without it, SessionStart's rules offer would start a background plan whose
+  // `git ls-remote` reaches the origin's host, at a time no session waits for.
+  const offers = { instructions_offer: { [repoIdentity(origin).id]: offerState } };
+  fs.writeFileSync(path.join(home, ".loom", "config.json"), JSON.stringify(offers), { mode: 0o600 });
   // Longer than the shunt's whole-file cap, so the read asks the index for an outline.
   const body = Array.from({ length: 900 }, (_, i) => `def f${i}():\n    return ${i}\n`).join("");
   fs.writeFileSync(path.join(cwd, "src", "app.py"), body);
@@ -153,7 +158,8 @@ async function settled(box, server, timeoutMs = 45000) {
  * `origin` is the checkout's origin remote and `listed` the row the server's
  * code.repos lists, which together make the index the checkout's own
  * repository's (`own`, the default) or another's; `plugin` is the plugin
- * directory, this checkout's by default.
+ * directory, this checkout's by default; `offerState` is the repository's
+ * rules offer state, off by default (no session starts its refresh).
  * Resolves to {ops, requests, startText, promptContext, outputs}: the
  * distinct ops the stub received, sorted, without the health probe; every
  * request as {op, raw}, its body as sent; the SessionStart text; the prompt's
@@ -168,13 +174,14 @@ export async function runSession({
   listed = LISTED,
   own = true,
   plugin = PLUGIN,
+  offerState = { off: true },
   env: extra = {},
 } = {}) {
   const manifest = JSON.parse(fs.readFileSync(path.join(plugin, "hooks", "hooks.json"), "utf8"));
   const server = await stub(indexed ? listed : null);
   // What setup leaves for the setting in this checkout.
   const setting = promptPointersSetting({ CLAUDE_PLUGIN_OPTION_PROMPT_PACK: pointers });
-  const box = sandbox(promptsGetPointers(setting, { indexed, own }), origin);
+  const box = sandbox(promptsGetPointers(setting, { indexed, own }), origin, offerState);
   const sid = `mode-${process.pid}-${Date.now()}`;
   const endpoint = new URL(`${server.url}/mcp?toolset=coding&schema_profile=plugin`);
   if (mode !== undefined) endpoint.searchParams.set("mode", mode);

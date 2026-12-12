@@ -21,17 +21,22 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, readlinkSync } from "node:fs";
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { instructionFile } from "./agent-instructions.mjs";
+import { WEEK_MS, countLabel, markQuestionAsked, questionAsked } from "./attention.mjs";
 import { teamRulesNamespace } from "./file-context.mjs";
+import { spawnDetached } from "./flush-job.mjs";
 import {
   askedStatePath,
   loomConfigPath,
+  planeEnabled,
   postBoundedResult,
   readConfigFile,
   realPath,
   redactSecrets,
   repoIdentity,
+  resolveScope,
   writeConfigMerged,
 } from "./loom-client.mjs";
 import { lastLookup } from "./repo-scope.mjs";
@@ -130,14 +135,24 @@ export const sha256 = (text) => createHash("sha256").update(text, "utf8").digest
  *  checkout with neither is skipped rather than filed under the wrong
  *  repository. */
 export async function defaultRef(root, repoId) {
-  const listed = await gitOut(["config", "--get-regexp", "^remote\\..*\\.url$"], root);
-  for (const line of (listed || "").split("\n")) {
-    const space = line.indexOf(" "); // "remote.<name>.url <url>"
-    if (space < 0 || repoIdentity(line.slice(space + 1))?.id !== repoId) continue;
-    const ref = await remoteDefaultRef(root, line.slice("remote.".length, space - ".url".length));
+  for (const remote of await repoRemotes(root, repoId)) {
+    const ref = await remoteDefaultRef(root, remote);
     if (ref) return ref;
   }
   return "";
+}
+
+/** The names of the remotes whose URL is this repository, in config order. */
+async function repoRemotes(root, repoId) {
+  const listed = await gitOut(["config", "--get-regexp", "^remote\\..*\\.url$"], root);
+  const names = [];
+  for (const line of (listed || "").split("\n")) {
+    const space = line.indexOf(" "); // "remote.<name>.url <url>"
+    if (space > 0 && repoIdentity(line.slice(space + 1))?.id === repoId) {
+      names.push(line.slice("remote.".length, space - ".url".length));
+    }
+  }
+  return names;
 }
 
 async function remoteDefaultRef(root, remote) {
@@ -817,7 +832,10 @@ export function isLoomCommit({ authorEmail, committerEmail, trailers }) {
 // --- the offer state ------------------------------------------------------------
 
 /** The repository's offer state in ~/.loom/config.json ("instructions_offer"):
- *  {off, last, unanswered, pending}; {} when none is saved. */
+ *  {off, last, unanswered, shown_at, pending: {n, target, at} | null,
+ *  refreshing_at}; {} when none is saved. `last`, `pending.at` and
+ *  `refreshing_at` are epoch milliseconds; `shown_at` is the epoch second of
+ *  the last printed offer, which every plugin plan sends as `offer_shown_at`. */
 export function offerState(repoId) {
   const all = readConfigFile(loomConfigPath()).instructions_offer;
   const state = all && typeof all === "object" ? all[repoId] : null;
@@ -831,4 +849,192 @@ export function setOfferState(repoId, patch) {
   const all = readConfigFile(path).instructions_offer;
   const others = all && typeof all === "object" && !Array.isArray(all) ? all : {};
   writeConfigMerged(path, { instructions_offer: { ...others, [repoId]: { ...offerState(repoId), ...patch } } });
+}
+
+// The largest offer_shown_at the server takes (a UInt32 of epoch seconds).
+const MAX_SHOWN_AT = 4_294_967_295;
+
+/** The `offer_shown_at` every plugin plan of the repository sends: the epoch
+ *  second of the last printed offer, 0 for none. A value the server would
+ *  refuse is sent as 0, so a hand-edited config never fails a plan. */
+export function offerShownAt(repoId) {
+  const shownAt = Number(offerState(repoId).shown_at);
+  return Number.isInteger(shownAt) && shownAt > 0 && shownAt <= MAX_SHOWN_AT ? shownAt : 0;
+}
+
+// --- the session-start offer ------------------------------------------------------
+//
+// At most once a week per repository, SessionStart's "needs attention" section
+// offers to add the rules Loom holds for the repository (slot 4). The primer
+// never waits for a plan: the count comes from a background plan with
+// `count_only` that an earlier session started (`maybeRefreshOffer`), saved
+// as the offer state's `pending`. An offer counts as made only when the
+// composer prints it as its own line (`noteOfferPrinted`, after compose).
+
+const OFFER_KEY_PREFIX = "instructions_offer:";
+const OFFER_NOUN = "memories that could become rules";
+const OFFER_SLOT = 4;
+const OFFER_MIN_RULES = 2; // one rule is not worth a question
+const OFFER_MAX_UNANSWERED = 2; // two printed offers with no plan since: no more offers
+const REPO_NAME_MAX = 32; // a longer name would take the line past 40 tokens
+const RULES_BRANCH = "refs/heads/loom/instructions"; // the CI workflow's rules branch
+const LS_REMOTE_TIMEOUT_MS = 10_000;
+const REFRESH_TIMEOUT_MS = 20_000;
+const REFRESH_LIMIT = 10;
+const INSTRUCTIONS_BIN = fileURLToPath(new URL("../bin/loom-instructions.mjs", import.meta.url));
+
+/** The attention item's key for the repository's offer. */
+export const offerKey = (repoId) => `${OFFER_KEY_PREFIX}${repoId}`;
+const isOffer = (item) => String(item?.key).startsWith(OFFER_KEY_PREFIX);
+
+/** How long ago `at` (epoch milliseconds) was; a missing time is long ago. */
+const ageOf = (at, now) => now - (Number(at) || 0);
+
+/** The offer's line. Its fixed words are 103 characters; with "9+", a
+ *  32-character name and AGENTS.override.md it is 155, 39 tokens: under the
+ *  composer's 40-token line cap, which would cut it mid-sentence. */
+export function offerLine(n, slug, target) {
+  const name = String(slug || "")
+    .split("/")
+    .pop();
+  const repo = name && name.length <= REPO_NAME_MAX ? name : "this repository";
+  return (
+    `${countLabel(n)} memories for ${repo} could become rules in ${posix.basename(String(target))}. ` +
+    "At a natural break, offer once to add them (loom-promote skill)."
+  );
+}
+
+/** Start `loom-instructions offer-refresh` detached, with `job` ({root,
+ *  client}) in its job file. True when it started. */
+function startOfferRefresh(job, spawnImpl) {
+  return spawnDetached([INSTRUCTIONS_BIN, "offer-refresh"], JSON.stringify(job), {
+    kind: "instructions-offer",
+    spawnImpl,
+  });
+}
+
+/** SessionStart's attention provider for the offer. It reads the offer state
+ *  alone (no request, no git call), so the primer never waits for it:
+ *  - [] with the memory plane off, no repository, the offers turned off, two
+ *    printed offers unanswered, or an offer printed less than a week ago;
+ *  - the slot-4 item while a count of 2 or more rules is less than a week old;
+ *  - otherwise [], and once a day at most it starts the background plan that
+ *    saves a new count (`refreshing_at` holds when it last did).
+ *  It writes nothing for the item: whether the composer prints it is known
+ *  only after compose (`noteOfferPrinted`). Never throws. */
+export async function instructionsOfferProvider({
+  scope,
+  root = "",
+  client = "claude-code",
+  now = Date.now(),
+  spawnImpl,
+} = {}) {
+  try {
+    if (!planeEnabled("memory") || !scope?.repo) return [];
+    const repoId = scope.repo.id;
+    const state = offerState(repoId);
+    const unanswered = Number(state.unanswered) || 0;
+    if (state.off || unanswered >= OFFER_MAX_UNANSWERED || ageOf(state.last, now) < WEEK_MS) return [];
+    const pending = state.pending;
+    const ready = Number(pending?.n) || 0;
+    if (ready >= OFFER_MIN_RULES && ageOf(pending.at, now) < WEEK_MS) {
+      const line = offerLine(ready, scope.repo.slug, pending.target || "AGENTS.md");
+      return [{ slot: OFFER_SLOT, key: offerKey(repoId), line, noun: OFFER_NOUN, count: ready }];
+    }
+    if (root && ageOf(state.refreshing_at, now) >= DAY_MS) {
+      // Stamped first: a config that cannot be written starts no refresh at every session.
+      setOfferState(repoId, { refreshing_at: now });
+      startOfferRefresh({ root, client }, spawnImpl);
+    }
+    return [];
+  } catch {
+    return [];
+  }
+}
+
+/** Before compose: X1 allows Loom one question a session, and the offer asks
+ *  one. When the session already asked it (`questionAsked`), or a slot-1 item
+ *  with a line will (design 06's out-of-date question, printed first), the
+ *  offer keeps its count and loses its line, so the composer counts it in
+ *  "Also waiting" and does not print it. Every other item is returned as it is. */
+export function offerYields(items, sessionId) {
+  if (!items.some(isOffer)) return items;
+  const taken = items.some((item) => item.slot === 1 && item.line) || questionAsked(sessionId);
+  return taken ? items.map((item) => (isOffer(item) ? { ...item, line: "" } : item)) : items;
+}
+
+/** After compose, with the keys the composer printed as their own line. When
+ *  the repository's offer is among them: the offer takes the session's
+ *  question (markQuestionAsked, so no other Loom question is asked this
+ *  session), the offer state records it (`last`, `shown_at`, one more
+ *  unanswered, no pending count), and a count-only refresh starts at once, so
+ *  the ledger holds the printed offer within seconds. A folded offer changes
+ *  nothing and is made again at the next session start. Nothing with the
+ *  memory plane off. Never throws. */
+export function noteOfferPrinted(repoId, printed, job, { sessionId, now = Date.now(), spawnImpl } = {}) {
+  try {
+    if (!planeEnabled("memory") || !printed.includes(offerKey(repoId))) return;
+    markQuestionAsked(sessionId);
+    const unanswered = (Number(offerState(repoId).unanswered) || 0) + 1;
+    setOfferState(repoId, { last: now, shown_at: Math.floor(now / 1000), unanswered, pending: null });
+    startOfferRefresh(job, spawnImpl);
+  } catch {
+    /* the offer is a courtesy: a session never fails on it */
+  }
+}
+
+/** Whether `remote` has the CI workflow's rules branch: asked of the remote
+ *  (never prompting for a credential), else, when it does not answer, read
+ *  from the last fetch. */
+async function rulesBranchExists(root, remote) {
+  const listed = await gitRun(["-c", "credential.helper=", "ls-remote", "--heads", remote, RULES_BRANCH], root, {
+    timeoutMs: LS_REMOTE_TIMEOUT_MS,
+  });
+  if (!listed.failed && listed.code === 0) {
+    return listed.stdout.split("\n").some((line) => line.endsWith(`\t${RULES_BRANCH}`));
+  }
+  const fetched = await gitRun(["rev-parse", "--verify", "-q", `refs/remotes/${remote}/loom/instructions`], root);
+  return !fetched.failed && fetched.code === 0;
+}
+
+/** The offer's background plan, run by the detached `offer-refresh`: count
+ *  the rules a plan of the checkout at `root` would add (`count_only`) and
+ *  save the count as the offer state's `pending`. Skipped, with nothing sent:
+ *  with the memory plane off (before any git call), without a remote that is
+ *  the repository, while the repository has a rules branch (a rules PR is
+ *  open; a count saved before is dropped), for a target outside the checkout,
+ *  not loaded or too large to send, and for a private key block. The files go
+ *  through redactedRootFiles, as a plan's do. Resolves to the saved count, or
+ *  null. */
+export async function maybeRefreshOffer({ root, client = "claude-code" } = {}) {
+  if (!planeEnabled("memory") || !root) return null;
+  const scope = resolveScope(root);
+  if (!scope.repo) return null;
+  const repoId = scope.repo.id;
+  const [remote] = await repoRemotes(root, repoId);
+  if (!remote) return null;
+  if (await rulesBranchExists(root, remote)) {
+    setOfferState(repoId, { pending: null });
+    return null;
+  }
+  const target = (await resolveTarget(root, targetFile(root, client))).path;
+  if (!target || !isLoadedFile(target)) return null;
+  const { files, skipped, keyBlock } = await redactedRootFiles(root, target);
+  if (keyBlock || skipped.some((file) => file.path === target)) return null;
+  const body = {
+    org: scope.org,
+    ...checkoutNamespaces(scope, root),
+    repo: `repo:${repoId}`,
+    files,
+    target_path: target,
+    client,
+    limit: REFRESH_LIMIT,
+    count_only: true,
+    offer_shown_at: offerShownAt(repoId),
+  };
+  const res = await postBoundedResult("memory.instructions_plan", body, { timeoutMs: REFRESH_TIMEOUT_MS });
+  if (res.status !== 200 || !res.body || typeof res.body !== "object") return null;
+  const pending = { n: Number(res.body.scanned?.addable) || 0, target, at: Date.now() };
+  setOfferState(repoId, { pending });
+  return pending;
 }

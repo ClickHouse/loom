@@ -57,12 +57,12 @@ import { execFile } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 
+import { hookClient } from "./hook-client.mjs";
 import {
   DIFF_ARGS,
   contentText,
   git,
   gitToplevel,
-  hookClient,
   pathUnder,
   redactHead,
   resolveToken,

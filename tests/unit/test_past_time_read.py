@@ -1140,7 +1140,7 @@ async def test_a_served_read_sends_three_statements_and_the_match_for_a_scope_th
     # The ledger leg is the erasure fence's own predicate, and one leg reads the refusal
     # scopes of the read's users, bounded by the longest text served.
     assert "FROM loom.erasure_requests FINAL WHERE org = {org:String} AND (status !=" in ledger
-    assert "scope_type NOT IN ('namespace', 'user_id')" in ledger
+    assert "scope_type NOT IN ('namespace', 'user_id', 'session')" in ledger
     assert "FROM loom.memory_refusals WHERE org={org:String} AND ((scope_kind IN" in ledger
     assert "user_id IN {uids:Array(String)}" in ledger and "units <= {max:UInt32}" in ledger
     assert "{uid:String}" not in ledger.split("FROM loom.memory_refusals", 1)[1]
