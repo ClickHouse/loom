@@ -88,12 +88,12 @@ def _ms(value: float) -> str:
 
 
 def _two_figures(value: float) -> float:
-    """Two significant figures, as the measured CPU carries no more."""
+    """The value rounded to two significant figures."""
     return float(f"{value:.2g}")
 
 
 def _usd(value: float) -> str:
-    """Dollars at two significant figures."""
+    """Dollars at two significant figures, as the measured CPU carries no more."""
     rounded = _two_figures(value)
     if rounded == 0:
         return "$0"
