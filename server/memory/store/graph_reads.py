@@ -392,6 +392,8 @@ def sharing_memories_sql(*, supported: bool = False) -> str:
     """The memories that share an entity with the memory `{k:String}`: one row a memory
     key with up to four of the shared entities, the keys sharing most first, at most
     `{lim:UInt32}`. An entity is shared with a memory that names it first in a pair.
+    Under the test it is also shared with one that holds a pair of `{k}` that names it
+    second, where the first entity of that pair is a hub.
 
     The first form reads both sides by the pairs a key name is linked to. `supported`:
     an entity is shared only while a live row under `{k}` names it in a pair of its
@@ -440,15 +442,16 @@ def sharing_memories_sql(*, supported: bool = False) -> str:
         ("ends", _OWN_ENTITIES, ["entity", "hub"]),
     ]
     tested = support_sql(pairs, ["entity_a", "entity_b"], fact=_HELD_PAIRS, first=read_first)
+    # A pair is reached through its first entity, or as a pair of `{k}` through its
+    # second: the entity it shares is the one it was reached through.
     return f"""{tested}
         SELECT memory_key, groupUniqArray(4)(ent) AS shared FROM (
-            SELECT arrayJoin(held_keys) AS memory_key, entity_a AS ent
+            SELECT arrayJoin(held_keys) AS memory_key,
+                   if(entity_a IN ({_FOLLOWED}), entity_a, entity_b) AS ent
             FROM backed
             WHERE held
-              AND entity_a IN ({_FOLLOWED})
-              AND entity_a IN (
-                SELECT arrayJoin([entity_a, entity_b]) FROM backed WHERE held_own)
         )
         WHERE memory_key != {{k:String}}
+          AND ent IN (SELECT arrayJoin([entity_a, entity_b]) FROM backed WHERE held_own)
         GROUP BY memory_key ORDER BY length(shared) DESC, memory_key LIMIT {{lim:UInt32}}
         """

@@ -1080,7 +1080,9 @@ until `graph_support.applies` answers for it:
   (`graph_reads.HUB_DEGREE`), so the pairs it tests do not grow with the namespace.
   Each pair it reaches has an end under that degree and so no more keys than it:
   the keys of a pair are cut there, which drops none, and every key is counted
-  before the listing is cut to `limit`.
+  before the listing is cut to `limit`. A pair shares the entity it was reached
+  through: its first, or its second where it is a pair of the memory whose first is
+  a hub.
 
 `tests/unit/test_graph_read_inventory.py` finds every statement under `server/` that
 selects from `loom.entity_triples` or `loom.entity_edges`. It fails when one neither

@@ -503,10 +503,11 @@ every walk makes one partial pass a walk: the streak never reaches three, so the
   live row names.
 - **Backlinks follow no hub.** Under the test, `memory.backlinks` shares no entity whose total degree is over
   500, the degree at which a graph-mode search drops a query entity: an entity that common does not say which
-  memories belong together. A memory that shares only such an entity with the asked one is not listed, and one
-  that shares it beside another entity is ranked by the others. In a namespace the `graph_relink` worker's sweep
-  has not gone past, the read follows every entity. Both forms find the asked memory's own links by its key
-  name, which reads the namespace's links by key name.
+  memories belong together. A memory that shares only such an entity with the asked one is not listed. One that
+  shares it beside another entity is listed for the other entity when it names that entity first in a pair, or
+  holds the asked memory's pair of the two. In a namespace the `graph_relink` worker's sweep has not gone past,
+  the read follows every entity. Both forms find the asked memory's own links by its key name, which reads the
+  namespace's links by key name.
 - **A communities pass tests the strongest pairs only.** In a namespace with more pairs than
   `LOOM_ENTITY_COMMUNITIES_MAX_EDGES`, a weaker pair a live row names is in no community while the strongest
   pairs fill the read. Where no live row names one of those strongest pairs, the pass writes nothing and

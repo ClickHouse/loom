@@ -688,7 +688,8 @@ async def test_backlinks_follow_no_pair_of_a_hub(
 ) -> None:
     # Fails when the read tests the pairs of an entity most memories name: a default
     # call of a memory that names such an entity would read the links and the rows of
-    # a large share of the namespace.
+    # a large share of the namespace. Also fails when a memory that holds the asked
+    # memory's pair of a hub and another entity is not listed for that other entity.
     from server.core.ch import query_tag
     from server.memory.app import graph_support
     from tests.integration.test_graph_walk_support import _rows_read
@@ -707,15 +708,17 @@ async def test_backlinks_follow_no_pair_of_a_hub(
     sizes = {"small": 4_000, "large": 40_000}
     read: dict[str, int] = {}
     for namespace, spokes in sizes.items():
-        # `alice` is named with one entity each by `spokes` memories; `bob` by two.
+        # `alice` is named with one entity each by `spokes` memories; `bob` by three,
+        # of which `twin` names him second, in the pair the asked memory holds.
         hub = {f"spoke/{i:05d}": [("alice", f"spoke{i:05d}")] for i in range(spokes)}
-        mine = {"asked": [("alice", "bob")], "pairing": [("bob", "cara")]}
-        await _named(ch, org, mine | hub, namespace=namespace)
+        beside = {"pairing": [("bob", "cara")], "twin": [("alice", "bob")]}
+        await _named(ch, org, {"asked": [("alice", "bob")]} | beside | hub, namespace=namespace)
 
         swept["cursor"] = Cursor(1, keyed=1).text()
         graph_support.forget()
         tag["now"] = f"backlinks tested {namespace} {org}"
-        assert await _related(org, "asked", namespace=namespace) == {"pairing": ["bob"]}
+        shared = {"pairing": ["bob"], "twin": ["bob"]}
+        assert await _related(org, "asked", namespace=namespace) == shared
         read[f"tested {namespace}"] = await _rows_read(ch, tag["now"])
 
         # Read without the test, the memories that share the hub are listed too.
