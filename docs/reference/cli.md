@@ -267,7 +267,7 @@ python scripts/codegen/docs_reference.py
 | `loom code backfill-items` | Fill code_gh_items (issues + PRs, any state) updated since a date, 100 per request, oldest update first; moves gh_items_cursor. | `--org`, `--namespace`, `--since`, `--pages` |
 | `loom code stats` | Watermarks + live row counts. | `--org`, `--namespace` |
 | `loom code export-matrix` | Maintenance matrix from merged-PR co-change: 'when this file changes, these usually change too', with evidence, as markdown for an instructions file (AGENTS.md / copilot-instructions.md). | `--org`, `--namespace`, `--prs`, `--min-together`, `--min-conf`, `--max-partners`, `--max-rows`, `--out`, `--json` |
-| `loom code lint-instructions` | Agent-instruction files (CLAUDE.md, AGENTS.md, copilot-instructions, .claude/.md, skills) whose path or symbol references no longer resolve at the clone's head. | `--org`, `--namespace`, `--file`, `--glob`, `--symbols`, `--all`, `--json`, `--fail-on-stale` |
+| `loom code lint-instructions` | Agent-instruction files (CLAUDE.md, AGENTS.md, copilot-instructions, .claude/.md, skills) whose path or symbol references no longer resolve at the clone's head, and copies `loom instructions sync`… | `--org`, `--namespace`, `--file`, `--glob`, `--symbols`, `--all`, `--json`, `--fail-on-stale` |
 | `loom decisions` | Decision records mined from documents. |  |
 | `loom decisions extract` | Mine one knowledge document into decision records: the model reads the document whole (or in windows of whole sections past LOOM_MEMORY_DECISION_EXTRACT_WINDOW_CHARS; a heading over only an image and… | `--org`, `--namespace`, `--source-uri`, `--repo`, `--into`, `--max-per-section`, `--window-chars`, `--apply`, `--dry-run` |
 | `loom knowledge` | Knowledge documents, their sources and their schema checks. |  |
@@ -430,6 +430,7 @@ python scripts/codegen/docs_reference.py
 | `loom worklist` | Print what waits for a person's decision in a namespace, by kind, and one kind's rows (`loom worklist --help`). |  |
 | `loom memory` | Preview one change over a set of memories and apply a plan file; preview the merges of an agent's near-duplicates and merge the clusters named by hash (`loom memory --help`). |  |
 | `loom namespace` | List the namespaces you reach and whether each is in your sessions (`loom namespace --help`). |  |
+| `loom instructions` | Render one instruction file into the files other coding agents read, and check the copies for drift (`loom instructions --help`). |  |
 
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: cli -->

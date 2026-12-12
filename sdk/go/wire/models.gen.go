@@ -8644,6 +8644,8 @@ type LearningEntry struct {
 	DecidedAt         Optional[string]                     `json:"decided_at,omitempty"`
 	DecidedBy         *string                              `json:"decided_by,omitempty"`
 	DecisionReason    *string                              `json:"decision_reason,omitempty"`
+	Decision          *string                              `json:"decision,omitempty"`
+	MemoryID          *string                              `json:"memory_id,omitempty"`
 }
 
 // LearningsListInput is the request to learnings.list.
@@ -8696,6 +8698,7 @@ type LearningsReviewInput struct {
 	CandidateID    string           `json:"candidate_id"`
 	Decision       string           `json:"decision"`
 	Reason         *string          `json:"reason,omitempty"`
+	Value          *string          `json:"value,omitempty"`
 	Destination    Optional[string] `json:"destination,omitempty"`
 	Approver       *string          `json:"approver,omitempty"`
 	ApprovedSHA256 *string          `json:"approved_sha256,omitempty"`
@@ -8709,6 +8712,8 @@ type LearningsReviewOutput struct {
 	Degraded            *[]string          `json:"degraded,omitempty"`
 	CandidateID         string             `json:"candidate_id"`
 	NewStatus           string             `json:"new_status"`
+	Decision            *string            `json:"decision,omitempty"`
+	MemoryID            *string            `json:"memory_id,omitempty"`
 	PromotedToShared    *bool              `json:"promoted_to_shared,omitempty"`
 	PromotedToKnowledge *bool              `json:"promoted_to_knowledge,omitempty"`
 	KnowledgeSourceURI  *string            `json:"knowledge_source_uri,omitempty"`

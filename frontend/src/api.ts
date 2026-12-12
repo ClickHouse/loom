@@ -1183,7 +1183,7 @@ export interface MemoryProvenance {
   source_kind: string; // conversation | learning | run | contrast | document | extracted | observed | consolidated | app | manual | other
   source_label: string;
   thread_id: string;
-  thread_exists: boolean; // is the source transcript retained where the caller's read scope reads it?
+  thread_exists: boolean; // is the source conversation live for the caller (retained, in read scope and session reach)?
   thread_title: string;
   agent: string;
   session_id: string;

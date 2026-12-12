@@ -31,6 +31,7 @@ from server.knowledge.app import copy_freshness
 from server.knowledge.domain.date_range import DateRange
 from tests.analyzer.cases._common import AGENT, MODEL, NS, ORG, SMALL_VEC, rows_by_substring
 from tests.analyzer.corpus import Case, RecordingCH, is_drive_defect
+from tests.unit.session_reach_fakes import mine_only
 
 # An org admin's scope as `resolve_org_scope` builds it: a hidden restricted namespace, no
 # mirror and the collections it cannot read
@@ -2169,7 +2170,7 @@ async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.same_text(ch, ORG, NS, ["ab" * 32], scope)
     await store.text_floors(ch, ORG, NS, [(AGENT, "-", "-", "k1", "ab" * 32)])
     await proposals.graded_counts(ch, ORG, NS, ["k1", "k2"], scope, floors={"k1": 1})
-    await conversations.live_threads(ORG, NS, ["t1", "t2"], ch=ch)
+    await conversations.live_threads(ORG, NS, ["t1", "t2"], reach=mine_only(NS), ch=ch)
     await learnings.candidate_kinds(ORG, NS, [_UUID], ch=ch)
     await runs.sessions_with_runs(ch, ORG, NS, ["s1", "s2"])
 

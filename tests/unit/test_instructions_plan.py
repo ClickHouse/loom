@@ -18,6 +18,7 @@ from typing import Any
 import pydantic
 import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
+from loom import instruction_sync as sync
 
 from server.auth import authz
 from server.code.app import memory_links
@@ -975,6 +976,59 @@ async def test_other_file_marked_not_applied(world: World) -> None:
     out = await plan(files, target_path="CLAUDE.md")
     entry = out.removed[0]
     assert (entry.path, entry.applied, out.edits) == ("AGENTS.md", False, [])
+
+
+async def test_a_generated_block_is_read_and_never_edited(world: World) -> None:
+    """A copy `loom instructions sync` wrote below the learned section states its rules, but
+    the plan edits none of its lines and adds above its header, so the copy's check finds
+    no hand edit and no lesson line below it."""
+    world.memory(1)  # stated in the copy
+    world.memory(2, "Use 2 spaces.")  # its line in the copy carries an older version
+    world.memory(3, "Keep the changelog current.")  # added
+    world.memory(4, "Ship small changes.")  # marked in the learned section
+    body = f"# Repository rules\n\n- {RULE}\n{line(2, 'Use 4 spaces.')}"
+    learned = line(4, "Ship small changes.")
+    text = (
+        f"# Mine\n\n<!-- loom:learned -->\n## Rules learned in Loom sessions\n\n{learned}\n\n"
+        f"{sync.block_text('AGENTS.md', body)}\n"
+    )
+    out = await plan({"CLAUDE.md": text})
+    assert out.target_path == "CLAUDE.md"
+    added = line(3, "Keep the changelog current.")
+    assert [(e.op, e.line, e.lines) for e in out.edits] == [("insert", 7, [added])]
+    assert out.new_text == text.replace(f"{learned}\n", f"{learned}\n{added}\n")
+    assert [(a.memory_id, a.line, a.applied) for a in out.already_stated] == [(mid(1), 12, False)]
+    assert [(u.memory_id, u.line, u.applied) for u in out.updated] == [(mid(2), 13, False)]
+    assert _copy_drift(out.new_text, body) == []
+
+
+async def test_a_new_learned_section_goes_above_a_generated_block_with_text_below(
+    world: World,
+) -> None:
+    """With text of the file's own below the copy, a new section still goes above it, so
+    the copy's check finds no lesson line below it."""
+    world.memory(3, "Keep the changelog current.")
+    body = f"# Repository rules\n\n- {RULE}"
+    copy = sync.block_text("AGENTS.md", body)
+    text = f"# Mine\n\n{copy}\n\n## Local notes\n\nMine.\n"
+    out = await plan({"CLAUDE.md": text})
+    added = line(3, "Keep the changelog current.")
+    learned = f"<!-- loom:learned -->\n## Rules learned in Loom sessions\n\n{added}\n\n"
+    assert out.new_text == text.replace(copy, f"{learned}{copy}")
+    assert _copy_drift(out.new_text, body) == []
+
+
+def _copy_drift(text: str, body: str) -> list[sync.Drift]:
+    """The drift `loom instructions sync --check` reports on CLAUDE.md copying `body`."""
+    return sync.target_drift(
+        "claude-code",
+        text,
+        sync.parse_sync(text),
+        source="AGENTS.md",
+        body=body,
+        skip_reason="",
+        clients=("claude-code",),
+    )
 
 
 # ---- size notes and the Codex cut

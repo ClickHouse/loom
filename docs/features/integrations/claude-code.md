@@ -358,7 +358,10 @@ writes one block between two markers into the repository's `CLAUDE.md` (at the r
 under `.claude/` where the repository keeps it there) and creates the file when there is
 none. Where `CLAUDE.md` imports `AGENTS.md` with a line `@AGENTS.md`, the block goes into
 `AGENTS.md`, so a repository that Codex also works in keeps one copy. A block that one of
-those files already holds stays in that file. Nothing outside the markers changes, apart
+those files already holds stays in that file. A block setup adds goes above a block
+[`loom instructions sync`](agent-instructions.md#one-source-for-every-client) generated (one
+that opens with a `<!-- loom-sync: generated from` line), so the copy stays below it; a
+block already below one is updated where it is. Nothing outside the markers changes, apart
 from the two `CLAUDE.md` cases below, the block takes the file's line endings, and no
 server is called. The block applies from the next session. Commit the file: teammates get
 the block from the repository.

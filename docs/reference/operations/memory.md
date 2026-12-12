@@ -1947,8 +1947,8 @@ Resolve a memory's origin for user-facing provenance.
 | `source_class` | `str` | The row's stamped provenance class (`asserted`, `extracted`, …); see `actor` above. |
 | `source_label` | `str` | human-readable origin |
 | `thread_id` | `str` | The conversation thread id, set only when `source_trace` is `conversation:<id>`. |
-| `thread_exists` | `bool` | Whether the source conversation transcript is still retained (recording may be off per-namespace, or the 180-day conversation TTL may have lapsed) where the caller's read scope reads it. |
-| `thread_title` | `str` | The retained thread's title; empty when the thread is gone or untitled. |
+| `thread_exists` | `bool` | Whether the source conversation is live for the caller: one of its turns is still retained, in the caller's read scope and session reach; false when the thread read failed, which `degraded` names as `thread_unread`. |
+| `thread_title` | `str` | The live thread's title; empty when the thread is not live for the caller or is untitled. |
 | `agent` | `str` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `session_id` | `str` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | The agent run (task scope) the call belongs to; `'-'` for none. |

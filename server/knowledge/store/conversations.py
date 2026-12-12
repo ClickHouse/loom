@@ -1208,22 +1208,27 @@ async def live_threads(
     namespace: str,
     thread_ids: list[str],
     *,
+    reach: Reach,
     ch: _CHClient | None = None,
 ) -> set[str]:
-    """Those of `thread_ids` that hold a live message in the namespace. A deleted or
+    """Those of `thread_ids` that hold a live message in the namespace within the caller's
+    `reach`, as `conversation.get` opens a thread from its turns in reach. A deleted or
     erased thread's tombstoned messages count for nothing. The caller binds a list that
     fits one parameter."""
     if not thread_ids:
         return set()
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "ns": namespace, "tids": thread_ids, "n": len(thread_ids)}
+    reach_clause = reach_sql(reach, params)
     rows = await ch.query_all(
-        """
+        f"""
         SELECT DISTINCT thread_id FROM loom.conversations
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND thread_id IN {tids:Array(String)} AND tombstoned_at IS NULL
-        LIMIT {n:UInt32}
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND thread_id IN {{tids:Array(String)}} AND tombstoned_at IS NULL
+          AND {reach_clause}
+        LIMIT {{n:UInt32}}
         """,
-        params={"org": org, "ns": namespace, "tids": thread_ids, "n": len(thread_ids)},
+        params=params,
     )
     return {str(r["thread_id"]) for r in rows}
 

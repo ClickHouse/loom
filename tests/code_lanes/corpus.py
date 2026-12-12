@@ -152,6 +152,25 @@ LANES: tuple[Lane, ...] = (
         "js/", "javascript", "CommonJS exports, prototype methods, an IIFE and function expressions"
     ),
     Lane(
+        "kotlin/",
+        "kotlin",
+        "an inventory module: a data class with a bodied property and a companion, a sealed "
+        "class, an interface, an object, extension functions, a `fun interface`, a class that "
+        "delegates an interface, calls and constructions bound within the file and across it "
+        "(a Java class's too), and imports resolved to Kotlin and Java files, through the Java "
+        "root beside the Kotlin one and from a file outside its package's directories",
+        limits="an import resolves under the file's own source root and the Java or Kotlin "
+        "root beside it, so a test's import of a main class names no file, and an import of a "
+        "top-level function names a file only when the file is named after it",
+        manifests=((".java", frozenset({"java"})),),
+        inert=(
+            (
+                "kotlin/inventory/build.gradle.kts",
+                "a Gradle script: code outside every definition calls from no unit",
+            ),
+        ),
+    ),
+    Lane(
         "lua/",
         "lua",
         "module functions, methods, a local function, calls across files and `require` "

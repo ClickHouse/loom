@@ -112,6 +112,7 @@ def test_query_naming_a_file_skips_the_prior() -> None:
         ("parseQuery.cpp:120 loop", True),
         ('fix for "MergeTreeData.h"', True),
         ("what is in docs/en/sql.md", True),
+        ("what does build.gradle.kts apply", True),
         ("how does the query cache work", False),
         ("WriteBufferFromS3 upload", False),
         ("the s3 reader", False),

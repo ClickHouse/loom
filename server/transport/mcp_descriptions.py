@@ -1436,7 +1436,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "where that bot's reads find it for every user; rejecting keeps the "
         "candidate as rejected. A curator's draft is promoted only by a human admin "
         "who passes approved_sha256, the content_sha256 learnings.list served, and "
-        "becomes a namespace fact; once decided it takes no other decision."
+        "becomes a namespace fact; with decision=rewrite and value that admin stores "
+        "their own text as the fact, with the draft's citation, and the draft is "
+        "closed. Once decided it takes no other decision."
     ),
     # ---- Conflicts (contradicting memories) ----
     "conflicts.list": (

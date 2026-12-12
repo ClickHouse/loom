@@ -63,7 +63,9 @@ line keeps its marker when a person rewords it: the file wins on wording. To fin
 rule came from, paste its marker into the search on the dashboard's Memories page.
 
 Added lines go in a learned section at the end of the file, before a trailing Loom setup
-block:
+block. Where the file holds a
+[generated block](../integrations/agent-instructions.md#one-source-for-every-client), the
+section goes above it wherever it sits, so the lesson lines stay above the copy:
 
 ```text
 <!-- loom:learned -->
@@ -75,7 +77,13 @@ block:
 The plan never edits a setup block (`<!-- loom:start` to `<!-- loom:end -->`), a code fence
 or an HTML comment block (a line that starts with `<!--` through the line that closes it).
 Claude Code strips a comment block, so a line inside one states no rule and its marker
-counts for nothing. Untouched lines keep their bytes, line ends and byte-order mark.
+counts for nothing. Nor does it edit a block `loom instructions sync` generated
+(`<!-- loom-sync: generated from …` to `<!-- loom-sync: end -->`): the client reads the
+copy, so its lines state rules and its markers count as they do outside it, and the
+learned section ends at its header, but a change to the copy goes into its source, then
+`loom instructions sync --apply`. A copied line the plan would rewrite, remove or mark is
+listed with `applied` false. Untouched lines keep their bytes, line ends and byte-order
+mark.
 
 ## What counts as already stated
 

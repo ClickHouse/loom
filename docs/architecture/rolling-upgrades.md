@@ -4350,6 +4350,16 @@ full stop covers it.
      (`retire.code_tables_keyed_by_namespace`), so they delete the table's rows of the
      namespace as N does.
 
+223. **A memory's thread link reads session reach** (no migration): N's
+     `memory.provenance` and `memory.proposals` call a conversation live only when one of
+     its turns is in the caller's session reach, as `conversation.get` opens one. N-1
+     reads no session reach there, so while both builds serve, an N-1 replica can call a
+     conversation outside the caller's reach live (`thread_exists` and its title, a
+     `readable` source), where N does not. Nothing is stored, so a rollback changes no
+     data. `tests/unit/test_memory_provenance_thread.py`,
+     `tests/unit/test_proposal_sources.py` and `tests/integration/test_conversation_reach.py`
+     check N; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -3390,7 +3390,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "exit 1 when any reference is stale (for CI)",
+           "help": "exit 1 when any reference is stale or a generated instruction block drifted (for CI)",
            "metavar": null
           }
          ]
@@ -3558,7 +3558,7 @@
         },
         {
          "dest": "lint-instructions",
-         "help": "Agent-instruction files (CLAUDE.md, AGENTS.md, copilot-instructions, .claude/**.md, skills) whose path or symbol references no longer resolve at the clone's head.",
+         "help": "Agent-instruction files (CLAUDE.md, AGENTS.md, copilot-instructions, .claude/**.md, skills) whose path or symbol references no longer resolve at the clone's head, and copies `loom instructions sync` generated that drifted from their source.",
          "metavar": "lint-instructions"
         }
        ]
@@ -23620,6 +23620,30 @@
      ],
      "mutually_exclusive": [],
      "arguments": []
+    },
+    "instructions": {
+     "prog": "loom instructions",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
     }
    },
    "aliases_of": {
@@ -23707,7 +23731,8 @@
     "corrections": "loom corrections",
     "worklist": "loom worklist",
     "memory": "loom memory",
-    "namespace": "loom namespace"
+    "namespace": "loom namespace",
+    "instructions": "loom instructions"
    },
    "choices_help": [
     {
@@ -24134,6 +24159,11 @@
      "dest": "namespace",
      "help": "List the namespaces you reach and whether each is in your sessions (`loom namespace --help`).",
      "metavar": "namespace"
+    },
+    {
+     "dest": "instructions",
+     "help": "Render one instruction file into the files other coding agents read, and check the copies for drift (`loom instructions --help`).",
+     "metavar": "instructions"
     }
    ]
   }

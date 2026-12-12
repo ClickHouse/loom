@@ -151,12 +151,13 @@ still gets file-level impact.
 | Lua (`.lua`)                                                                           | yes                   | calls, `require` includes                                                     | —                 |
 | Ruby (`.rb`, `.rake`, `.gemspec`, `Gemfile`, `Rakefile`)                               | yes                   | calls, `require` includes, inherits (superclasses, mixins); SQL islands       | —                 |
 | C# (`.cs`)                                                                             | yes                   | calls (including `new`), inherits (base lists); no import edges               | —                 |
+| Kotlin (`.kt`, `.kts`)                                                                 | yes                   | calls, `import` includes (Kotlin and Java files), inherits                    | —                 |
 | GraphQL schemas (`.graphql`, `.gql`)                                                   | yes                   | type uses, inherits (`implements`)                                            | —                 |
 | TLA+ (`.tla`, TLC configs), CMake (`CMakeLists.txt`, `.cmake`)                         | yes                   | includes; TLA+ operators; the CMake link graph                                | —                 |
 | Markdown and docs (`.md`, `.mdc`, `.mdx`, `.rst`, `.html`, `.htm`)                     | sections (`.md` only) | relative links, backticked names as `reads` to the code                       | —                 |
 | SQL (`.sql`)                                                                           | with a switch         | table references, with statement records on                                   | —                 |
 | Host files (Dockerfile, Makefile, Jenkinsfile, CI YAML)                                | with a switch         | invoked scripts                                                               | —                 |
-| Other source languages (PHP, Kotlin, Swift, Scala, Dart, Elixir, Zig, Clojure, …)      | no                    | text search only: chunked for search and grep                                 | —                 |
+| Other source languages (PHP, Swift, Scala, Dart, Elixir, Zig, Clojure, …)              | no                    | text search only: chunked for search and grep                                 | —                 |
 | Config, CSS and other text files                                                       | no                    | none; chunked for search and grep only                                        | —                 |
 
 Switches (all need a `loom code backfill --paths-file` of the affected tree when turned
@@ -181,12 +182,24 @@ A C# `using` names a namespace, not a file, so the lane records no import edges.
 partial class is one symbol per file that declares it, and each holds only the members
 its own file declares.
 
+A Kotlin `import` names a file under the importing file's source root (`src/main/kotlin`)
+or under the Java or Kotlin root beside it (`src/main/java`), so Kotlin code that imports
+a Java class has an include edge to its `.java` file. In a project that leaves its common
+root package out of its directories, as Kotlin recommends for pure Kotlin code
+(`src/main/kotlin/model/Item.kt` in `com.acme.inventory.model`), an import under that
+package names the file whose path leaves it out the same way. A test's import of a main
+class names no file, and an import of a top-level function names a file only when the file
+is named after the function. An extension function is a member of its receiver type
+(`String::slug`), a companion object's members are members of its class, and code outside
+every definition, such as a Gradle script's top level, calls from no unit.
+
 **After upgrading** to a build with a new language lane, files indexed before the lane
 existed stay text until re-read. Run
 `loom code backfill --org <org> --namespace <ns> --languages <lane> --embed` once per
 namespace (an operator command,
 [code index operations](../../operations/code-index-operations.md)), for C#
-`--languages csharp`; `code.coverage` names each language not re-read yet.
+`--languages csharp`, for Kotlin `--languages kotlin`; `code.coverage` names each language
+not re-read yet.
 
 ## How an agent uses it
 

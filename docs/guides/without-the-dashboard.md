@@ -98,7 +98,7 @@ are on `agent.account` and `agent.deployment`.
 | Review queue (definitions)        | `memory.definitions.list`, `memory.definitions.disputes`; a definition's scope: `memory.get`, then `memory.set` with its `applies_to`; a correction: `knowledge.reports.submit` with the claim's key, version and content hash   | `agent.client.memory.definitions_list()`, `.definitions_disputes()`                                                                                      |
 | Review queue (allow both)         | `conflicts.resolve` with `decision=allow`, both definitions' ids and both content hashes                                                                                                                                         | `agent.client.conflicts.resolve(...)`                                                                                                                    |
 | Confirm a definition dispute      | `conflicts.resolve` with `decision=confirm`, both ids, both content hashes and a reason; `conflicts.allowlist_remove` with the two keys withdraws it                                                                             | `agent.client.conflicts.resolve(...)`, `agent.conflicts.allowlist_remove(...)`                                                                           |
-| Review queue (drafted answers)    | `curator.status`, `learnings.list`, `learnings.review approved_sha256=<hash>`, then `knowledge.reports.update` for a draft that answers a report ([each call](#accept-a-drafted-answer-to-a-report))                             | `agent.learnings.list(...)`, `.review(..., approved_sha256=...)`, as a signed-in person; `agent.client.knowledge.reports_update(...)`                    |
+| Review queue (drafted answers)    | `curator.status`, `learnings.list`, `learnings.review approved_sha256=<hash>` ([rewrite](#rewrite-a-drafted-answer)), then `knowledge.reports.update` for a report's draft ([each call](#accept-a-drafted-answer-to-a-report))   | `agent.learnings.list(...)`, `.review(..., approved_sha256=..., value=...)`, as a signed-in person; `agent.client.knowledge.reports_update(...)`         |
 | Bulk change, protected rows       | `loom memory apply ... --out <file>`, then `loom memory apply --from <file> --apply` ([a reviewed bulk change](#apply-a-reviewed-bulk-change))                                                                                   | `agent.memory.apply(...)` as a preview, then with `rows=MemoryClient.rows_of(preview)` ([apply a reviewed bulk change](#apply-a-reviewed-bulk-change))   |
 | Copy rules                        | `memory.copy_rule.set`, `memory.copy_rule.list`, `memory.copy_rule.delete` ([copy rules](../features/namespaces-and-sharing.md#copy-rules), [every action](../features/namespaces-and-sharing.md#every-action-on-every-surface)) | `agent.client.memory.copy_rule_set(...)`, `.copy_rule_list(...)`, `.copy_rule_delete(...)`; TypeScript `client.memory.copyRuleSet(...)`                  |
 | Copy rule preview                 | `loom copy-rule run <id>`, or `memory.copy_rule.run` ([preview a rule](../features/namespaces-and-sharing.md#preview-a-rule), [every action](../features/namespaces-and-sharing.md#every-action-on-every-surface))               | `agent.client.memory.copy_rule_run(...)`; TypeScript `client.memory.copyRuleRun(...)`; `loom call memory.copy_rule.run rule_id=<id>`                     |
@@ -368,9 +368,26 @@ $ loom call knowledge.reports.update report_id=<report_id> action=resolve resolu
 
 `report_id` is in the first call's answer, and `memory_key` and `agent` are the ones
 `learnings.list` serves for the draft. The server reads the fact's revision, so the
-second call names none. It is refused with a `reason` when the fact is not served to the
+second call names none. After a rewrite the same second call resolves the report with
+the reviewer's fact. It is refused with a `reason` when the fact is not served to the
 whole namespace as accepted, and the report then stays as it was
 ([resolving a report with no target](../architecture/knowledge-reports.md#resolving-a-report-with-no-target)).
+
+## Rewrite a drafted answer
+
+The same person stores their own text in place of a draft's with `decision` `rewrite`,
+the text as `value` and the hash `learnings.list` served for the draft:
+
+```console
+$ cat rewrite.json
+{"candidate_id": "<id>", "decision": "rewrite", "approved_sha256": "<hash>", "value": "Annual plans are refunded in full for thirty days."}
+$ loom call learnings.review --namespace <ns> --data @rewrite.json
+```
+
+The answer's `decision` is `rewritten` and its `memory_id` is the fact, which cites the
+draft's document with the reviewer as its `actor`. The draft is closed and reads
+`rewritten` in `learnings.list` with `status=rejected`; its own text is never served
+([one decision](../architecture/curator.md#one-decision)).
 
 ## What a namespace needs from a person
 
