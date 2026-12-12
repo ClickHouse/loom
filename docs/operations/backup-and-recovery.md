@@ -229,7 +229,8 @@ loom restore-carry apply --file <file> --point <the time the backup started> --a
 ```
 
 No worker acts on a restored row before its removal is issued again. Start the deployment
-as usual once the apply exits 0.
+as usual once the apply exits 0, and, under `--past-erasure-window`, once each erasure it
+names is sent again ([below](#a-backup-from-before-a-delete)).
 
 ## Verifying the audit log after a restore
 
@@ -572,11 +573,14 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   run names a carried erasure whose checkpoint in the copy is later than the point. The
   apply refuses a file of another deployment, one cut off or unread, a point later than
   the export, and a run while a worker reported a pass within two lease terms (a minute
-  by default). A point older than the erasures the file holds is refused too:
-  `--past-erasure-window` carries every other kind, and each erasure requested before the
-  file's window is run again by hand with `erasure.request`. A copy taken before its
-  deployment recorded an id records none, or another once a start records one: check it
-  is this deployment's and pass `--other-deployment`.
+  by default). A point older than the erasures the file holds is refused too.
+  `--past-erasure-window` carries every other kind and names the user or namespace of
+  each erasure requested before the file's window whose refusals the file holds; its
+  deletes are not carried. Once the apply exits 0, start the server with its workers off
+  (`LOOM_BACKGROUND_WORKERS=off`) on an address no client is configured for, send
+  `erasure.request` for each one named, stop it, and start the deployment as usual. A
+  copy taken before its deployment recorded an id records none, or another once a start
+  records one: check it is this deployment's and pass `--other-deployment`.
 
 The apply runs an erasure again under its own id, tombstones a key the copy still serves
 at a version older than its delete or sweep, over a lock the copy holds (the delete came
@@ -596,13 +600,13 @@ granted after the backup: start the server with its workers off
 again with `grants.create`, stop it, and run the apply again. The apply writes an audit
 row with `restore_carry: true` for what it issues: one `memory.delete` row for each key
 it tombstones, a clear's and a version delete's included, one `blacklist.sweep` row for
-each pattern whose sweep it carries, and the row of `memory.redact`, `blacklist.add`,
-`erasure.request` or `grants.revoke` for each of those. It prints one line per entry from
-twice the write limit before the point, and one for each earlier entry it issues or that
-fails, with a count of the rest; a pattern is named by its id, never its text. It exits 1
-when one failed, after running the rest; run again, it issues only what the copy still
-lacks. The erasure's receipt, from `erasure.status` of the same id, is then a census of
-the restored copy.
+each namespace a pattern's sweep reached, and the row of `memory.redact`,
+`blacklist.add`, `erasure.request` or `grants.revoke` for each of those. It prints one
+line per entry from twice the write limit before the point, and one for each earlier
+entry it issues or that fails, with a count of the rest; a pattern is named by its id,
+never its text. It exits 1 when one failed, after running the rest; run again, it issues
+only what the copy still lacks. The erasure's receipt, from `erasure.status` of the same
+id, is then a census of the restored copy.
 
 The file does not carry knowledge document deletes, `loom.shared` rows, blacklist
 removals, copy rules and webhooks removed since, token revocations, signing keys or bots,

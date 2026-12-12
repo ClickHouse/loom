@@ -17500,7 +17500,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "apply although the point is older than the erasures the record holds (its export less the ledger's 89 days): every other kind is carried, and an erasure requested before then is not, which you run again by hand",
+           "help": "apply although the point is older than the erasures the record holds (its export less the ledger's 89 days): every other kind is carried, and an erasure requested before then is not. The apply names the user or namespace of each whose refusals it carries: send `erasure.request` for it again",
            "metavar": null
           },
           {

@@ -96,7 +96,9 @@ def _store(*, patterns: bool = True) -> RecordingCH:
         "version": 2,
         "redaction_reason": "leak|human:erin",
         "redacted_at": "2000-01-01T00:00:00Z",
-        "head_keeps": 0,
+        "sha": "c" * 64,
+        "head_sha": "c" * 64,
+        "head_served": '"the head"',
     }
     ch.on("redacted_at IS NOT NULL", [redacted])
     ch.on(
@@ -170,6 +172,9 @@ def test_the_export_writes_every_kind_owner_only_without_a_value(
     assert all(e["at"] == "2000-01-01T00:00:00+00:00" for e in entries)
     refusal, delete, redaction, pattern, erasure, revoke = entries
     assert redaction["memory_id"] == "m-0" and redaction["redaction_reason"] == "leak|human:erin"
+    # The store's head serves the version's text, by its real hash.
+    assert (redaction["head_keeps"], redaction["head_value"]) == (1, "")
+    assert "head_sha" not in redaction and "head_served" not in redaction
     # An expiry's anonymized row is no redaction.
     (redactions,) = ch.statements("redacted_at IS NOT NULL")
     assert redactions.params["anonymized"] == "expired:anonymize"
@@ -333,7 +338,9 @@ def _redaction(at: datetime) -> dict[str, Any]:
         "memory_id": "00000000-0000-0000-0000-0000000000a1",
         "version": 4,
         "redaction_reason": "leak|human:erin",
+        "sha": "c" * 64,
         "head_keeps": 0,
+        "head_value": "",
     }
 
 
@@ -1002,7 +1009,8 @@ def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
         return [{"mid": m, "version": v, **h} for m, v in params["pairs"] for h in held]
 
     def heads(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        return [{"mid": m, "version": v} for m, v in params["pairs"]] if head else []
+        rows = [{"mid": m, "version": v, "served": '"text"'} for m, v in params["pairs"]]
+        return rows if head else []
 
     ch = RecordingCH().on("FROM loom.memory FINAL", heads)
     copy = _Copy(monkeypatch, _copy(ch.on("AND (memory_id, version) IN", versions)))
@@ -1181,7 +1189,8 @@ def test_a_point_later_than_the_backup_is_refused_when_the_copy_lacks_an_erasure
     assert _run(_record(tmp_path, entry), apply=True, ch=copy.ch) == 2
     err = capsys.readouterr().err
     assert "no completed ledger row of erasures that completed before" in err
-    assert entry["id"] in err and "give its start as --point" in err
+    assert entry["id"] in err and "Check --point against the backup's own record" in err
+    assert "or the copy lost their ledger rows" in err
     assert copy.issued == []
 
 
@@ -1197,3 +1206,125 @@ def test_a_point_past_the_erasure_window_carries_the_rest_when_asked(
         restore_carry.apply_record(path, old, apply=True, ch=copy.ch, past_window=True)
     )
     assert rc == 0 and copy.names() == ["memory.delete"]
+
+
+def test_a_copy_that_is_the_copys_head_is_listed_as_the_apply_scrubs_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A redaction's scrub of its copies stops at the live head: a copy that is the
+    copy's head is scrubbed by its own entry, in place. Two redactions of one memory in
+    one second with other texts are two calls."""
+
+    def heads(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"mid": m, "version": v, "served": '"a"'} for m, v in params["pairs"] if v == 5]
+
+    copy = _Copy(monkeypatch, _copy(RecordingCH().on("FROM loom.memory FINAL", heads)))
+    named = _redaction(AFTER)
+    other = named | {"version": 3, "sha": "d" * 64}
+    path = _record(tmp_path, named, named | {"version": 5}, other)
+    assert _run(path, apply=False, ch=copy.ch) == 0
+    out = capsys.readouterr().out
+    for version in (3, 4, 5):
+        assert f"v{version} at {_iso(AFTER)}: would issue" in out
+
+
+@pytest.mark.parametrize(
+    ("served", "status"),
+    [
+        ('"the text"', "skipped: the copy's head, whose text the store's head still serves"),
+        ('"other text"', "issued"),
+    ],
+)
+def test_a_version_stored_with_no_hash_keeps_its_head_by_the_hash_of_its_value(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    served: str,
+    status: str,
+) -> None:
+    """A placeholder hash is the same for every text: the store's head is compared by the
+    hash of the value it serves with the value the copy's head serves."""
+    from server.memory.app import curation
+
+    exported = restore_carry._head_keeps("0", "c" * 64, '"the text"')
+    assert exported == {"head_keeps": 0, "head_value": restore_carry._value_sha('"the text"')}
+    assert restore_carry._head_keeps("0", "0", "") == {"head_keeps": 0, "head_value": ""}
+
+    def heads(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"mid": m, "version": v, "served": served} for m, v in params["pairs"]]
+
+    copy = _Copy(monkeypatch, _copy(RecordingCH().on("FROM loom.memory FINAL", heads)))
+    calls: list[dict[str, Any]] = []
+
+    async def redact(*args: Any, **kwargs: Any) -> Any:
+        calls.append(kwargs)
+        return SimpleNamespace(redacted=True, refused_head=False)
+
+    monkeypatch.setattr(curation, "redact_version", redact)
+    entry = _redaction(AFTER) | {"sha": "0"} | exported
+    assert _run(_record(tmp_path, entry), apply=True, ch=copy.ch) == 0
+    assert f"v4 at {_iso(AFTER)}: {status}\n" in capsys.readouterr().out
+    assert [c["scrub_head"] for c in calls] == ([True] if status == "issued" else [])
+
+
+def test_a_point_past_the_erasure_window_names_the_erasures_it_cannot_carry(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Their refusals are carried, their deletes are not."""
+    copy = _Copy(monkeypatch, _copy())
+    old = NOW - timedelta(days=95)
+    user = _refusal(AFTER) | {"scope_kind": "user_id", "scope_value": "u7"}
+    space = _refusal(AFTER) | {"scope_kind": "namespace", "scope_value": "n9"}
+    carried = _refusal(AFTER) | {"scope_kind": "user_id", "scope_value": "u1"}
+    before = _refusal(old - timedelta(days=1)) | {"scope_kind": "user_id", "scope_value": "u0"}
+    path = _record(tmp_path, user, space, carried, before, _erasure(AFTER))
+    rc = asyncio.run(
+        restore_carry.apply_record(path, old, apply=False, ch=copy.ch, past_window=True)
+    )
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "an erasure of o user_id u7 is not carried" in out
+    assert "an erasure of o namespace n9 is not carried" in out
+    assert " u1 " not in out and " u0 " not in out
+
+
+def test_a_skipped_erasure_the_ledger_ttl_may_have_dropped_is_not_required(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    copy = _Copy(monkeypatch, _copy(RecordingCH().on("AND status = 'completed'", [])))
+    entry = _erasure(BEFORE) | {"requested_at": _iso(NOW - timedelta(days=89, hours=1))}
+    assert _run(_record(tmp_path, entry), apply=True, ch=copy.ch) == 0
+    assert copy.ch.statements("AND status = 'completed'") == []
+
+
+def test_a_dry_run_of_more_than_one_batch_remembers_what_it_would_tombstone(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import server.memory.store as memory_repo
+
+    copy = _Copy(monkeypatch, _copy())
+    reads: list[int] = []
+
+    async def heads(keys: list[tuple[str, ...]], **_: Any) -> dict[tuple[str, ...], Any]:
+        reads.append(len(keys))
+        return {k: _head(1) for k in keys}
+
+    monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", heads)
+    deletes = [_delete(AFTER, f"k{n}", 10) for n in range(501)]
+    path = _record(tmp_path, *deletes, _delete(AFTER, "k0", 20))
+    assert _run(path, apply=False, ch=copy.ch) == 0
+    assert reads == [500, 2]
+    out = capsys.readouterr().out
+    assert out.count(": would issue") == 501
+    assert f"m-k0 v20 at {_iso(AFTER)}: skipped: deleted in the copy" in out
+
+
+def test_a_tombstone_that_fails_is_not_remembered(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    copy = _Copy(monkeypatch, _copy())
+    copy.heads = {"k1": _head(1)}
+    copy.fail = {"memory.delete"}
+    path = _record(tmp_path, _delete(AFTER, "k1", 10), _delete(AFTER, "k1", 20))
+    assert _run(path, apply=True, ch=copy.ch) == 1
+    assert capsys.readouterr().out.count(": failed: RuntimeError") == 2

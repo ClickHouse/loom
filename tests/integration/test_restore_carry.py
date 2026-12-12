@@ -16,7 +16,7 @@ import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -130,6 +130,9 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
 
     # The server under test is up, with its workers off; other tests' workers may report.
     monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
+    # The bound on an erasure's ledger row landing after its completion, cut to a second:
+    # an erasure completed a moment before the point is one the backup holds.
+    monkeypatch.setattr(restore_carry, "margin", lambda: timedelta(seconds=1))
 
     o = _Org(control_plane_url, mint_test_token)
     ids = {
@@ -156,8 +159,13 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     k6 = {"agent": "a", "user_id": "u2", "memory_key": "k6"}
     assert (await o.call("memory.lock", {**k6, "mode": "no_delete", "reason": "hold"}))["locked"]
     await o.call("grants.create", {"subject": "carol", "role": "writer"})
-    # Before the point: in the backup, and skipped by the apply.
+    # Before the point: in the backup, and skipped by the apply. u3's erasure is read from
+    # the copy's ledger, completed.
+    await o.set("u3", "k0", "u3's note, erased before the backup")
+    early = {"scope_type": "user_id", "scope_value": "u3", "purge": True, "requester": "drill"}
+    assert (await o.call("erasure.request", early))["status"] == "completed"
     await o.call("memory.delete", {"agent": "a", "user_id": "u2", "memory_key": "k0"})
+    await asyncio.sleep(2.1)  # both before the point less the bound
     point = datetime.now(UTC).replace(microsecond=0)
     await asyncio.sleep(1.1)  # every later write is after the point's second
     await o.set("u2", "k4", "written after the point, never deleted")
@@ -237,8 +245,9 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     assert ": failed" not in out
     lines = {line.split(" at ")[0].split()[-2]: line for line in out.splitlines() if " v" in line}
     assert lines[locked].endswith(": issued over the copy's lock"), out
-    # k0's delete is just before the point: in the backup, and checked against it.
-    assert lines[ids[("u2", "k0")]].endswith(": skipped: deleted in the copy"), out
+    # k0's delete and u3's erasure are before the point: in the backup, and counted.
+    assert ids[("u2", "k0")] not in lines, out
+    assert ", in the copy: 1\n" in out and "earlier entries the copy holds: 0\n" not in out
     assert _PATTERN not in out
 
     async def removed() -> bool:
