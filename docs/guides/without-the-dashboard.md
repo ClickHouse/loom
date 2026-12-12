@@ -398,7 +398,8 @@ that is not met, with who can change it
 ([what the curator needs](../architecture/curator.md#what-the-curator-needs)). A
 namespace whose mode is `off` prints none, and what model opinions and a draftable
 question need is listed only in `assist` mode. There a questions line follows the last
-pass, with how many of the questions people keep asking a shared document could answer,
+pass, with how many of its questions (the questions people keep asking and the open
+missing-knowledge reports) a shared document could answer,
 how many the pass drafted an answer to and why not the others, and then a budget line:
 
 ```console
@@ -591,7 +592,7 @@ review: 2 waiting, settled by writer (stewardship.review)
 proposal: 3 waiting, settled by writer (memory.proposal_decide)
   The row was written as a proposal and waits for a person to accept or reject it. An admin of the namespace decides it; in a namespace that is its writer's own, the writer keeps or drops a session memory it wrote. Its served count holds the reads of every live copy of its key; 0 means no read returned the key, and a read returns a proposal only when it asks for proposals.
 curator_draft: 2 waiting, settled by admin (learnings.review)
-  The curator drafted an answer to a repeated question from a shared document. It is a candidate, not a fact, and no reader is served it until an admin accepts or rejects it.
+  The curator drafted an answer to a repeated question or to a missing-knowledge report from a shared document. It is a candidate, not a fact, and no reader is served it until an admin accepts or rejects it.
 skill_draft: 1 waiting, settled by admin (skill.decide)
   A saved revision of one of the namespace's skills is a draft: no reader is served it until an admin publishes it or sends it back.
 correction: 1 waiting, settled by admin (knowledge.corrections.apply)

@@ -26,8 +26,8 @@ export const DRAFT_REJECT_NEEDS_REASON = "Give a reason for rejecting a curator 
 export const DRAFT_NOT_READ = "The evidence of this curator draft has not been read, so it cannot be accepted here.";
 /** The server's refusal of a reviewer who is no person signed in under their own name. */
 export const DRAFT_NEEDS_PERSON = "A human administrator must review the draft.";
-/** What the row and the review say of a draft whose report is no longer held, and why
- *  Accept is unavailable for it. */
+/** What the review says of a draft whose report is no longer held, and why Accept is
+ *  unavailable for it. */
 export const REPORT_GONE = "The report is gone";
 /** Why Accept is unavailable while the report a draft answers is not on screen. */
 export const REPORT_NOT_READ = "The report this draft answers has not been read.";

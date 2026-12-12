@@ -3025,9 +3025,9 @@ def test_a_curator_draft_entry_names_the_candidate_and_key_and_no_text(
     assert (kind.total, kind.capped, kind.listing_role) == (2, False, "admin")
     assert (kind.settle_op, kind.settle_role) == ("learnings.review", "admin")
     assert kind.reason == (
-        "The curator drafted an answer to a repeated question from a shared document. It is "
-        "a candidate, not a fact, and no reader is served it until an admin accepts or "
-        "rejects it."
+        "The curator drafted an answer to a repeated question or to a missing-knowledge "
+        "report from a shared document. It is a candidate, not a fact, and no reader is "
+        "served it until an admin accepts or rejects it."
     )
 
 

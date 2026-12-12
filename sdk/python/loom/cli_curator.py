@@ -16,7 +16,8 @@ counts: "served on 5 of 7 days to 4 readers in 9 sessions"; it says the days alo
 the readers were not counted, and the pin line then says that facts read by many
 readers are not listed. For a namespace
 in `assist` mode it also prints what the model work of the
-newest pass did, how many of the questions people keep asking it drafted an answer to,
+newest pass did, how many of its questions (the questions people keep asking and the
+open missing-knowledge reports) it drafted an answer to,
 how many a shared document could answer and why not the others, in a namespace with a
 mirrored document source which searches count there and how many questions wait for
 searches recorded before that rule to expire, what the curator spent
@@ -27,7 +28,8 @@ the text or the guide changed since the model read them, and the key; one line f
 namespace's newest request for opinions, in any mode: its id, its state, how many of
 the proposals it names were answered and what its calls cost; and one line per
 drafted answer that waits for review: its key, whether
-its question is still kept and whether its quotes stand in the document it cites. The
+its question is still kept, or the id of the missing-knowledge report it answers, and
+whether its quotes stand in the document it cites. The
 last lines count the items under stewardship that wait, by state,
 and say which task inbox receives the weekly reminder, or that reminders are off or not
 posted, with the week and the status of the newest reminder. No fact's value, no

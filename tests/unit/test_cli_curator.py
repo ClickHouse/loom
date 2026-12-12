@@ -1291,7 +1291,8 @@ def test_a_draft_line_names_its_report(
     assert (code, err) == (0, "")
     assert out.split("\n") == [
         "drafts: 2 of 20 waiting for review",
-        # A report's id is its writer's text: a line break in it is shown escaped.
+        # Every served string is printed through `_line`: a line break in the id is shown
+        # escaped.
         "  curator/report/7c1d0a9e44b2: report rep-7c1d\\n, evidence found",
         "  curator/gap/a81c\\n04e2f6b9: question expired, evidence unchecked (superseded)",
         "",

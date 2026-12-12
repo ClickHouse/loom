@@ -1133,12 +1133,12 @@ asks for a correction, so such an item is an entry of the `review` kind and of t
 #### Drafted answers in the worklist
 
 The `curator_draft` kind lists the answers the
-[curator drafted](../architecture/curator.md#drafted-answers) to a repeated question
-that still wait for review: a candidate that is pending and holds its text. A decided
-draft is not listed, and neither is one whose text an erasure blanked. It is listed to
-an admin of the namespace (`listing_role: admin`), the role that reads a draft. A writer
-or a viewer gets the kind in `not_listed` with `cause: role`, and learns neither a draft
-nor a count.
+[curator drafted](../architecture/curator.md#drafted-answers) to a repeated question or
+to a missing-knowledge report that still wait for review: a candidate that is pending
+and holds its text. A decided draft is not listed, and neither is one whose text an
+erasure blanked. It is listed to an admin of the namespace (`listing_role: admin`), the
+role that reads a draft. A writer or a viewer gets the kind in `not_listed` with
+`cause: role`, and learns neither a draft nor a count.
 
 Each one is an entry: `target_kind` is `memory`, `target_key` and `label` the key the
 answer would be written under, `ref` the candidate's id, which `learnings.review` takes,

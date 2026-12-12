@@ -248,49 +248,39 @@ async def eligibility(
     return _ELIGIBILITY.get(code, codes.QUESTION_GAP_INELIGIBLE)
 
 
-async def _claimed(org: str, namespace: str, gap: BuiltGap) -> str:
-    """Steps 2 and 3: the code of the claim that keeps the question from a draft, ''
-    for none. A drafted answer claims its question in any status, since a decided
-    candidate is the record of the decision, and so does a fact under the draft key,
-    deleted or not: an accepted draft whose candidate was erased is not drafted again."""
-    if await definition_drafts.already_claimed(org, namespace, _DEFINITION_KIND, gap.gap_id):
-        return codes.QUESTION_DEFINITION_DRAFT_EXISTS
-    kind = CURATOR_DRAFT_KIND
-    if await definition_drafts.already_claimed(org, namespace, kind, gap.gap_id):
-        return codes.QUESTION_ALREADY_DRAFTED
+async def _drafted(org: str, namespace: str, source_id: str, key: str) -> bool:
+    """Whether a drafted answer claims the gap or the report `source_id` names, or a
+    fact is stored under its draft key. A drafted answer claims its question in any
+    status, since a decided candidate is the record of the decision, and so does a fact
+    under the draft key, deleted or not: an accepted draft whose candidate was erased is
+    not drafted again."""
+    if await definition_drafts.already_claimed(org, namespace, CURATOR_DRAFT_KIND, source_id):
+        return True
     # The identity a promotion writes the fact under (`curator_draft_review.fact`).
     stored = await memory_repo.get_by_key(
         memory_repo.Identity(org=org, namespace=namespace, agent=PASS_AGENT),
-        draft_key(gap.gap_id),
-        scope=WHOLE_NAMESPACE,
-        fresh=True,
-        strong=True,
-        include_tombstoned=True,
-    )
-    if stored is not None:
-        return codes.QUESTION_ALREADY_DRAFTED
-    for sample in gap.samples:
-        other = gap_id_of(org, namespace, sample)
-        if await definition_drafts.already_claimed(org, namespace, kind, other):
-            return codes.QUESTION_DRAFTED_OTHER_WORDING
-    return ""
-
-
-async def _report_claimed(org: str, namespace: str, question: Question) -> bool:
-    """Whether a drafted answer claims the report, in any status, or a fact is stored
-    under its draft key, deleted or not: a report is drafted once, as a gap is."""
-    kind = CURATOR_DRAFT_KIND
-    if await definition_drafts.already_claimed(org, namespace, kind, question.source_id):
-        return True
-    stored = await memory_repo.get_by_key(
-        memory_repo.Identity(org=org, namespace=namespace, agent=PASS_AGENT),
-        question.key,
+        key,
         scope=WHOLE_NAMESPACE,
         fresh=True,
         strong=True,
         include_tombstoned=True,
     )
     return stored is not None
+
+
+async def _claimed(org: str, namespace: str, gap: BuiltGap) -> str:
+    """Steps 2 and 3: the code of the claim that keeps the question from a draft, ''
+    for none: a definition draft of the gap, a drafted answer to it or a fact under its
+    draft key (`_drafted`), or a drafted answer to another wording of the gap."""
+    if await definition_drafts.already_claimed(org, namespace, _DEFINITION_KIND, gap.gap_id):
+        return codes.QUESTION_DEFINITION_DRAFT_EXISTS
+    if await _drafted(org, namespace, gap.gap_id, draft_key(gap.gap_id)):
+        return codes.QUESTION_ALREADY_DRAFTED
+    for sample in gap.samples:
+        other = gap_id_of(org, namespace, sample)
+        if await definition_drafts.already_claimed(org, namespace, CURATOR_DRAFT_KIND, other):
+            return codes.QUESTION_DRAFTED_OTHER_WORDING
+    return ""
 
 
 async def _evidence(org: str, namespace: str, text: str) -> tuple[str, list[Any]]:
@@ -331,7 +321,7 @@ async def _question(
     if question.gap is None:
         code = (
             codes.QUESTION_ALREADY_DRAFTED
-            if await _report_claimed(org, namespace, question)
+            if await _drafted(org, namespace, question.source_id, question.key)
             else ""
         )
     else:

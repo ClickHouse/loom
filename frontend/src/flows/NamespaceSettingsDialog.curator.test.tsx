@@ -233,8 +233,12 @@ describe("NamespaceSettingsDialog curator mode", () => {
 
   // Fails when the disclosure lacks the reports' text, or its cut: an admin who saves the
   // mode would not know that what a writer filed as a report reaches the model provider.
+  // Fails too when the sentence of what the mode does names a repeated question alone.
   it("says assist sends the text of open missing-knowledge reports", async () => {
     await open({ curator_mode: "off" });
+    expect(screen.getByText(/^With findings, a scheduled pass reports/)).toHaveTextContent(
+      "to draft an answer to a question people keep asking, or to an open missing-knowledge report, from a shared document that answers it;",
+    );
     await pick("Curator", ASSIST);
     expect(registered()).toEqual([]);
     const sends = within(note())
