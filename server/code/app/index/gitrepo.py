@@ -876,9 +876,15 @@ async def merge_base(git_dir: str, a: str, b: str) -> str:
 
 
 async def diff_name_only(
-    git_dir: str, base_sha: str, head_sha: str, *, limit: int = 2000
+    git_dir: str,
+    base_sha: str,
+    head_sha: str,
+    *,
+    limit: int = 2000,
+    timeout_s: float | None = None,
 ) -> list[str]:
-    """Paths the range changes (added, modified, deleted; renames as D+A)."""
+    """Paths the range changes (added, modified, deleted; renames as D+A). `timeout_s`
+    defaults to `code_git_timeout_s`."""
     out = await _git(
         git_dir,
         "diff",
@@ -888,18 +894,22 @@ async def diff_name_only(
         "--end-of-options",
         _rev(base_sha),
         _rev(head_sha),
+        timeout_s=timeout_s,
     )
     return nul_fields(out)[:limit]
 
 
-async def missing_commits(git_dir: str, shas: list[str]) -> list[str]:
+async def missing_commits(
+    git_dir: str, shas: list[str], *, timeout_s: float | None = None
+) -> list[str]:
     """The shas among `shas` the clone does not hold — one `cat-file
-    --batch-check`, read-only, in input order."""
+    --batch-check`, read-only, in input order. `timeout_s` defaults to
+    `code_git_timeout_s`."""
     wanted = [x for x in dict.fromkeys(s.strip().lower() for s in shas) if _SHA40.fullmatch(x)]
     if not wanted:
         return []
     payload = ("\n".join(wanted) + "\n").encode()
-    out = await _git(git_dir, "cat-file", "--batch-check", stdin=payload)
+    out = await _git(git_dir, "cat-file", "--batch-check", stdin=payload, timeout_s=timeout_s)
     lines = out.splitlines()
     return [x for i, x in enumerate(wanted) if i >= len(lines) or " missing" in lines[i]]
 

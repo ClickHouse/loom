@@ -590,6 +590,28 @@ export interface CodeCallersOutput {
   trace_run_id?: string;
 }
 
+export interface CodeChangedPathsInput {
+  org?: string;
+  namespace?: string;
+  agent?: string;
+  user_id?: string;
+  consumer?: string;
+  /** A commit the checkout holds: its merge base with the indexed branch, or HEAD. */
+  base_commit: string;
+  /** The indexed commit to compare with; '' = the namespace's indexed head. */
+  as_of?: string;
+}
+
+export interface CodeChangedPathsOutput {
+  known: boolean;
+  reason?: "" | "base_unknown" | "no_mirror" | "capped" | "as_of_unknown";
+  base_commit: string;
+  as_of: string;
+  paths?: string[];
+  count?: number;
+  truncated?: boolean;
+}
+
 export interface CodeContextPackInput {
   include_lessons?: boolean;
   lesson_namespaces?: string[];
@@ -1739,6 +1761,7 @@ export interface CodeRepoSummary {
   repo: string;
   repo_key?: string;
   branch: string;
+  default_branch?: string;
   git_head?: string;
   clone_head?: string;
   clone_fetched_at?: string;
@@ -15432,6 +15455,7 @@ export type OpName =
   | "code.calibrate"
   | "code.callees"
   | "code.callers"
+  | "code.changed_paths"
   | "code.context_pack"
   | "code.context_packs"
   | "code.conventions"
@@ -15913,6 +15937,7 @@ export interface OpMap {
   "code.calibrate": { input: CodeCalibrateInput; output: CodeCalibrateOutput };
   "code.callees": { input: CodeCallersInput; output: CodeCallersOutput };
   "code.callers": { input: CodeCallersInput; output: CodeCallersOutput };
+  "code.changed_paths": { input: CodeChangedPathsInput; output: CodeChangedPathsOutput };
   "code.context_pack": { input: CodeContextPackInput; output: CodeContextPackOutput };
   "code.context_packs": { input: CodeContextPacksInput; output: CodeContextPacksOutput };
   "code.conventions": { input: CodeConventionsInput; output: CodeConventionsOutput };
@@ -16394,6 +16419,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.calibrate", group: "code", method: "calibrate", idempotent: false, role: "admin", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "code.callees", group: "code", method: "callees", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "code.callers", group: "code", method: "callers", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true },
+  { name: "code.changed_paths", group: "code", method: "changedPaths", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "code.context_pack", group: "code", method: "contextPack", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: true },
   { name: "code.context_packs", group: "code", method: "contextPacks", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "code.conventions", group: "code", method: "conventions", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 4000, audit: false, readOnly: true },

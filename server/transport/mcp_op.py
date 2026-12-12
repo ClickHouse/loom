@@ -298,6 +298,9 @@ _INSTEAD: dict[str, str] = {
     # Ops a client program calls, not a person: the agent's nearest op, or nothing to call.
     "ui.vitals": "the dashboard posts its own paint timings; nothing to call",
     "code.outcome": "the plugin's hooks report what was done with a code answer; nothing to call",
+    "code.changed_paths": (
+        "the code hook asks which files changed between two commits; nothing to call"
+    ),
     "code.coverage.watch": (
         "a bot's watch on its own inbox; for the commit the index has reached, call "
         "code.index_status"

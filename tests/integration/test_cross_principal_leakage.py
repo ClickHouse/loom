@@ -485,6 +485,8 @@ def _synth_payload(model: type, *, seed: _Seed, namespace: str) -> dict[str, Any
         "erasure_id": seed.erasure_id or str(uuid.uuid4()),
         "file": "canary.py",
         "path": "canary.py",
+        # A commit is 40 lower-case hex characters.
+        "base_commit": "a" * 40,
         "ranges": ["canary.py:1-2"],
         "session_id": "-",
         "user_id": "-",
@@ -1786,6 +1788,25 @@ def test_org_level_lookups_do_not_bypass_the_namespace(control_plane_url, seed, 
             },
         )
         assert r.status_code in _OK_STATUSES and not seed.leaked(r.text)
+
+
+def test_changed_paths_of_an_unreadable_namespace_lists_no_path(
+    control_plane_url, seed, tokens
+) -> None:
+    """`code.changed_paths` names its namespace in the body, so the transport's scope gate
+    refuses a caller who cannot read it before the handler reads any mirror: the
+    refusal `code.index_status` gets there, with no `paths` and no `known`."""
+    scope = {"org": seed.org, "namespace": seed.ns_a}
+    body = {**scope, "base_commit": "a" * 40}
+    for who in ("b_writer", "b_viewer", "other_org"):
+        r = _post(control_plane_url, tokens[who], "code.changed_paths", body)
+        status = _post(control_plane_url, tokens[who], "code.index_status", scope)
+        assert r.status_code == status.status_code == 403, f"{who}: {r.text[:200]}"
+        answer = r.json()
+        assert answer["detail"]["code"] == status.json()["detail"]["code"], r.text[:200]
+        assert "paths" not in answer and "known" not in answer, f"{who}: {r.text[:200]}"
+    r = _post(control_plane_url, tokens["a_writer"], "code.changed_paths", body)
+    assert r.status_code == 200 and "known" in r.json(), r.text[:200]
 
 
 def test_a_viewer_adds_no_repository(control_plane_url, seed, tokens) -> None:

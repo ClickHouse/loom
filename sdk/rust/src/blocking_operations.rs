@@ -6561,6 +6561,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::CodeIndexStatusOutput>, crate::CallFailure> {
         self.call("code.index_status", &request, options)
     }
+    /// Call `code.changed_paths`.
+    pub fn code_changed_paths(
+        &self,
+        request: crate::CodeChangedPathsInput,
+    ) -> Result<crate::CodeChangedPathsOutput, crate::Error> {
+        self.code_changed_paths_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.changed_paths` with per-request options and metadata.
+    pub fn code_changed_paths_with_options(
+        &self,
+        request: crate::CodeChangedPathsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodeChangedPathsOutput>, crate::CallFailure> {
+        self.call("code.changed_paths", &request, options)
+    }
     /// Call `code.repos`.
     pub fn code_repos(
         &self,

@@ -7037,6 +7037,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::CodeIndexStatusOutput>, crate::CallFailure> {
         self.call("code.index_status", &request, options).await
     }
+    /// Call `code.changed_paths`.
+    pub async fn code_changed_paths(
+        &self,
+        request: crate::CodeChangedPathsInput,
+    ) -> Result<crate::CodeChangedPathsOutput, crate::Error> {
+        self.code_changed_paths_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.changed_paths` with per-request options and metadata.
+    pub async fn code_changed_paths_with_options(
+        &self,
+        request: crate::CodeChangedPathsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodeChangedPathsOutput>, crate::CallFailure> {
+        self.call("code.changed_paths", &request, options).await
+    }
     /// Call `code.repos`.
     pub async fn code_repos(
         &self,

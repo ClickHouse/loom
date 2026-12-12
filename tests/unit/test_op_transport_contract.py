@@ -87,6 +87,8 @@ _BODIES: dict[str, dict[str, Any]] = {
     # A search names something to search by: words, a phrase, a time window or a thread.
     "conversation.search": {"query": "q"},
     "code.outcome": {"action": "opened_file", "trace_run_id": "r"},
+    # A commit is 40 lower-case hex characters.
+    "code.changed_paths": {"base_commit": "a" * 40},
     "code.scip_ingest": {"batch_id": "00000000-0000-4000-8000-000000000001"},
     "knowledge.synthesize": {"source_uris": ["doc://a"]},
     # A content hash is 64 lower-case hex characters, and a result names one target.

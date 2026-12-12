@@ -120,6 +120,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         # ---- Code plane ----
         # Feedback telemetry (plugin hooks/bots call it; chat never should).
         "code.outcome",
+        # The code hook's check of which files changed since the indexed commit.
+        "code.changed_paths",
         # Ingest + admin surface: CI/operator only.
         "code.refresh",
         # Coverage watches: a consumer's bot subscribes its inbox.

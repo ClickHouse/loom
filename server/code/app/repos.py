@@ -131,6 +131,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
     restricts it to those repositories, None = every configured entry."""
     from server.auth.context import current_auth
     from server.code.app.index.bootstrap import is_searchable
+    from server.code.app.index.mirrors import default_branch
 
     # Repositories added from the page appear here as soon as
     # the snapshot refreshes (TTL-bounded; forced by the add itself).
@@ -214,6 +215,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                     repo=st.repo,
                     repo_key=repo_key(cfg.repo, cfg.git_remote),
                     branch=st.branch,
+                    default_branch=await default_branch(cfg),
                     git_head=st.git_head,
                     clone_head=st.clone_head,
                     clone_fetched_at=str(getattr(st, "clone_fetched_at", "") or ""),

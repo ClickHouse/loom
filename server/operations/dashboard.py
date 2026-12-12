@@ -169,6 +169,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
     dict.fromkeys(
         (
             "code.calibrate",
+            # the code hook checks which files changed since the indexed commit
+            "code.changed_paths",
             "code.coverage.unwatch",
             "code.coverage.watch",
             "code.outcome",

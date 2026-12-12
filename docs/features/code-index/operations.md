@@ -78,11 +78,12 @@ async with Agent("acme", "support", "review-bot") as agent:
 (default off); `tracker` lists `impact`, `pr_check` and `bisect_candidates`. Every other
 code op is callable by name or through `loom_op`:
 `loom_op {"op": "code.index_status", "arguments": {"namespace": "code-myrepo"}}`. These
-are served over HTTP and the SDKs only: `code.outcome`, `code.refresh`, `code.reindex`,
-`code.calibrate`, `code.context_packs`, `code.coverage.watch`, `code.coverage.unwatch`,
-`code.scip_ingest`, `code.scip_status`; `LOOM_MCP_CODE_UPLOAD_TOOLS=true` serves the last
-two over MCP as well. An op's MCP tool name is `loom_` plus its name with dots as
-underscores. Toolsets: [MCP reference](../../reference/mcp.md#toolsets).
+are served over HTTP and the SDKs only: `code.outcome`, `code.changed_paths`,
+`code.refresh`, `code.reindex`, `code.calibrate`, `code.context_packs`,
+`code.coverage.watch`, `code.coverage.unwatch`, `code.scip_ingest`, `code.scip_status`;
+`LOOM_MCP_CODE_UPLOAD_TOOLS=true` serves the last two over MCP as well. An op's MCP tool
+name is `loom_` plus its name with dots as underscores. Toolsets:
+[MCP reference](../../reference/mcp.md#toolsets).
 
 **CLI.** There is no client CLI for the read ops. `loom code …` (`init`, `backfill`,
 `reconcile`, `compact`, `reembed`, `backfill-prs`, `scip-full`, `scip-delta`, `warm`,
@@ -1058,6 +1059,7 @@ no GitHub call; a title alone never reads as a duplicate.
 | `code.recent_commits`   | viewer | recently ingested commits                                                                                                                                                     |
 | `code.context_packs`    | viewer | stored PR packs                                                                                                                                                               |
 | `code.outcome`          | viewer | records what you did with a result (`opened_file`, `used_in_answer`, `fell_back_grep`, `ignored`)                                                                             |
+| `code.changed_paths`    | viewer | the paths that differ between a commit your checkout holds and the indexed commit, from this host's mirror; `known: false` with a `reason` when the list is not complete      |
 | `code.coverage.watch`   | viewer | a `code.coverage.ready` task event on your inbox once a commit is covered; needs writer on the inbox's owner namespace                                                        |
 | `code.coverage.unwatch` | viewer | drops a pending watch                                                                                                                                                         |
 | `code.scip_status`      | viewer | the state of an uploaded compiler-tier delta                                                                                                                                  |
@@ -1065,6 +1067,10 @@ no GitHub call; a title alone never reads as a duplicate.
 | `code.scip_ingest`      | writer | upload a compiler-tier delta from an external producer (applied by `code_scip_apply`)                                                                                         |
 | `code.reindex`          | admin  | move an indexed namespace's ingest watermark to a commit                                                                                                                      |
 | `code.calibrate`        | admin  | refit the search's noise floor, abstain threshold and confident-hit cosine, the top of the `retrieval_confidence` scale                                                       |
+
+Each `code.repos` row names its repository's `default_branch`: the branch the remote's
+HEAD named when this host cloned the mirror. It is empty when this host keeps no mirror
+of the repository, and on a row you cannot read.
 
 `code.repos` finds a fork's parent by asking GitHub whether a `repos` candidate is a fork.
 It asks only about a candidate the request names on GitHub (a `github.com` URL or

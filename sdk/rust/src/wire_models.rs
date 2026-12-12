@@ -2034,6 +2034,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     (
+        "code.changed_paths",
+        true,
+        true,
+        &["agent", "namespace", "org", "user_id"],
+        &[],
+    ),
+    (
         "code.repos",
         true,
         true,
@@ -10233,6 +10240,123 @@ impl CodeCallersInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum CodeChangedPathsOutputReason {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "base_unknown")]
+    BaseUnknown,
+    #[serde(rename = "no_mirror")]
+    NoMirror,
+    #[serde(rename = "capped")]
+    Capped,
+    #[serde(rename = "as_of_unknown")]
+    AsOfUnknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodeChangedPathsOutput {
+    pub known: bool,
+    #[serde(default = "default_code_changed_paths_output_reason")]
+    pub reason: CodeChangedPathsOutputReason,
+    pub base_commit: String,
+    pub as_of: String,
+    #[serde(default = "default_code_changed_paths_output_paths")]
+    pub paths: Vec<String>,
+    #[serde(default = "default_code_changed_paths_output_count")]
+    pub count: Integer,
+    #[serde(default = "default_code_changed_paths_output_truncated")]
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodeChangedPathsInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub agent: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub user_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub consumer: Option<String>,
+    pub base_commit: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub as_of: Option<String>,
+}
+impl CodeChangedPathsInput {
+    pub fn new(base_commit: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            agent: None,
+            user_id: None,
+            consumer: None,
+            base_commit: base_commit.into(),
+            as_of: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn agent(mut self, agent: impl Into<String>) -> Self {
+        self.agent = Some(agent.into());
+        self
+    }
+    pub fn user_id(mut self, user_id: impl Into<String>) -> Self {
+        self.user_id = Some(user_id.into());
+        self
+    }
+    pub fn consumer(mut self, consumer: impl Into<String>) -> Self {
+        self.consumer = Some(consumer.into());
+        self
+    }
+    pub fn as_of(mut self, as_of: impl Into<String>) -> Self {
+        self.as_of = Some(as_of.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<CodeChangedPathsOutput>, crate::CallFailure> {
+        client.call("code.changed_paths", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum CodeContextPackOutputSource {
     #[serde(rename = "precomputed")]
     Precomputed,
@@ -15742,6 +15866,12 @@ pub struct CodeRepoSummary {
         deserialize_with = "present_value"
     )]
     pub branch: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub default_branch: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -81596,6 +81726,18 @@ fn default_code_callers_output_candidate_sites() -> Option<CodeCandidateSitesWir
 }
 fn default_code_callers_output_trace_run_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_changed_paths_output_reason() -> CodeChangedPathsOutputReason {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_changed_paths_output_paths() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_changed_paths_output_count() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_code_changed_paths_output_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_code_context_pack_output_lessons() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")

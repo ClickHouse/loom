@@ -13886,6 +13886,38 @@ fn code_index_status() {
     );
 }
 #[test]
+fn code_changed_paths() {
+    let value: clickhouse_loom::CodeChangedPathsInput =
+        serde_json::from_str("{\"base_commit\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CodeChangedPathsOutput =
+        serde_json::from_str("{\"known\":false,\"base_commit\":\"sample\",\"as_of\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.changed_paths:reason"
+    );
+    assert_eq!(
+        encoded["paths"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.changed_paths:paths"
+    );
+    assert_eq!(
+        encoded["count"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.changed_paths:count"
+    );
+    assert_eq!(
+        encoded["truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "code.changed_paths:truncated"
+    );
+}
+#[test]
 fn code_repos() {
     let value: clickhouse_loom::CodeReposInput = serde_json::from_str("{}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();

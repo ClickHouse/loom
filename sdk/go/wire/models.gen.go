@@ -1064,6 +1064,32 @@ type CodeCandidateSitesWire struct {
 	Note       *string                   `json:"note,omitempty"`
 }
 
+// CodeChangedPathsInput is the request to code.changed_paths.
+type CodeChangedPathsInput struct {
+	Org        *string `json:"org,omitempty"`
+	Namespace  *string `json:"namespace,omitempty"`
+	Agent      *string `json:"agent,omitempty"`
+	UserID     *string `json:"user_id,omitempty"`
+	Consumer   *string `json:"consumer,omitempty"`
+	BaseCommit string  `json:"base_commit"`
+	AsOf       *string `json:"as_of,omitempty"`
+}
+
+// CodeChangedPathsOutput is the response from code.changed_paths.
+type CodeChangedPathsOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Known       bool               `json:"known"`
+	Reason      *string            `json:"reason,omitempty"`
+	BaseCommit  string             `json:"base_commit"`
+	AsOf        string             `json:"as_of"`
+	Paths       *[]string          `json:"paths,omitempty"`
+	Count       *int64             `json:"count,omitempty"`
+	Truncated   *bool              `json:"truncated,omitempty"`
+}
+
 // CodeCommitCoverage is a model used by Loom operations.
 type CodeCommitCoverage struct {
 	Commit              *string                   `json:"commit,omitempty"`
@@ -2308,6 +2334,7 @@ type CodeRepoSummary struct {
 	Repo              *string                     `json:"repo,omitempty"`
 	RepoKey           *string                     `json:"repo_key,omitempty"`
 	Branch            *string                     `json:"branch,omitempty"`
+	DefaultBranch     *string                     `json:"default_branch,omitempty"`
 	GitHead           *string                     `json:"git_head,omitempty"`
 	CloneHead         *string                     `json:"clone_head,omitempty"`
 	CloneFetchedAt    *string                     `json:"clone_fetched_at,omitempty"`

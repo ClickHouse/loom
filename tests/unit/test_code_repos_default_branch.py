@@ -1,0 +1,169 @@
+"""`code.repos` names each repository's default branch: the branch its mirror's HEAD
+names, the same on every branch row of the repository, '' without a mirror here and on
+a row the caller may not read."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+import server.auth.authz as authz
+import server.identity.app.namespace_classification as nc
+from server.auth.context import set_current_auth
+from server.auth.jwt import AuthInfo
+from server.code.api.models_repos import CodeReposInput
+from server.code.app import index_status
+from server.code.app import repos as repos_mod
+from server.code.app.index import mirrors
+from server.operations.base import Role
+from server.settings import settings
+from tests.unit.code_fixtures import repo_config
+
+ORG = "o"  # repo_config's org
+
+
+def _mirror(root: Path, head: str) -> str:
+    """A directory standing for a bare clone whose HEAD file holds `head`."""
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "HEAD").write_text(head)
+    return str(root)
+
+
+@pytest.fixture(autouse=True)
+def _history_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "git_history", "local")
+
+
+@pytest.mark.parametrize(
+    ("head", "branch"),
+    [
+        ("ref: refs/heads/develop\n", "develop"),
+        ("ref: refs/heads/release/26.3\n", "release/26.3"),
+        ("0123456789abcdef0123456789abcdef01234567\n", ""),  # detached
+        ("ref: refs/tags/v1\n", ""),
+        ("\x00\xff garbage", ""),
+        ("", ""),
+    ],
+)
+async def test_the_default_branch_is_the_branch_the_mirrors_head_names(
+    tmp_path: Path, head: str, branch: str
+) -> None:
+    git_dir = _mirror(tmp_path / "app.git", head)
+    assert await mirrors.default_branch(repo_config(git_dir=git_dir)) == branch
+
+
+async def test_no_mirror_here_names_no_branch(tmp_path: Path, monkeypatch) -> None:
+    assert await mirrors.default_branch(repo_config(git_dir=str(tmp_path / "absent.git"))) == ""
+    git_dir = _mirror(tmp_path / "app.git", "ref: refs/heads/main\n")
+    # another Loom instance indexes it: a directory left at its path is not read
+    assert await mirrors.default_branch(repo_config(git_dir=git_dir, indexer="external")) == ""
+    # a host that keeps no mirrors reads none
+    monkeypatch.setattr(settings, "git_history", "none")
+    assert await mirrors.default_branch(repo_config(git_dir=git_dir)) == ""
+
+
+@pytest.fixture
+def listing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[dict[str, Any]]:
+    """`code.repos` over three entries: two branches of one repository sharing a mirror
+    whose HEAD names `develop`, and a repository the caller may not read."""
+    import server.code.domain.index.repos as index_repos
+
+    git_dir = _mirror(tmp_path / "app.git", "ref: refs/heads/develop\n")
+    secret_dir = _mirror(tmp_path / "secret.git", "ref: refs/heads/trunk\n")
+    entries = [
+        repo_config(namespace="code-app", repo="acme/app", git_branch="develop", git_dir=git_dir),
+        repo_config(namespace="code-app-26-3", repo="acme/app", git_branch="26.3", git_dir=git_dir),
+        repo_config(
+            namespace="code-secret", repo="acme/secret", git_branch="trunk", git_dir=secret_dir
+        ),
+    ]
+    monkeypatch.setattr(index_repos, "configured_repos", lambda: entries)
+    monkeypatch.setattr(index_status, "require_code_intel", lambda: None)
+
+    async def _refresh() -> None:
+        return None
+
+    monkeypatch.setattr("server.code.app.index.repo_registry.refresh_db_repos", _refresh)
+
+    async def _status(cfg: Any) -> Any:
+        return SimpleNamespace(
+            org=cfg.org,
+            namespace=cfg.namespace,
+            repo=cfg.repo,
+            branch=cfg.git_branch,
+            git_head="h",
+            clone_head="h",
+            fast_tier_lag=0,
+            scip_lag=0,
+            scip_py_lag=0,
+            tier_health=[],
+            state={},
+            last_refresh_at="",
+            counts={},
+            chunks_total=0,
+            chunks_embedded=0,
+            embedding_coverage=0.0,
+        )
+
+    monkeypatch.setattr(index_status, "_repo_status", _status)
+    index_status.reset_repo_status_cache()
+
+    async def _gate(auth: Any, role: Any, org: Any = None, namespace: Any = None, **_: Any) -> None:
+        if namespace == "code-secret":
+            raise PermissionError("no grant")
+
+    monkeypatch.setattr(authz, "check_authorized", _gate)
+    policies = {(ORG, c.namespace): "approval" for c in entries}
+
+    async def _state(auth: Any) -> Any:
+        return repos_mod._DirectoryState(policies, {}, {}, {}, None)
+
+    monkeypatch.setattr(repos_mod, "_repo_directory_state", _state)
+    reads: list[str] = []
+    real = mirrors._head_branch
+
+    def _counted(path: str) -> str:
+        reads.append(path)
+        return real(path)
+
+    monkeypatch.setattr(mirrors, "_head_branch", _counted)
+    nc.reset()
+    set_current_auth(
+        AuthInfo(
+            subject="v@acme.example",
+            org=ORG,
+            namespaces=("personal",),
+            roles=(Role.VIEWER,),
+            is_service_account=False,
+        )
+    )
+    yield {"reads": reads, "git_dir": git_dir}
+    nc.reset()
+    set_current_auth(None)
+    index_status.reset_repo_status_cache()
+
+
+async def test_every_branch_row_names_the_repositorys_default_branch_from_one_read(
+    listing: dict[str, Any],
+) -> None:
+    out = await repos_mod.handle_code_repos(CodeReposInput(org=ORG))
+    rows = {r.namespace: r for r in out.repos}
+    assert {ns: (r.readable, r.branch, r.default_branch) for ns, r in rows.items()} == {
+        "code-app": (True, "develop", "develop"),
+        "code-app-26-3": (True, "26.3", "develop"),
+        # the remote's default branch is listed to readers only
+        "code-secret": (False, "trunk", ""),
+    }
+    assert listing["reads"] == [listing["git_dir"]], "one read for the shared mirror"
+    again = await repos_mod.handle_code_repos(CodeReposInput(org=ORG))
+    assert [r.default_branch for r in again.repos] == ["develop", "develop", ""]
+    assert len(listing["reads"]) == 1, "cached per mirror"
+
+
+async def test_the_field_can_be_asked_for_alone(listing: dict[str, Any]) -> None:
+    out = await repos_mod.handle_code_repos(CodeReposInput(org=ORG, fields=["default_branch"]))
+    assert [r.default_branch for r in out.repos] == ["develop", "develop", ""]
