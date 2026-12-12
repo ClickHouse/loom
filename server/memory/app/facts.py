@@ -328,7 +328,8 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
         rows = await ch.query_all(fact_relations.related_sql(past=past), params=params)
     # Collapse the two role rows per neighbor: if `alice→acme` AND
     # `acme→alice` both exist, role='both' on a single row with the
-    # summed co_occur.
+    # summed co_occur. The sums are ranked here, equal ones by name: the rows
+    # arrive in the order of their own sums, not of the neighbour's.
     by_neighbor: dict[str, dict[str, Any]] = {}
     for r in rows:
         n = str(r["neighbor"])
@@ -342,7 +343,7 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
             _RelatedEntity(entity=n, co_occur=info["co_occur"], role=info["role"])
             for n, info in by_neighbor.items()
         ),
-        key=lambda x: -x.co_occur,
+        key=lambda x: (-x.co_occur, x.entity),
     )[: input.top_k]
 
     types = await _types_of(ch, input, spellings, op="facts.related")

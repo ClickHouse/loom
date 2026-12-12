@@ -1314,7 +1314,8 @@ async def test_the_neighbours_are_read_from_a_window_and_again_when_it_is_short(
 ) -> None:
     # Fails when `facts.related` under the support test sends the read that tests every
     # relation of the entity first, serves a short window as its answer, does not count
-    # the second read, or sends either read where the test does not apply.
+    # the second read, sends either read where the test does not apply, or ranks a tie
+    # with a neighbour on both sides of the entity by the order of the rows read.
     from server.memory.api.models_facts import FactsRelatedInput
     from server.memory.app import facts as facts_handlers
     from server.memory.store import fact_relations
@@ -1349,8 +1350,8 @@ async def test_the_neighbours_are_read_from_a_window_and_again_when_it_is_short(
         sent = [sql for sql, _ in ch.query_all_calls]
         return [(r.entity, r.co_occur) for r in out.related], sent
 
-    def row(neighbor: str, co_occur: int, **more: int) -> dict[str, Any]:
-        return {"neighbor": neighbor, "role": "object", "co_occur": co_occur, **more}
+    def row(neighbor: str, co_occur: int, role: str = "object", **more: int) -> dict[str, Any]:
+        return {"neighbor": neighbor, "role": role, "co_occur": co_occur, **more}
 
     kept = {windowed: [row("bob", 3, short=0)], whole: [row("cara", 2)]}
     assert await related(True, kept) == ([("bob", 3)], [windowed])
@@ -1360,3 +1361,7 @@ async def test_the_neighbours_are_read_from_a_window_and_again_when_it_is_short(
     assert await related(True, short) == ([("cara", 2)], [windowed, whole])
     assert counted == ["facts.related"]
     assert await related(False, {plain: [row("dan", 1)]}) == ([("dan", 1)], [plain])
+    # `alice own bob` 3, `alice like ann` 2, `ann know alice` 1: the two rows of ann sum
+    # to bob's 3, and equal sums are in name order.
+    tied = [row("bob", 3, short=0), row("ann", 2, short=0), row("ann", 1, "subject", short=0)]
+    assert await related(True, {windowed: tied}) == ([("ann", 3), ("bob", 3)], [windowed])
