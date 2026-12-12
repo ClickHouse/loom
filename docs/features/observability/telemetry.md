@@ -556,6 +556,7 @@ These catch a search that is fast and wrong, which HTTP metrics cannot see.
 | `loom.search.judge_verdict`             | counter   | the judge's verdicts by category                                                                            |
 | `loom.search.bm25_stats_failures`       | counter   | BM25 corpus-statistics reads that failed open (the lexical leg ran unweighted), by plane and error          |
 | `loom.search.session_truncated`         | counter   | session searches whose words matched more turns than `LOOM_CONVERSATION_SEARCH_MAX_CANDIDATES`, by `source` |
+| `loom.search.session_hits`              | counter   | session search hits served, by `source` and `match` (`lexical`, `semantic`, `both`)                         |
 | `loom.knowledge.lexical_tie_group`      | counter   | ranked lexical pages of `knowledge.search`, by `resolution`: how ties at the page's cut were ordered        |
 | `loom.memory.search.enumeration_shaped` | counter   | searches phrased to enumerate stored records as a class; a signal, not a refusal                            |
 | `loom.memory.graph.support_rereads`     | counter   | hops and path frontiers read again with every pair tested for a live row, by `loom.operation`               |

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import Counter
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Literal, cast
@@ -122,8 +123,9 @@ async def search(q: SessionQuery) -> SessionPage:
                 _words(q, turns, reach, window) if words_wanted else _no_words(),
                 _meaning(q, reach, reachable, window, None) if meaning_wanted else _no_turns(),
             )
-        ranked = _fused(lexical, semantic, q)
-        return SessionPage(hits=await _page(q, reach, ranked), lexical_truncated=truncated)
+        hits = await _page(q, reach, ranked=_fused(lexical, semantic, q))
+        metrics.record_session_hits(Counter((h.source, h.match) for h in hits))
+        return SessionPage(hits=hits, lexical_truncated=truncated)
 
 
 def _turn_filter(q: SessionQuery, reach: Reach) -> TurnFilter:
@@ -350,7 +352,8 @@ async def _page(q: SessionQuery, reach: Reach, ranked: list[SessionHit]) -> list
     """The first `top_k` of `ranked` that still exist and do not read as high, each with
     its turn number, its excerpt, its thread's title and who said it."""
     numbered = await _numbered(q.org, ranked[: q.top_k + HELD_MARGIN])
-    needles = [q.phrase or "", *bm25.query_tokens(q.query, min_len=bm25.MIN_TERM_LEN)]
+    words = bm25.query_tokens(q.query, min_len=bm25.MIN_TERM_LEN)[: bm25_app.MAX_STAT_TOKENS]
+    needles = [q.phrase or "", *words]
     chars = settings.conversation_search_excerpt_chars
     # Both read whole turns, which can be long: off the event loop.
     kept = await asyncio.to_thread(_finish, numbered, needles, q.top_k, chars)

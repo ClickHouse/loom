@@ -35,6 +35,7 @@ Two design rules, both load-bearing:
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from itertools import product
 from typing import Any
 
@@ -53,6 +54,7 @@ _search_abstain: Any = None
 _search_plane_hits: Any = None
 _search_assist: Any = None
 _search_session_truncated: Any = None
+_search_session_hits: Any = None
 _memory_writes: Any = None
 _paid_errors: Any = None
 _meter_lost: Any = None
@@ -151,7 +153,7 @@ def _init_search_instruments(meter: Any) -> None:
     """The retrieval-quality instruments."""
     global _search_results, _search_top_similarity, _search_confidence
     global _search_judged_relevance, _search_judge_verdict, _search_abstain
-    global _search_plane_hits, _search_assist, _search_session_truncated
+    global _search_plane_hits, _search_assist, _search_session_truncated, _search_session_hits
     # --- Retrieval quality -------------------------------------------
     # The core question: did the search find anything, and did it know
     # how sure it was?
@@ -219,6 +221,13 @@ def _init_search_instruments(meter: Any) -> None:
     _search_session_truncated = meter.create_counter(
         name="loom.search.session_truncated",
         description="Session searches that scored only the newest months, by source",
+        unit="1",
+    )
+    # Which source and which ranking serve session search's hits: how often the words
+    # leg finds a turn the meaning leg does not.
+    _search_session_hits = meter.create_counter(
+        name="loom.search.session_hits",
+        description="Session search hits served, by source and match",
         unit="1",
     )
 
@@ -996,6 +1005,20 @@ def record_session_truncated(*, source: str) -> None:
         return
     try:
         _search_session_truncated.add(1, attributes={"source": _short_label(source)})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_session_hits(counts: Mapping[tuple[str, str], int]) -> None:
+    """Count the hits one session search served, per (source, match)."""
+    if _search_session_hits is None:
+        return
+    try:
+        for (source, match), n in counts.items():
+            _search_session_hits.add(
+                n, attributes={"source": _short_label(source), "match": _short_label(match)}
+            )
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
