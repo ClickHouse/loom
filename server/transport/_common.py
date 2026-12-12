@@ -116,9 +116,9 @@ def bind_request(op_name: str, request_id: str) -> None:
 
 def sli_columns(op_name: str, transport: str) -> dict[str, Any]:
     """The ledger row's SLI columns for a call of `op_name` (`emit_agent_event`
-    keywords): its transport, its SLO class and the budget it is judged by."""
+    keywords): its transport, its SLO class and the budget its `latency_ms` is judged by."""
     from server.observability import sli
-    from server.observability.budgets import judged_budget_ms
+    from server.observability.budgets import ledger_budget_ms
     from server.operations.base import Role
     from server.operations.registry import OPERATIONS_BY_NAME
 
@@ -132,7 +132,7 @@ def sli_columns(op_name: str, transport: str) -> dict[str, Any]:
             writes=not op.read_only,
             admin=op.required_role >= Role.ADMIN,
         ),
-        "budget_ms": judged_budget_ms(op.name, op.budget_p99_ms),
+        "budget_ms": ledger_budget_ms(op.name, op.budget_p99_ms),
     }
 
 
@@ -183,6 +183,7 @@ async def emit_budget_violation(
     namespace: str,
     agent: str,
     elapsed_ms: int,
+    loom_ms: int,
     budget_ms: int,
     transport: str = "",
     consumer: str | None = None,
@@ -197,9 +198,10 @@ async def emit_budget_violation(
     SLO alerts read the stream (`admin_repo.budget_violations`). The
     identity columns are typed on the event; the reading rides the payload.
 
-    `budget_ms` is the budget the request is judged by (`budgets.judged_budget_ms`).
-    overage_ratio uses a finite sentinel (1e9) when budget_ms=0: float('inf') serializes to
-    the non-standard JSON `Infinity`, which CH can't parse.
+    `elapsed_ms` is the request's end-to-end time, `loom_ms` its Loom time (`budgets.loom_ms`)
+    and `budget_ms` the budget its Loom time is judged by (`budgets.judged_budget_ms`);
+    overage_ratio is `loom_ms / budget_ms`, a finite sentinel (1e9) when budget_ms=0:
+    float('inf') serializes to the non-standard JSON `Infinity`, which CH can't parse.
 
     `consumer` rides the event's payload; None reads the
     request-scoped value the transport published.
@@ -218,7 +220,7 @@ async def emit_budget_violation(
     suppressed = _budget_violation_gate(op_name, org, namespace)
     if suppressed is None:
         return
-    overage_ratio = round(elapsed_ms / budget_ms, 3) if budget_ms > 0 else 1e9
+    overage_ratio = round(loom_ms / budget_ms, 3) if budget_ms > 0 else 1e9
     row: dict[str, Any] = {
         "event_type": BUDGET_VIOLATED_EVENT,
         "org": org,
@@ -228,6 +230,7 @@ async def emit_budget_violation(
         "request_id": request_id,
         "operation": op_name,
         "elapsed_ms": elapsed_ms,
+        "loom_ms": loom_ms,
         "budget_ms": budget_ms,
         "overage_ratio": overage_ratio,
     }

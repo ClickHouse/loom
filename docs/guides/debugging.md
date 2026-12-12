@@ -20,12 +20,12 @@ flowchart TD
 
 Every HTTP response carries:
 
-| Header                            | Meaning                                                                                                                                                                                                                                      |
-| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `X-Request-Id`                    | The request's id. Send your own (1 to 64 letters, digits, `.`, `_` or `-`) and Loom echoes it, so your log and Loom's rows share one key; any other value is replaced by a generated id.                                                     |
-| `X-Trace-Id`                      | The OpenTelemetry trace id of the request's span tree.                                                                                                                                                                                       |
-| `Server-Timing`                   | `app` (the request's time from the outermost ASGI layer, which its budget counts), `handler` (the handler's part of it), `ch` (ClickHouse time, statement count, bytes read) and `pg` (pooled Postgres time and statement count) on success. |
-| `X-Loom-Hint`, `X-Loom-Hint-Code` | The mentor's hint for this call, when it has one; the SDKs log it.                                                                                                                                                                           |
+| Header                            | Meaning                                                                                                                                                                                                                                                                                              |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `X-Request-Id`                    | The request's id. Send your own (1 to 64 letters, digits, `.`, `_` or `-`) and Loom echoes it, so your log and Loom's rows share one key; any other value is replaced by a generated id.                                                                                                             |
+| `X-Trace-Id`                      | The OpenTelemetry trace id of the request's span tree.                                                                                                                                                                                                                                               |
+| `Server-Timing`                   | `app` (the request's time from the outermost ASGI layer), `handler` (the handler's part of it), `provider` (its waits on model providers, which its budget leaves out of `app`), `ch` (ClickHouse time, statement count, bytes read) and `pg` (pooled Postgres time and statement count) on success. |
+| `X-Loom-Hint`, `X-Loom-Hint-Code` | The mentor's hint for this call, when it has one; the SDKs log it.                                                                                                                                                                                                                                   |
 
 ```bash
 curl -si "$LOOM_BASE_URL/v1/memory.search" -H "Authorization: Bearer $LOOM_API_KEY" \
@@ -40,11 +40,13 @@ row lock, a long commit, many round trips ([how `pg` is
 counted](../architecture/storage-authority.md#pooled-connections)); the ledger row's
 `out_pg_wait_ms` is the time getting a pooled connection, opening one included. An `app`
 much larger than `handler` points at the time before the handler: a busy event loop
-(`loom.event_loop.lag_ms`), the body read or a gate's read. A large `handler` with a small
-`ch` and `pg` points at a provider call (embedding, rerank, LLM) or at a Postgres connection
-outside the pool, such as a source write waiting for its source's lock.
-A call over MCP gets no header; every request's ledger row carries the same figures as
-`out_ch_*`, `out_pg_statements` and `out_pg_elapsed_ms`.
+(`loom.event_loop.lag_ms`), the body read or a gate's read. A large `provider` is the model
+calls (embedding, rerank, LLM), which count in `app` but not against the budget. A large
+`handler` with a small `provider`, `ch` and `pg` points at the local embedder's inference,
+which runs in Loom's process, or at a Postgres connection outside the pool, such as a source
+write waiting for its source's lock. A call over MCP gets no header; every request's ledger
+row carries the same figures as `out_provider_wait_ms`, `out_ch_*`, `out_pg_statements` and
+`out_pg_elapsed_ms`.
 
 ## 2. Join the request across systems
 
