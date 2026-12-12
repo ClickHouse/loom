@@ -255,6 +255,7 @@ def test_the_journal_files() -> None:
         "206_code_pr_history_head_ref.sql",
         "207_code_commit_cache.sql",
         "208_code_repo_groups.sql",
+        "209_code_trace_identity.sql",
     ]
 
 

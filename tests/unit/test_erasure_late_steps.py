@@ -196,10 +196,47 @@ def test_context_blobs_are_tombstoned_in_both_scopes() -> None:
     )
 
 
+def test_a_users_code_telemetry_is_what_they_filed_or_made_under_any_spelling() -> None:
+    """The trace and outcome rows filed under the user id or stamped with a principal of
+    any of the user's spellings: the predicate each table's census row counts."""
+    ch = _StubCH(count=2)
+    spellings = ["alice@example.com", "alice"]
+    n = asyncio.run(ledger_steps.delete_code_search_trace_by_user("o", "Alice", spellings, ch=ch))
+    tables = ["loom.code_search_trace", "loom.code_search_outcome"]
+    assert n == 2 * len(tables)
+    assert _tables(ch) == tables
+    census = {s.table: s for s in erasure_census._CENSUS}
+    for table, (sql, params) in zip(tables, ch.commands, strict=True):
+        row = census[table]
+        assert " DELETE" in sql and f"org = {{org:String}} AND {row.user_pred}" in sql
+        assert row.user_pred == predicates.CODE_CALLER
+        assert (row.ns_step, row.user_step) == ("code_search_trace.delete",) * 2
+        assert (params["org"], params["uid"]) == ("o", "Alice")
+        assert params["label_actors"] == predicates.label_actors(spellings)
+        assert params["label_actors"] == sorted(params["label_actors"])
+        assert {"human:alice", "human:user:alice", "process:alice"} <= set(params["label_actors"])
+
+
+def test_the_users_code_telemetry_step_reads_the_users_spellings(monkeypatch) -> None:
+    calls: list[tuple[str, str, list[str]]] = []
+
+    async def spellings(org: str, user_id: str) -> list[str]:
+        return ["alice", user_id.lower()]
+
+    async def delete(org: str, user_id: str, spellings: list[str], *, ch: Any = None) -> int:
+        calls.append((org, user_id, spellings))
+        return 1
+
+    monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
+    monkeypatch.setattr(ledger_steps, "delete_code_search_trace_by_user", delete)
+    assert dict(saga_steps.USER_STEPS)["code_search_trace.delete"] is (
+        saga_steps._step_delete_code_search_trace_by_user
+    )
+    assert asyncio.run(saga_steps._step_delete_code_search_trace_by_user("o", "Al")) == 1
+    assert calls == [("o", "Al", ["alice", "al"])]
+
+
 def test_user_scope_delete_steps_skip_the_tables_without_a_user_axis() -> None:
-    ch = _StubCH()
-    asyncio.run(ledger_steps.delete_code_search_trace_by_user("o", "alice", ch=ch))
-    assert _tables(ch) == ["loom.code_search_trace"]  # code_search_outcome has no user_id
     for fn in (
         ledger_steps.delete_memory_exposures_by_user,
         ledger_steps.delete_events_by_user,

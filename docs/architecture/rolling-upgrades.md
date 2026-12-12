@@ -4450,6 +4450,19 @@ full stop covers it.
      dashboard draws no badge. A rollback changes no data. `tests/unit/test_run_ledger.py`
      checks the cut and the fold, and the mixed-version gate does not check this rule.
 
+229. **Code trace identity** (migration `209_code_trace_identity.sql`): nothing is gated.
+     N-1 names the columns it inserts into `loom.code_search_trace` and
+     `loom.code_search_outcome`, so its trace rows take `session_id = '-'`, `client = ''`,
+     `actor = ''` and `origin = ''`, and its outcome rows `agent = '-'` and
+     `user_id = '-'` besides: N reads them as unattributed calls with no client and no
+     actor. N-1's user erasure deletes trace rows by `user_id` alone and leaves
+     `code_search_outcome`, so the trace rows N stamped with the user's `actor` and the
+     user's outcome rows survive it, and N-1's census does not count them, so the saga
+     still records `completed`. File every user erasure completed since the rollout
+     began again once N serves alone; it finds only these rows
+     ([agent-use telemetry](agent-use-telemetry.md#erasure)). A namespace erasure needs
+     no second run: both builds delete both tables by namespace.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
