@@ -162,8 +162,9 @@ A version whose `status` is `rejected` carries `rejection_reason`: the reason
 the reason `memory.proposal_decide` was given, `proposal rejected` when it was given
 none, or `owner policy:` and the policy for a proposal the namespace's
 `proposal_policy` rejected. Whoever can read the key's history can read it. It is null
-on a version that is not rejected, on one `memory.reject` rejected with no reason, and
-on one `memory.update_by_id` wrote with a `value`, changed or not. A caller's reason can
+on a version that is not rejected, on one `memory.reject` rejected with no reason, on
+one `memory.update_by_id` wrote with a `value`, changed or not, and on one
+`loom import-clickgap` wrote with other text over a rejected lesson. A caller's reason can
 quote the value it rejected, so [`memory.redact`](#scrubbing-history-memoryredact) clears
 the stored reason of each version it scrubs, and the history returns a reason only where
 it returns the version's text: a redacted or anonymized version and one with
@@ -179,7 +180,10 @@ async with Agent(org="acme", namespace="support", agent="auditor") as agent:
 
 Each row also says what the revision meant in time. `valid_from` is when its content
 starts to hold, and `valid_basis` says where that time came from: the stated start, the
-time the text anchors to, or the key's first write. `valid_to` is the stated end.
+time the text anchors to, or the key's first write. A revision with no stated start
+whose anchor and first write fall on or after its end held from an unknown time:
+`valid_from` is null, and `valid_basis` says where it would have come from. `valid_to`
+is the stated end.
 `retired_at` is when the retirement a revision records took effect, null on a delete
 and on a later write of a retired key, and `amend` marks a correction bounded to its own span. `held_for` is the record-time period the revision stood for:
 `start` is when it was recorded and `end` is when the next listed revision was, null

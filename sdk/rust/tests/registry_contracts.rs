@@ -676,6 +676,90 @@ fn memory_instructions_sync() {
     );
 }
 #[test]
+fn memory_instructions_plan() {
+    let value: clickhouse_loom::InstructionsPlanInput =
+        serde_json::from_str("{\"org\":\"sample\",\"repo\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::InstructionsPlanOutput = serde_json::from_str(
+        "{\"repo\":\"sample\",\"target_path\":\"sample\",\"base_sha256\":\"sample\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["edits"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.instructions_plan:edits"
+    );
+    assert_eq!(
+        encoded["new_text"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.instructions_plan:new_text"
+    );
+    assert_eq!(
+        encoded["diff"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.instructions_plan:diff"
+    );
+    assert_eq!(
+        encoded["added"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.instructions_plan:added"
+    );
+    assert_eq!(
+        encoded["updated"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.instructions_plan:updated"
+    );
+    assert_eq!(
+        encoded["removed"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.instructions_plan:removed"
+    );
+    assert_eq!(
+        encoded["already_stated"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.instructions_plan:already_stated"
+    );
+    assert_eq!(
+        encoded["close"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.instructions_plan:close"
+    );
+    assert_eq!(
+        encoded["refused"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.instructions_plan:refused"
+    );
+    assert_eq!(
+        encoded["reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.instructions_plan:reason"
+    );
+    assert_eq!(
+        encoded["refused_namespace"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.instructions_plan:refused_namespace"
+    );
+    assert_eq!(encoded["scanned"], serde_json::from_str::<serde_json::Value>("{\"namespaces\":[],\"repo_tagged\":0,\"eligible\":0,\"marked\":0,\"already_stated\":0,\"declined\":0,\"said_by_assistant\":0,\"undecided\":0,\"other\":0,\"waiting_review\":0,\"addable\":0,\"more_ready\":0,\"looked_at\":0,\"truncated\":false}").unwrap(), "memory.instructions_plan:scanned");
+    assert_eq!(
+        encoded["unavailable"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.instructions_plan:unavailable"
+    );
+    assert_eq!(
+        encoded["notes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.instructions_plan:notes"
+    );
+    assert_eq!(
+        encoded["lines_after"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.instructions_plan:lines_after"
+    );
+}
+#[test]
 fn memory_search() {
     let value: clickhouse_loom::MemorySearchInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"query\":\"sample\"}")
@@ -1671,6 +1755,11 @@ fn memory_set_from_messages() {
         encoded["learning_candidates"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.set_from_messages:learning_candidates"
+    );
+    assert_eq!(
+        encoded["adopted"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.set_from_messages:adopted"
     );
     assert_eq!(
         encoded["ignored_args"],
@@ -15514,6 +15603,16 @@ fn curator_status() {
         encoded["setup"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "curator.status:setup"
+    );
+    assert_eq!(
+        encoded["mirrored_source"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "curator.status:mirrored_source"
+    );
+    assert_eq!(
+        encoded["mirrored_source_note"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "curator.status:mirrored_source_note"
     );
     assert_eq!(
         encoded["proposals"],

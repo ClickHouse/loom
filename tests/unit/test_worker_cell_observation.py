@@ -102,6 +102,10 @@ async def worker_boot(monkeypatch):
     monkeypatch.setattr(worker_main, "_drain", drain)
     monkeypatch.setattr(child, "beat", AsyncMock())
     monkeypatch.setattr(embedder_calibration, "stop_refresh_loop", lambda: None)
+    # The real freeze collects the whole test process's heap, which takes seconds once other
+    # tests have filled it; test_workers_child.py runs the real one.
+    monkeypatch.setattr(boot, "build_embedder", lambda: events.append("embedder built"))
+    monkeypatch.setattr(boot, "freeze_startup_heap", lambda: events.append("heap frozen"))
     return SimpleNamespace(
         events=events,
         tasks=tasks,
@@ -123,7 +127,9 @@ async def test_worker_acknowledges_own_cell_before_work_and_stops_it_before_reti
         assert "cell beat" in value.events
         assert value.events.index("cell state") < value.events.index("cell beat")
         assert value.events.index("cell beat") < value.events.index("services")
-        assert value.events.index("services") < value.events.index("supervisor")
+        assert value.events.index("services") < value.events.index("embedder built")
+        assert value.events.index("embedder built") < value.events.index("supervisor")
+        assert value.events.index("supervisor") < value.events.index("heap frozen")
         assert value.producers and all(task.done() for task in value.producers)
         assert all(task.done() for task in value.tasks)
         assert value.events.index("drain") < value.events.index("retire")

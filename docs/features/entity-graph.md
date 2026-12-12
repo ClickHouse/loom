@@ -444,6 +444,15 @@ The `entity_communities` worker runs label propagation per namespace into `loom.
 walked in the last `LOOM_ENTITY_COMMUNITIES_WALKED_DAYS` (14). It drops the highest-degree entities first
 (`LOOM_ENTITY_COMMUNITIES_HUB_DROP_FRACTION`) and doubles that fraction while one community holds more than
 `LOOM_ENTITY_COMMUNITIES_GIANT_SHARE` of the entities, so generic tokens cannot fuse the graph into one community.
+A pass takes the namespaces in (org, namespace) order, from after the last one the previous pass reached to the end, and
+the walk after that starts again at the first. A pass starts no namespace past three quarters of its deadline, and the
+next one follows `LOOM_ENTITY_COMMUNITIES_BEHIND_INTERVAL_SECONDS` (60) later instead of an interval later, so a walk
+longer than one pass still ends within about one interval. A namespace that fails waits for the next walk, which a walk
+of one pass brings forward as any worker's partial pass does
+([`LOOM_WORKER_PARTIAL_RETRY_S`](../reference/workers.md#how-workers-run)). A longer walk does not bring it forward,
+since a retry would rerun the whole walk and the walk's clean passes would reset its backoff. A namespace that fails in
+every walk makes one partial pass a walk: the streak never reaches three, so the worker is not DEGRADED and
+`LoomWorkerFailing` does not fire for it; the failure shows on that pass's status row and in the log.
 
 ## Settings
 

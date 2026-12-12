@@ -9,7 +9,11 @@ With V the counted versions are walked newest first. A version whose content sta
 or before V decides: it answers while V is before its end, and after its end the answer
 is that the content had ended, so an older version never resumes. A version that starts
 after V is skipped, so the version it replaced still answers for the dates before it. A
-bounded correction (`source_trace` starting `amend:`) decides only inside its own span.
+version with no stated start whose anchor and first write are not before its end held
+from an unknown time until that end: it reads as one stated to hold from the earliest
+time, so it answers at any date before its end. A bounded correction (`source_trace`
+starting `amend:`) decides only inside its own span, and the head's copy written above
+it holds from the span's end at the earliest.
 
 Pure: no I/O, and no store type. A caller passes rows of any type with the columns of
 `HeldVersion`.
@@ -74,7 +78,9 @@ class Decision[R: HeldVersion]:
     verdict: Verdict
     # The version that decided; None when no version did, or when it is withheld.
     row: R | None = None
-    # The deciding version's world start, and where it came from.
+    # The deciding version's world start, and where it came from; no start (with the
+    # basis it would have come from) when the version held from an unknown time until
+    # its end (`world_start`).
     valid_from: datetime | None = None
     valid_basis: StartBasis | None = None
     # False when the time the deciding version's status took effect is not recorded, or
@@ -99,14 +105,29 @@ def _passed(at: datetime | None, record_ns: int) -> bool:
     return at is not None and _second_ns(at) <= record_ns
 
 
-def world_start(row: HeldVersion) -> tuple[datetime, StartBasis]:
+def world_start(row: HeldVersion) -> tuple[datetime | None, StartBasis]:
     """When a version's content starts to hold, and where that time came from: the
-    stated start, else the time its text anchors to, else the key's first write."""
+    stated start, else the time its text anchors to, else the key's first write. A
+    stand-in for a stated start that is not before the version's end gives way to the
+    next; with none left, the content held from an unknown time until its end: no start,
+    and the basis of the first stand-in. A fact said to have ended on a date, with no
+    start given, anchors to that date and is first written after it."""
     if row.valid_at is not None:
         return as_aware_utc(row.valid_at), "stated"
+    stand_ins: list[tuple[datetime, StartBasis]] = [(as_aware_utc(row.created_at), "first_write")]
     if row.temporal_anchor is not None:
-        return as_aware_utc(row.temporal_anchor), "anchor"
-    return as_aware_utc(row.created_at), "first_write"
+        stand_ins.insert(0, (as_aware_utc(row.temporal_anchor), "anchor"))
+    for start, basis in stand_ins:
+        if start_before_end(start, row.valid_to) is not None:
+            return start, basis
+    return None, stand_ins[0][1]
+
+
+def start_before_end(start: datetime | None, end: datetime | None) -> datetime | None:
+    """`start`, or None when it is not before `end`."""
+    if start is None or end is None or as_aware_utc(start) < as_aware_utc(end):
+        return start
+    return None
 
 
 def is_correction(source_trace: str) -> bool:
@@ -232,14 +253,20 @@ def decide[R: HeldVersion](
         return state(head, last_delete)
 
     asked = as_aware_utc(world)
-    for row in live:
+    for i, row in enumerate(live):
         start = world_start(row)[0]
         end = None if row.valid_to is None else as_aware_utc(row.valid_to)
         if is_correction(row.source_trace):
-            if end is not None and start <= asked < end:
+            if end is not None and (start is None or start <= asked) and asked < end:
                 return state(row, last_delete)
             continue
-        if start > asked:
+        below = live[i + 1] if i + 1 < len(live) else None
+        if below is not None and is_correction(below.source_trace) and below.valid_to is not None:
+            # The copy `memory.amend` writes two stamps above a correction holds from the
+            # span's end at the earliest, whatever start the build that wrote it gave it.
+            span_end = as_aware_utc(below.valid_to)
+            start = span_end if start is None or start < span_end else start
+        if start is not None and start > asked:
             continue
         if end is not None and asked >= end:
             return answer("ended", row, last_delete)
