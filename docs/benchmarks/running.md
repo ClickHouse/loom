@@ -734,10 +734,10 @@ many processes a deployment needs and how long that call holds the loop from the
 release](../development/release-process.md#cutting-the-release): run it on the release's
 build, once on ClickHouse alone and once under the Postgres authority. It starts this
 checkout's web tier itself (`scripts/serve.sh` with background workers off, on `--port`) and
-one process that runs the background workers on the next port, against the stores the
-environment names, so export the server's environment first, with the fake providers. A
-single Postgres of your own has no synchronous standby, so the second run sets
-`LOOM_PG_DURABILITY=local`:
+one process that runs the background workers on the next port, each labelled
+`bench:web-cpu:<port>`, against the stores the environment names, so export the server's
+environment first, with the fake providers. A single Postgres of your own has no synchronous
+standby, so the second run sets `LOOM_PG_DURABILITY=local`:
 
 ```bash
 export LOOM_EMBEDDING_MODEL=fake-ngram-3072 LOOM_EMBEDDING_DIM=3072 LOOM_LLM_PROVIDER=fake

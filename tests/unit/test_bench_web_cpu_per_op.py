@@ -229,17 +229,52 @@ def _group_alive(pgid: int) -> bool:
     return True
 
 
-def test_stop_ends_the_group_after_its_leader_has_exited(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The leader exits at once and leaves one process that ignores SIGTERM, so the stop has
-    # to signal the group without its leader and then kill it.
-    monkeypatch.setattr(cpu, "STOP_TIMEOUT_S", 0.5)
+def test_each_server_starts_with_a_label_of_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A server from source refuses to start without LOOM_INSTANCE_LABEL, and a shell that
+    # runs the documented commands sets none.
+    monkeypatch.delenv("LOOM_INSTANCE_LABEL", raising=False)
+    monkeypatch.setattr(cpu, "_accepts", lambda _port: False)
+    envs: list[dict[str, str]] = []
+
+    def popen(_argv: list[str], **kwargs: Any) -> types.SimpleNamespace:
+        envs.append(kwargs["env"])
+        return types.SimpleNamespace(pid=0)
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    for port in (7791, 7792):
+        server = cpu.Server(port, 1, "off")
+        server.start()
+        # The fake started no process, and pid 0 would signal this test's own group.
+        server.proc = None
+        server.stop()
+    labels = [env["LOOM_INSTANCE_LABEL"] for env in envs]
+    assert labels == ["bench:web-cpu:7791", "bench:web-cpu:7792"]
+
+
+def _leaderless_group(script: str) -> tuple[cpu.Server, int]:
+    """A server whose leader ran `script` and exited, and its process group, which still
+    holds what the script left running."""
     server = cpu.Server(0, 1, "off")
-    server.proc = subprocess.Popen(
-        ["sh", "-c", "trap '' TERM; sleep 60 & exit 0"], start_new_session=True
-    )
-    pgid = server.proc.pid
+    server.proc = subprocess.Popen(["sh", "-c", script], start_new_session=True)
     server.proc.wait()
-    os.killpg(pgid, 0)
+    os.killpg(server.proc.pid, 0)
+    return server, server.proc.pid
+
+
+def test_stop_terms_the_group_after_its_leader_has_exited() -> None:
+    # The process left honours SIGTERM, so the stop ends well before the SIGKILL that
+    # STOP_TIMEOUT_S would bring, but only if it signals the group without its leader.
+    server, pgid = _leaderless_group("sleep 60 & exit 0")
+    started = time.monotonic()
+    server.stop()
+    assert time.monotonic() - started < 5
+    assert not _group_alive(pgid)
+
+
+def test_stop_kills_what_sigterm_leaves_of_the_group(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The process left ignores SIGTERM, so only the SIGKILL ends it.
+    monkeypatch.setattr(cpu, "STOP_TIMEOUT_S", 0.5)
+    server, pgid = _leaderless_group("trap '' TERM; sleep 60 & exit 0")
     server.stop()
     # The killed process is gone once its new parent has reaped it.
     deadline = time.monotonic() + 5

@@ -263,6 +263,9 @@ class Server:
             "LOOM_LISTEN_HOST": "127.0.0.1",
             "LOOM_WEB_WORKERS": str(self.processes),
             "LOOM_BACKGROUND_WORKERS": self.background_workers,
+            # A server from source refuses to start without a label; the port tells the web
+            # tier's rows from the workers'.
+            "LOOM_INSTANCE_LABEL": f"bench:web-cpu:{self.port}",
             # serve.sh runs `python`: this interpreter, on this checkout.
             "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ.get('PATH', '')}",
             "PYTHONPATH": os.pathsep.join(filter(None, [str(ROOT), os.environ.get("PYTHONPATH")])),
