@@ -117,7 +117,7 @@ def test_prepare_persists_the_system_database_once(tmp_path: Path) -> None:
     assert system_sql.read_text() == first
 
 
-def test_lite_runs_the_merge_pools_of_a_server(tmp_path: Path) -> None:
+def test_lite_sets_the_merge_and_schedule_pools_to_16(tmp_path: Path) -> None:
     config = ElementTree.parse(chdb.prepare(tmp_path)["config-file"]).getroot()
     assert config.findtext("background_pool_size") == "16"
     assert config.findtext("background_schedule_pool_size") == "16"
@@ -573,7 +573,7 @@ async def _running(client: chdb.AsyncChdbClient, marker: str) -> list[tuple[Any,
 
 
 @_REAL_ENGINE
-def test_the_engine_runs_the_merge_pools_its_config_sets(engine: Path) -> None:
+def test_the_engine_runs_the_pools_its_config_sets(engine: Path) -> None:
     rows = (
         chdb.sync_client()
         .query(

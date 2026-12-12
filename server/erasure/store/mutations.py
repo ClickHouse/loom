@@ -20,7 +20,7 @@ from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
 from typing import Any, cast
 
-from server.core.ch_errors import error_code
+from server.core.ch_errors import MEMORY_LIMIT_EXCEEDED_CODE, error_code
 from server.core.ch_names import split_table
 from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.repo_base import _CHClient, _default_client
@@ -53,10 +53,12 @@ _MUTATION_POLL_SLOW_AFTER_S = 30.0
 # arbiter, as it is for every other step.
 _MUTATION_FIRST_SEEN_GRACE_S = 15.0
 _MUTATION_FAIL_POLLS = 3
-# A part that ran out of memory is one ClickHouse retries and finishes once the server
-# has room, so a poll that reports it does not count toward `_MUTATION_FAIL_POLLS`:
-# the step waits for it up to its budget.
-_MEMORY_LIMIT_EXCEEDED = 241
+# A part that ran out of memory is one ClickHouse retries once the server has room, so a
+# poll that reports it does not count toward `_MUTATION_FAIL_POLLS`. Polls that report
+# it this long in a row fail the step, under the 60 s floor of a worker's pass deadline:
+# `erasure_recovery` counts the attempt and resumes the next saga in the same pass.
+# not a setting: past the recovery pass deadline, one such mutation stalls every resume
+_MUTATION_MEMORY_WAIT_S = 45.0
 
 
 class MutationFailed(RuntimeError):
@@ -369,6 +371,8 @@ async def wait_for_mutation(
     started = time.monotonic()
     seen = False
     failing = 0
+    # When the polls began to report that the mutation ran out of memory; None while not.
+    out_of_memory_since: float | None = None
     last_reason = ""
     while True:
         rows = await ch.query_all(
@@ -392,9 +396,12 @@ async def wait_for_mutation(
             if int(row.get("is_done") or 0):
                 return cast("MutationRow", dict(row))
             reason = str(row.get("latest_fail_reason") or "")
-            retried = error_code(reason) == _MEMORY_LIMIT_EXCEEDED
-            # Logged when the failures turn to memory, not at every poll of an hour's wait.
-            if retried and error_code(last_reason) != _MEMORY_LIMIT_EXCEEDED:
+            out_of_memory = error_code(reason) == MEMORY_LIMIT_EXCEEDED_CODE
+            if not out_of_memory:
+                out_of_memory_since = None
+            elif out_of_memory_since is None:
+                out_of_memory_since = elapsed
+                # Logged when the failures turn to memory, not at every poll.
                 log.warning(
                     "erasure: mutation %s on %s ran out of memory on a part; "
                     "ClickHouse retries it and the step keeps waiting: %s",
@@ -402,8 +409,13 @@ async def wait_for_mutation(
                     table,
                     reason,
                 )
+            elif elapsed - out_of_memory_since >= _MUTATION_MEMORY_WAIT_S:
+                raise MutationFailed(
+                    f"mutation {row.get('mutation_id')} on {table} ran out of memory for "
+                    f"{elapsed - out_of_memory_since:.0f}s: {reason}"
+                )
             last_reason = reason or last_reason
-            failing = failing + 1 if reason and not retried else 0
+            failing = failing + 1 if reason and not out_of_memory else 0
             if failing >= _MUTATION_FAIL_POLLS:
                 raise MutationFailed(
                     f"mutation {row.get('mutation_id')} on {table} keeps failing: {reason}"

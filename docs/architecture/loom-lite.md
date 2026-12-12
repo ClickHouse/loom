@@ -212,11 +212,13 @@ above 1, naming the full server.
   an `Atomic` engine, and the logs persist across restarts like a server's. It also
   admits the `loom_` custom settings that carry [statement ids](#one-code-path).
 - **Background pools.** The same file sets `background_pool_size` and
-  `background_schedule_pool_size` to 16, a ClickHouse server's pools from 4 GiB of
-  memory up; chDB alone runs 2 of each. An erasure's mutations rewrite every part of
-  each table they change through the merge pool: one mutation over 52 parts took 7-9 s
-  with 2 threads and under 1 s with 16. More threads hold more parts in memory at once,
-  so Lite needs a machine with at least 4 GiB, as a ClickHouse-only server does
+  `background_schedule_pool_size` to 16; chDB alone runs 2 of each. The first sizes the
+  merge pool, which rewrites every part of each table an erasure's mutations change, at
+  a ClickHouse server's 16 from 4 GiB of memory up. The second runs periodic tasks,
+  among them each table's task that hands its next merge or mutation to the merge pool.
+  One mutation over 52 parts took 7-9 s with both pools at 2 and under 1 s at 16. More
+  merge threads hold more parts in memory at once, so Lite needs a machine with at least
+  4 GiB, as any deployment's ClickHouse does
   ([ClickHouse requirements](../operations/deployment.md#clickhouse-requirements)).
   `prepare` rewrites a `loom-lite.xml` that differs, so a directory made by an earlier
   release takes the pools at its next start.
