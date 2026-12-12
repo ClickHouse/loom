@@ -730,23 +730,28 @@ and assigned traffic class; exit 0 means at least one call succeeded.
 
 A web process's main thread runs its event loop, so the CPU one call takes there sets how
 many processes a deployment needs and how long that call holds the loop from the others.
-`bench/web_cpu_per_op.py` is the release check of that CPU: run it on each release's build,
-once on ClickHouse alone and once under the Postgres authority. It starts this checkout's
-web tier itself (`scripts/serve.sh` with background workers off, on `--port`) and one
-process that runs the background workers on the next port, against the stores the
-environment names, so export the server's environment first, with the fake providers:
+`bench/web_cpu_per_op.py` is the release check of that CPU, a step of [cutting the
+release](../development/release-process.md#cutting-the-release): run it on the release's
+build, once on ClickHouse alone and once under the Postgres authority. It starts this
+checkout's web tier itself (`scripts/serve.sh` with background workers off, on `--port`) and
+one process that runs the background workers on the next port, against the stores the
+environment names, so export the server's environment first, with the fake providers. A
+single Postgres of your own has no synchronous standby, so the second run sets
+`LOOM_PG_DURABILITY=local`:
 
 ```bash
 export LOOM_EMBEDDING_MODEL=fake-ngram-3072 LOOM_EMBEDDING_DIM=3072 LOOM_LLM_PROVIDER=fake
 PYTHONPATH=$PWD .venv/bin/python bench/web_cpu_per_op.py --out /tmp/web_cpu.json
-LOOM_STORAGE_AUTHORITY=postgres LOOM_PG_DSN=postgresql://... \
+LOOM_STORAGE_AUTHORITY=postgres LOOM_PG_DSN=postgresql://... LOOM_PG_DURABILITY=local \
   PYTHONPATH=$PWD .venv/bin/python bench/web_cpu_per_op.py --out /tmp/web_cpu_pg.json
 ```
 
-At one web process it sends 300 calls (`--calls`) of each op one at a time. A call's
-main-thread CPU is the time the process's main thread ran from that call's send to the next
-one's (`/proc/<pid>/task/<pid>/schedstat`), less the thread's idle rate. The p99 of each op
-must stay inside its budget:
+Before the first stage it refuses a port where something already listens, and it waits until
+each web process has answered `/v1/health` as ready. At one web process it sends 300 calls
+(`--calls`) of each op one at a time. A call's main-thread CPU is the time the process's
+main thread ran from that call's send to the next one's
+(`/proc/<pid>/task/<pid>/schedstat`), less the thread's idle rate; the last call's window
+closes a second after its answer. The p99 of each op must stay inside its budget:
 
 | Call                            | Main-thread CPU p99 |
 | ------------------------------- | ------------------- |
@@ -755,23 +760,29 @@ must stay inside its budget:
 | `memory.set` of a new key       | 60 ms               |
 | `memory.set` that revises a key | 60 ms               |
 
-Then it sends a mix (get 0.4, set 0.2, search 0.4) at 1, 2 and 4 web processes for 30
-seconds each (`--seconds`), open loop at 9 requests a second a process (`--rate`), which
-holds a process about a third busy: each request leaves on time, whatever the earlier ones
-are doing, so processes that slow each other finish late and answer fewer a second.
-Throughput must keep up: the least-squares slope of ln(answers a second) over ln(processes)
-is at least 0.95. The web processes' CPU a request at each count, in the report, should stay
-flat.
+Then it sends a mix at 1, 2 and 4 web processes: get 0.4, search 0.4 and set 0.2, 0.6 of the
+sets on a new key, dealt from shuffled decks of 25 in those exact shares, so each count
+sends the same ops and its CPU a request does not move with which ones came up. Each count
+runs for 30 seconds (`--seconds`), open loop at 9 requests a second a process (`--rate`),
+which holds a process about a third busy, and reads the web processes' CPU a request
+(utime+stime from `/proc/<pid>/stat`, less their idle rate). A count's capacity is its
+processes over its CPU a request, and the throughput exponent, the least-squares slope of
+ln(capacity) over ln(processes), must be at least 0.95: processes that add to each other's
+CPU a request, contending for something they share, pull it below 1. The exponent reads CPU,
+not answers a second, so neither the stores' latency nor the run's length moves it.
 
-It exits 1 when a p99 passes its budget or the slope is below 0.95, and 2 when a server did
-not start or a measured call was not answered 200, since a rate-limited or failed call makes
-the run no verdict. The JSON report also holds CPU a call over all the web processes
-(utime+stime from `/proc/<pid>/stat`, less their idle rate), latency, the build commit and
-the host's load: a host whose 1-minute load reaches its cores measures the host. The run
-writes into fresh `cpu-<run>-<n>` namespaces of `--org` and leaves the rows, so point it at
-stores of your own. With `LOOM_AUTH_REQUIRED=true`, `--token` (default `LOOM_API_KEY`) must
-be a writer on `--org`'s namespaces, minted without `--traffic-class bench`: the bench
-class's half-size rate buckets refuse the mix sooner.
+It exits 1 when a p99 passes its budget or the exponent is below 0.95, and 2 when a server
+did not start or a measured call was not answered 200, since a rate-limited or failed call
+makes the run no verdict. A run whose arguments would measure nothing is refused with 2. The
+verdict reads the figures before the JSON report rounds them to three places. The report
+also holds the storage authority, embedder and LLM provider the servers name on
+`/v1/health`, CPU a call over all the web processes, latency, answers a second at each
+count, the build commit and the host's 1-minute load at the end of each measure. Set aside a
+measure whose load reached the host's cores: it measures the host. The run writes into fresh
+`cpu-<run>-<n>` namespaces of `--org` and leaves the rows, so point it at stores of your
+own. With `LOOM_AUTH_REQUIRED=true`, `--token` (default `LOOM_API_KEY`) must be a writer on
+`--org`'s namespaces, minted without `--traffic-class bench`: the bench class's half-size
+rate buckets refuse the mix sooner.
 
 ### Source worker copy capacity
 

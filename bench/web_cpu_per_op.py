@@ -1,34 +1,11 @@
-"""Web main-thread CPU a call per op, and throughput over 1, 2 and 4 web processes.
+"""Web main-thread CPU a call per op, and CPU a request over 1, 2 and 4 web processes.
 
-The release check of the web tier's CPU, run on each release's build. A web process's
-main thread runs the event loop, so its CPU a call sets how many processes a deployment
-needs and how long one call can hold the loop from the others. The harness starts this
-checkout's web tier (`scripts/serve.sh`, background workers off) and, apart from it, one
-process that runs the background workers, both against the stores the environment names
-(`LOOM_*` variables and the env file, as `make server` reads them). It writes into fresh
-namespaces `cpu-<run>-<n>` of `--org` and leaves the rows: point it only at stores of
-your own. Run it with the fake embedder and LLM: free, and no provider's wait in a call.
-
-- Per op, at one web process: `--calls` calls one at a time of `memory.get` of a seeded
-  key, `memory.set` of a new key, `memory.set` revising a seeded key and
-  `memory.search`. A call's main-thread CPU is the time the process's main thread ran
-  from this call's send to the next one's (`/proc/<pid>/task/<pid>/schedstat`), less
-  the thread's idle rate over that time. CPU a call is the web processes' utime+stime
-  over the loop (`/proc/<pid>/stat`), less their idle rate, over the calls.
-- Throughput at 1, 2 and 4 processes: the mix (get 0.4, set 0.2 with 0.6 of the sets
-  on a new key, search 0.4) at `--rate` requests a second a process, open loop, for
-  `--seconds`. 9 a second holds a process near a third busy at ~34 ms of CPU a
-  request, so processes that do not slow each other keep up. Each request opens its
-  own connection, which the kernel hands to a process waiting to accept. The exponent
-  is the least-squares slope of ln(answers a second) over ln(processes); the report
-  also holds the web processes' CPU a request at each count, which should stay flat.
-
-Exit 1 when a main-thread CPU p99 passes its budget (search 50 ms, get 12 ms, a set 60
-ms, new key or revision) or the exponent is below 0.95. Exit 2 when a server did not
-start or a measured call was not answered 200 (a rate limit or an error makes the run
-no verdict). The report (JSON on stdout, and in `--out`) holds every figure, the build
-commit and the host's load: a host whose 1-minute load reaches its cores measures the
-host, not the build.
+Starts this checkout's web tier (`scripts/serve.sh`) and one background-workers process
+against the stores the environment and the env file name, writes into fresh
+`cpu-<run>-<n>` namespaces of `--org` and leaves the rows: point it only at stores of your
+own, with the fake embedder and LLM. Exits 0 inside every budget, 1 when a budget is
+missed and 2 when the run gives no verdict. The method, the budgets and the report:
+docs/benchmarks/running.md#web-cpu-a-call.
 
     PYTHONPATH=$PWD .venv/bin/python bench/web_cpu_per_op.py --out /tmp/web_cpu.json
 """
@@ -37,11 +14,13 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import itertools
 import json
 import math
 import os
 import random
 import signal
+import socket
 import statistics
 import subprocess
 import sys
@@ -55,25 +34,27 @@ from typing import Any
 import httpx
 
 from bench._http import apost
+from bench.scale_load import WORDS as SCALE_WORDS
+from bench.scale_load import _error_code, open_loop
 from scripts.ops.benchmark import percentile
 
 ROOT = Path(__file__).resolve().parents[1]
 BUDGETS_MS = {"get": 12.0, "set_new": 60.0, "set_rev": 60.0, "search": 50.0}
 MIN_EXPONENT = 0.95
 PROCESSES = (1, 2, 4)
-MIX = {"get": 0.4, "set": 0.2, "search": 0.4}
-NEW_KEY_SHARE = 0.6
+# The mix in exact shares: get 0.4, search 0.4, set 0.2 with 0.6 of the sets on a new key.
+MIX_DECK = ("get",) * 10 + ("search",) * 10 + ("set_new",) * 3 + ("set_rev",) * 2
 WARM_CALLS = 20
 SETTLE_S = 3.0
 IDLE_S = 8.0
+# Work the last call leaves on the loop after its answer lands before the closing reading.
+TAIL_S = 1.0
 READY_TIMEOUT_S = 180.0
 STOP_TIMEOUT_S = 30.0
-WORDS = (
-    "alpha amber anchor apple arch atlas audit autumn badge basil beacon berry birch "
-    "bridge bronze cabin canal candle canyon carbon cedar chalk cherry cipher citrus "
-    "cliff cloud cobalt comet copper coral cotton crane crystal delta desert dial dune "
-    "eagle echo ember engine falcon fern field flint forest"
-).split()
+# Requests open at once in the mix, and the client's connections.
+MAX_IN_FLIGHT = 400
+# A small vocabulary, so stored values and searches share words.
+WORDS = SCALE_WORDS[:47]
 
 Request = tuple[str, dict[str, Any]]
 
@@ -92,7 +73,7 @@ def proc_cpu_s(pids: list[int], proc: Path = Path("/proc")) -> float:
     for pid in pids:
         try:
             fields = _stat_fields(pid, proc)
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):
             continue
         ticks += int(fields[11]) + int(fields[12])
     return ticks / os.sysconf("SC_CLK_TCK")
@@ -130,22 +111,24 @@ def descendants(pid: int, proc: Path = Path("/proc")) -> list[int]:
 # ---- the verdict ----------------------------------------------------------------------
 
 
-def scaling_exponent(throughput: dict[int, float]) -> float:
-    """Least-squares slope of ln(throughput) over ln(processes)."""
-    xs = [math.log(p) for p in throughput]
-    ys = [math.log(t) for t in throughput.values()]
+def scaling_exponent(cpu_ms_per_request: dict[int, float]) -> float:
+    """Least-squares slope of ln(capacity) over ln(processes), a count's capacity being
+    processes / CPU a request: 1 when the processes add nothing to each other's CPU a
+    request, below 1 when they do."""
+    xs = [math.log(p) for p in cpu_ms_per_request]
+    ys = [math.log(p / ms) for p, ms in cpu_ms_per_request.items()]
     return statistics.linear_regression(xs, ys).slope
 
 
 def failures(p99_ms: dict[str, float], exponent: float) -> list[str]:
-    """The budgets a run passed, one line each; empty when it is inside all of them."""
+    """The budgets a run missed, one line each; empty when it is inside all of them."""
     out = [
-        f"{op}: main-thread CPU p99 {ms:.1f} ms is over its {BUDGETS_MS[op]:.0f} ms"
+        f"{op}: main-thread CPU p99 {ms:.4f} ms is over its {BUDGETS_MS[op]:g} ms"
         for op, ms in p99_ms.items()
         if ms > BUDGETS_MS[op]
     ]
     if exponent < MIN_EXPONENT:
-        out.append(f"throughput exponent {exponent:.3f} is below {MIN_EXPONENT}")
+        out.append(f"throughput exponent {exponent:.4f} is below {MIN_EXPONENT}")
     return out
 
 
@@ -160,9 +143,10 @@ class Calls:
         self.namespaces = namespaces
         self.keys = [f"fact/{i}" for i in range(seed_keys)]
         self.rng = rng
+        self.deck: list[str] = []
 
-    def _scope(self) -> dict[str, Any]:
-        ns = self.rng.choice(self.namespaces)
+    def _scope(self, namespace: str | None = None) -> dict[str, Any]:
+        ns = namespace or self.rng.choice(self.namespaces)
         return {"org": self.org, "namespace": ns, "agent": "cpu-bench", "user_id": "u1"}
 
     def _words(self, n: int) -> str:
@@ -173,8 +157,7 @@ class Calls:
             {"memory_key": f"fact/{i}", "memory_type": "semantic", "value": self._words(14)}
             for i in range(start, end)
         ]
-        scope = {"org": self.org, "namespace": namespace, "agent": "cpu-bench", "user_id": "u1"}
-        return "/v1/memory.bulk_set", {**scope, "entries": entries}
+        return "/v1/memory.bulk_set", {**self._scope(namespace), "entries": entries}
 
     def op(self, name: str) -> Request:
         scope = self._scope()
@@ -189,30 +172,54 @@ class Calls:
         return "/v1/memory.search", {**scope, "query": self._words(6), "top_k": 10}
 
     def mixed(self) -> Request:
-        name = self.rng.choices(list(MIX), list(MIX.values()))[0]
-        if name == "set":
-            name = "set_new" if self.rng.random() < NEW_KEY_SHARE else "set_rev"
-        return self.op(name)
+        """The mix's next call, dealt from shuffled decks of MIX_DECK. Ops cost 8 to 60 ms,
+        so drawing each at random would move CPU a request between process counts by
+        which ops came up."""
+        if not self.deck:
+            self.deck = self.rng.sample(MIX_DECK, len(MIX_DECK))
+        return self.op(self.deck.pop())
 
 
 async def _send(client: httpx.AsyncClient, request: Request, codes: Counter[str]) -> None:
-    """Count the answer by status, a refusal with its error code."""
+    """Count the answer by status, a refusal with its Loom error code when it has one."""
     path, body = request
     try:
         r = await client.post(path, json=body)
     except httpx.HTTPError as e:
         codes[type(e).__name__] += 1
         return
-    code = str(r.status_code)
-    if r.status_code != 200:
-        try:
-            code += ":" + str((r.json().get("detail") or {}).get("code", ""))
-        except (ValueError, AttributeError):
-            pass
-    codes[code] += 1
+    error = _error_code(r) if r.status_code != 200 else ""
+    codes[f"{r.status_code}:{error}" if error else str(r.status_code)] += 1
+
+
+async def _health(client: httpx.AsyncClient) -> dict[str, Any]:
+    """The answer to GET /v1/health, or {} while there is none."""
+    try:
+        answer = (await client.get("/v1/health")).json()
+    except (httpx.HTTPError, ValueError):
+        return {}
+    return answer if isinstance(answer, dict) else {}
 
 
 # ---- the servers ----------------------------------------------------------------------
+
+
+def _accepts(port: int) -> bool:
+    """Whether something already accepts connections on the loopback port."""
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=1).close()
+    except OSError:
+        return False
+    return True
+
+
+def _signal_group(pgid: int, sig: int) -> bool:
+    """Send `sig` to a process group; False when no process is left in it."""
+    try:
+        os.killpg(pgid, sig)
+    except ProcessLookupError:
+        return False
+    return True
 
 
 class Server:
@@ -231,6 +238,9 @@ class Server:
         return f"http://127.0.0.1:{self.port}"
 
     def start(self) -> None:
+        # A server left on the port would answer in this one's place.
+        if _accepts(self.port):
+            raise RuntimeError(f"something already listens on :{self.port}")
         env = {
             **os.environ,
             "PORT": str(self.port),
@@ -250,22 +260,30 @@ class Server:
             start_new_session=True,
         )
 
-    async def ready(self) -> None:
-        """Wait for /v1/health/ready and for every web process to be up."""
+    async def ready(self) -> dict[str, Any]:
+        """Wait until each web process has answered /v1/health as ready, and return one of
+        the answers. An answer from a process this server did not start stops the run."""
         assert self.proc is not None
+        answered: set[int] = set()
         deadline = time.monotonic() + READY_TIMEOUT_S
-        async with httpx.AsyncClient(base_url=self.url, timeout=5) as c:
+        # A connection a request, so any process waiting to accept can take it.
+        limits = httpx.Limits(max_keepalive_connections=0)
+        async with httpx.AsyncClient(base_url=self.url, timeout=5, limits=limits) as c:
             while time.monotonic() < deadline:
                 if self.proc.poll() is not None:
                     raise RuntimeError(f"server on :{self.port} exited: {self._log_tail()}")
-                try:
-                    up = (await c.get("/v1/health/ready")).status_code == 200
-                except httpx.HTTPError:
-                    up = False
-                # One process serves in the launched one; more run as its children.
-                want = self.processes + 1 if self.processes > 1 else 1
-                if up and len(self.pids()) >= want:
-                    return
+                polls = [_health(c) for _ in range(2 * self.processes)]
+                ready = [
+                    h for h in await asyncio.gather(*polls) if h.get("readiness", {}).get("ready")
+                ]
+                ours = self.pids()
+                for health in ready:
+                    pid = int(str(health["instance"]).rsplit(":", 1)[1])
+                    if pid not in ours:
+                        raise RuntimeError(f"pid {pid}, not this run's, answers on :{self.port}")
+                    answered.add(pid)
+                if len(answered) == self.processes:
+                    return ready[-1]
                 await asyncio.sleep(1)
         raise RuntimeError(f"server on :{self.port} not ready: {self._log_tail()}")
 
@@ -279,14 +297,22 @@ class Server:
         return descendants(self.main_pid)
 
     def stop(self) -> None:
-        if self.proc is not None and self.proc.poll() is None:
-            os.killpg(self.proc.pid, signal.SIGTERM)
-            try:
-                self.proc.wait(STOP_TIMEOUT_S)
-            except subprocess.TimeoutExpired:
-                os.killpg(self.proc.pid, signal.SIGKILL)
+        """SIGTERM to the server's process group, then SIGKILL to whatever is left of it
+        after STOP_TIMEOUT_S. The group is signalled even when its first process has
+        exited, so the processes it started do not outlive it."""
+        if self.proc is not None:
+            _signal_group(self.proc.pid, signal.SIGTERM)
+            deadline = time.monotonic() + STOP_TIMEOUT_S
+            while self._running() and time.monotonic() < deadline:
+                time.sleep(0.2)
+            if self._running():
+                _signal_group(self.proc.pid, signal.SIGKILL)
                 self.proc.wait()
         self.log.close()
+
+    def _running(self) -> bool:
+        assert self.proc is not None
+        return self.proc.poll() is None or _signal_group(self.proc.pid, 0)
 
     def _log_tail(self) -> str:
         return Path(self.log.name).read_text(errors="replace")[-4000:]
@@ -309,7 +335,7 @@ class Run:
         # Without keep-alive each request opens its own connection, which the kernel
         # hands to a process waiting to accept, not to one a connection is pinned to.
         limits = httpx.Limits(
-            max_connections=400, max_keepalive_connections=None if keep_alive else 0
+            max_connections=MAX_IN_FLIGHT, max_keepalive_connections=None if keep_alive else 0
         )
         return httpx.AsyncClient(base_url=url, headers=self.headers, timeout=60, limits=limits)
 
@@ -353,45 +379,52 @@ class Run:
             marks.append((thread_cpu_s(main_pid), time.perf_counter()))
             await _send(client, self.calls.op(name), codes)
             latency_ms.append((time.perf_counter() - marks[-1][1]) * 1000)
-        # The last call's work after its answer lands before the closing reading.
-        await asyncio.sleep(1)
+        await asyncio.sleep(TAIL_S)
         marks.append((thread_cpu_s(main_pid), time.perf_counter()))
         used = busy_s(cpu0, proc_cpu_s(pids), idle[0], marks[-1][1] - t0)
         main_ms = [
             1000 * busy_s(c0, c1, idle[1], w1 - w0)
-            for (c0, w0), (c1, w1) in zip(marks, marks[1:], strict=False)
+            for (c0, w0), (c1, w1) in itertools.pairwise(marks)
         ]
         return {
             "calls": self.args.calls,
-            "main_cpu_ms_p50": round(percentile(main_ms, 0.5), 2),
-            "main_cpu_ms_p99": round(percentile(main_ms, 0.99), 2),
-            "cpu_ms_per_call": round(1000 * used / self.args.calls, 2),
-            "latency_ms_p50": round(percentile(latency_ms, 0.5), 1),
-            "latency_ms_p99": round(percentile(latency_ms, 0.99), 1),
+            "main_cpu_ms_p50": percentile(main_ms, 0.5),
+            "main_cpu_ms_p99": percentile(main_ms, 0.99),
+            "cpu_ms_per_call": 1000 * used / self.args.calls,
+            "latency_ms_p50": percentile(latency_ms, 0.5),
+            "latency_ms_p99": percentile(latency_ms, 0.99),
             "codes": dict(codes),
+            "host_load_1m": os.getloadavg()[0],
         }
 
     async def throughput(self, server: Server, idle: tuple[float, float]) -> dict[str, Any]:
-        """The mix at `--rate` requests a second a process for `--seconds`, open loop:
-        request i leaves at start + i / rate, whatever the earlier ones are doing, so
-        processes that fall behind finish late and answer fewer a second."""
+        """The mix at `--rate` requests a second a process for `--seconds`, open loop, and
+        the web processes' CPU a request under it."""
         codes: Counter[str] = Counter()
         pids = server.pids()
         rate = self.args.rate * server.processes
         async with self.client(server.url, keep_alive=False) as c:
-            sent = []
             cpu0, t0 = proc_cpu_s(pids), time.perf_counter()
-            for i in range(round(rate * self.args.seconds)):
-                await asyncio.sleep(max(0.0, t0 + i / rate - time.perf_counter()))
-                sent.append(asyncio.create_task(_send(c, self.calls.mixed(), codes)))
-            await asyncio.gather(*sent)
+            not_sent, _ = await open_loop(
+                round(rate * self.args.seconds),
+                rate,
+                MAX_IN_FLIGHT,
+                lambda _i: _send(c, self.calls.mixed(), codes),
+            )
             wall = time.perf_counter() - t0
-        answered = codes["200"]
         used = busy_s(cpu0, proc_cpu_s(pids), idle[0], wall)
+        if not_sent:
+            codes["not sent"] += not_sent
+        answered = codes["200"]
+        if answered and used <= 0:
+            raise RuntimeError(f"no CPU over the idle rate at {server.processes} process(es)")
+        cpu_ms = 1000 * used / max(1, answered)
         return {
-            "per_s": round(answered / wall, 2),
-            "cpu_ms_per_request": round(1000 * used / max(1, answered), 2),
+            "answered_per_s": answered / wall,
+            "cpu_ms_per_request": cpu_ms,
+            "capacity_per_s": 1000 * server.processes / cpu_ms if cpu_ms > 0 else 0.0,
             "codes": dict(codes),
+            "host_load_1m": os.getloadavg()[0],
         }
 
     async def at(self, processes: int, report: dict[str, Any]) -> None:
@@ -406,7 +439,7 @@ class Run:
             await self.warm(server)
             pids = server.pids()
             idle = await self.idle(pids, server.main_pid)
-            report["idle_cores"][processes] = round(idle[0], 4)
+            report["idle_cores"][processes] = idle[0]
             if processes == 1:
                 async with self.client(server.url) as c:
                     for name in BUDGETS_MS:
@@ -420,26 +453,30 @@ class Run:
             server.stop()
 
     async def main(self) -> dict[str, Any]:
-        report: dict[str, Any] = {
-            "build_commit": _git_head(),
-            "org": self.args.org,
-            "namespaces": self.calls.namespaces,
-            "budgets_ms": BUDGETS_MS,
-            "min_exponent": MIN_EXPONENT,
-            "cores": os.cpu_count(),
-            "idle_cores": {},
-            "per_op": {},
-            "throughput": {},
-        }
         workers = Server(self.args.port + 1, 1, "on")
         try:
             workers.start()
-            await workers.ready()
+            health = await workers.ready()
+            report: dict[str, Any] = {
+                "build_commit": _git_head(),
+                # From a server: the env file can set them as well as the environment.
+                **{
+                    k: health.get(k)
+                    for k in ("storage_authority", "embedding_model", "llm_provider")
+                },
+                "org": self.args.org,
+                "namespaces": self.calls.namespaces,
+                "budgets_ms": BUDGETS_MS,
+                "min_exponent": MIN_EXPONENT,
+                "cores": os.cpu_count(),
+                "idle_cores": {},
+                "per_op": {},
+                "throughput": {},
+            }
             for processes in PROCESSES:
                 await self.at(processes, report)
         finally:
             workers.stop()
-        report["loadavg"] = Path("/proc/loadavg").read_text().split()[:3]
         return report
 
 
@@ -454,6 +491,17 @@ def unanswered(report: dict[str, Any]) -> list[str]:
     ]
 
 
+def _rounded(value: Any) -> Any:
+    """`value` with every float in it rounded to 3 places, for the report."""
+    if isinstance(value, float):
+        return round(value, 3)
+    if isinstance(value, dict):
+        return {k: _rounded(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_rounded(v) for v in value]
+    return value
+
+
 def _progress(line: str) -> None:
     print(f"{time.strftime('%H:%M:%S')} {line}", file=sys.stderr, flush=True)
 
@@ -463,7 +511,27 @@ def _git_head() -> str:
     return out.stdout.strip()
 
 
-def main(argv: list[str] | None = None) -> int:
+def _stop_on_signal(signum: int, _frame: object) -> None:
+    # Python's default for these signals exits without the finally blocks that stop the
+    # servers, which run in sessions of their own.
+    raise SystemExit(128 + signum)
+
+
+def _count(text: str) -> int:
+    n = int(text)
+    if n < 1:
+        raise argparse.ArgumentTypeError(f"{text} is below 1")
+    return n
+
+
+def _positive(text: str) -> float:
+    x = float(text)
+    if not (math.isfinite(x) and x > 0):
+        raise argparse.ArgumentTypeError(f"{text} is not a number above 0")
+    return x
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -472,14 +540,27 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument("--org", default="cpu-bench")
     p.add_argument("--token", default=os.environ.get("LOOM_API_KEY", ""), help="a writer on --org")
-    p.add_argument("--namespaces", type=int, default=8, help="spread over these, under rate limits")
-    p.add_argument("--seed-keys", type=int, default=50, help="keys written in each namespace")
-    p.add_argument("--calls", type=int, default=300, help="calls of each op at one process")
-    p.add_argument("--rate", type=float, default=9.0, help="the mix's requests a second a process")
-    p.add_argument("--seconds", type=float, default=30.0, help="length of each throughput run")
+    p.add_argument(
+        "--namespaces", type=_count, default=8, help="spread over these, under rate limits"
+    )
+    p.add_argument("--seed-keys", type=_count, default=50, help="keys written in each namespace")
+    p.add_argument("--calls", type=_count, default=300, help="calls of each op at one process")
+    p.add_argument(
+        "--rate", type=_positive, default=9.0, help="the mix's requests a second a process"
+    )
+    p.add_argument("--seconds", type=_positive, default=30.0, help="length of each throughput run")
     p.add_argument("--seed", type=int, default=7)
     p.add_argument("--out", default="", help="also write the report here")
     args = p.parse_args(argv)
+    if round(args.rate * args.seconds) < 1:
+        p.error("--rate times --seconds sends no request at one process")
+    return args
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, _stop_on_signal)
     try:
         report = asyncio.run(Run(args).main())
     except (RuntimeError, httpx.HTTPError) as e:
@@ -487,11 +568,11 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     report["unanswered"] = unanswered(report)
     if not report["unanswered"]:
-        throughput = {p: r["per_s"] for p, r in report["throughput"].items()}
-        report["exponent"] = round(scaling_exponent(throughput), 3)
+        cpu_ms = {p: r["cpu_ms_per_request"] for p, r in report["throughput"].items()}
+        report["exponent"] = scaling_exponent(cpu_ms)
         p99 = {op: r["main_cpu_ms_p99"] for op, r in report["per_op"].items()}
         report["failures"] = failures(p99, report["exponent"])
-    text = json.dumps(report, indent=1)
+    text = json.dumps(_rounded(report), indent=1)
     print(text)
     if args.out:
         Path(args.out).write_text(text + "\n")
