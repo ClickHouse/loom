@@ -539,6 +539,15 @@ def test_the_start_dir_and_the_managed_settings_decide(tmp_path: Path) -> None:
     assert grade() == "WARN"  # the profile outranks the files
 
 
+def test_a_start_dir_name_that_is_not_utf8_is_looked_up(tmp_path: Path) -> None:
+    """A byte that is not UTF-8 reaches Python as a lone surrogate; it names
+    one `-`, as Node's replacement character does, instead of raising."""
+    home = tmp_path / "home"
+    project = Path(str(tmp_path) + "/r\udc80po")
+    env = {"PWD": str(project), "CLAUDE_CODE_SESSION_ID": "s-1"}
+    assert dc._claude_start_dir(home, env).name == "r\udc80po"
+
+
 def test_client_checks_name_an_override_in_the_directory_they_run_in(tmp_path: Path) -> None:
     project = tmp_path / "repo"
     (project / ".claude").mkdir(parents=True)

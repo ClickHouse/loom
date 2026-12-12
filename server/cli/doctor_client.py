@@ -964,7 +964,7 @@ def _claude_start_dir(home: Path, env: dict[str, str]) -> Path:
     projects = Path(env.get("CLAUDE_CONFIG_DIR") or home / ".claude") / "projects"
     if re.fullmatch(r"[\w-]+", session):
         for d in (here, *here.parents):
-            units = lambda m: "-" * (len(m[0].encode("utf-16-le")) // 2)  # noqa: E731
+            units = lambda m: "-" * (len(m[0].encode("utf-16-le", "surrogatepass")) // 2)  # noqa: E731
             slug = re.sub(r"[^A-Za-z0-9]", units, str(d))
             if (projects / slug / f"{session}.jsonl").is_file():
                 return d
