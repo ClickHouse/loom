@@ -301,17 +301,20 @@ async def _access_refusal(cfg: Any, base_ns: str) -> str:
     return await access_refusal(base, cfg)
 
 
-async def _give_up(repo: Any, cfg: Any, why: str) -> None:
+async def _give_up(repo: Any, cfg: Any, why: str, *, leftover: bool = False) -> None:
     """The branch takes the full build: its seed goes back to its own name. A build past
-    `choose` first writes the cursor `giving_up`, which keeps the namespace unreadable while
-    the copy goes, and clears the cursor as the last write: a call that dies in between
-    leaves `giving_up`, and the next call runs the give-up again. Every caller returns None
-    to the ingest pass in the same call, so the full build starts at once."""
+    `choose`, or a choice that found live rows under the branch (`leftover`), first writes
+    the cursor `giving_up`, which keeps the namespace unreadable while those rows go, and
+    clears the cursor as the last write: a call that dies in between leaves `giving_up`, and
+    the next call runs the give-up again. Every caller returns None to the ingest pass in the
+    same call, so the full build starts at once."""
     from server.code.app.index.bootstrap import CURSOR_KEY as SLICE_KEY
 
     logger.info("seed: %s is built in full: %s", cfg.label, why)
     state = await repo.all_state(cfg.org, cfg.namespace)
-    if _value(state, CURSOR_KEY) not in ("", CHOOSE):
+    # Rows a choice found stay readable past the give-up, and the paths the new tree does not
+    # cover with them until a later reconcile: they go behind the cursor like a copy's.
+    if leftover or _value(state, CURSOR_KEY) not in ("", CHOOSE):
         await repo.set_state(
             cfg.org, cfg.namespace, CURSOR_KEY, GIVING_UP, detail=json.dumps({"full": why})
         )
@@ -341,7 +344,7 @@ async def _choose(repo: Any, cfg: Any, head: str, detail: dict[str, Any]) -> str
     until it costs what the full build does (`code_seed_max_differing_share`)."""
     share = float(settings.code_seed_max_differing_share)
     if await repo.seed_target_rows(cfg.org, cfg.namespace):
-        await _give_up(repo, cfg, "the branch already holds rows")
+        await _give_up(repo, cfg, "the branch already holds rows", leftover=True)
         return None
     if share <= 0:
         await _give_up(repo, cfg, "seeding is off (code_seed_max_differing_share is 0)")
