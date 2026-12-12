@@ -3396,6 +3396,49 @@ async def test_the_dry_run_names_a_memory_the_target_refuses(
     assert "a merge expires it by 'tombstone', not its own 'demote'" in p.problems[-1]
 
 
+async def test_the_dry_run_names_a_memory_whose_value_is_nested_deeper_than_a_read_parses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the dry run of a merge parses a value before the target's check: the
+    plan ends in a RecursionError where a created and a merged landing each name the
+    memory. A row the merge leaves out is not named, and a value nested far below the
+    parser's depth lands."""
+    from server.cli import instance_import as imp
+    from server.cli.instance_plan import Plan
+
+    monkeypatch.setattr(imp, "naive_utc_now_seconds", lambda: datetime(2026, 1, 1))
+    monkeypatch.setattr(imp, "utc_now", lambda: datetime(2026, 1, 1, tzinfo=UTC))
+
+    deep = "[" * 20_000 + "]" * 20_000
+    shallow = "[" * 200 + "]" * 200
+    w = BundleWriter(tmp_path / "b")
+    with w.section("memories") as sink:
+        sink.write(_head("notes", "deep", value=deep))
+        sink.write(_head("notes", "shallow", value=shallow))
+        sink.write(_head("team", "deep", value=deep))
+        sink.write(_head("team", "shallow", value=shallow))
+        sink.write(_head("team", "gone", value=deep, status="tombstoned"))  # left out
+    _finish(w, {"source": {"deployment_id": SOURCE}})
+    p = Plan(
+        bundle="b",
+        orgs={"acme": "acme"},
+        namespaces=[
+            NsDecision("acme", "notes", "acme", "notes", "create"),
+            NsDecision("acme", "team", "acme", "team", "merge"),
+        ],
+        subjects=[],
+        problems=[],
+        proposals={},
+    )
+    _in_use(monkeypatch)
+    await imp.check(None, Bundle.open(tmp_path / "b"), p, {"acme": EMPTY})
+    assert [x.split(":")[0] for x in p.problems] == [
+        "acme/notes memory 'deep'",
+        "acme/team memory 'deep'",
+    ], p.problems
+    assert all("its value is nested deeper than Loom reads" in x for x in p.problems)
+
+
 async def test_a_merge_lands_a_cited_fact_without_its_grade_and_references() -> None:
     """Fails when the dry run names an accepted fact that cites a document as one the
     target refuses, or a merge writes its references into the target's namespace:

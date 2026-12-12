@@ -245,7 +245,8 @@ async def insert_version_rows(
 
 def checked_rows(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """A restore's rows with every memory id in the server's UUID spelling, refused with
-    422 where a loom.memory column cannot hold a value: checked before the restore writes
+    422 where a loom.memory column cannot hold a value or a read cannot parse the `value`
+    text for its depth (`refuse_unreadable_value`): checked before the restore writes
     anything. Under Postgres, text and floats the authority cannot store are refused too
     (`pg_memory.encode_row`); a duplicate_of that is not an id stays as ClickHouse keeps it.
     """
@@ -267,6 +268,7 @@ def checked_rows(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
         if sha not in ("", "0") and not is_content_hash(sha):
             raise ValidationError("content_sha256 is not 64 lowercase hex characters")
         _json_object(r.get("value_json"))
+        refuse_unreadable_value(r["value"], memory_id=r["memory_id"], memory_key=r["memory_key"])
         for col, v in r.items():
             if isinstance(v, datetime) and not fits_datetime_column(v):
                 raise ValidationError(f"{col} is outside 1970-2106, which loom.memory cannot hold")
@@ -281,6 +283,25 @@ def _uuid(col: str, value: Any) -> str:
         return str(UUID(str(value)))
     except ValueError:
         raise ValidationError(f"{col} is not a memory id") from None
+
+
+# not a setting: a lower margin stores a text a read further down the stack cannot parse
+_READ_HEADROOM = 64
+
+
+def refuse_unreadable_value(value: str, *, memory_id: str, memory_key: str) -> None:
+    """Refuse with 422 a `value` text nested deeper than a read parses, naming its memory.
+    The depth the reads' parser accepts is what the interpreter's recursion budget leaves
+    at the call, and the sorted dump a comparison or a hash makes of the parsed object
+    goes deeper than the parse. So the text is parsed inside `_READ_HEADROOM` more arrays:
+    one accepted here still parses and dumps that many calls further down the stack. A
+    text that is not JSON is served as it is, and passes."""
+    try:
+        store.parse_memory_value("[" * _READ_HEADROOM + value + "]" * _READ_HEADROOM)
+    except RecursionError:
+        raise ValidationError(
+            f"memory {memory_id} ({memory_key!r}): its value is nested deeper than Loom reads"
+        ) from None
 
 
 def _json_object(value: Any) -> None:

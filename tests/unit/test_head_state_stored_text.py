@@ -77,8 +77,8 @@ def test_a_row_without_its_text_is_compared_by_its_value() -> None:
 
 
 def test_a_text_nested_past_the_parser_is_compared_as_its_text() -> None:
-    """Fails when a stored text the parser refuses for its depth, which a restore keeps
-    beside its JSON column, raises through the comparison."""
+    """Fails when a stored text the parser refuses for its depth raises through the
+    comparison."""
     deep = "[" * 100_000 + "]" * 100_000
     assert rows.compared_value(_projected(deep, '{"a":1}')) == json.dumps(deep)
 
