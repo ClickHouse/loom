@@ -175,7 +175,7 @@ def test_a_refused_orgs_repositories_wait_and_its_release_scans_from_zero(
     monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: object())
     monkeypatch.setattr(w, "_unpublished", set())
     monkeypatch.setattr(w, "_watermark", {})
-    monkeypatch.setattr(w, "_key_refused_since", {})
+    monkeypatch.setattr(w, "_key_refused_since", None)
     # a full scan ran at the second pass, so none is due again before the release
     monkeypatch.setattr(w, "_full_scan_at", clock.t + 60)
     monkeypatch.setattr(w, "time", clock)
@@ -259,16 +259,26 @@ def test_an_org_refused_on_chunks_sends_nothing_for_its_summaries() -> None:
     assert emb.calls == {"acme": 1} and result.credentials_refused == 2
 
 
-def test_orgs_refused_at_different_times_are_released_together(monkeypatch) -> None:
+@pytest.mark.parametrize("capacity", [1, 2])
+def test_orgs_refused_at_different_times_keep_one_retry_window(monkeypatch, capacity: int) -> None:
     """One scan from version 0 per interval, however many orgs were refused."""
+    from server.core.ttl_cache import TtlCache
     from tests.unit.clock_fake import ManualClock
 
     clock = ManualClock(t=5000.0)
     monkeypatch.setattr(w, "time", clock)
     monkeypatch.setattr(settings, "code_embed_recovery_full_scan_seconds", 1800)
-    monkeypatch.setattr(w, "_key_refused_since", {"acme": 5000.0, "beta": 6000.0})
-    clock.advance(1799)
-    assert w._release_key_refused() == ({"acme", "beta"}, False)
+    held = TtlCache[str, bool](1800, name="code.embed_recovery_refused", maxsize=capacity)
+    monkeypatch.setattr(w, "_key_refused", held)
+    monkeypatch.setattr(w, "_key_refused_since", clock.t)
+    held.put("acme", True)
+    clock.advance(1000)
+    held.put("beta", True)
+    assert ("acme" in held) is (capacity == 2)
+    assert "beta" in held
+    clock.advance(799)
+    assert not w._release_key_refused()
     clock.advance(1)
-    assert w._release_key_refused() == (set(), True)
-    assert w._key_refused_since == {}
+    assert w._release_key_refused()
+    assert len(held) == 0
+    assert w._key_refused_since is None
