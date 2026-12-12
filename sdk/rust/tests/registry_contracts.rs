@@ -3471,6 +3471,16 @@ fn memory_reindex() {
     let value: clickhouse_loom::MemoryReindexOutput = serde_json::from_str("{\"processed\":1,\"skipped_already_current\":1,\"target_model\":\"sample\",\"target_dim\":1}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["left_out"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.reindex:left_out"
+    );
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.reindex:next_cursor"
+    );
 }
 #[test]
 fn memory_resolve_orphan_duplicates() {

@@ -320,7 +320,10 @@ state, and a source whose copies are in a mirror shows no held file. See
 Where the server answers a member's own source worker accounts, the open section shows
 **Worker accounts**: the worker profiles the collection approves, with **Connect my
 account** and **Disconnect** for the member's account on each
-([document sources](knowledge.md#document-sources)).
+([document sources](knowledge.md#document-sources)). A connected account there, and the
+row menu of a source worker's registration for its owner, open **What this server
+supports**: eight lines that each read Yes, No or Not known
+([what a worker account's server supports](knowledge.md#seeing-what-a-worker-accounts-server-supports)).
 
 Above the rows the section says how many of the place's sources assigned to a worker
 subject were not verified for more than a day, and how many lost their copies to the age
@@ -2362,6 +2365,8 @@ routes serve the dashboard; they are not an integration surface.
   on the same namespaces.
 - `insights.sql_access`: the **SQL read access** line of a namespace's settings and of
   its row menu reads it, with the viewer role on the namespace.
+- `knowledge.source.worker_capabilities`: the **What this server supports** panel reads
+  it each time it opens, for the person's own worker account, and keeps no answer.
 - The caller API's `/v1/me/*` routes (the namespace default, sharing summary, service accounts) and
   `/v1/admin/*` routes (worker status) are HTTP endpoints outside the operation registry.
 

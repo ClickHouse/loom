@@ -281,7 +281,7 @@ def test_every_profile_write_queues_a_reembed(monkeypatch: pytest.MonkeyPatch) -
 
 @pytest.fixture()
 def _fresh_cache(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(ec, "_cache", ec._LRU(max_size=100, ttl_s=60))
+    ec._cache.clear()
     monkeypatch.setattr(ec, "_INFLIGHT", {})
 
     async def _no_shared(*_: Any) -> None:

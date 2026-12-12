@@ -339,6 +339,17 @@ _EMBEDDING_MIRROR_COLUMNS = f"""m.org, m.namespace, m.agent, m.user_id, m.sessio
                m.content_sha256, m.created_at"""
 
 
+class ReindexPosition(NamedTuple):
+    """Where a memory.reindex page ended, in its order: created_at (epoch seconds), then
+    the identity tuple."""
+
+    at: int
+    agent: str
+    user: str
+    session: str
+    key: str
+
+
 async def find_memories_to_reindex(
     org: str,
     namespace: str,
@@ -346,36 +357,49 @@ async def find_memories_to_reindex(
     embedding_model: str,
     force: bool,
     limit: int,
+    after: ReindexPosition | None = None,
     ch: _CHClient | None = None,
-) -> list[dict[str, Any]]:
-    """memory.reindex's input: the namespace's live memories, newest first,
-    as embedding-mirror rows (`_EMBEDDING_MIRROR_COLUMNS`). Without `force`,
-    only keys with no live embedding row under `embedding_model` (the model
-    is part of the embeddings sort key, so an old-model row coexists with the
-    new one). The rows memory.set never embeds are never returned: a
-    'high'-sensitivity row stays out of every search leg by having no
-    embedding row, and episodic/profile rows are unsearchable."""
+) -> tuple[list[dict[str, Any]], ReindexPosition | None]:
+    """memory.reindex's input: the namespace's live memories, newest first, below
+    `after`, as embedding-mirror rows (`_EMBEDDING_MIRROR_COLUMNS`), and the position
+    of the last one when the page is full (None once the oldest was read). Without
+    `force`, only memories (by the whole identity: one key is often written per user)
+    with no vector under `embedding_model`: no live embedding row of the model (the
+    model is part of the embeddings sort key, so an old-model row coexists with the new
+    one), or only a stub, waiting or marked failed. The rows memory.set never embeds
+    are never returned: a 'high'-sensitivity row stays out of every search leg by having
+    no embedding row, and episodic/profile rows are unsearchable."""
     ch = ch or _default_client()
     missing_only = (
         ""
         if force
         else """
-          AND m.memory_key NOT IN (
-              SELECT memory_key FROM loom.memory_embeddings FINAL
+          AND (m.agent, m.user_id, m.session_id, m.memory_key) NOT IN (
+              SELECT agent, user_id, session_id, memory_key FROM loom.memory_embeddings FINAL
               WHERE org = {org:String} AND namespace = {ns:String}
                 AND embedding_model = {model:String}
                 AND tombstoned_at IS NULL
+                AND embedding_dim > 0
           )"""
+    )
+    below = (
+        ""
+        if after is None
+        else """
+          AND (toUnixTimestamp(m.created_at), m.agent, m.user_id, m.session_id, m.memory_key)
+              < ({at:Int64}, {agent:String}, {user:String}, {session:String}, {key:String})"""
     )
     rows = await ch.query_all(
         f"""
-        SELECT {_EMBEDDING_MIRROR_COLUMNS}, m.version AS version
+        SELECT {_EMBEDDING_MIRROR_COLUMNS}, m.version AS version,
+               toUnixTimestamp(m.created_at) AS created_at_s
         FROM loom.memory AS m FINAL
         WHERE m.org = {{org:String}} AND m.namespace = {{ns:String}}
           AND m.tombstoned_at IS NULL
           AND m.sensitivity != 'high'
-          AND m.memory_type NOT IN {{unsearchable:Array(String)}}{missing_only}
-        ORDER BY m.created_at DESC
+          AND m.memory_type NOT IN {{unsearchable:Array(String)}}{missing_only}{below}
+        ORDER BY m.created_at DESC, m.agent DESC, m.user_id DESC, m.session_id DESC,
+                 m.memory_key DESC
         LIMIT {{lim:UInt32}}
         """,
         params={
@@ -384,10 +408,24 @@ async def find_memories_to_reindex(
             "model": embedding_model,
             "lim": int(limit),
             "unsearchable": sorted(NON_SEARCHABLE_TYPES),
+            **(after._asdict() if after else {}),
         },
     )
     if not rows:
-        return []
+        return [], None
+    last = rows[-1]
+    position = (
+        ReindexPosition(
+            int(last["created_at_s"]),
+            str(last["agent"]),
+            str(last["user_id"]),
+            str(last["session_id"]),
+            str(last["memory_key"]),
+        )
+        if len(rows) >= limit
+        else None
+    )
+    rows = [{k: v for k, v in r.items() if k != "created_at_s"} for r in rows]
     # Each row is written one above the newest of its memory row and its key's rows of
     # this model (an embedding-only re-emit or a stub tombstone can sit above the
     # memory row), not at a version drawn after the embed call: a 'high' write that
@@ -425,7 +463,7 @@ async def find_memories_to_reindex(
             "version": max(int(r["version"]), ev.get(k, 0)) + 1,
         }
         for r, k in zip(rows, keys, strict=True)
-    ]
+    ], position
 
 
 def in_flight_cutoff(version: int) -> int:

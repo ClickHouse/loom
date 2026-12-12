@@ -46,6 +46,17 @@ before ClickHouse applies it; watch `system.mutations`.
     or thread again; the orphan-vector sweep tombstones a deleted memory's leftover
     vector, and an erasure's verify step finds the row and retries. `--in-database` reads
     each table once, as its statement starts, so run it while nothing redacts or erases.
+- **`memory.reindex`** is an operation, not a subcommand: call it with an admin session,
+  `loom call memory.reindex --org <org> --namespace <ns> [force:=true] [cursor=<next_cursor>]`
+  ([session commands](../reference/cli.md)). It re-embeds one namespace's memories from
+  their stored values: those with no vector of the configured model (another model's, or
+  a stub still waiting or marked `embed_failed_at` after its attempts ran out), or every
+  one with `force:=true`. Each call reads up to `limit` memories, newest first; pass its
+  `next_cursor` back as `cursor` until it comes back null. A memory whose text is too
+  long for the model (by Loom's own count, or the provider's 400, 413 or 422) is left as
+  it was and counted in `left_out`, and the walk goes on past it. Any other failure, or a
+  provider that refuses a one-word text too, fails the call: run it again with the same
+  `cursor` once the cause is fixed.
 - **A model of another width.** On ClickHouse 26.8 or later a fresh install codes its
   vector columns (`Quantized`) where `enable_quantized_codec` can be on
   ([ClickHouse](../architecture/clickhouse.md#gated-clickhouse-settings)), and a coded

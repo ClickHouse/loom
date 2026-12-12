@@ -142,13 +142,13 @@ async def test_the_reindex_reads_its_rows_newest_versions_a_form_field_at_a_time
 
         async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
             if "max(version) AS ev" not in sql:
-                return [r | {"version": 1} for r in rows]
+                return [r | {"version": 1, "created_at_s": 1} for r in rows]
             self.sent.append(params["keys"])
             fields = ("agent", "user_id", "session_id", "memory_key")
             return [dict(zip(fields, k, strict=True)) | {"ev": 5} for k in params["keys"]]
 
     ch = _CH()
-    out = await sweeps.find_memories_to_reindex(
+    out, position = await sweeps.find_memories_to_reindex(
         "o",
         "n",
         embedding_model="m",
@@ -158,6 +158,7 @@ async def test_the_reindex_reads_its_rows_newest_versions_a_form_field_at_a_time
     )
     assert _fits(ch.sent) and sum(len(p) for p in ch.sent) == 2000
     assert len(out) == 2000 and {r["version"] for r in out} == {6}
+    assert position is not None and position.key == out[-1]["memory_key"]  # a full page
 
 
 @pytest.mark.asyncio

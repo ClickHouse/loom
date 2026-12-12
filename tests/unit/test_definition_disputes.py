@@ -8,7 +8,6 @@ import asyncio
 import json
 import random
 import uuid
-from collections import OrderedDict
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -185,7 +184,7 @@ def namespace(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(disputes, "open_requests_on_claims", requests)
     monkeypatch.setattr(disputes, "definition_heads", located)
     monkeypatch.setattr(disputes, "definition_claims", names)
-    monkeypatch.setattr(disputes, "_kept", OrderedDict())
+    disputes._kept.clear()
     monkeypatch.setattr(disputes, "definition_exceptions", exceptions)
     monkeypatch.setattr(memory_repo, "get_many_by_keys", heads)
     monkeypatch.setattr(disputes.pg_validation, "admit", admit)
@@ -1384,7 +1383,8 @@ async def test_the_read_takes_no_names_a_search_kept_and_keeps_none(
     _put(namespace, ("definition/b", NINETY))
     assert _shape(await _read()) == [(["active user"], ["definition/a", "definition/b"])]
     assert namespace["order"].count("names") == 3, "one for the mark, one for each read"
-    [entry] = disputes._kept.values()
+    entry = disputes._kept.get(("o", "n", WHOLE_NAMESPACE))
+    assert len(disputes._kept) == 1 and entry is not None
     assert entry.located.groups == [], "the entry is as the mark left it"
 
 

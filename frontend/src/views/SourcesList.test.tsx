@@ -27,6 +27,7 @@ const sources = vi.hoisted(() => ({
   removeKnowledgeSource: vi.fn(),
   // Unanswered, as on a deployment with no source worker: the Worker accounts entry is hidden.
   listWorkerAccounts: vi.fn(),
+  workerCapabilities: vi.fn(),
 }));
 vi.mock("../api/knowledgeSources", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/knowledgeSources")>()),
@@ -432,6 +433,83 @@ describe("SourcesList", () => {
     expect(await screen.findByRole("dialog", { name: "Resume wiki?" })).toBeInTheDocument();
   });
 
+  // Fails when the owner's row offers no way to what the server behind its account
+  // supports, when the panel asks about another account than the entry's, or when a row
+  // the server names no connection on, or an assigned source, offers it.
+  it("the panel opens from the account and from the source", async () => {
+    writer();
+    const ids = {
+      worker_id: "5f0c2f0a-3d0e-4b57-8a37-2b6f0d1c9e42",
+      profile_digest: "ab".repeat(32),
+      connection_id: "9a1b2c3d-4e5f-4a6b-8c7d-0e1f2a3b4c5d",
+    };
+    const owned = { ...REGISTERED, owned_by_caller: true, worker: { ...REGISTERED.worker!, ...ids } };
+    // As the server answers a namespace administrator who is not the owner: no connection.
+    const others = {
+      ...owned,
+      name: "handbook",
+      owned_by_caller: false,
+      worker: { ...owned.worker, connection_id: null },
+    };
+    // An assigned source the caller manages: its menu holds actions, and no account of theirs.
+    const assigned = { ...MY_NOTES, worker: { ...REGISTERED.worker!, ...ids } };
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [owned, others, assigned] });
+    sources.workerCapabilities.mockResolvedValue({ status: "denied" });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable connectedManageable />);
+    const labels = async (name: string) => {
+      await userEvent.click(await screen.findByRole("button", { name: `Actions for ${name}` }));
+      const menu = await screen.findByRole("menu", { name: `Actions for ${name}` });
+      const found = within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent);
+      await userEvent.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      return found;
+    };
+    expect(await labels("handbook")).not.toContain("What this server supports");
+    expect(await labels("notes")).not.toContain("What this server supports");
+    expect(sources.workerCapabilities).not.toHaveBeenCalled();
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for wiki" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for wiki" });
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Pause", "Sync now", "What this server supports", "Retire"]);
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "What this server supports" }));
+    const panel = await screen.findByRole("dialog", { name: "What this server supports" });
+    expect(await within(panel).findByText("Not available for this account")).toBeInTheDocument();
+    expect(sources.workerCapabilities).toHaveBeenCalledTimes(1);
+    expect(sources.workerCapabilities).toHaveBeenCalledWith(
+      "acme",
+      "docs",
+      { workerId: ids.worker_id, profileDigest: ids.profile_digest, connectionId: ids.connection_id },
+      expect.anything(),
+    );
+  });
+
+  // Fails when an ended session leaves the item usable: its read would be refused.
+  it("an ended session keeps the item listed with its reason", async () => {
+    writer();
+    const ids = {
+      worker_id: "5f0c2f0a-3d0e-4b57-8a37-2b6f0d1c9e42",
+      profile_digest: "ab".repeat(32),
+      connection_id: "9a1b2c3d-4e5f-4a6b-8c7d-0e1f2a3b4c5d",
+    };
+    const owned = { ...REGISTERED, owned_by_caller: true, worker: { ...REGISTERED.worker!, ...ids } };
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [owned] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
+    await screen.findByRole("button", { name: "Actions for wiki" });
+    act(() => useStore.setState({ sessionExpired: true }));
+    await userEvent.click(screen.getByRole("button", { name: "Actions for wiki" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for wiki" });
+    const item = within(menu).getByRole("menuitem", { name: "What this server supports" });
+    expect(item).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(item);
+    expect(screen.queryByRole("dialog", { name: "What this server supports" })).toBeNull();
+    expect(sources.workerCapabilities).not.toHaveBeenCalled();
+  });
+
   // Fails when the owner's row offers no way to the selection, when the dialog opens on
   // another source than the row's, or when a saved selection leaves the list unread.
   it("Edit selection opens the dialog for the owner's registered source", async () => {
@@ -469,7 +547,7 @@ describe("SourcesList", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Edit selection", "Pause", "Sync now", "Retire"]);
+    ).toEqual(["Edit selection", "Pause", "Sync now", "What this server supports", "Retire"]);
     await userEvent.click(within(menu).getByRole("menuitem", { name: "Edit selection" }));
     const dialog = await screen.findByRole("dialog", { name: "Edit the selection of wiki" });
     const field = await within(dialog).findByRole<HTMLTextAreaElement>("textbox", { name: "Resource ids" });
