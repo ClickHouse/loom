@@ -17,6 +17,7 @@ import logging
 import os
 import subprocess
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, TypedDict, Unpack
 
@@ -33,6 +34,7 @@ from server.code.domain.index import tier_health as tier_health_rules
 from server.code.domain.index.repos import checkout_for, externally_indexed
 from server.code.domain.index.tier_health import REFUSAL_HELD
 from server.core import org_registry
+from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import caller_text
 from server.settings import settings
 from server.workers import pass_context
@@ -49,6 +51,10 @@ logger = logging.getLogger("loom.code_index.compiler_tier")
 # document it skipped; a harness run logs the first few of them and the count.
 SKIPPED_WARNING = "scip_to_delta: warning: skipped document"
 _SKIPPED_LOGGED = 5
+
+# How far a watermark's stamp sits before the second its reads hold to: `created_at`
+# keeps whole seconds, and another host's clock may be up to a second behind this one.
+CLOCK_MARGIN = timedelta(seconds=2)
 
 # The exit code every tier harness gives when the window's base commit is
 # not in the checkout (history rewritten, a squashed or force-pushed branch):
@@ -600,6 +606,40 @@ async def open_tier_delta(
             holds.add(_refusal_hold(base, target, caps, shape))
             await repo.set_state(cfg.org, cfg.namespace, key, json.dumps(sorted(holds)))
         raise
+
+
+def target_stamp() -> datetime:
+    """The `updated_at` of the watermark a pass writes, taken before it reads its target
+    (`compiler_target`): `CLOCK_MARGIN` before this second. The fast tier writes a file's
+    row after it fetched the commit that changed the file into the mirror, so a row
+    written before the pass read the branch head holds a change the target contains, and
+    one written while the pass builds reads stale against it (`scip_stale_paths`)."""
+    return naive_utc_now_seconds() - CLOCK_MARGIN
+
+
+async def restamp_current(
+    repo: CodeRepo, cfg: RepoConfig, producer: str, watermark: str, target: str, stamp: datetime
+) -> None:
+    """A pass that finds its tier current at `target` moves the watermark's stamp to
+    `stamp` (`target_stamp`) when the tier has a file row newer than the stamp and the
+    entry's mirror, read after `stamp`, still has `target` at its branch head: every row
+    written before `stamp` then holds a change the target contains. So a file the fast
+    tier wrote while the last build ran reads current one pass later. `git_head`, the
+    target when the mirror cannot answer, moves after the rows it covers, so it vouches
+    for none."""
+    from server.code.app.index import gitrepo
+    from server.code.domain.index.compiler_tiers import SUFFIXES
+
+    if not cfg.git_branch or not await repo.paths_written_after(
+        cfg.org, cfg.namespace, watermark, SUFFIXES[producer], limit=1
+    ):
+        return
+    try:
+        head = await gitrepo.head_sha(cfg.git_dir, cfg.git_branch)
+    except (gitrepo.GitError, OSError):
+        return
+    if head == target:
+        await repo.set_state(cfg.org, cfg.namespace, watermark, target, updated_at=stamp)
 
 
 async def compiler_target(repo: CodeRepo, cfg: RepoConfig) -> str:

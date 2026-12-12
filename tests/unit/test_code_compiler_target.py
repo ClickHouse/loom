@@ -92,3 +92,94 @@ async def test_the_python_worker_indexes_the_mirror_head(monkeypatch, tmp_path: 
     await py_w._run_repo(repo, _Cfg(str(bare)), result)
     assert windows == [(first, head)]
     repo.set_state.assert_awaited_with("org", "code-py", py_w.WATERMARK, head)
+
+
+_STAMP = "stamp"  # restamp_current passes it through as it is
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("newer_row", "branch", "head", "restamped"),
+    [
+        (True, "main", "target", True),
+        (False, "main", "target", False),  # nothing reads stale by age: no write
+        (True, "main", "moved", False),  # the branch moved since the pass read it
+        (True, "main", None, False),  # the mirror cannot answer
+        (True, "", "target", False),  # no branch: the target is `git_head`
+    ],
+    ids=["current", "nothing-stale", "moved", "unreadable", "no-branch"],
+)
+async def test_a_current_pass_restamps_only_while_the_mirror_still_names_its_target(
+    tmp_path: Path, newer_row: bool, branch: str, head: str | None, restamped: bool
+) -> None:
+    """A row written before the pass's stamp holds a change of a commit the mirror had,
+    so it is in the target only while the mirror's head, read after the stamp, is the
+    target; `git_head` moves after the rows of its commit, so it vouches for none."""
+    from server.code.app.index import compiler_tier
+
+    bare, first, target = _mirror(tmp_path)
+    if head == "moved":
+        target = first
+    elif head is None:
+        bare = tmp_path / "missing.git"
+    repo = _repo(target)
+    repo.paths_written_after.return_value = ["a/x.go"] if newer_row else []
+    cfg = repo_config(org="org", namespace="code-go", git_branch=branch, git_dir=str(bare))
+    await compiler_tier.restamp_current(repo, cfg, "go", "scip_commit_go", target, _STAMP)  # type: ignore[arg-type]
+    if restamped:
+        repo.set_state.assert_awaited_once_with(
+            "org", "code-go", "scip_commit_go", target, updated_at=_STAMP
+        )
+    else:
+        repo.set_state.assert_not_awaited()
+    if branch:
+        args = repo.paths_written_after.await_args
+        assert args.args[:3] == ("org", "code-go", "scip_commit_go") and args.kwargs == {"limit": 1}
+
+
+def test_the_stamp_is_the_margin_before_this_second(monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import datetime
+
+    from server.code.app.index import compiler_tier
+
+    now = datetime(2026, 12, 1, 12, 0, 0)
+    monkeypatch.setattr(compiler_tier, "naive_utc_now_seconds", lambda: now)
+    assert compiler_tier.target_stamp() == now - compiler_tier.CLOCK_MARGIN
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("worker", "result"),
+    [("scip_ts_delta", "CodeScipTsDeltaResult"), ("scip_go_delta", "CodeScipGoDeltaResult")],
+)
+async def test_a_native_pass_stamps_its_watermark_before_it_reads_its_target(
+    monkeypatch: pytest.MonkeyPatch, worker: str, result: str
+) -> None:
+    """A file row the fast tier writes while the build runs is newer than the watermark,
+    so it reads stale against the build instead of current with its edges; a pass that
+    finds the tier current re-stamps it (`restamp_current`)."""
+    import importlib
+
+    w = importlib.import_module(f"server.code.workers.{worker}")
+    steps: list[str] = []
+
+    def stamp() -> str:
+        steps.append("stamp")
+        return _STAMP
+
+    async def target(repo: Any, cfg: Any) -> str:
+        steps.append("target")
+        return "c" * 40
+
+    async def restamp(repo: Any, cfg: Any, producer: str, key: str, at: str, stamp: str) -> None:
+        steps.append(f"restamp {producer} {key} {at[:1]} {stamp}")
+
+    monkeypatch.setattr(w, "target_stamp", stamp)
+    monkeypatch.setattr(w, "compiler_target", target)
+    monkeypatch.setattr(w, "restamp_current", restamp)
+    if worker == "scip_go_delta":
+        monkeypatch.setattr(w, "_unnamed_module_failure", AsyncMock(return_value=False))
+        monkeypatch.setattr(w, "_kept_when_nothing_built", AsyncMock(return_value=False))
+    repo = _repo("c" * 40, **{w.WATERMARK: "c" * 40})
+    await w._run_repo(repo, repo_config(org="org", namespace="n"), getattr(w, result)())
+    assert steps == ["stamp", "target", f"restamp {w.PRODUCER} {w.WATERMARK} c {_STAMP}"]

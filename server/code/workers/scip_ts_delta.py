@@ -47,8 +47,10 @@ from server.code.app.index.compiler_tier import (
     refusal_held,
     resolve_binary,
     resolve_checkout,
+    restamp_current,
     run_harness,
     run_tier,
+    target_stamp,
 )
 from server.code.app.index.gitrepo import auth_env, communicate_or_kill, git_config_env
 from server.code.app.index.sandbox import tool_mounts
@@ -107,6 +109,7 @@ def _resolve_paths(cfg: RepoConfig) -> tuple[Path, Path, str | None]:
 
 
 async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipTsDeltaResult) -> None:
+    stamp = target_stamp()  # before the target: a file row written while it builds is stale
     target = await compiler_target(repo, cfg)
     if not target:
         result.skipped.append(f"{cfg.namespace}: git_head not seeded")
@@ -114,10 +117,11 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipTsDeltaResu
     scip_commit = await repo.get_state(cfg.org, cfg.namespace, WATERMARK) or ""
     shape = _delta_shape(cfg)  # one read for the harness and its hold
     paths = bool(shape["paths"])
-    if target == scip_commit or await refusal_held(
-        repo, cfg, WATERMARK, scip_commit, target, result, shape
-    ):
-        return  # compiler tier is current, or its delta at target was refused
+    if target == scip_commit:
+        await restamp_current(repo, cfg, PRODUCER, WATERMARK, target, stamp)
+        return  # compiler tier is current
+    if await refusal_held(repo, cfg, WATERMARK, scip_commit, target, result, shape):
+        return  # its delta at target was refused
     checkout, bare, missing = await asyncio.to_thread(_resolve_paths, cfg)
     if missing:
         result.skipped.append(f"{cfg.namespace}: {missing}")
@@ -166,7 +170,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipTsDeltaResu
         except FileNotFoundError:
             # the harness exits 0 with no delta when no TypeScript file changed
             logger.info("code_scip_ts_delta: %s no TypeScript changes in window", cfg.namespace)
-            await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target)
+            await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target, updated_at=stamp)
             return
         from server.code.app.index.scip_delta import apply_delta
 
@@ -180,7 +184,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipTsDeltaResu
                 PRODUCER,
             )
         stats = await apply_delta(repo, cfg.org, cfg.namespace, delta, tier=PRODUCER)
-    await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target)
+    await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target, updated_at=stamp)
     result.deltas_applied += 1
     logger.info(
         "code_scip_ts_delta: %s %s..%s applied %s",

@@ -10,7 +10,7 @@ import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import ANY, AsyncMock, patch
 
 import pytest
 
@@ -192,7 +192,7 @@ async def test_first_run_is_full_over_every_module_and_applies_each_delta(monkey
     assert git_kwargs[1]["timeout_s"] == 7777.0
     assert sorted(applied) == ["lib/a.go", "svc/a.go"]
     assert res.modules_skipped == ["code-go: experiments/broken: go mod download failed: x"]
-    repo.set_state.assert_any_await("org", "code-go", "scip_commit_go", "b" * 40)
+    repo.set_state.assert_any_await("org", "code-go", "scip_commit_go", "b" * 40, updated_at=ANY)
     # the module that would not build fails the tier's record; the pass is no error
     _org, _ns, key, value = repo.set_state.await_args.args[:4]
     assert key == "tier_health:go" and '"state": "failing"' in value
@@ -227,7 +227,7 @@ async def test_a_window_runs_only_the_modules_it_touched(monkeypatch, tmp_path: 
         res = await w.run_pass()
     assert harness_calls == [("a" * 40, ["svc"])]
     assert res.deltas_applied == 1 and res.modules_indexed == 0 and not res.errors
-    repo.set_state.assert_any_await("org", "code-go", "scip_commit_go", "b" * 40)
+    repo.set_state.assert_any_await("org", "code-go", "scip_commit_go", "b" * 40, updated_at=ANY)
 
 
 @pytest.mark.asyncio
@@ -258,7 +258,7 @@ async def test_no_go_change_in_window_advances_the_watermark_without_the_harness
     with p1, p2:
         res = await w.run_pass()
     assert res.deltas_applied == 0 and not res.errors
-    repo.set_state.assert_any_await("org", "code-go", "scip_commit_go", "b" * 40)
+    repo.set_state.assert_any_await("org", "code-go", "scip_commit_go", "b" * 40, updated_at=ANY)
 
 
 @pytest.mark.asyncio
@@ -296,7 +296,7 @@ async def test_a_changed_generated_rule_releases_a_refused_delta(monkeypatch, tm
     async def get_state(org, ns, key):
         return state.get(key, "")
 
-    async def set_state(org, ns, key, value, detail=""):
+    async def set_state(org, ns, key, value, detail="", updated_at=None):
         state[key] = value
 
     repo.get_state.side_effect = get_state
@@ -408,7 +408,7 @@ async def test_a_pass_that_builds_nothing_keeps_a_module_failure_and_clears_any_
     async def get_state(org, ns, key):
         return state.get(key, "")
 
-    async def set_state(org, ns, key, value, detail=""):
+    async def set_state(org, ns, key, value, detail="", updated_at=None):
         state[key] = value
 
     repo.get_state.side_effect = get_state
@@ -453,7 +453,7 @@ def _stateful_repo(state: dict[str, str]) -> AsyncMock:
     async def get_state(org, ns, key):
         return state.get(key, "")
 
-    async def set_state(org, ns, key, value, detail=""):
+    async def set_state(org, ns, key, value, detail="", updated_at=None):
         state[key] = value
         writes.append(key)
 

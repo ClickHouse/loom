@@ -13,11 +13,12 @@ import contextlib
 import hashlib
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import TYPE_CHECKING
 
 import pydantic
 
+from server.code.app.index.compiler_tier import CLOCK_MARGIN
 from server.core import org_registry
 from server.core.datetimes import naive_utc_now, naive_utc_now_seconds
 from server.core.errors import ValidationError, caller_text
@@ -33,10 +34,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("loom.workers.code_scip_apply")
 
-# How far a Go batch's watermark stamp, and the bound of its read in the fence, sit
-# before its own clock's second: `created_at` keeps whole seconds, and another host's
-# clock may be up to a second behind this one.
-CLOCK_MARGIN = timedelta(seconds=2)
 # not a setting: a read's buffer; any page marks the same files
 _MARKS_PAGE = 50_000
 

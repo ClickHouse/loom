@@ -70,8 +70,10 @@ from server.code.app.index.compiler_tier import (
     passthrough_env,
     refusal_held,
     resolve_checkout,
+    restamp_current,
     run_harness,
     run_tier,
+    target_stamp,
 )
 from server.code.app.index.gitrepo import (
     UNQUOTED_PATHS,
@@ -316,6 +318,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
     module failure or an `unavailable` note stands, it just noted one, or a held run's
     record reads as it should (`_record_pass`; a pass held whole writes it too). True
     otherwise."""
+    stamp = target_stamp()  # before the target: a file row written while it builds is stale
     target = await compiler_target(repo, cfg)
     if not target:
         result.skipped.append(f"{cfg.namespace}: git_head not seeded")
@@ -330,6 +333,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
             await repo.set_state(cfg.org, cfg.namespace, WATERMARK, "", detail="module failure")
         scip_commit = ""
     elif target == scip_commit and not retry:
+        await restamp_current(repo, cfg, PRODUCER, WATERMARK, target, stamp)
         return not await _kept_when_nothing_built(repo, cfg)  # compiler tier is current
     shape = _delta_shape(cfg)
     # A pass of one run is held whole; one with retries holds each run apart (`_build`).
@@ -374,7 +378,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
                 runs.setdefault(scip_commit, []).extend(window)
         if not runs:
             logger.info("code_scip_go_delta: %s no Go change in window", cfg.namespace)
-            await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target)
+            await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target, updated_at=stamp)
             return not await _kept_when_nothing_built(repo, cfg)
 
     broken, unreachable, held, still_failing, applied = await _build(
@@ -385,7 +389,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
     if still_failing or retry:
         value = json.dumps(still_failing, sort_keys=True) if still_failing else ""
         await repo.set_state(cfg.org, cfg.namespace, RETRY, value)
-    await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target)
+    await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target, updated_at=stamp)
     result.deltas_applied += 1
     logger.info(
         "code_scip_go_delta: %s %s..%s: %d module deltas",

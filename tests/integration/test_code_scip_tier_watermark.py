@@ -569,3 +569,84 @@ async def test_a_go_batch_after_a_cleared_watermark_marks_the_other_modules_a_pa
     assert await repo.scip_stale_marks(org, ns, "go", value=C2) == set(others) - {others[3]}
     assert await repo.scip_stale_marks(org, ns, "go", value=f"unbuilt:{C1}") == {others[3]}
     assert await repo.scip_stale_paths(org, ns, [*others, GO_B]) == set(others)
+
+
+async def _native_build_meets_a_fast_tier_write(
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    org: str,
+    ns: str,
+    worker: Any,
+    path: str,
+) -> tuple[CodeRepo, Any]:
+    """A namespace that runs only `worker`'s tier, built at `1`. The branch moves to `2`,
+    and while the native build of `2` runs, the fast tier writes `path`'s row again (it
+    indexes a later commit). The mirror reports `2` as the branch head to every read."""
+    from server.code.app.index import gitrepo
+
+    repo = await _repo()
+    tier = worker.PRODUCER
+    _fast_tier_writes(ch_client, org, ns, [path], _ago(180))
+    await apply_delta(repo, org, ns, ScipDelta(commit=C1, files=[_go_file(path)]), tier=tier)
+    await _tiers_ran(repo, org, ns, _ago(120), [worker.WATERMARK], monkeypatch, commit=C1)
+    await repo.set_state(org, ns, "git_head", C2)
+    monkeypatch.setattr(gitrepo, "head_sha", AsyncMock(return_value=C2))
+    monkeypatch.setattr(worker, "_resolve_paths", lambda cfg: (tmp_path, tmp_path, None))
+    monkeypatch.setattr(worker, "git", AsyncMock())
+
+    def build(out: Path) -> None:
+        delta = {"delta_version": 1, "commit": C2, "files": [_go_file(path).model_dump()]}
+        out.write_text(json.dumps(delta))
+        _fast_tier_writes(ch_client, org, ns, [path], _ago(5))  # the build took 10 minutes
+
+    if tier == "go":
+
+        async def go_harness(
+            co: Path, base: str, head: str, out: Path, modules: list[str], cfg: Any
+        ):
+            build(out / f"{path.split('/')[0]}.json")
+            return Unmasked(f"done {path.split('/')[0]}\n".encode())
+
+        monkeypatch.setattr(worker, "_run_harness", go_harness)
+        monkeypatch.setattr(worker, "_module_dirs", AsyncMock(return_value=[path.split("/")[0]]))
+        monkeypatch.setattr(worker, "_changed_paths", AsyncMock(return_value=[path]))
+    else:
+
+        async def ts_harness(co: Path, base: str, head: str, out: Path, *a: Any, **kw: Any):
+            build(out)
+
+        monkeypatch.setattr(worker, "_run_harness", ts_harness)
+        monkeypatch.setattr(worker, "prepare_dependencies", AsyncMock())
+        monkeypatch.setattr(worker, "_lockfile_changed", AsyncMock(return_value=False))
+    cfg = repo_config(org=org, namespace=ns, scip_producer=tier, git_branch="main")
+    with monkeypatch.context() as clock:
+        clock.setattr(worker, "target_stamp", lambda: _ago(10))  # the pass began 10 minutes ago
+        await worker._run_repo(repo, cfg, getattr(worker, _RESULTS[tier])())
+    assert await repo.get_state(org, ns, worker.WATERMARK) == C2
+    return repo, cfg
+
+
+_RESULTS = {"go": "CodeScipGoDeltaResult", "typescript": "CodeScipTsDeltaResult"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tier", ["go", "typescript"])
+async def test_a_file_the_fast_tier_writes_while_a_native_build_runs_reads_stale_against_it(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tier: str
+) -> None:
+    """The build's edges for the file are those of `2`; the row may hold a later commit's
+    bytes, so the file reads stale until a pass whose branch head, read after its own
+    stamp, is still `2`: every row written before that stamp holds a change `2` contains."""
+    from server.code.workers import scip_ts_delta as ts_worker
+
+    worker = go_worker if tier == "go" else ts_worker
+    path = GO_A if tier == "go" else TS
+    org, ns = unique_org(f"scip-{tier}-native"), f"code-{tier}-native"
+    repo, cfg = await _native_build_meets_a_fast_tier_write(
+        ch_client, monkeypatch, tmp_path, org, ns, worker, path
+    )
+    assert await repo.scip_stale_paths(org, ns, [path]) == {path}
+    # the next pass finds the tier current at `2`, and stamps it with its own start
+    await worker._run_repo(repo, cfg, getattr(worker, _RESULTS[tier])())
+    assert await repo.scip_stale_paths(org, ns, [path]) == set()
