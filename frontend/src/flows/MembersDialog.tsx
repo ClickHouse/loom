@@ -5,7 +5,7 @@ import { IconButton as ClickIconButton } from "@clickhouse/click-ui/IconButton";
 import { Select } from "@clickhouse/click-ui/Select";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { createGrant, revokeGrant, approveGrant, type GrantEntry, type GrantRole, isAuthDisabled } from "../api";
-import { withdrawRequest } from "../lib/waitingRequests";
+import { withdrawRequest } from "../lib/membership";
 import { useStore } from "../lib/state";
 import { holdsAdminGrant } from "../lib/role";
 import { needsRole } from "../lib/namespaceRole";

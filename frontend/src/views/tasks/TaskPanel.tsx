@@ -43,7 +43,8 @@ import {
   type TaskAction,
 } from "../../lib/tasks";
 import { humanizeError } from "../../lib/errorWords";
-import { displaySubject, fmtInt } from "../../lib/format";
+import { fmtInt } from "../../lib/format";
+import { displaySubject } from "../../lib/grantSubject";
 import { navigationHref, useStore } from "../../lib/state";
 import { IconButton } from "../../components/IconButton";
 import { Alert, ExternalLink, Loading, Stat, Unavailable } from "../../components/ui";

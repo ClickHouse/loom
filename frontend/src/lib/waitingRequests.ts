@@ -1,31 +1,20 @@
-import { cancelNamespaceRequest, joinNamespace, leaveNamespace, type MyNamespaceEntry } from "../api";
-import { useStore } from "./state";
+// The waiting list as the boot reads it. The calls that file or end a request are in
+// lib/membership.ts and load with the pages that offer them.
+import type { MyNamespaceEntry } from "../api";
 
 /** localStorage key of the waiting list behind the "approved by …" toast, one per org and
  *  subject: one person may hold an account in more than one org, and a request in one is
  *  decided only by that org's membership list. A join that waits adds its request
- *  (`joinMembership`); a withdraw or a leave that ended one drops it. The App bootstrap
- *  settles it against `namespace.list_mine` on the next visit (`settleWaiting`). The format
- *  lives in users' browsers: changing it orphans every recorded request. */
+ *  (`joinMembership` in lib/membership.ts); a withdraw or a leave that ended one drops it. The
+ *  App bootstrap settles it against `namespace.list_mine` on the next visit (`settleWaiting`).
+ *  The format lives in users' browsers: changing it orphans every recorded request. */
 export function pendingKey(subject: string | undefined, org: string): string {
   return `loom_pending_v2_${encodeURIComponent(org)}/${encodeURIComponent(subject || "")}`;
 }
 
-/** Edits the signed-in person's waiting list in `org`. localStorage may be blocked; the list
- *  only feeds a toast. */
-function editWaiting(org: string, edit: (entries: string[]) => string[]): void {
-  try {
-    const k = pendingKey(useStore.getState().whoami?.subject, org);
-    localStorage.setItem(k, JSON.stringify(edit(JSON.parse(localStorage.getItem(k) || "[]"))));
-  } catch {
-    /* not load-bearing */
-  }
-}
-
 /** One recorded request: `<namespace>::<role asked for>`. */
-const entry = (ns: string, role: string) => `${ns}::${role}`;
-const namespaceOf = (e: string) => e.split("::")[0];
-const without = (entries: string[], ns: string) => entries.filter((e) => namespaceOf(e) !== ns);
+export const entry = (ns: string, role: string) => `${ns}::${role}`;
+export const namespaceOf = (e: string) => e.split("::")[0];
 
 /** The waiting list under `key`, or null where localStorage is blocked or the list unreadable. */
 export function readWaiting(key: string): string[] | null {
@@ -59,42 +48,4 @@ export function settleWaiting(
     .filter((e) => !waiting.has(e))
     .map((e) => ({ namespace: namespaceOf(e), asked: e.split("::")[1] ?? "" }));
   return { waiting: Array.from(waiting), ended };
-}
-
-// The boot says how every recorded request was decided and writes back those still waiting, so
-// every call that files or ends one goes through here: a request not recorded and decided
-// before the next visit is never announced, and an entry left behind reads a grant made later
-// as that request's approval.
-
-/** Joins `ns` (`namespace.join`), recording a request that waits for the role it asks. The
- *  server keeps one request per person and namespace, a second replacing the first, so the
- *  entry replaces any earlier one for `ns`. */
-export async function joinMembership(
-  org: string,
-  ns: string,
-  opts: Parameters<typeof joinNamespace>[2],
-): ReturnType<typeof joinNamespace> {
-  const out = await joinNamespace(org, ns, opts);
-  if (out.status === "pending") {
-    const asked = out.requested_role || out.role;
-    editWaiting(org, (entries) => [...without(entries, ns), entry(ns, asked)]);
-  }
-  return out;
-}
-
-/** Withdraws the caller's own request on `ns` (`namespace.cancel_request`) and drops it from
- *  the waiting list when the server withdrew one. With none withdrawn the entry stays, so a
- *  request approved meanwhile is still announced. */
-export async function withdrawRequest(org: string, ns: string): ReturnType<typeof cancelNamespaceRequest> {
-  const out = await cancelNamespaceRequest(org, ns);
-  if (out.cancelled) editWaiting(org, (entries) => without(entries, ns));
-  return out;
-}
-
-/** Leaves `ns` (`namespace.leave`). A leave revokes the grant and the request for a higher
- *  role it carries, so the entry is dropped when the server says the caller left. */
-export async function leaveMembership(org: string, ns: string): ReturnType<typeof leaveNamespace> {
-  const out = await leaveNamespace(org, ns);
-  if (out.left) editWaiting(org, (entries) => without(entries, ns));
-  return out;
 }

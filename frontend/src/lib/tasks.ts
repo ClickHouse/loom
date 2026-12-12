@@ -5,7 +5,9 @@
 // tests share one reading and the tests need no DOM.
 import { ApiError } from "./errors";
 import type { PosterPolicy, TaskEvent, TaskListRow, TaskRow, TaskStatus } from "../api/tasks";
-import { displaySubject, listTime, parseChTime } from "./format";
+import { listTime } from "./format";
+import { displaySubject } from "./grantSubject";
+import { parseChTime } from "./chTime";
 import { isRecord } from "./guards";
 import { stateLabel } from "./stewardship";
 

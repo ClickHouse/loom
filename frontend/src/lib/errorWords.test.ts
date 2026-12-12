@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { ApiError } from "./errors";
+import { ApiError, errorRequestId } from "./errors";
 import { CONDITIONAL_SENTENCES, ERROR_CODE_PREFIXES, errorLine, humanizeError } from "./errorWords";
-import { errorRequestId } from "./format";
 
 // What the dashboard says for a failure (lib/errorWords.ts): one line that says what
 // happened and what to do, and names no cause it is not sure of.

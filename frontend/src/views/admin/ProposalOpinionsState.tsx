@@ -2,7 +2,8 @@ import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import type { CuratorRequest } from "../../api/curator";
 import { errorLine } from "../../lib/errorWords";
-import { parseChTime, timeOfDay } from "../../lib/format";
+import { timeOfDay } from "../../lib/format";
+import { parseChTime } from "../../lib/chTime";
 import { useVisiblePoll } from "../../lib/hooks";
 
 /** How often an open request is read again. */

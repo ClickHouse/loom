@@ -6,7 +6,8 @@ import {
   type SkillSource,
   type WhoAmI,
 } from "../../api";
-import { displaySubject, relativeTime, sentenceCase } from "../../lib/format";
+import { relativeTime, sentenceCase } from "../../lib/format";
+import { displaySubject } from "../../lib/grantSubject";
 
 /** Who saved a revision, as a name: the server records `kind:subject`. Here rather than
  *  from the tasks client's module, which the Skills page would load for this one line. */
