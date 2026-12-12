@@ -489,6 +489,10 @@ _PARSERS = {
 _LANE_INCLUDE_LANGS: frozenset[str] = frozenset(
     {"tla", "tla_config", "flatbuffers", "cmake", "doc"}
 )
+# The languages this build reads with a parser, which `code.coverage` reports at the `fast`
+# tier; every other language is chunked for search and grep only. A lane joins it by
+# joining `_PARSERS`. SQL joins it while statement records are on (`fast_tier_langs`).
+FAST_TIER_LANGS: frozenset[str] = frozenset(_PARSERS)
 
 # The lanes cut on their symbol spans and bound by their reference sites (`lane_units`):
 # those without a grammar, and Ruby, which stays out of the stamped chunker and edge walker
@@ -606,3 +610,11 @@ def _statement_records_on() -> bool:
     from server.settings import settings
 
     return bool(settings.code_sql_statement_records)
+
+
+def fast_tier_langs() -> frozenset[str]:
+    """The languages `code.coverage` reports at the `fast` tier: `FAST_TIER_LANGS`, and SQL
+    while statement records are on."""
+    if _statement_records_on():
+        return FAST_TIER_LANGS | {SQL_LANG}
+    return FAST_TIER_LANGS

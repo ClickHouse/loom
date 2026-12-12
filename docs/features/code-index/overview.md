@@ -155,6 +155,7 @@ still gets file-level impact.
 | Markdown and docs (`.md`, `.mdc`, `.mdx`, `.rst`, `.html`, `.htm`)                     | sections (`.md` only) | relative links, backticked names as `reads` to the code                       | —                 |
 | SQL (`.sql`)                                                                           | with a switch         | table references, with statement records on                                   | —                 |
 | Host files (Dockerfile, Makefile, Jenkinsfile, CI YAML)                                | with a switch         | invoked scripts                                                               | —                 |
+| Other source languages (C#, PHP, Kotlin, Swift, Scala, Dart, Elixir, Zig, Clojure, …)  | no                    | text search only: chunked for search and grep                                 | —                 |
 | Config, CSS and other text files                                                       | no                    | none; chunked for search and grep only                                        | —                 |
 
 Switches (all need a `loom code backfill --paths-file` of the affected tree when turned
@@ -168,8 +169,18 @@ on for an existing namespace):
 | `LOOM_CODE_HOST_ISLANDS`          | off     | Dockerfile, Makefile, Jenkinsfile and CI YAML jobs become symbols |
 
 `code.coverage` reports what one namespace holds per language and tier. Read it before
-trusting callers or impact for a language. Adding a language:
-[adding language support](../../development/adding-language-support.md).
+trusting callers or impact for a language. Each language row carries `tier`: `compiler`,
+`fast` or `text_search_only`. `text_languages` names the source languages present only as
+text (`lang_text.TEXT_SOURCE_LANGUAGES` lists them): search and grep find them, and no
+symbol or caller does. A language read as text before this build parsed it is listed as
+"(not re-read yet)", and its `next_step` is the command that re-reads it. Adding a
+language: [adding language support](../../development/adding-language-support.md).
+
+**After upgrading** to a build with a new language lane, files indexed before the lane
+existed stay text until re-read. Run
+`loom code backfill --org <org> --namespace <ns> --languages <lane>` once per namespace
+(an operator command, [code index operations](../../operations/code-index-operations.md));
+`code.coverage` names each language not re-read yet.
 
 ## How an agent uses it
 

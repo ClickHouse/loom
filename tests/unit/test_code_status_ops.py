@@ -91,6 +91,7 @@ class _FakeRepo:
                     "last_at": "2026-09-08 22:52:55",
                 },
             ],
+            "text_exts": [],
             "chunks": [
                 {
                     "lang": "cpp",
@@ -597,6 +598,8 @@ async def test_coverage_groups_by_language_and_tier_with_timestamps(
     py = by["python"]
     assert py.files_errored == 1 and py.symbols_scip == 19127 and py.symbols_treesitter == 0
     assert by[""].chunks == 66  # rows whose file is outside code_files
+    assert [row.tier for row in out.languages] == ["compiler", "compiler", ""]
+    assert out.text_languages == []
     assert {t.tier: t.edges for t in out.tiers} == {"treesitter": 206365, "scip": 1226159}
     assert out.pr_history_to == "2026-08-24 06:37:26" and out.pr_history_enabled is False
     assert out.summaries_last_at == ""  # epoch == unknown
@@ -604,6 +607,134 @@ async def test_coverage_groups_by_language_and_tier_with_timestamps(
     assert out.gaps is not None
     assert out.gaps.functions_uncalled == 66788 and out.gaps.uncalled_share == 0.5449
     assert out.gaps.untested_share == 0.546 and out.gaps.no_symbols_share == 0.1285
+
+
+async def _coverage_with(monkeypatch: pytest.MonkeyPatch, **cov: Any) -> Any:
+    """`code.coverage` of the fake namespace whose published lists `cov` replaces."""
+    from server.code.api.models_status import CodeCoverageInput
+
+    class _Tree(_FakeRepo):
+        async def coverage(self, org: str, ns: str) -> dict[str, Any]:
+            return {**await _FakeRepo.coverage(self, org, ns), **cov}
+
+    monkeypatch.setattr(index_status, "CodeRepo", _Tree)
+    index_status.reset_repo_status_cache()
+    return await index_status.handle_code_coverage(CodeCoverageInput())
+
+
+def _files(*langs: str) -> list[dict[str, Any]]:
+    return [
+        {"lang": lang, "files": 10 - i, "errored": 0, "first_at": "", "last_at": ""}
+        for i, lang in enumerate(langs)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_coverage_names_each_language_tier(monkeypatch: pytest.MonkeyPatch) -> None:
+    lists = {
+        "files": _files("cpp", "python", "sql", "config", "text"),
+        "chunks": [{"lang": "", "chunks": 66, "embedded": 0, "described": 0, "last_at": ""}],
+        "symbols": [
+            {"lang": "cpp", "tier": "scip", "symbols": 9, "last_at": ""},
+            {"lang": "python", "tier": "treesitter", "symbols": 5, "last_at": ""},
+        ],
+    }
+    monkeypatch.setattr(settings, "code_sql_statement_records", False)
+    out = await _coverage_with(monkeypatch, **lists)
+    assert {row.lang: row.tier for row in out.languages} == {
+        "cpp": "compiler",  # compiler-tier symbols present
+        "python": "fast",  # a parser reads it, no compiler tier
+        "sql": "text_search_only",  # line windows while statement records are off
+        "config": "text_search_only",  # chunked for search and grep only
+        "text": "text_search_only",
+        "": "",  # chunks outside code_files
+    }
+    # statement records on: `parse_sql` reads each statement as a symbol
+    monkeypatch.setattr(settings, "code_sql_statement_records", True)
+    out = await _coverage_with(monkeypatch, **lists)
+    assert {row.lang: row.tier for row in out.languages}["sql"] == "fast"
+
+
+@pytest.mark.asyncio
+async def test_coverage_lists_text_languages_by_display_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    out = await _coverage_with(
+        monkeypatch,
+        text_exts=[
+            {"ext": ".txt", "files": 9},  # no language: not listed
+            {"ext": ".dart", "files": 4},
+            {"ext": ".ex", "files": 3},
+            {"ext": ".exs", "files": 2},
+        ],
+    )
+    assert [t.model_dump() for t in out.text_languages] == [
+        {
+            "name": "Elixir",
+            "extensions": [".ex", ".exs"],
+            "files": 5,
+            "tier": "text_search_only",
+            "next_step": "",
+        },
+        {
+            "name": "Dart",
+            "extensions": [".dart"],
+            "files": 4,
+            "tier": "text_search_only",
+            "next_step": "",
+        },
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_lane_language_s_text_rows_are_named_not_re_read_yet_once_it_parses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app.index import ingest_parse
+
+    text_exts = [{"ext": ".cs", "files": 7}, {"ext": ".scala", "files": 2}]
+    # this build has no C# lane: the files are a text-only language like any other
+    out = await _coverage_with(monkeypatch, text_exts=text_exts)
+    assert [(t.name, t.files, t.next_step) for t in out.text_languages] == [
+        ("C#", 7, ""),
+        ("Scala", 2, ""),
+    ]
+    # a build with the lane: these rows predate it, and the step re-reads them
+    monkeypatch.setattr(ingest_parse, "FAST_TIER_LANGS", ingest_parse.FAST_TIER_LANGS | {"csharp"})
+    out = await _coverage_with(monkeypatch, text_exts=text_exts)
+    csharp, scala = out.text_languages
+    assert (csharp.name, csharp.extensions, csharp.files) == ("C# (not re-read yet)", [".cs"], 7)
+    assert csharp.next_step == (
+        "loom code backfill --org clickhouse --namespace code-clickhouse --languages csharp"
+    )
+    assert (scala.name, scala.next_step) == ("Scala", "")
+
+
+@pytest.mark.asyncio
+async def test_published_row_without_text_exts_is_recomputed() -> None:
+    """A row an older build published lacks `text_exts`: it is stale, so the reader computes
+    once and publishes a row that carries them."""
+    published: list[str] = []
+
+    class _Repo(_FakeRepo):
+        async def set_state(
+            self, org: str, ns: str, key: str, value: str, detail: str = ""
+        ) -> None:
+            published.append(value)
+
+    repo = _Repo()
+    state = dict(_STATE)
+    fp = cr.counts_fingerprint(state)
+    cov = await repo.coverage("o", "n")
+    row = {"value": json.dumps({"cov": cov, "gaps": {}}), "detail": fp}
+    assert cr.parse_shared_coverage(row, fp) is not None
+    del cov["text_exts"]
+    old = {"value": json.dumps({"cov": cov, "gaps": {}}), "detail": fp}
+    assert cr.parse_shared_coverage(old, fp) is None
+    state["coverage"] = old
+    got, _ = await index_status._coverage_cached(repo, "o", "n", state)
+    assert got["text_exts"] == [] and len(published) == 1
+    assert cr.parse_shared_coverage({"value": published[0], "detail": fp}, fp) is not None
 
 
 def test_gaps_from_counts_handles_empty_namespace() -> None:

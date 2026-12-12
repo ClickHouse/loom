@@ -236,6 +236,7 @@
             "limit",
             "commit",
             "paths_file",
+            "languages",
             "concurrency",
             "workers",
             "edges_second_pass",
@@ -417,6 +418,21 @@
            "required": false,
            "help": "repair mode: re-ingest ONLY these repo-relative paths (one per line) at the branch tip; leaves the git_head watermark and cursor untouched",
            "metavar": null
+          },
+          {
+           "option_strings": [
+            "--languages"
+           ],
+           "dest": "languages",
+           "action": "_StoreAction",
+           "default": [],
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "server.cli.code_backfill:lane_languages",
+           "required": false,
+           "help": "repair mode over the files of these languages at the branch tip (csharp, php, kotlin, swift): re-reads rows indexed as text before this build parsed them, then runs the edge second pass over them; leaves the git_head watermark and cursor untouched. Not with --paths-file or --limit; exit 2 for a language this build has no parser for",
+           "metavar": "LANG[,LANG]"
           },
           {
            "option_strings": [

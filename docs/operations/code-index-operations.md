@@ -334,8 +334,8 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   the embed phase's queue. The embed phase copies vectors from `embed_reuse_from` as an
   inline embed does, and reports them as `reused`. `--commit <sha>` pins
   the tree (and implies `--no-fetch`); `--concurrency N` parallelises files; `--limit N`
-  indexes a sample. A run of the whole tree (no `--paths-file`, `--limit` or
-  `--embedding-model-suffix`) also tombstones the rows of indexed files that its commit
+  indexes a sample. A run of the whole tree (no `--paths-file`, `--languages`, `--limit`
+  or `--embedding-model-suffix`) also tombstones the rows of indexed files that its commit
   does not have, once its index phase has ended and before the edge pass and the
   watermark, and keeps a file outside the entry's `path_prefixes` that the commit has.
 - With a local embedding model, `--embed` embeds one text per inference, each inference
@@ -359,7 +359,7 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   nothing more is handed out. A worker resolves names and imports against what it last
   read of the index, so during the index phase it misses what the other workers are
   writing; each worker reads the index again at the sources and at the edge pass, and
-  such a run owes the edge pass whatever the flags say (`--paths-file` and
+  such a run owes the edge pass whatever the flags say (repairs and
   `--no-edges-second-pass` runs included), so the pass binds them against the finished
   index. One difference remains: a Python call or base class that resolves through
   another file's inherited members reads the `inherits` edges the pass has rewritten so
@@ -1521,6 +1521,20 @@ docker exec loom-workers loom code backfill --namespace "$NS" --commit "$HEAD" -
 watermark alone. Files whose content is unchanged keep their chunks and embeddings;
 symbols, facets and edges are re-derived. Add `--edges-second-pass` when many files gained
 symbols at once.
+
+**After upgrading to a build with a new language lane**, the files of that language
+indexed before it are still text rows. `--languages LANG[,LANG]` (`csharp`, `php`,
+`kotlin`, `swift`) is repair mode over every file of those languages at the tip, listed
+from the commit, with the edge second pass over them (`--no-edges-second-pass` declines
+it). Run it once per namespace:
+
+```bash
+docker exec loom-workers loom code backfill --namespace "$NS" --languages csharp
+```
+
+`code.coverage` lists such a language as "(not re-read yet)" in `text_languages` until
+then. A language this build has no lane for exits 2, and the flag is not taken with
+`--paths-file` or `--limit`.
 
 The optional lanes are switched by settings; after turning one on, run the repair over
 the matching paths:

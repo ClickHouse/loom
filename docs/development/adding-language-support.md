@@ -73,6 +73,8 @@ _PARSERS = {
 
 and add the extension to `LANG_BY_EXTENSION` (`".rs": "rust"`). The wrapper imports the lane lazily, so an optional grammar stays optional. A new tree-sitter grammar also goes in `bounded_parse._LOADERS`, which every parse runs through first.
 
+Joining `_PARSERS` puts the language in `ingest_parse.FAST_TIER_LANGS`, so `code.coverage` reports it at the `fast` tier. An extension the index read as text leaves `lang_text.TEXT_SOURCE_LANGUAGES` (`tests/unit/test_lang_text.py` checks that no parser claims one of its extensions).
+
 ## 3. Test the lane
 
 - **A lane test**, `tests/unit/test_code_lang_<lang>.py`, parses small inline sources and asserts names, kinds, spans, includes and edges. Skip when the grammar is absent: `pytest.importorskip("tree_sitter_rust")`. `test_code_lang_rust.py` and `test_code_lang_typescript.py` are the models.
@@ -100,6 +102,8 @@ loom code backfill --org <org> --namespace <code-namespace> --paths-file rust-pa
 ```
 
 `--paths-file` re-ingests only those repo-relative paths at the branch tip and leaves the watermark alone. Run it where the server's `.env` and the repository mirrors are, such as the workers container ([code index operations](../operations/code-index-operations.md)).
+
+A lane listed in `lang_text.LANE_EXTENSIONS` needs no path list: `loom code backfill --languages <lane>` re-reads every file of its extensions at the tip and runs the edge second pass over them, and until it runs `code.coverage` names the language "(not re-read yet)" with that command as its `next_step`.
 
 > **Warning:** if a change must touch a stamped module (a `chunker.py` fix, a `treesitter.py` extension), say so in the PR. Every deployment that takes it re-derives the moved stages for every file of the affected families in every namespace. A `chunker.py` change moves only `chunk`; an `edges_treesitter.py` change moves `edge`, `chunk` and `guard`; a parser change moves every stage.
 

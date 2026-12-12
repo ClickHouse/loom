@@ -28,6 +28,7 @@ from server.code.api.models_status import (
     CodeRecentCommitRow,
     CodeRecentCommitsInput,
     CodeRecentCommitsOutput,
+    CodeTextLanguage,
     CodeTierCoverage,
     CodeTierHealth,
     CodeWorkerStatus,
@@ -36,6 +37,7 @@ from server.code.app.common import require_code_intel, resolve_code_identity
 from server.code.app.index.ingest_stats import shown_index_error
 from server.code.app.spans import set_code_span_attributes
 from server.code.domain.event_coverage import coverage_cause, coverage_for
+from server.code.domain.extract.lang_text import LANE_EXTENSIONS, TEXT_SOURCE_LANGUAGES
 from server.code.domain.index import repo_documents
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.state import IndexState, shown_detail
@@ -1130,6 +1132,43 @@ async def _coverage_cached(
     return cov, gap_counts
 
 
+def _language_tier(row: CodeLanguageCoverage, fast_langs: frozenset[str]) -> str:
+    """How far the index reads the language of `row`: `compiler` once it holds compiler-tier
+    symbols, `fast` when this build parses it (`fast_langs`), `text_search_only` otherwise,
+    and '' for the row of chunks outside code_files."""
+    if row.symbols_scip:
+        return "compiler"
+    if row.lang in fast_langs:
+        return "fast"
+    return "text_search_only" if row.lang else ""
+
+
+def _text_languages(
+    text_exts: list[dict[str, Any]], fast_langs: frozenset[str], org: str, ns: str
+) -> list[CodeTextLanguage]:
+    """The source languages `org`/`ns` holds only as text, from the published text rows per
+    extension, most files first. A lane this build parses (`fast_langs`) names its rows from
+    before the lane "(not re-read yet)", with the command that re-reads them; an extension
+    that names no source language is not listed."""
+    by_name: dict[str, CodeTextLanguage] = {}
+    for r in text_exts:
+        ext = str(r.get("ext") or "")
+        lane = LANE_EXTENSIONS.get(ext)
+        if lane and lane[0] in fast_langs:
+            name = f"{lane[1]} (not re-read yet)"
+            next_step = f"loom code backfill --org {org} --namespace {ns} --languages {lane[0]}"
+        elif ext in TEXT_SOURCE_LANGUAGES:
+            name, next_step = TEXT_SOURCE_LANGUAGES[ext], ""
+        else:
+            continue
+        t = by_name.setdefault(
+            name, CodeTextLanguage(name=name, extensions=[], next_step=next_step)
+        )
+        t.extensions.append(ext)
+        t.files += int(r.get("files") or 0)
+    return sorted(by_name.values(), key=lambda t: (-t.files, t.name))
+
+
 async def handle_code_coverage(input: CodeCoverageInput) -> CodeCoverageOutput:
     """Report how much of a repository the index covers at its head: per language, per tier, and the
     gaps."""
@@ -1172,6 +1211,11 @@ async def handle_code_coverage(input: CodeCoverageInput) -> CodeCoverageOutput:
         else:
             row.symbols_treesitter, row.symbols_treesitter_last_at = n, at
 
+    from server.code.app.index.ingest_parse import fast_tier_langs
+
+    fast_langs = fast_tier_langs()
+    for row in langs.values():
+        row.tier = _language_tier(row, fast_langs)
     misc = cov["misc"]
     set_code_span_attributes(
         results=len(langs),
@@ -1183,6 +1227,7 @@ async def handle_code_coverage(input: CodeCoverageInput) -> CodeCoverageOutput:
         namespace=ns,
         as_of_commit=head,
         languages=sorted(langs.values(), key=lambda x: (-x.files, x.lang)),
+        text_languages=_text_languages(cov["text_exts"], fast_langs, org, ns),
         gaps=gaps,
         tiers=[
             CodeTierCoverage(
