@@ -1622,7 +1622,10 @@ its value.
 never `unsafe-inline`, and whose `frame-src 'none'` allows no frame. It also carries
 `Cross-Origin-Opener-Policy: same-origin`: a page of another origin that opened the
 dashboard keeps no handle on its window, so it cannot navigate it to a sign-in link of its
-own. An uploaded document is attacker-chosen bytes under an attacker-chosen type, so
+own. The dashboard page under `/worker-connect/` sends `Referrer-Policy: no-referrer`,
+because [its address carries a code](mcp-source-worker-boundary.md#a-persons-own-authorization),
+and it posts only with `fetch`, which keeps its `Origin`. An uploaded document is
+attacker-chosen bytes under an attacker-chosen type, so
 `knowledge.download` previews inline only plain text (text, Markdown, CSV and JSON, all
 served as `text/plain`) and PNG, JPEG, GIF and WebP whose bytes match their type; anything
 else (HTML, SVG, XML, PDF, unknown, mismatched) is an `application/octet-stream`

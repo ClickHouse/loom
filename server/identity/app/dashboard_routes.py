@@ -216,16 +216,19 @@ async def _page(request: Request) -> Response:
         html = boot_snippet + html
     # no-store: the HTML references content-hashed assets that rotate per
     # build; a cached HTML would point at a bundle hash that no longer exists.
-    return HTMLResponse(
-        content=html,
-        headers={
-            "Cache-Control": "no-store",
-            "Content-Security-Policy": dashboard_csp(nonce),
-            # No other origin's window keeps a handle on the dashboard's: a page that opened
-            # it cannot navigate it to a sign-in link of its own choosing.
-            "Cross-Origin-Opener-Policy": "same-origin",
-        },
-    )
+    headers = {
+        "Cache-Control": "no-store",
+        "Content-Security-Policy": dashboard_csp(nonce),
+        # No other origin's window keeps a handle on the dashboard's: a page that opened
+        # it cannot navigate it to a sign-in link of its own choosing.
+        "Cross-Origin-Opener-Policy": "same-origin",
+    }
+    path = request.url.path
+    if path == "/worker-connect" or path.startswith("/worker-connect/"):
+        # The address holds an authorization code until the page's script takes it out, and
+        # the browser asks for the bundle before that script runs.
+        headers["Referrer-Policy"] = "no-referrer"
+    return HTMLResponse(content=html, headers=headers)
 
 
 class _BundleAssets(StaticFiles):
