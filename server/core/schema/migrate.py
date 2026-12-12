@@ -74,6 +74,7 @@ from server.core.schema.migrate_lease import (
 from server.core.schema.migrate_mutations import FileMutations
 from server.core.schema.prechecks import PRECHECKS
 from server.core.schema.replicated_mergetree import (
+    LedgerEngineError,
     ledger_uses_replicated_mergetree,
     replicated_mergetree_rewrite,
 )
@@ -606,6 +607,13 @@ def definer_rewrite(stmt: str) -> str:
     return _DEFINER_RE.sub("DEFINER = CURRENT_USER", stmt)
 
 
+def _rewrite_ddl(stmt: str, *, replicated: bool, dims: bool) -> str:
+    stmt = definer_rewrite(stmt)
+    if replicated:
+        stmt = replicated_mergetree_rewrite(stmt)
+    return dimensions_rewrite(stmt) if dims else stmt
+
+
 def _apply_file(
     ch: Client,
     path: Path,
@@ -666,11 +674,7 @@ def _apply_file(
             width = codec_dim or _configured_vector_width()
             stmt = vector_index_ddl.rewrite_statement(stmt, width)
             print(f"    ~ vector index declared for {width}-wide vectors")
-        stmt = definer_rewrite(stmt)
-        if replicated:
-            stmt = replicated_mergetree_rewrite(stmt)
-        if dims:
-            stmt = dimensions_rewrite(stmt)
+        stmt = _rewrite_ddl(stmt, replicated=replicated, dims=dims)
         table = polled_table(stmt) if mutations is not None else None
         settings = _stmt_experimental_settings(stmt) or {}
         settings.update(_consistency_settings(stmt))
@@ -945,8 +949,10 @@ def _apply_pending(
     return 0
 
 
-def _migration_uses_replicated_mergetree(ch: Client, configured: bool | None) -> bool:
-    replicated = ledger_uses_replicated_mergetree(ch, configured)
+def _migration_uses_replicated_mergetree(ch: Client) -> bool:
+    from server.settings import settings
+
+    replicated = ledger_uses_replicated_mergetree(ch, settings.ch_replicated_mergetree)
     if replicated:
         preflight.require_replicated_databases(ch)
     return replicated
@@ -956,8 +962,6 @@ def _apply_under_lease(ch: Client, files: list[Path], to_apply: list[Path]) -> i
     """The non-dry apply path: take the lease, re-read the ledger under it —
     a sibling container may have applied the same files while this process
     waited — then apply what is still pending and release."""
-    from server.settings import settings
-
     lease = _acquire_lease(ch)
     if lease.outcome == "timeout":
         print(
@@ -970,9 +974,9 @@ def _apply_under_lease(ch: Client, files: list[Path], to_apply: list[Path]) -> i
     try:
         # A sibling may have created the ledger while we waited for the lease.
         try:
-            replicated = _migration_uses_replicated_mergetree(ch, settings.ch_replicated_mergetree)
-        except (ValueError, preflight.PreflightError) as e:
-            print(f"  ✗ {e}", file=sys.stderr)
+            replicated = _migration_uses_replicated_mergetree(ch)
+        except (LedgerEngineError, preflight.PreflightError) as e:
+            print("  ✗", e.reason, file=sys.stderr)
             return 1
         applied = applied_migrations(ch)
         if lease.held:
@@ -1070,8 +1074,6 @@ def main(
     """The `loom migrate` command. `check_server=False` for the server's boot,
     which ran the ClickHouse preflight before its first connect. `fence` runs the
     apply of pending files (`loom migrate`'s provider fence; a boot fences before)."""
-    from server.settings import settings
-
     global FAILED_MIGRATION
     FAILED_MIGRATION = ""
     args = _parser().parse_args(argv)
@@ -1127,9 +1129,9 @@ def main(
     if not to_apply:
         if not args.dry_run:
             try:
-                _migration_uses_replicated_mergetree(ch, settings.ch_replicated_mergetree)
-            except (ValueError, preflight.PreflightError) as e:
-                print(f"  ✗ {e}", file=sys.stderr)
+                _migration_uses_replicated_mergetree(ch)
+            except (LedgerEngineError, preflight.PreflightError) as e:
+                print("  ✗", e.reason, file=sys.stderr)
                 return 1
         print(f"  ✓ no pending migrations ({len(applied)} already applied)")
         return 0 if (report.clean or not args.strict or not args.dry_run) else 1

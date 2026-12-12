@@ -18,7 +18,7 @@ from server.core.ch_names import SCHEMA, TELEMETRY, NamedClient, quote, telemetr
 from server.core.ch_names import database as database_name
 from server.core.paths import MIGRATIONS_DIR
 from server.core.schema.migrate_lease import RUNNER_TABLES
-from server.core.schema.replicated_mergetree import resolve_replicated_mergetree
+from server.core.schema.replicated_mergetree import LedgerEngineError, resolve_replicated_mergetree
 
 if TYPE_CHECKING:
     from clickhouse_connect.driver.client import Client
@@ -389,8 +389,8 @@ def _check_ledger_setting(ch: Client, configured: bool) -> None:
     ).result_rows
     try:
         resolve_replicated_mergetree(rows[0][0] if rows else None, configured)
-    except ValueError as e:
-        raise PreflightError(str(e)) from e
+    except LedgerEngineError as e:
+        raise PreflightError(e.reason) from e
 
 
 def require_replicated_databases(ch: Client) -> None:
@@ -418,6 +418,29 @@ def _cannot_create(user: str) -> PreflightError:
         "an admin has to run Loom's setup SQL",
         needs_admin=True,
     )
+
+
+def _handle_missing_database(
+    ch: Client, user: str, *, migrates: bool, create_database: bool
+) -> None:
+    if not migrates:
+        raise PreflightError(
+            f"{user!r} cannot see a database {quote(database_name())} (missing, or no grant on it)",
+            needs_admin=True,
+        )
+    if create_database:
+        try:
+            ch.command(f"CREATE DATABASE IF NOT EXISTS {quote(database_name())}")
+        except Exception as e:
+            if error_code(e) == ACCESS_DENIED:
+                raise _cannot_create(user) from None
+            # Another process or replica may have created it meanwhile
+            # (Cloud answers UNFINISHED, 341): only a still-missing one fails.
+            if not _database_count(ch):
+                raise
+    # The doctor creates nothing; it only says whether boot could.
+    elif str(ch.command(f"CHECK GRANT CREATE DATABASE ON {quote(database_name())}.*")) != "1":
+        raise _cannot_create(user)
 
 
 def check(
@@ -456,25 +479,7 @@ def check(
             _check_ledger_setting(ch, settings.ch_replicated_mergetree)
         require_replicated_databases(ch)
     elif not database:
-        if not migrates:
-            raise PreflightError(
-                f"{user!r} cannot see a database {quote(database_name())} "
-                "(missing, or no grant on it)",
-                needs_admin=True,
-            )
-        if create_database:
-            try:
-                ch.command(f"CREATE DATABASE IF NOT EXISTS {quote(database_name())}")
-            except Exception as e:
-                if error_code(e) == ACCESS_DENIED:
-                    raise _cannot_create(user) from None
-                # Another process or replica may have created it meanwhile
-                # (Cloud answers UNFINISHED, 341): only a still-missing one fails.
-                if not _database_count(ch):
-                    raise
-        # The doctor creates nothing; it only says whether boot could.
-        elif str(ch.command(f"CHECK GRANT CREATE DATABASE ON {quote(database_name())}.*")) != "1":
-            raise _cannot_create(user)
+        _handle_missing_database(ch, user, migrates=migrates, create_database=create_database)
 
     # Strict even with nothing pending: the running server uses them too.
     _require(ch, user, GRANTS[need])

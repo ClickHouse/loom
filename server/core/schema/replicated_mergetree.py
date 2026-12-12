@@ -19,6 +19,14 @@ LEDGER_ENGINE_SQL = (
 )
 
 
+class LedgerEngineError(ValueError):
+    """A ledger layout problem the operator can correct."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
 def resolve_replicated_mergetree(engine: str | None, configured: bool | None) -> bool:
     """Choose the MergeTree layout from the migrations ledger and deployment setting."""
     if engine is None:
@@ -29,10 +37,10 @@ def resolve_replicated_mergetree(engine: str | None, configured: bool | None) ->
     elif engine in ("ReplacingMergeTree", "SharedReplacingMergeTree"):
         replicated = False
     else:
-        raise ValueError(f"Unexpected engine for _migrations: {engine}")
+        raise LedgerEngineError(f"Unexpected engine for _migrations: {engine}")
 
     if configured is not None and configured != replicated:
-        raise ValueError(
+        raise LedgerEngineError(
             f"LOOM_CH_REPLICATED_MERGETREE={configured} conflicts with "
             f"the existing _migrations engine {engine}"
         )
