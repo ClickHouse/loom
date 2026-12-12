@@ -466,11 +466,13 @@ def _update_embedding_row(
     )
 
 
-def _recheck_columns(input: Any, existing: MemoryRow, pipeline: bool) -> dict[str, Any]:
-    """The revision's recheck columns: a caller's new value confirms the row, a tags-only
-    rewrite and a pipeline's revision (nobody looked at the fact) do not."""
+def _time_columns(input: Any, existing: MemoryRow, pipeline: bool) -> dict[str, Any]:
+    """The revision's expiry and recheck columns: `revive` drops the expiry; a caller's new
+    value confirms the recheck time, a tags-only rewrite and a pipeline's revision (nobody
+    looked at the fact) do not."""
     confirmed = input.value is not None and not pipeline
-    return recheck.next_columns(existing, input, confirmed=confirmed, now=naive_utc_now())
+    columns = recheck.next_columns(existing, input, confirmed=confirmed, now=naive_utc_now())
+    return {**columns, "expires_at": None} if input.revive else columns
 
 
 def _refuse_blind_revival(input: Any, existing: MemoryRow) -> None:
@@ -1223,8 +1225,7 @@ async def _write_revision(
         concepts=new_concepts,
         sensitivity=sensitivity,
         **({} if entities is None else {"entities": stored_entities(entities, declared=declared)}),
-        **({"expires_at": None} if input.revive else {}),
-        **_recheck_columns(input, existing, pipeline),
+        **_time_columns(input, existing, pipeline),
         **({} if files is None else {"files": list(files)}),
         **({"confidence": float(new_confidence)} if new_confidence is not None else {}),
         # A new value is not the redacted one, nor the one a rejection's reason was about.

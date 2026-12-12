@@ -266,13 +266,15 @@ def test_a_revision_confirms_only_a_callers_new_value(monkeypatch: pytest.Monkey
     moved = _columns(_NOW + timedelta(days=7), _WEEK)
     kept = _columns(_NOW - timedelta(days=1), _WEEK)
     by_id = MemoryUpdateByIdInput(org="o", memory_id=row.memory_id, value="new")
-    assert mu._recheck_columns(by_id, row, pipeline=False) == moved
+    assert mu._time_columns(by_id, row, pipeline=False) == moved
     # nobody looked at the fact: a pipeline's rewrite and a tags-only edit move nothing
-    assert mu._recheck_columns(by_id, row, pipeline=True) == kept
+    assert mu._time_columns(by_id, row, pipeline=True) == kept
     tags_only = MemoryUpdateByIdInput(org="o", memory_id=row.memory_id, tags=["x"])
-    assert mu._recheck_columns(tags_only, row, pipeline=False) == kept
+    assert mu._time_columns(tags_only, row, pipeline=False) == kept
     cleared = MemoryUpdateByIdInput(org="o", memory_id=row.memory_id, clear_recheck=True)
-    assert mu._recheck_columns(cleared, row, pipeline=False) == _columns(None)
+    assert mu._time_columns(cleared, row, pipeline=False) == _columns(None)
+    revived = by_id.model_copy(update={"revive": True})
+    assert mu._time_columns(revived, row, pipeline=False) == {**moved, "expires_at": None}
 
 
 # ---------------- memory.verify ----------------
