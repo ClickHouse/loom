@@ -278,6 +278,7 @@ These prove the scorers, not Loom. They exit non-zero when a self-check fails.
 | `make bench-capture-precision`            | `capture_precision.py`, three repeats, real LLM provider             | `/tmp/loom_capture_precision_<ts>.csv` (one row per item per repeat); the rates on stdout            | a threshold or `must_pass` miss                  |
 | `make bench-quick`                        | `longmemeval.py --limit 30 --shuffle --answer-judge --concurrency 1` | `/tmp/bench_quick_<ts>.csv`; per-category recall@30 and judged accuracy on stdout                    | a harness fails                                  |
 | `make bench-quick LIMIT=100`              | a tighter interval                                                   | as above                                                                                             |                                                  |
+| `bench/web_cpu_per_op.py`                 | each op's main-thread CPU, then a mix at 1, 2 and 4 processes        | a JSON report on stdout and in `--out`                                                               | a p99 over its budget, or an exponent under 0.95 |
 
 A direct `quality.py` run does not gate (`--min-recall` defaults to 0); the Makefile sets
 the floor.
@@ -724,6 +725,53 @@ make bench OP=memory.search C=5 D=60                  # point --namespace at one
 `memory.set` and `knowledge.add` load runs write into a fresh `bench-…` namespace and leave
 the rows. `scripts/ops/benchmark.py` records the base URL, build commit, schema version
 and assigned traffic class; exit 0 means at least one call succeeded.
+
+### Web CPU a call
+
+A web process's main thread runs its event loop, so the CPU one call takes there sets how
+many processes a deployment needs and how long that call holds the loop from the others.
+`bench/web_cpu_per_op.py` is the release check of that CPU: run it on each release's build,
+once on ClickHouse alone and once under the Postgres authority. It starts this checkout's
+web tier itself (`scripts/serve.sh` with background workers off, on `--port`) and one
+process that runs the background workers on the next port, against the stores the
+environment names, so export the server's environment first, with the fake providers:
+
+```bash
+export LOOM_EMBEDDING_MODEL=fake-ngram-3072 LOOM_EMBEDDING_DIM=3072 LOOM_LLM_PROVIDER=fake
+PYTHONPATH=$PWD .venv/bin/python bench/web_cpu_per_op.py --out /tmp/web_cpu.json
+LOOM_STORAGE_AUTHORITY=postgres LOOM_PG_DSN=postgresql://... \
+  PYTHONPATH=$PWD .venv/bin/python bench/web_cpu_per_op.py --out /tmp/web_cpu_pg.json
+```
+
+At one web process it sends 300 calls (`--calls`) of each op one at a time. A call's
+main-thread CPU is the time the process's main thread ran from that call's send to the next
+one's (`/proc/<pid>/task/<pid>/schedstat`), less the thread's idle rate. The p99 of each op
+must stay inside its budget:
+
+| Call                            | Main-thread CPU p99 |
+| ------------------------------- | ------------------- |
+| `memory.search`                 | 50 ms               |
+| `memory.get` of a stored key    | 12 ms               |
+| `memory.set` of a new key       | 60 ms               |
+| `memory.set` that revises a key | 60 ms               |
+
+Then it sends a mix (get 0.4, set 0.2, search 0.4) at 1, 2 and 4 web processes for 30
+seconds each (`--seconds`), open loop at 9 requests a second a process (`--rate`), which
+holds a process about a third busy: each request leaves on time, whatever the earlier ones
+are doing, so processes that slow each other finish late and answer fewer a second.
+Throughput must keep up: the least-squares slope of ln(answers a second) over ln(processes)
+is at least 0.95. The web processes' CPU a request at each count, in the report, should stay
+flat.
+
+It exits 1 when a p99 passes its budget or the slope is below 0.95, and 2 when a server did
+not start or a measured call was not answered 200, since a rate-limited or failed call makes
+the run no verdict. The JSON report also holds CPU a call over all the web processes
+(utime+stime from `/proc/<pid>/stat`, less their idle rate), latency, the build commit and
+the host's load: a host whose 1-minute load reaches its cores measures the host. The run
+writes into fresh `cpu-<run>-<n>` namespaces of `--org` and leaves the rows, so point it at
+stores of your own. With `LOOM_AUTH_REQUIRED=true`, `--token` (default `LOOM_API_KEY`) must
+be a writer on `--org`'s namespaces, minted without `--traffic-class bench`: the bench
+class's half-size rate buckets refuse the mix sooner.
 
 ### Source worker copy capacity
 
