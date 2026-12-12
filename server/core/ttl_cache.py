@@ -64,6 +64,8 @@ CACHE_NAMES = frozenset(
         "code.barrels",
         "code.blame",
         "code.blame_wide",
+        "code.commit.read_bundle",
+        "code.commit.read_count",
         "code.commits_since",
         "code.conventions",
         "code.corpus_df",

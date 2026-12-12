@@ -13096,6 +13096,16 @@ fn code_read() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "code.read:trace_run_id"
     );
+    assert_eq!(
+        encoded["bundle"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "code.read:bundle"
+    );
+    assert_eq!(
+        encoded["counts"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "code.read:counts"
+    );
 }
 #[test]
 fn code_tests_for() {

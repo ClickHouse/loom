@@ -161,8 +161,17 @@ type BulkSetEntry = wire.BulkSetEntry
 // BulkSetResult is a model used by Loom operations.
 type BulkSetResult = wire.BulkSetResult
 
+// BundleBlock is a model used by Loom operations.
+type BundleBlock = wire.BundleBlock
+
+// BundleFile is a model used by Loom operations.
+type BundleFile = wire.BundleFile
+
 // BundleGetPartInput is a model used by Loom operations.
 type BundleGetPartInput = wire.BundleGetPartInput
+
+// BundleLeftOut is a model used by Loom operations.
+type BundleLeftOut = wire.BundleLeftOut
 
 // BundlePart is a model used by Loom operations.
 type BundlePart = wire.BundlePart
@@ -997,6 +1006,12 @@ type CostSummaryOutput = wire.CostSummaryOutput
 
 // CostSummaryRow is a model used by Loom operations.
 type CostSummaryRow = wire.CostSummaryRow
+
+// CountBlock is a model used by Loom operations.
+type CountBlock = wire.CountBlock
+
+// CountChild is a model used by Loom operations.
+type CountChild = wire.CountChild
 
 // Coverage is a model used by Loom operations.
 type Coverage = wire.Coverage

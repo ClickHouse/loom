@@ -1,0 +1,456 @@
+"""`code.read` with `prefix`: a scope bundle, or with `count_only` its per-directory
+token counts. Each is cached per indexed commit and graph stamp (`CommitCache`) and built
+at a stable head; `server.code.domain.bundle` plans and fits it."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import math
+from typing import Any
+
+import pydantic
+
+from server.code.api.models_common import _safe_path
+from server.code.api.models_navigation import OUTLINE_DEFAULT_KINDS
+from server.code.api.models_read import BundleBlock, CodeReadInput, CodeReadOutput, CountBlock
+from server.code.app.commit_cache import CommitCache
+from server.code.app.common import (
+    answer_args,
+    index_as_of,
+    new_trace_run_id,
+    schedule_code_trace,
+)
+from server.code.app.index import gitrepo
+from server.code.app.index.denylist import under_prefixes
+from server.code.app.index.mirrors import history_dir, present_dir
+from server.code.app.spans import code_span, set_code_span_attributes
+from server.code.app.stable_head import at_stable_head
+from server.code.domain import bundle
+from server.code.domain.bundle import Budget, FilePlan
+from server.code.domain.extract.py_notebooks import is_notebook_path
+from server.code.domain.index.graph_stamp import graph_stamp
+from server.code.domain.index.repos import repo_for_namespace
+from server.code.domain.spread import round_robin_by_file
+from server.code.domain.units import estimate_json_tokens, reply_chars
+from server.code.store.index import CodeRepo
+from server.code.store.index.symbol_rank import collapse_outline_rows
+from server.code.store.index.symbols import FUNCTION_KINDS
+from server.core.errors import LoomServerError, NotFoundError, ValidationError
+from server.core.relative_paths import without_dot_slashes
+from server.core.ttl_cache import TtlCache
+from server.observability import degradations, invocation
+from server.observability.budget_shape import note_budget_shape
+from server.settings import settings
+
+logger = logging.getLogger(__name__)
+
+_BUNDLE_L1: TtlCache[tuple[str, str, str, str], str] = TtlCache(
+    900, name="code.commit.read_bundle", maxsize=64, weigh=len, maxweight=32 << 20
+)
+_COUNT_L1: TtlCache[tuple[str, str, str, str], str] = TtlCache(
+    900, name="code.commit.read_count", maxsize=256, weigh=len, maxweight=8 << 20
+)
+BUNDLE_CACHE = CommitCache("read_bundle", version=1, l1=_BUNDLE_L1)
+COUNT_CACHE = CommitCache("read_count", version=1, l1=_COUNT_L1)
+# The caller reads at most this many ids per statement (`CodeRepo.caller_counts`).
+_FAN_IN_IDS = 800
+
+
+def normalize_prefix(prefix: str) -> str:
+    """`prefix` as the index stores paths: no leading `./` or `/`, `.` the root; a
+    ValidationError for `..`, a NUL byte or an empty segment (one trailing `/` kept)."""
+    p = prefix.strip()
+    while (q := without_dot_slashes(p).lstrip("/")) != p:
+        p = q
+    p = "" if p == "." else p
+    if p and ("\0" in p or not _safe_path(p.removesuffix("/"))):
+        raise ValidationError("prefix must be a repository-relative path")
+    return p
+
+
+def _empty_scope(prefix: str) -> NotFoundError:
+    return NotFoundError(
+        f"no indexed file under prefix '{prefix}'; "
+        f"code.files path_prefix={prefix} lists what is indexed"
+    )
+
+
+async def handle(input: CodeReadInput, org: str, ns: str, started: float) -> CodeReadOutput:
+    """A bundle (or its counts) of the indexed files under `input.prefix`."""
+    prefix = normalize_prefix(input.prefix or "")
+    count = input.count_only
+    route = "prefix_count" if count else "prefix_bundle"
+    note_budget_shape(route)
+    budget = bundle.budget_for(input.token_budget, mcp=invocation.declared("transport") == "mcp")
+    repo = CodeRepo()
+    state, as_of = await asyncio.gather(repo.all_state(org, ns), index_as_of(repo, org, ns))
+    head = str((state.get("git_head") or {}).get("value") or "")
+    if not head:
+        raise NotFoundError(f"namespace '{ns}' has no indexed commit; code.index_status says why")
+    reserve = bundle.as_of_reserve(reply_chars(as_of))
+    stamp = graph_stamp(state)
+    parts = {
+        "prefix": prefix,
+        "budget": budget.budget,
+        "fill": budget.fill,
+        "as_of": reserve,
+        "stamp": stamp,
+    }
+    reads = _Reads(repo, org, ns, prefix, budget, reserve)
+    built = False
+
+    async def build() -> dict[str, Any]:
+        nonlocal built
+        built = True
+
+        async def attempt(_head: str) -> dict[str, Any]:
+            return await (reads.counts() if count else reads.bundle())
+
+        payload, at, _kept = await at_stable_head(
+            repo, org, ns, attempt, what="reading the bundle", head=head
+        )
+        if at != head or graph_stamp(await repo.all_state(org, ns)) != stamp:
+            degradations.unkeepable()  # served, but it answers to another commit or stamp
+        return payload
+
+    cache = COUNT_CACHE if count else BUNDLE_CACHE
+    trace_run_id = new_trace_run_id()
+    payload = await cache.get_or_build(org, ns, parts, commit=head, build=build)
+    try:
+        out = CodeReadOutput(results=[], as_of=as_of, trace_run_id=trace_run_id, **payload)
+    except pydantic.ValidationError:  # a stored payload of another shape: build it again
+        out = CodeReadOutput(results=[], as_of=as_of, trace_run_id=trace_run_id, **await build())
+    _check(out, budget)
+    _trace(input, out, org, ns, prefix, budget, route, started, cached=not built)
+    return out
+
+
+def _check(out: CodeReadOutput, budget: Budget) -> None:
+    """The reply as the transport will write it: a bundle within its effective budget,
+    and over MCP every reply within its characters. A miss is a bug, never sent."""
+    dumped = out.model_dump(mode="json")
+    tokens = bundle.reply_tokens(dumped) if out.bundle is not None else 0
+    chars = reply_chars(dumped)
+    if tokens <= budget.effective and (budget.max_chars is None or chars <= budget.max_chars):
+        return
+    files = len(out.bundle.files) if out.bundle is not None else 0
+    logger.error(
+        "code.read bundle over its budget: %d tokens of %d, %d characters of %s, %d files",
+        tokens,
+        budget.effective,
+        chars,
+        budget.max_chars,
+        files,
+    )
+    raise LoomServerError("bundle exceeded its budget; reported")
+
+
+def _trace(
+    input: CodeReadInput,
+    out: CodeReadOutput,
+    org: str,
+    ns: str,
+    prefix: str,
+    budget: Budget,
+    route: str,
+    started: float,
+    *,
+    cached: bool,
+) -> None:
+    files = out.bundle.files if out.bundle is not None else []
+    tokens = (
+        out.bundle.total_tokens
+        if out.bundle is not None
+        else estimate_json_tokens(out.counts.model_dump() if out.counts else {})
+    )
+    schedule_code_trace(
+        org=org,
+        ns=ns,
+        op="code.read",
+        query="",
+        route=route,
+        returned_ids=[f.blob for f in files],
+        returned_paths=[f.path for f in files],
+        returned_scores=[],
+        top_k=len(files) or (out.counts.files if out.counts is not None else 0),
+        tokens_returned=tokens,
+        abstain=out.bundle is not None and not files,
+        retrieval_risk="low",
+        embedding_model="",
+        started_monotonic=started,
+        trace_run_id=out.trace_run_id,
+        consumer=input.consumer,
+        agent=input.agent,
+        user_id=input.user_id,
+        path_prefix=prefix,
+        args=answer_args(
+            input,
+            "token_budget",
+            "count_only",
+            budget=budget.budget,
+            fill=budget.fill,
+            cached=cached,
+        ),
+        as_of=out.as_of,
+    )
+    set_code_span_attributes(
+        route=route,
+        source="cache" if cached else "built",
+        results=len(files),
+        tokens_returned=tokens,
+        truncated=bool(out.bundle and out.bundle.left_out_count),
+        path_prefix=prefix,
+        consumer=input.consumer,
+    )
+
+
+class _Reads:
+    """One namespace's bundle or count build."""
+
+    def __init__(
+        self, repo: CodeRepo, org: str, ns: str, prefix: str, budget: Budget, as_of_reserve: int
+    ) -> None:
+        self.repo, self.org, self.ns, self.prefix = repo, org, ns, prefix
+        self.budget, self.as_of_reserve = budget, as_of_reserve
+        self.cfg = repo_for_namespace(org, ns)
+        self.indexed: tuple[str, ...] = self.cfg.path_prefixes if self.cfg is not None else ()
+
+    def skeleton(self, **block: Any) -> tuple[int, int]:
+        """(tokens, characters) of the reply without its files, left-out rows or
+        children: `block` is the bundle (`bundle=`) or counts (`counts=`) block with its
+        numbers at their widest, as_of at its reserve, the transport's allowance."""
+        dumped = CodeReadOutput(
+            results=[], as_of={}, trace_run_id=new_trace_run_id(), **block
+        ).model_dump(mode="json")
+        reserve = self.as_of_reserve
+        tokens = estimate_json_tokens(dumped) + math.ceil(reserve / 4) + bundle.TRANSPORT_ALLOWANCE
+        return tokens, reply_chars(dumped) + reserve
+
+    def _bundle_block(self, summary: str, left_out_count: int = 0) -> BundleBlock:
+        """A bundle block without files, its total at its widest."""
+        b = self.budget
+        return BundleBlock(
+            summary=summary,
+            files=[],
+            left_out_count=left_out_count,
+            total_tokens=b.effective,
+            budget=b.budget,
+            fill=b.fill,
+        )
+
+    async def counts(self) -> dict[str, Any]:
+        reserve_env, _ = self.skeleton(bundle=self._bundle_block("x" * bundle.SUMMARY_PLAN_CHARS))
+        return {"counts": (await self._count_block(reserve_env, bundle_block=None)).model_dump()}
+
+    async def _count_block(
+        self, reserve_env: int, *, bundle_block: BundleBlock | None
+    ) -> CountBlock:
+        """The counts of the scope, children fitted to the reply: to its characters over
+        MCP, and beside an empty bundle to its tokens too."""
+        b = self.budget
+        with code_span("bundle.counts"):
+            children, totals = await self.repo.prefix_token_counts(
+                self.org,
+                self.ns,
+                prefix=self.prefix,
+                base=bundle.base_dir(self.prefix),
+                indexed=self.indexed,
+                limit=bundle.CHILDREN_MAX,
+            )
+        if not children:
+            raise _empty_scope(self.prefix)
+        block = CountBlock(
+            total_tokens=totals["scope_tokens"],
+            files=totals["scope_files"],
+            children_more=totals["children_total"],
+            budget=b.budget,
+            fits=totals["scope_tokens"] + reserve_env <= b.effective,
+        )
+        tokens, chars = self.skeleton(counts=block, bundle=bundle_block)
+        shown = bundle.fit_rows(
+            children,
+            tokens=b.effective - tokens if bundle_block is not None else None,
+            chars=b.max_chars - chars if b.max_chars is not None else None,
+        )
+        return CountBlock.model_validate(
+            {
+                **block.model_dump(),
+                "children": shown,
+                "children_more": totals["children_total"] - len(shown),
+            }
+        )
+
+    async def bundle(self) -> dict[str, Any]:
+        b = self.budget
+        with code_span("bundle.files"):
+            rows, totals = await self.repo.files_under_prefix(
+                self.org,
+                self.ns,
+                prefix=self.prefix,
+                indexed=self.indexed,
+                limit=bundle.BUNDLE_MAX_FILES + 1,
+            )
+        rows = [r for r in rows if under_prefixes(self.indexed, r["path"])]
+        if not rows:
+            raise _empty_scope(self.prefix)
+        if len(rows) > bundle.BUNDLE_MAX_FILES:
+            return await self._over_max(totals["scope_files"])
+        files = [
+            FilePlan(
+                path=r["path"],
+                blob=r["blob_sha"],
+                size_bytes=r["size_bytes"],
+                loc=r["loc"],
+                readable=bool(
+                    r["chunk_count"] > 0 and r["blob_sha"] and not is_notebook_path(r["path"])
+                ),
+            )
+            for r in rows
+        ]
+        capped = await self._outlines(files)
+        counted = await self._fan_in(files)
+        git_dir = await present_dir(self.cfg)
+        scope = bundle.Scope(
+            prefix=self.prefix,
+            files=len(files),
+            tokens=sum(bundle.file_cost_estimate(f.path, f.size_bytes) for f in files),
+            expected_output=totals["expected_output_files"],
+            no_mirror=not git_dir,
+            fan_in_units=counted,
+            outline_capped=capped,
+        )
+        skeleton = self.skeleton(
+            bundle=self._bundle_block(bundle.summary_bound(scope, b, files), len(files))
+        )
+        if need := bundle.minimum_budget(b, *skeleton):
+            raise ValidationError(
+                f"token_budget {b.requested} leaves no room for a bundle of "
+                f"'{self.prefix}' beside its own fields; send at least {need}"
+            )
+        said = bundle.summary(
+            scope, b, full=len(files), outline=0, bodies=0, left=0, unread=0, first="", child=""
+        )
+        whole = self.skeleton(bundle=self._bundle_block(said))
+        # A count's `fits` reserves SUMMARY_PLAN_CHARS for this summary; the plan reserves
+        # as much, so the two agree on whether the scope is read whole.
+        padded = self.skeleton(bundle=self._bundle_block(said.ljust(bundle.SUMMARY_PLAN_CHARS)))
+        await asyncio.to_thread(bundle.plan, files, b, skeleton[0], padded[0])
+        with code_span("bundle.blobs"):
+            await self._sources(git_dir, files)
+        with code_span("bundle.exact"):
+            fitted = await asyncio.to_thread(bundle.fit, files, b, scope, skeleton, whole)
+        block = {
+            "summary": fitted.summary,
+            "files": fitted.files,
+            "left_out": fitted.left_out,
+            "left_out_count": fitted.left_out_count,
+            "total_tokens": fitted.total,
+            "budget": b.budget,
+            "fill": b.fill,
+        }
+        return {"bundle": block}
+
+    async def _over_max(self, scope_files: int) -> dict[str, Any]:
+        """A scope past BUNDLE_MAX_FILES: its counts, children fitted to the budget, and
+        an empty bundle that says to pick one."""
+        said = (
+            f"{scope_files:,} files under {self.prefix or '(root)'} "
+            f"(over {bundle.BUNDLE_MAX_FILES:,}); pick a child below and read it"
+        )
+        empty = self._bundle_block(said)
+        reserve_env, _ = self.skeleton(bundle=empty)
+        counts = await self._count_block(reserve_env, bundle_block=empty)
+        tokens = bundle.reply_tokens(
+            CodeReadOutput(
+                results=[], as_of={}, trace_run_id=new_trace_run_id(), bundle=empty, counts=counts
+            ).model_dump(mode="json")
+        ) + math.ceil(self.as_of_reserve / 4)
+        return {
+            "bundle": empty.model_copy(update={"total_tokens": tokens}).model_dump(),
+            "counts": counts.model_dump(),
+        }
+
+    async def _outlines(self, files: list[FilePlan]) -> str:
+        """Each file's outline lines and units; the first file whose outline rows were
+        capped, or ''."""
+        # Here, not at the top: the symbol package imports code.read's range reader.
+        from server.code.app.symbol.outline import outline_entry
+
+        with code_span("bundle.outlines"):
+            raw, capped = await self.repo.outline_rows_for_paths(
+                self.org, self.ns, [f.path for f in files], kinds=OUTLINE_DEFAULT_KINDS
+            )
+        for f in files:
+            rows = raw.get(f.path, [])
+            entries = [outline_entry(r) for r in collapse_outline_rows(rows)]
+            f.outline = [bundle.outline_line(e) for e in entries]
+            f.units = bundle.units_of(f.path, entries, rows, FUNCTION_KINDS)
+        return min(capped, default="")
+
+    async def _fan_in(self, files: list[FilePlan]) -> tuple[int, int]:
+        """Each unit's live call sites (`caller_counts`), for FAN_IN_UNITS_MAX units taken
+        round-robin by file; (counted, all) when that left some out, else (0, 0). A
+        failed read leaves its units at 0, noted, so the bundle is served but not kept."""
+        units = [u for f in files for u in f.units]
+        chosen = round_robin_by_file(units, lambda u: u.path)[: bundle.FAN_IN_UNITS_MAX]
+        batches: list[dict[str, str]] = [{}]
+        for u in chosen:
+            if len(batches[-1]) + len(u.ids) > _FAN_IN_IDS:
+                batches.append({})
+            batches[-1].update(dict.fromkeys(u.ids, u.key))
+        gate = asyncio.Semaphore(4)
+        sites: dict[str, int] = {}
+
+        async def read(definitions: dict[str, str]) -> None:
+            async with gate:
+                try:
+                    counts = await self.repo.caller_counts(self.org, self.ns, definitions)
+                except Exception as e:  # noqa: BLE001 — fan-in only ranks bodies; 0 serves
+                    degradations.partial("code_index", "fan_in_unread", e)
+                    return
+            sites.update({key: c["call_sites"] for key, c in counts.items()})
+
+        with code_span("bundle.fan_in", units=len(chosen)):
+            await asyncio.gather(*(read(d) for d in batches if d))
+        bundle.with_fan_in(files, sites)
+        return (len(chosen), len(units)) if len(chosen) < len(units) else (0, 0)
+
+    async def _sources(self, git_dir: str, files: list[FilePlan]) -> None:
+        """The text of every file the plan carries whole or with bodies, whole files
+        first, up to SOURCE_BYTES_PER_REQUEST; a file past it, or whose blob is missing
+        or not UTF-8, keeps its outline only (`bundle.fit`)."""
+        if not git_dir:
+            gap = (await history_dir(self.cfg, clone=False))[1]
+            degradations.partial("git_mirror", "source_unread", gap)
+            return
+        wanted: list[FilePlan] = []
+        spent = 0
+        for f in bundle.ranked(f for f in files if f.mode == "full") + bundle.ranked(
+            f for f in files if f.bodies
+        ):
+            spent += f.size_bytes
+            if spent <= gitrepo.SOURCE_BYTES_PER_REQUEST:
+                wanted.append(f)
+            else:  # past what one request buffers: its outline only
+                f.mode, f.bodies = "outline" if f.outline else "left_out", []
+        cap = min(
+            settings.code_ingest_max_file_bytes or gitrepo.SOURCE_BYTES_PER_REQUEST,
+            gitrepo.SOURCE_BYTES_PER_REQUEST,
+        )
+        try:
+            blobs = await gitrepo.read_blobs(
+                git_dir,
+                [f.blob for f in wanted],
+                max_bytes_each=cap,
+                max_total=gitrepo.SOURCE_BYTES_PER_REQUEST,
+            )
+        except gitrepo.GitError as e:
+            degradations.partial("git_mirror", "source_unread", e)
+            return
+        for f in wanted:
+            if (raw := blobs.get(f.blob)) is not None:
+                try:
+                    f.text = raw.decode("utf-8")
+                except UnicodeDecodeError:
+                    continue

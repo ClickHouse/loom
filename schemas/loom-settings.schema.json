@@ -1547,7 +1547,7 @@
           "default": 3,
           "minimum": 1,
           "type": "integer",
-          "description": "Attempts of a head-stable build (code.map, orientation context packs) when the indexed head advances during it; at least 1. Exhaustion returns a retryable overload."
+          "description": "Attempts of a head-stable build (code.map, orientation context packs, code.read scope bundles) when the indexed head advances during it; at least 1. Exhaustion returns a retryable overload."
         },
         "code_merge_shas_log_timeout_s": {
           "default": 8.0,

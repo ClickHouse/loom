@@ -1497,6 +1497,9 @@ export interface CodeReadInput {
   path?: string | null;
   start_line?: number | null;
   end_line?: number | null;
+  prefix?: string | null;
+  token_budget?: number | null;
+  count_only?: boolean;
 }
 
 export interface CodeReadRange {
@@ -1514,12 +1517,55 @@ export interface CodeReadWindow {
   text: string;
 }
 
+export interface BundleBlock {
+  summary: string;
+  files: BundleFile[];
+  left_out?: BundleLeftOut[];
+  left_out_count?: number;
+  total_tokens: number;
+  budget: number;
+  fill: number;
+  tokenizer?: string;
+  local_note?: string;
+}
+
+export interface BundleFile {
+  path: string;
+  blob: string;
+  mode: "full" | "outline";
+  tokens: number;
+  text: string;
+}
+
+export interface BundleLeftOut {
+  path: string;
+  tokens: number;
+  reason?: "budget" | "unreadable";
+}
+
+export interface CountBlock {
+  total_tokens: number;
+  files: number;
+  children?: CountChild[];
+  children_more?: number;
+  budget: number;
+  fits: boolean;
+}
+
+export interface CountChild {
+  dir: string;
+  files: number;
+  tokens: number;
+}
+
 export interface CodeReadOutput {
   lessons?: CodeLesson[];
   lessons_left_out?: number;
   results: CodeReadRange[];
   as_of: Record<string, unknown>;
   trace_run_id?: string;
+  bundle?: BundleBlock | null;
+  counts?: CountBlock | null;
 }
 
 export interface CodeRecentCommitsInput {

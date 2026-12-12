@@ -8947,6 +8947,9 @@ class CodeReadInput(TypedDict, total=False):
     path: NotRequired[Optional[str]]
     start_line: NotRequired[Optional[int]]
     end_line: NotRequired[Optional[int]]
+    prefix: NotRequired[Optional[str]]
+    token_budget: NotRequired[Optional[int]]
+    count_only: NotRequired[bool]
 
 
 class CodeReadRangeInput(TypedDict, total=False):
@@ -8967,6 +8970,9 @@ class CodeReadBody(TypedDict, total=False):
     path: NotRequired[Optional[str]]
     start_line: NotRequired[Optional[int]]
     end_line: NotRequired[Optional[int]]
+    prefix: NotRequired[Optional[str]]
+    token_budget: NotRequired[Optional[int]]
+    count_only: NotRequired[bool]
 
 
 class CodeReadOutput(TypedDict, total=False):
@@ -8975,6 +8981,8 @@ class CodeReadOutput(TypedDict, total=False):
     results: Required[list["CodeReadRange"]]
     as_of: Required[dict[str, Any]]
     trace_run_id: NotRequired[str]
+    bundle: NotRequired[Optional["BundleBlock"]]
+    counts: NotRequired[Optional["CountBlock"]]
 
 
 class CodeReadRange(TypedDict, total=False):
@@ -8990,6 +8998,47 @@ class CodeReadWindow(TypedDict, total=False):
     start_line: Required[int]
     end_line: Required[int]
     text: Required[str]
+
+
+class BundleBlock(TypedDict, total=False):
+    summary: Required[str]
+    files: Required[list["BundleFile"]]
+    left_out: NotRequired[list["BundleLeftOut"]]
+    left_out_count: NotRequired[int]
+    total_tokens: Required[int]
+    budget: Required[int]
+    fill: Required[float]
+    tokenizer: NotRequired[str]
+    local_note: NotRequired[str]
+
+
+class BundleFile(TypedDict, total=False):
+    path: Required[str]
+    blob: Required[str]
+    mode: Required[Literal["full", "outline"]]
+    tokens: Required[int]
+    text: Required[str]
+
+
+class BundleLeftOut(TypedDict, total=False):
+    path: Required[str]
+    tokens: Required[int]
+    reason: NotRequired[Literal["budget", "unreadable"]]
+
+
+class CountBlock(TypedDict, total=False):
+    total_tokens: Required[int]
+    files: Required[int]
+    children: NotRequired[list["CountChild"]]
+    children_more: NotRequired[int]
+    budget: Required[int]
+    fits: Required[bool]
+
+
+class CountChild(TypedDict, total=False):
+    dir: Required[str]
+    files: Required[int]
+    tokens: Required[int]
 
 
 class CodeRecentCommitsInput(TypedDict, total=False):

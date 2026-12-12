@@ -1284,6 +1284,9 @@ async def commit_meta_many(git_dir: str, shas: list[str]) -> dict[str, tuple[str
 # generated marker), which look no further.
 # not a setting: it must cover denylist._BINARY_PROBE_BYTES and _GENERATED_PROBE_BYTES
 OVERSIZE_HEAD_BYTES = 8192
+# not a setting: the source bytes one code.read request buffers (its ranges, or a scope
+# bundle's files), whether or not an index limits the size of the files it ingests.
+SOURCE_BYTES_PER_REQUEST = 8_000_000
 
 
 class BlobTooLarge(Exception):
@@ -1421,6 +1424,83 @@ async def _capped_blob(
         with contextlib.suppress(OSError, asyncio.IncompleteReadError):
             await proc.stdout.read()
         await proc.wait()
+
+
+async def read_blobs(
+    git_dir: str, oids: Sequence[str], *, max_bytes_each: int, max_total: int
+) -> dict[str, bytes | None]:
+    """Blob bytes by object id through one `git cat-file --batch`: a scope bundle's
+    sources by the ids `code_files` recorded. They are content addresses, so no path or
+    commit is resolved and the bytes need no re-hash. None for an id that is not a full
+    object id (never sent to git) or that git does not hold. The ids are the caller's
+    priority order: the first blob that is not a blob, is over `max_bytes_each` or would
+    take the total past `max_total` ends the read, and it and every later id are None. A
+    timeout raises GitTimedOut; a broken stream GitError."""
+    out: dict[str, bytes | None] = dict.fromkeys(oids)
+    wanted = [oid for oid in out if len(oid) in (40, 64) and _OBJECT_ID.fullmatch(oid)]
+    if not wanted:
+        return out
+    proc = await asyncio.create_subprocess_exec(
+        "git",
+        "--git-dir",
+        git_dir,
+        "cat-file",
+        "--batch",
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        env=auth_env() | {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""},
+    )
+    assert proc.stdin is not None and proc.stdout is not None
+    stdin, stdout = proc.stdin, proc.stdout
+    cut = asyncio.Event()
+
+    async def write() -> None:
+        # Beside the reader, not before it: 2,000 ids fill the pipe to git, and git's
+        # replies the pipe back, before the last id is written.
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+            for i, oid in enumerate(wanted, 1):
+                if cut.is_set():
+                    break
+                stdin.write(oid.encode() + b"\n")
+                if i % 256 == 0:
+                    await stdin.drain()
+            await stdin.drain()
+            stdin.close()
+
+    writer = asyncio.create_task(write())
+    whole = False  # every reply was read: git exits on its own
+    spent = 0
+    try:
+        async with asyncio.timeout(settings.code_git_timeout_s):
+            for oid in wanted:
+                header = (await stdout.readline()).split()
+                if not header:
+                    raise GitError("git cat-file --batch: no reply")
+                if header[1:] == [b"missing"]:
+                    continue
+                blob = len(header) == 3 and header[1] == b"blob" and header[2].isdigit()
+                size = int(header[2]) if blob else 0
+                if not blob or size > max_bytes_each or spent + size > max_total:
+                    break
+                out[oid] = (await stdout.readexactly(size + 1))[:-1]  # content, then LF
+                spent += size
+            else:
+                whole = True
+    except TimeoutError:
+        raise GitTimedOut("git cat-file --batch timed out") from None
+    except (asyncio.IncompleteReadError, BrokenPipeError, ConnectionResetError) as e:
+        raise GitError(f"git cat-file --batch failed: {type(e).__name__}") from None
+    finally:
+        cut.set()
+        if not whole and proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+        await asyncio.gather(writer, return_exceptions=True)
+        with contextlib.suppress(OSError, asyncio.IncompleteReadError):
+            await stdout.read()
+        await proc.wait()
+    return out
 
 
 async def file_at(git_dir: str, sha: str, path: str, max_bytes: int = 0) -> bytes | None:

@@ -507,10 +507,39 @@ type BulkSetResult struct {
 	PinnedBlockerID *string          `json:"pinned_blocker_id,omitempty"`
 }
 
+// BundleBlock is a model used by Loom operations.
+type BundleBlock struct {
+	Summary      string           `json:"summary"`
+	Files        []BundleFile     `json:"files"`
+	LeftOut      *[]BundleLeftOut `json:"left_out,omitempty"`
+	LeftOutCount *int64           `json:"left_out_count,omitempty"`
+	TotalTokens  int64            `json:"total_tokens"`
+	Budget       int64            `json:"budget"`
+	Fill         float64          `json:"fill"`
+	Tokenizer    *string          `json:"tokenizer,omitempty"`
+	LocalNote    *string          `json:"local_note,omitempty"`
+}
+
+// BundleFile is a model used by Loom operations.
+type BundleFile struct {
+	Path   string `json:"path"`
+	Blob   string `json:"blob"`
+	Mode   string `json:"mode"`
+	Tokens int64  `json:"tokens"`
+	Text   string `json:"text"`
+}
+
 // BundleGetPartInput is a model used by Loom operations.
 type BundleGetPartInput struct {
 	TransferID string `json:"transfer_id"`
 	Seq        int64  `json:"seq"`
+}
+
+// BundleLeftOut is a model used by Loom operations.
+type BundleLeftOut struct {
+	Path   string  `json:"path"`
+	Tokens int64   `json:"tokens"`
+	Reason *string `json:"reason,omitempty"`
 }
 
 // BundlePart is a model used by Loom operations.
@@ -2001,6 +2030,9 @@ type CodeReadInput struct {
 	Path             Optional[string] `json:"path,omitempty"`
 	StartLine        Optional[int64]  `json:"start_line,omitempty"`
 	EndLine          Optional[int64]  `json:"end_line,omitempty"`
+	Prefix           Optional[string] `json:"prefix,omitempty"`
+	TokenBudget      Optional[int64]  `json:"token_budget,omitempty"`
+	CountOnly        *bool            `json:"count_only,omitempty"`
 }
 
 // CodeReadOutput is the response from code.read.
@@ -2014,6 +2046,8 @@ type CodeReadOutput struct {
 	Results        []CodeReadRange               `json:"results"`
 	AsOf           map[string]json.RawMessage    `json:"as_of"`
 	TraceRunID     *string                       `json:"trace_run_id,omitempty"`
+	Bundle         Optional[BundleBlock]         `json:"bundle,omitempty"`
+	Counts         Optional[CountBlock]          `json:"counts,omitempty"`
 }
 
 // CodeReadRange is a model used by Loom operations.
@@ -4361,6 +4395,23 @@ type CostSummaryRow struct {
 	LatencyP99Ms  float64          `json:"latency_p99_ms"`
 	CacheHits     *int64           `json:"cache_hits,omitempty"`
 	CacheSavedUsd *float64         `json:"cache_saved_usd,omitempty"`
+}
+
+// CountBlock is a model used by Loom operations.
+type CountBlock struct {
+	TotalTokens  int64         `json:"total_tokens"`
+	Files        int64         `json:"files"`
+	Children     *[]CountChild `json:"children,omitempty"`
+	ChildrenMore *int64        `json:"children_more,omitempty"`
+	Budget       int64         `json:"budget"`
+	Fits         bool          `json:"fits"`
+}
+
+// CountChild is a model used by Loom operations.
+type CountChild struct {
+	Dir    string `json:"dir"`
+	Files  int64  `json:"files"`
+	Tokens int64  `json:"tokens"`
 }
 
 // Coverage is a model used by Loom operations.

@@ -55,6 +55,14 @@ def kind_of_path(path: str) -> str:
     return _KIND_BY_EXT.get(ext, "default")
 
 
+def rate_table() -> tuple[list[str], list[float]]:
+    """(extensions, characters per token): every extension with a rate of its own, for
+    a statement that maps a lower-cased extension through `transform` the way
+    `kind_of_path` does; any other extension takes `CHARS_PER_TOKEN["default"]`."""
+    exts = sorted(_KIND_BY_EXT)
+    return exts, [CHARS_PER_TOKEN[_KIND_BY_EXT[ext]] for ext in exts]
+
+
 def estimate_tokens(text: str, path: str = "") -> int:
     """Token estimate for raw text of the kind `path` implies (default 4
     chars/token). Serving cost of a UNIT goes through estimate_unit_tokens,

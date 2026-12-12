@@ -14,6 +14,7 @@ from server.code.api.models_read import (
     CodeReadRangeInput,
     CodeReadWindow,
 )
+from server.code.app import read_bundle
 from server.code.app.common import (
     index_as_of,
     new_trace_run_id,
@@ -33,9 +34,6 @@ from server.core.errors import ValidationError
 from server.core.hashing import sha256_value
 from server.observability import degradations
 from server.settings import settings
-
-# Bound byte buffering independently of whether an index limits ingest size.
-_SOURCE_BYTES_PER_REQUEST = 8_000_000
 
 
 def _checked_range(path: str, start: int, end: int | None) -> tuple[str, int, int]:
@@ -87,7 +85,7 @@ async def _verified_blob(
     commit: str,
     expected: str,
     *,
-    max_bytes: int = _SOURCE_BYTES_PER_REQUEST,
+    max_bytes: int = gitrepo.SOURCE_BYTES_PER_REQUEST,
 ) -> tuple[bytes | None, int]:
     limit = min(settings.code_ingest_max_file_bytes or max_bytes, max_bytes)
     try:
@@ -169,7 +167,7 @@ async def fill_verified_ranges(
     files, git_dir = await asyncio.gather(
         repo.file_rows_for_paths(org, ns, list(by_path)), present_dir(cfg)
     )
-    remaining = _SOURCE_BYTES_PER_REQUEST
+    remaining = gitrepo.SOURCE_BYTES_PER_REQUEST
     for path, ranges in by_path.items():
         # Git may read a short preview of an oversized blob before refusing it.
         if max_source_bytes is not None and max_source_bytes < gitrepo.OVERSIZE_HEAD_BYTES:
@@ -182,7 +180,9 @@ async def fill_verified_ranges(
         for result in ranges:
             result.indexed_commit = commit
             result.status = "unavailable"
-        blob_limit = _SOURCE_BYTES_PER_REQUEST if max_source_bytes is None else max_source_bytes
+        blob_limit = (
+            gitrepo.SOURCE_BYTES_PER_REQUEST if max_source_bytes is None else max_source_bytes
+        )
         if (
             git_dir
             and remaining
@@ -205,6 +205,17 @@ async def handle_code_read(input: CodeReadInput) -> CodeReadOutput:
     require_code_intel()
     started = time.monotonic()
     org, ns = resolve_code_identity(input.org, input.namespace)
+    if input.prefix is not None:
+        bounds = (input.path, input.start_line, input.end_line)
+        if input.ranges or any(value is not None for value in bounds):
+            raise ValidationError(
+                "prefix reads a directory bundle; send it without path, ranges or line bounds"
+            )
+        return await read_bundle.handle(input, org, ns, started)
+    if input.count_only:
+        raise ValidationError("count_only needs prefix")
+    if input.token_budget is not None:
+        raise ValidationError("token_budget applies to a prefix bundle")
     results = [
         CodeReadRange(path=path, start_line=start, end_line=end, status="not_indexed")
         for path, start, end in _request_ranges(input)

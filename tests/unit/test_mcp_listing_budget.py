@@ -563,8 +563,8 @@ def test_roster_sizes_derive_from_the_registry():
 # reply size hint.
 CODING_CEILING_END = 10_424
 COMPACT_CEILING_END = 3_900
-CODING_CEILING = 9_824
-COMPACT_CEILING = 3_700
+CODING_CEILING = 9_907
+COMPACT_CEILING = 3_737
 
 
 def test_the_working_ceilings_stay_within_the_end_state():
@@ -591,7 +591,9 @@ def test_listing_budget_chars_over_four():
     assert _tok({"tools": _listing("core", False)}) <= 6_703
     # The coding listing carries the sentence of `loom_search` that says how to cite a
     # knowledge hit (19 tokens): its agents get the document's link on the hit's line
-    # and need the rule that goes with it.
+    # and need the rule that goes with it. `loom_code_read`'s scope bundle (`prefix`,
+    # `token_budget`, `count_only` and the paragraph that names them) costs 83 tokens
+    # here and 37 in the compact listing, which keeps the first paragraph only.
     assert _tok({"tools": _listing("coding", False)}) <= CODING_CEILING
     assert _tok({"tools": _listing("atomic", False)}) <= 5_050
     # every listed tool on every listing: a text's length depends on the listing,

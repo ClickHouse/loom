@@ -7,11 +7,14 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field
 
 from server.code.api.models_common import _CodeIdentity, _LessonsOut, _ResultLessons
+from server.code.domain.units import TOKENIZER_NOTE
 
 # not a setting: the request schema publishes this string length.
 CODE_READ_RANGE_TEXT_MAX_CHARS = 1024
 # not a setting: the request schema publishes this batch size.
 CODE_READ_MAX_RANGES = 32
+# A bundle's files are the indexed ones; a checkout may differ.
+BUNDLE_LOCAL_NOTE = "Files that differ locally from as_of must be read locally."
 
 _FilePath = Annotated[str, Field(min_length=1, max_length=1024)]
 _SourceLine = Annotated[int, Field(ge=1, lt=2**32)]
@@ -39,6 +42,15 @@ class CodeReadInput(_CodeIdentity, _ResultLessons):
     start_line: _SourceLine | None = None
     # Inclusive last line, defaulting to start_line.
     end_line: _SourceLine | None = None
+    # A scope bundle: every indexed file under this path prefix ('' = the whole
+    # repository) as one reply; not with path or ranges.
+    prefix: str | None = Field(None, max_length=1024)
+    # The bundle's cap in estimated tokens: default 16000; over MCP at most 20000, filled
+    # to 85 % and never over 12000 so the reply stays under 48000 characters.
+    token_budget: int | None = Field(None, ge=500, le=64_000)
+    # With prefix: estimated tokens per child directory and whether the scope fits whole,
+    # no source.
+    count_only: bool = False
 
 
 class CodeReadWindow(BaseModel):
@@ -56,8 +68,68 @@ class CodeReadRange(BaseModel):
     windows: list[CodeReadWindow] = Field(default_factory=list)
 
 
+class BundleFile(BaseModel):
+    path: str
+    # The indexed blob the text is, so a checkout can tell whether its file differs.
+    blob: str
+    # `full`: the whole file. `outline`: one `<start>-<end> <kind> <name><signature>` line
+    # per declaration, then each carried body after a `--- body <start>-<end> <name>
+    # (fan-in <n>)` line.
+    mode: Literal["full", "outline"]
+    tokens: int
+    text: str
+
+
+class BundleLeftOut(BaseModel):
+    path: str
+    # The whole file's estimated tokens.
+    tokens: int
+    # `budget`: it did not fit; `unreadable`: the index holds no source for it.
+    reason: Literal["budget", "unreadable"] = "budget"
+
+
+class BundleBlock(BaseModel):
+    summary: str
+    files: list[BundleFile]
+    # In path order, up to the room the bundle keeps for them (at most 500).
+    left_out: list[BundleLeftOut] = Field(default_factory=list)
+    # Every left-out file, listed or not.
+    left_out_count: int = 0
+    # The reply's estimated tokens, never over the effective budget: `budget` x `fill`,
+    # and over MCP at most 12000.
+    total_tokens: int
+    budget: int
+    fill: float
+    tokenizer: str = TOKENIZER_NOTE
+    local_note: str = BUNDLE_LOCAL_NOTE
+
+
+class CountChild(BaseModel):
+    # A child directory ending in `/`; the prefix's own directory holds its direct files.
+    dir: str
+    files: int
+    tokens: int
+
+
+class CountBlock(BaseModel):
+    # Every file under the prefix whole, estimated as a bundle costs it.
+    total_tokens: int
+    files: int
+    # Most tokens first, at most 200.
+    children: list[CountChild] = Field(default_factory=list)
+    children_more: int = 0
+    budget: int
+    # Whether every file whole fits `budget`: a bundle then reads each whole, given its source.
+    fits: bool
+
+
 class CodeReadOutput(_LessonsOut):
+    # Empty for a bundle or a count.
     results: list[CodeReadRange]
     as_of: dict[str, Any]
     # Joins this read to the code trace and request ledger.
     trace_run_id: str = ""
+    # `prefix`: the scope bundle; a scope past 2000 files gives `counts` and no files.
+    bundle: BundleBlock | None = None
+    # `count_only`, or a scope past 2000 files.
+    counts: CountBlock | None = None

@@ -1174,14 +1174,19 @@ Read indexed lines.
 | `path` | `str \| None` | `None` | Repository-relative file for a single range or a batch of line pairs. |
 | `start_line` | `int \| None` | `None` | First line of a single range, one-based. |
 | `end_line` | `int \| None` | `None` | Inclusive last line, defaulting to start_line. |
+| `prefix` | `str \| None` | `None` | A scope bundle: every indexed file under this path prefix ('' = the whole repository) as one reply; not with path or ranges. |
+| `token_budget` | `int \| None` | `None` | The bundle's cap in estimated tokens: default 16000; over MCP at most 20000, filled to 85 % and never over 12000 so the reply stays under 48000 characters. |
+| `count_only` | `bool` | `False` | With prefix: estimated tokens per child directory and whether the scope fits whole, no source. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved` and `supersedes_key`… |
 | `lessons_left_out` | `int` | How many rows about those files the lessons' token cap or a cut left out, with the rows another row read for the answer supersedes. |
-| `results` | `list[CodeReadRange]` |  |
+| `results` | `list[CodeReadRange]` | Empty for a bundle or a count. |
 | `as_of` | `dict[str, Any]` |  |
 | `trace_run_id` | `str` | Joins this read to the code trace and request ledger. |
+| `bundle` | `BundleBlock \| None` | `prefix`: the scope bundle; a scope past 2000 files gives `counts` and no files. |
+| `counts` | `CountBlock \| None` | `count_only`, or a scope past 2000 files. |
 
 ## `code.recent_commits`
 

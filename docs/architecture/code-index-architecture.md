@@ -763,6 +763,52 @@ work again, on any replica.
 - **Erasure.** The rows hold index-derived text keyed by `(org, namespace)`, no memory or
   session content, and `code_index.purge` deletes them with the namespace.
 
+## Diagrams and scope bundles
+
+### Scope bundles
+
+`code.read` with `prefix` (`server/code/app/read_bundle.py`) answers with every indexed
+file under a directory as one reply within a token budget. `server/code/domain/bundle.py`
+plans and fits it without I/O; `server/code/store/index/bundle.py` holds its statements.
+
+- **Reads.** The live files under the prefix in path order (`code_files FINAL`, at most
+  2,001 rows; a larger scope answers with its counts), the declarations of every file in
+  one statement per 200 paths, the live call sites of up to 4,000 units in batches of at
+  most 800 ids (`caller_counts`, four at a time), and the source of the files the plan
+  carries in one `git cat-file --batch` (`gitrepo.read_blobs`), at most 8 MB a request.
+  Without a mirror, the bundle holds outlines only.
+- **Budget.** The default is 16,000 estimated tokens; HTTP, the SDK and the primer take up
+  to 64,000, filled whole. Over MCP the budget is capped at 20,000 and filled to 85 %, and
+  the effective budget is at most 12,000, so the reply stays under the 48,000 characters
+  past which an MCP client may save a result to a file.
+- **Cost model.** A whole file costs `ceil(size_bytes × 1.08 / rate) + (len(path) + 120) // 4
+  - 1`, where `rate` is the characters per token of the file's extension
+(`units.CHARS_PER_TOKEN`), 1.08 covers JSON escaping and the last term the block's other
+    fields. Count mode sums the same formula per child directory in SQL, its extension
+    table and constants passed as parameters, so a count and a bundle agree.
+- **Plan.** When every readable file fits whole, every file is `full`. Otherwise files
+  are ranked by the fan-in of their units: outlines are kept in that order, then unit
+  bodies by fan-in, then a file whose whole text costs no more than its outline and
+  bodies becomes `full`, and the bodies that still fit are added. A unit is an outermost
+  function, method or fixture, so a nested body is never paid twice. Its fan-in is the
+  live call sites of every symbol id of its definition, both tiers.
+- **Exact pass.** Once the sources are read, every line's JSON-escaped length (as
+  `json.dumps` writes it, ASCII-escaped) is measured once. Escaping is per character, so a
+  block's length is a sum of its lines' and no block is serialized while fitting. A
+  file block costs its escaped text at the file's rate plus its other fields. Until the
+  reply fits its effective tokens and, over MCP, its 48,000 characters, the weakest body
+  goes, else the lowest-ranked whole file becomes an outline, else the last outline is
+  left out. Then the bodies that still fit are added at their exact cost. The rest of the
+  reply is costed with the longest summary the bundle can write, the as_of block rounded
+  up to 250 characters, and 50 tokens for the transport's notes. A budget too small for
+  those fields is refused with the least budget that fits. The serialized reply is
+  checked again before it is sent; a miss is logged and answers 500, never an oversized
+  reply.
+- **Cache.** Bundles and counts are `CommitCache` kinds `read_bundle` and `read_count`,
+  keyed by the prefix, budget, fill, as_of reserve and graph stamp, and built at a stable
+  head. A bundle without a mirror, with an unread blob or with a failed fan-in read is
+  served and not kept.
+
 ## Query patterns
 
 A file-qualified symbol request (`src/module.py:Type.method` or
@@ -1315,6 +1361,7 @@ ancestry checks, and a namespace whose head moved meanwhile reads as unknown.
 | `server/code/app/index/sandbox.py`, `egress.py`, `git_proxy.py`                                                                    | Repository jobs and how they reach the network.                                               |
 | `server/code/app/search/`, `server/code/store/index/`                                                                              | Reads and writes.                                                                             |
 | `server/code/app/commit_cache.py`, `stable_head.py`; `server/code/domain/index/graph_stamp.py`                                     | Per-commit caches, the head-stable build, the graph stamp.                                    |
+| `server/code/app/read_bundle.py`; `server/code/domain/bundle.py`; `server/code/store/index/bundle.py`                              | Scope bundles.                                                                                |
 
 ## Related
 

@@ -1,0 +1,168 @@
+"""`code.read` with `prefix` over HTTP and MCP against seeded index rows: a namespace with
+no mirror on the server answers with outlines within the budget, counts sum the seeded
+sizes, and over MCP the budget is clamped and the reply stays under 48,000 characters."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from typing import Any
+
+import httpx
+import pytest
+
+from server.code.domain import bundle
+from server.code.domain.units import reply_chars
+from server.code.store.index import CodeRepo
+from server.code.store.index.rows import build_row
+from server.core.ch import CHClient, query_tag
+from tests.integration._resources import unique_org
+
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("ch_target_required")]
+
+HEAD = "e" * 40
+
+
+def _files(dirs: int, per_dir: int, functions: int) -> tuple[list[dict], list[dict]]:
+    files, symbols = [], []
+    for d in range(dirs):
+        for i in range(per_dir):
+            path = f"pkg/d{d}/module_{i:03}.py"
+            loc = functions * 12
+            files.append({"path": path, "size_bytes": loc * 40, "loc": loc})
+            for k in range(functions):
+                name = f"handler_{d}_{i}_{k}"
+                symbols.append(
+                    {
+                        "path": path,
+                        "symbol_id": f"py:{path}:{name}",
+                        "qualified_name": name,
+                        "name": name,
+                        "kind": "function",
+                        "signature": '(request, *, timeout=30, retries=3, "quoted")',
+                        "start_line": 1 + k * 12,
+                        "end_line": 12 + k * 12,
+                    }
+                )
+    return files, symbols
+
+
+async def _seed(org: str, namespace: str, files: list[dict], symbols: list[dict]) -> None:
+    client = CHClient()
+    with query_tag("integration.code_read_bundle"):
+        try:
+            await client.connect()
+            repo = CodeRepo(client)
+            await repo.insert_rows(
+                "code_files",
+                [
+                    build_row(
+                        "code_files",
+                        org=org,
+                        namespace=namespace,
+                        lang="python",
+                        chunk_count=1,
+                        indexed_commit=HEAD,
+                        blob_sha=f"{n:040x}",
+                        **f,
+                    )
+                    for n, f in enumerate(files, 1)
+                ],
+            )
+            await repo.insert_rows(
+                "code_symbols",
+                [
+                    build_row(
+                        "code_symbols", org=org, namespace=namespace, indexed_commit=HEAD, **s
+                    )
+                    for s in symbols
+                ],
+            )
+            await repo.set_state(org, namespace, "git_head", HEAD)
+        finally:
+            await client.disconnect()
+
+
+async def _read(http: httpx.AsyncClient, body: dict[str, Any]) -> dict[str, Any]:
+    response = await http.post("/v1/code.read", json=body)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def test_a_namespace_without_a_mirror_gets_outlines_within_budget_and_counts(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    org, namespace = unique_org("read-bundle"), "code-bundle"
+    files, symbols = _files(3, 6, 8)
+    await _seed(org, namespace, files, symbols)
+    token = mint_test_token(org=org, namespaces=[namespace], roles=["viewer"])
+    base = {"org": org, "namespace": namespace, "prefix": "pkg/"}
+    async with httpx.AsyncClient(
+        base_url=control_plane_url, headers={"Authorization": f"Bearer {token}"}, timeout=60
+    ) as http:
+        reply = await _read(http, {**base, "token_budget": 3_000})
+        block = reply["bundle"]
+        assert reply["results"] == [] and not reply.get("lessons")
+        assert block["budget"] == 3_000 and block["fill"] == 1.0
+        assert bundle.reply_tokens(reply) <= block["total_tokens"] <= 3_000
+        assert {f["mode"] for f in block["files"]} == {"outline"}
+        assert "source unread on this server: outlines only" in block["summary"]
+        assert len(block["files"]) + block["left_out_count"] == len(files)
+        for f in block["files"]:
+            assert f["text"].startswith("1-12 function handler_")
+            assert "--- body" not in f["text"]  # no source to cut bodies from
+
+        counts = (await _read(http, {**base, "count_only": True}))["counts"]
+        assert counts["files"] == len(files)
+        assert counts["total_tokens"] == sum(
+            bundle.file_cost_estimate(f["path"], f["size_bytes"]) for f in files
+        )
+        assert sorted(c["dir"] for c in counts["children"]) == ["pkg/d0/", "pkg/d1/", "pkg/d2/"]
+        assert counts["children_more"] == 0 and counts["fits"] is False
+
+        response = await http.post("/v1/code.read", json={**base, "prefix": "nowhere/"})
+        assert response.status_code == 404, response.text
+        response = await http.post(
+            "/v1/code.read", json={**base, "path": "pkg/d0/module_000.py", "start_line": 1}
+        )
+        assert response.status_code == 422, response.text
+
+
+async def test_over_mcp_the_budget_is_clamped_and_the_reply_stays_under_48000_characters(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    org, namespace = unique_org("read-bundle-mcp"), "code-bundle"
+    files, symbols = _files(4, 40, 30)
+    await _seed(org, namespace, files, symbols)
+    token = mint_test_token(org=org, namespaces=[namespace], roles=["viewer"])
+    async with httpx.AsyncClient(
+        base_url=control_plane_url, headers={"Authorization": f"Bearer {token}"}, timeout=60
+    ) as http:
+        response = await http.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "loom_code_read",
+                    "arguments": {
+                        "org": org,
+                        "namespace": namespace,
+                        "prefix": "pkg/",
+                        "token_budget": 30_000,
+                    },
+                },
+            },
+        )
+    assert response.status_code == 200, response.text
+    result = response.json()["result"]
+    assert not result.get("isError"), result
+    text = result["content"][0]["text"]
+    assert len(text) <= 48_000
+    reply = json.loads(text)
+    block = reply["bundle"]
+    assert (block["budget"], block["fill"]) == (20_000, 0.85)
+    assert block["total_tokens"] <= 12_000
+    assert "budget clamped to 12,000 over MCP" in block["summary"]
+    assert block["left_out_count"] > 0 and reply_chars(reply) <= 48_000

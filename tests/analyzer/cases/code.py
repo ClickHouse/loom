@@ -504,6 +504,23 @@ async def _repo_directory(ch: RecordingCH, c: dict[str, Any]) -> None:
     await _maintained_entries(ch, [(ORG, NS), (ORG, f"{NS}-26-1")])
 
 
+async def _bundle(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """code.read's scope bundle: the files under a prefix, their declarations, and the
+    per-directory token counts of count_only."""
+    from server.code.api.models_navigation import OUTLINE_DEFAULT_KINDS
+    from server.code.domain.bundle import base_dir
+
+    repo = _repo(ch)
+    prefix, indexed = "src/", ("src/", "lib/")  # bound parameters: no value moves a shape
+    await repo.files_under_prefix(ORG, NS, prefix=prefix, indexed=indexed, limit=2_001)
+    await repo.outline_rows_for_paths(
+        ORG, NS, ["src/a.py", "src/b.py"], kinds=OUTLINE_DEFAULT_KINDS
+    )
+    await repo.prefix_token_counts(
+        ORG, NS, prefix=prefix, base=base_dir(prefix), indexed=indexed, limit=200
+    )
+
+
 def cases() -> list[Case]:
     return [
         Case("code_context.repo_directory", "server.code.app.context", _repo_directory, {}),
@@ -530,4 +547,5 @@ def cases() -> list[Case]:
         ),
         Case("code_repo.prs", MODULE, _prs, {"variant": (False, True), "before": (False, True)}),
         Case("code_repo.point_readers", MODULE, _point_readers, {"variant": (False, True)}),
+        Case("code_repo.bundle", MODULE, _bundle, {}),
     ]

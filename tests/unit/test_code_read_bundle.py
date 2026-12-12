@@ -1,0 +1,803 @@
+"""`code.read` with `prefix`: a scope bundle within its token budget, planned from
+estimates and held to the budget by an exact pass over the reply's text."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import math
+import random
+from dataclasses import dataclass, field
+from typing import Any
+
+import pytest
+from hypothesis import HealthCheck, given
+from hypothesis import settings as hsettings
+from hypothesis import strategies as st
+from pydantic import ValidationError as ModelValidationError
+
+from server.code.api.models_read import CodeReadInput, CodeReadOutput
+from server.code.app import commit_cache, read, read_bundle, result_lessons
+from server.code.app.index import gitrepo
+from server.code.domain import bundle
+from server.code.domain.bundle import Budget, FilePlan, Scope, Unit
+from server.code.domain.extract.lang_reference import REFERENCE_LANG
+from server.code.domain.units import reply_chars
+from server.core.errors import NotFoundError, ValidationError
+from server.observability import degradations, invocation
+
+HEAD = "c" * 40
+GIT_DIR = "/srv/mirror.git"
+
+
+# ---- a fake index
+
+
+@dataclass
+class World:
+    """The indexed rows of one namespace, the blobs its mirror holds, and call sites."""
+
+    files: dict[str, dict[str, Any]] = field(default_factory=dict)
+    symbols: list[dict[str, Any]] = field(default_factory=list)
+    calls: dict[str, int] = field(default_factory=dict)  # symbol id -> call sites
+    blobs: dict[str, bytes] = field(default_factory=dict)
+    mirror: bool = True
+    updated_at: str = "1"
+    file_reads: int = 0
+    blob_reads: list[list[str]] = field(default_factory=list)
+
+    def add(
+        self,
+        path: str,
+        text: str | bytes,
+        *,
+        units: list[tuple[str, int, int]] = (),  # type: ignore[assignment]
+        fan_in: dict[str, int] | None = None,
+        lang: str = "python",
+        chunks: int = 1,
+        stored: bool = True,
+    ) -> str:
+        raw = text.encode() if isinstance(text, str) else text
+        blob = gitrepo.blob_sha(raw)
+        self.files[path] = {
+            "path": path,
+            "lang": lang,
+            "size_bytes": len(raw),
+            "loc": raw.count(b"\n") + (not raw.endswith(b"\n")),
+            "chunk_count": chunks,
+            "blob_sha": blob,
+            "indexed_commit": HEAD,
+        }
+        if stored:
+            self.blobs[blob] = raw
+        for name, start, end in units:
+            sid = f"py:{path}:{name}"
+            self.symbols.append(
+                {
+                    "symbol_id": sid,
+                    "qualified_name": name,
+                    "name": name.rsplit(".", 1)[-1],
+                    "signature": "(x)",
+                    "path": path,
+                    "start_line": start,
+                    "end_line": end,
+                    "tier": "parser",
+                    "kind": "function",
+                }
+            )
+            self.calls[sid] = (fan_in or {}).get(name, 0)
+        return blob
+
+
+def py_file(
+    names: list[str], *, body: int = 3, width: int = 20, fill: str = "v"
+) -> tuple[str, list]:
+    lines: list[str] = []
+    units = []
+    for n in names:
+        start = len(lines) + 1
+        lines.append(f"def {n}(x):")
+        lines.extend(f"    y = '{fill * width}'  # {i}" for i in range(body))
+        lines.append("    return y")
+        units.append((n, start, len(lines)))
+    return "\n".join(lines) + "\n", units
+
+
+class FakeRepo:
+    def __init__(self, world: World) -> None:
+        self.w = world
+
+    def _state(self) -> dict[str, dict[str, Any]]:
+        return {"git_head": {"value": HEAD, "detail": "", "updated_at": self.w.updated_at}}
+
+    async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
+        return self._state()
+
+    async def get_state(self, org: str, ns: str, key: str) -> str:
+        return HEAD if key == "git_head" else ""
+
+    def _live(self, prefix: str) -> list[dict[str, Any]]:
+        return sorted(
+            (f for p, f in self.w.files.items() if p.startswith(prefix)),
+            key=lambda f: (f["lang"] == REFERENCE_LANG, f["path"]),
+        )
+
+    async def files_under_prefix(self, org, ns, *, prefix, indexed, limit):
+        self.w.file_reads += 1
+        rows = self._live(prefix)
+        totals = {
+            "scope_files": sum(f["lang"] != REFERENCE_LANG for f in rows),
+            "expected_output_files": sum(f["lang"] == REFERENCE_LANG for f in rows),
+        }
+        return [dict(f) for f in rows[:limit] if f["lang"] != REFERENCE_LANG], totals
+
+    async def outline_rows_for_paths(self, org, ns, paths, *, kinds, rows_per_file=1_000):
+        out: dict[str, list[dict[str, Any]]] = {}
+        for s in sorted(self.w.symbols, key=lambda s: (s["path"], s["start_line"])):
+            if s["path"] in paths and s["kind"] in kinds:
+                out.setdefault(s["path"], []).append(dict(s))
+        return out, []
+
+    async def caller_counts(self, org, ns, definitions):
+        out: dict[str, dict[str, int]] = {}
+        for sid, key in definitions.items():
+            row = out.setdefault(key, {"call_sites": 0, "registration": 0})
+            row["call_sites"] += self.w.calls.get(sid, 0)
+        return out
+
+    async def prefix_token_counts(self, org, ns, *, prefix, base, indexed, limit=200):
+        sums: dict[str, list[int]] = {}
+        for f in self._live(prefix):
+            if f["lang"] == REFERENCE_LANG:
+                continue
+            row = sums.setdefault(bundle.child_of(base, f["path"]), [0, 0])
+            row[0] += 1
+            row[1] += bundle.file_cost_estimate(f["path"], f["size_bytes"])
+        children = sorted(
+            ({"dir": d, "files": n, "tokens": t} for d, (n, t) in sums.items()),
+            key=lambda c: (-c["tokens"], c["dir"]),
+        )
+        totals = {
+            "scope_files": sum(c["files"] for c in children),
+            "scope_tokens": sum(c["tokens"] for c in children),
+            "children_total": len(children),
+        }
+        return children[:limit], totals
+
+
+class Store:
+    def __init__(self) -> None:
+        self.rows: dict[tuple[str, str, str, str], str] = {}
+
+    async def commit_cache_row(self, org, ns, key, *, commit):
+        return self.rows.get((org, ns, key, commit))
+
+    async def insert_commit_cache_row(self, org, ns, key, *, commit, kind, payload):
+        self.rows[(org, ns, key, commit)] = payload
+
+
+@dataclass
+class Env:
+    world: World
+    store: Store
+    traces: list[dict[str, Any]]
+
+    def call(self, *, mcp: bool = False, **args: Any) -> CodeReadOutput:
+        return asyncio.run(self.acall(mcp=mcp, **args))
+
+    async def acall(self, *, mcp: bool = False, **args: Any) -> CodeReadOutput:
+        with invocation.bind({"transport": "mcp"} if mcp else {}):
+            return await read.handle_code_read(CodeReadInput(org="org", namespace="ns", **args))
+
+
+def install(monkeypatch: pytest.MonkeyPatch, world: World) -> Env:
+    store, traces = Store(), []
+
+    async def as_of(*_a: Any) -> dict[str, Any]:
+        return {"commit": HEAD, "branch": "main", "status": "fresh"}
+
+    async def present(_cfg: Any) -> str:
+        return GIT_DIR if world.mirror else ""
+
+    async def history(_cfg: Any, **_k: Any) -> tuple[str, str]:
+        return "", "no mirror of this repository on this server"
+
+    async def blobs(git_dir, oids, *, max_bytes_each, max_total):
+        assert git_dir == GIT_DIR
+        world.blob_reads.append(list(oids))
+        return {o: world.blobs.get(o) for o in oids}
+
+    monkeypatch.setattr(read, "require_code_intel", lambda: None)
+    monkeypatch.setattr(read, "resolve_code_identity", lambda org, ns: (org, ns))
+    monkeypatch.setattr(read_bundle, "CodeRepo", lambda: FakeRepo(world))
+    monkeypatch.setattr(read_bundle, "repo_for_namespace", lambda *_: None)
+    monkeypatch.setattr(read_bundle, "index_as_of", as_of)
+    monkeypatch.setattr(read_bundle, "present_dir", present)
+    monkeypatch.setattr(read_bundle, "history_dir", history)
+    monkeypatch.setattr(read_bundle, "schedule_code_trace", lambda **row: traces.append(row))
+    monkeypatch.setattr(gitrepo, "read_blobs", blobs)
+    monkeypatch.setattr(commit_cache, "CodeRepo", lambda: store)
+    read_bundle._BUNDLE_L1.clear()
+    read_bundle._COUNT_L1.clear()
+    return Env(world, store, traces)
+
+
+@pytest.fixture
+def world() -> World:
+    return World()
+
+
+@pytest.fixture
+def env(monkeypatch: pytest.MonkeyPatch, world: World) -> Env:
+    return install(monkeypatch, world)
+
+
+def dumped(out: CodeReadOutput) -> dict[str, Any]:
+    return out.model_dump(mode="json")
+
+
+def assert_within(out: CodeReadOutput, budget: Budget) -> None:
+    reply = dumped(out)
+    assert out.bundle is not None
+    assert bundle.reply_tokens(reply) <= out.bundle.total_tokens <= budget.effective
+    if budget.max_chars is not None:
+        assert reply_chars(reply) <= budget.max_chars
+    for f in out.bundle.files:  # every `tokens` recomputes from the reply
+        assert f.tokens == bundle.block_tokens(f.path, f.text)
+
+
+# ---- under budget
+
+
+def test_a_scope_under_budget_is_every_file_whole(env: Env) -> None:
+    texts = {}
+    for i in range(3):
+        text, units = py_file([f"f{i}", f"g{i}"])
+        env.world.add(f"src/pkg/m{i}.py", text, units=units)
+        texts[f"src/pkg/m{i}.py"] = text
+    env.world.add("src/other.py", "x = 1\n")
+    out = env.call(prefix="src/pkg/")
+    assert out.bundle is not None and out.results == []
+    assert [(f.path, f.mode, f.text) for f in out.bundle.files] == [
+        (p, "full", t) for p, t in sorted(texts.items())
+    ]
+    assert all(f.blob == gitrepo.blob_sha(f.text.encode()) for f in out.bundle.files)
+    summary = out.bundle.summary
+    assert summary.startswith("src/pkg/: 3 files, est. ")
+    assert "every file in full; 0 left out" in summary and "code.read path=" not in summary
+    assert out.bundle.left_out == [] and out.bundle.left_out_count == 0
+    assert out.bundle.budget == 16_000 and out.bundle.fill == 1.0
+    assert "35 %" in out.bundle.tokenizer and "locally" in out.bundle.local_note
+    assert_within(out, bundle.budget_for(None, mcp=False))
+    (trace,) = env.traces
+    assert trace["route"] == "prefix_bundle" and trace["path_prefix"] == "src/pkg/"
+    assert trace["returned_paths"] == sorted(texts)
+
+
+def test_a_bundle_carries_no_lessons(env: Env) -> None:
+    env.world.add("a.py", "x = 1\n")
+    out = env.call(prefix="")
+    # Lessons attach to the paths of `results`, which a bundle leaves empty.
+    assert out.results == [] and result_lessons.read_paths(CodeReadInput(prefix=""), out) == []
+    assert out.bundle is not None and out.bundle.summary.startswith("(root): 1 files")
+
+
+# ---- over budget
+
+
+def over_budget_world(world: World) -> None:
+    # One file per child directory, each a dozen functions; `hot` is called most.
+    for d, n in (("a", 2), ("b", 12), ("c", 3)):
+        names = [f"{d}{i}" for i in range(12)]
+        text, units = py_file(names, body=30, width=40)
+        world.add(
+            f"pkg/{d}/mod.py",
+            text,
+            units=units,
+            fan_in={name: (n * 10 if i == 0 else i % 3) for i, name in enumerate(names)},
+        )
+    world.add("pkg/top.py", "VALUE = 1\n")
+
+
+def test_over_budget_every_kept_file_has_its_outline_and_bodies_go_by_fan_in(env: Env) -> None:
+    over_budget_world(env.world)
+    out = env.call(prefix="pkg/", token_budget=2_500)
+    assert out.bundle is not None
+    budget = bundle.budget_for(2_500, mcp=False)
+    assert_within(out, budget)
+    outlined = [f for f in out.bundle.files if f.mode == "outline"]
+    assert outlined
+    for f in outlined:
+        prefix = f.path.split("/")[1]
+        lines = f.text.split("\n")
+        declared = [line for line in lines if line.split(" ")[1:2] == ["function"]]
+        assert len(declared) == 12  # the whole outline, every declaration
+        assert all(name.startswith(prefix) for name in (d.split(" ")[2] for d in declared))
+    bodies = [
+        (int(line.rsplit("fan-in ", 1)[1].rstrip(")")), f.path, line)
+        for f in outlined
+        for line in f.text.split("\n")
+        if line.startswith("--- body ")
+    ]
+    assert bodies, "the budget leaves room for the hottest bodies"
+    carried = {b[2].split(" ")[3] for b in bodies}
+    assert "b0" in carried  # fan-in 120, the most called
+    # No uncarried unit is called more than a carried one of the same or a smaller size.
+    assert min(b[0] for b in bodies) >= 1
+    summary = out.bundle.summary
+    assert "outline with" in summary and "bodies by fan-in" in summary
+
+
+def test_left_out_rows_give_path_tokens_and_reason(env: Env) -> None:
+    for i in range(40):
+        text, units = py_file([f"f{i}"], body=60, width=60)
+        env.world.add(f"lib/sub{i % 3}/m{i:02}.py", text, units=units)
+    out = env.call(prefix="lib/", token_budget=1_500)
+    assert out.bundle is not None
+    assert_within(out, bundle.budget_for(1_500, mcp=False))
+    shown = out.bundle.left_out
+    assert out.bundle.left_out_count == 40 - len(out.bundle.files) > 0
+    assert [r.path for r in shown] == sorted(r.path for r in shown)
+    for r in shown:
+        f = env.world.files[r.path]
+        assert r.reason == "budget"
+        assert r.tokens == bundle.file_cost_estimate(r.path, f["size_bytes"])
+    summary = out.bundle.summary
+    first = min([f.path for f in out.bundle.files if f.mode == "outline"] + [r.path for r in shown])
+    assert f'code.read path="{first}" with start_line and end_line' in summary
+    # Outlines are kept in path order (no fan-in), so sub2 holds the most left-out tokens.
+    assert 0 < len(shown) < out.bundle.left_out_count  # the rest past the rows' room
+    carried = {f.path for f in out.bundle.files}
+    by_child: dict[str, int] = {}
+    for path, row in env.world.files.items():
+        if path not in carried:
+            child = path.rsplit("/", 1)[0] + "/"
+            by_child[child] = by_child.get(child, 0) + bundle.file_cost_estimate(
+                path, row["size_bytes"]
+            )
+    most = min(by_child, key=lambda c: (-by_child[c], c))
+    assert most == "lib/sub2/"
+    assert f'prefix="{most}" (count_only=true sizes them)' in summary
+    assert f"{out.bundle.left_out_count:,} left out" in summary
+
+
+def test_numbers_carry_thousands_separators_and_the_whole_summary_fits_its_reserve() -> None:
+    prefix = "p" * 199 + "/"
+    scope = Scope(prefix, 1_234, 61_200, 99_999, False, (4_000, 5_000), prefix + "x")
+    budget = bundle.budget_for(30_000, mcp=True)
+    files = [FilePlan(prefix + "y" * 50, "b" * 40, 10, 1, True)]
+    bound = bundle.summary_bound(scope, budget, files)
+    assert "1,234 files, est. 61,200 tokens over 12,000" in bound
+    assert "budget clamped to 12,000 over MCP" in bound
+    assert "fan-in read for 4,000 of 5,000 units" in bound
+    # Every file whole, with a 200-character prefix: within what a count reserves for it.
+    whole = bundle.summary(
+        scope, budget, full=2_000, outline=0, bodies=0, left=0, unread=0, first="", child=""
+    )
+    assert "every file in full; 0 left out" in whole and "fan-in" not in whole
+    assert len(whole) <= bundle.SUMMARY_PLAN_CHARS < len(bound)
+
+
+def test_promotion_makes_a_file_whole_when_that_is_cheaper() -> None:
+    # Bodies cover the whole file: whole costs less than outline plus bodies.
+    text, units_ = py_file([f"f{i}" for i in range(8)], body=4)
+    hot = FilePlan("hot.py", "a" * 40, len(text), text.count("\n"), True)
+    hot.outline = [f"{s}-{e} function {n}(x)" for n, s, e in units_]
+    hot.units = [Unit("hot.py", s, e, n, (n,), 50) for n, s, e in units_]
+    hot.score = 400
+    cold = FilePlan("cold.py", "b" * 40, 200_000, 4_000, True)
+    cold.outline = ["1-4000 function big(x)"]
+    cold.units = [Unit("cold.py", 1, 4_000, "big", ("big",), 0)]
+    budget = bundle.budget_for(3_000, mcp=False)
+    bundle.plan([hot, cold], budget, 400, 300)
+    assert hot.mode == "full" and hot.bodies == []
+    assert cold.mode == "outline" and cold.bodies == []
+
+
+# ---- MCP and HTTP budgets
+
+
+@pytest.mark.parametrize(
+    ("requested", "mcp", "budget", "fill", "effective", "clamped"),
+    [
+        (30_000, True, 20_000, 0.85, 12_000, True),
+        (None, True, 16_000, 0.85, 12_000, True),
+        (10_000, True, 10_000, 0.85, 8_500, False),
+        (None, False, 16_000, 1.0, 16_000, False),
+        (64_000, False, 64_000, 1.0, 64_000, False),
+    ],
+)
+def test_budgets_by_transport(
+    requested: int | None, mcp: bool, budget: int, fill: float, effective: int, clamped: bool
+) -> None:
+    b = bundle.budget_for(requested, mcp=mcp)
+    assert (b.budget, b.fill, b.effective, b.clamped) == (budget, fill, effective, clamped)
+    assert b.max_chars == (48_000 if mcp else None)
+
+
+def test_mcp_clamps_the_budget_and_says_so(env: Env) -> None:
+    over_budget_world(env.world)
+    out = env.call(mcp=True, prefix="pkg/", token_budget=30_000)
+    assert out.bundle is not None
+    assert (out.bundle.budget, out.bundle.fill) == (20_000, 0.85)
+    assert "budget clamped to 12,000 over MCP" in out.bundle.summary
+    assert_within(out, bundle.budget_for(30_000, mcp=True))
+    out = env.call(mcp=True, prefix="pkg/", token_budget=10_000)
+    assert out.bundle is not None and "clamped" not in out.bundle.summary
+
+
+def test_http_takes_64000(env: Env) -> None:
+    env.world.add("a.py", "x = 1\n")
+    out = env.call(prefix="", token_budget=64_000)
+    assert out.bundle is not None and out.bundle.budget == 64_000
+    with pytest.raises(ModelValidationError):
+        CodeReadInput(prefix="", token_budget=64_001)
+
+
+def _yaml_world(world: World) -> None:
+    for i in range(60):
+        world.add(f"conf/c{i:02}.yaml", "".join(f"key{j}: value-{j}\n" for j in range(400)))
+
+
+def _quotes_world(world: World) -> None:
+    line = 'say("\\t\u00e9\u4e2d\u2603")\t# "q"\n'
+    for i in range(60):
+        world.add(f"q/m{i:02}.py", line * 300)
+
+
+def _long_paths_world(world: World) -> None:
+    for i in range(600):
+        world.add(f"d/{i:03}" + "p" * 990 + ".py", "x = 1\n" * 2_000)
+
+
+@pytest.mark.parametrize("build", [_yaml_world, _quotes_world, _long_paths_world])
+def test_an_mcp_reply_stays_within_its_characters(
+    monkeypatch: pytest.MonkeyPatch, build: Any
+) -> None:
+    world = World()
+    build(world)
+    env = install(monkeypatch, world)
+    out = env.call(mcp=True, prefix="", token_budget=20_000)
+    budget = bundle.budget_for(20_000, mcp=True)
+    assert_within(out, budget)
+    assert reply_chars(dumped(out)) <= 48_000
+
+
+def test_the_character_cap_demotes_before_the_token_one() -> None:
+    # Text of \uXXXX escapes: 6 characters each, about 1.5 tokens at 4 characters a token.
+    text = "\u4e2d" * 4_000
+    files = []
+    for i in range(6):
+        f = FilePlan(f"m{i}.txt", "a" * 40, len(text.encode()), 1, True, ["1-1 function x"])
+        f.text, f.mode = text, "full"
+        files.append(f)
+    budget = Budget(20_000, 20_000, 1.0, 20_000, False, 48_000)
+    scope = Scope("", 6, 0, 0, False)
+    fitted = bundle.fit(files, budget, scope, (100, 400), (80, 320))
+    assert fitted.total < budget.effective  # tokens had room
+    full = [r for r in fitted.files if r["mode"] == "full"]
+    assert 0 < len(full) < 6  # the character cap demoted some
+    chars = 400 + sum(reply_chars(r) + 2 for r in fitted.files) + reply_chars(fitted.left_out)
+    assert chars <= 48_000
+
+
+# ---- property
+
+
+def _plans(draw: Any) -> list[dict[str, Any]]:
+    n = draw(st.integers(1, 300))
+    alphabet = st.sampled_from(["a", "b", " ", '"', "\\", "\t", "\u00e9", "\u4e2d", "\U0001f600"])
+    out = []
+    for i in range(n):
+        ext = draw(st.sampled_from(["py", "yaml", "sql", "md", "txt", "sh"]))
+        lines = draw(st.integers(1, 120))
+        width = draw(st.integers(0, 90))
+        char = draw(alphabet)
+        n_units = draw(st.integers(0, 6))
+        fan = draw(st.lists(st.integers(0, 50), min_size=n_units, max_size=n_units))
+        out.append(
+            {
+                "path": f"s{i % 7}/f{i:03}{char if char.isalnum() else ''}.{ext}",
+                "lines": lines,
+                "width": width,
+                "char": char,
+                "fan": fan,
+                # One file in ten has no blob on the mirror, one in ten no chunks.
+                "stored": draw(st.integers(0, 9)) > 0,
+                "chunks": int(draw(st.integers(0, 9)) > 0),
+            }
+        )
+    return out
+
+
+@st.composite
+def scopes(draw: Any) -> tuple[list[dict[str, Any]], int, bool]:
+    return _plans(draw), draw(st.integers(500, 64_000)), draw(st.booleans())
+
+
+def _world_of(plans: list[dict[str, Any]]) -> World:
+    world = World()
+    for p in plans:
+        lines = [p["char"] * p["width"] + f" {j}" for j in range(p["lines"])]
+        step = max(1, p["lines"] // max(len(p["fan"]), 1))
+        units = [
+            (f"u{k}", 1 + k * step, min(p["lines"], (k + 1) * step))
+            for k in range(len(p["fan"]))
+            if 1 + k * step <= p["lines"]
+        ]
+        world.add(
+            p["path"],
+            "\n".join(lines) + "\n",
+            units=units,
+            fan_in={f"u{k}": f for k, f in enumerate(p["fan"])},
+            stored=p["stored"],
+            chunks=p["chunks"],
+        )
+    return world
+
+
+@hsettings(
+    max_examples=40,
+    deadline=None,
+    # Each example installs its fakes in a `monkeypatch.context()` of its own.
+    suppress_health_check=[
+        HealthCheck.too_slow,
+        HealthCheck.data_too_large,
+        HealthCheck.function_scoped_fixture,
+    ],
+)
+@given(scopes())
+def test_any_scope_fits_its_budget_and_plans_the_same_twice(
+    monkeypatch: pytest.MonkeyPatch, scope: tuple[list[dict[str, Any]], int, bool]
+) -> None:
+    plans, token_budget, mcp = scope
+    budget = bundle.budget_for(token_budget, mcp=mcp)
+    replies = []
+    for _ in range(2):
+        world = _world_of(plans)
+        with monkeypatch.context() as m:
+            env = install(m, world)
+            try:
+                out = env.call(mcp=mcp, prefix="", token_budget=token_budget)
+            except ValidationError as e:  # too small a budget for the reply's own fields
+                assert "leaves no room" in str(e) and token_budget < 4_000
+                return
+        assert_within(out, budget)
+        assert out.bundle is not None
+        for r in out.bundle.left_out:
+            size = world.files[r.path]["size_bytes"]
+            assert r.tokens == bundle.file_cost_estimate(r.path, size)
+        assert len(out.bundle.files) + out.bundle.left_out_count == len(plans)
+        reply = dumped(out)
+        reply.pop("trace_run_id")
+        replies.append(reply)
+    assert replies[0] == replies[1]
+
+
+# ---- the exact pass
+
+
+def test_escaped_lengths_of_the_parts_add_up() -> None:
+    lines = ['a "quoted" line', "\ttabbed\\", "non-ASCII \u00e9 \u4e2d \U0001f600", "", "\x01"]
+    text = "\n".join(lines)
+    assert sum(bundle.escaped_len(x) + 2 for x in lines) - 2 == len(json.dumps(text)) - 2
+    f = FilePlan("m.py", "a" * 40, len(text.encode()), len(lines), True, ["1-5 function f(x)"])
+    f.units = [Unit("m.py", 1, 5, "f", ("f",))]
+    f.text, f.mode, f.bodies = text, "outline", list(f.units)
+    b = bundle._block(f, bundle.budget_for(None, mcp=False))
+    assert b.text_len == len(json.dumps(bundle.outline_text(f.outline, f.bodies, b.lines))) - 2
+
+
+def test_a_300_body_file_over_budget_renders_each_block_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    names = [f"f{i}" for i in range(300)]
+    text, units_ = py_file(names, body=6, width=50)
+    f = FilePlan("big.py", "a" * 40, len(text.encode()), text.count("\n"), True)
+    f.outline = [f"{s}-{e} function {n}(x)" for n, s, e in units_]
+    f.units = [Unit("big.py", s, e, n, (n,), 300 - i) for i, (n, s, e) in enumerate(units_)]
+    budget = bundle.budget_for(6_000, mcp=True)
+    bundle.plan([f], budget, 500, 400)
+    f.text = text
+    rendered: list[int] = []
+    real_render, real_dumps = bundle.outline_text, json.dumps
+    dumps = [0]
+
+    def render(*a: Any) -> str:
+        rendered.append(1)
+        return real_render(*a)
+
+    def count_dumps(*a: Any, **k: Any) -> str:
+        dumps[0] += 1
+        return real_dumps(*a, **k)
+
+    monkeypatch.setattr(bundle, "outline_text", render)
+    monkeypatch.setattr(bundle.json, "dumps", count_dumps)
+    fitted = bundle.fit([f], budget, Scope("", 1, 0, 0, False), (700, 2_800), (600, 2_400))
+    monkeypatch.undo()
+    assert rendered == [1]
+    # One measure per source line, outline line and unit, and none per demotion.
+    assert dumps[0] <= text.count("\n") + 2 * len(units_) + 20
+    (row,) = fitted.files
+    assert row["mode"] == "outline" and fitted.total <= budget.effective
+    assert row["tokens"] == bundle.block_tokens("big.py", row["text"])
+
+
+def test_plan_and_fit_run_off_the_event_loop(monkeypatch: pytest.MonkeyPatch, env: Env) -> None:
+    env.world.add("a.py", "x = 1\n")
+    ran: list[str] = []
+    real = asyncio.to_thread
+
+    async def spy(fn: Any, *a: Any, **k: Any) -> Any:
+        ran.append(fn.__name__)
+        return await real(fn, *a, **k)
+
+    monkeypatch.setattr(read_bundle.asyncio, "to_thread", spy)
+    env.call(prefix="")
+    assert ran == ["plan", "fit"]
+
+
+def test_the_skeleton_at_its_widest_bounds_any_smaller_total(env: Env) -> None:
+    budget = bundle.budget_for(None, mcp=True)
+    reads = read_bundle._Reads(FakeRepo(env.world), "org", "ns", "", budget, 250)  # type: ignore[arg-type]
+    widest = reads.skeleton(bundle=reads._bundle_block("s"))
+    for total in (0, 9, 999, budget.effective - 1, budget.effective):
+        block = reads._bundle_block("s").model_copy(update={"total_tokens": total})
+        assert reads.skeleton(bundle=block) <= widest
+
+
+# ---- sources
+
+
+def test_without_a_mirror_the_bundle_is_outlines_noted_and_not_kept(env: Env) -> None:
+    env.world.mirror = False
+    for i in range(3):
+        text, units = py_file([f"f{i}"])
+        env.world.add(f"m{i}.py", text, units=units)
+    with degradations.scoped() as notes:
+        out = env.call(prefix="")
+    assert out.bundle is not None
+    assert {f.mode for f in out.bundle.files} == {"outline"}
+    assert "source unread on this server: outlines only" in out.bundle.summary
+    assert any("source_unread" in str(n) for n in notes)
+    assert env.store.rows == {}
+    env.call(prefix="")
+    assert env.world.file_reads == 2  # built again, not served from a cache
+
+
+def test_an_unreadable_blob_makes_its_file_an_outline(env: Env) -> None:
+    text, units = py_file(["ok"])
+    env.world.add("ok.py", text, units=units)
+    text, units = py_file(["gone"])
+    env.world.add("gone.py", text, units=units, stored=False)
+    raw = b"def bad(x):\n    return '\xff'\n"
+    env.world.add("bad.py", raw, units=[("bad", 1, 2)])
+    out = env.call(prefix="")
+    assert out.bundle is not None
+    modes = {f.path: f.mode for f in out.bundle.files}
+    assert modes == {"bad.py": "outline", "gone.py": "outline", "ok.py": "full"}
+    assert "2 files with unreadable source as outlines" in out.bundle.summary
+
+
+def test_a_file_without_source_or_outline_is_left_out_as_unreadable(env: Env) -> None:
+    env.world.add("ok.py", "x = 1\n")
+    env.world.add("data.bin", b"\x00\x01", chunks=0)
+    out = env.call(prefix="")
+    assert out.bundle is not None
+    assert [f.path for f in out.bundle.files] == ["ok.py"]
+    assert [(r.path, r.reason) for r in out.bundle.left_out] == [("data.bin", "unreadable")]
+
+
+# ---- scope bounds
+
+
+def test_past_2000_files_the_reply_is_counts_and_an_empty_bundle(
+    monkeypatch: pytest.MonkeyPatch, env: Env
+) -> None:
+    for i in range(2_001):
+        env.world.add(f"big/d{i % 5}/f{i}.py", "x = 1\n", chunks=1)
+    out = env.call(prefix="big/")
+    assert out.bundle is not None and out.bundle.files == []
+    assert out.bundle.summary.startswith("2,001 files under big/ (over 2,000)")
+    assert out.counts is not None and out.counts.files == 2_001
+    assert {c.dir for c in out.counts.children} == {f"big/d{i}/" for i in range(5)}
+    assert env.world.blob_reads == []
+    assert bundle.reply_tokens(dumped(out)) <= out.bundle.total_tokens <= 16_000
+
+
+def test_reference_files_are_counted_and_left_out(env: Env) -> None:
+    env.world.add("t/a.py", "x = 1\n")
+    env.world.add("t/expected.out", "out\n", lang=REFERENCE_LANG)
+    out = env.call(prefix="t/")
+    assert out.bundle is not None
+    assert [f.path for f in out.bundle.files] == ["t/a.py"]
+    assert "1 expected-output files not included" in out.bundle.summary
+
+
+def test_an_empty_scope_is_not_found(env: Env) -> None:
+    env.world.add("a.py", "x = 1\n")
+    with pytest.raises(NotFoundError, match="code.files path_prefix=nope/"):
+        env.call(prefix="nope/")
+
+
+def test_too_small_a_budget_names_the_least_that_fits(env: Env) -> None:
+    for i in range(50):
+        env.world.add(f"p/{'n' * 300}{i}.py", "x = 1\n" * 50)
+    with pytest.raises(ValidationError, match=r"send at least (\d+)") as e:
+        env.call(prefix="p/", token_budget=500)
+    least = int(str(e.value).rsplit(" ", 1)[1])
+    out = env.call(prefix="p/", token_budget=least)
+    assert_within(out, bundle.budget_for(least, mcp=False))
+
+
+# ---- requests
+
+
+@pytest.mark.parametrize(
+    ("prefix", "normal"),
+    [
+        ("", ""),
+        (".", ""),
+        ("./", ""),
+        ("/src/", "src/"),
+        ("./src/app", "src/app"),
+        ("  src/  ", "src/"),
+        ("././/src", "src"),
+    ],
+)
+def test_prefix_normalisation(prefix: str, normal: str) -> None:
+    assert read_bundle.normalize_prefix(prefix) == normal
+
+
+@pytest.mark.parametrize("prefix", ["../x", "src/../../x", "src//x", "a\0b"])
+def test_a_prefix_outside_the_repository_is_refused(prefix: str) -> None:
+    with pytest.raises(ValidationError, match="repository-relative"):
+        read_bundle.normalize_prefix(prefix)
+
+
+# ---- cache
+
+
+def test_a_second_read_at_the_same_stamp_is_a_hit_and_a_new_stamp_a_miss(env: Env) -> None:
+    env.world.add("a.py", "x = 1\n")
+    first = env.call(prefix="")
+    second = env.call(prefix="")
+    assert env.world.file_reads == 1
+    assert second.bundle == first.bundle and env.traces[-1]["args"]["cached"] is True
+    read_bundle._BUNDLE_L1.clear()
+    env.call(prefix="")
+    assert env.world.file_reads == 1  # the stored row answers another replica
+    env.world.updated_at = "2"  # a compiler tier or name-table repair at the same commit
+    env.call(prefix="")
+    assert env.world.file_reads == 2
+
+
+def test_the_budget_shape_is_part_of_the_key(env: Env) -> None:
+    env.world.add("a.py", "x = 1\n")
+    env.call(prefix="")
+    env.call(prefix="", token_budget=8_000)
+    env.call(mcp=True, prefix="")
+    assert env.world.file_reads == 3
+
+
+def test_seeded_random_scopes_hold_over_mcp(monkeypatch: pytest.MonkeyPatch) -> None:
+    rng = random.Random(7)
+    for _ in range(5):
+        world = World()
+        for i in range(rng.randint(20, 120)):
+            names = [f"f{i}_{k}" for k in range(rng.randint(0, 5))]
+            text, units = py_file(
+                names or ["only"], body=rng.randint(1, 40), width=rng.randint(5, 80)
+            )
+            world.add(
+                f"r/{rng.choice('abc')}/m{i}.py",
+                text,
+                units=units if names else [],
+                fan_in={n: rng.randint(0, 9) for n in names},
+            )
+        env = install(monkeypatch, world)
+        token_budget = rng.choice([3_000, 8_000, 20_000])
+        out = env.call(mcp=True, prefix="r/", token_budget=token_budget)
+        assert_within(out, bundle.budget_for(token_budget, mcp=True))
+        assert out.bundle is not None
+        assert math.isclose(out.bundle.fill, 0.85)

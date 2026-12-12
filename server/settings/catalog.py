@@ -1061,8 +1061,9 @@ class CodeSettings(BaseModel):
     # retirement (code.repo.remove), which only deletes.
     code_intel_enabled: bool = True
 
-    # Attempts of a head-stable build (code.map, orientation context packs) when the
-    # indexed head advances during it; at least 1. Exhaustion returns a retryable overload.
+    # Attempts of a head-stable build (code.map, orientation context packs, code.read scope
+    # bundles) when the indexed head advances during it; at least 1. Exhaustion returns a
+    # retryable overload.
     code_map_render_attempts: int = Field(default=3, ge=1)
 
     # code.test_gate run recipes (LOOM_CODE_TEST_GATE_RUN_TEMPLATES): JSON list of
@@ -7839,6 +7840,11 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
         "lead": 1000,
         "message": 2000,
     },
+    # "prefix_bundle": a scope bundle missed in the per-commit cache: the files, their
+    # outlines (one read per 200 files), up to ten caller counts four at a time and one
+    # `git cat-file` of up to 8 MB, priced at 2,000 files. "prefix_count": one aggregate
+    # over the scope's file rows. Not measured.
+    "code.read": {"prefix_bundle": 2500, "prefix_count": 600},
     "code.search": {
         "hybrid": 1500,
         "hybrid_hyde": 6000,
