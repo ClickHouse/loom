@@ -7334,6 +7334,47 @@ fn insights_catalog() {
     assert!(encoded.is_object());
 }
 #[test]
+fn insights_sql_access() {
+    let value: clickhouse_loom::InsightsSqlAccessInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::InsightsSqlAccessOutput =
+        serde_json::from_str("{\"statement\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["grants"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "insights.sql_access:grants"
+    );
+    assert_eq!(
+        encoded["total"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "insights.sql_access:total"
+    );
+    assert_eq!(
+        encoded["truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "insights.sql_access:truncated"
+    );
+    assert_eq!(
+        encoded["views_unread"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "insights.sql_access:views_unread"
+    );
+    assert_eq!(
+        encoded["restricted"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "insights.sql_access:restricted"
+    );
+    assert_eq!(
+        encoded["restricted_in_configuration_only"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "insights.sql_access:restricted_in_configuration_only"
+    );
+}
+#[test]
 fn assistant_ask() {
     let value: clickhouse_loom::AssistantAskInput = serde_json::from_str(
         "{\"org\":\"sample\",\"namespace\":\"sample\",\"question\":\"sample\"}",
@@ -8981,6 +9022,11 @@ fn org_create() {
     let value: clickhouse_loom::OrgClaimed = serde_json::from_str("{\"name\":\"sample\",\"state\":\"sample\",\"display_name\":\"sample\",\"legacy_name\":false,\"origin\":\"sample\",\"cell\":\"sample\",\"version\":1,\"created_at\":\"sample\",\"updated_at\":\"sample\",\"owner_claim_version\":1,\"owner_claim_expires_at\":\"sample\",\"claimed_at\":\"sample\",\"owner_claim\":\"sample\",\"claim_url\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["suspended_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.create:suspended_at"
+    );
 }
 #[test]
 fn org_get() {
@@ -8991,6 +9037,11 @@ fn org_get() {
     let value: clickhouse_loom::Org = serde_json::from_str("{\"name\":\"sample\",\"state\":\"sample\",\"display_name\":\"sample\",\"legacy_name\":false,\"origin\":\"sample\",\"cell\":\"sample\",\"version\":1,\"created_at\":\"sample\",\"updated_at\":\"sample\",\"owner_claim_version\":1,\"owner_claim_expires_at\":\"sample\",\"claimed_at\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["suspended_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.get:suspended_at"
+    );
 }
 #[test]
 fn org_list() {
@@ -9011,6 +9062,11 @@ fn org_update() {
     let value: clickhouse_loom::OrgClaimed = serde_json::from_str("{\"name\":\"sample\",\"state\":\"sample\",\"display_name\":\"sample\",\"legacy_name\":false,\"origin\":\"sample\",\"cell\":\"sample\",\"version\":1,\"created_at\":\"sample\",\"updated_at\":\"sample\",\"owner_claim_version\":1,\"owner_claim_expires_at\":\"sample\",\"claimed_at\":\"sample\",\"owner_claim\":\"sample\",\"claim_url\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["suspended_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.update:suspended_at"
+    );
 }
 #[test]
 fn org_set_model_calls() {
@@ -13700,6 +13756,11 @@ fn code_index_status() {
         encoded["embedding_coverage"],
         serde_json::from_str::<serde_json::Value>("1.0").unwrap(),
         "code.index_status:embedding_coverage"
+    );
+    assert_eq!(
+        encoded["event_coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "code.index_status:event_coverage"
     );
 }
 #[test]
