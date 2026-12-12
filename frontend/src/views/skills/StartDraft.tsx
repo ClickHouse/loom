@@ -155,13 +155,13 @@ export function MemoryDraftStart({
   );
 }
 
-/** The start on the Startup budget card: the namespace's pinned memories, newest first,
- *  whichever agent, user or session holds them, as the card counts them. A list row holds
- *  no id, and the server reads a key's newest row, whoever wrote it: each row the start
- *  keeps is read under its writer, one after another, for the id of the row the draft is
- *  to copy. A read that fails, or that does not answer that writer's row, stops the start,
- *  and no row labelled high is read. `pinned` is how many the card counts, null when it
- *  could not count them. */
+/** The start on the Startup budget card: the namespace's pinned memories, last written
+ *  first, whichever agent, user or session holds them, as the card counts them. A list row
+ *  holds no id, and the server reads a key's newest row, whoever wrote it: each row the
+ *  start keeps is read under its writer, one after another, for the id of the row the
+ *  draft is to copy. A read that fails, or that does not answer that writer's row, stops
+ *  the start, and no row labelled high is read. `pinned` is how many the card counts, null
+ *  when it could not count them. */
 export function usePinnedDraftStart(identity: Identity, pinned: number | null): DraftStart {
   return useDraftStart(identity, pinned === 0 ? "No pinned fact to start from." : null, async (signal) => {
     let page: MemoryListResponse;
@@ -171,13 +171,15 @@ export function usePinnedDraftStart(identity: Identity, pinned: number | null): 
         pinnedOnly: true,
         include_profile: true,
         // No value: the server writes the text from the memories it reads.
-        fields: ["memory_key", "agent", "user_id", "session_id", "sensitivity"],
+        fields: ["memory_key", "version", "agent", "user_id", "session_id", "sensitivity"],
         signal,
       });
     } catch (e) {
       return unread("The pinned facts", e);
     }
-    const listed: (Candidate & { writer: Identity })[] = page.entries.map((e) => ({
+    // The server copies a key's last written row: of two pins of a key, that one is kept.
+    const entries = [...page.entries].sort((a, b) => b.version - a.version);
+    const listed: (Candidate & { writer: Identity })[] = entries.map((e) => ({
       key: e.memory_key,
       userId: e.user_id,
       sensitivity: e.sensitivity,

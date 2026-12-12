@@ -1487,7 +1487,7 @@ describe("CuratorPanel starts a skill draft", () => {
     expect(identity).toMatchObject({ org: "acme", namespace: "team", user_id: "*", session_id: "*" });
     expect(limit).toBe(200);
     expect(opts).toMatchObject({ pinnedOnly: true, include_profile: true });
-    expect(opts?.fields).toEqual(["memory_key", "agent", "user_id", "session_id", "sensitivity"]);
+    expect(opts?.fields).toEqual(["memory_key", "version", "agent", "user_id", "session_id", "sensitivity"]);
     expect(readWhole()).toEqual([
       ["support", "-", "s-9", "no-force-push"],
       ["reviewer", "-", "-", "review-first"],
@@ -1542,6 +1542,26 @@ describe("CuratorPanel starts a skill draft", () => {
     expect(
       within(dialog).getByText("Started from 1 memory of team. It is named as the draft's evidence."),
     ).toBeInTheDocument();
+    expect(within(dialog).getByText("1 memory was left out: 1 is under a key already used.")).toBeInTheDocument();
+  });
+
+  // Fails if, of two pins of a key, the start keeps the row listed first where another was
+  // written last: the server copies the last written, and the start would stop on its id.
+  it("keeps, of two pins of a key, the row the server copies", async () => {
+    vi.mocked(listMemories).mockResolvedValue(
+      listed([pin("deploy"), pin("deploy", { agent: "reviewer", version: 2 })]),
+    );
+    vi.mocked(getMemory).mockImplementation(async (id, key) => whole(id, key, { memory_id: `id-${key}-${id.agent}` }));
+    vi.mocked(draftSkillFromMemories).mockImplementation(async (_id, refs) => ({
+      ...built(refs),
+      evidence: refs.map((r) => ({ kind: "memory", namespace: r.namespace, id: `id-${r.key}-reviewer` })),
+    }));
+    await show(FULL);
+    await userEvent.click(start(BUDGET));
+    const dialog = await editor();
+    expect(asked()).toEqual(["deploy"]);
+    expect(readWhole()).toEqual([["reviewer", "-", "-", "deploy"]]);
+    expect(within(dialog).getByRole("checkbox", { name: "Memory team deploy id-deploy-reviewer" })).toBeInTheDocument();
     expect(within(dialog).getByText("1 memory was left out: 1 is under a key already used.")).toBeInTheDocument();
   });
 
