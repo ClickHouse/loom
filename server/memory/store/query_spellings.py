@@ -18,7 +18,6 @@ from typing import Any
 from server.core.ch_errors import error_code
 from server.memory.domain.query_spelling import (
     CASED_READ_SHARE,
-    COUNT_CAP,
     KEY_ROWS_BOUND,
     LEAD,
     MIN_ROWS,
@@ -58,8 +57,8 @@ async def spelling_rows(ch: Any, q: SearchQuery, tokens: list[str]) -> dict[str,
     `q`'s fact leg may read; a row counts once per spelling. Only
     `pick_spellings` reads it, and the counts are what it needs, not full:
 
-    - Identifier spellings: at most COUNT_CAP rows per word, at their latest
-      version under FINAL, and fewer when the read stops at its time bound.
+    - Identifier spellings: at most memory_search_spelling_count_cap rows per
+      word, at their latest version under FINAL, or fewer at the time bound.
       When the best spelling reaches MIN_ROWS, the rows of every spelling
       that could lead are checked to have no newer version, so the best of
       the checked counts is the one the full counts pick. Below MIN_ROWS a
@@ -186,14 +185,14 @@ def _rank(item: tuple[str, int]) -> tuple[int, str]:
 async def _cased_rows(
     ch: Any, q: SearchQuery, tokens: list[str], seconds: float
 ) -> dict[str, list[Row]]:
-    """token -> up to COUNT_CAP rows holding an identifier spelling of it:
+    """token -> capped rows holding an identifier spelling of it, with
     each row's key, version and those spellings. The read stops after
     `seconds` and answers what it found by then: a lower bound on each count.
     A row bound cannot do that here: Loom's ClickHouse profile pins
     read_overflow_mode to 'throw', which refuses a word common in identifier
     case before it reads."""
     where, params = _build_where(q)
-    params["word_re"] = WORD_PATTERN
+    params.update(word_re=WORD_PATTERN, cased_limit=settings.memory_search_spelling_count_cap)
     parts = []
     for i, tok in enumerate(tokens):
         params[f"t{i}"] = tok
@@ -212,7 +211,7 @@ async def _cased_rows(
             WHERE {" AND ".join(where)}
               AND hasAnyTokens(e.content_excerpt_cased, [{{t{i}:String}}])
               AND notEmpty(spellings)
-            LIMIT {COUNT_CAP})"""
+            LIMIT {{cased_limit:UInt32}})"""
         )
     rows = await ch.query_all(
         f"""

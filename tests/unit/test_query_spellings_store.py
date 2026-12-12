@@ -99,7 +99,8 @@ def test_the_cased_read_gates_on_the_cased_index_with_bounded_settings():
         )
         assert f"hasAnyTokens(e.content_excerpt_cased, [{{t{i}:String}}])" in flat
     assert "e.namespace = {ns:String}" in flat
-    assert flat.count("LIMIT 64)") == 2
+    assert flat.count("LIMIT {cased_limit:UInt32})") == 2
+    assert params["cased_limit"] == 64
     for setting in (
         "use_skip_indexes_if_final = 1",
         "use_skip_indexes_if_final_exact_mode = 0",

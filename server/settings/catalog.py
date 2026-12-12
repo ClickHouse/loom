@@ -4367,6 +4367,9 @@ class MemorySearchSettings(BaseModel):
     # "what" -> "What"). A bounded read of each word's rows through two text
     # indexes, beside the embed, reused for a minute; fail-open. 0 = off.
     memory_search_query_spelling_max_words: Annotated[int, LIVE] = Field(default=6, ge=0)
+    # Maximum identifier-spelling rows sampled per query word. A lower cap can keep
+    # more words as typed. The range preserves the minimum vote and the row budget.
+    memory_search_spelling_count_cap: int = Field(default=64, ge=2, le=64)
     # Body length (chars) for bodies="excerpt" (the MCP search default); a decision or
     # constraint row keeps its stored excerpt.
     memory_search_excerpt_chars: Annotated[int, LIVE] = Field(default=200, ge=1)

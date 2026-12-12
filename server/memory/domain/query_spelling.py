@@ -16,11 +16,6 @@ MIN_WORD_LEN = 4
 MAX_CANDIDATES = 8
 MIN_ROWS = 2
 LEAD = 2
-# The lookup counts at most COUNT_CAP rows holding an identifier spelling of a
-# word, and at most plain_cap(n) plain uses of it; past either cap the
-# word is rewritten or kept as typed as pick_spellings decides on the capped
-# counts (`server.memory.store.query_spellings`).
-COUNT_CAP = 64
 # The share of memory_search_spelling_lookup_timeout_s the identifier read may
 # run (0.15 s of the default 0.4 s), rows the plain reads may read (256
 # granules) and rows of key columns one version check may read, whatever the
@@ -54,8 +49,8 @@ def pick_spellings(tokens: Iterable[str], rows: Mapping[str, int]) -> dict[str, 
     closer split keeps the word as typed. `rows` maps each spelling to the
     rows that use it.
 
-    The counts may be capped: at most COUNT_CAP rows of identifier
-    spellings and plain_cap(n) plain uses, n the best spelling's count.
+    The counts may be capped: the lookup samples identifier spellings and
+    counts up to plain_cap(n) plain uses, n the best spelling's count.
     Under the cap the decision is the one full counts give. At the cap a
     plain count under plain_cap(n) still leads 2:1, so the word is
     rewritten; one that reaches it keeps the word as typed. A plain count
