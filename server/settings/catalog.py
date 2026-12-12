@@ -3201,6 +3201,13 @@ class MemorySettings(BaseModel):
     # print whole outside token_budget; a row past it is left out and named.
     memory_for_file_whole_tokens: Annotated[int, LIVE] = Field(default=1500, ge=50, le=4000)
 
+    # ---- instruction files ----
+    # Rows of loom.memory one locate statement of memory.instructions_sync may read; past it
+    # the ids it looks up stay unmatched and the answer notes locate_too_broad.
+    memory_instructions_locate_max_rows_to_read: Annotated[int, LIVE] = Field(
+        default=10_000_000, ge=1
+    )
+
     # ---- deployment-specific names the fact filters recognise ----
     # Comma-separated names of the people whose sessions this deployment records
     # ("jane,jane doe"). The junk-fact filters read "Jane ran a command …" like

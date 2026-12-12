@@ -131,6 +131,7 @@ _DATA_TABLES = frozenset(
         "loom.memory_exposure_breadth_hourly",
         "loom.memory_exposures",
         "loom.memory_extraction_queue",
+        "loom.memory_instruction_refs",
         "loom.memory_projection_failures",
         "loom.memory_record_conflicts",
         "loom.memory_record_fields",
