@@ -9,8 +9,9 @@
 //
 // A session whose record cannot be read is off. One whose off switch could
 // not be written there is held off by an offhold file in $TMPDIR, which
-// `sessionView` folds in whatever the record says; a cleared temp directory
-// loses it, which the confirmation says.
+// `sessionView` folds in whatever the record says (the whole session when
+// its spans cannot be read); a cleared temp directory loses it, which the
+// confirmation says.
 //
 // Imports only node: modules, tmp-state, attention and the other
 // off-the-record modules (lib/loom-client.mjs imports the send gate).
@@ -19,7 +20,7 @@ import fs from "node:fs";
 import os from "node:os";
 
 import { MAX_SPANS, durablePath, durableRootState, readDurable, writeDurable } from "./durable-state.mjs";
-import { readPrivateFile, tmpStatePath, writePrivateFile } from "./tmp-state.mjs";
+import { readPrivateFile, tmpStatePath } from "./tmp-state.mjs";
 
 const FORK_HEAD_BYTES = 64 * 1024;
 
@@ -80,13 +81,16 @@ export function mergeSpans(a, b) {
 const isSpan = (p) =>
   Array.isArray(p) && p.length === 2 && Number.isSafeInteger(p[0]) && (p[1] === null || Number.isSafeInteger(p[1]));
 
-/** The offhold file's spans: [] when it does not parse, which still holds the session off. */
+// What an offhold file whose spans cannot be read holds off: the whole session.
+const WHOLE = [[0, null]];
+
+/** The offhold file's spans; WHOLE when they do not parse. */
 function offholdSpans(file) {
   try {
     const hold = JSON.parse(readPrivateFile(file));
-    return hold?.v === 1 && Array.isArray(hold.spans) && hold.spans.every(isSpan) ? hold.spans : [];
+    return hold?.v === 1 && Array.isArray(hold.spans) && hold.spans.every(isSpan) ? hold.spans : WHOLE;
   } catch {
-    return [];
+    return WHOLE;
   }
 }
 
@@ -95,7 +99,8 @@ function offholdSpans(file) {
  * {session, lineage, off, everOff, spans, inheritedBeforeMs, noRecall,
  *  unreadable, durableFail, carried, closes}. An unreadable record reads
  * off; an offhold file reads off with its spans merged in, whatever the
- * record says. `noRecall` is null when no `loom: no-recall` is pending.
+ * record says, and one torn or emptied holds the whole session off.
+ * `noRecall` is null when no `loom: no-recall` is pending.
  */
 export function sessionView(sessionId, { env = process.env, tmp = os.tmpdir() } = {}) {
   const session = String(sessionId ?? "");
@@ -163,19 +168,15 @@ export function forkParent(transcriptPath, ownId) {
 }
 
 /** Hold `payload`'s session off for this temp directory's life: the offhold
- *  file with `spans`. Its transcript is named only when the file exists now,
- *  so the stale sweep never removes the hold of a session whose host has not
- *  written its transcript yet. False when it could not be written. */
+ *  file with `spans`, written whole (`writeDurable`). Its transcript is named
+ *  only when the file exists now, so the stale sweep never removes the hold
+ *  of a session whose host has not written its transcript yet. False when it
+ *  could not be written. */
 export function writeOffhold(payload, now, spans = [[now, null]]) {
   const sid = String(payload?.session_id ?? "");
   const tp = String(payload?.transcript_path || "");
-  try {
-    const transcript = tp && fs.existsSync(tp) ? tp : "";
-    writePrivateFile(offholdPath(sid), JSON.stringify({ v: 1, session: sid, transcript, spans, at_ms: now }));
-    return true;
-  } catch {
-    return false;
-  }
+  const transcript = tp && fs.existsSync(tp) ? tp : "";
+  return writeDurable(offholdPath(sid), { v: 1, session: sid, transcript, spans, at_ms: now });
 }
 
 /**

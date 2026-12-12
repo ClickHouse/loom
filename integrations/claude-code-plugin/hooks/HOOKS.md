@@ -179,11 +179,12 @@ the agent to reply with the answer (`lib/session-switches.mjs`).
   a Loom MCP tool call; `bin/loom-brief.mjs` refuses with the same line,
   exit 3. Every other script returns before any request.
 - **After.** Every send keeps only what may leave: no turn whose time falls
-  in a span, no turn after an `off-record` line in the same input (a switch
-  a prompt hook did not see, which is then kept as a span), no compaction
-  summary written over a span, no switch line. A session that ever went off
-  writes no working-memory note, sends no brief window that touches a span
-  and no repository rows at its end, and its runs keep the mark.
+  in a span, no turn after an `off-record` line in the same input that no
+  span accounts for (a switch a prompt hook did not see, which is then kept
+  as a span), no compaction summary written over a span, no switch line. A
+  session that ever went off writes no working-memory note, sends no brief
+  window that touches a span and no repository rows at its end, and its runs
+  keep the mark.
 - **No recall.** A `loom: no-recall` prompt starts no prompt lookup, and its
   tool calls get no file context or shunt until the next prompt; a first
   prompt's recall is not spent. Typed alone, it covers the next prompt.
@@ -1451,12 +1452,14 @@ they had already run; none had the flag on its first <program> run.` The
   answer goes to the agent as context: the agent's line, then "Reply with
   this line, word for word, and nothing else" (a prompt that is only a
   switch) or "Start your reply with this line" (one with more text), then
-  the person's line. While a session is off on a host whose Loom tools are
-  not held (the generic wiring), every other prompt tells the agent not to
-  call them.
+  the person's line. While a session is off, every other prompt tells the
+  agent not to call the Loom tools: Codex runs the tool hold only once it is
+  trusted, and the generic wiring has none.
 - **loom-tool-hold.** Claude Code and Codex: denies a Loom MCP tool call
   while the session is off the record, or no session record can be read,
-  with "Off the record: not sent to Loom. …".
+  with "Off the record: not sent to Loom. …". Under Codex the status check
+  warns when a Loom tool ran (a PostToolUse hook marks it) and the hold has
+  not run since.
 - **loom-run.** The run ledger. The first prompt opens a run (goal = the
   prompt, run_id = cc-<session_id>, cx- for Codex; when run.begin answers
   another id, it is kept in the session's run state and every hook uses it;
@@ -2490,7 +2493,10 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   identifiers) and posts them to session.brief_save through the flusher; the
   server revises auto/<project>/<branch>. The cursor moves before the post
   and the flusher restores it if the save fails. A first save needs a user
-  ask plus an edit or a dozen events. Recording off skips the window.
+  ask plus an edit or a dozen events. Recording off skips the window, and so
+  does a window that touches an off-the-record span; its switch lines are
+  never sent, and an `off-record` line in it that no span accounts for is
+  kept as one first, or, where that cannot be written, holds the cursor.
 - **loom-session-memory.** Hands the session's user prompts and assistant
   text (the last 8 MB of the transcript, else the turn journal) to
   memory.set_from_messages(defer=true) in windows, through the flusher; the

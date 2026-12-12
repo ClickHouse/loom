@@ -48,6 +48,9 @@ export const SWITCH_FORMS = {
 };
 
 const PROMPT_READ_MAX = 64 * 1024;
+// A switch word at the start of a `loom:` argument, its parts joined by spaces
+// or hyphens and not run into another word, then any punctuation and text after it.
+const SWITCH_HEAD = /^((?:off|on)(?:[-\s]+(?:the[-\s]+)?record)?|no[-\s]+recall|help)(?![\w-])[\s,:;.!?—–-]*(.*)$/i;
 // A switch row stamped up to this long before the end its hook wrote is that end's own.
 const CLOSE_SKEW_MS = 120000;
 const NEAR_FORMS = ["offrecord", "offtherecord", "onrecord", "ontherecord", "norecall"];
@@ -58,11 +61,12 @@ const SKILL_ECHO_RE = /<command-name>[^<]*loom-switch<\/command-name>/;
 
 export const T_HOLD =
   "Off the record: not sent to Loom. To keep something, say `loom: on-record` and ask again; `loom: off-record` keeps the rest private.";
+// Each agent line of an off session starts "Loom: off the record", the words the loom-memory skill names.
 export const A_OFF =
-  "This session is off the record: do not call Loom tools or save memories until the user types loom: on-record.";
+  "Loom: off the record. Do not call Loom tools or save memories until the user types `loom: on-record`.";
 const A_OFF_NOW =
   "Loom: off the record from this prompt on; no Loom tool calls or memory saves until `loom: on-record`.";
-const A_STILL = "Loom: still off the record; no Loom tool calls or memory saves until `loom: on-record`.";
+const A_STILL = "Loom: off the record (still); no Loom tool calls or memory saves until `loom: on-record`.";
 const A_NR = "Loom: recall and file context skipped for this prompt; no Loom lookups for it.";
 const A_ON = "Loom: back on the record from this prompt; Loom tools work again.";
 const T_DURABLE =
@@ -237,9 +241,11 @@ function nearMiss(norm) {
  * The switch a prompt's first non-blank line names:
  * {kind: "off-record" | "on-record" | "no-recall" | "help" | "refused" | null,
  *  typed, rest, skill}. `rest` is what follows the switch: the rest of its
- * line for the hyphenated words, then the lines after it. A `loom:` line
- * that names no switch and is no near miss is null: pasted text such as
- * `loom: Node.js 18+ is required` passes through.
+ * line after any punctuation, then the lines after it. A one-word form (`off`,
+ * `on`, `help`) with text after it on its line is refused, since that line
+ * may be ordinary text. A `loom:` line that names no switch and is no near
+ * miss is null: pasted text such as `loom: Node.js 18+ is required` passes
+ * through.
  */
 export function parseSwitch(prompt) {
   const none = { kind: null, typed: "", rest: "", skill: false };
@@ -267,13 +273,17 @@ export function parseSwitch(prompt) {
           .trim();
   // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it removes
   const typed = arg.replace(/["'`\u0000-\u001f\u007f]/g, "").slice(0, 40);
-  const word = /^(off-record|on-record|no-recall)(?:\s+(.*))?$/i.exec(arg);
-  if (word) return { kind: word[1].toLowerCase(), typed, rest: [word[2], after].filter(Boolean).join("\n"), skill };
+  const head = SWITCH_HEAD.exec(arg);
+  if (head) {
+    const form = head[1].toLowerCase().replace(/[-\s]+/g, " ");
+    const text = head[2].trim();
+    if (text && !form.includes(" ")) return { kind: "refused", typed, rest: after, skill };
+    return { kind: SWITCH_FORMS[form], typed, rest: [text, after].filter(Boolean).join("\n"), skill };
+  }
   const norm = arg
     .toLowerCase()
     .replace(/[-\s]+/g, " ")
     .trim();
-  if (Object.hasOwn(SWITCH_FORMS, norm)) return { kind: SWITCH_FORMS[norm], typed, rest: after, skill };
   if (skill || nearMiss(norm)) return { kind: "refused", typed, rest: after, skill };
   return none;
 }
@@ -312,13 +322,31 @@ export function offAt(view, ms) {
   return view.spans.some(([s, e]) => s <= ms && (e === null || ms < e));
 }
 
+/** Whether a span of `view` accounts for an `off-record` line at `ms`: one
+ *  covers it, or starts up to CLOSE_SKEW_MS after it (its prompt hook's).
+ *  A line with no time is accounted for by none. */
+function lineRecorded(view, ms) {
+  return Number.isFinite(ms) && (offAt(view, ms) || view.spans.some(([s]) => s >= ms && s - ms <= CLOSE_SKEW_MS));
+}
+
+/** The person's `off-record` lines in `turns` that no span of `view` accounts
+ *  for: a prompt hook that did not run (an untrusted Codex hook). */
+export function unrecordedLines(turns, view) {
+  return (turns || []).filter(
+    (t) =>
+      t.role === "user" && parseSwitch(String(t.content ?? "")).kind === "off-record" && !lineRecorded(view, turnMs(t)),
+  );
+}
+
 /** `sessionView` of the payload's session, read toward off only: an
- *  `off-record` prompt is off before its writer has written it, and any
- *  other prompt reads as stored, so a hook beside a failed or not yet
- *  written `on-record` stays off. */
+ *  `off-record` prompt, or a job the launcher stamped off
+ *  (`loom_off_record`) and replayed later, is off before or whatever its
+ *  record says, and any other prompt reads as stored, so a hook beside a
+ *  failed or not yet written `on-record` stays off. */
 export function offView(payload, { env = process.env, now = Date.now() } = {}) {
   const view = sessionView(String(payload?.session_id ?? ""), { env });
-  if (parseSwitch(String(payload?.prompt ?? "")).kind !== "off-record" || view.off) return view;
+  const off = payload?.loom_off_record === true || parseSwitch(String(payload?.prompt ?? "")).kind === "off-record";
+  if (!off || view.off) return view;
   return { ...view, off: true, everOff: true, spans: [...view.spans, [now, null]] };
 }
 
@@ -359,7 +387,10 @@ function closingTurns(turns, kinds, view) {
 }
 
 /** `{role, content, timestamp | at, compact?}` turns that may be sent, every
- *  field kept and a switch line stripped from a user turn's content. */
+ *  field kept and a switch line stripped from a user turn's content. An
+ *  `off-record` line no span accounts for is off up to the next `on-record`
+ *  line; one a span accounts for is off as far as that span reaches, since
+ *  a bare `on-record` that ended it may leave no row. */
 export function keptTurns(turns, view) {
   const list = turns || [];
   const kinds = list.map((t) => (t.role === "user" ? parseSwitch(String(t.content ?? "")).kind : null));
@@ -371,7 +402,8 @@ export function keptTurns(turns, view) {
     const text = String(t.content ?? "");
     const ms = turnMs(t);
     if (kinds[i] === "off-record") {
-      lineOff = lineEver = true;
+      lineEver = true;
+      if (!lineRecorded(view, ms)) lineOff = true;
       return;
     }
     if (kinds[i]) {
@@ -432,8 +464,10 @@ export function keptObjs(objs, view) {
     const ms = turnMs(o);
     if (text !== null) {
       const kind = personRow(o) ? parseSwitch(text).kind : null;
-      if (kind === "off-record") lineOff = lineEver = true;
-      else if (kind === "on-record") lineOff = false;
+      if (kind === "off-record") {
+        lineEver = true;
+        if (!lineRecorded(view, ms)) lineOff = true;
+      } else if (kind === "on-record") lineOff = false;
       if (kind || isSwitchRow(text)) continue;
     }
     if (lineOff || offAt(view, ms)) continue;
@@ -443,23 +477,30 @@ export function keptObjs(objs, view) {
   return out;
 }
 
+/** The person's prompts among raw transcript rows (either host's shape), as
+ *  the `{role, content, timestamp}` turns `noteLineSpans` reads. */
+export function personTurns(objs) {
+  return (objs || []).flatMap((o) => {
+    const content = personRow(o) ? userText(o) : null;
+    return content === null ? [] : [{ role: "user", content, timestamp: o.timestamp }];
+  });
+}
+
 /** Keep, as spans of the record, the `off-record` lines in `turns` that no
  *  span covers yet (a prompt hook that did not run): each up to the next
  *  `on-record` line, or open. Returns the view as it now stands. */
 export function noteLineSpans(sessionId, turns, view, { env = process.env } = {}) {
   const list = turns || [];
   const found = [];
-  list.forEach((t, i) => {
-    if (t.role !== "user" || parseSwitch(String(t.content ?? "")).kind !== "off-record") return;
+  for (const t of unrecordedLines(list, view)) {
     const ms = turnMs(t);
-    if (!Number.isFinite(ms) || offAt(view, ms)) return;
-    if (view.spans.some(([s]) => s >= ms && s <= ms + CLOSE_SKEW_MS)) return;
+    if (!Number.isFinite(ms)) continue;
     const close = list
-      .slice(i + 1)
+      .slice(list.indexOf(t) + 1)
       .find((u) => u.role === "user" && parseSwitch(String(u.content ?? "")).kind === "on-record");
     const end = close ? turnMs(close) : null;
     found.push([ms, Number.isFinite(end) ? end : null]);
-  });
+  }
   if (!found.length || !sessionId) return view;
   const open = found.some(([, e]) => e === null);
   const done = updateDurable(durablePath("sessions", sessionId, { env }), (rec) => {
@@ -501,8 +542,9 @@ const CLEARED = { turn: "", at_ms: 0 };
  * the person's and the agent's lines ("" for none), whether a Claude Code
  * hook blocks the prompt (a switch with nothing after it), the payload with
  * the switch line removed, and the session as it now stands. Without a
- * switch, a pending no-recall is bound to this prompt or cleared, and on a
- * host whose tools are not held an off session's agent line is A-OFF.
+ * switch, a pending no-recall is bound to this prompt or cleared, and an
+ * off session's agent line is A-OFF on every host but Claude Code, the one
+ * whose hold surely runs: Codex runs it only once the person trusts it.
  */
 export function applyPromptSwitch(
   payload,
@@ -526,7 +568,7 @@ export function applyPromptSwitch(
   // prompt is cleared, and a pending one is bound to a prompt with no switch.
   if (sid && noRecall && !view.unreadable) write(() => ({ no_recall: noRecall }));
   if (!sid || !sw.kind) {
-    const agent = view.off && !holdsMcp(client) ? A_OFF : "";
+    const agent = view.off && client !== "claude-code" ? A_OFF : "";
     return { sw, view, person: "", agent, block: false, stripped: payload };
   }
   let outcome;

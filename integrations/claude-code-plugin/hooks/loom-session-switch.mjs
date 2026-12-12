@@ -8,8 +8,9 @@
 // the prompt was only the switch. The hooks beside it read the session
 // toward off (`offView`), so none of them sends what an `off-record` prompt
 // typed, and none treats an `on-record` as done before this hook wrote it.
-// While a session is off on a host whose Loom tools are not held, every
-// other prompt tells the agent not to call them. Sends nothing.
+// While a session is off, every other prompt tells the agent not to call the
+// Loom tools: Codex runs the tool hold only once it is trusted, and the
+// generic wiring has none. Sends nothing.
 //
 // Under Claude Code, hooks/loom-record.mjs applies the switch itself.
 

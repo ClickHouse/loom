@@ -231,16 +231,41 @@ test("a start offhold stores an empty transcript when the file is not written ye
   const there = b.transcript("there", [{}]);
   b.run(() => writeOffhold({ session_id: "s2", transcript_path: there }, 7));
   assert.equal(JSON.parse(fs.readFileSync(offholdPath("s2", { tmp: b.tmp }), "utf8")).transcript, there);
+  // Written whole, through a temporary file renamed over the hold: none is left.
+  b.run(() => writeOffhold({ session_id: "s2", transcript_path: there }, 9));
+  assert.equal(JSON.parse(fs.readFileSync(offholdPath("s2", { tmp: b.tmp }), "utf8")).at_ms, 9);
+  assert.deepEqual(
+    fs.readdirSync(b.tmp).sort(),
+    [offholdPath("s1", { tmp: b.tmp }), offholdPath("s2", { tmp: b.tmp })].map((f) => path.basename(f)).sort(),
+  );
 });
 
-test("an offhold reads off whatever the record says, even one that does not parse", (t) => {
+test("an offhold reads off whatever the record says; one torn or empty holds the whole session", (t) => {
   const b = box(t);
   b.put("s1", { spans: [[1, 2]] });
-  fs.writeFileSync(offholdPath("s1", { tmp: b.tmp }), "nonsense", { mode: 0o600 });
-  const view = b.run(() => sessionView("s1", { env: b.env }));
-  assert.equal(view.off, true);
-  assert.equal(view.durableFail, true);
-  assert.deepEqual(view.spans, [[1, 2]]);
+  const hold = offholdPath("s1", { tmp: b.tmp });
+  fs.writeFileSync(hold, JSON.stringify({ v: 1, session: "s1", transcript: "", spans: [[5, null]], at_ms: 5 }), {
+    mode: 0o600,
+  });
+  const read = () => b.run(() => sessionView("s1", { env: b.env }));
+  assert.deepEqual(read().spans, [
+    [1, 2],
+    [5, null],
+  ]);
+  for (const text of ["nonsense", "", '{"v":1,"spans":[[5,']) {
+    fs.writeFileSync(hold, text, { mode: 0o600 });
+    const view = read();
+    assert.equal(view.off, true);
+    assert.equal(view.durableFail, true);
+    assert.deepEqual(
+      view.spans,
+      [
+        [0, null],
+        [1, 2],
+      ],
+      JSON.stringify(text),
+    );
+  }
 });
 
 test("forkParent reads the first session id that is not the session's own", (t) => {

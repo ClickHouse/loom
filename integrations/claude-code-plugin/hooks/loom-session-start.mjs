@@ -27,8 +27,8 @@
 //
 // First of all it resolves the session's record (lib/session-lineage.mjs): a
 // fork or a `/clear` of a session off the record stays off, and a session
-// that is off starts with no request at all, its "needs attention" line and
-// notice printed locally.
+// that is off starts with no request at all: after the local setup, its
+// "needs attention" line and notice are printed locally.
 //
 // A hung server degrades to no primer; the unref'd exit timer bounds the
 // rest. LOOM_INJECT_CONTEXT=false turns the primer off.
@@ -143,13 +143,9 @@ async function main() {
   sweepStaleStateFiles();
   sweepDurable();
   const view = startSession(payload, { priorHost, client: hookClient() });
-  if (view.off) {
-    const { section, notice } = offStartAnswer(view, { systemMessage: ownsMcpEntry() });
-    process.stdout.write(sessionStartOutput(`${section}\n`, notice));
-    scheduleExit(0);
-    return;
-  }
-  // An invalid endpoint throws here, before any request.
+  // The setup up to the off return sends nothing, so a session that starts
+  // off has it for when it goes back on. An invalid endpoint throws here,
+  // before any request.
   saveInstall();
   // A token in LOOM_API_KEY, in the file LOOM_API_KEY_FILE names or given at
   // `claude plugin install --config token=…` reaches the hooks but never the
@@ -173,6 +169,12 @@ async function main() {
   // earlier part learned. Before the sign-up below: a session it signs up
   // started with no credential, and its commands so far were not noted.
   if (payload.session_id) startFlags(payload.session_id, payload.source);
+  if (view.off) {
+    const { section, notice } = offStartAnswer(view, { systemMessage: ownsMcpEntry() });
+    process.stdout.write(sessionStartOutput(`${section}\n`, notice));
+    scheduleExit(0);
+    return;
+  }
   // Default ON; opt out with LOOM_INJECT_CONTEXT=false (see header).
   if (!envSwitch("LOOM_INJECT_CONTEXT", true)) {
     scheduleExit(0);

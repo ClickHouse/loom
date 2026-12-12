@@ -126,3 +126,17 @@ test("a fresh offhold that names a transcript not yet written survives a sweep",
   assert.equal(fs.existsSync(empty), false);
   assert.equal(fs.existsSync(torn), false);
 });
+
+test("an offhold's temporary file left by a stopped write is swept after a day", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-offhold-sweep-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const now = Date.now();
+  const left = `${offholdPath("s1", { tmp })}.4242.a1b2c3.tmp`;
+  fs.writeFileSync(left, "{", { mode: 0o600 });
+  sweepStaleStateFiles({ tmp, now });
+  assert.equal(fs.existsSync(left), true, "a fresh one may be a write in flight");
+  const old = new Date(now - 2 * 24 * 3600 * 1000);
+  fs.utimesSync(left, old, old);
+  sweepStaleStateFiles({ tmp, now });
+  assert.equal(fs.existsSync(left), false);
+});

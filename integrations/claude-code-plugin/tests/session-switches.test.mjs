@@ -95,6 +95,40 @@ test("the rest of a switch is what follows it on its line and the lines after", 
   assert.equal(stripSwitch("fix it"), "fix it");
 });
 
+test("a switch takes punctuation and the prompt after it on its line", () => {
+  for (const [line, kind] of [
+    ["loom: off-record, x", "off-record"],
+    ["loom: off-record: x", "off-record"],
+    ["loom: off-record — x", "off-record"],
+    ["loom: off the record x", "off-record"],
+    ["loom: Off-The-Record; x", "off-record"],
+    ["loom: on the record x", "on-record"],
+    ["loom: on-record. x", "on-record"],
+    ["loom: no recall, x", "no-recall"],
+    ["/clickhouse-loom:loom-switch off-record, x", "off-record"],
+  ]) {
+    const sw = parseSwitch(`${line}\nmore`);
+    assert.equal(sw.kind, kind, line);
+    assert.equal(sw.rest, "x\nmore", line);
+  }
+  for (const line of ["loom: off-record.", "loom: off!", "loom: help?", "loom: off the record,"]) {
+    assert.equal(parseSwitch(line).rest, "", line);
+    assert.notEqual(parseSwitch(line).kind, "refused", line);
+  }
+});
+
+test("a one-word switch with text after it is refused, never passed through", () => {
+  for (const line of ["loom: off please", "loom: off, x", "loom: on startup", "loom: help me find it"]) {
+    const sw = parseSwitch(`${line}\nmore`);
+    assert.equal(sw.kind, "refused", line);
+    assert.equal(sw.rest, "more", line);
+  }
+  // A word that only starts like one is no switch.
+  for (const line of ["loom: online docs", "loom: on-call rotation", "loom: off-by-one in the loop", "loom: helpers"]) {
+    assert.equal(parseSwitch(line).kind, null, line);
+  }
+});
+
 test("pasted loom: line passes through", () => {
   for (const line of [
     "loom: Node.js 18+ is required",
@@ -206,7 +240,7 @@ test("off confirmation text", () => {
 test("agent line by outcome", () => {
   const offNow =
     "Loom: off the record from this prompt on; no Loom tool calls or memory saves until `loom: on-record`.";
-  const still = "Loom: still off the record; no Loom tool calls or memory saves until `loom: on-record`.";
+  const still = "Loom: off the record (still); no Loom tool calls or memory saves until `loom: on-record`.";
   const nr = "Loom: recall and file context skipped for this prompt; no Loom lookups for it.";
   const expected = {
     "T-OFF": offNow,
@@ -262,14 +296,17 @@ test("off-record writes an open span; a second off keeps one span; on-record clo
   assert.equal(b.apply("loom: help", { now: 5000 }).person.endsWith("This session: on the record."), true);
 });
 
-test("on a host whose tools are not held, every prompt of an off session tells the agent", (t) => {
+test("every prompt of an off session tells the agent, but under Claude Code, whose hold surely runs", (t) => {
   // Claude Code and Codex run the hold before a Loom tool; the generic wiring has none.
   assert.deepEqual(["claude-code", "codex", "generic", ""].map(holdsMcp), [true, true, false, false]);
   const b = box(t);
   b.apply("loom: off-record", { client: "generic" });
   assert.equal(b.apply("fix it", { client: "generic" }).agent, A_OFF);
-  assert.equal(b.apply("fix it", { client: "codex" }).agent, "");
+  // Codex runs the hold only once the person trusts it.
+  assert.equal(b.apply("fix it", { client: "codex" }).agent, A_OFF);
   assert.equal(b.apply("fix it", { client: "claude-code" }).agent, "");
+  // Every agent line of an off session starts as the loom-memory skill says.
+  for (const line of [A_OFF, agentLine("T-OFF"), agentLine("T-STILL")]) assert.match(line, /^Loom: off the record/);
 });
 
 test("more than 50 spans keep the oldest merged", (t) => {
@@ -460,6 +497,18 @@ test("offView reads an off-record prompt off before its writer runs", (t) => {
   assert.equal(b.run(() => offView({ session_id: "s1", prompt: "loom: on-record" }, { env: b.env })).off, true);
 });
 
+test("offView reads a job the launcher stamped off as off, whatever the record now says", (t) => {
+  const b = box(t);
+  b.apply("loom: off-record", { now: 1000 });
+  b.apply("loom: on-record", { now: 2000 });
+  const replay = (payload) => b.run(() => offView({ session_id: "s1", ...payload }, { env: b.env, now: 3000 }));
+  assert.equal(replay({ prompt: "fix it" }).off, false);
+  const stamped = replay({ prompt: "fix it", loom_off_record: true });
+  assert.equal(stamped.off, true);
+  assert.equal(stamped.everOff, true);
+  assert.equal(b.run(() => offView({ loom_off_record: true }, { env: b.env })).off, true, "no session needed");
+});
+
 // --- the filters -------------------------------------------------------------------
 
 const at = (ms) => new Date(ms).toISOString();
@@ -482,6 +531,24 @@ test("switch lines never reach capture, and keptTurns reads timestamp and at", (
     user(4200, "<command-name>/clickhouse-loom:loom-switch</command-name>"),
   ];
   assert.deepEqual(contents(keptTurns(turns, view)), ["first", "ok", "journal later"]);
+});
+
+test("an off-record line a closed span accounts for is off only as far as the span", () => {
+  // Claude Code blocks a bare `loom: on-record` and erases it: no row ends the line.
+  const view = { ...view0, everOff: true, spans: [[2000, 3000]] };
+  const turns = [user(1000, "a"), user(1990, "loom: off-record\nsecret"), reply(2500, "hidden"), user(4000, "b")];
+  assert.deepEqual(contents(keptTurns([...turns, reply(4100, "c")], view)), ["a", "b", "c"]);
+  const row = (ms, text) => ({ type: "user", timestamp: at(ms), message: { content: text } });
+  const objs = [
+    row(1000, "a"),
+    row(1990, "loom: off-record\nsecret"),
+    { type: "assistant", timestamp: at(2500), message: { content: [] } },
+    row(4000, "b"),
+  ];
+  assert.deepEqual(keptObjs(objs, view), [objs[0], objs[3]]);
+  // A compaction summary after the line still goes nowhere.
+  const summary = { ...user(1995, "summary"), compact: true };
+  assert.deepEqual(contents(keptTurns([turns[1], summary, turns[3]], view)), ["b"]);
 });
 
 test("a switch line in sent turns is off until the next on-record line, though no span says so", () => {

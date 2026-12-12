@@ -16,6 +16,10 @@
 // PreCompact save is still in flight sends only the newer events; the
 // flusher puts it back if the save fails, so the next save retries them.
 //
+// A window that reaches into an off-the-record span is passed over, and no
+// switch line is sent (lib/session-switches.mjs); a session that is off saves
+// nothing.
+//
 // LOOM_SESSION_BRIEF=off disables. LOOM_SESSION_BRIEF_KEY names the brief.
 
 import os from "node:os";
@@ -35,7 +39,15 @@ import { dispatchFlush } from "../lib/flush-job.mjs";
 import { readRecording } from "../lib/recording.mjs";
 import { readCursor, sessionStatePath, writeCursor } from "../lib/tmp-state.mjs";
 import { completeLines, fileSize, parseLines, readLinesFrom, readRange } from "../lib/transcript.mjs";
-import { offView } from "../lib/session-switches.mjs";
+import {
+  keptObjs,
+  keptTurns,
+  noteLineSpans,
+  offView,
+  personTurns,
+  turnMs,
+  unrecordedLines,
+} from "../lib/session-switches.mjs";
 import { readJournal } from "../lib/turn-journal.mjs";
 import {
   briefBody,
@@ -57,33 +69,33 @@ export function cursorPath(sessionId, dir = os.tmpdir()) {
   return sessionStatePath("brief", sessionId, { ext: ".offset", tmp: dir });
 }
 
-/** Events since the cursor: from the transcript when there is one this
- *  script can read, else from the turn journal. {events, next}. A transcript
- *  cursor is a byte offset; a window larger than WINDOW_HEAD + WINDOW_TAIL
- *  keeps its head and its tail. */
+/** The rows since the cursor: transcript rows (`objs`) when there is a
+ *  transcript this script can read, else turn journal rows (`rows`).
+ *  {objs | rows, next}. A transcript cursor is a byte offset; a window larger
+ *  than WINDOW_HEAD + WINDOW_TAIL keeps its head and its tail. */
 function windowSince(transcript, sessionId, from) {
   const size = transcript ? fileSize(transcript) : 0;
   if (size) {
     const start = from <= size ? from : 0;
     if (size - start <= WINDOW_HEAD + WINDOW_TAIL) {
       const { lines, next } = readLinesFrom(transcript, start, size - start);
-      return { events: transcriptEvents(parseLines(lines.map((l) => l.text).join("\n"))), next };
+      return { objs: parseLines(lines.map((l) => l.text).join("\n")), next };
     }
     const head = readLinesFrom(transcript, start, WINDOW_HEAD).lines;
     const tail = completeLines(readRange(transcript, size - WINDOW_TAIL, WINDOW_TAIL), size - WINDOW_TAIL, {
       partialHead: true,
     });
     const objs = parseLines([...head, ...tail].map((l) => l.text).join("\n"));
-    return { events: transcriptEvents(objs), next: tail.length ? tail[tail.length - 1].end : start };
+    return { objs, next: tail.length ? tail[tail.length - 1].end : start };
   }
   const rows = readJournal(sessionId);
-  return { events: journalEvents(rows.slice(from)), next: rows.length };
+  return { rows: rows.slice(from), next: rows.length };
 }
 
-/** Whether a window of events reaches into an off span or copied history of
+/** Whether a window's rows reach into an off span or copied history of
  *  `view`; a window with no time does in a session that ever went off. */
-function touchesOff(events, view) {
-  const times = events.map((e) => Date.parse(e.ts ?? "")).filter(Number.isFinite);
+function touchesOff(rows, view) {
+  const times = rows.map(turnMs).filter(Number.isFinite);
   if (!times.length) return view.everOff || view.inheritedBeforeMs > 0;
   const start = Math.min(...times);
   const end = Math.max(...times);
@@ -113,14 +125,23 @@ async function main() {
 
   const cp = cursorPath(sessionId);
   const from = readCursor(cp);
-  const { events, next } = windowSince(transcript, sessionId, from);
-  if (!events.length || next <= from) return scheduleExit(0);
+  const { objs, rows, next } = windowSince(transcript, sessionId, from);
+  if (next <= from) return scheduleExit(0);
+  // An `off-record` line the prompt hook did not see becomes a span of the
+  // record. One that cannot be kept holds the cursor: the next save finds the
+  // line again, so no later window sends what followed it.
+  const prompts = objs ? personTurns(objs) : rows;
+  const noted = noteLineSpans(sessionId, prompts, view);
+  if (unrecordedLines(prompts, noted).length) return scheduleExit(0);
   // A brief condenses its whole window: one that touches an off-the-record
   // span is passed over, and never sent later.
-  if (touchesOff(events, view)) {
+  if (touchesOff(objs ?? rows, noted)) {
     writeCursor(cp, next);
     return scheduleExit(0);
   }
+  // Switch rows are left out (`keptObjs`, `keptTurns`), as from every send.
+  const events = objs ? transcriptEvents(keptObjs(objs, noted)) : journalEvents(keptTurns(rows, noted));
+  if (!events.length) return scheduleExit(0);
   // Below the bar the cursor stays put: the window keeps growing until it is
   // worth a brief (or the session ends without one).
   if (!worthSaving(events, { firstSave: from === 0 })) return scheduleExit(0);

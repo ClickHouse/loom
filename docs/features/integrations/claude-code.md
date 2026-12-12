@@ -188,6 +188,20 @@ attention line shown weekly, per server, org and namespace: when it was shown, w
 count or a version. It holds no prompt or memory content
 ([needs attention at session start](#needs-attention-at-session-start)).
 
+The [off-the-record switches](#off-the-record) keep three more kinds of file, none with
+prompt or memory content, each mode 0600. `~/.loom/state/sessions/<hash>.json`, one per
+session, holds its off spans, its transcript path, the session it continues, the time
+before which its history was copied, a pending `loom: no-recall` and a hash of the text
+typed after each `loom: on-record`. One whose session never went off is removed after 90
+days untouched; one that ever went off stays until you remove it. Under Codex,
+`~/.loom/state/hooks/` holds one empty file per hook script and event, and one for the
+last Loom tool call, whose times tell `loom-status` which hooks Codex has run; they stay
+until you remove them. Where a session's record cannot be written,
+`loom-offhold-<hash>.json` in the system temp directory holds the session ID, the
+transcript path and the off spans. `loom: on-record` removes it; otherwise the
+stale-state sweep removes it once it is a day old and the transcript it names is gone,
+and always after 90 days.
+
 In a checkout that configures pytest, one more file in that directory, mode 0600, holds
 the result of the session's last pytest run as pytest writes it (test names, failure
 messages and tracebacks): the plugin adds its result-file option to `PYTEST_ADDOPTS` for
@@ -197,17 +211,18 @@ failing run whose output was cut, and what a slow whole run of one test file cos
 memory, as listed above ([the test report](#the-test-report); `LOOM_TEST_REPORT=off`
 stops both).
 
-Where the memory plane is on, or the code plane is on and `LOOM_MCP_CODE_SCOPE` is not
-off, Claude Code's SessionStart also writes `loom-mcp-project-<hash>.json` in the system
-temp directory (normally `/tmp/loom-mcp-project-<hash>.json` on Linux), mode 0600. It
-holds the checkout's absolute working directory, session ID, native client PID, parent
-PID, process name and OS process creation marker. It contains no credential or
-transcript. The MCP header helper uses it to find this client's checkout, its code
-namespace and its repository. It
-survives SessionEnd. A later Claude Code SessionStart checks a file that is over 12
-hours old, removes it once its client has exited and refreshes it while the client runs.
-This is best-effort cleanup, with no deletion deadline. Codex does not write or read
-this artifact.
+Every SessionStart, in Claude Code and in Codex and in every mode, also writes
+`loom-mcp-project-<hash>.json` in the system temp directory (normally
+`/tmp/loom-mcp-project-<hash>.json` on Linux), mode 0600. It holds the checkout's
+absolute working directory, session ID, native client PID, parent PID, process name and
+OS process creation marker. It contains no credential or transcript. The next start of
+the same client process reads the session ID in it, so a `/clear` of a session that is
+off the record starts off, and `bin/loom-brief.mjs` reads it to find its session. Where
+the memory plane is on, or the code plane is on and `LOOM_MCP_CODE_SCOPE` is not off,
+Claude Code's MCP header helper uses it to find this client's checkout, its code
+namespace and its repository. It survives SessionEnd. A later SessionStart checks a file
+that is over 12 hours old, removes it once its client has exited and refreshes it while
+the client runs. This is best-effort cleanup, with no deletion deadline.
 
 To match that native client identity, the plugin reads `/proc/<pid>/stat` and
 `/proc/sys/kernel/random/boot_id` on Linux. On macOS it runs:
@@ -235,7 +250,8 @@ SessionStart's cleanup queries the client of a context file over 12 hours old, a
 three per start and each file at most twice a day. A `node` launcher that starts Node as
 a child process instead of replacing itself puts a process the walk does not know
 between the client and the hooks; the context then matches nothing, and the connection
-gets no implicit code scope. Codex's fixed MCP entry skips these process queries.
+gets no implicit code scope. Codex's fixed MCP entry reads no context file and makes none
+of these queries; Codex's SessionStart and `loom-brief` make them as in Claude Code.
 
 Two skills reach other services, each only when you ask for it. The `loom-status` skill
 can install Node.js from NodeSource through apt, dnf or yum, or from apk or Homebrew, and
@@ -248,8 +264,9 @@ reproduction with its queries, symbols and file names.
 
 ### Off the record
 
-Type a switch as the first line of a prompt, alone or with the prompt after it. Plugin
-1.2.262 and later read them, in Claude Code and in Codex:
+Type a switch as the first line of a prompt, alone or with the prompt after it, on its
+line (`loom: off the record, fix the login bug`) or on the next. Plugin 1.2.262 and later
+read them, in Claude Code and in Codex:
 
 | Switch             | What it does                                                                              |
 | ------------------ | ----------------------------------------------------------------------------------------- |
@@ -262,7 +279,9 @@ Type a switch as the first line of a prompt, alone or with the prompt after it. 
 Codex do the same. Only the person sets a switch: no op and no tool sets it, and the
 agent cannot. A switch typed alone is answered by the plugin (Claude Code blocks the
 prompt and shows the answer; Codex tells the agent to reply with it); with a prompt after
-it, the prompt runs without the switch line.
+it, the prompt runs without the switch. `loom: off`, `loom: on` and `loom: help` followed
+by more text, and a near miss such as `loom: offrecrd`, are refused with a list of the
+switches; a `loom:` line that names no switch is passed to the agent as typed.
 
 While a session is off the record, its hooks send nothing it says or does: no capture,
 no conversation turn, no recall or file context, no session memory, brief, working-memory
@@ -274,6 +293,10 @@ the time a session was off is sent later: a turn timed inside an off span, a tur
 `off-record` line, and a compaction summary written after a session first went off are
 left out of every later send. A fork or a `/clear` of a session that is off starts off.
 
+Off the record is a client-side guardrail, not a security boundary: the plugin stops
+sending, but the server cannot know that a session is off, and a client without the
+plugin's hooks, or with hooks Codex does not trust, still sends.
+
 What off the record does not stop:
 
 - Claude Code auto memory and Codex memories;
@@ -283,7 +306,8 @@ What off the record does not stop:
 - `loom-brief` run where it cannot find its session.
 
 Codex runs a plugin hook only once you trust it (`/hooks`): until the prompt hook is
-trusted a switch does nothing, and `loom-status` warns that a Loom hook has not run.
+trusted a switch does nothing, and until the tool hold is, the agent is only told at each
+prompt not to call Loom tools. `loom-status` warns about a Loom hook Codex has not run.
 
 The session's record lives in `~/.loom/state/sessions/`. A session whose record cannot
 be read is off the record. Where the record cannot be written, the switch holds the

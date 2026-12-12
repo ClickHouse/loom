@@ -38,7 +38,7 @@ import { entrypointHeaders, hookNameHeaders, promptHeaders } from "./prompt-cont
 import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
 // The send gate is imported, never looked up, so no request can leave before it exists.
 import { armSendGate, sendBlocked } from "./off-record-gate.mjs";
-import { noteHookRan } from "./hook-trust.mjs";
+import { noteHookRan, noteToolRan } from "./hook-trust.mjs";
 
 let _rttCache;
 /** The cached round trip to the hooks' server; null without one, also for an
@@ -1563,6 +1563,8 @@ function attributeHookPayload(payload) {
     Object.entries(candidate).filter(([, value]) => redactSecrets(value) === value),
   );
   armSendGate(payload);
+  // The status check compares Codex's tool hold with the Loom tool calls that ran.
+  noteToolRan(process.argv[2] || "", payload.tool_name, hookClient());
   return payload;
 }
 
