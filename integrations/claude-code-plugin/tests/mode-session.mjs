@@ -176,6 +176,16 @@ async function settled(box, server, timeoutMs = 45000) {
   }
 }
 
+/** Make `dir` and every directory under it writable, so the box can be removed: a
+ *  seed may leave a directory the hooks cannot write to. A walk, not a recursive
+ *  readdir, which Node 18 cannot give with each entry's directory. */
+function unseal(dir) {
+  fs.chmodSync(dir, 0o700);
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) unseal(path.join(dir, entry.name));
+  }
+}
+
 /**
  * Run the scripted session with an owned endpoint unless `owned` is false.
  * `mode` is the endpoint's `mode` (unset when undefined); `pointers` is the
@@ -375,10 +385,7 @@ export async function runSession({
     };
   } finally {
     server.close();
-    // A seed may leave a directory the hooks cannot write to.
-    for (const entry of fs.readdirSync(box.dir, { recursive: true, withFileTypes: true })) {
-      if (entry.isDirectory()) fs.chmodSync(path.join(entry.parentPath, entry.name), 0o700);
-    }
+    unseal(box.dir);
     fs.rmSync(box.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 }
