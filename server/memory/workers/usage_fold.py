@@ -92,6 +92,7 @@ from clickhouse_connect.driver.external import ExternalData
 
 from server.core import ch_params, org_registry, pg
 from server.core.datetimes import UNIX_EPOCH
+from server.memory.store.usage import LABEL_KEPT, USAGE_WINDOW, usage_window_params
 from server.settings import settings
 from server.workers import pass_context
 from server.workers.status import record_pass
@@ -280,12 +281,16 @@ def _cursor_identity(org: Any, namespace: Any, memory_id: Any) -> tuple[str, str
     )
 
 
-def _scope_params(keys: list[tuple[str, str, str]]) -> dict[str, Any]:
-    """`_FOLD_SCOPE`'s parameters."""
+def _scope_params(
+    keys: list[tuple[str, str, str]], *, now: datetime | None = None
+) -> dict[str, Any]:
+    """`IDENTITY_STATEMENT`'s parameters: `_FOLD_SCOPE`'s, and the usage window as of
+    `now` (this process's clock by default)."""
     return {
         "pairs": sorted({(org, ns) for org, ns, _ in keys}),
         "ids": sorted({mid for _, _, mid in keys}),
         "keys": keys,
+        **usage_window_params(now),
     }
 
 
@@ -307,6 +312,7 @@ def _targets(
     used_w = _used_weight()
     used_cited_w = _used_cited_weight()
     harm_w = _harm_weight()
+    windowed = settings.retention_memory_usage_events_days > 0
     for row in rows:
         recall_total = int(row.get("recall_total") or 0)
         evidence_total = int(row.get("evidence_total") or 0)
@@ -341,6 +347,24 @@ def _targets(
             if retracted:
                 credited = max(credited, _utc(ident.get("written_at")))
             base_rc = int(ident.get("reinforcement_count") or 1)
+            reinforcement: int | None = None
+            if reinforcing:
+                reinforcement = _u32(
+                    max(
+                        base_rc,
+                        base_rc
+                        + recall_total
+                        + evidence_total
+                        + used_w * used_total
+                        + used_cited_w * used_cited_total
+                        - harm_w * harm_total,
+                    )
+                )
+            elif windowed:
+                # Credits that left the usage window boost the memory no longer: its
+                # write-time base and own write, as a memory never credited reads.
+                reinforcement = base_rc
+                credited = _utc(ident.get("written_at"))
             out.append(
                 _Target(
                     memory_id=str(row["mid"]),
@@ -352,21 +376,7 @@ def _targets(
                     # Harm subtracts, floored at the write-time base: a memory the
                     # agent relied on in failed runs loses the reinforcement it
                     # earned, never its cosine rank, and is never deleted here.
-                    reinforcement=(
-                        _u32(
-                            max(
-                                base_rc,
-                                base_rc
-                                + recall_total
-                                + evidence_total
-                                + used_w * used_total
-                                + used_cited_w * used_cited_total
-                                - harm_w * harm_total,
-                            )
-                        )
-                        if reinforcing
-                        else None
-                    ),
+                    reinforcement=reinforcement,
                     # Both recall AND positive-outcome (evidence) feed the
                     # search-side reinforcement signal; last_reinforced_at, which
                     # the rank's efficacy-decay term reads, is the later of the
@@ -436,7 +446,8 @@ async def _fold_reinforcement_rows(ch: _CHClient, targets: list[_Target], chunk:
 # and write-time base. The totals view maps only `used` into used_count, so memory.ask's
 # `used_cited` credit is summed here, beside run.retract_credit's compensations: their
 # count, and the newest `credited_at` of a credit other than a recall that still counts,
-# the memory's last activity beside its last recall.
+# the memory's last activity beside its last recall. These read the credits inside the
+# usage window (`usage.USAGE_WINDOW`); the totals keep their whole history.
 IDENTITY_STATEMENT = f"""
         SELECT toString(m.memory_id) AS mid, m.org AS org, m.namespace AS namespace,
                m.agent AS agent, m.user_id AS user_id, m.memory_key AS memory_key,
@@ -459,29 +470,30 @@ IDENTITY_STATEMENT = f"""
                    maxIf(newest, net > 0) AS last_credited
             FROM (
                 SELECT org, namespace, memory_id, event_type,
+                       if((memory_id, event_type, credited_at)
+                              IN (SELECT memory_id, event_type, credited_at
+                                  FROM loom.memory_usage_events
+                                  PREWHERE event_count < 0 OR ts > credited_at
+                                  WHERE {_FOLD_SCOPE} AND {USAGE_WINDOW}),
+                          credited_at,
+                          toDateTime(0)) AS credit,
                        max(credited_at) AS newest,
                        sum(event_count) AS net, countIf(event_count < 0) AS cancels
                 FROM loom.memory_usage_events
                 -- Recalls, most of the events, are neither a credit nor a compensation, and
                 -- their newest time is the totals' last_recalled, which the clock already takes.
                 PREWHERE event_type != 'recall'
-                WHERE {_FOLD_SCOPE}
-                -- A credit time a compensation names (among the batch's negative events')
-                -- nets on its own, so a cancelled label adds no time; any other event is
-                -- never cancelled and sums once per memory and kind. The match is on the
-                -- kind and the credit time alone: a user erasure rewrites a label's run and
-                -- principal one part at a time, so a label and its compensation can differ
-                -- there for a while. It leaves out org and namespace too: another scope's
-                -- event of a shared id is at most netted on its own, which gives the same
-                -- answer.
-                GROUP BY org, namespace, memory_id, event_type,
-                         if((memory_id, event_type, credited_at)
-                                IN (SELECT memory_id, event_type, credited_at
-                                    FROM loom.memory_usage_events
-                                    PREWHERE event_count < 0
-                                    WHERE {_FOLD_SCOPE}),
-                            credited_at,
-                            toDateTime(0))
+                WHERE {_FOLD_SCOPE} AND {USAGE_WINDOW}
+                -- A credit time a compensation or a put-back names (a row other than a
+                -- label) nets on its own, so a cancelled label adds no time, and counts
+                -- only while it holds its label; any other event is never cancelled and
+                -- sums once per memory and kind. The match is on the kind and the credit
+                -- time alone: a user erasure rewrites a label's run and principal one part
+                -- at a time, so a label and its compensation can differ there for a while.
+                -- It leaves out org and namespace too: another scope's event of a shared id
+                -- is at most netted on its own, which gives the same answer.
+                GROUP BY org, namespace, memory_id, event_type, credit
+                HAVING credit = toDateTime(0) OR {LABEL_KEPT}
             )
             GROUP BY org, namespace, memory_id
         ) AS c ON c.org = m.org AND c.namespace = m.namespace AND c.memory_id = m.memory_id
