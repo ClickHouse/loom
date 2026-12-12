@@ -137,8 +137,6 @@ def _store(*, patterns: bool = True) -> RecordingCH:
                 "org": "o",
                 "namespace": "n",
                 "subject": "carol",
-                "role": "writer",
-                "status": "active",
                 "revoked_at": "2000-01-01T00:00:00Z",
             }
         ],
@@ -171,6 +169,9 @@ def test_the_export_writes_every_kind_owner_only_without_a_value(
     assert all(e["at"] == "2000-01-01T00:00:00+00:00" for e in entries)
     refusal, delete, redaction, pattern, erasure, revoke = entries
     assert redaction["memory_id"] == "m-0" and redaction["redaction_reason"] == "leak|human:erin"
+    # An expiry's anonymized row is no redaction.
+    (redactions,) = ch.statements("redacted_at IS NOT NULL")
+    assert redactions.params["anonymized"] == "expired:anonymize"
     assert refusal["org"] == "o" and refusal["actor"] == "human:alice"
     assert refusal["fingerprints"] == [["literal", 5, "b" * 64], ["value", 0, "a" * 64]]
     assert delete["memory_key"] == "k1" and delete["version"] == 7
@@ -341,8 +342,6 @@ def _revoke(at: datetime) -> dict[str, Any]:
         "org": "o",
         "namespace": "n",
         "subject": "carol",
-        "role": "writer",
-        "status": "active",
     }
 
 
@@ -394,7 +393,7 @@ class _Copy:
             return self.open
 
         async def find_history_target(org: str, memory_id: str, version: int, **_: Any) -> Any:
-            return SimpleNamespace(memory_id=memory_id, namespace="n")
+            return SimpleNamespace(memory_id=memory_id, namespace="n", redacted_at=None)
 
         async def read_registry(ch: Any = None) -> bool:
             return True
@@ -924,8 +923,9 @@ def test_a_carried_sweep_tombstone_keeps_the_sweeps_marker(
     swept = _delete(AFTER) | {"swept": "blacklist.sweep:p-1"}
     assert _run(_record(tmp_path, swept), apply=True, ch=copy.ch) == 0
     assert calls == [{"refuse_value": False, "expire_reason": "blacklist.sweep:p-1"}]
-    # No delete's audit row: the sweep's is its pattern's add, which the record carries.
-    assert copy.audits == []
+    # The audit row of the op the tombstone came from: the sweep, naming its pattern.
+    ((op, audit),) = copy.audits
+    assert op == "blacklist.sweep" and audit["subject"]["pattern_id"] == "p-1"
 
 
 def test_an_erasure_the_copy_holds_unfinished_and_the_record_lacks_is_named(
@@ -945,12 +945,13 @@ def test_an_erasure_the_copy_holds_unfinished_and_the_record_lacks_is_named(
 
 
 @pytest.mark.parametrize(
-    ("held", "target", "scrubbed", "status"),
+    ("held", "target", "unscrubbed", "status"),
     [
         ([], True, True, "skipped: the copy does not hold the version"),
         ([{"redacted_at": NOW}], True, True, "skipped: redacted in the copy"),
         ([{"redacted_at": None}], False, True, "skipped: the copy does not hold the version"),
-        ([{"redacted_at": None}], True, False, "failed: the copy's version was not scrubbed"),
+        # A redaction an earlier entry ran scrubbed this version as one of its copies.
+        ([{"redacted_at": None}], True, False, "skipped: redacted in the copy"),
         ([{"redacted_at": None}], True, True, "issued"),
     ],
 )
@@ -960,7 +961,7 @@ def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
     capsys: pytest.CaptureFixture[str],
     held: list[dict[str, Any]],
     target: bool,
-    scrubbed: bool,
+    unscrubbed: bool,
     status: str,
 ) -> None:
     """A redaction records no refusal: the copy of a backup from before it serves the
@@ -978,11 +979,12 @@ def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
     calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
 
     async def find(org: str, memory_id: str, version: int, **_: Any) -> Any:
-        return SimpleNamespace(memory_id=memory_id) if target else None
+        redacted_at = None if unscrubbed else NOW
+        return SimpleNamespace(memory_id=memory_id, redacted_at=redacted_at) if target else None
 
     async def redact(*args: Any, **kwargs: Any) -> Any:
         calls.append((args, kwargs))
-        return SimpleNamespace(redacted=scrubbed)
+        return SimpleNamespace(redacted=True)
 
     monkeypatch.setattr(memory_repo, "find_history_target", find)
     monkeypatch.setattr(curation, "redact_version", redact)
@@ -992,7 +994,7 @@ def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
     assert f"v4 at {_iso(AFTER)}: {status}\n" in capsys.readouterr().out
     (read,) = copy.ch.statements("AND (memory_id, version) IN")
     assert read.params == {"org": "o", "pairs": [(entry["memory_id"], 4)]}
-    if held and not held[0]["redacted_at"] and target:
+    if status == "issued":
         ((args, kwargs),) = calls
         assert args[0] == "o" and args[2] == 4
         assert kwargs == {

@@ -91,11 +91,14 @@ _UNHASHED = (
 # Rows of `_UNHASHED` a page: each carries its value, read whole, until it is hashed.
 _UNHASHED_PAGE = 500
 _UNHASHED_KEY = ("namespace", "agent", "user_id", "session_id", "memory_key")
-# A redaction's scrub of a version, which records no refusal.
+# A redaction's scrub of a version, which records no refusal: the named version before
+# the copies on its key a redaction scrubs with it. An expiry's anonymized row is no
+# redaction.
 _REDACTIONS = (
     "SELECT namespace, memory_id, version, redaction_reason, redacted_at FROM loom.memory_versions "
     "WHERE org = {org:String} AND redacted_at IS NOT NULL "
-    "ORDER BY redacted_at LIMIT 1 BY memory_id, version"
+    "AND NOT startsWith(redaction_reason, {anonymized:String}) "
+    "ORDER BY redacted_at, version LIMIT 1 BY memory_id, version"
 )
 _COPY_VERSIONS = (
     "SELECT toString(memory_id) AS mid, version, any(redacted_at) AS redacted_at "
@@ -110,14 +113,15 @@ _BLACKLIST = (
     "SELECT pattern_id, org, namespace, pattern, pattern_type, scope, reason, created_by, "
     "created_at FROM loom.blacklist FINAL WHERE tombstoned_at IS NULL ORDER BY created_at"
 )
-# Read `WHERE` the live ledger (`LIVE_LEDGER`).
+# The ledger's erasures, completed or not, whose request the live ledger holds: the
+# export appends `LIVE_LEDGER` to this `WHERE`.
 _ERASURES = (
     "SELECT id, org, scope_type, scope_value, purge, requester, urgency, mirror_marked, "
     "requested_at, status, completed_at FROM loom.erasure_requests FINAL WHERE "
 )
 # A later grant replaces the revoked head: FINAL reads only the head.
 _REVOKED = (
-    "SELECT org, namespace, subject, role, status, revoked_at FROM loom.namespace_grants FINAL "
+    "SELECT org, namespace, subject, revoked_at FROM loom.namespace_grants FINAL "
     "WHERE revoked_at IS NOT NULL ORDER BY revoked_at"
 )
 # The carried erasures the copy holds a checkpoint of later than the point, one an apply
@@ -131,6 +135,8 @@ _COPY_GRANTS = (
     "SELECT org, namespace, subject, granted_at, revoked_at FROM loom.namespace_grants FINAL "
     "WHERE (org, namespace, subject) IN {keys:Array(Tuple(String, String, String))}"
 )
+_IDENTITY = ("org", "namespace", "agent", "user_id", "session_id")
+_GRANTEE = ("org", "namespace", "subject")
 _GROUP = (
     "org",
     "namespace",
@@ -275,7 +281,7 @@ async def _entries(
     ch: Any, erasures: list[dict[str, Any]], kept: Callable[[str], bool]
 ) -> AsyncIterator[dict[str, Any]]:
     from server.cli.instance_export import stream_rows
-    from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
+    from server.memory.domain.expire_reasons import ANONYMIZED_REASON, SWEEP_REASON_PREFIX
 
     for o in await ch.query_all(_ORGS):
         if not kept(org := str(o["org"])):
@@ -289,7 +295,8 @@ async def _entries(
         async for r in _unhashed(ch, org):
             at = r.pop("tombstoned_at")
             yield {"kind": "memory_delete", "at": _when(at), "org": org, **r}
-        async for r in stream_rows(ch, _REDACTIONS, {"org": org}):
+        params = {"org": org, "anonymized": ANONYMIZED_REASON}
+        async for r in stream_rows(ch, _REDACTIONS, params):
             at = r.pop("redacted_at")
             yield {"kind": "redaction", "at": _when(at), "org": org, **r}
     async for r in stream_rows(ch, _BLACKLIST, {}):
@@ -658,9 +665,6 @@ async def _audit(op: str, org: str, namespace: str, input_obj: Any) -> None:
     await audit.emit(op, org=org, namespace=namespace, actor=writer_actor(), subject=subject)
 
 
-_IDENTITY = ("org", "namespace", "agent", "user_id", "session_id")
-
-
 async def _no_read(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
     return [None] * len(entries)
 
@@ -694,8 +698,10 @@ async def _memory_delete(run: _Apply, e: dict[str, Any], held: Any) -> str:
     """The copy's head of the key tombstoned, when it is older than the delete. The
     refusal step writes the refusal the delete recorded. A lock the copy holds is passed
     over: the delete was admitted once the lock was lifted, which the restore lost."""
+    from server.memory.api.models_blacklist import BlacklistSweepInput
     from server.memory.api.models_crud import MemoryDeleteInput
     from server.memory.domain import lock
+    from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
 
     heads, key = held
     head = heads.get(key)
@@ -713,7 +719,15 @@ async def _memory_delete(run: _Apply, e: dict[str, Any], held: Any) -> str:
 
     out = await tombstone_head(head, refuse_value=False, expire_reason=str(e["swept"]))
     heads[key] = _Tombstone(out.version, run.point)  # for a later delete of the key
-    if not e["swept"]:  # a sweep's audit row is its pattern's, which the record carries
+    # The op the tombstone came from: a sweep's names its pattern. A tombstone read as a
+    # delete through a refusal of its value (`_DELETES`) is audited as a delete.
+    if swept := str(e["swept"]):
+        pattern_id = swept.removeprefix(SWEEP_REASON_PREFIX)
+        sweep = BlacklistSweepInput(
+            org=who["org"], namespace=who["namespace"], pattern_id=pattern_id
+        )
+        await _audit("blacklist.sweep", who["org"], who["namespace"], sweep)
+    else:
         input_obj = MemoryDeleteInput(**who, memory_key=str(e["memory_key"]))
         await _audit("memory.delete", who["org"], who["namespace"], input_obj)
     return ISSUED + over
@@ -756,11 +770,14 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     if not run.apply:
         return WOULD
     org, memory_id, version = str(e["org"]), str(e["memory_id"]), int(e["version"])
+    # Read again: a redaction an earlier entry ran scrubbed its copies on the key too.
     target = await memory_repo.find_history_target(org, memory_id, version, ch=run.ch)
     if target is None:
         return "skipped: the copy does not hold the version"
+    if target.redacted_at is not None:
+        return "skipped: redacted in the copy"
     reason, _, by = str(e["redaction_reason"]).rpartition("|")
-    out = await redact_version(
+    await redact_version(
         org,
         target,
         version,
@@ -770,8 +787,6 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
         gated=False,
         scrub_head=True,
     )
-    if not out.redacted:
-        return "failed: the copy's version was not scrubbed"
     input_obj = MemoryRedactInput(**where, reason=reason, redacted_by=by)
     await _audit("memory.redact", org, str(e["namespace"]), input_obj)
     return ISSUED
@@ -919,9 +934,6 @@ async def _grant_heads(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
     return [heads.get(k) for k in keys]
 
 
-_GRANTEE = ("org", "namespace", "subject")
-
-
 async def _grant_revoke(run: _Apply, e: dict[str, Any], head: Any) -> str:
     """`grants.revoke` of a grant the copy holds live from before the revocation. A
     namespace whose only admin it is refuses it: a grant made after the backup is not in
@@ -943,11 +955,6 @@ async def _grant_revoke(run: _Apply, e: dict[str, Any], head: Any) -> str:
     return ISSUED
 
 
-# The kinds in the order apply issues them. Erasures first: a memory write waits for an
-# unfinished erasure that may reach it, and the copy may hold one the record finishes.
-# Then the tombstones, before the refusals: a tombstone is checked against the erasure
-# refusals of its scope, which an erasure run here records only once its rows are gone.
-# A redaction after them: it scrubs a version the copy may still serve as its head.
 @dataclass(frozen=True)
 class _Step:
     """One kind of entry: `read` what the copy holds for a batch of them, then `carry`
@@ -958,6 +965,11 @@ class _Step:
     carry: Callable[[_Apply, dict[str, Any], Any], Awaitable[str]]
 
 
+# The kinds in the order apply issues them. Erasures first: a memory write waits for an
+# unfinished erasure that may reach it, and the copy may hold one the record finishes.
+# Then the tombstones, before the refusals: a tombstone is checked against the erasure
+# refusals of its scope, which an erasure run here records only once its rows are gone.
+# A redaction after them: it scrubs a version the copy may still serve as its head.
 _STEPS: tuple[_Step, ...] = (
     _Step("erasure", _no_read, _erasure),
     _Step("memory_delete", _heads, _memory_delete),
