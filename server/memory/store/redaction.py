@@ -7,8 +7,8 @@ lineage still see that a version existed, who wrote it and when. What holds
 the text of a version, and what this module scrubs:
 
   loom.memory / loom.memory_versions, the version row itself:
-    `value`, `value_json` (the FINAL projection renders `value` from it when
-    it is populated), `evidence` (a quote of the value), `entities` and
+    `value`, `value_json` (the FINAL projection serves it while it is populated
+    and `value` holds no object), `evidence` (a quote of the value), `entities` and
     `concepts` (terms extracted from it). `value_preview` is MATERIALIZED
     from `value` and is recomputed by the mutation.
   loom.memory_embeddings, one row per identity, key, scope and model

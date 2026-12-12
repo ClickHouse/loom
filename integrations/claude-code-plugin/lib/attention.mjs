@@ -1,0 +1,324 @@
+// The one primer section Loom fills on its own initiative, "## Loom: needs
+// attention", and the one notice a session start shows the person.
+//
+// The session-start hook gathers items (one line each for the agent) and
+// notices (one sentence for the person) and hands them to `compose`, which
+// keeps the section within 3 item lines and 150 tokens, folds what does not
+// fit into one "Also waiting" line, and picks at most one notice. Under
+// Claude Code's plugin the notice is the hook's systemMessage; any other host
+// reads only text, so there it is the section's first line.
+//
+// Pure apart from its marker files. Once and versioned notice markers, and the
+// weekly markers of items, live under ~/.loom/state/: the session-start sweep
+// removes tmp state files untouched for a day, and a reboot may clear $TMPDIR,
+// either of which would show them again. The 24-hour throttle of a repeating
+// notice keeps its marker in $TMPDIR, where the daily sweep changes nothing.
+
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {
+  readCursor,
+  readJsonFile,
+  removeFile,
+  sessionStatePath,
+  tmpStatePath,
+  writeCursor,
+  writeJsonFile,
+} from "./tmp-state.mjs";
+
+export const HEADER = "## Loom: needs attention";
+export const MAX_LINES = 3; // item lines, not counting "Also waiting" or a trailer
+export const MAX_TOKENS = 150; // the whole section, header included
+export const MAX_LINE_TOKENS = 40;
+export const WEEK_MS = 7 * 24 * 3600 * 1000;
+export const NOTICE_INTERVAL_MS = 24 * 3600 * 1000; // a repeating notice's throttle
+export const tokensOf = (text) => Math.ceil(String(text).length / 4);
+export const countLabel = (n) => (n > 9 ? "9+" : String(n));
+/** Markers that must outlive a reboot or a $TMPDIR purge ("once on this machine"). */
+export const durableStateDir = (env = process.env) => path.join(env.HOME || os.homedir(), ".loom", "state");
+
+/** @typedef {{slot: 1|2|3|4|5|6, key: string, line: string,
+ *             noun: string | [string, string], count?: number, weekly?: boolean,
+ *             person?: string, trailer?: string}} AttentionItem
+ *  slot: the order of the section; a slot may supply several items. key: a
+ *    stable id for markers.
+ *  line: the agent's line, one action, at most MAX_LINE_TOKENS before an
+ *    optional trailing link.
+ *  noun: the "Also waiting" phrase, or [singular, plural]. Never contains
+ *    "waiting": the line reads "Also waiting: 3 memories to review."
+ *  count: how many this item stands for in "Also waiting" (default 1).
+ *  weekly: printed at most once a week per scope, unless its count rose since.
+ *  person: the same item worded for the person, a notice of priority 3.
+ *  trailer: the slot's instruction, printed once after the slot's last
+ *    printed item; the first trailer given for a slot wins. */
+
+/** @typedef {{priority: 1|2|3|4, key: string, text: string,
+ *             once?: boolean, version?: number, state?: object}} Notice
+ *  once: shown once per (scope, key) on this machine. With `version`, the
+ *    marker keeps the highest version shown and the notice shows again only
+ *    for a greater one. Without `once`: shown again after NOTICE_INTERVAL_MS,
+ *    or sooner when its `state` changed. */
+
+/**
+ * The section and the notice of one session start.
+ * `systemMessage`: true where the host shows the person a hook's
+ * systemMessage (Claude Code's plugin); otherwise the notice becomes the
+ * section's first line, "Tell the user once: <text>".
+ * Returns {section, notice, printed, noticeKey}: `section` is "" with no
+ * line; `notice` is the text for the systemMessage ("" without one or when
+ * the section holds it); `printed` the keys of the items printed as their own
+ * line; `noticeKey` the key of the notice shown, "" for none.
+ */
+export function compose({
+  items = [],
+  notices = [],
+  systemMessage = false,
+  scopeKey = "",
+  now = Date.now(),
+  tmp = os.tmpdir(),
+  durable = durableStateDir(),
+} = {}) {
+  const where = { scopeKey, now, tmp, durable };
+  // Array.prototype.sort is stable: items of one slot keep their order.
+  const due = items
+    .filter((item) => !shownThisWeek(item, where))
+    .map(withLineCapped)
+    .sort((a, b) => a.slot - b.slot);
+  const notice = pickNotice([...notices, ...personNotices(due)], where);
+  if (notice) markNoticeShown(notice, where);
+  const noticeLine = notice && !systemMessage ? `Tell the user once: ${notice.text}` : "";
+  const { lines, printed } = layout(due, noticeLine);
+  for (const item of printed) {
+    if (item.weekly) writeDurableJson(weeklyMarkerPath(item.key, where), { at: now, count: countOf(item) }, durable);
+  }
+  return {
+    section: lines.length ? [HEADER, ...lines].join("\n") : "",
+    notice: notice && systemMessage ? notice.text : "",
+    printed: printed.map((item) => item.key),
+    noticeKey: notice ? notice.key : "",
+  };
+}
+
+/** An X3 line for a feature the server cannot serve, naming who fixes it. */
+export function gapLine(feature, cause, fix) {
+  return `unavailable: ${feature} — ${cause}; ${fix}`;
+}
+
+/** An X3 line for a feature the server serves only in part. */
+export function partialLine(feature, cause, fix) {
+  return `partial: ${feature} — ${cause}; ${fix}`;
+}
+
+/** Whether this session already asked the person its one attention question. */
+export function questionAsked(sessionId, opts = {}) {
+  return readCursor(sessionStatePath("attention-question", sessionId, opts)) > 0;
+}
+
+export function markQuestionAsked(sessionId, opts = {}) {
+  return writeCursor(sessionStatePath("attention-question", sessionId, opts), Date.now());
+}
+
+/** Forget that `key` was shown in this scope (its weekly marker and its
+ *  throttle): a count back at zero, so what comes back is told at once. */
+export function resetShown(scopeKey, key, { tmp = os.tmpdir(), durable = durableStateDir() } = {}) {
+  const where = { scopeKey, tmp, durable };
+  removeFile(weeklyMarkerPath(key, where));
+  removeFile(noticeMarkerPath({ key }, where));
+}
+
+/** Slot 5 and its notice from `conflicts.list {count_only}`'s total: the
+ *  agent's line and the person's review notice, both linking the namespace's
+ *  review queue. Nothing for no conflict or a URL that does not parse. */
+export function conflictsAttention({ count, serverUrl, namespace }) {
+  const n = Number(count);
+  if (!Number.isSafeInteger(n) || n <= 0 || !namespace) return { items: [], notices: [] };
+  let queue;
+  try {
+    queue = new URL("/admin/review_queue", serverUrl);
+    queue.searchParams.set("namespace", namespace);
+  } catch {
+    return { items: [], notices: [] };
+  }
+  const subject = n === 1 ? `1 memory in ${namespace} conflicts` : `${n} memories in ${namespace} conflict`;
+  return {
+    items: [
+      {
+        slot: 5,
+        key: "conflicts",
+        line: `${subject}; if a recalled memory looks contradictory, tell the user and link ${queue}.`,
+        noun: ["conflicting memory", "conflicting memories"],
+        count: n,
+        weekly: true,
+      },
+    ],
+    notices: [
+      {
+        priority: 4,
+        key: "conflicts",
+        text:
+          `Loom memory review needed: ${n === 1 ? "1 conflicted row needs" : `${n.toLocaleString()} conflicted rows need`} attention. ` +
+          `Review the namespace queue: ${queue}`,
+        state: { count: n },
+      },
+    ],
+  };
+}
+
+/** Slot 6 from the `/v1/health` body: the first session-search gap the
+ *  server reports, whose fix is the operator's. An older server that reports
+ *  neither field adds nothing; a fake LLM is no gap (the extraction worker
+ *  still writes the turns it keeps). */
+export function serverGaps(health) {
+  const gap = (key, line) => [{ slot: 6, key, line, noun: ["operator gap", "operator gaps"], weekly: true }];
+  if (health?.extraction_queue_enabled === false) {
+    return gap(
+      "gap-extraction",
+      gapLine(
+        "session search over extracted turns",
+        "the server's extraction worker is off",
+        "the Loom operator sets LOOM_EXTRACTION_QUEUE_ENABLED=true",
+      ),
+    );
+  }
+  if (health?.fake_embedding === true) {
+    return gap(
+      "gap-embedder",
+      gapLine("session search by meaning", "the server has no embedder", "the Loom operator sets LOOM_EMBEDDING_MODEL"),
+    );
+  }
+  return [];
+}
+
+// --- markers ------------------------------------------------------------------
+
+const countOf = (item) => item.count ?? 1;
+
+function weeklyMarkerPath(key, { scopeKey, durable }) {
+  return tmpStatePath("attention-weekly", `${scopeKey}|${key}`, { tmp: durable });
+}
+
+function noticeMarkerPath(notice, { scopeKey, tmp, durable }) {
+  return tmpStatePath("attention-notice", `${scopeKey}|${notice.key}`, { tmp: notice.once ? durable : tmp });
+}
+
+/** writeJsonFile into a directory that may not exist yet, created 0700. */
+function writeDurableJson(file, value, dir) {
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  } catch {
+    return false; // writeJsonFile would fail too
+  }
+  return writeJsonFile(file, value);
+}
+
+/** A weekly item printed less than a week ago with a count at least as high. */
+function shownThisWeek(item, where) {
+  if (!item.weekly) return false;
+  const marker = readJsonFile(weeklyMarkerPath(item.key, where), null);
+  if (!marker) return false;
+  const age = where.now - Number(marker.at);
+  return age >= 0 && age < WEEK_MS && Number(marker.count) >= countOf(item);
+}
+
+function noticeDue(notice, where) {
+  const marker = readJsonFile(noticeMarkerPath(notice, where), null);
+  if (!marker) return true;
+  // A once notice shows again only for a version above the one it showed.
+  if (notice.once) return notice.version !== undefined && !(Number(marker.version) >= notice.version);
+  const age = where.now - Number(marker.notified_at);
+  const recent = age >= 0 && age < NOTICE_INTERVAL_MS;
+  const sameState = Object.entries(notice.state || {}).every(([field, value]) => marker[field] === value);
+  return !(recent && sameState);
+}
+
+function markNoticeShown(notice, where) {
+  const file = noticeMarkerPath(notice, where);
+  if (notice.once) writeDurableJson(file, { at: where.now, version: notice.version }, where.durable);
+  // The throttle keeps the shape the review notice kept: its state and when it was shown.
+  else writeJsonFile(file, { ...notice.state, notified_at: where.now });
+}
+
+// --- the notice -----------------------------------------------------------------
+
+/** The first item with words for the person is a notice of priority 3. */
+function personNotices(items) {
+  const item = items.find((candidate) => candidate.person);
+  return item ? [{ priority: 3, key: item.key, text: item.person }] : [];
+}
+
+/** The due notice with the lowest priority number; the first given wins a tie.
+ *  Markers are read in priority order, only until one is due. */
+function pickNotice(candidates, where) {
+  const byPriority = candidates.filter((notice) => notice && notice.text).sort((a, b) => a.priority - b.priority);
+  return byPriority.find((notice) => noticeDue(notice, where)) || null;
+}
+
+// --- the lines ------------------------------------------------------------------
+
+// A line may end with one link; the line cap and its cut leave it whole.
+const TRAILING_LINK_RE = /\shttps?:\/\/\S+$/;
+
+/** The item with its line cut at a word to MAX_LINE_TOKENS, link apart. */
+function withLineCapped(item) {
+  const link = TRAILING_LINK_RE.exec(item.line);
+  const text = link ? item.line.slice(0, link.index) : item.line;
+  if (tokensOf(text) <= MAX_LINE_TOKENS) return item;
+  // One character is left for the ellipsis.
+  const cut = text.slice(0, MAX_LINE_TOKENS * 4 - 1);
+  const space = cut.lastIndexOf(" ");
+  const line = `${space > 0 ? cut.slice(0, space) : cut}…${link ? link[0] : ""}`;
+  return { ...item, line };
+}
+
+const fits = (lines) => tokensOf([HEADER, ...lines].join("\n")) <= MAX_TOKENS;
+
+/** Item lines in order while there is a line and token budget for them, each
+ *  with its slot's trailer after the slot's last printed item; the rest in
+ *  one "Also waiting" line, which takes the last item line's place when it
+ *  would not fit. */
+function layout(items, noticeLine) {
+  const first = noticeLine ? [noticeLine] : [];
+  const trailers = new Map();
+  for (const item of items) {
+    if (item.trailer && !trailers.has(item.slot)) trailers.set(item.slot, item.trailer);
+  }
+  const printed = [];
+  for (const item of items) {
+    if (first.length + printed.length >= MAX_LINES) break;
+    if (!fits(render(first, [...printed, item], [], trailers))) break;
+    printed.push(item);
+  }
+  const rest = items.slice(printed.length);
+  while (rest.length && printed.length && !fits(render(first, printed, rest, trailers))) {
+    rest.unshift(printed.pop());
+  }
+  return { lines: render(first, printed, rest, trailers), printed };
+}
+
+function render(first, printed, rest, trailers) {
+  const lines = [...first];
+  printed.forEach((item, i) => {
+    lines.push(item.line);
+    const lastOfSlot = printed[i + 1]?.slot !== item.slot;
+    if (lastOfSlot && trailers.has(item.slot)) lines.push(trailers.get(item.slot));
+  });
+  if (rest.length) lines.push(alsoWaiting(rest));
+  return lines;
+}
+
+/** "Also waiting: 3 memories to review; 1 conflicting memory." Items of one
+ *  noun are counted together. */
+function alsoWaiting(items) {
+  const totals = new Map(); // singular noun -> {plural, count}
+  for (const item of items) {
+    const [singular, plural] = Array.isArray(item.noun) ? item.noun : [item.noun, item.noun];
+    const total = totals.get(singular) || { plural, count: 0 };
+    total.count += countOf(item);
+    totals.set(singular, total);
+  }
+  const parts = [...totals].map(
+    ([singular, { plural, count }]) => `${countLabel(count)} ${count === 1 ? singular : plural}`,
+  );
+  return `Also waiting: ${parts.join("; ")}.`;
+}

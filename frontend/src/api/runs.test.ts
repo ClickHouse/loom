@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getRevisionRuns, getRunReliance, listRunsPage, RUN_LIST_MAX_Q } from "./runs";
+import { compareRevisions, getRevisionRuns, getRunReliance, listRunsPage, RUN_LIST_MAX_Q } from "./runs";
 
 // run.list takes a search of at most RUN_LIST_MAX_Q characters: a longer one (a pasted
 // goal) is cut to it, so the page shows results rather than a 422.
@@ -94,6 +94,48 @@ describe("getRevisionRuns", () => {
       key: "docs://runbook",
       since: "2026-11-10T00:00:00.000Z",
       run_namespaces: ["team"],
+    });
+  });
+});
+
+describe("compareRevisions", () => {
+  // Fails when a version leaves as a JSON number, which rounds a memory's, or the task set,
+  // the run namespaces or the window go under another field than the server reads.
+  it("posts the two versions as text, the task set, the run namespaces and the window", async () => {
+    const answer = { found: false, kind: "memory", key: "deploy_window", missing: ["baseline"], statement: "" };
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json(answer));
+    vi.stubGlobal("fetch", fetchMock);
+    const got = await compareRevisions(
+      { org: "dev", namespace: "team" },
+      {
+        kind: "memory",
+        key: "deploy_window",
+        baseline: "1796308329123456789",
+        compared: "1796308329123456790",
+        taskSet: { agent: [], environment: [], model: ["m-large"], consumer: [""] },
+        runNamespaces: ["platform"],
+        since: "2026-11-10T00:00:00Z",
+        until: "2026-12-10T00:00:00Z",
+      },
+    );
+    expect(got).toEqual(answer);
+    expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/v1\/run\.compare_revisions$/);
+    const sent = String(fetchMock.mock.calls[0][1]?.body);
+    expect(sent).toContain('"baseline":"1796308329123456789"');
+    expect(sent).toContain('"compared":"1796308329123456790"');
+    // The top-level `consumer` is what every dashboard request carries; the task set's is a filter.
+    expect(JSON.parse(sent)).toEqual({
+      consumer: "loom-ui",
+      org: "dev",
+      namespace: "team",
+      kind: "memory",
+      key: "deploy_window",
+      baseline: "1796308329123456789",
+      compared: "1796308329123456790",
+      task_set: { agent: [], environment: [], model: ["m-large"], consumer: [""] },
+      run_namespaces: ["platform"],
+      since: "2026-11-10T00:00:00Z",
+      until: "2026-12-10T00:00:00Z",
     });
   });
 });
