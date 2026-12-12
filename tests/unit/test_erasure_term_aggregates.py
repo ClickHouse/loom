@@ -17,11 +17,12 @@ from tests.unit.clock_fake import ManualClock
 
 _REFRESH = "SYSTEM REFRESH VIEW loom.memory_spelling_freq_refresh"
 _WAIT = "SYSTEM WAIT VIEW loom.memory_spelling_freq_refresh"
-_SEARCH_ROWS = "SELECT namespace, count() AS n FROM loom.memory_embeddings"
+_SAMPLE = "SELECT namespace, agent, user_id, session_id, memory_key FROM loom.memory_embeddings"
 
 
 class _FakeCH:
-    """Counts per table; `search_rows` the search rows per namespace (1 when not named),
+    """Counts per table; `search_rows` the search rows per namespace, of which the sample
+    a rebuild reads holds one in `every` (none when not named),
     `newest` the namespaces' newest search row version, `folded` the refresh's
     high-water mark at each read, `held` the live rebuild claim each read of the lease
     table finds (none once they run out) and `holder` who holds it."""
@@ -70,9 +71,14 @@ class _FakeCH:
     ) -> list[dict[str, Any]]:
         if sql.startswith("SELECT DISTINCT namespace"):
             return [{"namespace": ns} for ns in self.namespaces]
-        if sql.startswith(_SEARCH_ROWS):
+        if sql.startswith(_SAMPLE):
             assert params is not None
-            return [{"namespace": ns, "n": self.search_rows.get(ns, 1)} for ns in params["ns"]]
+            key = {"agent": "a", "user_id": "-", "session_id": "-"}
+            return [
+                {"namespace": ns, **key, "memory_key": f"k{i:06}"}
+                for ns in params["ns"]
+                for i in range(self.search_rows.get(ns, 0) // params["every"])
+            ]
         return [
             {
                 "mutation_id": "mutation_1.txt",
@@ -114,8 +120,8 @@ class _LockedCH(FakeLockTable):
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> Any:
         if sql.startswith("SELECT DISTINCT namespace"):
             return [{"namespace": "a"}, {"namespace": "b"}]
-        if sql.startswith(_SEARCH_ROWS):
-            return [{"namespace": "a", "n": 1}, {"namespace": "b", "n": 1}]
+        if sql.startswith(_SAMPLE):
+            return []
         return await super().query_all(sql, params)
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
@@ -217,8 +223,8 @@ def test_a_user_erasure_rebuilds_the_spelling_counts_of_the_users_namespaces(
     refresh, wait, take_a, take_b, delete, *folds, release_b, release_a = ch.executed
     assert (refresh[0], wait[0]) == (_REFRESH, _WAIT)
     # After the wait, one delete over every namespace, under every namespace's claim,
-    # taken in order, then each namespace's fold, a statement per slice of at most 200k
-    # of its rows.
+    # taken in order, then each namespace's fold, a statement per range of about 200k of
+    # its rows, cut at its sampled keys.
     assert (take_a[0], take_b[0]) == ("take spelling.rebuild/o/a", "take spelling.rebuild/o/b")
     assert delete[0].startswith("ALTER TABLE loom.memory_spelling_freq DELETE WHERE")
     assert "namespace IN {ns:Array(String)}" in delete[0]
@@ -226,12 +232,15 @@ def test_a_user_erasure_rebuilds_the_spelling_counts_of_the_users_namespaces(
     for sql, _ in folds:
         assert sql.startswith("INSERT INTO loom.memory_spelling_freq")
         assert "FROM loom.memory_embeddings FINAL" in sql
-        assert "namespace = {ns:String}" in sql
+        assert "namespace = {ns:String} AND org = {slice_org:String}" in sql
         assert "tombstoned_at IS NULL" in sql
-    assert [p for _, p in folds] == [
-        {"org": "o", "ns": "a", "slices": 1, "slice": 0},
-        *({"org": "o", "ns": "b", "slices": 3, "slice": i} for i in range(3)),
+    assert [(p["ns"], p.get("slice_after_3"), p.get("slice_upto_3")) for _, p in folds] == [
+        ("a", None, None),
+        ("b", None, "k000194"),
+        ("b", "k000194", "k000389"),
+        ("b", "k000389", None),
     ]
+    assert all(p["slice_org"] == "o" for _, p in folds)
     assert (release_b[0], release_a[0]) == (
         "release spelling.rebuild/o/b",
         "release spelling.rebuild/o/a",

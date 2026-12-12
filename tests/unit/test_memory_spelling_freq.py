@@ -57,21 +57,58 @@ def test_the_python_fold_counts_the_same_rows_words_and_identity() -> None:
     )
 
 
-def test_a_rebuild_folds_a_namespace_in_slices_of_its_keys() -> None:
-    # Each statement folds at most SLICE_ROWS rows, so it ends within its deadline, and
-    # every version of a key falls in one slice, which FINAL needs.
-    rows = spelling_rollup_sql.SLICE_ROWS
-    counts = [{"namespace": "small", "n": 3}, {"namespace": "large", "n": 2 * rows + 1}]
-    assert spelling_rollup_sql.fold_slices("o", counts) == [
-        {"org": "o", "ns": "small", "slices": 1, "slice": 0},
-        *({"org": "o", "ns": "large", "slices": 3, "slice": i} for i in range(3)),
+def test_a_rebuild_folds_a_namespace_in_ranges_of_its_sort_key() -> None:
+    # A range is cut at every SLICE_ROWS / SAMPLE_EVERY-th sampled key, so it holds about
+    # SLICE_ROWS rows, and a statement reads only the granules of its range.
+    step = spelling_rollup_sql.SLICE_ROWS // spelling_rollup_sql.SAMPLE_EVERY
+    key = {"agent": "a", "user_id": "-", "session_id": "-"}
+    sample = [{"namespace": "large", **key, "memory_key": f"k{i:04}"} for i in range(2 * step)]
+    folds = spelling_rollup_sql.fold_slices("o", ["small", "large"], sample)
+    upto = {"slice_upto_0": "a", "slice_upto_1": "-", "slice_upto_2": "-"}
+    after = {"slice_after_0": "a", "slice_after_1": "-", "slice_after_2": "-"}
+    first, last = f"k{step - 1:04}", f"k{2 * step - 1:04}"
+    assert [p for _, p in folds] == [
+        {"ns": "small", "slice_org": "o"},
+        {"ns": "large", "slice_org": "o", **upto, "slice_upto_3": first},
+        {
+            "ns": "large",
+            "slice_org": "o",
+            **after,
+            "slice_after_3": first,
+            **upto,
+            "slice_upto_3": last,
+        },
+        {"ns": "large", "slice_org": "o", **after, "slice_after_3": last},
     ]
-    sql = " ".join(spelling_rollup_sql.SLICE_FOLD_SQL.split())
-    assert "WHERE org = {org:String} AND namespace = {ns:String} AND cityHash64(memory_key)" in sql
+    sql = " ".join(folds[2][0].split())
     assert "FROM loom.memory_embeddings FINAL" in sql
-    # The count bounds the rows a fold reads: the same rows, every version.
-    assert spelling_rollup_sql._ROWS in spelling_rollup_sql.ROWS_SQL
-    assert "FINAL" not in spelling_rollup_sql.ROWS_SQL
+    assert (
+        "WHERE namespace = {ns:String} AND org = {slice_org:String} AND (agent > "
+        "{slice_after_0:String} OR (agent = {slice_after_0:String} AND (user_id >"
+    ) in sql
+    assert "memory_key <= {slice_upto_3:String}" in sql
+    # Every version of a row shares the range's columns, which follow the org and the
+    # namespace in the table's sort key, so FINAL in a range is exact.
+    order = ddl("memory_embeddings").split("ORDER BY (", 1)[1].split(")", 1)[0].split(", ")
+    assert order[:2] == ["org", "namespace"]
+    assert [c for c in order if c in spelling_rollup_sql.SLICE_KEY] == [
+        *spelling_rollup_sql.SLICE_KEY
+    ]
+    assert set(order) - set(spelling_rollup_sql.SLICE_KEY) == {
+        "org",
+        "namespace",
+        "scope",
+        "embedding_model",
+    }
+
+
+def test_the_sample_holds_every_row_a_fold_reads_in_key_order() -> None:
+    sample = spelling_rollup_sql.SAMPLE_SQL
+    # Every version and status: a fold reads them all under FINAL.
+    assert "FINAL" not in sample and spelling_rollup_sql._ROWS not in sample
+    # Picked by the key, so every version of a picked row, in the order the cuts follow.
+    assert "cityHash64(agent, user_id, session_id, memory_key) % {every:UInt64} = 0" in sample
+    assert sample.endswith(" ORDER BY namespace, agent, user_id, session_id, memory_key")
 
 
 def test_the_table_is_read_by_key_in_small_granules() -> None:

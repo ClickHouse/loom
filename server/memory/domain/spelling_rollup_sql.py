@@ -4,17 +4,18 @@ lookup reads, as SQL. Pure.
 The roll-up counts, per (org, namespace, lowercase word, spelling), the identities of
 the served rows that write that spelling. Its refresh view (migration 199) folds new
 rows once a minute; the late-row fold and the rebuilds run the same SELECT under
-`FINAL` through `fold_sql`, a rebuild one slice of a namespace's keys at a time.
+`FINAL` through `fold_sql`, a rebuild one range of a namespace's sort key at a time.
 """
 
 from __future__ import annotations
 
-import math
+import itertools
 from collections.abc import Iterable, Mapping
 from typing import Any
 
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.query_spelling import ROLLUP_WORD_PATTERN
+from server.memory.domain.repair_walk import key_range_where
 from server.memory.domain.temporal_sql import served_status_sql
 
 TABLE = "loom.memory_spelling_freq"
@@ -41,9 +42,9 @@ _ROWS = (
 # It stops only a read-only statement whose client is gone (`ch.stops_when_cut`), so a
 # statement cut off on its client runs on to the deadline.
 FOLD_TIMEOUT_S = 60  # not a setting: the claim's TTL and wait are chosen against it
-# The rows of a namespace one statement of a rebuild folds at most: 200k rows of 1 KB
-# excerpts fold in about 9 s. Each statement also reads every row of the namespace
-# under FINAL: the rest of the deadline is left for that read.
+# The rows one statement of a rebuild reads, about: 200k rows of 1 KB excerpts fold in
+# about 9 s. A statement reads only the granules of its range of the sort key, so a
+# rebuild reads each row of its namespaces once.
 SLICE_ROWS = 200_000  # not a setting: chosen against FOLD_TIMEOUT_S
 # A rebuild renews its claim while it holds it. One that ends with an exception, cut off
 # or with its lease lost, leaves the key to expire (`Lease.let_expire`), since its last
@@ -84,30 +85,40 @@ def fold_sql(where: str) -> str:
     """
 
 
-# The rows of each namespace `_ROWS` admits, every version: at least the rows the fold of
-# the namespace reads.
-ROWS_SQL = (
-    "SELECT namespace, count() AS n FROM loom.memory_embeddings"
-    f" WHERE org = {{org:String}} AND namespace IN {{ns:Array(String)}} AND {_ROWS}"
-    " GROUP BY namespace"
-)
-# One slice of a namespace's fold: the keys whose hash falls in it. Every version of a
-# key falls in the same slice, and the identity a state counts holds the key, so the
-# slices' states merge into the namespace's.
-SLICE_FOLD_SQL = fold_sql(
-    "org = {org:String} AND namespace = {ns:String}"
-    " AND cityHash64(memory_key) % {slices:UInt64} = {slice:UInt64}"
+# The sort key of `loom.memory_embeddings` after its org and namespace, less the scope and
+# model it sorts between the session and the memory key, which the index prunes by within
+# each scope and model. Every version of a row shares these columns, so a range of them
+# holds every version of its rows, which FINAL needs.
+SLICE_KEY = ("agent", "user_id", "session_id", "memory_key")
+# The keys a rebuild cuts its ranges at: one row in SAMPLE_EVERY of the namespaces', picked
+# by a hash of its key, so every version of a picked row, of any status, as a fold reads
+# them. A range spans about 200 picked rows, so its rows seldom stray a fifth from
+# SLICE_ROWS.
+SAMPLE_EVERY = 1024  # not a setting: chosen against SLICE_ROWS
+SAMPLE_SQL = (
+    f"SELECT namespace, {', '.join(SLICE_KEY)} FROM loom.memory_embeddings"
+    " WHERE org = {org:String} AND namespace IN {ns:Array(String)}"
+    f" AND cityHash64({', '.join(SLICE_KEY)}) % {{every:UInt64}} = 0"
+    f" ORDER BY namespace, {', '.join(SLICE_KEY)}"
 )
 
 
-def fold_slices(org: str, counts: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """The parameters of each `SLICE_FOLD_SQL` that together fold the namespaces whose
-    `ROWS_SQL` rows are `counts`, each slice over at most `SLICE_ROWS` rows."""
-    folds: list[dict[str, Any]] = []
-    for row in counts:
-        slices = max(1, math.ceil(int(row["n"]) / SLICE_ROWS))
-        namespace = str(row["namespace"])
-        folds += [
-            {"org": org, "ns": namespace, "slices": slices, "slice": i} for i in range(slices)
-        ]
+def fold_slices(
+    org: str, namespaces: Iterable[str], sample: Iterable[Mapping[str, Any]]
+) -> list[tuple[str, dict[str, Any]]]:
+    """Each statement, with its parameters, that together fold `namespaces`: one per
+    range of a namespace's keys between every `SLICE_ROWS / SAMPLE_EVERY`-th of its
+    `SAMPLE_SQL` rows `sample`, so each reads about `SLICE_ROWS` rows. A namespace with no
+    row in the sample is one range."""
+    keys: dict[str, list[tuple[str, ...]]] = {ns: [] for ns in namespaces}
+    for row in sample:
+        keys[str(row["namespace"])].append(tuple(str(row[c]) for c in SLICE_KEY))
+    step = max(1, SLICE_ROWS // SAMPLE_EVERY)
+    folds: list[tuple[str, dict[str, Any]]] = []
+    for namespace, picked in keys.items():
+        cuts = [None, *picked[step - 1 :: step], None]
+        for after, upto in itertools.pairwise(cuts):
+            params: dict[str, Any] = {"ns": namespace}
+            where = "namespace = {ns:String}" + key_range_where(SLICE_KEY, org, after, upto, params)
+            folds.append((fold_sql(where), params))
     return folds

@@ -2365,9 +2365,10 @@ treat those summaries as the user's rows, and the census counts them the same wa
   folds under each namespace's claim, which every rebuild holds (the
   `loom lexical-stats-rebuild` command too), so no other rebuild's fold that read the
   user's rows lands after the delete; `term_aggregates.delete` waits until no rebuild holds
-  the claim of its namespaces. A rebuild folds a namespace one slice of its keys a
-  statement, each slice over at most 200,000 rows and under a 60 s deadline. ClickHouse runs
-  a statement cut off on its client on to that deadline, so a rebuild that fails, is
+  the claim of its namespaces. A rebuild folds a namespace one range of its sort key a
+  statement, cut at keys sampled from the namespace so that each range holds about 200,000
+  rows, each statement reading only its range's granules under a 60 s deadline. ClickHouse
+  runs a statement cut off on its client on to that deadline, so a rebuild that fails, is
   cancelled or loses its lease leaves its claims to expire instead of releasing them, and a
   claim's TTL outlasts the deadline. A step that finds a claim held past its wait fails as
   one that finds a credit-retraction claim held does (`step_claims.StepClaimBusy`, judged by

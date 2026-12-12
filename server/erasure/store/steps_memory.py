@@ -800,7 +800,7 @@ async def rebuild_spellings_by_user(
     its live rows, so no spelling only the user wrote stays counted. Runs after the
     steps that tombstone the user's search rows and those built from them, once the
     refresh has folded past those rows: no later pass folds them again. The delete and
-    the fold, one slice of a namespace's keys a statement, run under each namespace's
+    the fold, one range of a namespace's keys a statement, run under each namespace's
     claim, which every rebuild holds, so no other rebuild's fold that read the user's
     rows lands after the delete. Returns the roll-up rows deleted; SpellingClaimBusy
     when a claim stays taken past the wait."""
@@ -830,10 +830,13 @@ async def rebuild_spellings_by_user(
                 final=False,
                 ch=ch,
             )
-            counts = await ch.query_all(spelling_rollup_sql.ROWS_SQL, params=params)
-            for fold in spelling_rollup_sql.fold_slices(org, counts):
+            sample = await ch.query_all(
+                spelling_rollup_sql.SAMPLE_SQL,
+                params={**params, "every": spelling_rollup_sql.SAMPLE_EVERY},
+            )
+            for sql, fold in spelling_rollup_sql.fold_slices(org, namespaces, sample):
                 with statement_timeout(spelling_rollup_sql.FOLD_TIMEOUT_S):
-                    await ch.execute(spelling_rollup_sql.SLICE_FOLD_SQL, params=fold)
+                    await ch.execute(sql, params=fold)
     except leases.LeaseBusy as e:
         raise SpellingClaimBusy(claims[e.name], holder=e.holder, saga=saga) from e
     return deleted

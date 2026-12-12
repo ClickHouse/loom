@@ -166,13 +166,17 @@ def _served_status_rows(ch: Any, ns: str) -> None:
     _insert(ch, ns, [("new", "the DataLakeCatalog engine", "u", "s", 2)])
 
 
-@pytest.mark.parametrize("slice_rows", [spelling_rollup_sql.SLICE_ROWS, 2])
+@pytest.mark.parametrize(
+    ("slice_rows", "every"),
+    [(spelling_rollup_sql.SLICE_ROWS, spelling_rollup_sql.SAMPLE_EVERY), (2, 1)],
+)
 async def test_the_rollup_counts_what_the_full_counts_count(
-    ch_client, ach, ns, monkeypatch, slice_rows
+    ch_client, ach, ns, monkeypatch, slice_rows, every
 ):
     # A rebuild that folds the namespace a few keys a statement counts the same: every
-    # version of a key falls in one slice.
+    # version of a key falls in one range.
     monkeypatch.setattr(spelling_rollup_sql, "SLICE_ROWS", slice_rows)
+    monkeypatch.setattr(spelling_rollup_sql, "SAMPLE_EVERY", every)
     _served_status_rows(ch_client, ns)
     await _rebuild(ach, ns)
     tokens = ["datalakecatalog", "prewhere"]
@@ -183,6 +187,50 @@ async def test_the_rollup_counts_what_the_full_counts_count(
         "datalakecatalog": "DataLakeCatalog",
         "prewhere": "PREWHERE",
     }
+
+
+def _granules(ch: Any, fold: str, params: dict[str, Any]) -> int:
+    """The granules the index leaves a fold's SELECT to read."""
+    select = fold.strip().split("\n", 1)[1]
+    plan = ch.query(f"EXPLAIN indexes = 1 {select}", parameters=params).result_rows
+    return min(
+        int(line.split("Granules:")[1].split("/")[0])
+        for (line,) in plan
+        if "Granules:" in line and "/" in line
+    )
+
+
+async def test_a_rebuild_reads_each_range_of_the_namespace_once(ch_client, ach, ns, monkeypatch):
+    # Each statement reads the granules of its range of the sort key, not the namespace's.
+    monkeypatch.setattr(spelling_rollup_sql, "SLICE_ROWS", 1024)
+    monkeypatch.setattr(spelling_rollup_sql, "SAMPLE_EVERY", 1)
+    ch_client.command(
+        """
+        INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id,
+            memory_key, memory_type, scope, embedding_model, content_excerpt, embedding_dim,
+            embedding, memory_key_embedding_dim, memory_key_embedding, version)
+        SELECT {org:String}, {ns:String}, 'a', 'u', 's', concat('k', leftPad(toString(number),
+               4, '0')), 'semantic', 'private', {model:String}, 'the DataLakeCatalog engine',
+               3072, arrayWithConstant(3072, 0.1), 3072, arrayWithConstant(3072, 0.1), 1
+        FROM numbers(4000)
+        """,
+        parameters={"org": ORG, "ns": ns, "model": MODEL},
+    )
+    sample = ch_client.query(
+        spelling_rollup_sql.SAMPLE_SQL, parameters={"org": ORG, "ns": [ns], "every": 1}
+    ).named_results()
+    folds = spelling_rollup_sql.fold_slices(ORG, [ns], list(sample))
+    assert len(folds) == 4
+    whole = spelling_rollup_sql.fold_sql("org = {org:String} AND namespace = {ns:String}")
+    namespace = _granules(ch_client, whole, {"org": ORG, "ns": ns})
+    assert namespace >= 16
+    assert all(_granules(ch_client, sql, params) <= namespace // 2 for sql, params in folds)
+    await _rebuild(ach, ns)
+    sliced = await _rollup(ach, ns, ["datalakecatalog"])
+    assert sliced["DataLakeCatalog"] > 3900  # an estimate past uniqCombined's exact range
+    # The ranges cover the namespace: folding it again in one statement changes nothing.
+    await ach.execute(whole, params={"org": ORG, "ns": ns})
+    assert await _rollup(ach, ns, ["datalakecatalog"]) == sliced
 
 
 async def test_the_refresh_folds_the_served_rows(ch_client, ach, ns):

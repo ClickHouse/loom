@@ -149,7 +149,7 @@ async def rebuild(
     params = {"org": org, "ns": namespace}
     for plane in planes:
         if plane == "spelling":
-            deleted[plane] = await _rebuild_spellings(ch, params)
+            deleted[plane] = await _rebuild_spellings(ch, org, namespace)
             continue
         table, inserts = _REBUILD_SQL[plane]
         deleted[plane] = await _delete(ch, table, params)
@@ -193,23 +193,23 @@ async def backfill_sessions(ch: Any, *, progress: Callable[[str], None] = print)
     return len(pairs)
 
 
-async def _rebuild_spellings(ch: Any, params: dict[str, str]) -> int:
+async def _rebuild_spellings(ch: Any, org: str, namespace: str) -> int:
     """Delete-then-refold the namespace's spelling counts under its claim, which a user
-    erasure's rebuild also holds, one slice of its keys a statement. The rows deleted."""
-    org, namespace = params["org"], params["ns"]
+    erasure's rebuild also holds, one range of its keys a statement. The rows deleted."""
     async with leases.cluster_leases(
         [spelling_rollup_sql.rebuild_claim(org, namespace)],
         ttl_s=spelling_rollup_sql.CLAIM_TTL_S,
         wait_s=spelling_rollup_sql.CLAIM_WAIT_S,
         ch=ch,
     ):
-        deleted = await _delete(ch, spelling_rollup_sql.TABLE, params)
-        counts = await ch.query_all(
-            spelling_rollup_sql.ROWS_SQL, params={"org": org, "ns": [namespace]}
+        deleted = await _delete(ch, spelling_rollup_sql.TABLE, {"org": org, "ns": namespace})
+        sample = await ch.query_all(
+            spelling_rollup_sql.SAMPLE_SQL,
+            params={"org": org, "ns": [namespace], "every": spelling_rollup_sql.SAMPLE_EVERY},
         )
-        for fold in spelling_rollup_sql.fold_slices(org, counts):
+        for sql, params in spelling_rollup_sql.fold_slices(org, [namespace], sample):
             with statement_timeout(spelling_rollup_sql.FOLD_TIMEOUT_S):
-                await ch.execute(spelling_rollup_sql.SLICE_FOLD_SQL, params=fold)
+                await ch.execute(sql, params=params)
     return deleted
 
 

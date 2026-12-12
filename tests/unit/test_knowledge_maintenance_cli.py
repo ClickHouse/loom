@@ -102,7 +102,8 @@ def test_rechunk_reupserts_every_live_document_from_stored_content(
 
 
 class _FakeCH:
-    """Rows per aggregate table; `search_rows` is the namespace's count of search rows."""
+    """Rows per aggregate table; `search_rows` is the namespace's count of search rows, of
+    which the sample a rebuild reads holds one in `every`."""
 
     def __init__(self, counts: dict[str, int], search_rows: int = 0) -> None:
         self.counts = counts
@@ -116,9 +117,16 @@ class _FakeCH:
     async def query_all(
         self, sql: str, params: dict[str, Any] | None = None
     ) -> list[dict[str, Any]]:
-        assert sql.startswith("SELECT namespace, count() AS n FROM loom.memory_embeddings")
+        from server.memory.domain import spelling_rollup_sql
+
+        assert sql == spelling_rollup_sql.SAMPLE_SQL
         assert params is not None
-        return [{"namespace": ns, "n": self.search_rows} for ns in params["ns"]]
+        key = {"agent": "a", "user_id": "-", "session_id": "-"}
+        return [
+            {"namespace": ns, **key, "memory_key": f"k{i:06}"}
+            for ns in params["ns"]
+            for i in range(self.search_rows // params["every"])
+        ]
 
     async def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
         self.executed.append((" ".join(sql.split()), dict(params or {})))
@@ -163,7 +171,7 @@ def test_lexical_stats_rebuild_deletes_then_reinserts_from_live_rows_per_plane(
     # version of a tombstoned row still counts toward document frequency.
     assert "FROM loom.memory_embeddings FINAL ARRAY JOIN" in sqls[2]
     # spelling: delete then insert, the roll-up's fold over the namespace's live rows, one
-    # slice of at most 200k of its 450k rows a statement
+    # range of about 200k of its 450k rows a statement, cut at its sampled keys
     assert sqls[3].startswith(
         "ALTER TABLE loom.memory_spelling_freq DELETE WHERE org = {org:String} AND "
         "namespace = {ns:String}"
@@ -173,9 +181,11 @@ def test_lexical_stats_rebuild_deletes_then_reinserts_from_live_rows_per_plane(
         assert sql.startswith("INSERT INTO loom.memory_spelling_freq")
         assert "FROM loom.memory_embeddings FINAL ARRAY JOIN" in sql
         assert "status IN ('active', 'conflicted')" in sql
-        assert "cityHash64(memory_key) % {slices:UInt64} = {slice:UInt64}" in sql
-    assert [p for _, p in folds] == [
-        {"org": "o", "ns": "ns", "slices": 3, "slice": i} for i in range(3)
+        assert "WHERE namespace = {ns:String} AND org = {slice_org:String}" in sql
+    assert [(p["ns"], p.get("slice_after_3"), p.get("slice_upto_3")) for _, p in folds] == [
+        ("ns", None, "k000194"),
+        ("ns", "k000194", "k000389"),
+        ("ns", "k000389", None),
     ]
     assert all(p == {"org": "o", "ns": "ns"} for _, p in ch.executed[:4])
     # only the spelling plane's delete and fold run under the namespace's claim, which a
@@ -259,7 +269,7 @@ def test_a_spelling_fold_cut_off_leaves_the_claim_to_expire(
             await super().execute(sql, params)
             if "INSERT INTO" in sql:
                 bounds.append(statement_timeout_var.get())
-                if params and params["slice"] == 1:
+                if len(bounds) == 2:
                     raise TimeoutError("the fold was cut off")
 
     @asynccontextmanager
