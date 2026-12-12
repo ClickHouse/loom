@@ -137,6 +137,26 @@ def test_a_refused_path_is_tombstoned_from_the_rounds_reads() -> None:
     assert reads.misses == 0
 
 
+def test_the_refused_paths_contract_rows_join_those_the_round_holds() -> None:
+    """The refused paths' contract read adds to the rows `_read_live_rows` holds for the
+    parsed paths, so neither is read per path."""
+    held = [{"path": "a.py", "facet_kind": "pkg_import"}]
+
+    async def go() -> tuple[_Repo, list[Any]]:
+        repo = _Repo()
+        reads = RoundReads(repo, ORG, NS)
+        reads.parsed, reads._contracts = {"a.py": None}, {"a.py": held}
+        await reads._prefetch_chunk_rows(
+            ["a.py", "logo.png"], MODEL, edges_only=False, reuse_from=""
+        )
+        return repo, [await reads.live_contracts_for_path(ORG, NS, p) for p in ("a.py", "logo.png")]
+
+    repo, answers = asyncio.run(go())
+    assert answers == [held, []]
+    assert "live_contracts_for_paths:logo.png" in repo.calls
+    assert not [c for c in repo.calls if c.startswith("live_contracts_for_path:")]
+
+
 def test_a_path_with_live_chunks_still_reads_them_to_tombstone() -> None:
     async def go() -> tuple[_Repo, Any]:
         repo = _Repo(live={"logo.png": [{"chunk_id": "c1"}]})

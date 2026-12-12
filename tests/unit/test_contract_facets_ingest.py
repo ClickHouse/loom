@@ -161,9 +161,11 @@ async def test_a_round_serves_the_rows_it_holds_and_reads_the_store_for_any_othe
     assert [r["name"] for r in got] == ["GET /v1/b"]
     assert (reads.hits, reads.misses) == (1, 1)
     assert store.reads == [("code_contract_facets", "src/b.ts")]
-    # another namespace is never answered from the round's rows
+    # another namespace is never answered from the round's rows, even for a path it holds
+    reads._contracts["src/a.ts"] = held
     await reads.live_contracts_for_path("o", "other", "src/a.ts")
     assert store.reads[-1] == ("code_contract_facets", "src/a.ts")
+    assert (reads.hits, reads.misses) == (1, 2)
 
 
 async def test_a_file_deleted_in_a_round_reads_its_contract_rows_once_and_retires_them() -> None:
