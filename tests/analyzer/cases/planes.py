@@ -1142,6 +1142,9 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     await EQ.drop_expiring(ch=ch, org_filter=ORG if f else None, namespace_filter=NS if f else None)
     await EC.community_assignment(ch, org=ORG, namespaces=[NS, "n2"], entities=["nate", "sam"])
     await EC.fetch_communities(ch, org=ORG, namespace=NS)
+    # a tested namespace whose read found no pair: the probe, then the removal
+    await EC.has_pass(ch, ORG, NS)
+    await EC.retire_passes(ch, ORG, NS)
     await ER.lookup_canonical_entities(ch, org=ORG, namespaces=[NS], entity_texts=["Nate"])
     await ER.resolve_entities_for_write(ch, org=ORG, namespace=NS, entity_texts=["Nate"])
     await DC.neighbours(

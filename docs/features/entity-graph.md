@@ -374,24 +374,29 @@ sequential consistency inside the replication window after the namespace's last 
 Every other read that lists a name or a row from the graph applies the test of `facts.list` and of a walk: a pair or
 a relation counts only while a live row states it in its current value.
 
-| Reader                           | Under the test                                                                                                                              |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `memory.search` graph expansion  | A query entity reaches a neighbour only over a pair a live row names. With `query_date` the pair is tested as a walk with `as_of` tests it. |
-| `memory.search` triple match     | A row is boosted for a matched relation only while its current value states that relation.                                                  |
-| `namespace.summary` top entities | An entity is listed only while a pair a live row names holds it.                                                                            |
-| `memory.outline` hubs            | The same.                                                                                                                                   |
-| `entity_communities` worker      | A pass builds its communities from the pairs live rows name. An entity no such pair holds is in no community of the next pass.              |
-| `loom entity-export`             | The export holds the facts a live row states. With `--all` it holds every stored fact that was not retired, and its description says so.    |
-| `memory.backlinks`               | A memory is listed for a shared pair only while a live row under its key names that pair.                                                   |
+| Reader                           | Under the test                                                                                                                                                                                      |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory.search` graph expansion  | A query entity reaches a neighbour only over a pair a live row names. With `query_date` the pair is tested as a walk with `as_of` tests it.                                                         |
+| `memory.search` triple match     | A row is boosted for a matched relation only while its current value states that relation.                                                                                                          |
+| `namespace.summary` top entities | An entity is listed only while a pair a live row names holds it.                                                                                                                                    |
+| `memory.outline` hubs            | The same.                                                                                                                                                                                           |
+| `entity_communities` worker      | A pass builds its communities from the pairs live rows name. An entity no such pair holds is in no community of the next pass. When no pair is left, that pass removes the namespace's communities. |
+| `loom entity-export`             | The export holds the facts a live row states. With `--all` it holds every stored fact that was not retired, and its description says so.                                                            |
+| `memory.backlinks`               | An entity is shared with another memory only while a live row under each of the two keys names it in a pair. A deleted memory lists none.                                                           |
 
 A graph-mode search whose expansion finds no such pair, or whose triples match no such relation, answers from its
 other legs. An expansion over several namespaces tests each pair in the namespace that stores it. A link an agent or
-a person asserted (`memory.link`) has no row behind it and is followed as its writer left it.
+a person asserted (`memory.link`) has no row behind it and is followed as its writer left it. A relation stored only
+as facet edges (`<agent> modifies <file>`, `<agent> about <topic>`) has no row behind it and boosts no row in the
+triple match.
 
 The summary and the outline rank entities first and test the strongest of them: four times the number asked for.
 When fewer than that number pass, they rank further down once, to fifty times it, and answer with what they found.
-The communities pass tests the strongest pairs it reads, at most `LOOM_ENTITY_COMMUNITIES_MAX_EDGES` of them. The
-export tests every fact of the namespace.
+An entity is tested on its four strongest pairs. One that has more pairs, none of those four named by a live row, has
+every pair tested in a second read of that entity alone, counted in `loom.memory.graph.support_rereads`
+([telemetry](observability/telemetry.md#retrieval-quality)).
+The communities pass tests the strongest pairs it reads: `LOOM_ENTITY_COMMUNITIES_MAX_EDGES` of them and one more.
+The export tests every fact of the namespace.
 
 Each of these reads a namespace as before until the `graph_relink` worker's sweep has gone past it
 ([above](#factstraverse)).
@@ -472,8 +477,6 @@ walked in the last `LOOM_ENTITY_COMMUNITIES_WALKED_DAYS` (14). It drops the high
   hold it as a hub. The `degree` beside a top entity of `namespace.summary` or a hub of `memory.outline` is that
   count too: the entity is listed because a live row names one of its pairs, and its number can include pairs no
   live row names.
-- **A namespace left with no pair keeps its last communities.** The communities pass writes nothing for a namespace
-  where no live row names a pair, so the communities of its last pass stay until a later pass finds one.
 - **An erasure reads a pair's owner by key name.** A user's erasure removes the graph links of the keys that user
   holds and of the summaries built from that user's memories. Where another user's memory under the same key name
   names a pair and no other key name links it, the pair is removed with them: no walk reaches it until a new value

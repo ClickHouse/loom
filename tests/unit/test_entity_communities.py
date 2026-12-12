@@ -157,6 +157,51 @@ async def test_worker_pass_partitions_off_the_event_loop() -> None:
     assert res.rows_written == 2
 
 
+class _PassCH(_StubCH):
+    """A stub whose `held` namespaces hold a row of an earlier pass, and that keeps the
+    statements sent with `execute`."""
+
+    def __init__(self, namespaces: list[str], edges: dict[str, Any], held: set[str]) -> None:
+        super().__init__([{"org": "o", "namespace": ns} for ns in namespaces], edges)
+        self.held = held
+        self.executed: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_all(self, sql, params=None):
+        if "FROM loom.entity_communities" in sql:
+            return [{"held": 1}] if params["ns"] in self.held else []
+        return await super().query_all(sql, params)
+
+    async def execute(self, sql, params=None):
+        self.executed.append((sql, params or {}))
+
+
+@pytest.mark.asyncio
+async def test_a_tested_namespace_with_no_pair_loses_the_pass_before_it(monkeypatch) -> None:
+    # Fails when a tested read that finds no pair leaves the rows of the pass before
+    # it, whose entities no live row names; when the pass removes the rows of a
+    # namespace it read without the test; or when it sends a delete to a namespace
+    # that holds no row.
+    async def applies(org: str, namespace: str) -> bool:
+        return namespace != "unswept"
+
+    monkeypatch.setattr(ec.graph_support, "applies", applies)
+    ch = _PassCH(
+        ["gone", "never", "unswept", "live"],
+        {"live": [{"entity_a": "a", "entity_b": "b", "w": 1, "candidates": 1}]},
+        held={"gone", "unswept", "live"},
+    )
+    res = await run_entity_communities(EntityCommunitiesConfig(walked_days=0), ch=ch)
+    assert res.retired == ["o/gone"] and res.failed == []
+    assert ch.executed == [
+        (
+            "DELETE FROM loom.entity_communities"
+            " WHERE org = {org:String} AND namespace = {ns:String}",
+            {"org": "o", "ns": "gone"},
+        )
+    ]
+    assert res.namespaces == 1 and [table for table, _ in ch.inserted] == [ec.TABLE]
+
+
 class _FailingCH(_StubCH):
     """Raises on one namespace's edge read or on its write."""
 

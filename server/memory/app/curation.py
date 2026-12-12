@@ -201,8 +201,9 @@ def _day(v: Any) -> str:
 
 
 async def handle_memory_outline(input: MemoryOutlineInput) -> MemoryOutlineOutput:
-    """A namespace's table of contents from structure alone: a cheap post-write survey.
-    Five indexed reads, no model call."""
+    """A namespace's table of contents from structure alone, with no model call. Its hubs
+    are ranked from `loom.entity_degree` and tested against the rows that name them
+    (`graph_entities.hubs`)."""
     from server.core.ch import get_client as _get_client
 
     ch = _get_client()

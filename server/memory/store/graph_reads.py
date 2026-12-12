@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 
 from server.memory.store.fact_graph import _traverse_hop_sql
-from server.memory.store.fact_relations import interval_sql
+from server.memory.store.fact_relations import _INTERVAL_COUNTS, interval_sql
 from server.memory.store.graph_support import (
     RELATIONS,
     SCOPED_PAIRS,
@@ -23,12 +23,6 @@ from server.memory.store.graph_support import (
     followed_sql,
     support_sql,
 )
-
-# What the support test of a dated hop asks of each pair: how many of its observations
-# in the read's interval have no recorded end, and how many have one.
-_INTERVAL_COUNTS = """,
-               countIf(valid_to IS NULL) AS open_rows,
-               countIf(valid_to IS NOT NULL) AS ended_rows"""
 
 
 def _dated(not_expired: str) -> str:
@@ -358,15 +352,14 @@ def export_relations_sql(*, live_only: bool, supported: bool = False) -> str:
 # The most keys of the rows behind one pair `sharing_memories_sql` reads: the largest
 # `limit` of `memory.backlinks` and the memory itself.
 _SHARING_KEYS = 201  # not a setting: follows the wire model's bound
-_HELD_PAIRS = replace(STORED_PAIRS, sources=True, source_keys=_SHARING_KEYS)
+_HELD_PAIRS = replace(STORED_PAIRS, sources=True, source_keys=_SHARING_KEYS, own="{k:String}")
 
-# The pairs other memory keys are linked to that name an entity the memory `{k}` is
-# linked to.
+# The pairs memory keys are linked to that name, as their first entity, an entity the
+# memory `{k}` is linked to; `others` leaves out the links of `{k}` itself.
 _SHARED_PAIRS = """
         SELECT {columns}
         FROM loom.entity_edge_memories AS other
-        WHERE other.org = {{org:String}} AND other.namespace = {{ns:String}}
-          AND other.memory_key != {{k:String}}
+        WHERE other.org = {{org:String}} AND other.namespace = {{ns:String}}{others}
           AND other.entity_a IN (
             SELECT entity_a FROM loom.entity_edge_memories
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
@@ -382,26 +375,32 @@ def sharing_memories_sql(*, supported: bool = False) -> str:
     key with up to four of the shared entities, the keys sharing most first, at most
     `{lim:UInt32}`.
 
-    The first form reads the keys by the pairs their name is linked to. `supported`: a
-    key is returned only for a pair a live row under it names in its current value (the
-    `held_keys` of `graph_support`'s `backed`, at most `_SHARING_KEYS` a pair), so a
-    deleted memory is not listed."""
+    The first form reads both sides by the pairs a key name is linked to. `supported`:
+    an entity is shared only while a live row under `{k}` names it in a pair of its
+    current value (`held_own` of `graph_support`'s `backed`), and a key is returned
+    only for a pair a live row under it names so (`held_keys`, at most `_SHARING_KEYS`
+    a pair). A memory that was deleted, or revised away from the entity, is not listed
+    and lists none."""
     if not supported:
         shared = _SHARED_PAIRS.format(
-            columns="other.memory_key AS memory_key, other.entity_a AS ent"
+            columns="other.memory_key AS memory_key, other.entity_a AS ent",
+            others="\n          AND other.memory_key != {k:String}",
         )
         return f"""
         SELECT memory_key, groupUniqArray(4)(ent) AS shared FROM ({shared}
         ) GROUP BY memory_key ORDER BY length(shared) DESC, memory_key LIMIT {{lim:UInt32}}
         """
+    # The pairs of `{k}` are reached with the others': the test of `{k}` reads them.
     pairs = _SHARED_PAIRS.format(
-        columns="DISTINCT other.entity_a AS entity_a, other.entity_b AS entity_b"
+        columns="DISTINCT other.entity_a AS entity_a, other.entity_b AS entity_b", others=""
     )
     return f"""{support_sql(pairs, ["entity_a", "entity_b"], fact=_HELD_PAIRS)}
         SELECT memory_key, groupUniqArray(4)(ent) AS shared FROM (
             SELECT arrayJoin(held_keys) AS memory_key, entity_a AS ent
             FROM backed
             WHERE held
+              AND entity_a IN (
+                SELECT arrayJoin([entity_a, entity_b]) FROM backed WHERE held_own)
         )
         WHERE memory_key != {{k:String}}
         GROUP BY memory_key ORDER BY length(shared) DESC, memory_key LIMIT {{lim:UInt32}}

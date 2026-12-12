@@ -9,7 +9,11 @@ from __future__ import annotations
 import re
 
 from server.memory.app.retrieval import graph as g
-from server.memory.store.graph_reads import expansion_hop_sql, triple_match_sql
+from server.memory.store.graph_reads import (
+    expansion_hop_sql,
+    sharing_memories_sql,
+    triple_match_sql,
+)
 
 
 def _norm(sql: str) -> str:
@@ -89,7 +93,8 @@ def test_a_supported_triple_match_returns_the_keys_of_the_rows_that_state_the_re
     assert sql.count("FROM loom.entity_triples") == 1 and sql.count("loom.entity_triple_rows") == 1
     assert "AND relation IN {rels0:Array(String)} AND subject = {sub0:String}" in sql
     assert "AND (valid_to IS NULL OR valid_to > now())" in sql
-    assert "groupUniqArrayIf(50)(l.memory_key, h.holds AND" in sql
+    holds = "h.holds AND h.content_sha256 = l.content_sha256"
+    assert f"arraySlice(arraySort(groupUniqArrayIf(l.memory_key, {holds})), 1, 50)" in sql
     assert "SELECT arrayJoin(b.held_keys) AS memory_key" in sql
     assert sql.endswith("ORDER BY matches DESC, memory_key LIMIT 50")
 
@@ -100,3 +105,23 @@ def test_the_triple_match_before_the_sweep_is_one_line_with_no_comment() -> None
     sql = triple_match_sql([["relation IN {rels0:Array(String)}"]], max_keys=50)
     assert "\n" not in sql and "--" not in sql
     assert "tm.relation IN {rels0:Array(String)} AND (t.valid_to IS NULL" in sql
+
+
+def test_the_supported_sharing_read_tests_the_asked_memory_too() -> None:
+    # Fails when the entities of the asked memory are read from its key links alone: a
+    # memory revised away from an entity, or deleted, would still share it. Also fails
+    # when the asked key is read from the cut list of a pair's keys, which a pair more
+    # rows hold than the cut can leave it out of.
+    sql = _norm(sharing_memories_sql(supported=True))
+    reached = sql.split("AS reached_rows")[0]
+    assert "other.memory_key != {k:String}" not in reached
+    holds = "h.holds AND h.content_sha256 = l.content_sha256"
+    assert f"max({holds} AND l.memory_key = {{k:String}}) AS held_own" in sql
+    assert (
+        "FROM backed WHERE held AND entity_a IN ("
+        " SELECT arrayJoin([entity_a, entity_b]) FROM backed WHERE held_own) )"
+        " WHERE memory_key != {k:String}"
+    ) in sql
+    # The form before the sweep reads both sides by key name, as it did.
+    before = _norm(sharing_memories_sql())
+    assert "backed" not in before and "AND other.memory_key != {k:String} AND" in before

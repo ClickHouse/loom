@@ -64,9 +64,12 @@ class Fact:
     expressions over a row of `reached`, the test of a row that holds it, and the test
     of a row that named it and was not withdrawn. `exempt` is a column of `reached` that
     says a fact is served without a row; `sources` adds the keys of the rows behind each
-    fact to `backed`, at most `source_keys` a fact; `unredacted` says a past-time read
-    counts no link of a redacted version. `scope` is the namespaces the links and the
-    rows are read in, and `row` the columns that find a link's row inside them."""
+    fact to `backed`, the first `source_keys` of a fact by key; `own` is one memory key,
+    as an expression, of which `backed` says in `held_own` whether a holder under it
+    names each fact, which the cut of the keys cannot tell; `unredacted` says a
+    past-time read counts no link of a redacted version. `scope` is the namespaces the
+    links and the rows are read in, and `row` the columns that find a link's row inside
+    them."""
 
     links: LinkTables
     reached: tuple[str, ...]
@@ -74,6 +77,7 @@ class Fact:
     stating: str
     exempt: str = ""
     sources: bool = False
+    own: str = ""
     unredacted: bool = False
     source_keys: int = SOURCE_KEYS
     scope: str = "namespace = {ns:String}"
@@ -156,9 +160,15 @@ def _backed_sql(fact: Fact, *, unredacted: bool) -> str:
     holds = "h.holds AND h.content_sha256 = l.content_sha256"
     keys = where = ""
     if fact.sources:
+        # Cut after the sort: an aggregate that stops at a count keeps the keys it met
+        # first, which is not the same set at every read.
+        cut = f", 1, {fact.source_keys})"
         keys = f""",
-               arraySort(groupUniqArrayIf({fact.source_keys})(l.memory_key, {holds})) AS held_keys,
-               arraySort(groupUniqArray({fact.source_keys})(l.memory_key)) AS stated_keys"""
+               arraySlice(arraySort(groupUniqArrayIf(l.memory_key, {holds})){cut} AS held_keys,
+               arraySlice(arraySort(groupUniqArray(l.memory_key)){cut} AS stated_keys"""
+    if fact.own:
+        keys += f""",
+               max({holds} AND l.memory_key = {fact.own}) AS held_own"""
     if unredacted:
         where = f"""
         WHERE ({", ".join(f"l.{column}" for column in _LINK_KEY)}) NOT IN (
@@ -208,7 +218,12 @@ def support_sql(
     for relations: a link of a redacted version backs nothing (`redacted`)."""
     unredacted = past and fact.unredacted
     named = fact.links.fact
-    backed = (*named, "held", *(("held_keys", "stated_keys") if fact.sources else ()))
+    backed = (
+        *named,
+        "held",
+        *(("held_keys", "stated_keys") if fact.sources else ()),
+        *(("held_own",) if fact.own else ()),
+    )
     return read_once_sql(
         ("reached", reached, columns),
         ("links", _links_sql(fact), (*named, *_LINK_KEY)),

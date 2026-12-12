@@ -15,16 +15,17 @@ from server.memory.app import graph_support
 from server.memory.store import graph_reads
 from server.memory.store.fact_relations import SCAN
 from server.memory.store.graph_support import WINDOW
+from server.observability import metrics
 
 
 async def _named(ch: Any, op: str, org: str, namespace: str, entities: list[str]) -> set[str]:
     """The entities of `entities` that a pair a live row names holds. Each entity's
-    strongest pairs are tested first, and every pair of them when that cannot tell
-    (`facts._supported_rows`, which counts the second read)."""
+    strongest pairs are tested first. Every pair is then tested of the entities that
+    read could not decide, and of no other: a row of the first read is the answer for
+    its entity unless it is `short`. That second read is counted
+    (`loom.memory.graph.support_rereads`)."""
     if not entities:
         return set()
-    from server.memory.app.facts import _supported_rows
-
     windowed, whole = graph_reads.named_statements()
     params = {
         "org": org,
@@ -34,8 +35,14 @@ async def _named(ch: Any, op: str, org: str, namespace: str, entities: list[str]
         "top_k_per_hop": 1,
         "min_co": 1,
     }
-    rows = await _supported_rows(ch, op, windowed, whole, params)
-    return {str(r["src"]) for r in rows}
+    rows = await ch.query_all(windowed, params=params)
+    short = sorted({str(r["src"]) for r in rows if r.get("short")})
+    named = {str(r["src"]) for r in rows if not r.get("short")}
+    if short:
+        metrics.record_graph_support_reread(op=op)
+        again = await ch.query_all(whole, params={**params, "frontier": short})
+        named |= {str(r["src"]) for r in again}
+    return named
 
 
 async def _listed(

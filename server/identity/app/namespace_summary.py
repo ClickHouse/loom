@@ -1,7 +1,7 @@
 """namespace.summary — at-a-glance rollup.
 
-Pure compose endpoint: three CH aggregates over existing tables and the served
-figure, run concurrently.
+Pure compose endpoint: aggregates over existing tables, the tested top entities
+(`memory.app.graph_entities`) and the served figure, run concurrently.
 No new storage. Read-only.
 """
 
