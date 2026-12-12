@@ -70,6 +70,8 @@ CACHE_NAMES = frozenset(
         "code.changed_paths_not_known",
         "code.commit.changed_paths",
         "code.commit.diagram",
+        "code.commit.read_bundle",
+        "code.commit.read_count",
         "code.commits_since",
         "code.conventions",
         "code.contract_coverage",
