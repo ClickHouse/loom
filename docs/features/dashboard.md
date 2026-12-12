@@ -1807,8 +1807,11 @@ The Reports tab lists the [problem reports](knowledge.md#knowledge-reports) file
 the namespace's memories and documents, the latest change first: every report for an
 admin, and for anyone else the reports they filed (under the heading **Reports you
 filed** where the dashboard knows the caller is below admin). It opens on the reports that are open, taken or waiting for evidence, and
-filters by state and by kind; an admin also filters to the reports assigned to them. A
-row opens the report in a dialog: the item and the revision it is about,
+filters by state and by kind; an admin also filters to the reports assigned to them.
+**By revision** shows, under the same filters, each reported revision with its counts of
+reports, reporters and runs and the time of its last report, and a row there opens the
+list of that revision's reports. A row of the list opens the report in a dialog: the item
+and the revision it is about,
 whether that item changed or went away since, the reporter's words, the
 [search that found nothing usable](../architecture/knowledge-reports.md#the-search-a-report-names)
 as its caller reported it when the report names one, the evidence, the

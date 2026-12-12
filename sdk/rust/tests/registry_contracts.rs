@@ -5800,6 +5800,11 @@ fn knowledge_reports_list() {
         "knowledge.reports.list:reports"
     );
     assert_eq!(
+        encoded["targets"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.reports.list:targets"
+    );
+    assert_eq!(
         encoded["truncated"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "knowledge.reports.list:truncated"
