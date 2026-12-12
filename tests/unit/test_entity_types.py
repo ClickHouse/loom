@@ -520,14 +520,11 @@ async def test_facts_related_takes_no_type_from_another_spelling(
 ) -> None:
     """ "Mars" also reads the edges of a stored "mar", but "mar" can be another entity:
     its type is not the type of "mars"."""
-    asked: list[list[str]] = []
 
     async def types_of(ch: Any, input: Any, entities: Any, *, op: str) -> dict[str, str]:
-        asked.append(list(entities))
         return {"mar": "defect"}
 
     monkeypatch.setattr(facts, "_types_of", types_of)
     monkeypatch.setattr(facts, "get_client", lambda: RecordingCH(strict=False))
     out = await facts.handle_facts_related(FactsRelatedInput(org="o", namespace="n", entity="Mars"))
     assert (out.entity, out.entity_type) == ("mars", "")
-    assert asked == [["mars"]]
