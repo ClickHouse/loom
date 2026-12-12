@@ -7,6 +7,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from server.memory.domain import memory_stage
+
 # The most peers a conflict check weighs per fact.
 PEER_LIMIT = 10
 
@@ -22,7 +24,7 @@ def not_renamed_key(params: Mapping[str, Any], alias: str = "") -> str:
     return f" AND {column} != {{renamed_key:String}}"
 
 
-def _peer_candidates_sql(in_scope: str = "") -> str:
+def _peer_candidates_sql(limit: int, in_scope: str = "") -> str:
     """Stage A: the namespace's nearest vectors, nothing else read; `in_scope`
     is the read-scope clause (`scope_and`), with a move's `not_renamed_key`. No type
     filter: the memory row's type is the one that counts, and stage B applies it."""
@@ -46,14 +48,19 @@ def _peer_candidates_sql(in_scope: str = "") -> str:
         ORDER BY dist ASC
         LIMIT {k:UInt32}
         """
-        + vector_search_settings(table="loom.memory_embeddings")
+        + vector_search_settings(limit=limit, table="loom.memory_embeddings")
     )
 
 
-# Stage B: the candidates' rows, by sort key, with the row filters.
-_PEER_ROWS_SQL = """
+# Stage B: the candidates' rows, by sort key, with the row filters, and whether each reads
+# undecided (`memory_stage`): a decided write disputes no undecided peer.
+_PEER_ROWS_SQL = (
+    """
         SELECT memory_id, memory_key, value, pinned,
-               agent, user_id, session_id, run_id, valid_at
+               agent, user_id, session_id, run_id, valid_at,
+               """
+    + memory_stage.UNDECIDED_SQL
+    + """ AS undecided
         FROM loom.memory FINAL
         PREWHERE org = {org:String}
           AND namespace = {ns:String}
@@ -63,10 +70,12 @@ _PEER_ROWS_SQL = """
           AND tombstoned_at IS NULL
           AND status IN ('active', 'conflicted')
         """
+)
 
 
 # The pinned peers anywhere in the namespace: a pinned row outside the writer's
-# read scope still blocks a close write (pinned is a namespace-wide invariant).
+# read scope still blocks a close write (pinned is a namespace-wide invariant). A pinned
+# row is never undecided, so these rows carry no `undecided` column.
 # The pinned rows' keys come from `loom.memory` first, so the memory row decides type
 # and liveness (a vector row's own type is never read) and only those keys' vectors
 # are read. Every pinned row is weighed by distance, not only the nearest few vectors.

@@ -130,7 +130,6 @@ BASELINE = {
     "server/memory/workers/code_links.py": 1,
     "server/memory/workers/conflict_resolver.py": 3,
     "server/memory/workers/embedding.py": 1,
-    "server/memory/workers/entity_extractor.py": 1,
     "server/memory/workers/observe_extract.py": 2,
     "server/memory/workers/orphan_vector_reconcile.py": 4,
     "server/memory/workers/structured_profile.py": 1,

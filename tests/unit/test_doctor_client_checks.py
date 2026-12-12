@@ -7,6 +7,10 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import os
+import plistlib
+import re
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -33,8 +37,11 @@ TOKEN = _jwt(
 @pytest.fixture(autouse=True)
 def _outside_any_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """client_checks reads Claude Code settings from the directory it runs in;
-    a call without PWD reads none of the developer's own."""
+    a call without PWD reads none of the developer's own, nor the machine's
+    managed settings."""
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setitem(dc._CLAUDE_MANAGED_DIRS, sys.platform, tmp_path / "managed")
+    monkeypatch.setitem(dc._CLAUDE_MDM_FILES, sys.platform, tmp_path / "mdm.plist")
 
 
 def _args(**kw: Any) -> argparse.Namespace:
@@ -473,6 +480,86 @@ def test_the_project_settings_decide_whether_the_plugin_loads(tmp_path: Path) ->
         _args(), get_json=get_json, post_json=post_json, home=home, env=env, tmp=tmp_path, now=NOW
     )
     assert _grades(checks)["client:claude-code:plugin"] == "PASS"
+
+
+def test_the_start_dir_and_the_managed_settings_decide(tmp_path: Path) -> None:
+    """Claude Code applies the project settings of the directory it started
+    in, wherever its Bash tool has moved since, and over every file its
+    managed settings: the MDM profile when it sets a key, else the files."""
+    home, project = tmp_path / "home", tmp_path / "ré😀po"
+    record = home / ".claude" / "plugins" / "installed_plugins.json"
+    record.parent.mkdir(parents=True)
+    install = [{"scope": "user", "installPath": str(tmp_path / "p")}]
+    record.write_text(json.dumps({"version": 2, "plugins": {"clickhouse-loom@loom": install}}))
+    (project / ".claude").mkdir(parents=True)
+    (project / "server").mkdir()
+    off = {"enabledPlugins": {"clickhouse-loom@loom": False}}
+    on = {"enabledPlugins": {"clickhouse-loom@loom": True}}
+    (project / ".claude" / "settings.json").write_text(json.dumps(off))
+    get_json, post_json, _ = _http()
+    env = {
+        "LOOM_BASE_URL": "https://loom.test",
+        "LOOM_API_KEY": TOKEN,
+        "PWD": str(project / "server"),
+        "CLAUDE_CODE_SESSION_ID": "s-1",
+    }
+
+    def grade() -> str:
+        checks = dc.client_checks(
+            _args(),
+            get_json=get_json,
+            post_json=post_json,
+            home=home,
+            env=env,
+            tmp=tmp_path,
+            now=NOW,
+        )
+        return _grades(checks)["client:claude-code:plugin"]
+
+    assert grade() == "PASS"  # no transcript: the subdirectory, with no settings
+    # One `-` per UTF-16 unit: two for the emoji.
+    slug = re.sub(r"[^A-Za-z0-9]", "-", str(tmp_path.resolve())) + "-r---po"
+    (home / ".claude" / "projects" / slug).mkdir(parents=True)
+    (home / ".claude" / "projects" / slug / "s-1.jsonl").write_text("")
+    assert grade() == "WARN"  # the start directory's settings disable it
+    drop_ins = tmp_path / "managed" / "managed-settings.d"
+    drop_ins.mkdir(parents=True)
+    (drop_ins / "10-loom.json").write_text(json.dumps(on))
+    assert grade() == "PASS"
+    (drop_ins / ".30-hidden.json").write_text(json.dumps(off))
+    assert grade() == "PASS"  # a hidden drop-in is skipped
+    (drop_ins / "20-off.json").write_text(json.dumps(off))
+    assert grade() == "WARN"  # a later drop-in wins
+    (drop_ins / "20-off.json").unlink()
+    (tmp_path / "mdm.plist").write_text("<plist><dict><key>env</key></dict")
+    assert grade() == "PASS"  # a malformed profile is not a source
+    mdm = tmp_path / "mdm.plist"
+    mdm.write_bytes(plistlib.dumps({"managedSourcesBehavior": "first-wins"}))
+    assert grade() == "PASS"  # a profile with only control keys is not a source
+    mdm.write_bytes(plistlib.dumps(off))
+    assert grade() == "WARN"  # the profile outranks the files
+
+
+@pytest.mark.parametrize(
+    ("name", "tail"),
+    [
+        (b"r\x80po", "-r-po"),
+        (b"r\xe2\x82po", "-r-po"),
+        (b"r\xf0\x9f\x98po", "-r-po"),
+        (b"r\x80\x80po", "-r--po"),
+    ],
+)
+def test_a_start_dir_name_that_is_not_utf8_is_found(tmp_path: Path, name: bytes, tail: str) -> None:
+    """Claude Code reads a name that is not UTF-8 with one U+FFFD per stray
+    byte or cut-off sequence: one `-` for a cut-off sequence, one per stray
+    byte."""
+    home = tmp_path / "home"
+    start = Path(os.fsdecode(os.fsencode(tmp_path.resolve()) + b"/" + name))
+    folder = re.sub(r"[^A-Za-z0-9]", "-", str(tmp_path.resolve())) + tail
+    (home / ".claude" / "projects" / folder).mkdir(parents=True)
+    (home / ".claude" / "projects" / folder / "s-1.jsonl").write_text("")
+    env = {"PWD": str(start / "sub"), "CLAUDE_CODE_SESSION_ID": "s-1"}
+    assert dc._claude_start_dir(home, env) == start
 
 
 def test_client_checks_name_an_override_in_the_directory_they_run_in(tmp_path: Path) -> None:

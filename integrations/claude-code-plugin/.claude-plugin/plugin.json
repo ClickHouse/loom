@@ -1,7 +1,7 @@
 {
   "name": "clickhouse-loom",
   "displayName": "ClickHouse Loom",
-  "version": "1.2.244",
+  "version": "1.2.255",
   "description": "ClickHouse Loom: memory for coding agents, linked to your code. Shared long-term memory and a code index for Claude Code, self-hosted on ClickHouse. MCP tools to save and recall decisions, preferences and corrections across sessions and teammates; lifecycle hooks that capture each session with no model call; a code index that answers where-is, who-calls and blast-radius questions with line-accurate units instead of whole-file reads.",
   "author": {
     "name": "ClickHouse"
@@ -73,6 +73,12 @@
       "title": "pytest failure reasons, test cost, command conventions and command cost",
       "description": "On by default. In a checkout that configures pytest, the plugin adds its result-file option to PYTEST_ADDOPTS for the session's shell commands (--junitxml, to a private file in the temp directory, with -o junit_family=xunit1), and after a test command whose visible output names no failure's reason it adds a digest of that file to the tool result, at most 700 characters. pytest names the file in one line of its summary on a run that is not quiet (-q). No request is sent for the digest and nothing of it is stored. With the memory plane on, what a whole pytest run of one test file cost (its path, the number of cases and the seconds) is kept as one memory row a repository when it took a minute or more, and a later bug report in that repository carries it as one line, with or without code pointers. Also with the memory plane on, on a POSIX host, the flags that sessions add to a command they had already run are counted from the session's shell commands, with or without pytest (a program's name, a flag's word or a hash of the program's name and the word, and three counts of sessions, one memory row a repository), and a later bug report carries a line for a flag three or more sessions added. There too, a shell call that took a minute or more is noted by the names of the programs it ran and its seconds (one memory row a repository), and a later bug report says what such a call can take. These lines are read from memory and need no code index: `prompt_pack` off keeps them, and `prompt_context` off stops them, the count and the note. Where the test cost line names a timeout a call can ask for, a shell call that runs that file whole with a shorter one is given it before it runs; the command is unchanged. Off: no option, no digest, no test cost, no command conventions, no command cost and no timeout given, from the session's next start (LOOM_TEST_REPORT=off does the same).",
       "default": true
+    },
+    "record_sessions": {
+      "type": "boolean",
+      "title": "Keep full session transcripts",
+      "description": "Off: Loom still keeps the prompts and replies it learns memories from (secrets removed, no tool output), and you and your agent can search them by words. On: Loom also keeps every turn as it happens, with titles, on the Conversations page, searchable by meaning. Applies only to a namespace that is yours alone; a shared namespace's recording is its admin's switch. Turn it off any time on the Conversations page, or ask your agent to stop recording.",
+      "default": false
     },
     "code_repo": {
       "type": "string",

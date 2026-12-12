@@ -45,6 +45,7 @@ from server.memory.app.high_fence import fence_high, fenced_once_committed
 from server.memory.app.set_entities import declared_entities
 from server.memory.app.triple_projections import project_stated_relations
 from server.memory.app.write_fence import lift_above_deletes, lift_after_insert
+from server.memory.domain import memory_stage
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.memory_types import is_definition
 from server.memory.domain.trust import row_content_hash
@@ -756,6 +757,14 @@ async def _set_conflict_verdict(
             new_valid_at=getattr(input, "valid_at", None),
             **check_kwargs,
         )
+    # An undecided write disputes nothing: its conflict lands clear, owing no judgement.
+    conflict_result = memory_stage.undisputed(
+        conflict_result,
+        input.memory_type,
+        input.tags or (),
+        pinned=input.pinned,
+        person_attested=_head_attested(w),
+    )
     # The rows the verdict was reached against ride the response so the caller can act on
     # the verdict without a second read.
     peers_out = set_peers(conflict_result)
@@ -1217,9 +1226,21 @@ async def _set_after_write(
     )
 
 
-def _same_key_batch(input: MemorySetInput, memory_id: str) -> list[dict[str, Any]]:
+def _head_attested(w: _SetWrite) -> bool:
+    """Whether the live row's attestation, which a revision carries, binds the new text."""
+    head = w.existing
+    return head is not None and memory_stage.person_attested(
+        head.verified_by, head.verified_sha256, w.new_sha
+    )
+
+
+def _same_key_batch(
+    input: MemorySetInput, memory_id: str, *, person_attested: bool = False
+) -> list[dict[str, Any]]:
     """The one-row batch same-key supersession takes, with the serialized value (the form
-    the row stores) and the write's user, so the peer read stays in that user's scope."""
+    the row stores), the write's user, so the peer read stays in that user's scope, and
+    what its stage is read from (an undecided row retires nothing): `person_attested`,
+    the carried attestation binds the new text."""
     stored = json.dumps(input.value, default=str) if input.value is not None else ""
     return [
         {
@@ -1227,6 +1248,10 @@ def _same_key_batch(input: MemorySetInput, memory_id: str) -> list[dict[str, Any
             "memory_key": input.memory_key,
             "value": stored,
             "user_id": input.user_id,
+            "memory_type": input.memory_type,
+            "tags": list(input.tags or ()),
+            "pinned": input.pinned,
+            "verification": "human" if person_attested else "",
         }
     ]
 
@@ -1254,7 +1279,7 @@ async def _set_post_insert(
     input, memory_id = w.input, w.memory_id
 
     async def _supersession() -> None:
-        batch = _same_key_batch(input, memory_id)
+        batch = _same_key_batch(input, memory_id, person_attested=_head_attested(w))
         await supersede_same_key_rows(
             org=input.org,
             namespace=input.namespace,

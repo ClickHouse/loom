@@ -22,7 +22,7 @@ Create an active org with a one-time owner claim, under a router on the open cel
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `name` | `str` | The org's name. |
-| `state` | `str` | `active`. |
+| `state` | `str` | `active` or `suspended`: a suspended org, or one in a state a later build writes, refuses every call and worker pass (403 `ORG_SUSPENDED`). |
 | `display_name` | `str` | The name shown for the org. |
 | `legacy_name` | `bool` | A name from before the name rule, or a reserved one: it serves, and gets no org host. |
 | `origin` | `str` | What made the row: `admin` (org.create), `self_service` (a verified sign-up), `backfill` (an org that existed before the directory) or `config` (an org the cell's configuration names). |
@@ -33,6 +33,7 @@ Create an active org with a one-time owner claim, under a router on the open cel
 | `owner_claim_version` | `int` | How many owner claims were issued for the org; 0 for none. |
 | `owner_claim_expires_at` | `str \| None` | When the unredeemed owner claim expires (ISO 8601); null when none is live. |
 | `claimed_at` | `str \| None` | When the last owner claim was redeemed (ISO 8601); null while unclaimed. |
+| `suspended_at` | `str \| None` | When the org was suspended (ISO 8601); null while it is active. |
 | `owner_claim` | `str` | The one-time owner claim its owner posts at `claim_url` to become org admin. |
 | `claim_url` | `str` | Where the owner posts the claim. |
 
@@ -47,7 +48,7 @@ Create an active org with a one-time owner claim, under a router on the open cel
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `name` | `str` | The org's name. |
-| `state` | `str` | `active`. |
+| `state` | `str` | `active` or `suspended`: a suspended org, or one in a state a later build writes, refuses every call and worker pass (403 `ORG_SUSPENDED`). |
 | `display_name` | `str` | The name shown for the org. |
 | `legacy_name` | `bool` | A name from before the name rule, or a reserved one: it serves, and gets no org host. |
 | `origin` | `str` | What made the row: `admin` (org.create), `self_service` (a verified sign-up), `backfill` (an org that existed before the directory) or `config` (an org the cell's configuration names). |
@@ -58,6 +59,7 @@ Create an active org with a one-time owner claim, under a router on the open cel
 | `owner_claim_version` | `int` | How many owner claims were issued for the org; 0 for none. |
 | `owner_claim_expires_at` | `str \| None` | When the unredeemed owner claim expires (ISO 8601); null when none is live. |
 | `claimed_at` | `str \| None` | When the last owner claim was redeemed (ISO 8601); null while unclaimed. |
+| `suspended_at` | `str \| None` | When the org was suspended (ISO 8601); null while it is active. |
 
 ## `org.list`
 
@@ -159,7 +161,7 @@ Set the org's default retention.
 
 ## `org.update`
 
-At its version: rename an org's display name, reissue its owner claim, or revoke an org admin a claim made, ending its org admin tokens in the org.
+At its version: rename an org's display name, reissue its owner claim, revoke an org admin a claim made, ending its org admin tokens in the org, or suspend or reactivate the org.
 
 `POST /v1/org.update` · not served over MCP · role `platform_admin` · idempotent · audited
 
@@ -169,12 +171,13 @@ At its version: rename an org's display name, reissue its owner claim, or revoke
 | `version` | `int` | required | The version org.get or org.list answered: a row changed since answers 409 `PRECONDITION_FAILED`. |
 | `display_name` | `str \| None` | `None` | The new display name; null leaves it. |
 | `reissue_owner_claim` | `bool` | `False` | Issue a new owner claim, which replaces any unredeemed one; on a claimed org its redeem adds one more org admin. |
+| `state` | `Literal['active', 'suspended'] \| None` | `None` | `suspended`, which a token acting in the org cannot set (422), refuses every call and worker pass in it, deleting nothing; `active` serves it again. |
 | `remove_org_admin` | `str` | `''` | A subject an owner claim made org admin: revoked, and its tokens that carry org_admin in this org and were issued before now end, so it signs in again as a writer. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `name` | `str` | The org's name. |
-| `state` | `str` | `active`. |
+| `state` | `str` | `active` or `suspended`: a suspended org, or one in a state a later build writes, refuses every call and worker pass (403 `ORG_SUSPENDED`). |
 | `display_name` | `str` | The name shown for the org. |
 | `legacy_name` | `bool` | A name from before the name rule, or a reserved one: it serves, and gets no org host. |
 | `origin` | `str` | What made the row: `admin` (org.create), `self_service` (a verified sign-up), `backfill` (an org that existed before the directory) or `config` (an org the cell's configuration names). |
@@ -185,6 +188,7 @@ At its version: rename an org's display name, reissue its owner claim, or revoke
 | `owner_claim_version` | `int` | How many owner claims were issued for the org; 0 for none. |
 | `owner_claim_expires_at` | `str \| None` | When the unredeemed owner claim expires (ISO 8601); null when none is live. |
 | `claimed_at` | `str \| None` | When the last owner claim was redeemed (ISO 8601); null while unclaimed. |
+| `suspended_at` | `str \| None` | When the org was suspended (ISO 8601); null while it is active. |
 | `owner_claim` | `str` | The one-time owner claim its owner posts at `claim_url` to become org admin. |
 | `claim_url` | `str` | Where the owner posts the claim. |
 

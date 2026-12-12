@@ -8,6 +8,7 @@ import {
   CLOSED_STATES,
   CORRECTION_MAX,
   type NewReport,
+  type NewReportSearch,
   PROBLEM_MAX,
   type ReportKind,
   reportsAbsent,
@@ -27,6 +28,8 @@ import { navigationHref, useStore } from "../lib/state";
 import { randomId } from "../views/assistant/conversations";
 
 const FIRST_LINE = "Asks the namespace's administrators to correct this. Nothing changes now.";
+const MISSING_TITLE = "Report missing knowledge";
+const MISSING_FIRST_LINE = "Asks the namespace's administrators to add this. Nothing changes now.";
 const AS_NOW = "This report is about the item as it reads now.";
 const CHANGED_SINCE_RUN = "This item changed since the run read it.";
 const FILED = "Problem report filed";
@@ -89,6 +92,18 @@ export interface ReportProblemProps {
   run?: { id?: string; read: readonly string[] | null };
   onClose: () => void;
 }
+
+/** A report that knowledge is missing. It names no item: it is filed in the namespace the
+ *  search read and names that search, never its query. */
+export interface ReportMissingProps {
+  place: Pick<Identity, "org" | "namespace">;
+  /** The search that found nothing usable. */
+  search: NewReportSearch;
+  onClose: () => void;
+}
+
+/** What a report of missing knowledge names: no item. */
+const NO_ITEM: Named = {};
 
 /** What the host's write names, or null when it names no revision. */
 function onScreen(target: ItemTarget, write: ReviewedWrite, owner: ReportProblemProps["owner"]): Named | null {
@@ -159,6 +174,9 @@ async function readNow(
  * report in the namespace that holds the item, about the revision on screen, and writes
  * nothing else: the item stays as it is until an administrator of that namespace acts.
  *
+ * Opened with a search and no item, it reports that knowledge is missing: it asks what is
+ * missing, reads nothing, and files the report with the search's request id and verdict.
+ *
  * After the submit it says what the server answered: a report that is filed, a report the
  * person filed before in the same words that is taken or waits for evidence, or nothing
  * filed because that earlier report is closed. A report the server refuses because the
@@ -171,9 +189,14 @@ async function readNow(
  * Its caller opens it only for a person who can write the namespace; the server refuses
  * anyone else.
  */
-export function ReportProblemDialog({ place, target, name, read, owner, run, onClose }: ReportProblemProps) {
+export function ReportProblemDialog(props: ReportProblemProps | ReportMissingProps) {
+  const { place, onClose } = props;
   const mounted = useMounted();
-  const held = onScreen(target, read.write, owner);
+  const item = "target" in props ? props : null;
+  const search = "search" in props ? props.search : undefined;
+  const target = item?.target;
+  const run = item?.run;
+  const held = item ? onScreen(item.target, item.read.write, item.owner) : NO_ITEM;
   // undefined while the item is read; null for an item that is gone.
   const [now, setNow] = useState<ReadNow | null | undefined>(undefined);
   const [readError, setReadError] = useState<unknown>(null);
@@ -188,25 +211,25 @@ export function ReportProblemDialog({ place, target, name, read, owner, run, onC
   const [refusal, setRefusal] = useState<"changed" | "closed" | "absent" | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const outcome = useRef<HTMLDivElement>(null);
-  const address = target.kind === "document" ? target.uri : target.key;
+  const address = target ? (target.kind === "document" ? target.uri : target.key) : "";
   const reads = held === null;
 
   useAbortableEffect(
     async (signal, live) => {
-      if (!reads) return;
+      if (!reads || !item) return;
       try {
-        const got = await readNow(place, target, read.write, owner, signal);
+        const got = await readNow(place, item.target, item.read.write, item.owner, signal);
         if (!live()) return;
         setNow(got);
         // The host showed another text than the row holds now: the report would be about
         // words its reader did not see.
-        const shown = read.write.kind === "memory" ? read.write.sha256 : "";
+        const shown = item.read.write.kind === "memory" ? item.read.write.sha256 : "";
         if (got && shown && got.named.target_sha256 !== shown) setRefusal("changed");
       } catch (e) {
         if (live()) setReadError(e);
       }
     },
-    [reads, place.org, place.namespace, target.kind, address, target.kind === "memory" ? target.agent : ""],
+    [reads, place.org, place.namespace, target?.kind, address, target?.kind === "memory" ? target.agent : ""],
   );
 
   // The form's controls go with the answer: the link to the report takes the focus.
@@ -216,15 +239,18 @@ export function ReportProblemDialog({ place, target, name, read, owner, run, onC
 
   const named = held ?? now?.named ?? null;
   const words = problem.trim();
+  // A report with no item is of one kind; a report of an item asks which.
+  const filedAs: ReportKind | "" = item ? kind : "missing";
   const file = async () => {
-    if (!named || !kind || !words || busy) return;
+    if (!named || !filedAs || !words || busy) return;
     const fix = correction.trim();
     const report: NewReport = {
       ...named,
-      kind,
+      kind: filedAs,
       problem: words,
       ...(fix ? { suggested_correction: fix } : {}),
       ...(run?.id ? { run_id: run.id } : {}),
+      ...(search ? { search } : {}),
     };
     const body = JSON.stringify(report);
     if (sent.current.body !== body) sent.current = { body, key: randomId() };
@@ -251,7 +277,8 @@ export function ReportProblemDialog({ place, target, name, read, owner, run, onC
   // The report's address: the Reports tab of the namespace that holds the item.
   const query: Record<string, string> = { tab: "reports", report: filed?.id ?? "" };
   // The revision on screen cannot be reported once the server said the item holds another.
-  const fileReason = named === null && now === null ? GONE[target.kind] : refusal === "changed" ? CHANGED : null;
+  const gone = target && named === null && now === null ? GONE[target.kind] : null;
+  const fileReason = gone ?? (refusal === "changed" ? CHANGED : null);
   const close = (
     <Button type={filed ? "primary" : "secondary"} htmlType="button" onClick={onClose} disabled={busy}>
       {filed || refusal === "absent" ? "Close" : "Cancel"}
@@ -261,8 +288,8 @@ export function ReportProblemDialog({ place, target, name, read, owner, run, onC
     <Modal
       open
       onOpenChange={(open) => !open && !busy && onClose()}
-      title={`Report a problem · ${name ?? address}`}
-      description={FIRST_LINE}
+      title={item ? `Report a problem · ${item.name ?? address}` : MISSING_TITLE}
+      description={item ? FIRST_LINE : MISSING_FIRST_LINE}
       className="w-full max-w-[560px]"
     >
       <div className="space-y-4">
@@ -289,7 +316,7 @@ export function ReportProblemDialog({ place, target, name, read, owner, run, onC
         ) : named === null && now === undefined ? (
           <Loading label="Reading the item" />
         ) : named === null ? (
-          <p className="m-0 text-sm">{GONE[target.kind]}</p>
+          <p className="m-0 text-sm">{gone}</p>
         ) : (
           <>
             {run && now && (
@@ -297,16 +324,18 @@ export function ReportProblemDialog({ place, target, name, read, owner, run, onC
                 {run.read && !run.read.includes(now.revision) ? `${AS_NOW} ${CHANGED_SINCE_RUN}` : AS_NOW}
               </p>
             )}
-            <ChoiceGroup<Kind | "">
-              label="What kind of problem"
-              value={kind}
-              onChange={setKind}
-              options={KINDS}
-              disabled={busy}
-            />
+            {item && (
+              <ChoiceGroup<Kind | "">
+                label="What kind of problem"
+                value={kind}
+                onChange={setKind}
+                options={KINDS}
+                disabled={busy}
+              />
+            )}
             <TextAreaField
               id="report-problem-words"
-              label="What is wrong (required)"
+              label={item ? "What is wrong (required)" : "What is missing (required)"}
               value={problem}
               onChange={setProblem}
               rows={3}
@@ -336,7 +365,7 @@ export function ReportProblemDialog({ place, target, name, read, owner, run, onC
               type="primary"
               htmlType="button"
               onClick={() => void file()}
-              disabled={busy || (!fileReason && (!named || !kind || !words))}
+              disabled={busy || (!fileReason && (!named || !filedAs || !words))}
               loading={busy}
             >
               File report

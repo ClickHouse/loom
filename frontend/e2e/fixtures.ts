@@ -1435,6 +1435,17 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
           eligible: false,
           refusal: "This namespace has 0 chunks. The index is offered from 200,000.",
         });
+      // A namespace no SQL user is granted: the settings dialog's SQL read access line.
+      case "/v1/insights.sql_access":
+        return json({
+          grants: [],
+          total: 0,
+          truncated: false,
+          views_unread: false,
+          restricted: false,
+          restricted_in_configuration_only: false,
+          statement: "No SQL user is granted this namespace.",
+        });
       default:
         break;
     }

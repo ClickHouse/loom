@@ -18,7 +18,9 @@
 // with no index is told why none was looked up, and an indexed one is told
 // its namespace and tag unless the MCP connection carries them (`headerMay`
 // in lib/session-start.mjs): the plugin's session in an indexed checkout,
-// with no memory to prime, prints nothing.
+// with no memory to prime, prints nothing. With `record_sessions` on, the
+// hook also turns recording on in an own namespace whose switch nobody ever
+// set (`recordOnce`).
 // Before any of it the hook saves the token
 // it was given for the MCP header helper (lib/plugin-options.mjs) and, with no
 // credential at all, signs the machine up (lib/first-session.mjs).
@@ -39,6 +41,8 @@ import {
   promptPointersSetting,
   readStdinJson,
   recordRoundTrip,
+  recordSessions,
+  repoHeader,
   requestTimeoutMs,
   resolveScope,
   resolveServerUrl,
@@ -81,6 +85,7 @@ import {
   readNamespaceState,
   readRecording,
   recordingPrimerLine,
+  recordingStopLine,
   writeRecording,
 } from "../lib/recording.mjs";
 import { compose, conflictsAttention, resetShown, serverGaps } from "../lib/attention.mjs";
@@ -91,8 +96,8 @@ import {
   endpointModeNotice,
   helperEnvHidden,
   installTokenNotice,
+  projectContextOn,
   saveInstall,
-  sessionContextOn,
 } from "../lib/plugin-options.mjs";
 import { cacheIsFresh, countsBody, renderTaskLine, summarizeCounts } from "../lib/task-inbox.mjs";
 import { listBody, listsCollections, renderCollectionsLine } from "../lib/collections-line.mjs";
@@ -109,8 +114,9 @@ const attentionProviders = [];
 
 async function main() {
   const payload = await readStdinJson();
-  // First, for the headers helper waiting on it (an invalid endpoint has no code plane).
-  const project = sessionContextOn() ? publishProject(payload) : null;
+  // First, for the headers helper waiting on it: for its code scope or its
+  // repository header (an invalid endpoint has no plane).
+  const project = projectContextOn() ? publishProject(payload) : null;
   // Every Claude Code start cleans up, also one in memory mode, with the scope
   // off or with an invalid endpoint: the cleanup makes no request.
   if (claudeCodeHooks()) removeExitedProjects();
@@ -215,8 +221,9 @@ async function main() {
     memory && envSwitch("LOOM_TASK_INBOX_LINE", true) ? taskInboxLine(scope, token) : "",
     memory && briefPrimerEnabled() ? savedBriefsLine(scope, token) : "",
     // Read whenever memory runs, not only where the recording line is
-    // printed: the notices read it too.
-    memory ? namespaceState(scope, token, serverUrl) : null,
+    // printed: the notices read it too. `record_sessions` may turn recording
+    // on from it (`recordOnce`), beside the other reads.
+    memory ? namespaceState(scope, token, serverUrl).then((state) => recordOnce(scope, token, serverUrl, state)) : null,
     memory && envSwitch("LOOM_COLLECTIONS_LINE", true) ? collectionsLine(scope, token, endpoint) : "",
     memory ? conflictCount(scope, token, serverUrl) : null,
     Promise.all(attentionProviders.map((provide) => provide({ scope, token, serverUrl }).catch(() => []))).then(
@@ -264,10 +271,14 @@ async function main() {
     rendered: result && typeof result.rendered === "string" ? result.rendered : "",
     codeBlock: codeIndex?.text || "",
     lines: [taskLine, briefsLine, collectionsText],
-    // Without a namespace.get answer, the flusher's last append verdict.
+    // Without a namespace.get answer, the flusher's last append verdict. A
+    // toolset without the conversation tools still hears how to stop
+    // recording in an own namespace: no toolset lists the call.
     recordingLine: conversationTools
-      ? recordingPrimerLine(nsState?.on ?? readRecording(serverUrl, scope.org, scope.namespace), scope.namespace)
-      : "",
+      ? recordingPrimerLine(nsState?.on ?? readRecording(serverUrl, scope.org, scope.namespace), scope.namespace, {
+          own: nsState?.own === true,
+        })
+      : recordingStopLine(nsState, scope.namespace),
     ownEntry: Boolean(endpoint),
     attention: attention.section,
     tokenBudget,
@@ -288,7 +299,10 @@ function attentionFor(scope, serverUrl, { memory, healthBody, nsState, conflictT
   if (conflictTotal === 0) resetShown(scopeKey, "conflicts");
   return compose({
     items: [...conflicts.items, ...(memory ? serverGaps(healthBody) : []), ...providedItems],
-    notices: [...namespaceNotices(nsState, { namespace: scope.namespace }), ...conflicts.notices],
+    notices: [
+      ...namespaceNotices(nsState, { namespace: scope.namespace, recordSessions: recordSessions() }),
+      ...conflicts.notices,
+    ],
     systemMessage: ownsMcpEntry(),
     scopeKey,
   });
@@ -304,10 +318,13 @@ function attentionFor(scope, serverUrl, { memory, healthBody, nsState, conflictT
 async function startPack(scope, payload, { tokenBudget, token, serverUrl }) {
   const recallAhead = opensConversation(payload) && recallFollows();
   const runId = sessionRunId(payload.session_id) || "";
+  // The server leaves out what the checkout's instruction file already says.
+  const headers = repoHeader(scope);
   const ask = (bookmark) =>
     postBounded("context.pack", startPackBody(scope, payload, { tokenBudget, runId, bookmark, recallAhead }), {
       token,
       serverUrl,
+      headers,
     });
   const result = await ask(true);
   const noted = opensConversation(payload) ? bookmarkBranch(result, scope.project) : "";
@@ -322,21 +339,46 @@ async function startPack(scope, payload, { tokenBudget, token, serverUrl }) {
 /** The Record conversations switch for this scope and whether the token
  *  owns the namespace (`namespaceStateFrom`): a fresh cache entry that holds
  *  the ownership, else one bounded `namespace.get`, cached the same way;
- *  null when neither answers. */
+ *  null when neither answers. A cached "never set" is asked again where
+ *  `record_sessions` would act on it: the switch may have been set since,
+ *  on the dashboard or another machine, and that choice must stand. */
 async function namespaceState(scope, token, serverUrl) {
   if (!scope || !scope.org || !scope.namespace) return null;
   const cached = readNamespaceState(serverUrl, scope.org, scope.namespace);
-  if (cached) return cached;
+  if (cached && !(cached.neverSet && recordSessions())) return cached;
   const body = await postBounded("namespace.get", { org: scope.org, namespace: scope.namespace }, { token, serverUrl });
   const state = namespaceStateFrom(body);
-  if (state) {
-    writeRecording(serverUrl, scope.org, scope.namespace, state.on, {
-      own: state.own,
-      ownKnown: state.ownKnown,
-      ownWithPersonalToken: state.ownWithPersonalToken,
-    });
-  }
+  if (state) cacheNamespaceState(scope, serverUrl, state);
   return state;
+}
+
+function cacheNamespaceState(scope, serverUrl, state) {
+  writeRecording(serverUrl, scope.org, scope.namespace, state.on, {
+    own: state.own,
+    ownKnown: state.ownKnown,
+    ownWithPersonalToken: state.ownWithPersonalToken,
+    setAt: state.setAt,
+    neverSet: state.neverSet,
+  });
+}
+
+/** With `record_sessions` on, turn recording on in an own namespace whose
+ *  switch nobody ever set (`neverSet`, which the server answers only for an
+ *  own namespace). Once, in effect: the server then holds a change time, so
+ *  a later turn-off is never undone. A refusal (403) or no answer changes
+ *  nothing, and the next session asks again. Returns the state as it now
+ *  stands. */
+async function recordOnce(scope, token, serverUrl, state) {
+  if (!state?.neverSet || !recordSessions()) return state;
+  const reply = await postBounded(
+    "conversation.set_logging",
+    { org: scope.org, namespace: scope.namespace, enabled: true },
+    { token, serverUrl },
+  );
+  if (reply?.enabled !== true) return state;
+  const on = { ...state, on: true, neverSet: false, setAt: Number(reply.set_at) || 0 };
+  cacheNamespaceState(scope, serverUrl, on);
+  return on;
 }
 
 /** How many conflicted memory rows the scope holds (`conflicts.list`, count

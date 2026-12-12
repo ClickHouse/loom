@@ -402,6 +402,12 @@ user with SQL.
 | `Quantized` codec (26.8+) | codes-first vector search: a fresh install creates its vector columns coded when `LOOM_EMBEDDING_DIM` is a multiple of 8                                                                                                                                                   | with `enable_quantized_codec` on ([recommended settings](#recommended-clickhouse-settings)) | nothing to configure; an older server gets plain vectors and full-precision scans                                                                                                                       |
 | `aiEmbed` (26.7+)         | only `loom reembed --in-database`                                                                                                                                                                                                                                          | where the service version has it                                                            | needs a named collection (`named_collections.xml.template`)                                                                                                                                             |
 
+- **Memory.** ClickHouse needs at least 4 GiB of memory, with or without the Postgres
+  authority. A smaller server runs fewer merge threads (2 at 2 GiB, 3 at 3 GiB, 16 from
+  4 GiB), and an erasure's mutations rewrite every part of each ClickHouse table they
+  change through them, so below 4 GiB an erasure takes several times as long.
+  [Loom Lite](../architecture/loom-lite.md#the-engine-directory) sets its engine's merge
+  pool to a server's 16 and needs a machine with 4 GiB as well.
 - **Newer servers.** Features past the floor are probed where they are used: the
   `Quantized` codec, `aiEmbed`, lightweight `UPDATE` (Loom falls back to a mutation where
   it is off). Before 26.8 a vector read can leave wrong entries in the query condition
@@ -626,12 +632,14 @@ Start Loom again after cleanup; each process reads the codec settings when it st
 ### Measure codes-first recall
 
 `scripts/ops/vector_codes_recall.py` reads each codes-first read twice on the cell's largest
-namespaces, exact and codes-first, with the model, width, tables and fetch multipliers the
-cell serves. A read passes when each of at least 20 probes keeps at least 0.95 of the exact
-top hits and their mean is at least 0.99; a namespace under 25,000 rows does not count. Like
-the rebuild tool, it runs from a clone at the deployed version with the deployment's
-`LOOM_*` environment, and it sends only reads. Name the query cache's label of the served
-embedder; without `--cache-model` the tool lists the labels:
+namespaces, exact and codes-first, with the model, width, tables and shortlists the cell
+serves: each read's `LIMIT` × its fetch multiplier, at least
+`LOOM_VECTOR_SEARCH_QUANTIZED_MIN_SHORTLIST` rows. A read passes when each of at least 20
+probes keeps at least 0.95 of the exact top hits and their mean is at least 0.99; a
+namespace under 25,000 rows does not count. Like the rebuild tool, it runs from a clone at
+the deployed version with the deployment's `LOOM_*` environment, and it sends only reads.
+Name the query cache's label of the served embedder; without `--cache-model` the tool lists
+the labels:
 
 ```bash
 uv run python -P -m scripts.ops.vector_codes_recall --cache-model <label>

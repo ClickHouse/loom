@@ -129,11 +129,16 @@ STALE_SQL = (
 
 
 def row_verification(r: Mapping[str, Any]) -> VerificationState:
-    """Verification state of a selected row; `value` is the stored JSON text, so it is
+    """Verification state of a selected row."""
+    current = selected_row_sha256(r)
+    return verification_state(r.get("verified_by") or "", r.get("verified_sha256") or "", current)
+
+
+def selected_row_sha256(r: Mapping[str, Any]) -> str:
+    """A selected row's live hash (`live_sha256`); `value` is the stored JSON text, so it is
     hashed as selected."""
     whole = r.get("value") is not None and not r.get("value_truncated")
-    current = live_sha256(r.get("content_sha256"), str(r["value"]) if whole else None)
-    return verification_state(r.get("verified_by") or "", r.get("verified_sha256") or "", current)
+    return live_sha256(r.get("content_sha256"), str(r["value"]) if whole else None)
 
 
 def content_hash_mode() -> str:
