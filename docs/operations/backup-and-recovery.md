@@ -552,11 +552,12 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   patterns, the completed erasures of the ledger's last 89 days and the grant
   revocations, each with its time. An erasure requested before those 89 days is not in
   it: restore a backup younger than that less the longest an erasure runs. It holds no
-  memory value, but it holds unsalted SHA-256 digests of the deleted values, which give
-  away a short or guessable value to anyone who hashes the candidates, and in clear the
-  keys, user ids, erasure scopes, blacklist patterns, grant subjects, the actors and
-  requesters of the removals and the reasons given for redactions and patterns: keep it
-  as you keep the blacklist, off the machine with the backup.
+  memory value, but it holds unsalted SHA-256 digests of the deleted and redacted values,
+  and of the value a redacted version's key serves when the version's row has no hash,
+  which give away a short or guessable value to anyone who hashes the candidates, and in
+  clear the keys, user ids, erasure scopes, blacklist patterns, grant subjects, the actors
+  and requesters of the removals and the reasons given for redactions and patterns: keep
+  it as you keep the blacklist, off the machine with the backup.
 - `loom restore-carry apply --file <file> --point <time>` issues again in the restored
   copy each entry the copy lacks, a dry run unless `--apply`. Every entry but an erasure
   is checked against the copy whatever its time: a write lands a while after it draws its
@@ -868,10 +869,10 @@ removed since. The restore ends both before any client reaches it:
    loom bot list
    ```
 
-   The record holds no memory value, but it holds digests of the deleted values and, in
-   clear, keys, user ids, erasure scopes, blacklist patterns, grant subjects, actors and
-   reasons ([above](#a-backup-from-before-a-delete)). When the current directory is lost,
-   nothing records what was removed since the backup.
+   The record holds no memory value, but it holds digests of the deleted and redacted
+   values and, in clear, keys, user ids, erasure scopes, blacklist patterns, grant
+   subjects, actors and reasons ([above](#a-backup-from-before-a-delete)). When the
+   current directory is lost, nothing records what was removed since the backup.
 
 2. Move the directory aside, copy the backup to its path with `cp -a`, and put its
    settings back.

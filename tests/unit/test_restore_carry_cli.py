@@ -1518,6 +1518,7 @@ class _Marks:
 
 
 _PROFILE = "00000000-0000-0000-0000-0000000000f1"
+WOULD = restore_carry.WOULD
 
 
 @pytest.mark.parametrize("batch", [500, 1])
@@ -1534,7 +1535,8 @@ def test_a_version_an_earlier_entrys_call_marked_is_ended_with_its_own_row(
     """An apply's redaction of v4 marks a copy of its text on the key, or a profile
     version built from its memory, which the record holds as its own entry: the apply
     writes that version's row once it finds it marked, read in the same batch or a later
-    one, and a second apply leaves both."""
+    one, and a second apply leaves both. The dry run tells a copy by its memory, hash and
+    time, and lists the profile version as it would issue it."""
     monkeypatch.setattr(restore_carry, "_BATCH", batch)
     named = _redaction(AFTER)
     marks = _Marks((named["memory_id"], 4), scrubbed)
@@ -1542,6 +1544,9 @@ def test_a_version_an_earlier_entrys_call_marked_is_ended_with_its_own_row(
     ch = marks.copy(monkeypatch)
     other = named | {"memory_id": scrubbed[0], "version": scrubbed[1]}
     path = _record(tmp_path, named, other)
+    assert _run(path, apply=False, ch=ch) == 0
+    listed = "skipped: redacted in the copy" if scrubbed[0] == named["memory_id"] else WOULD
+    assert f"v{scrubbed[1]} at {_iso(AFTER)}: {listed}\n" in capsys.readouterr().out
     assert marks.apply(path, ch) == 0
     out = capsys.readouterr().out
     assert f"v4 at {_iso(AFTER)}: issued\n" in out

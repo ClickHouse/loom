@@ -6,9 +6,10 @@ issued again in the restored copy (docs/operations/backup-and-recovery.md).
 delete and erasure, the tombstones of the deletes a writer asked for and of blacklist
 sweeps, the redactions, the live blacklist patterns, the completed erasures and the grant
 revocations, each with its time. It holds no memory value, but unsalted SHA-256 digests of
-deleted values, which give away a short or guessable one to enumeration, and in clear the
-keys, user ids, erasure scopes, blacklist patterns, grant subjects, the actors and
-requesters of the removals and the reasons given for redactions and patterns, because
+deleted and redacted values, and of the value a redacted version's key serves when the
+version's row has no hash, which give away a short or guessable one to enumeration, and in
+clear the keys, user ids, erasure scopes, blacklist patterns, grant subjects, the actors
+and requesters of the removals and the reasons given for redactions and patterns, because
 issuing them again needs them: it is written owner-only.
 
 `apply`, run with every server and worker stopped, issues again in the restored copy each
@@ -190,7 +191,7 @@ _LATER_CHECKPOINTS = (
     "HAVING max(last_checkpoint_at) > {point:DateTime}"
 )
 # Every erasure the copy holds unfinished, whatever its age, and whether the live ledger
-# holds its request: the copy's `_ledger_notes` appends `LIVE_LEDGER` to this.
+# holds its request: `_ledger_notes` fills `{live}` with `LIVE_LEDGER`.
 _COPY_UNFINISHED = (
     "SELECT toString(id) AS erasure_id, org, scope_type, status, ({live}) AS live "
     "FROM loom.erasure_requests FINAL WHERE status != 'completed'"
@@ -229,8 +230,9 @@ def _add_restore_carry_parser(sub: Any) -> None:
     e = csub.add_parser(
         "export",
         help="Write the record of removals from the current store into a new owner-only "
-        "file. It holds no memory value, but SHA-256 digests of deleted values, which give "
-        "away a short or guessable one to enumeration, and in clear the keys, user ids, "
+        "file. It holds no memory value, but SHA-256 digests of deleted and redacted values, "
+        "and of the value a redacted version's key serves when its row has no hash, which "
+        "give away a short or guessable one to enumeration, and in clear the keys, user ids, "
         "erasure scopes, blacklist patterns, grant subjects, the actors and requesters of "
         "the removals and the reasons given for redactions and patterns. Stop every server "
         "and worker first. Reads only.",
@@ -1056,7 +1058,9 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
         and (ended >= run.since or as_aware_utc(held["redacted_at"]) > run.exported)
     )
     # A copy holds the text by a real hash (a placeholder is every text's), and one
-    # scrubbed again is reached by its own call.
+    # scrubbed again is reached by its own call. A dry run lists a copy under a placeholder
+    # and a profile version a redaction of another memory marks as it would issue them:
+    # the apply finds them marked and writes their rows.
     copied = (
         not run.apply
         and not held["head"]

@@ -17543,7 +17543,7 @@
        "choices_help": [
         {
          "dest": "export",
-         "help": "Write the record of removals from the current store into a new owner-only file. It holds no memory value, but SHA-256 digests of deleted values, which give away a short or guessable one to enumeration, and in clear the keys, user ids, erasure scopes, blacklist patterns, grant subjects, the actors and requesters of the removals and the reasons given for redactions and patterns. Stop every server and worker first. Reads only.",
+         "help": "Write the record of removals from the current store into a new owner-only file. It holds no memory value, but SHA-256 digests of deleted and redacted values, and of the value a redacted version's key serves when its row has no hash, which give away a short or guessable one to enumeration, and in clear the keys, user ids, erasure scopes, blacklist patterns, grant subjects, the actors and requesters of the removals and the reasons given for redactions and patterns. Stop every server and worker first. Reads only.",
          "metavar": "export"
         },
         {
