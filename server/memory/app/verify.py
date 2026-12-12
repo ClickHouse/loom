@@ -25,9 +25,9 @@ Rules, all enforced here rather than trusted from the body:
     The 409 carries the live hash, except for a `high` row.
   * A new ReplacingMergeTree version row is written through
     `build_memory_version_row`, carrying every column forward; the three
-    attestation columns and `content_sha256` are the only deltas. The
-    embeddings' `verified` ranking mirror follows after the answer; the orphan
-    reconcile pass heals it when that write was lost.
+    attestation columns, `content_sha256` and the two recheck columns are the
+    only deltas. The embeddings' `verified` ranking mirror follows after the
+    answer; the orphan reconcile pass heals it when that write was lost.
   * Every attestation writes a version dated now, a repeat by the same actor on
     unchanged content too: a "still true" after a PR merges clears the memory's
     out-of-date mark however often it is given. Revoking a row that has no

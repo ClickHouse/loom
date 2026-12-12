@@ -623,7 +623,8 @@ def test_an_accepted_proposal_confirms_its_recheck_time_and_a_rejected_one_keeps
     assert {k: rejected[k] for k in held} == held
     # The writer keeping its own capture attests nothing; a reopen waits again. Both carry.
     kept = proposals._decided_version(row, "accept", "claude-code", "", self_review=True)
-    reopened = proposals._decided_version(row, "reopen", "human:ana", "")
+    rejected_row = row.model_copy(update={"status": "rejected"})
+    reopened = proposals._decided_version(rejected_row, "reopen", "human:ana", "")
     assert kept["verified_by"] == "" and kept["status"] == "active"
     assert {k: kept[k] for k in held} == held
     assert {k: reopened[k] for k in held} == held
