@@ -182,15 +182,14 @@ ceil(qualifying / cap) passes, and each pass starts an interval after the last o
 its build is sure to outlive the wait while ceil(qualifying / cap) + 1 of each fit in 7
 days. At the defaults (a cap of 500, a daily interval and a one-hour deadline) that is 2,500
 qualifying namespaces, and at the 3-day interval no more than the cap. Past that count a
-build can expire before its next turn (a restart adds an interval), and once
-ceil(qualifying / cap) intervals alone reach 7 days (past 3,000 at the defaults), every
-namespace lists no gaps for part of each round. The pass's outcome (on its
-`loom.worker_status` row and at `GET /v1/admin/workers.status`) counts in `waiting` the
-namespaces past the cap that it left for a later pass. A namespace whose build fails (past
-the ClickHouse client's and the embedder's own retries), or that a pass cut short never
-reached, keeps its last build until a later pass, which takes it before the namespaces built
-since, and its list is empty if that build expires first; the pass does not try it again,
-since a retry would embed every head again.
+build can expire before its next turn (a restart adds an interval), and once ceil(qualifying
+/ cap) intervals alone reach 7 days (past 3,000 at the defaults), every namespace lists no
+gaps for part of each round. The pass's outcome (on its `loom.worker_status` row and at `GET
+/v1/admin/workers.status`) counts in `waiting` the namespaces past the cap that it left for
+a later pass. A namespace whose build fails (past the ClickHouse client's and the embedder's
+own retries), or that a pass cut short never reached, keeps its last build until a later
+pass, which takes it before the namespaces built since, and its list is empty if that build
+expires first; the pass does not try it again, since a retry would embed every head again.
 
 **The pass's erasure fence.** A pass whose read raced an erasure's delete could write
 erased rows back. After writing its gaps and before the marker, the worker reads the
