@@ -362,14 +362,15 @@ def _single_target(
     member under it, after `::` or Java's `.` (a class and the constructors named after
     it); None otherwise."""
     names = {c[1] for c in cands}
-    if len(names) > 1 and prefer:
-        cands = [c for c in cands if c[2] in prefer]
-        owner = {c[1] for c in cands}
-        if len(owner) == 1:
-            inside = (f"{cands[0][1]}::", f"{cands[0][1]}.")
-            if all(n.startswith(inside) for n in names - owner):
-                names = owner
-    return cands[0] if len(names) == 1 else None
+    if len(names) == 1:
+        return cands[0]
+    preferred = [c for c in cands if c[2] in prefer]
+    owner = {c[1] for c in preferred}
+    if len(owner) == 1:
+        inside = (f"{preferred[0][1]}::", f"{preferred[0][1]}.")
+        if all(n.startswith(inside) for n in names - owner):
+            return preferred[0]
+    return None
 
 
 def bind_sites(

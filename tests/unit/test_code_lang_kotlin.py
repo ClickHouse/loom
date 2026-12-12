@@ -15,7 +15,7 @@ from server.code.app.index.ingest_chunks import _chunks_for
 from server.code.app.index.ingest_edges import _lane_site_edges
 from server.code.app.index.ingest_parse import parse_for_ingest
 from server.code.app.index.ingest_resolve import _LIVE_PATHS_CACHE, _resolve_lane_includes
-from server.code.domain.extract import lang_kotlin
+from server.code.domain.extract import bounded_parse, lang_kotlin
 from server.code.domain.extract.edges_treesitter import Edge, extract_edges_and_misses
 from server.code.domain.extract.lane_units import bind_lane_sites
 from server.code.domain.extract.lang_detect import detect_by_extension
@@ -82,6 +82,15 @@ typealias Items = List<Item>
 fun String.slug(): String = lowercase()
 fun <T> List<T>.second(): T = this[1]
 """
+
+
+# tree-sitter-kotlin leaves the lines after the first class unread
+DROPPED_TAIL = (
+    b"class A { companion object { fun of() = A() } }\n"
+    b"object R { fun r() {} }\n"
+    b"class Q\n"
+    b"fun z() { r() }\n"
+)
 
 
 def _parse(path: str, source: bytes) -> ParsedFile:
@@ -183,6 +192,23 @@ def test_members_companion_constructor_and_extensions() -> None:
     assert (16, "log", "bare", ctor) in reference_sites(pf)
 
 
+def test_a_setter_body_makes_a_property_a_symbol() -> None:
+    source = (
+        b"class P {\n"
+        b"    var n: Int = 0\n"
+        b"        set(v) { field = v }\n"
+        b"    var m: Int = 0\n"
+        b"        private set\n"
+        b"}\n"
+    )
+    assert [
+        (s.qualified_name, s.kind, s.signature) for s in parse_kotlin("src/P.kt", source).symbols
+    ] == [
+        ("src.P::P", "class", "class P"),
+        ("src.P::P::n", "function", "property"),  # `m`'s setter has no body: no symbol
+    ]
+
+
 def test_doc_comment_return_type_and_span() -> None:
     pf = _parse(f"{ROOT}/com/acme/inventory/Item.kt", ITEM)
     by_name = {s.qualified_name.split("::", 1)[1]: s for s in pf.symbols}
@@ -214,14 +240,8 @@ def test_one_line_interface_error_tree_still_yields_its_members() -> None:
 def test_lines_after_one_line_bodies_the_grammar_drops_are_read() -> None:
     # tree-sitter-kotlin ends this file in an ERROR that holds none of the lines after the
     # first class; the lane reads them from a second parse of the same bytes
-    source = (
-        b"class A { companion object { fun of() = A() } }\n"
-        b"object R { fun r() {} }\n"
-        b"class Q\n"
-        b"fun z() { r() }\n"
-    )
-    pf = parse_kotlin("src/A.kt", source)
-    assert pf.source == source
+    pf = parse_kotlin("src/A.kt", DROPPED_TAIL)
+    assert pf.source == DROPPED_TAIL
     assert [(s.name, s.start_line) for s in pf.symbols] == [
         ("A", 1),
         ("of", 1),
@@ -234,6 +254,25 @@ def test_lines_after_one_line_bodies_the_grammar_drops_are_read() -> None:
     # a file the second parse cannot read to the end either keeps what the first read
     template = b'class A { fun s() = "${ x }" }\nobject R { fun r() {} }\nclass Q\n'
     assert [s.qualified_name for s in parse_kotlin("src/T.kt", template).symbols] == ["src.T::s"]
+
+
+def test_a_second_parse_past_its_limits_keeps_the_first_tree(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    parse = bounded_parse.parse
+    sources: list[bytes] = []
+
+    def first_only(parser: Any, source: bytes) -> Any:
+        sources.append(source)
+        if len(sources) == 2:
+            raise bounded_parse.ParseTimeout("parse stopped")
+        return parse(parser, source)
+
+    monkeypatch.setattr(bounded_parse, "parse", first_only)
+    pf = parse_kotlin("src/A.kt", DROPPED_TAIL)
+    assert len(sources) == 2
+    # what the first tree reads before its ERROR
+    assert [s.qualified_name for s in pf.symbols] == ["src.A::of"]
 
 
 def test_multi_line_code_after_a_dropped_one_line_body_reads_as_written() -> None:

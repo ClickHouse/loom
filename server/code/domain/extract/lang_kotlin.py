@@ -121,11 +121,15 @@ def _drops_tail(tree: Any, source: bytes) -> bool:
 
 def _parse_tree(source: bytes) -> Any:
     """The file's tree; when the grammar leaves its tail unread, the tree of the same bytes
-    with a `;` in place of each blank between code and a `}`, if that one reads to the end."""
+    with a `;` in place of each blank between code and a `}`, if that one parses and reads
+    to the end."""
     tree = bounded_parse.parse(_parser(), source)
     if not _drops_tail(tree, source):
         return tree
-    ended = bounded_parse.parse(_parser(), _BLANK_BEFORE_BRACE.sub(b";}", source))
+    try:
+        ended = bounded_parse.parse(_parser(), _BLANK_BEFORE_BRACE.sub(b";}", source))
+    except bounded_parse.ParseTimeout:
+        return tree  # the second parse failed: keep what the first one read
     return tree if _drops_tail(ended, source) else ended
 
 
@@ -239,7 +243,7 @@ class _KtWalk(LaneWalk):
                 local is not None
                 and local.type == "identifier"
                 and frame.owner >= 0
-                and self.in_body(frame)
+                and self.symbols[frame.owner].kind == KIND_FUNCTION
             ):
                 frame.locals.add(self.text(local))
         elif t == "function_declaration":
