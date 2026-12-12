@@ -166,15 +166,22 @@ async def file_second(
 ) -> str:
     """The reader files the second report against the revision its own read served,
     with the third run as evidence and the first report as related: a report names as
-    related only a report its filer reads, and the reader filed the first. The submit
+    related only a report its filer reads, and the reader filed the first. A reader
+    that is not served the published revision within the wait files nothing. The submit
     is sent once. One that got no usable answer is settled by the reviewer's list of
     the reader's reports on the definition. Returns the second report's id."""
     key = run.DEFINITION_KEY
     published = str(run.entry(PUBLICATION)["revision"]["sha256"])
-    row = await run.shown(
+    row, _, served = await run.until(
         lambda: run.call(REPORTER, "memory.get", agent="-", memory_key=key),
         lambda got: got.get("content_sha256") == published,
     )
+    if not served:
+        # A report against any other revision would name the text the correction
+        # replaced: the stage files none.
+        raise run.Stop(
+            "failed", f"not_visible_in_time: the published revision as the {REPORTER} reads it"
+        )
     answer = await run.send(
         REPORTER,
         SUBMIT,

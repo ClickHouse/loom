@@ -422,7 +422,7 @@ async def test_the_read_by_revision_counts_each_run_once_while_runs_are_graded(
         await reader
     assert len(graded) == RUNS_WHILE_READING and len(answers) > 1
 
-    def consistent(answer: dict[str, Any]) -> None:
+    def consistent(answer: dict[str, Any], *, graded_meanwhile: bool = True) -> None:
         for revision in answer["revisions"]:
             counted = revision["grades"]
             assert set(counted) == {"pass", "fail", "ungraded"}
@@ -430,6 +430,10 @@ async def test_the_read_by_revision_counts_each_run_once_while_runs_are_graded(
             assert sum(counted.values()) == revision["runs_readable"], revision
             ids = [found["run_id"] for found in revision["runs_listed"]]
             assert len(ids) == len(set(ids)), ids
+            if graded_meanwhile:
+                # The counts are of one statement and the listed rows are read after
+                # it: a run graded between the two is counted as it was before.
+                continue
             listed = [found["grade"] or "ungraded" for found in revision["runs_listed"]]
             assert {name: listed.count(name) for name in counted} == counted, revision
         # The example's two runs are each listed once, under one revision, as graded.
@@ -446,7 +450,8 @@ async def test_the_read_by_revision_counts_each_run_once_while_runs_are_graded(
         return answer if set(graded) <= held else None
 
     last = await eventually(settled, description="every graded run listed under a revision")
-    consistent(last)
+    # No grade is in flight now: the listed rows and the counts say the same.
+    consistent(last, graded_meanwhile=False)
     (published,) = holding(last, runs["run_2"]["run_id"], "pass")
     for run_id, verdict in graded.items():
         # Each run was served the published definition, and holds the grade it was given.

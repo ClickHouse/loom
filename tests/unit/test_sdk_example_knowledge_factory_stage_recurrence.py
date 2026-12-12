@@ -318,6 +318,30 @@ async def test_the_reader_files_the_second_report(
         assert not staged(loom, REVISION_RUNS)
 
 
+async def test_a_reader_that_is_not_served_the_published_revision_files_no_report(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    def behind(loom: ScriptedLoom) -> None:
+        # Every read of the row by the reader reaches a replica that holds the revision
+        # the correction replaced.
+        old = copy.deepcopy(loom.state)
+        row = old["rows"][f"{TEAM}|-|{DEFINITION}"]
+        row.update(content_sha256="0" * 64, version=row["version"] - 1)
+        loom.lagging[(REPORTER, MEMORY_GET)] = [old, kf.VISIBILITY_READS + 1]
+
+    server.script[FIRST] = behind
+    path = tmp_path / "result.json"
+    code, result = await run_stage(kf, path)
+    entry = stage(result, STAGE)
+    assert code == 1 and (result["status"], entry["status"]) == ("failed", "failed")
+    assert entry["detail"] == "not_visible_in_time: the published revision as the reporter reads it"
+    # The read was repeated for the whole wait, and no report names the replaced text.
+    assert len(staged(server, MEMORY_GET)) == kf.VISIBILITY_READS
+    assert not staged(server, SUBMIT) and len(reports(server)) == 1
+    assert "reports" not in entry and not staged(server, REVISION_RUNS)
+    assert await clean(kf, server, path) == 0 and not server.state["reports"]
+
+
 @pytest.mark.parametrize(
     "fault,state",
     [

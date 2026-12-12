@@ -767,8 +767,9 @@ second report.
    fresh run was served.
 4. The reviewer reads the first report with `knowledge.reports.get` and keeps the
    whole answer.
-5. The reporter reads the definition's source row with `memory.get` and files the
-   second report with `knowledge.reports.submit`: that read's `version_text` and
+5. The reporter reads the definition's source row with `memory.get`, for up to 10 s,
+   until the read serves the `content_sha256` that `publication` recorded. It then
+   files the second report with `knowledge.reports.submit`: that read's `version_text` and
    `content_sha256` as the target, `kind: "incorrect"`, the third run as `run_id`,
    `run:<run 3>` as its one evidence reference, the turn as `problem` and the first
    report's id in `related`. The reader files it: a report names as related only a
@@ -815,7 +816,9 @@ the published copy's, a submit that answers the first report's id, a second repo
 without the link, a first report that is reopened or whose evidence or resolving
 revision changed, a third run that is not listed under the published revision with
 the grade `fail`, a fresh run that is no longer listed there with the grade `pass`,
-and a second report listed under another revision. A submit that the server refuses
+and a second report listed under another revision. A reader that is not served the
+published revision within the wait files no report, and the stage fails with
+`not_visible_in_time`. A submit that the server refuses
 fails the stage with the server's code: a related report that its filer does not read
 is refused with 422 `VALIDATION_FAILED`, as one that does not exist.
 
