@@ -1480,7 +1480,7 @@ async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
         input.org,
         input.namespace,
         label,
-        [entry.key for entry in reported],
+        reported,
         others=namespaces[1:],
         keys=input.keys,
     )

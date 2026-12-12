@@ -66,7 +66,7 @@ class Reliance(NamedTuple):
 def reported_entries(keys: Sequence[str], versions: Sequence[int]) -> list[Reported]:
     """The report a run row stores: each key of `keys` (`memories_used`) with its version
     of `versions` (`used_versions`). The stored versions are empty or one for each key;
-    lists of two other lengths name no version, since no entry is known to be a key's."""
+    lists of different lengths name no version, since no entry is known to be a key's."""
     if len(versions) != len(keys):
         return [Reported(str(key)) for key in keys]
     return [Reported(str(key), int(version)) for key, version in zip(keys, versions, strict=True)]

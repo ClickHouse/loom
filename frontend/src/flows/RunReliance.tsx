@@ -490,19 +490,22 @@ function Revisions({ item }: { item: RunRelianceItem }) {
 }
 
 /** The version the agent's report named, under the revisions of an item the run was not
- *  served at that version: printed as a served version is, by the time a memory's row was
- *  written or by its digits. An item served at the version it reports draws none: its
+ *  served at that version: its digits, after the time its row was written when the digits
+ *  are a write time. A time is printed to the minute, so alone it would show a version
+ *  written in the minute of a served one, or one a client rounded, as the served one. Only
+ *  a memory reads `reported`. An item served at the version it reports draws none: its
  *  label says so. */
 function ReportedVersion({ item }: { item: RunRelianceItem }) {
   const version = item.reported_version;
   if (item.state !== "reported" || !version) return null;
-  const written = item.kind === "memory" ? versionTime(version) : null;
+  const written = versionTime(version);
   return (
     <div className="text-text-muted">
       Reported version{" "}
       {written ? (
         <>
-          written <time dateTime={written}>{listTimeTitle(written)}</time>
+          written <time dateTime={written}>{listTimeTitle(written)}</time> (<span className="font-mono">{version}</span>
+          )
         </>
       ) : (
         <span className="font-mono">{version}</span>

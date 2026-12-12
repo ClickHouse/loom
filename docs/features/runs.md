@@ -237,16 +237,21 @@ is written.
   number in `reported_version`.
 
 The dashboard prints, under the revisions of a `reported` item, the version the report
-named and that it is not among the versions served.
+named, as the time it was written and its number, and that it is not among the versions
+served. `loom history run` prints `reported version` and the number on the line of each
+item whose report named one.
 
 ```bash
 loom call run.complete namespace=<namespace> run_id=<id> status=completed \
   memories_used:='["<key>"]' used_versions:='["1765432100123456789"]'
 loom call run.reliance run_id=<id> --namespace <namespace>   # prints reported_version
+loom history run <id> --namespace <namespace>                # one line an item
 ```
 
 The answer holds at most 500 recorded items, over every namespace the call names
-together, and the 32 highest recorded pairs of content hash and version of each. A
+together, and 32 recorded pairs of content hash and version of each: the pairs of the
+version a report names for the item, then the highest. A cut never drops the version a
+report names, so `reported` means the record does not hold it in a cut answer too. A
 version read with and without its hash is two pairs, so is one read both as a current
 read and about a past time, and a receipt that names no revision is one, so an item
 past its 32 pairs can list fewer than 32 versions, or every version the record holds.

@@ -393,9 +393,10 @@ describe("RunReliance", () => {
     );
     render(<RunReliance identity={identity} runId="r1" />);
     const other = await rowOf("k_other");
-    // Under the revision served, as a served version is printed: by its write time.
+    // Under the revision served, by its write time and its digits: the two versions were
+    // written in one minute, so the time alone would print the served one's.
     expect(other).toHaveTextContent(
-      "Written Dec 3, 2026, 14:32 UTCReported version written Dec 3, 2026, 14:32 UTC, not among the versions served",
+      `Written Dec 3, 2026, 14:32 UTCReported version written Dec 3, 2026, 14:32 UTC (${V2}), not among the versions served`,
     );
     expect(within(other).getAllByText("Dec 3, 2026, 14:32 UTC")[1].closest("time")).toHaveAttribute(
       "datetime",
@@ -403,7 +404,7 @@ describe("RunReliance", () => {
     );
     expect(await rowOf("k_digits")).toHaveTextContent("Version 42Reported version 43, not among the versions served");
     expect(await rowOf("k_unrevised")).toHaveTextContent(
-      "Revision not recordedReported version written Dec 3, 2026, 14:32 UTC, not among the versions served",
+      `Revision not recordedReported version written Dec 3, 2026, 14:32 UTC (${V2}), not among the versions served`,
     );
     for (const key of ["k_served", "k_missing"]) {
       expect(await rowOf(key)).not.toHaveTextContent("Reported version");

@@ -587,11 +587,12 @@ class RunRelianceOutput(BaseModel):
     # served first.
     items: list[RunRelianceItem] = Field(default_factory=list)
     # True when the answer is cut: it keeps every reported item, then the items served
-    # most recently, 500 recorded items in all (200 with `include_content`), and the 32
-    # highest recorded (content hash, version) pairs of each. A version read with and
-    # without its hash is two pairs, and a receipt that names no revision is one: an
-    # item past its 32 pairs can list fewer than 32 versions, or every version the
-    # record holds. `keys` reaches an item a cut answer left out.
+    # most recently, 500 recorded items in all (200 with `include_content`), and 32
+    # recorded (content hash, version) pairs of each: those of the version its report
+    # names, then the highest. A version read with and without its hash is two pairs,
+    # and a receipt that names no revision is one: an item past its 32 pairs can list
+    # fewer than 32 versions, or every version the record holds. `keys` reaches an item
+    # a cut answer left out.
     truncated: bool = False
     # What the answer covers and every reason it may be incomplete: a run with no
     # receipt is never `complete`, so an empty list is not read as "nothing was served".

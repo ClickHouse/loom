@@ -869,6 +869,7 @@ def test_the_receipt_read_binds_the_addressed_org_namespace_and_run_id(env) -> N
         "opened": T0,
         "closed": params["closed"],
         "reported": ["k1", "k2"],
+        "named": [0, 0],
         "memory": MEMORY,
         "pairs": runs_store.RECEIPT_PAIRS + 1,
         "lim": runs_store.DERIVED_LIMIT + 1,
@@ -1278,6 +1279,10 @@ def test_the_keys_filter_keeps_each_reported_version_with_its_key(env) -> None:
     assert [(i.key, i.state, i.reported_version) for i in out.items] == [
         ("b", "reported_and_served", str(V2))
     ]
+    # The statement keeps the pairs of the version each key names, so the two lists it
+    # binds stay parallel under the filter.
+    params = fake.calls[-1][2]
+    assert (params["reported"], params["named"]) == (["b"], [V2])
 
 
 # ------------------------------------------------------------------ the session's reads
@@ -1311,6 +1316,7 @@ def test_a_run_with_no_session_label_reads_one_label(env, metadata: str) -> None
         "opened",
         "closed",
         "reported",
+        "named",
         "memory",
         "pairs",
         "lim",
@@ -1449,12 +1455,63 @@ def test_another_namespaces_item_with_a_reported_key_sorts_after_the_runs_report
 
     served, cut = asyncio.run(
         runs_store.receipted_items(
-            ch, "o", "n", runs_store.run_label("r1", window), ["k"], others=["team"]
+            ch, "o", "n", runs_store.run_label("r1", window), [Reported("k")], others=["team"]
         )
     )
 
     assert cut is False
     assert [(i.namespace, i.key) for i in served] == [("n", "k"), ("team", "k"), ("n", "newer")]
+
+
+def _reporting_run(opened: datetime, keys: list[str], versions: list[int]) -> str:
+    """Run `r1` of `o/n`, closed five seconds after it opened, whose report names `keys`
+    at `versions`."""
+    start, close = (
+        (opened + timedelta(seconds=s)).isoformat(sep=" ", timespec="seconds") for s in (0, 5)
+    )
+    return (
+        "INSERT INTO loom.agent_runs (org, namespace, agent, run_id, status, started_at,"
+        " completed_at, memories_used, used_versions, version) VALUES ('o', 'n', 'a', 'r1',"
+        f" 'completed', '{start}', '{close}', {keys}, {versions}, 1)"
+    )
+
+
+@needs_clickhouse
+def test_the_pairs_of_a_reported_version_are_kept_through_the_cut(tmp_path: Path) -> None:
+    """A run served one key at more versions than an answer lists, whose report names
+    the oldest, was served what it reports. A cut by version alone drops that pair, and
+    the answer says the run was not served it. A report that names no version keeps no
+    pair, and another namespace's item of a reported key is not reported: each lists its
+    highest versions."""
+    from server.tasks.app import run as h
+
+    opened = _opened()
+    past_the_cap = range(runs_store.RECEIPT_PAIRS + 1)
+    ch = _stored(
+        tmp_path,
+        _reporting_run(opened, ["named", "unknown"], [V1, 0]),
+        *(_receipt(opened, 1, "named", "r1", version=V1 + n) for n in past_the_cap),
+        *(
+            _receipt(opened, 1, "named", "r1", namespace="team", version=V1 + n)
+            for n in past_the_cap
+        ),
+        # A read that recorded no version, then as many versions as an answer lists.
+        _receipt(opened, 1, "unknown", "r1"),
+        *(_receipt(opened, 1, "unknown", "r1", version=V1 + n) for n in past_the_cap[1:]),
+    )
+
+    with patch.object(h, "get_client", return_value=ch), _readable(h, "team"):
+        out = _reliance(h, "r1", namespaces=("team",))
+
+    assert out.truncated is True
+    named, unknown, team = out.items
+    highest = [[str(V1 + n)] for n in past_the_cap[:0:-1]]
+    assert (named.state, named.reported_version) == ("reported_and_served", str(V1))
+    assert [r.versions for r in named.revisions] == [*highest[:-1], [str(V1)]]
+    assert (unknown.state, unknown.reported_version) == ("reported", "")
+    assert [r.versions for r in unknown.revisions] == highest
+    assert (team.namespace, team.key, team.state) == ("team", "named", "returned")
+    assert [r.versions for r in team.revisions] == highest
 
 
 @needs_clickhouse
