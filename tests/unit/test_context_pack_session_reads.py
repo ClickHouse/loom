@@ -67,7 +67,7 @@ def _install(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
                 temporal_anchor="",
                 valid_at="",
                 memory_type="semantic",
-                tags=[],
+                _row_tags=(),
             )
             for ns, user, session, key, text in _ROWS
             if ns == scoped.namespace

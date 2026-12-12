@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import json
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
@@ -593,6 +593,11 @@ async def update_sensitivity(
     return level, [*tags, *sensitivity_tags(level, tags)]
 
 
+def revised_tags(tags: Iterable[Any]) -> list[str]:
+    """`tags` as a revision stores them: trimmed, lowercased, the empty ones dropped."""
+    return [str(t).strip().lower() for t in tags if str(t).strip()]
+
+
 def _revised_fields(input: Any, existing: MemoryRow) -> tuple[Any, str, str, list[str], list[str]]:
     """The revision's value (serialized and hashed), tags and concepts; a field
     the input leaves None keeps the row's own."""
@@ -601,11 +606,7 @@ def _revised_fields(input: Any, existing: MemoryRow) -> tuple[Any, str, str, lis
     new_value = existing.value if input.value is None else input.value
     serialized_value = json.dumps(new_value)
     new_sha = _content_sha256(new_value)
-    new_tags = (
-        list(existing.tags or [])
-        if input.tags is None
-        else [str(t).strip().lower() for t in input.tags if str(t).strip()]
-    )
+    new_tags = list(existing.tags or []) if input.tags is None else revised_tags(input.tags)
     new_concepts = (
         list(getattr(existing, "concepts", None) or [])
         if input.concepts is None

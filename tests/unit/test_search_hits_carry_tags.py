@@ -179,6 +179,9 @@ async def test_fill_point_reads_only_the_gaps_and_blanks_the_rest(
     assert params["nss"] == ["n"]
     assert dense.tags == ["subsystem:Backups"]
     assert lex.tags == ["kind:lesson", "source:pin"]
+    # The read stamps what it found as the row's tags, and nothing on a key it missed:
+    # a scope check reads `gone` as unread, not as unscoped.
+    assert lex._row_tags == ("kind:lesson", "source:pin") and missed._row_tags is None
     assert chunk.tags == [] and digest.tags == []  # asked → the key is present, empty
     for h in hits:
         assert "tags" in h.model_dump(mode="json")
@@ -198,4 +201,5 @@ async def test_fill_fails_open(monkeypatch: pytest.MonkeyPatch) -> None:
     work: dict[str, int] = {}
     assert await mod._fill_hit_tags(hits, _inp(include_tags=True), work=work) == 0
     assert hits[0].tags == []  # asked, unreadable: present and empty, never a failed search
+    assert hits[0]._row_tags is None  # ... with nothing stamped as the row's tags
     assert work == {"tags_unread": 1}  # ... and counted as not read

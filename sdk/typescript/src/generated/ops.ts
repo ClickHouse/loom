@@ -8039,11 +8039,15 @@ export interface MemoryApplyEverywhereInput {
   org: string;
   /** The memory's id; or name it by namespace and memory_key. */
   memory_id?: string;
+  /** The namespace that holds memory_key; read only with a key. */
   namespace?: string;
+  /** The memory's key, with namespace; or name it by memory_id. */
   memory_key?: string;
   /** Narrows a key to one writer's agent; '*' or empty matches any writer. */
   agent?: string;
+  /** Narrows a key to this user's rows; '' or '-' matches any. */
   user_id?: string;
+  /** Narrows a key to this session's rows; '' or '-' matches any. */
   session_id?: string;
   /** True restores the scope the last apply-everywhere removed. */
   undo?: boolean;
@@ -8059,6 +8063,7 @@ export interface MemoryApplyEverywhereOutput {
   namespace?: string;
   scope_before?: string;
   scope_after?: string;
+  fact_branch?: string;
   new_version?: number | null;
   content_sha256?: string;
   conflict_verdict?: string | null;

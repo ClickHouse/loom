@@ -13,6 +13,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory import store as memory_repo
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app import serve_line
+from server.memory.app.search.guidance import attach_stage
 from server.memory.domain import fact_scope
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.request_repo import (
@@ -30,7 +31,11 @@ LINE = ServeLine(lineage="s-abc", repo=REPO, branch="feat/x", person=PERSON[7:])
 BRANCH_TAGS = ["scope:branch", "branch:feat/x", f"repo:{REPO}"]
 
 
-def _hit(key: str, tags: list[str] | None, session: str = "-", **more: Any) -> _MemorySearchHit:
+def _hit(
+    key: str, tags: list[str] | None, session: str = "-", *, writer: str = "", **more: Any
+) -> _MemorySearchHit:
+    """A present-time memory hit whose leg read `tags`, after the guidance stage took its
+    head (`writer`: the head's recorded actor)."""
     hit = _MemorySearchHit(
         memory_key=key,
         memory_type="semantic",
@@ -39,10 +44,9 @@ def _hit(key: str, tags: list[str] | None, session: str = "-", **more: Any) -> _
         similarity=0.9,
         **more,
     )
-    hit._row_tags = tags
+    hit._row_tags = None if tags is None else tuple(tags)
     hit._row_identity = ("a", "-", session)
-    if tags is not None:
-        hit.fact_scope, hit.fact_branch = fact_scope.wire_of(tags)
+    attach_stage(hit, {"actor": writer} if writer else {})
     return hit
 
 
@@ -130,6 +134,28 @@ async def test_stack_sql_has_line(monkeypatch: pytest.MonkeyPatch, on_line: Serv
         assert fact_scope.in_line_params(on_line).items() <= read.params.items()
 
 
+async def test_for_file_sql_has_line(monkeypatch: pytest.MonkeyPatch, on_line: ServeLine) -> None:
+    """memory.for_file leaves the rows off the request's line out in its statement, before
+    the LIMIT; a listing that serves several sessions reads on the line that names none."""
+    from server.memory.api.models_for_file import MemoryForFileInput
+    from server.memory.app import for_file
+    from server.memory.app.instruction_hide import NOTHING
+
+    async def nothing_stated(*_: Any, **__: Any) -> Any:
+        return NOTHING
+
+    ch = RecordingCH(strict=False)
+    monkeypatch.setattr(for_file, "get_client", lambda: ch)
+    monkeypatch.setattr(for_file, "present_refs", nothing_stated)
+    request = MemoryForFileInput(org="o", namespace="ns", path="src/a.py")
+    await for_file.handle_memory_for_file(request)
+    await for_file.listing_rows(request)
+    served, listed = ch.statements("FROM loom.memory FINAL")
+    for read, line in ((served, on_line), (listed, ServeLine())):
+        assert f"AND {fact_scope.in_line_sql()}" in read.sql.split("ORDER BY")[0]
+        assert fact_scope.in_line_params(line).items() <= read.params.items()
+
+
 def test_for_file_drops_out_of_line() -> None:
     """memory.for_file serves rows as dicts, each with its tags and session id."""
     rows = [
@@ -196,7 +222,9 @@ def test_memory_search_keeps_and_labels() -> None:
         _hit("other_session", ["scope:session"], "s-other", created_at="2026-12-12T09:00:00"),
         _hit("own_branch", BRANCH_TAGS),
         _hit("mine", ["scope:person", PERSON]),
-        _hit("theirs", ["scope:person", "person:ffffffffffffffff"], actor="human:sam"),
+        _hit("theirs", ["scope:person", "person:ffffffffffffffff"], writer="human:sam"),
+        # No head was read: the writer is unknown.
+        _hit("unread_head", ["scope:person", "person:ffffffffffffffff"]),
     ]
     serve_line.mark_hits(hits, LINE)
     assert [h.fact_scope_label for h in hits] == [
@@ -206,6 +234,7 @@ def test_memory_search_keeps_and_labels() -> None:
         "(branch feat/x only)",
         "(applies to you)",
         "(applies to sam)",
+        "(applies to one person)",
     ]
     wire = hits[1].model_dump()
     assert (wire["fact_scope"], wire["fact_scope_label"]) == ("session", "(this session only)")
@@ -213,9 +242,21 @@ def test_memory_search_keeps_and_labels() -> None:
     assert not {"fact_scope", "fact_branch", "fact_scope_label"} & set(hits[0].model_dump())
 
 
-def test_list_and_get_label_person_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+def _selected(row: dict[str, Any]) -> Any:
+    """The score listing's answer: `row` with only the columns its statement selects."""
+
+    def answer(sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
+        head = sql.split("SELECT", 1)[1].split("FROM loom.memory", 1)[0]
+        names = {column.rsplit(" AS ", 1)[-1].strip() for column in head.split(",")}
+        return [{k: v for k, v in row.items() if k in names}]
+
+    return answer
+
+
+async def test_list_and_get_label_person_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.memory.api.models_crud import MemoryListInput
+    from server.memory.app import query
     from server.memory.app.get_output import row_output
-    from server.memory.app.query import _score_entry
     from server.memory.store.rows import MemoryRow
 
     monkeypatch.setattr(serve_line, "session_owner", lambda: OWNER)
@@ -246,24 +287,40 @@ def test_list_and_get_label_person_rows(monkeypatch: pytest.MonkeyPatch) -> None
         out = row_output(r, sha="a" * 64, canonical_key=None, duplicate_of="", superseded_by="")
         return out.model_dump()
 
-    def listed(r: MemoryRow) -> dict[str, Any]:
-        return _score_entry(
-            {**r.__dict__, "value": "v", "created_at": r.created_at}, []
-        ).model_dump()
+    async def no_refs(*_: Any) -> dict[str, Any]:
+        return {}
+
+    async def listed(r: MemoryRow) -> dict[str, Any]:
+        """The entry `sort_by: "score"` serves for the row, read through its statement."""
+        stored = {**r.__dict__, "value": '"v"'}
+        ch = RecordingCH(strict=False).on("value_preview AS value", _selected(stored))
+        monkeypatch.setattr(query, "get_client", lambda: ch)
+        monkeypatch.setattr(query, "_instruction_refs", no_refs)
+        out = await query._list_by_score(
+            MemoryListInput(org="o", namespace="ns", agent="*", sort_by="score"),
+            None,
+            {"include_duplicates": False, "include_superseded": False, "include_proposed": False},
+            {"ref_states": None, "id_prefix": ""},
+        )
+        return out.entries[0].model_dump()
+
+    async def read_got(r: MemoryRow) -> dict[str, Any]:
+        return got(r)
 
     mine, theirs = ["scope:person", PERSON], ["scope:person", "person:ffffffffffffffff"]
-    for read in (got, listed):
-        assert read(row(mine))["fact_scope_label"] == "(applies to you)"
-        assert read(row(theirs, "human:sam"))["fact_scope_label"] == "(applies to sam)"
-        session = read(row(["scope:session"]))
+    for read in (read_got, listed):
+        assert (await read(row(mine)))["fact_scope_label"] == "(applies to you)"
+        assert (await read(row(theirs, "human:sam")))["fact_scope_label"] == "(applies to sam)"
+        session = await read(row(["scope:session"]))
         assert session["fact_scope"] == "session" and "fact_scope_label" not in session
-        assert not {"fact_scope", "fact_branch", "fact_scope_label"} & set(read(row([])))
+        assert not {"fact_scope", "fact_branch", "fact_scope_label"} & set(await read(row([])))
 
 
 def test_unknown_tags_drop_with_partial() -> None:
-    """A memory hit whose tags were not read is never served on an automatic surface."""
+    """A memory hit whose tags were not read is never served on an automatic surface, even
+    with the [] wire `tags` a failed `include_tags` read leaves."""
     hits = [_hit("unread", None), _hit("everywhere", [])]
-    hits[0].tags = None  # type: ignore[assignment]
+    hits[0].tags = []
     with degradations.unit():
         dropped = serve_line.drop_out_of_line(hits, LINE, op="context.pack", surface="context_pack")
         assert degradations.current() == [

@@ -8905,6 +8905,7 @@ type MemoryApplyEverywhereOutput struct {
 	Namespace       *string            `json:"namespace,omitempty"`
 	ScopeBefore     *string            `json:"scope_before,omitempty"`
 	ScopeAfter      *string            `json:"scope_after,omitempty"`
+	FactBranch      *string            `json:"fact_branch,omitempty"`
 	NewVersion      Optional[int64]    `json:"new_version,omitempty"`
 	ContentSHA256   *string            `json:"content_sha256,omitempty"`
 	ConflictVerdict Optional[string]   `json:"conflict_verdict,omitempty"`

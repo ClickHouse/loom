@@ -1328,15 +1328,22 @@ class MemoryApplyEverywhereInput(BaseModel):
     memory_id: str = Field(
         default="", description="The memory's id; or name it by namespace and memory_key."
     )
-    namespace: str = ""
-    memory_key: str = ""
+    namespace: str = Field(
+        default="", description="The namespace that holds memory_key; read only with a key."
+    )
+    memory_key: str = Field(
+        default="", description="The memory's key, with namespace; or name it by memory_id."
+    )
     agent: str = Field(
         default="",
         description="Narrows a key to one writer's agent; '*' or empty matches any writer.",
     )
-    # Narrow a key live under several writers; '' or '-' matches any.
-    user_id: str = ""
-    session_id: str = ""
+    user_id: str = Field(
+        default="", description="Narrows a key to this user's rows; '' or '-' matches any."
+    )
+    session_id: str = Field(
+        default="", description="Narrows a key to this session's rows; '' or '-' matches any."
+    )
     undo: bool = Field(
         default=False, description="True restores the scope the last apply-everywhere removed."
     )
@@ -1352,18 +1359,28 @@ class MemoryApplyEverywhereOutput(BaseModel):
     # `not_scoped` (it applies everywhere already), `nothing_to_undo` (its last change was
     # not an apply everywhere) or `history_behind` (its history is not caught up: retry).
     reason: Literal["", "not_found", "not_scoped", "nothing_to_undo", "history_behind"] = ""
+    # The memory's id; '' when not found.
     memory_id: str = ""
+    # The memory's key; '' when not found.
     memory_key: str = ""
+    # The namespace that holds the memory; '' when not found.
     namespace: str = ""
-    # Where the memory applied before and after (`fact_scope`); '' when not found.
+    # Where the memory applied before the call (`fact_scope`); '' when not found.
     scope_before: str = ""
+    # Where it applies after the call; the same as `scope_before` when nothing was written.
     scope_after: str = ""
-    # The written version and its content hash; unset when nothing was written.
+    # The branch of the branch scope the call removed or restored, or of the one the
+    # memory keeps when nothing was written; '' for any other scope.
+    fact_branch: str = ""
+    # The written version; None when nothing was written.
     new_version: int | None = None
+    # The SHA-256 of the written version's value; '' when nothing was written.
     content_sha256: str = ""
-    # The conflict verdict of the written version and the row it duplicates, as
-    # memory.update_by_id answers them; None when nothing was written.
+    # The conflict verdict of the written version, as memory.update_by_id answers it; None
+    # when nothing was written.
     conflict_verdict: str | None = None
+    # The memory_id of the row the written version restates, '' for none; None when
+    # nothing was written.
     duplicate_of: str | None = None
 
 

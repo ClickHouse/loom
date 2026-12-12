@@ -168,11 +168,11 @@ Make a memory kept for one session, branch or person apply everywhere, as a new 
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `memory_id` | `str` | `''` | The memory's id; or name it by namespace and memory_key. |
-| `namespace` | `str` | `''` | The namespace the op reads or writes. |
-| `memory_key` | `str` | `''` |  |
+| `namespace` | `str` | `''` | The namespace that holds memory_key; read only with a key. |
+| `memory_key` | `str` | `''` | The memory's key, with namespace; or name it by memory_id. |
 | `agent` | `str` | `''` | Narrows a key to one writer's agent; '*' or empty matches any writer. |
-| `user_id` | `str` | `''` | Narrow a key live under several writers; '' or '-' matches any. |
-| `session_id` | `str` | `''` | The session or conversation the row belongs to; `'-'` for none. |
+| `user_id` | `str` | `''` | Narrows a key to this user's rows; '' or '-' matches any. |
+| `session_id` | `str` | `''` | Narrows a key to this session's rows; '' or '-' matches any. |
 | `undo` | `bool` | `False` | True restores the scope the last apply-everywhere removed. |
 | `if_match_sha256` | `str` | `''` | The content hash from the read; a changed memory answers 409. |
 
@@ -180,15 +180,16 @@ Make a memory kept for one session, branch or person apply everywhere, as a new 
 | --- | --- | --- |
 | `applied` | `bool` | True when a new version was written. |
 | `reason` | `Literal['', 'not_found', 'not_scoped', 'nothing_to_undo', 'history_behind']` | Why nothing was written: `not_found` (no live row the caller can write), `not_scoped` (it applies everywhere already), `nothing_to_undo` (its last change was not an apply everywhere) or `history_behind` (its history is not caught up… |
-| `memory_id` | `str` |  |
-| `memory_key` | `str` |  |
-| `namespace` | `str` | The namespace the op reads or writes. |
-| `scope_before` | `str` | Where the memory applied before and after (`fact_scope`); '' when not found. |
-| `scope_after` | `str` |  |
-| `new_version` | `int \| None` | The written version and its content hash; unset when nothing was written. |
-| `content_sha256` | `str` |  |
-| `conflict_verdict` | `str \| None` | The conflict verdict of the written version and the row it duplicates, as memory.update_by_id answers them; None when nothing was written. |
-| `duplicate_of` | `str \| None` |  |
+| `memory_id` | `str` | The memory's id; '' when not found. |
+| `memory_key` | `str` | The memory's key; '' when not found. |
+| `namespace` | `str` | The namespace that holds the memory; '' when not found. |
+| `scope_before` | `str` | Where the memory applied before the call (`fact_scope`); '' when not found. |
+| `scope_after` | `str` | Where it applies after the call; the same as `scope_before` when nothing was written. |
+| `fact_branch` | `str` | The branch of the branch scope the call removed or restored, or of the one the memory keeps when nothing was written; '' for any other scope. |
+| `new_version` | `int \| None` | The written version; None when nothing was written. |
+| `content_sha256` | `str` | The SHA-256 of the written version's value; '' when nothing was written. |
+| `conflict_verdict` | `str \| None` | The conflict verdict of the written version, as memory.update_by_id answers it; None when nothing was written. |
+| `duplicate_of` | `str \| None` | The memory_id of the row the written version restates, '' for none; None when nothing was written. |
 
 ## `memory.ask`
 

@@ -288,8 +288,9 @@ work. `memory.search`, `memory.get` and `memory.list` serve it on any line, with
 `fact_scope` (`session`, `branch` or `person`), `fact_branch` on a branch memory, and
 `fact_scope_label`, the label a line prints: `(this session only)` on the request's own
 session line, `(applies to: session of 12 Dec)` for another session's, `(branch feat/x
-only)`, `(applies to you)` or `(applies to dana)`. `memory.list` takes `applies`
-(`session`, `branch` or `person`) to list one scope's memories.
+only)`, `(applies to you)` or `(applies to dana)`, its writer (`(applies to one person)`
+when a search could not read the writer). `memory.list` takes `applies` (`session`,
+`branch` or `person`) to list one scope's memories.
 
 The automatic surfaces (the startup primer and `context.pack`, `memory.for_file`, the
 memory stack and `loom_search`) serve a scoped memory only on its line: the session

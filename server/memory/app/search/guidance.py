@@ -228,9 +228,11 @@ async def _no_marks() -> dict[int, Mark]:
 
 def attach_stage(hit: _MemorySearchHit, row: dict[str, Any]) -> None:
     """Set the hit's `said_by`, `stage` and scope (`fact_scope`, `fact_branch`) from the
-    head read (`row`), or, when no head was read, from the tags the hit's leg read.
-    Without a head the pin and the attestation are unknown, so an attested or pinned
-    assistant-only row reads undecided for that read."""
+    head read (`row`), or, when no head was read, from the tags the hit's leg read, and
+    the head's writer (`_row_actor`). Without a head the pin and the attestation are
+    unknown, so an attested or pinned assistant-only row reads undecided for that read."""
+    if "actor" in row:
+        hit._row_actor = str(row["actor"] or "")
     tags = row["tags"] if "tags" in row else hit._row_tags
     if tags is None:
         return

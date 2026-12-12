@@ -2688,28 +2688,33 @@ person. Tags match as stored, case-sensitively.
   memory stack and `loom_search` serve a scoped memory only on its line
   (`fact_scope.in_line`). Where a surface reads rows itself the predicate is in the
   statement, before the limit: `in_line_sql` in `list_by_namespace(line=)` (a pack's
-  startup listing and another namespace's pins) and in the stack's pinned and recent
+  startup listing and another namespace's pins), in `memory.for_file`'s reads of the
+  caller's, their other and the taken-up namespaces, and in the stack's pinned and recent
   reads. Over search hits it runs in Python (`serve_line.drop_out_of_line`): a pack asks
   the search for five hits more (`OUT_OF_LINE_SLACK`) and cuts back to `top_k`, so the
   hits it drops do not leave the section short; `loom_search` drops them unless the call
   sets `include_scoped`. The code plane's lessons and the profile digest leave out every
   scoped row (`SCOPED_SQL`). `in_line` and `in_line_sql` are twins checked on the same
   rows (`tests/unit/test_fact_scope.py`).
-- **Fail closed.** A hit whose row tags were not read is left out, never served for want
-  of them, and the answer notes `fact_scope_unverified` as partial.
+- **Fail closed.** A hit whose row tags were not read (`_row_tags`, which a search leg or
+  the `include_tags` point read stamps) is left out, never served for want of them, and
+  the answer notes `fact_scope_unverified` as partial.
 - **Explicit reads.** `memory.search`, `memory.get`, `memory.list` and `loom_search` with
   `include_scoped` serve every row with `fact_scope`, `fact_branch` and
   `fact_scope_label` (`served_label.scope_label`, computed where the line is known:
-  `serve_line.mark_hits` on search hits, `person_label` on a person row, whose owner only
-  the server can tell). The wire leaves the three fields out on a row that applies
-  everywhere. A printed line carries one label: out of date wins, then the scope, then
-  undecided. `memory.list` takes `applies` (`fact_scope.applies_sql`, positive
-  `has` terms the `tags_skip` index can use) in its list and count reads.
+  `serve_line.mark_hits` on search hits, naming another person's row by the writer its
+  head read gave, `person_label` on a person row, whose owner only the server can tell).
+  The wire leaves the three fields out on a row that applies everywhere. A printed line
+  carries one label: out of date wins, then the scope, then undecided. `memory.list`
+  takes `applies` (`fact_scope.applies_sql`, positive `has` terms the `tags_skip` index
+  can use) in its list and count reads.
 - **Apply everywhere.** `memory.apply_everywhere` (`server/memory/app/apply_everywhere.py`)
   is a Revise: it writes a new version without the scope tags through
   `update.revise_fetched_row`, the revision path `memory.update_by_id` takes (the
   `if_match_sha256` check, the lock, the expiry, the conflict check, the blacklist, the
-  review rule, the audit row), and keeps the provenance tags (`fact_scope.kept_tags`).
+  review rule, the audit row), conditional on the head it read (`if_match_sha256`
+  defaults to that head's hash), and keeps the row's `char_limit` and its provenance tags
+  (`fact_scope.kept_tags`).
   `undo` reads the two newest versions and writes the older one's tags back only while
   they differ in scope tags alone. A row named by id is found through
   `namespace_for_id` with the writer role and by key through `row_reach`; a row the

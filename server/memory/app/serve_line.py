@@ -52,10 +52,12 @@ def _get(hit: Any, name: str) -> Any:
 
 
 def _stored_row(hit: Any) -> tuple[Sequence[str] | None, str] | None:
-    """(tags, session id) of the memory row a hit serves, tags None when its leg read
-    none; None for a hit that serves no memory row a scope can hold: a chunk, a digest or
-    another derived hit, and a shared copy (`loom.shared` holds no tags). A listed row
-    (`row`) and a memory.for_file row (a dict) carry their own."""
+    """(tags, session id) of the memory row a hit serves, tags None when no read stamped
+    them (`_row_tags`: a leg, or the `include_tags` point read); None for a hit that serves
+    no memory row a scope can hold: a chunk, a digest or another derived hit, and a shared
+    copy (`loom.shared` holds no tags). A listed row (`row`) and a memory.for_file row (a
+    dict) carry their own. A search hit's wire `tags` are never read: a failed point read
+    leaves them [], which would serve the row as unscoped."""
     if isinstance(hit, Mapping):
         return hit.get("tags"), str(hit.get("session_id") or "")
     row = getattr(hit, "row", None)
@@ -63,10 +65,9 @@ def _stored_row(hit: Any) -> tuple[Sequence[str] | None, str] | None:
         return row.tags, row.session_id
     if not tagged_row_hit(hit) or is_shared_row(hit) or getattr(hit, "governed", None):
         return None
-    tags = getattr(hit, "_row_tags", None)
     identity = getattr(hit, "_row_identity", None)
     return (
-        tags if tags is not None else getattr(hit, "tags", None),
+        getattr(hit, "_row_tags", None),
         identity[2] if identity else str(getattr(hit, "session_id", "") or ""),
     )
 
@@ -143,13 +144,14 @@ def _written(created_at: str) -> str:
 def mark_hits(hits: Sequence[_MemorySearchHit], line: ServeLine) -> None:
     """Set the scope label each scoped search hit prints (`fact_scope_label`), on `line`.
     The transports print hits as dicts, so the label is computed here, where the line is
-    known. Reads nothing."""
+    known. Reads nothing: another person's row is named by the writer its head read gave
+    (`_row_actor`), and reads `(applies to one person)` when no head was read."""
     for hit in hits:
         if hit.fact_scope == "everywhere":
             continue
         tags = hit._row_tags if hit._row_tags is not None else hit.tags or []
         if hit.fact_scope == "person":
-            hit.fact_scope_label = _owner_label(tags, hit.actor or "", line.person)
+            hit.fact_scope_label = _owner_label(tags, hit._row_actor or "", line.person)
             continue
         session = hit._row_identity[2] if hit._row_identity else hit.session_id
         hit.fact_scope_label = served_label.scope_label(

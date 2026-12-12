@@ -1386,6 +1386,7 @@ export function MemoryInspector({
     moreItems.map((i) => i.reason),
     menuId,
   );
+  const scopeText = detail?.found ? scopeBadge(detail) : "";
 
   return (
     <Dialog.Root
@@ -1433,7 +1434,7 @@ export function MemoryInspector({
               </Dialog.Title>
               <LifecycleBadge status={detail?.status} pinned={!!detail?.pinned} />
               {detail?.stage === "undecided" && <UndecidedBadge />}
-              {detail?.found && scopeBadge(detail) && <Badge size="sm" state="neutral" text={scopeBadge(detail)} />}
+              {scopeText && <Badge size="sm" state="neutral" text={scopeText} />}
               {detail?.status === "duplicate" && detail.canonical_key && (
                 <RedirectBadge canonicalKey={detail.canonical_key} onFollow={openMemory} />
               )}

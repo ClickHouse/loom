@@ -53,7 +53,9 @@ def store(monkeypatch: pytest.MonkeyPatch) -> MemoryStore:
     return store
 
 
-async def _seed(tags: list[str], *, agent: str = "claude-code", key: str = KEY) -> str:
+async def _seed(
+    tags: list[str], *, agent: str = "claude-code", key: str = KEY, char_limit: int | None = None
+) -> str:
     out = await write_mod.handle_memory_set(
         MemorySetInput(
             org=ORG,
@@ -63,6 +65,7 @@ async def _seed(tags: list[str], *, agent: str = "claude-code", key: str = KEY) 
             value="use port 8081 for now",
             tags=tags,
             classify=False,
+            char_limit=char_limit,
         )
     )
     return out.memory_id
@@ -122,6 +125,43 @@ async def test_undo(store: MemoryStore) -> None:
     # An undo of the undo has nothing to give back: its last change was no apply.
     again = await _apply(memory_id, undo=True)
     assert (again.applied, again.reason) == (False, "nothing_to_undo")
+
+
+async def test_apply_and_undo_keep_the_cap_and_name_the_branch(store: MemoryStore) -> None:
+    """Only the scope tags change: the row's char cap stays through an apply and an undo,
+    and both answers name the branch of the scope removed or restored."""
+    branch = ["scope:branch", "branch:feat/x", "repo:0123456789"]
+    memory_id = await _seed(branch, char_limit=200)
+    applied = await _apply(memory_id)
+    assert (applied.scope_before, applied.fact_branch) == ("branch", "feat/x")
+    assert _head(store)["char_limit"] == 200
+    undone = await _apply(memory_id, undo=True)
+    assert (undone.applied, undone.scope_after, undone.fact_branch) == (True, "branch", "feat/x")
+    head = _head(store)
+    assert (sorted(head["tags"]), head["char_limit"]) == (sorted(branch), 200)
+
+
+async def test_apply_holds_the_head_it_read(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An apply sent without `if_match_sha256` is conditional on the head it was decided
+    on: a revision of the value since then answers 409, and the new value stays."""
+    memory_id = await _seed(SCOPED)
+    resolve = ae._resolve
+
+    async def raced(input: MemoryApplyEverywhereInput) -> Any:
+        head = await resolve(input)
+        await update_mod.handle_memory_update_by_id(
+            MemoryUpdateByIdInput(org=ORG, memory_id=memory_id, value="use port 8082 for now")
+        )
+        return head
+
+    monkeypatch.setattr(ae, "_resolve", raced)
+    with pytest.raises(HTTPException) as e:
+        await _apply(memory_id)
+    assert (e.value.status_code, e.value.detail["code"]) == (409, "PRECONDITION_FAILED")
+    head = _head(store)
+    assert head["tags"] == SCOPED and "8082" in str(head["value"])
 
 
 async def test_undo_refuses_after_edit(store: MemoryStore) -> None:

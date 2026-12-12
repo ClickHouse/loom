@@ -78,7 +78,7 @@ def test_lineage_header_parse() -> None:
     assert parse_request_lineage(" Session-ABC ") == "session-abc"
     assert parse_request_lineage("cc:6f1c0c1e.1") == "cc:6f1c0c1e.1"
     assert parse_request_lineage("a" * 128) == "a" * 128
-    for other in (None, "", "a" * 129, "has space", "slash/no", "ümlaut"):
+    for other in (None, "", "-", "-abc", "a" * 129, "has space", "slash/no", "ümlaut"):
         assert parse_request_lineage(other) == ""
 
 

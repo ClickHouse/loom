@@ -25,7 +25,9 @@ from contextvars import ContextVar, Token
 from server.memory.domain.fact_scope import normalize_branch
 
 _REPO = re.compile(r"^repo:([0-9a-f]{10})$")
-_LINEAGE = re.compile(r"^[a-z0-9_.:-]{1,128}$")
+# A letter or digit first: `-`, the identity's "none", would put every session row
+# written under no session on the line.
+_LINEAGE = re.compile(r"^[a-z0-9][a-z0-9_.:-]{0,127}$")
 _CLIENTS = frozenset({"claude-code", "codex"})
 
 # One ContextVar each, so a reader of the repository alone never sees the client.
@@ -81,7 +83,7 @@ def current_request_client() -> str:
 
 def parse_request_lineage(value: object) -> str:
     """A session lineage id, trimmed and lowercased; "" when it does not fit
-    `[a-z0-9_.:-]{1,128}`."""
+    `[a-z0-9][a-z0-9_.:-]{0,127}`."""
     lineage = str(value or "").strip().lower()
     return lineage if _LINEAGE.match(lineage) else ""
 

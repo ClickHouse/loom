@@ -1379,6 +1379,17 @@ async def test_a_taken_up_hit_carries_the_speaker_and_stage_of_its_row(world: _W
     ]
 
 
+async def test_a_taken_up_person_row_is_labelled_with_its_writer(world: _World) -> None:
+    """Fails when a taken-up hit kept for one person carries no scope label, or a label
+    that does not name the writer its current row records."""
+    world.namespace("t1", ("theirs", 0.9))
+    world.heads[_id("t1", "theirs")]["tags"] = ["scope:person", "person:ffffffffffffffff"]
+    wire = (await _search()).model_dump()["taken_up_results"]
+    assert [(h["fact_scope"], h["fact_scope_label"]) for h in wire] == [
+        ("person", "(applies to ada@example.com)")
+    ]
+
+
 async def _taken_up_pack(world: _World, monkeypatch: pytest.MonkeyPatch, mode: str) -> Any:
     """context.pack's memories over the real search, whose home namespace has no hit."""
     from server.memory.api.models_context import ContextPackInput

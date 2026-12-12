@@ -657,7 +657,7 @@ async def _list_by_score(
             evidence_count, recall_count, last_recalled_at,
             tags, entities, source_trace, sensitivity,
             verified_by, verified_sha256, content_sha256,
-            agent, user_id, session_id, redacted_at,
+            agent, user_id, session_id, actor, redacted_at,
             value_preview AS value,
             value_len > 2048 AS value_truncated
         FROM loom.memory FINAL

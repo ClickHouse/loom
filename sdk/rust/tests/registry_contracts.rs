@@ -2558,6 +2558,11 @@ fn memory_apply_everywhere() {
         "memory.apply_everywhere:scope_after"
     );
     assert_eq!(
+        encoded["fact_branch"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.apply_everywhere:fact_branch"
+    );
+    assert_eq!(
         encoded["new_version"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.apply_everywhere:new_version"

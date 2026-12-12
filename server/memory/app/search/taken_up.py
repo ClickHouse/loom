@@ -46,6 +46,7 @@ from server.memory.app.search.context import SearchContext
 from server.memory.app.search.guidance import _memory_evidence, attach_stage
 from server.memory.app.search.review_filter import head_passes
 from server.memory.app.search.scope import _retain_task_result
+from server.memory.app.serve_line import current_serve_line, mark_hits
 from server.memory.domain.search_sql import reads_whole_namespace
 from server.memory.store.reads import guidance_heads
 from server.memory.store.rows import IdentityKey
@@ -322,7 +323,7 @@ async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
     namespace with no answer `ROW_READ_RESERVE_S` before that end is cut and named, and
     the rest of the budget is the row read's. That one read of the current rows of the
     hits says which hit is still served and who wrote it; without it no taken-up hit is
-    answered."""
+    answered. Each answered hit carries its scope label, as a home hit does."""
     read: _Read | None = ctx.taken_up
     if read is None or read.task is None:
         return
@@ -363,6 +364,7 @@ async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
             log.warning("memory.search: the rows of the taken-up hits were not read: %r", e)
             degradations.partial("memory.search", "taken_up_rows_unread", e)
     output.taken_up_results = _answered(hits, output.results, rows)
+    mark_hits(output.taken_up_results, await current_serve_line(input.org, input.namespace))
     # Each namespace once, in the order read.
     output.namespaces_searched = list(dict.fromkeys([*output.namespaces_searched, *searched]))
     output.namespaces_skipped = [*output.namespaces_skipped, *read.skipped]

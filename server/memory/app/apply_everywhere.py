@@ -4,9 +4,10 @@ everywhere (Revise), and the undo that gives it back the scope the last one remo
 Both write a new version through memory.update_by_id's revision path, which checks
 `if_match_sha256`, the lock, the expiry, conflicts (a pinned everywhere memory the new
 version contradicts refuses it, 409 PINNED_CONFLICT), the blacklist and the namespace's
-review rule, and writes the hash-only audit row. The version drops the scope tags and keeps
-the provenance (`fact_scope.kept_tags`). An undo writes the previous version's tags back,
-only while the two newest versions differ in their scope tags alone.
+review rule, and writes the hash-only audit row. The write is conditional on the head the
+answer was decided on, and keeps the row's char cap. The version drops the scope tags and
+keeps the provenance (`fact_scope.kept_tags`). An undo writes the previous version's tags
+back, only while the two newest versions differ in their scope tags alone.
 """
 
 from __future__ import annotations
@@ -28,7 +29,12 @@ from server.memory.api.models_crud import (
 from server.memory.api.models_temporal import MemoryHistoryInput
 from server.memory.app.curation import handle_memory_history
 from server.memory.app.id_namespace import namespace_for_id
-from server.memory.app.update import ambiguous_key, live_rows_for_key, revise_fetched_row
+from server.memory.app.update import (
+    ambiguous_key,
+    live_rows_for_key,
+    revise_fetched_row,
+    revised_tags,
+)
 from server.memory.domain import fact_scope
 from server.memory.store.rows import MemoryRow
 from server.operations.base import Role
@@ -76,11 +82,6 @@ async def _resolve(input: MemoryApplyEverywhereInput) -> MemoryRow | None:
     )
 
 
-def _as_revised(tags: list[str]) -> list[str]:
-    """`tags` as a revision stores them (`update._revised_fields`), in order."""
-    return sorted(t.strip().lower() for t in tags if t.strip())
-
-
 async def _undo_tags(head: MemoryRow) -> list[str] | str:
     """The tags an undo writes back, or why there is no undo: the history's newest version
     is not the head yet (`history_behind`), or the head is not an apply everywhere of the
@@ -104,7 +105,8 @@ async def _undo_tags(head: MemoryRow) -> list[str] | str:
         before is None
         or fact_scope.is_scoped(newest.tags)
         or not fact_scope.is_scoped(before.tags)
-        or _as_revised(fact_scope.kept_tags(before.tags)) != _as_revised(newest.tags)
+        or sorted(revised_tags(fact_scope.kept_tags(before.tags)))
+        != sorted(revised_tags(newest.tags))
         or before.content_sha256 != newest.content_sha256
     ):
         return "nothing_to_undo"
@@ -116,13 +118,17 @@ def _written(
 ) -> MemoryApplyEverywhereOutput:
     if not out.updated:
         return MemoryApplyEverywhereOutput(applied=False, reason="not_found")
+    before, branch_before = fact_scope.wire_of(head.tags)
+    after, branch_after = fact_scope.wire_of(tags)
     return MemoryApplyEverywhereOutput(
         applied=True,
         memory_id=str(head.memory_id),
         memory_key=head.memory_key,
         namespace=head.namespace,
-        scope_before=fact_scope.fact_scope_of(head.tags),
-        scope_after=fact_scope.fact_scope_of(tags),
+        scope_before=before,
+        scope_after=after,
+        # one of the two is scoped: the scope removed or the one restored
+        fact_branch=branch_before or branch_after,
         new_version=out.new_version,
         content_sha256=out.content_sha256,
         conflict_verdict=out.conflict_verdict,
@@ -136,14 +142,16 @@ async def handle_memory_apply_everywhere(
     """Apply a scoped memory everywhere, or with `undo` restore the scope the last apply
     everywhere removed. `namespace` is read only with `memory_key` (MCP fills a default
     one into every call)."""
-    if input.memory_key if input.memory_id else not (input.namespace and input.memory_key):
+    by_id = bool(input.memory_id) and not input.memory_key
+    by_key = not input.memory_id and bool(input.namespace and input.memory_key)
+    if not (by_id or by_key):
         raise ValidationError(
             f"{_OP}: name the memory by memory_id, or by namespace and memory_key"
         )
     head = await _resolve(input)
     if head is None:
         return MemoryApplyEverywhereOutput(applied=False, reason="not_found")
-    scope = fact_scope.fact_scope_of(head.tags)
+    scope, branch = fact_scope.wire_of(head.tags)
     unchanged = MemoryApplyEverywhereOutput(
         applied=False,
         memory_id=str(head.memory_id),
@@ -151,20 +159,25 @@ async def handle_memory_apply_everywhere(
         namespace=head.namespace,
         scope_before=scope,
         scope_after=scope,
+        fact_branch=branch,
     )
     if input.undo:
         tags = await _undo_tags(head)
         if isinstance(tags, str):
             return unchanged.model_copy(update={"reason": tags})
-        # the head the history was read against: a change since answers 409
-        if_match = input.if_match_sha256 or served_content_sha256(head.value)
     elif fact_scope.is_scoped(head.tags):
-        tags, if_match = fact_scope.kept_tags(head.tags), input.if_match_sha256
+        tags = fact_scope.kept_tags(head.tags)
     else:
         return unchanged.model_copy(update={"reason": "not_scoped"})
     out = await revise_fetched_row(
         MemoryUpdateByIdInput(
-            org=input.org, memory_id=str(head.memory_id), tags=tags, if_match_sha256=if_match
+            org=input.org,
+            memory_id=str(head.memory_id),
+            tags=tags,
+            # The head the answer was decided on: the revision runs under the key's write
+            # lock, and a change since answers 409.
+            if_match_sha256=input.if_match_sha256 or served_content_sha256(head.value),
+            char_limit=head.char_limit,  # None would drop the row's cap
         ),
         head,
         op=_OP,

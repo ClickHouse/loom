@@ -623,6 +623,10 @@ class _MemorySearchHit(BaseModel):
     # never on the wire: the code annotation reads that memory's links, and a `memory.get`
     # hint in `next` names them so it reads this row. None = not read.
     _row_identity: tuple[str, str, str] | None = None
+    # The stored memory's recorded writer as the head read gave it, private: another
+    # person's person-scoped row is labelled with its name (`serve_line.mark_hits`).
+    # None = no head was read.
+    _row_actor: str | None = None
     # Private, what `pg_validation` checks. The set chunk whose passage the hit shows.
     _row_chunk: ChunkRef | None = None
     # Private: the version of the stored row the hit's text came from, where that is not

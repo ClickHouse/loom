@@ -42533,6 +42533,8 @@ pub struct MemoryApplyEverywhereOutput {
     pub scope_before: String,
     #[serde(default = "default_memory_apply_everywhere_output_scope_after")]
     pub scope_after: String,
+    #[serde(default = "default_memory_apply_everywhere_output_fact_branch")]
+    pub fact_branch: String,
     #[serde(default = "default_memory_apply_everywhere_output_new_version")]
     pub new_version: Option<Integer>,
     #[serde(default = "default_memory_apply_everywhere_output_content_sha256")]
@@ -87213,6 +87215,9 @@ fn default_memory_apply_everywhere_output_scope_before() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_apply_everywhere_output_scope_after() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_apply_everywhere_output_fact_branch() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_apply_everywhere_output_new_version() -> Option<Integer> {

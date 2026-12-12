@@ -18078,6 +18078,7 @@ class MemoryApplyEverywhereOutput(TypedDict, total=False):
     namespace: NotRequired[str]
     scope_before: NotRequired[str]
     scope_after: NotRequired[str]
+    fact_branch: NotRequired[str]
     new_version: NotRequired[Optional[int]]
     content_sha256: NotRequired[str]
     conflict_verdict: NotRequired[Optional[str]]

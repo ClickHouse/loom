@@ -30,7 +30,7 @@ APPLIED = {
 
 
 def _row(key: str, **more: Any) -> dict[str, Any]:
-    """A listed row or a search hit: neither carries the memory's id."""
+    """A listed row: it carries its value and content hash, not the memory's id."""
     return {
         "memory_key": key,
         "agent": "claude-code",
@@ -38,6 +38,20 @@ def _row(key: str, **more: Any) -> dict[str, Any]:
         "session_id": "s1",
         "value": f"the text of {key}",
         "content_sha256": HASH,
+        "fact_scope": "session",
+        **more,
+    }
+
+
+def _hit(key: str, similarity: float, **more: Any) -> dict[str, Any]:
+    """A search hit: an excerpt and a similarity, with no value, hash or id."""
+    return {
+        "memory_key": key,
+        "agent": "claude-code",
+        "user_id": "-",
+        "session_id": "s1",
+        "content_excerpt": f"the text of {key}",
+        "similarity": similarity,
         "fact_scope": "session",
         **more,
     }
@@ -117,6 +131,27 @@ def test_one_match_applies(
     assert "memory.search" not in wire.sent
 
 
+def test_one_search_hit_applies(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A search hit carries no hash: the op holds the head it read. The branch the answer
+    names is printed."""
+    answer = {**APPLIED, "memory_key": "port_branch", "scope_before": "branch"}
+    wire = _wired(
+        monkeypatch,
+        tmp_path,
+        _Wire(
+            memory_list={"entries": []},
+            memory_search={"results": [_hit("port_branch", 0.8, fact_scope="branch")]},
+            memory_apply_everywhere={**answer, "fact_branch": "feat/x"},
+        ),
+    )
+    code, out = _run(capsys, "the port", "--namespace", "team")
+    assert code == 0
+    assert out.startswith("Applies everywhere now: port_branch (was branch feat/x only).")
+    assert wire.sent["memory.apply_everywhere"][0]["if_match_sha256"] == ""
+
+
 def test_exact_key_wins_over_other_matches(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -166,11 +201,11 @@ def test_several_list_exit_2(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     hits = [
-        _row("port_now", similarity=0.8),
-        _row("port_branch", similarity=0.7, fact_scope="branch", fact_branch="feat/x"),
+        _hit("port_now", 0.8),
+        _hit("port_branch", 0.7, fact_scope="branch", fact_branch="feat/x"),
         # Neither an everywhere hit nor a distant one is a candidate.
-        _row("port_rule", similarity=0.9, fact_scope="everywhere"),
-        _row("far", similarity=0.2),
+        _hit("port_rule", 0.9, fact_scope="everywhere"),
+        _hit("far", 0.2),
     ]
     wire = _wired(
         monkeypatch,
@@ -332,6 +367,16 @@ def test_ambiguous_key_lists_exit_2(
             {**APPLIED, "scope_after": "branch", "scope_before": "everywhere"},
             0,
             "Back to one branch only: test_policy_this_session.",
+        ),
+        (
+            {
+                **APPLIED,
+                "scope_after": "branch",
+                "scope_before": "everywhere",
+                "fact_branch": "feat/x",
+            },
+            0,
+            "Back to branch feat/x only: test_policy_this_session.",
         ),
         (
             {"applied": False, "reason": "nothing_to_undo", "memory_key": "k"},

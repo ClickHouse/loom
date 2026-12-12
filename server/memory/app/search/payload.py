@@ -18,6 +18,7 @@ from server.memory.app.read_receipts import note_memory, note_row
 from server.memory.app.search.request import apply_explain_default
 from server.memory.app.search.tiers import _reader_user_id
 from server.memory.app.search_tag_filter import read_row_tags as _read_row_tags
+from server.memory.app.search_tag_filter import stamp_row_tags
 from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT
 from server.memory.domain.decision_schema import is_whole_row
 from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt
@@ -226,11 +227,13 @@ async def _fill_hit_tags(
     or anchor row (dense, lexical, key-match, anchor, digest descent, tiers) selects the
     row's tags and stamps them on the hit (`_row_tags`). A fact hit without them, a row on
     a page parked without its tags, is point-read here in one statement over the served
-    keys only, and chunk / digest / derived hits read as []. Off (the default) this
-    touches nothing, so a client that never asked sees its payload unchanged. Fail-open:
-    a failed read leaves [] on the gaps rather than failing the search; `work["tags_unread"]`
-    counts the fact hits whose tags were not read (a failed read, or a key it missed);
-    a parked page, which reports no work, passes no `work`."""
+    keys only, and stamped when the read finds its key; chunk / digest / derived hits read
+    as []. Off (the default) this touches nothing, so a client that never asked sees its
+    payload unchanged. Fail-open: a failed read leaves [] on the gaps rather than failing
+    the search, and stamps nothing, so a scope check still sees the tags as unread
+    (`serve_line.drop_out_of_line`); `work["tags_unread"]` counts the fact hits whose tags
+    were not read (a failed read, or a key it missed); a parked page, which reports no
+    work, passes no `work`."""
     if not bool(getattr(input, "include_tags", False)) or not hits:
         return 0
     # A hit whose leg read the row's tags (`_row_tags`) needs no
@@ -257,19 +260,21 @@ async def _fill_hit_tags(
             degradations.partial("memory.search", "tags_unread", e)
             log.warning("memory.search: include_tags read failed: %s", e)
             by_key = {}
+        unread = 0
+        for h in gaps:
+            ns = str(getattr(h, "namespace", "") or input.namespace)
+            got = by_key.get((ns, str(h.memory_key)))
+            if got is None:
+                unread += 1
+            else:
+                stamp_row_tags(h, got)
         if work is not None:
-            work["tags_unread"] = sum(
-                (str(getattr(h, "namespace", "") or input.namespace), str(h.memory_key))
-                not in by_key
-                for h in gaps
-            )
+            work["tags_unread"] = unread
     filled = 0
     for h in hits:
         if getattr(h, "tags", None) is not None:
             continue
-        ns = str(getattr(h, "namespace", "") or input.namespace)
-        stamped = getattr(h, "_row_tags", None)
-        got = list(stamped) if stamped is not None else by_key.get((ns, str(h.memory_key)))
+        got = getattr(h, "_row_tags", None)
         try:
             h.tags = list(got) if got else []
         except Exception:  # noqa: BLE001 — only a foreign hit type refuses the field

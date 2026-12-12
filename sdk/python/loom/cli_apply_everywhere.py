@@ -82,7 +82,9 @@ def _scope_words(scope: object, branch: object = "") -> str:
 
 
 def _row_line(row: dict[str, Any]) -> str:
-    value = row.get("value")
+    """A candidate as the list prints it: a listed row carries its value, a search hit its
+    excerpt."""
+    value = row.get("value", row.get("content_excerpt"))
     text = value if isinstance(value, str) else json.dumps(value, default=str)
     return "  ".join(
         (
@@ -164,11 +166,12 @@ def _refused(e: PreconditionFailed, key: str) -> tuple[int, list[str]]:
     return 1, [f"{key} was not changed: {detail.get('message') or e}"]
 
 
-def _answered(answer: dict[str, Any], args: argparse.Namespace, key: str, branch: str) -> list[str]:
+def _answered(answer: dict[str, Any], args: argparse.Namespace, key: str) -> list[str]:
     """The line the op's answer prints."""
     key = _line(answer.get("memory_key") or key)
     namespace = answer.get("namespace") or args.namespace
     reason = answer.get("reason")
+    branch = answer.get("fact_branch") or ""
     if answer.get("applied") and args.undo:
         return [f"Back to {_scope_words(answer.get('scope_after'), branch)}: {key}."]
     if answer.get("applied"):
@@ -198,7 +201,7 @@ async def _run(args: argparse.Namespace, base_url: str | None) -> int:
     args.namespace = args.namespace or ""
     async with _session(args, base_url) as agent:
         body: dict[str, Any] = {"org": agent.org, "undo": bool(args.undo)}
-        key, branch = target, ""
+        key = target
         if _is_id(target):
             body["memory_id"] = target
         elif args.undo:
@@ -218,10 +221,11 @@ async def _run(args: argparse.Namespace, base_url: str | None) -> int:
                 return 2
             # A listed row and a search hit carry no id: the op finds the row by its key.
             row = rows[0]
-            key, branch = str(row["memory_key"]), str(row.get("fact_branch") or "")
+            key = str(row["memory_key"])
             body |= {"namespace": args.namespace, "memory_key": key}
             if len(rows) == 1:
-                # Its writer, and the hash the listing read: a change since answers 409.
+                # Its writer, and the hash a listed row carries (a search hit carries none:
+                # the op holds the head it read). A change since answers 409.
                 body |= {
                     "agent": row.get("agent", ""),
                     "user_id": row.get("user_id", ""),
@@ -242,11 +246,7 @@ async def _run(args: argparse.Namespace, base_url: str | None) -> int:
             status, lines = _refused(e, _line(key))
             print("\n".join(lines))
             return status
-    print(
-        json.dumps(answer, indent=2)
-        if args.json
-        else "\n".join(_answered(answer, args, key, branch))
-    )
+    print(json.dumps(answer, indent=2) if args.json else "\n".join(_answered(answer, args, key)))
     found = answer.get("applied") or answer.get("reason") == "not_scoped"
     return 0 if found else 1
 
