@@ -526,8 +526,8 @@ the names whose definitions differ with their state, and records an allow.
 A case can have stages that a run makes only when asked. `run --stage NAME` adds one
 after the case's own stages, and the flag may be repeated: a name given twice runs
 once. `run --help` lists each case's opt-in stages under the case. The default case has
-`stewardship`, `skill`, `required-suite` and `review-policy`, and the cases `two-source`
-and `dispute` have none.
+`use-guidance`, `stewardship`, `skill`, `required-suite` and `review-policy`, and the
+cases `two-source` and `dispute` have none.
 
 ```sh
 python sdk/python/examples/knowledge_factory.py run --stage stewardship \
@@ -553,6 +553,157 @@ not refused for an op that only an opt-in stage calls.
 The result lists the selected stages in `stages_selected`, in run order, and holds one
 entry of `stages` for each, after the case's own. The coverage entry of a selected
 stage reads exercised. In a run without the flag its `needs` names the flag.
+
+### Use guidance
+
+`--stage use-guidance` reads the
+[use guidance](../features/memory/history-and-provenance.md#using-retrieved-guidance)
+on what the reader's searches serve, and shows a person's review changing a note's
+step. Every search hit of a stored memory row carries `use_guidance`: a `next_step`,
+the `reasons` for it and the facts they were decided from. The server decides each from
+stored facts, with no model call. The fixture's `stage-use-guidance/note.json` holds
+the note the stage writes and reviews, under the key `note/report-timezone`, which no
+other stage writes.
+
+```sh
+python sdk/python/examples/knowledge_factory.py run --stage use-guidance \
+  --result kf-result.json
+```
+
+A reading is one pair of reads by the reporter for one query: the `memory.search` of
+the default loop, and `search.query` with `top_k: 10`, `namespace_scope: "this"`,
+`recipe: "fast"` and `explain: true`. With `explain` the memory section of
+`search.query` holds back no hit, so the two reads are compared key by key. The hits of
+`search.query` are its `memory.results`.
+
+1. The curator, a service account, writes the note with `memory.set` and
+   `if_match_sha256: "absent"`, with no `proposed` field, no source and no memory type.
+   The answer must read `status: "active"`. A reading of the note's own sentence must
+   serve the key on both reads with `next_step: "validate_lead"`, the reason
+   `no_attestation` and `review: "none"`.
+2. The curator reads the note with `memory.get` and sends `memory.verify` with the
+   team namespace, the key, the agent the note is stored under and, as
+   `if_match_sha256`, the hash that read served. The answer must read `found: true`,
+   `changed: true` and `verification: "process"`, with a `verified_by` that begins
+   `process:` and the `content_sha256` of the write. A reading then serves
+   `validate_lead` with the reason `process_review_current` and `review: "process"`: a
+   service account's review leaves the note a lead.
+3. The reviewer, a person, reads the note and sends `memory.verify` the same way, with
+   the hash of its own read. The answer must read `verification: "human"`, with a
+   `verified_by` that begins `human:` and the same `content_sha256`: a review changes no
+   text. A reading then serves `follow_if_applicable` with the reason
+   `human_review_current` and `review: "human"`.
+4. A reading of the loop's question. Every hit of both reads must be a stored row, with
+   a `source` of `fact` or `anchor`, and carry `use_guidance` with one of the six steps
+   and at least one reason. A key both reads return must carry the same `use_guidance`
+   object on both.
+5. Both reads must return the corrected definition as a governed hit that carries
+   guidance, the same on both. The stage prints that guidance as served.
+6. The scripted reader says what it does with each hit of the question: the governed
+   definition is `published_definition`, any other hit whose step is
+   `follow_if_applicable` is `followed`, and every other hit is `lead`. Its reply is
+   built from the first two kinds and lists the leads apart. The reply is a value of the
+   result: no call writes it.
+
+The server names the attester of a review from the token, so the stage sends no actor.
+The guidance of a hit is read under a short budget, and a hit can be served from the
+search document of the version before a review, so a reading is repeated for up to 10 s
+until both reads show the step, the reason and the review. The stage prints four lines:
+
+```text
+  use-guidance: note after its write: validate_lead (no_attestation)
+  use-guidance: note after a service account's review: validate_lead (process_review_current)
+  use-guidance: note after a person's review: follow_if_applicable (human_review_current)
+  use-guidance: definition/active-account as served: validate_lead (required_evidence_unknown, review_unknown, freshness_unknown)
+```
+
+What a host does with a hit follows its `next_step`
+([using retrieved guidance](../features/memory/history-and-provenance.md#using-retrieved-guidance)):
+
+| `next_step`            | What a host does with the hit                                               |
+| ---------------------- | --------------------------------------------------------------------------- |
+| `inspect_only`         | Reads it to diagnose, and does not act on it                                |
+| `clarify_dispute`      | Asks which of the definitions that disagree applies before it uses either   |
+| `recheck_source`       | Checks the source or the code the row describes before it relies on the row |
+| `obtain_review`        | Asks for a review: one is pending, or the row's review covers other text    |
+| `validate_lead`        | Treats it as a lead, and confirms it before it acts on it                   |
+| `follow_if_applicable` | Follows it where it applies to the task: a person attested its current text |
+
+The stage asserts no step for the definition. A governed hit is served from the
+definition's published copy, and its step is the server's to decide from other facts
+than a review. The reader uses the definition as published and says so in `used_as`.
+
+The stage reviews a note of its own. The team note of the default loop was accepted
+from a proposal, and an accepted proposal carries the review of the person who accepted
+it, so that note has no unreviewed reading. It is among the question's hits like any
+other row, and the stage asserts nothing for it.
+
+Its entry of `stages` holds:
+
+| Field        | Holds                                                                                                                                                                                                                         |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `note`       | `key`, and `readings`, one after the write and one after each review: `after` (`write`, `process_review` or `person_review`), `next_step`, `reason`, the reason the reading is checked for, `review`, and `reasons` as served |
+| `hits`       | One row per key the question's reading returned: `key`, `governed`, `next_step`, `reasons`, `review`, `used_as`, and `reads`, the reads that returned it                                                                      |
+| `definition` | `key`, `next_step`, `reasons` and `review` of the corrected definition's hit                                                                                                                                                  |
+| `reply`      | `built_from`, the keys the reader's reply rests on, and `leads`, the keys it lists apart                                                                                                                                      |
+
+```json
+"note": {
+  "key": "note/report-timezone",
+  "readings": [
+    { "after": "write", "next_step": "validate_lead", "reason": "no_attestation", "review": "none", "reasons": ["no_attestation", "source_asserted", "dispute_unknown"] },
+    { "after": "process_review", "next_step": "validate_lead", "reason": "process_review_current", "review": "process", "reasons": ["process_review_current", "source_asserted", "dispute_unknown"] },
+    { "after": "person_review", "next_step": "follow_if_applicable", "reason": "human_review_current", "review": "human", "reasons": ["human_review_current", "source_asserted", "dispute_unknown"] }
+  ]
+},
+"definition": { "key": "definition/active-account", "next_step": "validate_lead", "reasons": ["required_evidence_unknown", "review_unknown", "freshness_unknown"], "review": "unknown" },
+"reply": { "built_from": ["definition/active-account", "note/column-names", "note/report-timezone"], "leads": [] }
+```
+
+`hits`, `reply`, the `reasons` of a reading and the definition's guidance follow what
+the namespace holds, so the fixture's `stage-use-guidance/expected.json` compares each
+reading's `next_step`, `reason` and `review` and none of those.
+
+The stage fails on a note that is not stored active, which also ends it; on a reading
+that does not show its step, reason and review within the wait, with what each read
+served last in the check's detail; on a review whose answer names another kind of
+attester or another hash; on a hit that is no stored row, carries no guidance or names
+a step outside the six, with the read, the key and what was served in the detail; on a
+key whose guidance differs between the two reads; on a question whose reads do not
+return the governed definition; and on a reply built from a lead. A `memory.verify`
+answered 409 `PRECONDITION_FAILED` means that the note holds other text than the hash
+that was read. The stage fails there, because nothing else writes the note's key.
+
+The write and each review are sent once. One that gets no usable answer is settled by
+`memory.get`, from the row's `status`, `verification` and `verified_by`, and the stage
+fails when the read does not show it.
+
+`cleanup` is the one of the default case. The note and its two attestations are rows of
+the team namespace and are erased with it.
+
+`tests/unit/test_sdk_example_knowledge_factory_stage_use_guidance.py` runs the stage
+against a scripted server, and `tests/integration/test_sdk_example_knowledge_factory_stages.py`
+against a live one, where it also compares the result with the fixture's
+`stage-use-guidance/expected.json` and sends the two reads from thirty readers while the
+note is reviewed.
+
+On each surface:
+
+| Operation                                                                                              | MCP                                               | SDK                               | CLI                       | Dashboard                       |
+| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------- | --------------------------------- | ------------------------- | ------------------------------- |
+| `memory.search` with `query`, `namespace_scope`, `search_mode`, `rerank`, `bodies`, `retrieval_budget` | none: an agent searches memory with `loom_search` | `agent.client.memory.search(...)` | `loom memory-search`      | Memories (`/memories`)          |
+| `search.query` with `query`, `top_k`, `namespace_scope`, `recipe`, `explain`                           | `loom_search`                                     | `agent.client.search.query(...)`  | `loom call search.query`  | none: no page sends this search |
+| `memory.verify` with `namespace`, `memory_key`, `agent`, `if_match_sha256`                             | `loom_op`                                         | `agent.client.memory.verify(...)` | `loom call memory.verify` | Memories (`/memories`)          |
+| `memory.set` with `memory_key`, `value`, `if_match_sha256`                                             | `loom_op`                                         | `agent.client.memory.set(...)`    | `loom call memory.set`    | Memories (`/memories`)          |
+| `memory.get` with `memory_key`                                                                         | `loom_op`                                         | `agent.client.memory.get(...)`    | `loom call memory.get`    | Memories (`/memories`)          |
+
+The example makes these calls over HTTP with the Python SDK's `call_with_meta`. Both
+searches serve the hit field `use_guidance`. Over MCP an agent's search is `loom_search`,
+which is `search.query` and carries the same guidance on its memory hits; `memory.search`
+is not served there, and `memory.verify`, `memory.set` and `memory.get` are reached by
+name through `loom_op`. From the command line `loom memory-search` prints a memory
+search with each hit's guidance. In the dashboard a search result shows its guidance
+label, and a memory's detail has the control that verifies it.
 
 ### Stewardship
 
