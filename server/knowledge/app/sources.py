@@ -488,16 +488,22 @@ def _answered_include(src: KnowledgeSource) -> list[str]:
 
 
 def _sync(src: KnowledgeSource, state: dict[str, str] | None) -> KnowledgeSourceSync:
-    """The sync state the namespace's readers are shown. A token narrowed below the
-    namespace reads the held files' addresses, suites and hashes, never a state or a
-    count, as in the refusal of a write a suite holds."""
-    shown = domain.sync_shown(src, (state or {}).get("detail", ""))
-    if shown.get("checks_held") and request_narrowed():
-        withheld = {"state", "passed", "failed", "unavailable"}
-        shown["checks_held"] = [
-            {k: v for k, v in entry.items() if k not in withheld} for entry in shown["checks_held"]
-        ]
-    return KnowledgeSourceSync(**shown)
+    """The sync state the namespace's readers are shown, the held files as
+    `_held_as_read` serves them."""
+    return KnowledgeSourceSync(
+        **_held_as_read(domain.sync_shown(src, (state or {}).get("detail", "")))
+    )
+
+
+def _held_as_read(shown: dict[str, Any]) -> dict[str, Any]:
+    """`shown`, a sync block's fields, with its held files as the request may read them.
+    A token narrowed below the namespace reads their addresses, suites and hashes, never
+    a state or a count, as in the refusal of a write a suite holds."""
+    if not shown.get("checks_held") or not request_narrowed():
+        return shown
+    withheld = {"state", "passed", "failed", "unavailable"}
+    held = [{k: v for k, v in entry.items() if k not in withheld} for entry in shown["checks_held"]]
+    return {**shown, "checks_held": held}
 
 
 def _access_rule(
@@ -586,10 +592,13 @@ def _assigned_sync(
     src: KnowledgeSource, state: dict[str, str] | None, now: datetime
 ) -> KnowledgeSourceSync:
     """The sync block of a source assigned to a worker subject, shown to every reader of
-    the namespace: its turn's state holds counts and codes, never a document. `now` is
-    the one time a request compares every source with. A source whose copies are
-    withheld at `now` with their deletion still ahead answers `copies_withheld` 0, for
-    its caller to set to the copies the source holds."""
+    the namespace: its turn's state holds counts, codes and, for a put a required suite
+    holds, the copy's address, the hash of its text and the suite's name; never a
+    document's id, title, link or text. The held puts are listed as a synced source's
+    held files are (`domain.checks_held_shown`, `_held_as_read`). `now` is the one time
+    a request compares every source with. A source whose copies are withheld at `now`
+    with their deletion still ahead answers `copies_withheld` 0, for its caller to set
+    to the copies the source holds."""
     try:
         config, _items = decode_assigned_source(src)
     except AssignedSourceRefused:
@@ -614,7 +623,8 @@ def _assigned_sync(
     shown["copies_delete_at"] = times.delete_at.replace(microsecond=0).isoformat()
     shown["copies_withheld"] = 0 if times.withheld(now) else None
     shown["outside_bound"] = copy_bounds.outside_bound(shown["verified_gap_seconds"])
-    return KnowledgeSourceSync(**shown)
+    shown.update(domain.checks_held_shown(detail))
+    return KnowledgeSourceSync(**_held_as_read(shown))
 
 
 def _exclusions(

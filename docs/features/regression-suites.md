@@ -688,6 +688,7 @@ description or a permission change, a delete.
 | `knowledge.move`                             | 409 for the whole call when the suite of the namespace the documents go to holds one of them               |
 | `knowledge.ingest`                           | The job fails with the error code `checks_required`; `knowledge.ingest_status` has the sentence            |
 | A source's sync                              | The file is listed on the source's status until results exist ([knowledge](knowledge.md#syncing-a-source)) |
+| `knowledge.source.worker.put`                | 409; the worker counts the document failed and the source's status lists it until a later upload is stored |
 | A learning candidate promoted to knowledge   | 409 from `learnings.review`; the candidate stays pending                                                   |
 
 The refusal names the address in place of a key, and the hash is always served:
@@ -726,10 +727,14 @@ There are two ways through:
 Limits: a held revision is refused, not stored as a draft, so the caller keeps the text
 until results exist. A move is refused whole and names every held document. A source
 assigned to a worker counts a held document as failed in its turn, and its status lists
-no held file; the hash is in the refusal the worker's upload gets. The worker sends the
-document again when a listing names it: at the source's next full listing
-(`LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS`), or sooner where the source lists
-every document each turn or the document changes upstream.
+the document with its hash in `sync.checks_held`, as a synced source's held file is
+listed ([knowledge](knowledge.md#a-source-assigned-to-a-worker-subject)). The listed
+state and counts are those of the document's last held upload: recording results does
+not change them. The worker sends the document again when a listing names it: at the
+source's next full listing (`LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS`), at
+once after `knowledge.source.sync_now` with `full: true`, or sooner where the source
+lists every document each turn or the document changes upstream. The upload that is
+stored removes the document from the list.
 
 What a required suite does not hold:
 
