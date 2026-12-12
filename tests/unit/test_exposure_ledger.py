@@ -1,17 +1,21 @@
 """The exposure ledger: one row per read, keyed on the token,
 carrying the returned keys and a query digest — never the text.
 
-Pure unit: the builder, the gate, the hit projection, the SQL shapes and the
-table shapes in the schema dump. No ClickHouse.
+Pure unit: the builder, the gate, the batch the rows are sent in, the hit projection,
+the SQL shapes and the table shapes in the schema dump. No ClickHouse.
 """
 
 from __future__ import annotations
 
+import asyncio
 import re
 from types import SimpleNamespace
+from typing import Any
 
 from server.auth.jwt import AuthInfo, mint_token, verify_token
+from server.memory.app import after_write
 from server.memory.app import exposure_ledger as led
+from tests.unit.clock_fake import ManualClock, idle_time
 from tests.unit.schema_ddl import column_names, ddl
 
 _SECRET = "unit-secret-unit-secret-unit-secret-32"
@@ -114,6 +118,81 @@ def test_record_builds_the_row_from_the_request_context(monkeypatch):
     assert row is not None
     assert row["actor"] == "sa:shop-bot" and row["request_id"] == "req-42"
     assert row["operation"] == "memory.ask"
+
+
+class _Inserts:
+    """A client that keeps each insert: its table, its rows and its settings."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, list[dict[str, Any]], dict[str, Any]]] = []
+
+    async def insert(self, table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
+        self.sent.append((table, rows, kw.get("settings") or {}))
+
+
+def test_the_reads_of_half_a_second_share_one_exposure_insert(monkeypatch):
+    """Fails when each read sends its own insert: ten reads 40 ms apart are one insert
+    of ten rows, a waited async insert sent after the answers."""
+    import server.core.ch as ch_mod
+    from server.settings import settings
+
+    ch = _Inserts()
+    monkeypatch.setattr(settings, "memory_exposure_ledger_enabled", True)
+    monkeypatch.setattr(ch_mod, "get_client", lambda: ch)
+
+    async def reads() -> None:
+        for n in range(10):
+            led.record_exposure(operation="memory.get", org="o", namespace="n", keys=[f"k{n}"])
+            await asyncio.sleep(0.04)
+        await after_write.drain()
+
+    # On a manual clock the ten reads are inside one interval however slow the host.
+    with asyncio.Runner() as runner, idle_time(runner.get_loop(), ManualClock()):
+        runner.run(reads())
+    [(table, rows, sent)] = ch.sent
+    assert table == led.TABLE
+    assert [row["returned_keys"] for row in rows] == [[f"k{n}"] for n in range(10)]
+    assert (sent["async_insert"], sent["wait_for_async_insert"]) == (1, 1)
+
+
+def test_receipts_and_exposure_rows_share_one_sender(monkeypatch):
+    """One sender per process sends both tables: the rows of one interval are one insert
+    a table, sent one after the other."""
+    import server.core.ch as ch_mod
+    from server.memory.app import read_receipts
+    from server.settings import settings
+
+    sent: list[tuple[str, int]] = []
+    out = 0
+
+    class _OneAtATime:
+        async def insert(self, table: str, rows: list[dict[str, Any]], **_kw: Any) -> None:
+            nonlocal out
+            out += 1
+            assert out == 1, "two inserts out at once"
+            await asyncio.sleep(0.01)
+            sent.append((table, len(rows)))
+            out -= 1
+
+    ch = _OneAtATime()
+
+    async def receipts(rows: list[dict[str, Any]]) -> None:
+        await ch.insert("loom.read_receipts", rows)
+
+    monkeypatch.setattr(settings, "memory_exposure_ledger_enabled", True)
+    monkeypatch.setattr(ch_mod, "get_client", lambda: ch)
+    monkeypatch.setattr(read_receipts.RECEIPTS, "insert", receipts)
+
+    async def reads() -> None:
+        for n in range(3):
+            led.record_exposure(operation="memory.get", org="o", namespace="n", keys=[f"k{n}"])
+            read_receipts.RECEIPTS.enqueue([{"item_key": f"k{n}"}])
+        assert after_write.pending() == 1
+        await after_write.drain()
+
+    with asyncio.Runner() as runner, idle_time(runner.get_loop(), ManualClock()):
+        runner.run(reads())
+    assert sorted(sent) == [("loom.memory_exposures", 3), ("loom.read_receipts", 3)]
 
 
 def test_jti_becomes_token_id():

@@ -170,6 +170,51 @@ def test_an_event_no_rule_names_is_queued_as_usual(
     assert ch.inserts == [] and [e.operation for e in queued] == ["memory.set"]
 
 
+def test_an_exposure_a_breadth_rule_counts_is_written_before_the_answer(
+    witness: tuple[_Recorder, list[AgentEvent]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read's exposure row is sent in the read batch after the answer, except one a
+    breadth rule counts: a waited insert in the request tail, so the caller's next call
+    is decided with it. A read no rule counts joins the batch."""
+    from server.identity.app import history_policy
+    from server.memory.app import exposure_ledger
+
+    ch, _ = witness
+    breadth = R.parse_rule(
+        {
+            "policy_id": "b",
+            "effect": "forbid",
+            "actions": ["memory.search"],
+            "condition": {
+                "op": "breadth_within",
+                "within": "1h",
+                "operation": ["memory.get"],
+                "cmp": "gt",
+                "value": 100,
+            },
+        }
+    )
+
+    async def _rules(org: str, ns: str, ch: Any = None) -> list[R.PolicyRule]:
+        return [breadth]
+
+    monkeypatch.setattr(history_policy, "rules_for", _rules)
+    monkeypatch.setattr(settings, "memory_exposure_ledger_enabled", True)
+
+    async def run() -> list[str]:
+        with in_request() as tail:
+            for op in ("memory.get", "memory.list"):
+                exposure_ledger.record_exposure(operation=op, org="o", namespace="n", keys=["k"])
+            await request_tail.settle(tail)
+        # The answer starts here: the batch has not sent yet.
+        return [row["operation"] for row in exposure_ledger.EXPOSURES.queued]
+
+    assert asyncio.run(run()) == ["memory.list"]
+    ((table, rows, sent),) = ch.inserts
+    assert table == exposure_ledger.TABLE and rows[0]["operation"] == "memory.get"
+    assert "ts" not in rows[0] and sent == async_insert_settings()
+
+
 def test_rule_windows_end_at_the_servers_now() -> None:
     ctx = R.CallContext(
         org="o", namespace="n", agent="a", user_id="u", session_id="s", operation="memory.delete"

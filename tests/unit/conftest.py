@@ -1596,13 +1596,14 @@ def _repair_walks_fresh() -> Iterator[None]:
 
 def _reset_deferred_ledgers() -> None:
     from server.core import namespace_write_marks
-    from server.memory.app import drops, graph_write_marks
+    from server.memory.app import drops, graph_write_marks, read_batch
     from server.memory.store import usage as memory_repo_usage
 
     memory_repo_usage._reset_for_tests()
     drops._reset_for_tests()
     namespace_write_marks._reset_for_tests()
     graph_write_marks._reset_for_tests()
+    read_batch._reset_for_tests()
 
 
 @pytest.fixture(autouse=True)
@@ -1623,9 +1624,9 @@ async def _tasks_left_as_found() -> Any:
     servers, the loop's own) are left alone.
 
     Each pass first empties the deferred ledgers (usage, drops, namespace and
-    graph write marks) and stops their timers and flusher: a flush left armed
-    would write into a later test's client and leave a deferred task that
-    `drain_task_sets` counts.
+    graph write marks, the read batch) and stops their timers and flusher: a
+    flush left armed would write into a later test's client and leave a
+    deferred task that `drain_task_sets` counts.
     """
     before = set(asyncio.all_tasks())
     yield

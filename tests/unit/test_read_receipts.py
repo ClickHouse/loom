@@ -15,7 +15,7 @@ import pytest
 
 from server.core import background, instances, request_work
 from server.core.diagnostics import private_work
-from server.memory.app import after_write, served_reads
+from server.memory.app import after_write, read_batch, served_reads
 from server.memory.app import read_receipts as rr
 from server.memory.domain.read_receipts import (
     DOCUMENT,
@@ -292,13 +292,15 @@ def written(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[list[dict[str, Any
     async def _insert(rows: list[dict[str, Any]], **_kw: Any) -> None:
         batches.append(rows)
 
-    monkeypatch.setattr(store, "insert", _insert)
+    monkeypatch.setattr(rr.RECEIPTS, "insert", _insert)
     monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": store.MIGRATION}])
     monkeypatch.setattr(settings, "read_receipts_enabled", True)
-    monkeypatch.setattr(rr, "_SEND_INTERVAL_S", 0)  # the sender sends at its next turn
+    monkeypatch.setattr(read_batch, "_SEND_INTERVAL_S", 0)  # the sender sends at its next turn
     rr._reset_for_tests()
+    read_batch._reset_for_tests()
     yield batches
     rr._reset_for_tests()
+    read_batch._reset_for_tests()
 
 
 def _run(handler: Any, input: Any = _INPUT) -> Any:
@@ -531,7 +533,7 @@ def test_a_scope_that_could_not_be_checked_writes_no_receipt(
     _scope_raises(monkeypatch, RuntimeError("the auth context is gone"))
     out = object()
     assert _run(_op(lambda: rr.note_document("n", "doc://a", revision=1), out)) is out
-    assert written == [] and (rr._raised, rr._queued) == (1, [])
+    assert written == [] and (rr._raised, rr.RECEIPTS.queued) == (1, [])
 
 
 @pytest.mark.parametrize("refusal", _unresolved_scopes())
@@ -547,7 +549,7 @@ def test_no_such_receipt_while_a_replica_cannot_erase_receipts(
     monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": store.MIGRATION - 1}])
     with caplog.at_level("WARNING", logger=rr.__name__):
         _run(_op(lambda: rr.note_document("n", "doc://a", revision=1)))
-    assert written == [] and (rr._unrecorded, rr._raised, rr._queued) == (1, 0, [])
+    assert written == [] and (rr._unrecorded, rr._raised, rr.RECEIPTS.queued) == (1, 0, [])
     assert _said(caplog, "read receipts") == [
         f"read receipts not written: a live replica is older than migration {store.MIGRATION} "
         "(answers not recorded since the process started: 1)"
@@ -690,8 +692,8 @@ def test_a_reader_string_utf8_cannot_hold_costs_no_answer_its_receipt(
                     value.encode("utf-8")  # the client encodes every string it sends
         written.append(rows)
 
-    monkeypatch.setattr(store, "insert", _encoding)
-    monkeypatch.setattr(rr, "_SEND_INTERVAL_S", 0.5)
+    monkeypatch.setattr(rr.RECEIPTS, "insert", _encoding)
+    monkeypatch.setattr(read_batch, "_SEND_INTERVAL_S", 0.5)
     to_transport: dict[str, str] = {}
     monkeypatch.setattr(genai, "request_identity", lambda: to_transport)
     lone = "\ud800"
@@ -717,7 +719,7 @@ def test_a_reader_string_utf8_cannot_hold_costs_no_answer_its_receipt(
     with asyncio.Runner() as runner, idle_time(runner.get_loop(), ManualClock()):
         runner.run(_go())
     [rows] = written
-    assert rr._failed == 0
+    assert rr.RECEIPTS.failed == 0
     reader = ("agent", "user_id", "session_id", "run_id")
     assert [[row[c] for c in reader] for row in rows] == [
         ["codex", "-", "-", "-"],
@@ -840,7 +842,7 @@ def test_no_receipt_while_a_live_replica_cannot_erase_it(
     assert not instances.every_live_replica_at(store.MIGRATION)
     _run(_op(_note_k))
     # the answer had a row to write: it is counted, and nothing is built or queued
-    assert written == [] and (rr._unrecorded, rr._queued) == (1, [])
+    assert written == [] and (rr._unrecorded, rr.RECEIPTS.queued) == (1, [])
 
 
 def _said(caplog: pytest.LogCaptureFixture, what: str) -> list[str]:
@@ -996,7 +998,7 @@ def test_a_cancelled_handler_writes_nothing(written: list[list[dict[str, Any]]])
         await after_write.drain()
 
     asyncio.run(_go())
-    assert written == [] and rr._queued == []
+    assert written == [] and rr.RECEIPTS.queued == []
 
 
 def test_a_failing_item_read_never_fails_the_answer(written: list[list[dict[str, Any]]]) -> None:
@@ -1027,12 +1029,12 @@ def test_a_failing_insert_leaves_the_read_answered(
     async def _down(_rows: list[dict[str, Any]], **_kw: Any) -> None:
         raise RuntimeError("store down")
 
-    monkeypatch.setattr(store, "insert", _down)
+    monkeypatch.setattr(rr.RECEIPTS, "insert", _down)
     out = object()
     assert _run(_op(_note_k, out)) is out
     # the rows are lost, not sent again: a store that is down gets no backlog
-    assert (rr._failed, rr._queued) == (1, [])
-    monkeypatch.setattr(store, "insert", _collect(written))
+    assert (rr.RECEIPTS.failed, rr.RECEIPTS.queued) == (1, [])
+    monkeypatch.setattr(rr.RECEIPTS, "insert", _collect(written))
     _run(_op(_note_k))  # the next answer starts a new sender
     assert _receipts(written) == [_receipt(MEMORY, "n", "k", 3, SHA)]
 
@@ -1047,7 +1049,7 @@ def _collect(batches: list[list[dict[str, Any]]]) -> Any:
 def test_past_the_queue_bound_an_answers_rows_are_dropped_and_counted(
     monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]]
 ) -> None:
-    monkeypatch.setattr(rr, "_MAX_QUEUED_ROWS", 1)
+    monkeypatch.setattr(read_batch, "_MAX_QUEUED_ROWS", 1)
 
     def two() -> None:
         rr.note_memory("n", "a", version=1, sha256=SHA)
@@ -1055,7 +1057,7 @@ def test_past_the_queue_bound_an_answers_rows_are_dropped_and_counted(
 
     out = object()
     assert _run(_op(two, out)) is out
-    assert written == [] and rr._dropped == 2
+    assert written == [] and rr.RECEIPTS.dropped == 2
     _run(_op(_note_k))  # an answer that fits is written
     assert _receipts(written) == [_receipt(MEMORY, "n", "k", 3, SHA)]
 
@@ -1076,7 +1078,7 @@ def test_one_sender_carries_the_rows_that_queue_during_its_insert(
         sent.append(len(rows))
         out_at_once.pop()
 
-    monkeypatch.setattr(store, "insert", _slow)
+    monkeypatch.setattr(rr.RECEIPTS, "insert", _slow)
     op = _op(_note_k)
 
     async def _go() -> None:
@@ -1102,7 +1104,7 @@ def test_the_answers_of_one_interval_share_an_insert(
 ) -> None:
     """An insert costs the same whatever it carries, so the sender waits an interval
     before each: reads that arrive one after another do not each pay for one."""
-    monkeypatch.setattr(rr, "_SEND_INTERVAL_S", 0.5)
+    monkeypatch.setattr(read_batch, "_SEND_INTERVAL_S", 0.5)
     op = _op(_note_k)
 
     async def _go() -> None:
@@ -1121,7 +1123,7 @@ def test_the_answers_of_one_interval_share_an_insert(
 def test_an_answer_after_the_interval_goes_in_the_next_insert(
     monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]]
 ) -> None:
-    monkeypatch.setattr(rr, "_SEND_INTERVAL_S", 0.5)
+    monkeypatch.setattr(read_batch, "_SEND_INTERVAL_S", 0.5)
     op = _op(_note_k)
 
     async def _go() -> None:
@@ -1148,7 +1150,7 @@ def test_a_sender_left_on_a_closed_loop_is_replaced(
     # The first sender is never done, so the process's registry of deferred tasks would
     # keep it and every later drain would report work on another loop.
     monkeypatch.setattr(background, "_registered_tasks", set())
-    monkeypatch.setattr(store, "insert", _hang)
+    monkeypatch.setattr(rr.RECEIPTS, "insert", _hang)
     op = _op(_note_k)
 
     async def _first() -> None:
@@ -1159,10 +1161,10 @@ def test_a_sender_left_on_a_closed_loop_is_replaced(
     loop = asyncio.new_event_loop()
     loop.run_until_complete(_first())
     loop.close()
-    assert rr._sender is not None and not rr._sender.done()
+    assert read_batch._sender is not None and not read_batch._sender.done()
     # asyncio logs a pending task when it is collected, which would be inside a later test.
-    rr._sender._log_destroy_pending = False
-    monkeypatch.setattr(store, "insert", _collect(written))
+    read_batch._sender._log_destroy_pending = False
+    monkeypatch.setattr(rr.RECEIPTS, "insert", _collect(written))
     _run(op)
     # the row the first sender took is lost with it; the queued one and the new one land
     assert [len(rows) for rows in written] == [2]
@@ -1179,7 +1181,7 @@ def test_the_sender_carries_nothing_of_the_request_that_started_it(
     async def _insert(_rows: list[dict[str, Any]], **_kw: Any) -> None:
         seen.append((request_id_var.get(), current_query_tag()))
 
-    monkeypatch.setattr(store, "insert", _insert)
+    monkeypatch.setattr(rr.RECEIPTS, "insert", _insert)
 
     async def _go() -> None:
         request_id_var.set("req-1")
@@ -1187,7 +1189,7 @@ def test_the_sender_carries_nothing_of_the_request_that_started_it(
         await after_write.drain()
 
     asyncio.run(_go())
-    assert seen == [(None, rr.SEND_QUERY_TAG)]
+    assert seen == [(None, read_batch.SEND_QUERY_TAG)]
 
 
 def test_each_kind_of_loss_is_logged_at_most_once_a_minute_with_its_total(
@@ -1208,29 +1210,31 @@ def test_each_kind_of_loss_is_logged_at_most_once_a_minute_with_its_total(
         rr.note_memory("n", "a", version=1, sha256=SHA)
         rr.note_memory("n", "b", version=2, sha256=SHA)
 
-    monkeypatch.setattr(store, "insert", _down)
-    monkeypatch.setattr(rr, "_MAX_QUEUED_ROWS", 1)
+    monkeypatch.setattr(rr.RECEIPTS, "insert", _down)
+    monkeypatch.setattr(read_batch, "_MAX_QUEUED_ROWS", 1)
     fits, too_many = _op(_note_k), _op(two)
 
     def lose() -> None:
         _run(fits)  # its insert fails
         _run(too_many)  # its rows are past the queue bound
 
-    with caplog.at_level("WARNING", logger=rr.__name__):
+    with caplog.at_level("WARNING", logger=read_batch.__name__):
         lose()  # each kind is logged
         clock.advance(59)
         lose()  # inside the minute: counted, not logged
         clock.advance(1)
         lose()  # a minute after the first line: logged again, with the total
-    assert _said(caplog, "write failed") == [
-        "read-receipt write failed (non-fatal; inserts failed since the process started: 1, "
-        "rows lost now: 1): store down",
-        "read-receipt write failed (non-fatal; inserts failed since the process started: 3, "
-        "rows lost now: 1): store down",
+    assert _said(caplog, "insert failed") == [
+        "loom.read_receipts insert failed (non-fatal; inserts failed since the process "
+        "started: 1, rows lost now: 1): store down",
+        "loom.read_receipts insert failed (non-fatal; inserts failed since the process "
+        "started: 3, rows lost now: 1): store down",
     ]
     assert _said(caplog, "queue bound") == [
-        "read receipts dropped past the queue bound (rows dropped since the process started: 2)",
-        "read receipts dropped past the queue bound (rows dropped since the process started: 6)",
+        "loom.read_receipts rows dropped past the queue bound (rows dropped since the process "
+        "started: 2)",
+        "loom.read_receipts rows dropped past the queue bound (rows dropped since the process "
+        "started: 6)",
     ]
     assert written == []
 
@@ -1290,23 +1294,23 @@ def test_receipt_inserts_failing_for_a_minute_log_once_and_serve_every_read(
     async def _down(_rows: list[dict[str, Any]], **_kw: Any) -> None:
         raise RuntimeError("store down")
 
-    monkeypatch.setattr(store, "insert", _down)
+    monkeypatch.setattr(rr.RECEIPTS, "insert", _down)
     out = object()
     op = _op(_note_k, out)
-    with caplog.at_level("WARNING", logger=rr.__name__):
+    with caplog.at_level("WARNING", logger=read_batch.__name__):
         for _ in range(60):  # a read a second, each with its own failed insert
             assert _run(op) is out
             clock.advance(0.99)
-        assert len(_said(caplog, "write failed")) == 1
+        assert len(_said(caplog, "insert failed")) == 1
         clock.advance(1)
         assert _run(op) is out
-    assert _said(caplog, "write failed") == [
-        "read-receipt write failed (non-fatal; inserts failed since the process started: 1, "
-        "rows lost now: 1): store down",
-        "read-receipt write failed (non-fatal; inserts failed since the process started: 61, "
-        "rows lost now: 1): store down",
+    assert _said(caplog, "insert failed") == [
+        "loom.read_receipts insert failed (non-fatal; inserts failed since the process "
+        "started: 1, rows lost now: 1): store down",
+        "loom.read_receipts insert failed (non-fatal; inserts failed since the process "
+        "started: 61, rows lost now: 1): store down",
     ]
-    assert (rr._failed, rr._raised, rr._queued) == (61, 0, []) and written == []
+    assert (rr.RECEIPTS.failed, rr._raised, rr.RECEIPTS.queued) == (61, 0, []) and written == []
 
 
 # ------------------------------------------------------------------------- the hash
@@ -2166,14 +2170,14 @@ def test_no_passage_receipt_while_a_replica_cannot_erase_receipts(
     as for a memory row: the answer is served, counted once, and nothing is queued."""
     monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": store.MIGRATION - 1}])
     _serve(monkeypatch, name)
-    assert written == [] and (rr._unrecorded, rr._queued) == (1, [])
+    assert written == [] and (rr._unrecorded, rr.RECEIPTS.queued) == (1, [])
 
 
 def _insert_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _down(_rows: list[dict[str, Any]], **_kw: Any) -> None:
         raise RuntimeError("store down")
 
-    monkeypatch.setattr(store, "insert", _down)
+    monkeypatch.setattr(rr.RECEIPTS, "insert", _down)
 
 
 @pytest.mark.parametrize("name", _PACKED[:2])
@@ -2184,7 +2188,7 @@ def test_a_failed_receipt_insert_does_not_fail_the_pack(
     rows: the pack and the stack are answered, and the loss is counted."""
     _insert_fails(monkeypatch)
     _serve(monkeypatch, name)
-    assert written == [] and (rr._failed, rr._queued) == (1, [])
+    assert written == [] and (rr.RECEIPTS.failed, rr.RECEIPTS.queued) == (1, [])
 
 
 @pytest.mark.parametrize("name", _PACKED[2:])
@@ -2193,7 +2197,7 @@ def test_a_failed_receipt_insert_does_not_fail_the_ask(
 ) -> None:
     _insert_fails(monkeypatch)
     _serve(monkeypatch, name)
-    assert written == [] and (rr._failed, rr._queued) == (1, [])
+    assert written == [] and (rr.RECEIPTS.failed, rr.RECEIPTS.queued) == (1, [])
 
 
 def test_a_passage_item_names_the_namespace_that_holds_its_document() -> None:

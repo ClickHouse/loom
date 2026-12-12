@@ -19,15 +19,13 @@ declared:
 
 The write is gated: `read_receipts_enabled`, every live replica on the table's migration
 or later (an older one's erasure has no step for it), and a request that read no mirrored
-source. The rows queue for one sender per process, which sends them one insert an
-interval, so receipts hold one ClickHouse connection and a fixed insert rate whatever the
-read rate, and a slow store drops receipts instead of refusing reads. A missing receipt
-reads as "not recorded".
+source. The rows join the process's read batch (`read_batch`), which sends them one insert
+an interval, so receipts hold a fixed insert rate whatever the read rate, and a slow store
+drops receipts instead of refusing reads. A missing receipt reads as "not recorded".
 """
 
 from __future__ import annotations
 
-import asyncio
 import dataclasses
 import functools
 import logging
@@ -41,7 +39,7 @@ from server.core.diagnostics import public_diagnostics
 from server.core.hashing import as_valid_unicode, hash_text
 from server.core.naming import is_reserved_name, named
 from server.core.past_time import Coverage, record_bound_ns
-from server.memory.app import after_write, recall_credit
+from server.memory.app import read_batch, recall_credit
 from server.memory.app.served_reads import reader, stack_keys
 from server.memory.domain.read_receipts import (
     DOCUMENT,
@@ -66,29 +64,17 @@ log = logging.getLogger(__name__)
 # dict and never sets the variable, so every task the handler starts shares it.
 _notes: ContextVar[Notes | None] = ContextVar("loom_read_receipt_notes", default=None)
 
-# The rows waiting for the process's one sender. Past the bound an answer's rows are
-# dropped and counted: a slow store must not grow the process, and a dropped receipt
-# reads as "not recorded".
-_MAX_QUEUED_ROWS = 10_000  # not a setting: a bound on memory held, not a capacity to tune
-# The sender waits this long before each insert. An insert costs the process about two
-# milliseconds of CPU whatever it carries, so the answers of the interval share one.
-_SEND_INTERVAL_S = 0.5  # not a setting: the insert rate the design page states follows from it
-_queued: list[dict[str, Any]] = []
-_sender: asyncio.Task[Any] | None = None
-# What the process did not record since it started. Only its log lines report these, so
-# each line carries its total and two lines subtract to the loss between them.
+# The table's rows in the process's read batch, which counts and logs those it loses.
+RECEIPTS = read_batch.Table(store.TABLE, store.insert)
+# What the process did not record since it started, before the rows reached the batch.
+# Only its log lines report these, so each line carries its total and two lines subtract
+# to the loss between them.
 _unrecorded = 0  # answers, while the replica gate was closed
 _raised = 0  # answers, whose rows could not be built or queued
-_dropped = 0  # rows, past the queue bound
-_failed = 0  # inserts
-# Each kind of loss (closed gate, an answer whose rows raised, queue bound, failed insert)
-# is logged at most this often, so an incident shows whenever it starts and a long one
-# does not fill the log.
+# Each kind of loss (closed gate, an answer whose rows raised) is logged at most this
+# often, so an incident shows whenever it starts and a long one does not fill the log.
 _LOG_EVERY_S = 60.0  # not a setting: how often a log line repeats, not what is recorded
 _logged_at: dict[str, float] = {}
-
-# The sender outlives the request that started it; the tag names its inserts.
-SEND_QUERY_TAG = "memory.read_receipts"
 
 # What an answer's items are, from the op's input and output.
 ItemsOf = Callable[[Any, Any], Iterable[Item]]
@@ -293,7 +279,7 @@ def _record(name: str, input: Any, out: Any, items_of: ItemsOf | None, notes: No
         served = [(item, noted) for item, noted in served if not is_reserved_name(item.namespace)]
         if served and _replicas_can_erase():
             reader = dataclasses.replace(_request_reader(input), as_of_ns=as_of_ns(out))
-            _enqueue(store.build_rows(reader, served))
+            RECEIPTS.enqueue(store.build_rows(reader, served))
     except Exception as e:  # noqa: BLE001 — a receipt must not fail the read
         _raised += 1
         # Every handler shares the minute: an incident is one line, not one for each op.
@@ -319,57 +305,11 @@ def as_of_ns(out: Any) -> int:
     return 0
 
 
-def _enqueue(rows: list[dict[str, Any]]) -> None:
-    """Hand one answer's rows to the sender, starting it when it is not running."""
-    global _dropped, _sender
-    if len(_queued) + len(rows) > _MAX_QUEUED_ROWS:
-        _dropped += len(rows)
-        if _log_due("queue"):
-            log.warning(
-                "read receipts dropped past the queue bound "
-                "(rows dropped since the process started: %d)",
-                _dropped,
-            )
-        return
-    _queued.extend(rows)
-    # A sender left on a closed loop is never done and never sends.
-    if _sender is None or _sender.done() or _sender.get_loop().is_closed():
-        _sender = after_write.schedule(_send_queued(), name=SEND_QUERY_TAG, detached=True)
-
-
-async def _send_queued() -> None:
-    """Send what has queued, one insert an interval, until nothing is left. The rows that
-    queue meanwhile go in the next insert, so the batch grows with the read rate and the
-    inserts and the connections held do not."""
-    global _failed
-    from server.core.ch import set_query_tag
-
-    set_query_tag(SEND_QUERY_TAG)
-    while _queued:
-        await asyncio.sleep(_SEND_INTERVAL_S)
-        rows = _queued.copy()
-        _queued.clear()
-        try:
-            await store.insert(rows)
-        except Exception as e:  # noqa: BLE001 — a receipt must not fail a read
-            _failed += 1
-            if _log_due("insert"):
-                log.warning(
-                    "read-receipt write failed (non-fatal; inserts failed since the "
-                    "process started: %d, rows lost now: %d): %s",
-                    _failed,
-                    len(rows),
-                    e,
-                )
-
-
 def _reset_for_tests() -> None:
-    """Drop the queued rows and forget the sender, the counters and when each kind of
-    loss was logged (test seam)."""
-    global _sender, _unrecorded, _raised, _dropped, _failed
-    _queued.clear()
+    """Forget the counters and when each kind of loss was logged (test seam)."""
+    global _unrecorded, _raised
     _logged_at.clear()
-    _sender, _unrecorded, _raised, _dropped, _failed = None, 0, 0, 0, 0
+    _unrecorded, _raised = 0, 0
 
 
 def _caller_subject() -> str:
