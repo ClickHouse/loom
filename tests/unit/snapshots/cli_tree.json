@@ -17411,6 +17411,7 @@
             "file",
             "point",
             "other_deployment",
+            "past_erasure_window",
             "dry_run",
             "dry_run"
            ]
@@ -17469,7 +17470,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": "the time the restored backup started, from the backup's own metadata (ISO 8601, UTC when no offset); an earlier time runs again an erasure that completed in between",
+           "help": "the time the restored backup started, from the backup's own record (ISO 8601, UTC when no offset); an earlier time runs again an erasure that completed in between, and a later one is refused when the copy lacks an erasure it skips",
            "metavar": null
           },
           {
@@ -17485,6 +17486,21 @@
            "type": null,
            "required": false,
            "help": "apply although the copy records another deployment id than the record, or none: a copy taken before its deployment recorded one. Check first that the copy is this deployment's",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--past-erasure-window"
+           ],
+           "dest": "past_erasure_window",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "apply although the point is older than the erasures the record holds (its export less the ledger's 89 days): every other kind is carried, and an erasure requested before then is not, which you run again by hand",
            "metavar": null
           },
           {

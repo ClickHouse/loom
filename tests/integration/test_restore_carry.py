@@ -224,6 +224,9 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     assert rc == 0
     dry = capsys.readouterr().out
     assert "would issue" in dry and ": issued" not in dry
+    # The dry run says what the apply does: k9's copy keeps the text the store serves.
+    by_id = {line.split(" at ")[0].split()[-2]: line for line in dry.splitlines() if " v" in line}
+    assert by_id[pinned["memory_id"]].endswith("whose text the store's head still serves"), dry
     assert await o.served("u2", "k1") and await o.served("u2", "k3", agent="b")
 
     applied = datetime.now(UTC).replace(microsecond=0)

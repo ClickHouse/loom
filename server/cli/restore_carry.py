@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from itertools import batched
 from pathlib import Path
-from typing import Any, NamedTuple, TextIO
+from typing import Any, TextIO
 
 from server.cli._apply import add_apply_flags
 from server.cli._ch import OrgFree, reads, run_connected, writes
@@ -111,6 +111,12 @@ _COPY_VERSIONS = (
     "FROM loom.memory_versions WHERE org = {org:String} "
     "AND (memory_id, version) IN {pairs:Array(Tuple(UUID, UInt64))} GROUP BY memory_id, version"
 )
+# The live heads among those versions.
+_COPY_HEADS = (
+    "SELECT toString(memory_id) AS mid, version FROM loom.memory FINAL "
+    "WHERE org = {org:String} AND (memory_id, version) IN {pairs:Array(Tuple(UUID, UInt64))} "
+    "AND tombstoned_at IS NULL"
+)
 _COPY_PATTERNS = (
     "SELECT DISTINCT toString(pattern_id) AS pid FROM loom.blacklist "
     "WHERE pattern_id IN {ids:Array(UUID)}"
@@ -136,6 +142,10 @@ _LATER_CHECKPOINTS = (
     "SELECT toString(id) AS erasure_id, max(last_checkpoint_at) AS at FROM loom.erasure_requests "
     "WHERE id IN {ids:Array(UUID)} AND actor != {actor:String} GROUP BY id "
     "HAVING max(last_checkpoint_at) > {point:DateTime}"
+)
+_COMPLETED_IN_COPY = (
+    "SELECT toString(id) AS erasure_id FROM loom.erasure_requests FINAL "
+    "WHERE id IN {ids:Array(UUID)} AND status = 'completed'"
 )
 _COPY_GRANTS = (
     "SELECT org, namespace, subject, granted_at, revoked_at FROM loom.namespace_grants FINAL "
@@ -187,9 +197,9 @@ def _add_restore_carry_parser(sub: Any) -> None:
     a.add_argument(
         "--point",
         required=True,
-        help="the time the restored backup started, from the backup's own metadata (ISO "
+        help="the time the restored backup started, from the backup's own record (ISO "
         "8601, UTC when no offset); an earlier time runs again an erasure that completed "
-        "in between",
+        "in between, and a later one is refused when the copy lacks an erasure it skips",
     )
     a.add_argument(
         "--other-deployment",
@@ -197,6 +207,13 @@ def _add_restore_carry_parser(sub: Any) -> None:
         help="apply although the copy records another deployment id than the record, or "
         "none: a copy taken before its deployment recorded one. Check first that the copy "
         "is this deployment's",
+    )
+    a.add_argument(
+        "--past-erasure-window",
+        action="store_true",
+        help="apply although the point is older than the erasures the record holds (its "
+        "export less the ledger's 89 days): every other kind is carried, and an erasure "
+        "requested before then is not, which you run again by hand",
     )
     add_apply_flags(a, writes="issue the removals again")
     a.set_defaults(func=_cmd_apply)
@@ -252,6 +269,7 @@ def _cmd_apply(args: argparse.Namespace) -> int:
             apply=not args.dry_run,
             ch=ch,
             other_deployment=args.other_deployment,
+            past_window=args.past_erasure_window,
         )
 
     return run_connected(_go, org_free=_apply_org_free(args))
@@ -483,10 +501,9 @@ def _read(path: Path, kind: str) -> Iterator[dict[str, Any]]:
 
 
 async def _apply_refusal(
-    header: dict[str, Any], point: datetime, *, ch: Any, other_deployment: bool
+    header: dict[str, Any], point: datetime, *, ch: Any, other_deployment: bool, past_window: bool
 ) -> str:
     """Why the apply may not run, or ''."""
-    now = datetime.now(UTC)
     held = await _deployment_id(ch)
     if header["deployment_id"] != held and not other_deployment:
         return (
@@ -494,13 +511,19 @@ async def _apply_refusal(
             f"{held or 'none'!r}; for a copy taken before its deployment recorded one, check "
             "it is this deployment's and pass --other-deployment"
         )
-    if point > now:
-        return f"the point {point.isoformat()} is later than now ({now.isoformat()})"
+    exported = _instant(header, "exported_at", "")
+    if point > exported:
+        return (
+            f"the point {point.isoformat()} is later than the record's export "
+            f"({exported.isoformat()}): a backup to restore from is older"
+        )
     oldest = _instant(header, "erasures_from", "")
-    if point < oldest:
+    if point < oldest and not past_window:
         return (
             f"the point {point.isoformat()} is older than the erasures the record holds "
-            f"(from {oldest.isoformat()}): the erasure ledger keeps their requests that long"
+            f"(from {oldest.isoformat()}): the erasure ledger keeps their requests that long. "
+            "Pass --past-erasure-window to carry every other kind, and run again by hand "
+            "each erasure requested before then"
         )
     return await _workers_ran(ch)
 
@@ -522,7 +545,13 @@ async def _workers_ran(ch: Any) -> str:
 
 
 async def apply_record(
-    path: Path, point: datetime, *, apply: bool, ch: Any, other_deployment: bool = False
+    path: Path,
+    point: datetime,
+    *,
+    apply: bool,
+    ch: Any,
+    other_deployment: bool = False,
+    past_window: bool = False,
 ) -> int:
     """The apply's body; returns its exit code."""
     try:
@@ -530,7 +559,12 @@ async def apply_record(
     except (OSError, ValueError) as e:
         print(f"loom restore-carry: refused: {e}", file=sys.stderr)
         return 2
-    if why := await _apply_refusal(header, point, ch=ch, other_deployment=other_deployment):
+    why = await _apply_refusal(
+        header, point, ch=ch, other_deployment=other_deployment, past_window=past_window
+    )
+    if not why:
+        why = await _skipped_erasures_held(path, point, ch)
+    if why:
         print(f"loom restore-carry: refused: {why}", file=sys.stderr)
         return 2
     if apply:
@@ -596,6 +630,28 @@ async def _steps(path: Path, run: _Apply) -> int:
     return failed
 
 
+async def _skipped_erasures_held(path: Path, point: datetime, ch: Any) -> str:
+    """Why the point is later than the backup's start, or '': the copy holds no completed
+    row of an erasure the point skips (`_steps`), which would serve its scope again."""
+    from server.core.ch_params import chunks
+
+    since = (point - margin()).replace(microsecond=0)
+    skipped = sorted(
+        str(e["id"]) for e in _read(path, "erasure") if datetime.fromisoformat(e["at"]) < since
+    )
+    held: set[str] = set()
+    for part in chunks(skipped):
+        rows = await ch.query_all(_COMPLETED_IN_COPY, params={"ids": part})
+        held.update(str(r["erasure_id"]) for r in rows)
+    if missing := [i for i in skipped if i not in held]:
+        return (
+            f"the copy holds no completed ledger row of erasures that completed before "
+            f"{since.isoformat()}: {', '.join(missing)}. The backup started before they "
+            "completed: give its start as --point"
+        )
+    return ""
+
+
 def margin() -> timedelta:
     """How long before the point an erasure's completion may be stamped while its ledger
     row lands after it: the wait and the insert, each bounded by the write limit. Every
@@ -650,6 +706,8 @@ class _Apply:
     actor: str
     # The sweeps an audit row was written for: (org, namespace, pattern id).
     sweeps: set[tuple[str, str, str]] = field(default_factory=set)
+    # The redactions a dry run would run: (org, memory id, time).
+    redactions: set[tuple[str, str, str]] = field(default_factory=set)
 
 
 async def _run(carry: Awaitable[str]) -> str:
@@ -688,13 +746,6 @@ async def _no_read(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
     return [None] * len(entries)
 
 
-class _Tombstone(NamedTuple):
-    """A head the step tombstoned (or, in a dry run, would), as a later delete of its key
-    reads it."""
-
-    tombstoned_at: datetime
-
-
 def _identity_key(e: dict[str, Any]) -> tuple[str, str, str, str, str, str]:
     """The entry's key under its identity, as `loom.memory` sorts it."""
     org, namespace, agent, user_id, session_id = (str(e[c]) for c in _IDENTITY)
@@ -702,15 +753,16 @@ def _identity_key(e: dict[str, Any]) -> tuple[str, str, str, str, str, str]:
 
 
 async def _heads(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
-    """The copy's heads of the batch's keys, tombstoned ones included, with each entry's
-    key: a tombstone the step writes replaces its key's head for a later delete of it."""
+    """The copy's heads of the batch's keys, tombstoned ones included, with the keys the
+    step tombstones (or, in a dry run, would) in the batch and each entry's key."""
     import server.memory.store as memory_repo
 
     keys = [_identity_key(e) for e in entries]
     heads = await memory_repo.memory_rows_by_identity_keys(
         keys, ch=run.ch, sequential=True, include_tombstoned=True
     )
-    return [(heads, k) for k in keys]
+    tombstoned: set[tuple[str, ...]] = set()
+    return [(heads, tombstoned, k) for k in keys]
 
 
 async def _memory_delete(run: _Apply, e: dict[str, Any], held: Any) -> str:
@@ -722,17 +774,17 @@ async def _memory_delete(run: _Apply, e: dict[str, Any], held: Any) -> str:
     from server.memory.domain import lock
     from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
 
-    heads, key = held
+    heads, tombstoned, key = held
     head = heads.get(key)
     who = {c: str(e[c]) for c in _IDENTITY}
     if head is None:
         return "skipped: the copy does not hold the key"
-    if head.tombstoned_at is not None:
+    if head.tombstoned_at is not None or key in tombstoned:
         return "skipped: deleted in the copy"
     if int(head.version) >= int(e["version"]):
         return "skipped: the copy holds a later version"
     over = " over the copy's lock" if lock.effective_mode(head) else ""
-    heads[key] = _Tombstone(run.point)  # for a later delete of the key
+    tombstoned.add(key)  # for a later delete of the key
     if not run.apply:
         return WOULD + over
     from server.memory.app.handlers import tombstone_head
@@ -756,15 +808,21 @@ async def _memory_delete(run: _Apply, e: dict[str, Any], held: Any) -> str:
 
 
 async def _versions(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
-    """Whether the copy holds each entry's version, and its `redacted_at` when it does."""
+    """Whether the copy holds each entry's version, its `redacted_at` when it does, and
+    whether it is a key's live head in the copy."""
     from server.core.ch_params import chunks
 
-    held: dict[tuple[str, str, int], Any] = {}
+    held: dict[tuple[str, str, int], dict[str, Any]] = {}
     for org, part in _by_org(entries):
         pairs = sorted({(str(e["memory_id"]), int(e["version"])) for e in part})
         for chunk in chunks(pairs):
-            for r in await run.ch.query_all(_COPY_VERSIONS, params={"org": org, "pairs": chunk}):
-                held[(org, str(r["mid"]), int(r["version"]))] = {"redacted_at": r["redacted_at"]}
+            params = {"org": org, "pairs": chunk}
+            for r in await run.ch.query_all(_COPY_VERSIONS, params=params):
+                at = (org, str(r["mid"]), int(r["version"]))
+                held[at] = {"redacted_at": r["redacted_at"], "head": False}
+            for r in await run.ch.query_all(_COPY_HEADS, params=params):
+                if (at := (org, str(r["mid"]), int(r["version"]))) in held:
+                    held[at]["head"] = True
     return [held.get((str(e["org"]), str(e["memory_id"]), int(e["version"]))) for e in entries]
 
 
@@ -786,13 +844,20 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     from server.memory.app.curation import redact_version
 
     where = {c: e[c] for c in ("org", "memory_id", "version")}
+    org, memory_id, version = str(e["org"]), str(e["memory_id"]), int(e["version"])
+    # A redaction scrubs the copies of its version on the key in the same call, under its
+    # time: a dry run lists one of them an earlier entry would run as scrubbed, which the
+    # apply reads again below.
+    call = (org, memory_id, str(e["at"]))
     if held is None:
         return "skipped: the copy does not hold the version"
-    if held["redacted_at"] is not None:
+    if held["redacted_at"] is not None or (not run.apply and call in run.redactions):
         return "skipped: redacted in the copy"
+    if held["head"] and e["head_keeps"]:
+        return "skipped: the copy's head, whose text the store's head still serves"
+    run.redactions.add(call)
     if not run.apply:
         return WOULD
-    org, memory_id, version = str(e["org"]), str(e["memory_id"]), int(e["version"])
     # Read again: a redaction an earlier entry ran scrubbed its copies on the key too.
     target = await memory_repo.find_history_target(org, memory_id, version, ch=run.ch)
     if target is None:

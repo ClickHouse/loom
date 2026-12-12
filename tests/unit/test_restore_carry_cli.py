@@ -454,6 +454,7 @@ def _copy(ch: RecordingCH | None = None) -> RecordingCH:
     ch.on("FROM loom.blacklist WHERE pattern_id", [])
     ch.on("FROM loom.erasure_requests WHERE id = {id:UUID}", [])
     ch.on("max(last_checkpoint_at)", [])
+    ch.on("FROM loom.memory FINAL", [])
     ch.on("AND (memory_id, version) IN", _versions(None))
     ch.on(
         "FROM loom.namespace_grants FINAL",
@@ -524,7 +525,8 @@ def test_an_earlier_entry_is_checked_against_the_copy_and_shown_only_when_issued
     """A write lands a while after it draws its time (a delete waits for its fences, a
     redaction for its mutations), so every entry but an erasure is read against the copy
     whatever its time; an earlier one the copy holds is counted, not listed."""
-    copy = _Copy(monkeypatch, _copy())
+    held = [{"erasure_id": _erasure(BEFORE)["id"]}]
+    copy = _Copy(monkeypatch, _copy(RecordingCH().on("AND status = 'completed'", held)))
     copy.heads = {"k0": _head(12), "k2": _head(1)}
     copy.held = {
         ("identity", "n", "u1", k, str(u), d) for k, u, d in _refusal(BEFORE)["fingerprints"]
@@ -544,11 +546,12 @@ def test_an_erasure_within_the_write_bound_before_the_point_runs_again(
 ) -> None:
     """An erasure stamps its completion before its ledger row lands: one stamped within
     the bound before the point is checked against the copy, an earlier one is in it."""
-    copy = _Copy(monkeypatch, _copy())
+    first, second = "00000000-0000-0000-0000-0000000000e1", "00000000-0000-0000-0000-0000000000e2"
+    completed = RecordingCH().on("AND status = 'completed'", [{"erasure_id": second}])
+    copy = _Copy(monkeypatch, _copy(completed))
     bound = restore_carry.margin()
     assert bound == timedelta(seconds=2 * 60)  # the default write limit
     late, early = POINT - bound + timedelta(seconds=1), POINT - bound - timedelta(seconds=1)
-    first, second = "00000000-0000-0000-0000-0000000000e1", "00000000-0000-0000-0000-0000000000e2"
     path = _record(tmp_path, _erasure(late, first), _erasure(early, second))
     assert _run(path, apply=True, ch=copy.ch, point=POINT + timedelta(milliseconds=700)) == 0
     ((_, kwargs),) = copy.issued
@@ -739,8 +742,8 @@ def test_a_rerun_that_does_not_complete_fails_its_entry(
     ("deployment", "point", "offline", "why"),
     [
         ("d-other", POINT, "", "the record is of deployment 'd-other'"),
-        (DEPLOYMENT, NOW + timedelta(hours=1), "", "is later than now"),
-        (DEPLOYMENT, NOW - timedelta(days=90), "", "older than the erasures the record holds"),
+        (DEPLOYMENT, NOW + timedelta(seconds=1), "", "is later than the record's export"),
+        (DEPLOYMENT, NOW - timedelta(days=90), "", "--past-erasure-window"),
         (DEPLOYMENT, POINT, "recent", "a worker reported a pass within two workers-lease"),
         (DEPLOYMENT, POINT, "unread", "the workers' last passes could not be read"),
     ],
@@ -948,22 +951,33 @@ def test_an_erasure_the_copy_holds_unfinished_and_the_record_lacks_is_named(
 
 
 @pytest.mark.parametrize(
-    ("held", "target", "unscrubbed", "keeps", "status"),
+    ("held", "head", "target", "unscrubbed", "keeps", "status"),
     [
-        ([], True, True, 0, "skipped: the copy does not hold the version"),
-        ([{"redacted_at": NOW}], True, True, 0, "skipped: redacted in the copy"),
-        ([{"redacted_at": None}], False, True, 0, "skipped: the copy does not hold the version"),
-        # A redaction an earlier entry ran scrubbed this version as one of its copies.
-        ([{"redacted_at": None}], True, False, 0, "skipped: redacted in the copy"),
-        ([{"redacted_at": None}], True, True, 0, "issued"),
-        # The store's head serves the version's text: the copy's head keeps it.
+        ([], False, True, True, 0, "skipped: the copy does not hold the version"),
+        ([{"redacted_at": NOW}], False, True, True, 0, "skipped: redacted in the copy"),
         (
             [{"redacted_at": None}],
+            False,
+            False,
+            True,
+            0,
+            "skipped: the copy does not hold the version",
+        ),
+        # A redaction an earlier entry ran scrubbed this version as one of its copies.
+        ([{"redacted_at": None}], False, True, False, 0, "skipped: redacted in the copy"),
+        ([{"redacted_at": None}], False, True, True, 0, "issued"),
+        ([{"redacted_at": None}], True, True, True, 0, "issued"),
+        # The store's head serves the version's text: the copy's head keeps it, and the
+        # copy's history does not.
+        (
+            [{"redacted_at": None}],
+            True,
             True,
             True,
             1,
             "skipped: the copy's head, whose text the store's head still serves",
         ),
+        ([{"redacted_at": None}], False, True, True, 1, "issued"),
     ],
 )
 def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
@@ -971,6 +985,7 @@ def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     held: list[dict[str, Any]],
+    head: bool,
     target: bool,
     unscrubbed: bool,
     keeps: int,
@@ -979,15 +994,18 @@ def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
     """A redaction records no refusal: the copy of a backup from before it serves the
     text again, through `memory.history` among others, and as the key's head when the
     write that replaced the version was lost with the restore. That head is scrubbed in
-    place (`scrub_head`), past the op's gates."""
+    place (`scrub_head`), past the op's gates, unless the store's head serves the text."""
     import server.memory.store as memory_repo
     from server.memory.app import curation
 
     def versions(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         return [{"mid": m, "version": v, **h} for m, v in params["pairs"] for h in held]
 
-    ch = RecordingCH().on("AND (memory_id, version) IN", versions)
-    copy = _Copy(monkeypatch, _copy(ch))
+    def heads(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"mid": m, "version": v} for m, v in params["pairs"]] if head else []
+
+    ch = RecordingCH().on("FROM loom.memory FINAL", heads)
+    copy = _Copy(monkeypatch, _copy(ch.on("AND (memory_id, version) IN", versions)))
     calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
 
     async def find(org: str, memory_id: str, version: int, **_: Any) -> Any:
@@ -996,18 +1014,29 @@ def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
 
     async def redact(*args: Any, **kwargs: Any) -> Any:
         calls.append((args, kwargs))
-        refused = not kwargs["scrub_head"]  # the version is the copy's head here
-        return SimpleNamespace(redacted=not refused, refused_head=refused)
+        return SimpleNamespace(redacted=True, refused_head=False)
 
     monkeypatch.setattr(memory_repo, "find_history_target", find)
     monkeypatch.setattr(curation, "redact_version", redact)
     entry = _redaction(AFTER) | {"head_keeps": keeps}
-    rc = _run(_record(tmp_path, entry), apply=True, ch=copy.ch)
-    assert rc == (1 if status.startswith("failed") else 0)
+    path = _record(tmp_path, entry)
+    assert _run(path, apply=False, ch=copy.ch) == 0
+    dry = capsys.readouterr().out
+    assert _run(path, apply=True, ch=copy.ch) == 0
     assert f"v4 at {_iso(AFTER)}: {status}\n" in capsys.readouterr().out
-    (read,) = copy.ch.statements("AND (memory_id, version) IN")
+    # The dry run says what the apply does, but for what only the apply reads again.
+    if not held:
+        would = "skipped: the copy does not hold the version"
+    elif held[0]["redacted_at"]:
+        would = "skipped: redacted in the copy"
+    elif head and keeps:
+        would = status
+    else:
+        would = "would issue"
+    assert f"v4 at {_iso(AFTER)}: {would}\n" in dry
+    read = copy.ch.statements("AND (memory_id, version) IN")[0]
     assert read.params == {"org": "o", "pairs": [(entry["memory_id"], 4)]}
-    if status == "issued" or keeps:
+    if status == "issued":
         ((args, kwargs),) = calls
         assert args[0] == "o" and args[2] == 4
         assert kwargs == {
@@ -1017,14 +1046,24 @@ def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
             "gated": False,
             "scrub_head": not keeps,
         }
-    else:
-        assert calls == []
-    audits = [a for op, a in copy.audits if op == "memory.redact"]
-    if status == "issued":
-        (audit,) = audits
+        (audit,) = [a for op, a in copy.audits if op == "memory.redact"]
         assert audit["subject"]["redacted_by"] == "human:erin" and audit["namespace"] == "n"
     else:
-        assert audits == []
+        assert calls == [] and copy.audits == []
+
+
+def test_a_dry_run_lists_the_copies_a_redaction_scrubs_with_its_version(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A redaction scrubs its version's copies on the key in the same call, under its
+    time, and the record holds each as its own entry."""
+    copy = _Copy(monkeypatch, _copy())
+    named = _redaction(AFTER)
+    copied = named | {"version": 5}
+    assert _run(_record(tmp_path, named, copied), apply=False, ch=copy.ch) == 0
+    out = capsys.readouterr().out
+    assert f"v4 at {_iso(AFTER)}: would issue" in out
+    assert f"v5 at {_iso(AFTER)}: skipped: redacted in the copy" in out
 
 
 def test_a_copy_of_another_deployment_is_applied_only_when_asked(
@@ -1129,3 +1168,32 @@ def test_the_export_refuses_while_a_worker_runs(
     out = tmp_path / "carry.jsonl"
     assert asyncio.run(restore_carry.export(ch, out)) == 2
     assert not out.exists() and "a worker reported a pass" in capsys.readouterr().err
+
+
+def test_a_point_later_than_the_backup_is_refused_when_the_copy_lacks_an_erasure_it_skips(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An erasure that completed well before the point is in a copy of a backup that
+    started at it; one the copy holds no completed row of means the backup started
+    earlier, and skipped it would serve its scope again."""
+    copy = _Copy(monkeypatch, _copy(RecordingCH().on("AND status = 'completed'", [])))
+    entry = _erasure(BEFORE)
+    assert _run(_record(tmp_path, entry), apply=True, ch=copy.ch) == 2
+    err = capsys.readouterr().err
+    assert "no completed ledger row of erasures that completed before" in err
+    assert entry["id"] in err and "give its start as --point" in err
+    assert copy.issued == []
+
+
+def test_a_point_past_the_erasure_window_carries_the_rest_when_asked(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    copy = _Copy(monkeypatch, _copy())
+    copy.heads = {"k1": _head(1)}
+    old = NOW - timedelta(days=95)
+    path = _record(tmp_path, _delete(AFTER))
+    assert _run(path, apply=True, ch=copy.ch, point=old) == 2
+    rc = asyncio.run(
+        restore_carry.apply_record(path, old, apply=True, ch=copy.ch, past_window=True)
+    )
+    assert rc == 0 and copy.names() == ["memory.delete"]

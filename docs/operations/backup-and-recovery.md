@@ -563,17 +563,20 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   it completed from twice the write limit (`LOOM_CH_TIMEOUT_WRITE_S`) before `--point`
   on. `--point` is the time the backup started, in UTC when it carries no offset; an
   earlier time runs again an erasure that completed in between, which deletes what its
-  user wrote after it. Take it from the backup's own record: the backup tool's, or for a
-  ClickHouse `BACKUP`, `system.backup_log` where that log is on (`system.backups` lists
-  only the operations since the server last started).
+  user wrote after it, and a later one is refused when the copy holds no completed row of
+  an erasure it would skip. Take it from the backup's own record: the backup tool's, or
+  for a ClickHouse `BACKUP`, `system.backup_log` where that log is on (`system.backups`
+  lists only the operations since the server last started).
   `SELECT formatDateTime(start_time, '%FT%TZ', 'UTC') FROM system.backup_log WHERE id = '<backup id>' AND status = 'BACKUP_CREATED'`
   prints it in UTC: the column reads in the server's time zone, with no offset. The dry
   run names a carried erasure whose checkpoint in the copy is later than the point. The
   apply refuses a file of another deployment, one cut off or unread, a point later than
-  now or older than the erasures the file holds, and a run while a worker reported a pass
-  within two lease terms (a minute by default). A copy taken before its deployment
-  recorded an id records none, or another once a start records one: check it is this
-  deployment's and pass `--other-deployment`.
+  the export, and a run while a worker reported a pass within two lease terms (a minute
+  by default). A point older than the erasures the file holds is refused too:
+  `--past-erasure-window` carries every other kind, and each erasure requested before the
+  file's window is run again by hand with `erasure.request`. A copy taken before its
+  deployment recorded an id records none, or another once a start records one: check it
+  is this deployment's and pass `--other-deployment`.
 
 The apply runs an erasure again under its own id, tombstones a key the copy still serves
 at a version older than its delete or sweep, over a lock the copy holds (the delete came
@@ -590,14 +593,16 @@ carried delete in its scope fails until it ends.
 A revocation that would leave a namespace no admin is refused when its other admin was
 granted after the backup: start the server with its workers off
 (`LOOM_BACKGROUND_WORKERS=off`) on an address no client is configured for, grant one
-again with `grants.create`, stop it, and run the apply again. Each delete, redaction,
-pattern, erasure and revocation the apply issues leaves the audit row its op writes, with
-`restore_carry: true`; a sweep's tombstones leave one `blacklist.sweep` row for their
-pattern. It prints one line per entry from twice the write limit before the point, and
-one for each earlier entry it issues or that fails, with a count of the rest; a pattern
-is named by its id, never its text. It exits 1 when one failed, after running the rest;
-run again, it issues only what the copy still lacks. The erasure's receipt, from
-`erasure.status` of the same id, is then a census of the restored copy.
+again with `grants.create`, stop it, and run the apply again. The apply writes an audit
+row with `restore_carry: true` for what it issues: one `memory.delete` row for each key
+it tombstones, a clear's and a version delete's included, one `blacklist.sweep` row for
+each pattern whose sweep it carries, and the row of `memory.redact`, `blacklist.add`,
+`erasure.request` or `grants.revoke` for each of those. It prints one line per entry from
+twice the write limit before the point, and one for each earlier entry it issues or that
+fails, with a count of the rest; a pattern is named by its id, never its text. It exits 1
+when one failed, after running the rest; run again, it issues only what the copy still
+lacks. The erasure's receipt, from `erasure.status` of the same id, is then a census of
+the restored copy.
 
 The file does not carry knowledge document deletes, `loom.shared` rows, blacklist
 removals, copy rules and webhooks removed since, token revocations, signing keys or bots,
