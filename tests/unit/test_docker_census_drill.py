@@ -114,7 +114,21 @@ def test_the_guest_job_holds_no_credential_and_shares_nothing_with_the_runner() 
     vm = (ROOT / "scripts/gates/docker_census_drill_vm.sh").read_text()
     # No shared folder, no Docker socket, no runner environment into the guest: the
     # data disk holds the archive, the image and the drill's command, read-only.
-    for shared in ("-virtfs", "-fsdev", "docker.sock", "vhost-user", "GITHUB_", "ACTIONS_"):
+    for shared in ("-virtfs", "-fsdev", "/docker.sock", "vhost-user", "GITHUB_", "ACTIONS_"):
         assert shared not in vm, shared
     assert "readonly=on" in vm and "LABEL=drill" in vm
     assert "LOOM_CENSUS_DRILL_GUEST=1 python3 scripts/gates/docker_census_drill.py" in vm
+
+
+def test_the_guest_waits_for_dockerd_before_loading_the_image() -> None:
+    vm = (ROOT / "scripts/gates/docker_census_drill_vm.sh").read_text()
+    drill_sh = vm[vm.index('cat > "$work/data/drill.sh"') : vm.index("size=$((")]
+    assert drill_sh.index("until docker info") < drill_sh.index("docker load")
+
+
+def test_the_guest_log_is_printed_with_workflow_commands_off() -> None:
+    lines = (ROOT / "scripts/gates/docker_census_drill_vm.sh").read_text().splitlines()
+    printed = lines.index('tail -n 200 "$work/serial.log"')
+    assert lines[printed - 1] == 'echo "::stop-commands::$token"'
+    assert lines[printed + 1] == 'echo "::$token::"'
+    assert any(line.startswith("token=$(od ") and "/dev/urandom" in line for line in lines)

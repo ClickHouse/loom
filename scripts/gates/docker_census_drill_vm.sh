@@ -35,6 +35,14 @@ docker save "$image" > "$work/data/image.tar"
 cat > "$work/data/drill.sh" << EOF
 #!/bin/sh
 set -eu
+# docker.io is socket-activated and may not be listening when cloud-init runs this.
+systemctl enable --now docker.socket docker.service
+tries=0
+until docker info > /dev/null 2>&1; do
+  tries=\$((tries + 1))
+  [ "\$tries" -le 60 ] || { echo "dockerd did not start"; exit 1; }
+  sleep 2
+done
 mkdir /drill-src
 tar -xf /drill/src.tar -C /drill-src
 docker load -i /drill/image.tar
@@ -67,6 +75,11 @@ timeout 50m qemu-system-x86_64 -enable-kvm -cpu host -smp "$(nproc)" -m 10G \
   -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
   -display none -serial "file:$work/serial.log" -no-reboot || true
 
+# The guest wrote the log: print it with workflow commands off, under a token it
+# could not have seen.
+token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+echo "::stop-commands::$token"
 tail -n 200 "$work/serial.log"
+echo "::$token::"
 grep -q '^CENSUS-DRILL-EXIT=0' "$work/serial.log"
 grep -q '^PASS census drill' "$work/serial.log"
