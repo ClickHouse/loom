@@ -131,7 +131,8 @@ async def test_a_pass_reads_fresh_rows_then_queues_one_slice_and_later_passes_dr
 ) -> None:
     repo = _Repo(fresh=[_key(0, "fresh")], slices=[[_key(i) for i in range(1, 6)], [_key(9)]])
     _patch(monkeypatch, repo)
-    cfg = w.EntityExtractorConfig(batch_size=3)
+    monkeypatch.setattr(settings, "entity_extract_pass_rows", 3)
+    cfg = w.EntityExtractorConfig()
     passes = Passes("entity_extractor")
 
     rows = await passes.run(lambda: w._next_candidates(cfg, []))
@@ -162,13 +163,11 @@ async def test_an_empty_slice_moves_the_walk_and_reads_nothing_else(
 ) -> None:
     repo = _Repo(fresh=[], slices=[[], [_key(1)]])
     _patch(monkeypatch, repo)
+    monkeypatch.setattr(settings, "entity_extract_pass_rows", 2)
     passes = Passes("entity_extractor")
-    assert (
-        await passes.run(lambda: w._next_candidates(w.EntityExtractorConfig(batch_size=2), []))
-        == []
-    )
+    assert await passes.run(lambda: w._next_candidates(w.EntityExtractorConfig(), [])) == []
     assert len(passes.stored) == 1 and len(repo.ends) == 1
-    rows = await passes.run(lambda: w._next_candidates(w.EntityExtractorConfig(batch_size=2), []))
+    rows = await passes.run(lambda: w._next_candidates(w.EntityExtractorConfig(), []))
     assert [r["memory_key"] for r in rows] == ["k1"]
     assert repo.ends == [None, ("n", "a", "u", "s", "end1")]
 
@@ -216,9 +215,10 @@ async def _passes_failing(
     monkeypatch.setattr(w, "namespaces_over_cap", under_cap)
     monkeypatch.setattr(w, "emit_worker_cost_event_for", lambda **kw: None)
     monkeypatch.setattr(w, "_heal_due", lambda: False)
+    monkeypatch.setattr(settings, "entity_extract_pass_rows", 2)
     supervised = Passes("entity_extractor")
     for _ in range(passes):
-        await supervised.run(lambda: w.run_pass(w.EntityExtractorConfig(batch_size=2)))
+        await supervised.run(lambda: w.run_pass(w.EntityExtractorConfig()))
     return [k["key_slice"] for k in repo.key_calls if "key_slice" in k]
 
 
@@ -268,7 +268,7 @@ async def test_a_zero_window_turns_the_windowed_read_off_and_leaves_the_walk(
     repo = _Repo(fresh=[_key(0, "fresh")], slices=[[_key(1)]])
     _patch(monkeypatch, repo)
     monkeypatch.setattr(settings, "entity_extract_recent_seconds", 0)
-    rows = await w._next_candidates(w.EntityExtractorConfig(batch_size=25), [])
+    rows = await w._next_candidates(w.EntityExtractorConfig(), [])
     assert [k.get("key_slice") is not None for k in repo.key_calls] == [True]
     assert [r["memory_key"] for r in rows] == ["k1"]
 
@@ -286,11 +286,9 @@ async def test_a_switched_off_org_is_passed_over_by_the_entity_walk(
         return frozenset({"o"})
 
     monkeypatch.setattr(customer, "switched_off_orgs", off)
+    monkeypatch.setattr(settings, "entity_extract_pass_rows", 2)
     passes = Passes("entity_extractor")
-    assert (
-        await passes.run(lambda: w._next_candidates(w.EntityExtractorConfig(batch_size=2), []))
-        == []
-    )
+    assert await passes.run(lambda: w._next_candidates(w.EntityExtractorConfig(), [])) == []
     assert repo.ends == [] and all(k.get("key_slice") is None for k in repo.key_calls)
     assert len(passes.stored[-1].split(",")) == 1  # past "o", and no org follows: ended
 
@@ -311,7 +309,8 @@ async def test_fresh_rows_the_authority_no_longer_serves_leave_their_slots_to_th
         return [r for r in rows if r["namespace"] != "stale"]
 
     monkeypatch.setattr(memory_repo, "served_rows", served_rows)
-    rows = await w._next_candidates(w.EntityExtractorConfig(batch_size=3), [])
+    monkeypatch.setattr(settings, "entity_extract_pass_rows", 3)
+    rows = await w._next_candidates(w.EntityExtractorConfig(), [])
     assert [r["memory_key"] for r in rows] == ["k3", "k4", "k5"]
 
 

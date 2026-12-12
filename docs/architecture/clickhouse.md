@@ -1944,6 +1944,13 @@ instance transfer's stored bundle and older versions.
   `DELETE FROM` that names such a table, in the statement or through a constant of its
   module; it does not see a table that a caller passes in or another module names.
 
+- **The `entity_communities` pass** removes a namespace's rows of
+  `loom.entity_communities` with a lightweight `DELETE FROM` when its tested read finds
+  no pair a live row names (`server/memory/app/entity_communities.py`): a pass with no
+  row cannot replace the one before it. It reads first whether the namespace holds a
+  row, so a namespace with none sends no delete, and it waits for the delete inside the
+  worker's pass, where no request waits.
+
 - **Instance transfers** remove a transfer's stored bundle with a lightweight
   `DELETE FROM loom.instance_transfer_parts` by transfer id, and its row's older versions
   with one on `loom.instance_transfers` below a version

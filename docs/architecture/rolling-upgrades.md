@@ -4203,8 +4203,22 @@ full stop covers it.
      `tests/unit/test_sdk_example_knowledge_factory.py` the example's failed check; the
      mixed-version gate does not check this rule.
 
-214. **A chunk's postings** (`loom.chunk_terms`, its view `loom.chunk_terms_mv` and
-     `loom.chunk_supersessions.version_id`, migration `202_chunk_terms.sql`): once the
+214. **Contract facets** (`loom.code_contract_facets`, migration
+     `202_code_contract_facets.sql`): N-1 neither reads nor writes the table (rule 1),
+     and N writes no contract kind into `loom.code_test_facets`, so no reader of N-1
+     sees one. The release carries a migration, so an N replica takes the worker lease
+     (rule 6) and only N's ingest changes the rows. N tombstones a file's contract rows
+     when it deletes the file, the old path of a rename included, before the file row.
+     After a rollback, N-1's file delete leaves those rows live at a path that no longer
+     exists. A namespace erasure or repository retire that N-1 runs purges the table
+     too: `code_index.purge` reads the code tables from `system.columns` at run time.
+     `tests/unit/test_contract_facets_table.py` checks that no contract kind is a
+     `code.tests_for` kind or a closest-test weight, and
+     `tests/unit/test_code_tombstone_file.py` the delete step; the mixed-version gate does
+     not check this rule.
+
+215. **A chunk's postings** (`loom.chunk_terms`, its view `loom.chunk_terms_mv` and
+     `loom.chunk_supersessions.version_id`, migration `203_chunk_terms.sql`): once the
      migration ran, the view writes the postings of every chunk either build inserts.
      N sends `deduplicate_blocks_in_dependent_materialized_views = 1` with a chunk
      insert. N-1's insert leaves the setting to the server's profile, and where that is
