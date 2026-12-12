@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import get_args
 
 from server.knowledge.api.models_knowledge import KnowledgeGetOutput
+from server.knowledge.api.models_reports import KnowledgeReportSearch
 from server.memory.api.models_context import ContextPackInput
 from server.memory.api.models_crud import MemoryGetOutput, MemorySetOutput
 from server.operations.base import Role
@@ -57,6 +58,8 @@ _READ_FIELDS = {
     "doc_id": KnowledgeGetOutput,
     "revision": KnowledgeGetOutput,
 }
+# The fields of a search's result that a report of missing knowledge sends in `search`.
+_SEARCH_VERDICT = ("request_id", "op", "abstain_code", "term_leg", "retrieval_risk")
 # In backticks: a word, a dotted op name, and a `field: "value"` pair.
 _WORD = re.compile(r"[a-z_]+")
 _OP_NAME = re.compile(r"[a-z_]+(?:\.[a-z_]+)+")
@@ -261,6 +264,8 @@ def test_the_report_section_names_fields_the_ops_have() -> None:
         | {role.name.lower() for role in Role}
         | set(mcp_op.TOOLS_BY_NAME)
         | {mcp_op.LOOM_OP_TOOL_NAME}
+        # The fields of the search a report with no target names.
+        | set(KnowledgeReportSearch.model_fields)
     )
     for path in (SKILL / "reference.md", INSTRUCTIONS_PAGE):
         where, text = path.name, _section(path, REPORT_TITLE)
@@ -289,8 +294,13 @@ def test_the_report_section_names_fields_the_ops_have() -> None:
             "suggested_correction",
             *_READ_FIELDS,
             "report_id",
+            # What a report of missing knowledge takes from the search's result.
+            "search",
+            *_SEARCH_VERDICT,
         }
         assert not needed - set(tokens), f"{where} does not name {sorted(needed - set(tokens))}"
+        assert set(_SEARCH_VERDICT) <= set(KnowledgeReportSearch.model_fields)
+        assert "search.query" in get_args(KnowledgeReportSearch.model_fields["op"].annotation)
         for name, model in _READ_FIELDS.items():
             assert name in model.model_fields, f"{where}: {model.__name__} has no `{name}`"
         assert "report_id" in answered, f"{where}: {REPORT_OP} answers no `report_id`"
