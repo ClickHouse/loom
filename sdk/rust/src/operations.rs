@@ -7473,6 +7473,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::CodeRepoGroupDeleteOutput>, crate::CallFailure> {
         self.call("code.repo_group.delete", &request, options).await
     }
+    /// Call `code.diagram`.
+    pub async fn code_diagram(
+        &self,
+        request: crate::CodeDiagramInput,
+    ) -> Result<crate::CodeDiagramOutput, crate::Error> {
+        self.code_diagram_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.diagram` with per-request options and metadata.
+    pub async fn code_diagram_with_options(
+        &self,
+        request: crate::CodeDiagramInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodeDiagramOutput>, crate::CallFailure> {
+        self.call("code.diagram", &request, options).await
+    }
     /// Call `policy.set`.
     pub async fn policy_set(
         &self,

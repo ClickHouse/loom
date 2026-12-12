@@ -1,0 +1,97 @@
+"""code.diagram: one Mermaid flowchart drawn from index rows."""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from server.code.api.models_common import _CodeIdentity
+
+
+class CodeDiagramInput(_CodeIdentity):
+    """One Mermaid flowchart drawn from index rows."""
+
+    kind: Literal["module", "calls"] = Field(
+        description="module: directories and the calls between them; calls: a symbol's "
+        "callers and callees."
+    )
+    prefix: str = Field(
+        "",
+        max_length=1024,
+        description="module: the directory prefix to draw; '' (default) is the repository root.",
+    )
+    depth: int | None = Field(
+        None,
+        ge=1,
+        le=4,
+        description="module: directory levels (default 2, at most 4); calls: hops (default "
+        "1, at most 3).",
+    )
+    name: str = Field(
+        "",
+        max_length=1024,
+        description="calls: the symbol as a name, path:symbol or path:line, as code.symbol "
+        "takes it.",
+    )
+    symbol_id: str = Field(
+        "", max_length=512, description="calls: an index symbol id; wins over `name`."
+    )
+    direction: Literal["callers", "callees", "both"] = Field(
+        "both", description="calls: which side of the symbol to walk (default both)."
+    )
+    max_nodes: int = Field(
+        60,
+        ge=5,
+        le=200,
+        description="The most nodes drawn (default 60); the rest fold into one 'N more not "
+        "shown' node.",
+    )
+    max_edges: int = Field(120, ge=5, le=400, description="The most edges drawn (default 120).")
+
+
+class DiagramNode(BaseModel):
+    # The node's Mermaid id (`n1`...), as `mermaid` writes it.
+    id: str
+    # The label the diagram shows, unescaped.
+    label: str
+    # A symbol's file, a directory (ending in '/'), or '' for a symbol outside the index.
+    path: str = ""
+    # A symbol's first line; 0 for a directory.
+    line: int = 0
+    symbol_id: str = ""
+    # The symbol the diagram is of.
+    touched: bool = False
+
+
+class CodeDiagramOutput(BaseModel):
+    # One line: what was drawn, what was cut and, when something was, how to narrow.
+    summary: str
+    # The indexed commit the diagram was drawn at.
+    as_of: str
+    # scip when every edge is compiler-resolved, treesitter when none is, mixed, or ''
+    # without edges.
+    tier: str
+    # exact or lower_bound: whether the diagram may miss nodes or edges.
+    epistemic: str
+    # Why it may: calls_only (module), truncated, treesitter_only_files and the other
+    # coverage causes of code.callers.
+    causes: list[str] = []
+    # The flowchart; paste it unchanged inside a ```mermaid code block.
+    mermaid: str
+    # The nodes drawn, the `more` node aside.
+    nodes: int
+    # The edges drawn.
+    edges: int
+    # Something was cut: nodes folded into the `more` node or edges not drawn.
+    truncated: bool
+    # The nodes the `more` node stands for.
+    omitted_nodes: int = 0
+    # The edges read but not drawn: past the cap, or with an end not drawn.
+    omitted_edges: int = 0
+    # One row per node in id order, the `more` node included.
+    node_index: list[DiagramNode] = []
+    # Served from the per-commit cache.
+    cached: bool = False
+    # Id of this call's trace row; pass it to `code.outcome`.
+    trace_run_id: str = ""

@@ -1335,6 +1335,45 @@ type CodeCoverageWatchOutput struct {
 	CommitCoverage Optional[CodeCommitCoverage] `json:"commit_coverage,omitempty"`
 }
 
+// CodeDiagramInput is the request to code.diagram.
+type CodeDiagramInput struct {
+	Org       *string         `json:"org,omitempty"`
+	Namespace *string         `json:"namespace,omitempty"`
+	Agent     *string         `json:"agent,omitempty"`
+	UserID    *string         `json:"user_id,omitempty"`
+	Consumer  *string         `json:"consumer,omitempty"`
+	Kind      string          `json:"kind"`
+	Prefix    *string         `json:"prefix,omitempty"`
+	Depth     Optional[int64] `json:"depth,omitempty"`
+	Name      *string         `json:"name,omitempty"`
+	SymbolID  *string         `json:"symbol_id,omitempty"`
+	Direction *string         `json:"direction,omitempty"`
+	MaxNodes  *int64          `json:"max_nodes,omitempty"`
+	MaxEdges  *int64          `json:"max_edges,omitempty"`
+}
+
+// CodeDiagramOutput is the response from code.diagram.
+type CodeDiagramOutput struct {
+	IgnoredArgs  *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean   *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored     *bool              `json:"mirrored,omitempty"`
+	Degraded     *[]string          `json:"degraded,omitempty"`
+	Summary      string             `json:"summary"`
+	AsOf         string             `json:"as_of"`
+	Tier         string             `json:"tier"`
+	Epistemic    string             `json:"epistemic"`
+	Causes       *[]string          `json:"causes,omitempty"`
+	Mermaid      string             `json:"mermaid"`
+	Nodes        int64              `json:"nodes"`
+	Edges        int64              `json:"edges"`
+	Truncated    bool               `json:"truncated"`
+	OmittedNodes *int64             `json:"omitted_nodes,omitempty"`
+	OmittedEdges *int64             `json:"omitted_edges,omitempty"`
+	NodeIndex    *[]DiagramNode     `json:"node_index,omitempty"`
+	Cached       *bool              `json:"cached,omitempty"`
+	TraceRunID   *string            `json:"trace_run_id,omitempty"`
+}
+
 // CodeEdgeWire is a model used by Loom operations.
 type CodeEdgeWire struct {
 	EdgeKind     string  `json:"edge_kind"`
@@ -5051,6 +5090,16 @@ type DemonstrationRow struct {
 	Text       string  `json:"text"`
 	Label      string  `json:"label"`
 	Similarity float64 `json:"similarity"`
+}
+
+// DiagramNode is a model used by Loom operations.
+type DiagramNode struct {
+	ID       string  `json:"id"`
+	Label    string  `json:"label"`
+	Path     *string `json:"path,omitempty"`
+	Line     *int64  `json:"line,omitempty"`
+	SymbolID *string `json:"symbol_id,omitempty"`
+	Touched  *bool   `json:"touched,omitempty"`
 }
 
 // DigestRow is a model used by Loom operations.

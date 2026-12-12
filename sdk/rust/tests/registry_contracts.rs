@@ -14628,6 +14628,46 @@ fn code_repo_group_delete() {
     );
 }
 #[test]
+fn code_diagram() {
+    let value: clickhouse_loom::CodeDiagramInput =
+        serde_json::from_str("{\"kind\":\"module\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CodeDiagramOutput = serde_json::from_str("{\"summary\":\"sample\",\"as_of\":\"sample\",\"tier\":\"sample\",\"epistemic\":\"sample\",\"mermaid\":\"sample\",\"nodes\":1,\"edges\":1,\"truncated\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["causes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.diagram:causes"
+    );
+    assert_eq!(
+        encoded["omitted_nodes"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.diagram:omitted_nodes"
+    );
+    assert_eq!(
+        encoded["omitted_edges"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.diagram:omitted_edges"
+    );
+    assert_eq!(
+        encoded["node_index"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.diagram:node_index"
+    );
+    assert_eq!(
+        encoded["cached"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "code.diagram:cached"
+    );
+    assert_eq!(
+        encoded["trace_run_id"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.diagram:trace_run_id"
+    );
+}
+#[test]
 fn policy_set() {
     let value: clickhouse_loom::PolicySetInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"policy_id\":\"sample\",\"effect\":\"forbid\",\"actions\":[],\"condition\":{}}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();

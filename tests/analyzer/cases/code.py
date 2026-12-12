@@ -502,6 +502,18 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.chunk_embed_coverage(ORG, NS)
 
 
+async def _diagram(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """code.diagram's module reads: the directory tree, the call edges out of the scope
+    (the root scope reads them with no path predicate) and the callees' paths."""
+    repo = _repo(ch)
+    prefix = c["prefix"]
+    await repo.module_tree(
+        ORG, NS, prefix=prefix, base=prefix, depth=2, indexed=("src/", "lib/"), limit=5000
+    )
+    await repo.module_call_edges(ORG, NS, prefix=prefix, base=prefix, depth=2, limit=200_000)
+    await repo.callee_paths(ORG, NS, ["s1", "s2"])
+
+
 async def _repo_directory(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The grouped "does anyone maintain it" read the repo
     list adds to its directory state (server/code/app/context.py)."""
@@ -536,4 +548,5 @@ def cases() -> list[Case]:
         ),
         Case("code_repo.prs", MODULE, _prs, {"variant": (False, True), "before": (False, True)}),
         Case("code_repo.point_readers", MODULE, _point_readers, {"variant": (False, True)}),
+        Case("code_repo.diagram", MODULE, _diagram, {"prefix": ("", "src/")}),
     ]

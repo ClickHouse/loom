@@ -67,6 +67,7 @@ OpName = Literal[
     "code.coverage.unwatch",
     "code.coverage.watch",
     "code.coverage_claim",
+    "code.diagram",
     "code.edit_context",
     "code.enclosing",
     "code.examples",
@@ -553,6 +554,7 @@ OP_NAMES: tuple[str, ...] = (
     "code.coverage.unwatch",
     "code.coverage.watch",
     "code.coverage_claim",
+    "code.diagram",
     "code.edit_context",
     "code.enclosing",
     "code.examples",
@@ -1300,6 +1302,18 @@ OPS: dict[str, OpSpec] = {
         "viewer",
         "experimental",
         1200,
+        False,
+        True,
+    ),
+    "code.diagram": OpSpec(
+        "code.diagram",
+        "CodeDiagramInput",
+        "CodeDiagramBody",
+        "CodeDiagramOutput",
+        True,
+        "viewer",
+        "experimental",
+        2500,
         False,
         True,
     ),
@@ -8098,6 +8112,68 @@ class CodeCoverageClaimOutput(TypedDict, total=False):
     control: NotRequired[dict[str, Any]]
     measured: NotRequired[dict[str, Any]]
     trace_run_id: NotRequired[str]
+
+
+class CodeDiagramInput(TypedDict, total=False):
+    "One Mermaid flowchart drawn from index rows."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    kind: Required[Literal["module", "calls"]]
+    prefix: NotRequired[str]
+    depth: NotRequired[Optional[int]]
+    name: NotRequired[str]
+    symbol_id: NotRequired[str]
+    direction: NotRequired[Literal["callers", "callees", "both"]]
+    max_nodes: NotRequired[int]
+    max_edges: NotRequired[int]
+
+
+class CodeDiagramBody(TypedDict, total=False):
+    "One Mermaid flowchart drawn from index rows."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    kind: Required[Literal["module", "calls"]]
+    prefix: NotRequired[str]
+    depth: NotRequired[Optional[int]]
+    name: NotRequired[str]
+    symbol_id: NotRequired[str]
+    direction: NotRequired[Literal["callers", "callees", "both"]]
+    max_nodes: NotRequired[int]
+    max_edges: NotRequired[int]
+
+
+class CodeDiagramOutput(TypedDict, total=False):
+    summary: Required[str]
+    as_of: Required[str]
+    tier: Required[str]
+    epistemic: Required[str]
+    causes: NotRequired[list[str]]
+    mermaid: Required[str]
+    nodes: Required[int]
+    edges: Required[int]
+    truncated: Required[bool]
+    omitted_nodes: NotRequired[int]
+    omitted_edges: NotRequired[int]
+    node_index: NotRequired[list["DiagramNode"]]
+    cached: NotRequired[bool]
+    trace_run_id: NotRequired[str]
+
+
+class DiagramNode(TypedDict, total=False):
+    id: Required[str]
+    label: Required[str]
+    path: NotRequired[str]
+    line: NotRequired[int]
+    symbol_id: NotRequired[str]
+    touched: NotRequired[bool]
 
 
 class CodeEditContextInput(TypedDict, total=False):

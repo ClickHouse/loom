@@ -835,6 +835,56 @@ export interface CodeCoverageClaimOutput {
   trace_run_id?: string;
 }
 
+export interface CodeDiagramInput {
+  org?: string;
+  namespace?: string;
+  agent?: string;
+  user_id?: string;
+  consumer?: string;
+  /** module: directories and the calls between them; calls: a symbol's callers and callees. */
+  kind: "module" | "calls";
+  /** module: the directory prefix to draw; '' (default) is the repository root. */
+  prefix?: string;
+  /** module: directory levels (default 2, at most 4); calls: hops (default 1, at most 3). */
+  depth?: number | null;
+  /** calls: the symbol as a name, path:symbol or path:line, as code.symbol takes it. */
+  name?: string;
+  /** calls: an index symbol id; wins over `name`. */
+  symbol_id?: string;
+  /** calls: which side of the symbol to walk (default both). */
+  direction?: "callers" | "callees" | "both";
+  /** The most nodes drawn (default 60); the rest fold into one 'N more not shown' node. */
+  max_nodes?: number;
+  /** The most edges drawn (default 120). */
+  max_edges?: number;
+}
+
+export interface DiagramNode {
+  id: string;
+  label: string;
+  path?: string;
+  line?: number;
+  symbol_id?: string;
+  touched?: boolean;
+}
+
+export interface CodeDiagramOutput {
+  summary: string;
+  as_of: string;
+  tier: string;
+  epistemic: string;
+  causes?: string[];
+  mermaid: string;
+  nodes: number;
+  edges: number;
+  truncated: boolean;
+  omitted_nodes?: number;
+  omitted_edges?: number;
+  node_index?: DiagramNode[];
+  cached?: boolean;
+  trace_run_id?: string;
+}
+
 export interface CodeEditContextInput {
   include_lessons?: boolean;
   lesson_namespaces?: string[];
@@ -15652,6 +15702,7 @@ export type OpName =
   | "code.coverage.unwatch"
   | "code.coverage.watch"
   | "code.coverage_claim"
+  | "code.diagram"
   | "code.edit_context"
   | "code.enclosing"
   | "code.examples"
@@ -16138,6 +16189,7 @@ export interface OpMap {
   "code.coverage.unwatch": { input: CodeCoverageUnwatchInput; output: CodeCoverageUnwatchOutput };
   "code.coverage.watch": { input: CodeCoverageWatchInput; output: CodeCoverageWatchOutput };
   "code.coverage_claim": { input: CodeCoverageClaimInput; output: CodeCoverageClaimOutput };
+  "code.diagram": { input: CodeDiagramInput; output: CodeDiagramOutput };
   "code.edit_context": { input: CodeEditContextInput; output: CodeSymbolOutput };
   "code.enclosing": { input: CodeEnclosingInput; output: CodeEnclosingOutput };
   "code.examples": { input: CodeExamplesInput; output: CodeExamplesOutput };
@@ -16624,6 +16676,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.coverage.unwatch", group: "code", method: "coverageUnwatch", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 500, audit: false, readOnly: false },
   { name: "code.coverage.watch", group: "code", method: "coverageWatch", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 1500, audit: false, readOnly: false },
   { name: "code.coverage_claim", group: "code", method: "coverageClaim", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1200, audit: false, readOnly: true },
+  { name: "code.diagram", group: "code", method: "diagram", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2500, audit: false, readOnly: true },
   { name: "code.edit_context", group: "code", method: "editContext", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: true },
   { name: "code.enclosing", group: "code", method: "enclosing", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 800, audit: false, readOnly: true },
   { name: "code.examples", group: "code", method: "examples", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },

@@ -1760,7 +1760,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "entry. `indexed: false` means read the file."
     ),
     "code.callers": (
-        "Find callers before editing shared code. Walk up to three hops. "
+        "Find callers before editing shared code; code.diagram kind=calls draws them "
+        "as a Mermaid diagram. Walk up to three hops. "
         "`epistemic` and `causes` disclose exact or lower-bound coverage. "
         "SCIP edges are compiler-resolved. Tree-sitter edges carry confidence. "
         "`include_ambiguous: true` adds candidate sites and virtual dispatch via overrides. "
@@ -1769,6 +1770,13 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`by_hop_counts` gives totals when results are truncated. "
         "`resolved_by` discloses alternate naming, including factory registrations. "
         "`pr_number` overlays an open change's source and call sites."
+    ),
+    "code.diagram": (
+        "Draw a Mermaid diagram of code from the index. kind=module: directories under "
+        "`prefix` with call counts between them; calls: a symbol's callers and callees "
+        "(`depth` 1-3). Paste `mermaid` unchanged inside a ```mermaid code block. "
+        "Symbol nodes carry path:line; edges come only from index rows; `summary` says "
+        "what was cut and how to narrow."
     ),
     "code.context_pack": (
         "Briefing at the START of a task, instead of exploring file by file. "

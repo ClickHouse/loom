@@ -878,6 +878,45 @@ work again, on any replica.
 - **Erasure.** The rows hold index-derived text keyed by `(org, namespace)`, no memory or
   session content, and `code_index.purge` deletes them with the namespace.
 
+## Diagrams and scope bundles
+
+### Diagrams
+
+`code.diagram` (`server/code/app/diagram/`) answers with one Mermaid flowchart drawn from
+index rows. `server/code/domain/diagram.py` builds each kind's graph without I/O, with its
+caps, its "N more not shown" node and its summary; `server/code/domain/mermaid.py` renders
+and checks the text; `server/code/store/index/diagram.py` holds the module kind's
+statements.
+
+- **A checked subset.** The server writes a small part of the flowchart grammar: a
+  direction, quoted labels with the characters Mermaid reads as syntax written as
+  entities, subgraphs nested at most two deep, three arrow forms and fixed class
+  definitions. `check_flowchart` reads every reply against that subset before it is sent,
+  so a builder bug answers a 500 instead of text a renderer could misread, and the server
+  runs no JavaScript. The dashboard's tests parse each golden under
+  `tests/fixtures/code_diagram/` with `mermaid` itself, a test-only devDependency that is
+  not in the built bundle.
+- **Module.** `module_tree` counts the live indexed files of the scope per directory key
+  cut to `depth` levels (`code_files`, at most 5,000 keys; a wider tree is read a level
+  shallower). `module_call_edges` groups the live call edges whose call site is in the
+  scope per directory key and callee, strongest first, at most 200,000 rows, and
+  `callee_paths` reads each callee's defining file through `code_symbol_ids`. A scope of
+  more than 20,000 files reads no edges.
+- **Calls.** The walk is code.callers' own (`graph_seeds` and `graph_walk` in
+  `server/code/app/symbol/graph.py`): the same resolution, dispatch fold, edge caps and
+  coverage envelope, on call edges, one walk per direction asked, run together.
+- **Reply size.** `fit_to_reply` measures the whole reply as the transport writes it
+  (`units.reply_chars`) and the text in UTF-16 units, and drops nodes and edges from the
+  end of their keep order by the measured overshoot until the reply is at most 48,000
+  characters and the text at most 47,600 units. The `more` node alone fits whatever the
+  input.
+- **Cache.** A reply is a `CommitCache` entry of kind `diagram` (process cache
+  `code.commit.diagram`). Its key holds the arguments the kind reads, with defaults filled,
+  the caps and the graph stamp, so a second identical call at the same index state reads
+  one row and draws nothing. The handler reads the cache before it builds at a stable head
+  and stores the reply only when the build noted no degradation and the stamp read after
+  it is unchanged; a stored reply this build cannot validate is drawn again.
+
 ## Query patterns
 
 A file-qualified symbol request (`src/module.py:Type.method` or
@@ -1465,6 +1504,7 @@ are in `lib/code-contract.mjs`. The server keeps the same reasons
 | `server/code/app/index/sandbox.py`, `egress.py`, `git_proxy.py`                                                                    | Repository jobs and how they reach the network.                                               |
 | `server/code/app/search/`, `server/code/store/index/`                                                                              | Reads and writes.                                                                             |
 | `server/code/app/commit_cache.py`, `stable_head.py`; `server/code/domain/index/graph_stamp.py`                                     | Per-commit caches, the head-stable build, the graph stamp.                                    |
+| `server/code/app/diagram/`; `server/code/domain/diagram.py`, `mermaid.py`; `server/code/store/index/diagram.py`                    | `code.diagram`: the handler and kinds, the graphs, the Mermaid text, the module reads.        |
 
 ## Related
 

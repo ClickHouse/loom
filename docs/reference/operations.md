@@ -195,7 +195,7 @@ Fields for every `code` op: [operations/code.md](operations/code.md).
 | [`code.blame_range`](operations/code.md#codeblame_range) | Which merged PRs last touched these lines, between release A and B? | viewer | read | no |  |
 | [`code.calibrate`](operations/code.md#codecalibrate) | Derive this namespace's calibration from the authored probe corpus and persist it: the code-specific abstention thresholds and the confident-hit cosine at the top of the `retrieval_confidence` scale. | admin | write | hidden | yes |
 | [`code.callees`](operations/code.md#codecallees) | What does this symbol call — forward call edges (depth<=3), tier-marked like code.callers. | viewer | read | no |  |
-| [`code.callers`](operations/code.md#codecallers) | Find callers before editing shared code. | viewer | read | yes |  |
+| [`code.callers`](operations/code.md#codecallers) | Find callers before editing shared code; code.diagram kind=calls draws them as a Mermaid diagram. | viewer | read | yes |  |
 | [`code.context_pack`](operations/code.md#codecontext_pack) | Briefing at the START of a task, instead of exploring file by file. | viewer | read | yes |  |
 | [`code.context_packs`](operations/code.md#codecontext_packs) | List the stored per-PR context packs of a repository, optionally for one PR. | viewer | read | hidden |  |
 | [`code.conventions`](operations/code.md#codeconventions) | The repository's recurring maintainer checks as facts over one PR's diff: a setting added or re-defaulted without a SettingsChangesHistory entry; the same setting's docs mention; a new… | viewer | read | no |  |
@@ -203,6 +203,7 @@ Fields for every `code` op: [operations/code.md](operations/code.md).
 | [`code.coverage.unwatch`](operations/code.md#codecoverageunwatch) | Cancel a coverage watch on a commit. | viewer | idempotent | hidden |  |
 | [`code.coverage.watch`](operations/code.md#codecoveragewatch) | Ask for a task-inbox message when the index covers a commit, instead of polling for it. | viewer | idempotent | hidden |  |
 | [`code.coverage_claim`](operations/code.md#codecoverage_claim) | Is this already tested? | viewer | read | no |  |
+| [`code.diagram`](operations/code.md#codediagram) | One Mermaid flowchart drawn from index rows. | viewer | read | no |  |
 | [`code.edit_context`](operations/code.md#codeedit_context) | Before editing, read source, tests and notes. | viewer | read | no |  |
 | [`code.enclosing`](operations/code.md#codeenclosing) | Batched `path:line` -> enclosing function. | viewer | read | yes |  |
 | [`code.examples`](operations/code.md#codeexamples) | Real call sites of a symbol, ranked test-covered-first — a current, tested usage example beats the deprecated one grep finds first. | viewer | read | no |  |

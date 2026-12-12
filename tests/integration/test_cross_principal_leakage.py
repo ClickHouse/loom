@@ -207,6 +207,7 @@ _CODE_PLANE_UNPROBED = {
     "code.context_pack",
     "code.context_packs",
     "code.coverage",
+    "code.diagram",
     "code.enclosing",
     "code.examples",
     "code.history",

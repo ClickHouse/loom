@@ -2165,6 +2165,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("code.repo_group.list", true, true, &["org"], &[]),
     ("code.repo_group.set", true, false, &["org"], &[]),
     ("code.repo_group.delete", true, false, &["org"], &[]),
+    (
+        "code.diagram",
+        true,
+        true,
+        &["agent", "namespace", "org", "user_id"],
+        &[],
+    ),
     ("policy.set", true, false, &["namespace", "org"], &[]),
     ("policy.list", true, true, &["namespace", "org"], &[]),
     ("policy.delete", true, false, &["namespace", "org"], &[]),
@@ -11433,6 +11440,222 @@ impl CodeCoverageClaimInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<CodeCoverageClaimOutput>, crate::CallFailure> {
         client.call("code.coverage_claim", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DiagramNode {
+    pub id: String,
+    pub label: String,
+    #[serde(default = "default_diagram_node_path")]
+    pub path: String,
+    #[serde(default = "default_diagram_node_line")]
+    pub line: Integer,
+    #[serde(default = "default_diagram_node_symbol_id")]
+    pub symbol_id: String,
+    #[serde(default = "default_diagram_node_touched")]
+    pub touched: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodeDiagramOutput {
+    pub summary: String,
+    pub as_of: String,
+    pub tier: String,
+    pub epistemic: String,
+    #[serde(default = "default_code_diagram_output_causes")]
+    pub causes: Vec<String>,
+    pub mermaid: String,
+    pub nodes: Integer,
+    pub edges: Integer,
+    pub truncated: bool,
+    #[serde(default = "default_code_diagram_output_omitted_nodes")]
+    pub omitted_nodes: Integer,
+    #[serde(default = "default_code_diagram_output_omitted_edges")]
+    pub omitted_edges: Integer,
+    #[serde(default = "default_code_diagram_output_node_index")]
+    pub node_index: Vec<DiagramNode>,
+    #[serde(default = "default_code_diagram_output_cached")]
+    pub cached: bool,
+    #[serde(default = "default_code_diagram_output_trace_run_id")]
+    pub trace_run_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CodeDiagramInputKind {
+    #[serde(rename = "module")]
+    Module,
+    #[serde(rename = "calls")]
+    Calls,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CodeDiagramInputDirection {
+    #[serde(rename = "callers")]
+    Callers,
+    #[serde(rename = "callees")]
+    Callees,
+    #[serde(rename = "both")]
+    Both,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodeDiagramInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub agent: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub user_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub consumer: Option<String>,
+    pub kind: CodeDiagramInputKind,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub prefix: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub depth: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub name: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub symbol_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub direction: Option<CodeDiagramInputDirection>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub max_nodes: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub max_edges: Option<Integer>,
+}
+impl CodeDiagramInput {
+    pub fn new(kind: CodeDiagramInputKind) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            agent: None,
+            user_id: None,
+            consumer: None,
+            kind,
+            prefix: None,
+            depth: None,
+            name: None,
+            symbol_id: None,
+            direction: None,
+            max_nodes: None,
+            max_edges: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn agent(mut self, agent: impl Into<String>) -> Self {
+        self.agent = Some(agent.into());
+        self
+    }
+    pub fn user_id(mut self, user_id: impl Into<String>) -> Self {
+        self.user_id = Some(user_id.into());
+        self
+    }
+    pub fn consumer(mut self, consumer: impl Into<String>) -> Self {
+        self.consumer = Some(consumer.into());
+        self
+    }
+    pub fn prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.prefix = Some(prefix.into());
+        self
+    }
+    pub fn depth(mut self, depth: impl Into<Integer>) -> Self {
+        self.depth = Some(Some(depth.into()));
+        self
+    }
+    pub fn depth_null(mut self) -> Self {
+        self.depth = Some(None);
+        self
+    }
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+    pub fn symbol_id(mut self, symbol_id: impl Into<String>) -> Self {
+        self.symbol_id = Some(symbol_id.into());
+        self
+    }
+    pub fn direction(mut self, direction: CodeDiagramInputDirection) -> Self {
+        self.direction = Some(direction);
+        self
+    }
+    pub fn max_nodes(mut self, max_nodes: impl Into<Integer>) -> Self {
+        self.max_nodes = Some(max_nodes.into());
+        self
+    }
+    pub fn max_edges(mut self, max_edges: impl Into<Integer>) -> Self {
+        self.max_edges = Some(max_edges.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<CodeDiagramOutput>, crate::CallFailure> {
+        client.call("code.diagram", &self, options).await
     }
 }
 
@@ -83051,6 +83274,36 @@ fn default_code_coverage_claim_output_measured() -> std::collections::HashMap<St
     serde_json::from_str("{}").expect("schema default")
 }
 fn default_code_coverage_claim_output_trace_run_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_diagram_output_causes() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_diagram_output_omitted_nodes() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_code_diagram_output_omitted_edges() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_diagram_node_path() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_diagram_node_line() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_diagram_node_symbol_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_diagram_node_touched() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_code_diagram_output_node_index() -> Vec<DiagramNode> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_diagram_output_cached() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_code_diagram_output_trace_run_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_code_symbol_output_lead() -> Vec<std::collections::HashMap<String, Value>> {

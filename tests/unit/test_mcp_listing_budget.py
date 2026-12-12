@@ -559,10 +559,11 @@ def test_roster_sizes_derive_from_the_registry():
 
 # The most the coding and compact listings may reach: 600 and 200 tokens over 9,800
 # and 3,700. The working ceilings below rise toward these as tools land, never past
-# them; the reply size hint's 24 coding tokens count inside the 600.
+# them; the reply size hint's 24 coding tokens and the 17 of code.callers' pointer to
+# code.diagram count inside the 600.
 CODING_CEILING_END = 10_400
 COMPACT_CEILING_END = 3_900
-CODING_CEILING = 9_864
+CODING_CEILING = 9_881
 COMPACT_CEILING = 3_700
 
 
@@ -821,7 +822,12 @@ def test_a_plugin_connection_in_one_mode_lists_that_plane_alone():
             reset_code_scope(scope)
         listed[mode] = {t["name"]: t for t in unbound}
         for name, tool in listed[mode].items():
-            assert tool == described[name], name
+            expected = described[name]
+            if mcp_op.LOOM_OP_TOOL_NAME not in listed[mode]:
+                # with no loom_op listed, an op the listing leaves out is named unmarked
+                text = mcp_op._MARKED.sub(r"\1\2", expected["description"])
+                expected = {**expected, "description": text}
+            assert tool == expected, name
     assert set(listed["code"]) == code_names
     assert set(listed["memory"]) == (set(both) - code_names) | {"loom_tracker_duplicate_check"}
     assert {"loom_search", "loom_op", "loom_memory_set"} <= set(listed["memory"])

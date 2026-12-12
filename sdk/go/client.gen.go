@@ -341,6 +341,12 @@ type CodeCoverageWatchInput = wire.CodeCoverageWatchInput
 // CodeCoverageWatchOutput is the response from code.coverage.watch.
 type CodeCoverageWatchOutput = wire.CodeCoverageWatchOutput
 
+// CodeDiagramInput is the request to code.diagram.
+type CodeDiagramInput = wire.CodeDiagramInput
+
+// CodeDiagramOutput is the response from code.diagram.
+type CodeDiagramOutput = wire.CodeDiagramOutput
+
 // CodeEdgeWire is a model used by Loom operations.
 type CodeEdgeWire = wire.CodeEdgeWire
 
@@ -1189,6 +1195,9 @@ type DefinitionException = wire.DefinitionException
 
 // DemonstrationRow is a model used by Loom operations.
 type DemonstrationRow = wire.DemonstrationRow
+
+// DiagramNode is a model used by Loom operations.
+type DiagramNode = wire.DiagramNode
 
 // DigestRow is a model used by Loom operations.
 type DigestRow = wire.DigestRow
@@ -5248,6 +5257,23 @@ func (s CodeService) CoverageClaim(ctx context.Context, opts ...Option[CodeCover
 		in.Org = Ptr(s.client.identity.Org)
 	}
 	return callOperation[CodeCoverageClaimOutput](s.client, ctx, "code.coverage_claim", in)
+}
+
+// Diagram calls code.diagram.
+// Use WithInput to supply additional request fields.
+func (s CodeService) Diagram(ctx context.Context, kind string, opts ...Option[CodeDiagramInput]) (*CodeDiagramOutput, error) {
+	in := applyOptions(opts)
+	in.Kind = kind
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == nil && s.client.identity.Namespace != "" {
+		in.Namespace = Ptr(s.client.identity.Namespace)
+	}
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[CodeDiagramOutput](s.client, ctx, "code.diagram", in)
 }
 
 // EditContext calls code.edit_context.
@@ -11494,6 +11520,7 @@ var operationPolicies = map[string]operationPolicy{
 	"code.coverage.unwatch":                  {idempotent: true, readOnly: false},
 	"code.coverage.watch":                    {idempotent: true, readOnly: false},
 	"code.coverage_claim":                    {idempotent: true, readOnly: true},
+	"code.diagram":                           {idempotent: true, readOnly: true},
 	"code.edit_context":                      {idempotent: true, readOnly: true},
 	"code.enclosing":                         {idempotent: true, readOnly: true},
 	"code.examples":                          {idempotent: true, readOnly: true},
