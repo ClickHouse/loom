@@ -27,6 +27,7 @@ from server.llm.fake import FakeLLMClient
 from server.memory.app import intent_marks
 from server.memory.app.projection_errors import ProjectionScope
 from server.memory.domain import conflict_resolution as cr
+from server.memory.domain import memory_stage
 from server.memory.domain.conflicts import ConflictPeer
 from server.memory.domain.memory_types import is_definition
 from server.memory.domain.sensitivity import reads_high, value_reads_high
@@ -761,6 +762,13 @@ async def resolve_row(
         # it was queued (its dead flags are released above, as for any row).
         await queue.stamp_judged(q)
         return None
+    # An undecided row disputes nothing: with no flag it is owed nothing (N-1 marked it),
+    # and with one it is judged against its flagged peers alone, so a flag set before is
+    # still judged and no new pair is.
+    undecided = memory_stage.row_stage(row) == "undecided"
+    if undecided and not row.conflict_with:
+        await queue.stamp_judged(q)
+        return None
     flagged = frozenset(str(x) for x in row.conflict_with)
     cluster = await queue.cluster_peers(
         q,
@@ -768,6 +776,7 @@ async def resolve_row(
         limit=int(settings.memory_conflict_resolver_max_peers),
         prefer=flagged,
         shown=shown,
+        only_flagged=undecided,
     )
     # A peer the Postgres authority no longer serves at the version read is never sent; an
     # unflagged one is left out of this judgement, a flagged one holds the row back.

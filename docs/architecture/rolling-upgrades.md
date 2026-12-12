@@ -4070,6 +4070,22 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      namespace brought back does. `tests/integration/test_soft_deleted_reach.py` checks N's side, and the
      mixed-version gate does not check this rule.
 
+210. **An undecided write disputes nothing, and a decision disputes no idea** (no
+     migration): N leaves an undecided row out of every dispute. Its own `conflict` or
+     `refines` lands `clear`, it retires no row under `newest_wins` and owes no conflict
+     resolver judgement, and a decided write's conflict and owed mark skip every undecided
+     peer, a key only an idea holds in another session included. The peer statements and
+     the same-key read compute the stage in the statement and store it nowhere. N-1
+     still marks a conflict, or owes a judgement, for an undecided write or against an
+     undecided peer, for the writes it serves, and N-1's resolver still judges pairs that
+     hold an undecided row: today's behaviour, in existing states. N's resolver judges a
+     pair N-1 flagged, the undecided row against its flagged peers only, so no flag is
+     left unjudged, and stamps an undecided row N-1 owed with no flag without a call. A
+     rollback changes no data. `tests/unit/test_conflict_stage.py`,
+     `tests/unit/test_key_supersession.py` and `tests/unit/test_conflict_resolver.py`
+     check it, and the mixed-version gate does not check this rule
+     ([conflicts and refusal](../features/memory/conflicts-and-refusal.md#how-a-write-is-judged)).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
