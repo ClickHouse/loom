@@ -7,10 +7,13 @@ from typing import Any, Literal, cast, get_args
 
 from pydantic import BaseModel, SerializerFunctionWrapHandler, model_serializer
 
+from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
 from server.memory.domain import proposal_review, trust
 from server.memory.domain.definition_disputes import State
 from server.memory.domain.provenance import SOURCE_CLASSES
+from server.memory.domain.recheck import DUE_STATUSES, RecheckState
+from server.memory.domain.recheck import state as recheck_state
 from server.memory.domain.redaction_lineage import is_content_hash
 
 NextStep = Literal[
@@ -26,6 +29,7 @@ Reason = Literal[
     "dispute_unresolved",
     "source_recheck_needed",
     "code_recheck_needed",
+    "recheck_date_passed",
     "review_pending",
     "review_hash_mismatch",
     "required_evidence_unknown",
@@ -65,6 +69,16 @@ class GuidanceLifecycle(BaseModel):
 class GuidanceFreshness(BaseModel):
     source: SourceState
     code: CodeState
+    # The writer's recheck time: `due` once it has passed; left off the wire when the row
+    # has none.
+    recheck: RecheckState = "not_set"
+
+    @model_serializer(mode="wrap")
+    def _omit_no_recheck(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if self.recheck == "not_set":
+            data.pop("recheck", None)
+        return data
 
 
 class OtherClaim(BaseModel):
@@ -149,8 +163,9 @@ def guidance_for_row(
     dispute: str = "unknown",
     stage: str = "",
 ) -> UseGuidance:
-    """Project facts selected for the served revision. A missing column has unknown coverage.
-    `stage` is the row's `memory_stage` value: an undecided row's reasons say so."""
+    """Project facts selected for the served revision. A missing column has unknown coverage,
+    except `recheck_at`: a row without it has no recheck time. `stage` is the row's
+    `memory_stage` value: an undecided row's reasons say so."""
     status = str(row.get("status") or row.get("status_text") or "unknown")
     origin = row.get("source_class")
     source = cast(Source, origin if origin in SOURCE_CLASSES else "unknown")
@@ -181,12 +196,23 @@ def guidance_for_row(
             SourceState, source_state if source_state in get_args(SourceState) else "unknown"
         ),
         code=cast(CodeState, code_state if code_state in get_args(CodeState) else "unknown"),
+        recheck=recheck_state(row.get("recheck_at"), naive_utc_now()),
     )
     dispute_state = cast(Dispute, dispute if dispute in get_args(Dispute) else "unknown")
     if status == "conflicted":
         dispute_state = "unresolved"
     return _decided(
         source, lifecycle, _review(row), freshness, dispute_state, undecided=stage == "undecided"
+    )
+
+
+def recheck_due(guidance: UseGuidance | None) -> bool:
+    """Whether the guided row is past its writer's recheck time and still served as
+    current: a retired row is not due, whatever its time."""
+    return (
+        guidance is not None
+        and guidance.freshness.recheck == "due"
+        and guidance.lifecycle.status in DUE_STATUSES
     )
 
 
@@ -203,7 +229,7 @@ def document_guidance(source_class: str, source_state: str = "") -> UseGuidance:
 def at_code_state(guidance: UseGuidance, code_state: CodeState) -> UseGuidance:
     """`guidance` as its other facts decide it with the code at `code_state`: what a reader
     serves for a revision whose links were checked against another branch than its answer's."""
-    freshness = GuidanceFreshness(source=guidance.freshness.source, code=code_state)
+    freshness = guidance.freshness.model_copy(update={"code": code_state})
     return _decided(
         guidance.source_class,
         guidance.lifecycle,
@@ -261,6 +287,11 @@ def _decided(
             freshness.code in {"changed", "unresolved", "missing"},
             "recheck_source",
             "code_recheck_needed",
+        ),
+        (
+            freshness.recheck == "due" and status in DUE_STATUSES,
+            "recheck_source",
+            "recheck_date_passed",
         ),
         (lifecycle.review_requirement == "pending", "obtain_review", "review_pending"),
         (review == "stale", "obtain_review", "review_hash_mismatch"),

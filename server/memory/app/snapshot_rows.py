@@ -72,7 +72,14 @@ RESTORE_IDENTITY_OVERRIDES: frozenset[str] = frozenset(
 )
 
 _INT_COLUMNS = frozenset(
-    {"version", "evidence_count", "recall_count", "reinforcement_count", "char_limit"}
+    {
+        "version",
+        "evidence_count",
+        "recall_count",
+        "reinforcement_count",
+        "char_limit",
+        "recheck_after_seconds",
+    }
 )
 _LIST_COLUMNS = frozenset({"tags", "entities", "conflict_with", "files", "concepts"})
 

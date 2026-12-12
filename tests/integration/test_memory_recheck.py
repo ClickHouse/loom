@@ -1,0 +1,294 @@
+"""A recheck time flags a fact instead of expiring it, end to end.
+
+A row written with a past `recheck_at` is served with `recheck_due: true` by
+`memory.search` and `memory.get`, and its guidance is `recheck_source`; one with a future
+time is served without it. A row past its `valid_to` drops from search whatever its
+recheck time. `memory.verify` clears a passed one-off time and leaves a version that
+names who confirmed; a restatement moves a cadence forward. `namespace.worklist` lists
+the due row under `recheck_due`, and `memory.ask` names it.
+
+Skips without LOOM_BASE_URL (tests/integration/conftest.py).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+import uuid
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "sdk" / "python"))
+sys.path.insert(0, str(ROOT))
+
+from tests.integration._eventually import eventually  # noqa: E402
+from tests.integration._resources import unique_org  # noqa: E402
+
+ORG = unique_org("recheck")
+DUE = "vendor/rate_limit"
+AHEAD = "vendor/support_hours"
+DUE_TEXT = "The Acme payments API allows 600 requests a minute per key."
+AHEAD_TEXT = "Acme payments support answers from 08:00 to 18:00 UTC on weekdays."
+
+
+def _at(**delta: float) -> str:
+    """A time `delta` away from now, as a request sends it."""
+    return (datetime.now(UTC) + timedelta(**delta)).replace(microsecond=0).isoformat()
+
+
+def _when(value: str | None) -> datetime | None:
+    """A time a response served: naive UTC, the column's form."""
+    if value is None:
+        return None
+    parsed = datetime.fromisoformat(value)
+    return parsed.astimezone(UTC).replace(tzinfo=None) if parsed.tzinfo else parsed
+
+
+class _Ns:
+    """One namespace's calls, under a person's token."""
+
+    def __init__(self, agent: Any, ns: str) -> None:
+        self.agent, self.ns = agent, ns
+
+    async def call(self, op: str, **body: Any) -> dict[str, Any]:
+        fields = {"org": ORG, "namespace": self.ns, **body}
+        if op.startswith("memory.") and op not in ("memory.verify", "memory.update"):
+            fields.setdefault("agent", "w")
+        return await self.agent.transport.post(f"/v1/{op}", fields)
+
+    async def get(self, key: str) -> dict[str, Any]:
+        return await self.call("memory.get", memory_key=key)
+
+    async def hits(self, query: str) -> dict[str, dict[str, Any]]:
+        out = await self.call("memory.search", query=query, top_k=10)
+        return {h["memory_key"]: h for h in out["results"]}
+
+
+@pytest.fixture
+async def ns(control_plane_url: str, mint_test_token: Any):
+    from loom import Agent
+
+    name = f"rc-{uuid.uuid4().hex[:6]}"
+    tok = mint_test_token(
+        org=ORG,
+        namespaces=[name],
+        roles=["admin", "writer"],
+        subject="ana@example.com",
+        is_service_account=False,
+    )
+    async with Agent(
+        org=ORG, namespace=name, agent="w", base_url=control_plane_url, api_key=tok
+    ) as a:
+        yield _Ns(a, name)
+
+
+@pytest.mark.asyncio
+async def test_a_passed_recheck_time_flags_the_row_and_a_future_one_does_not(ns: _Ns) -> None:
+    due = await ns.call("memory.set", memory_key=DUE, value=DUE_TEXT, recheck_at=_at(days=-1))
+    await ns.call("memory.set", memory_key=AHEAD, value=AHEAD_TEXT, recheck_at=_at(days=1))
+
+    got = await ns.get(DUE)
+    # A row with no cadence leaves the field off.
+    assert got["found"] and got["recheck_due"] is True and "recheck_after_seconds" not in got
+    assert _when(got["recheck_at"]) < datetime.now(UTC).replace(tzinfo=None)
+    ahead = await ns.get(AHEAD)
+    assert ahead["recheck_due"] is False and _when(ahead["recheck_at"]) is not None
+    by_id = await ns.call("memory.get_by_id", memory_id=due["memory_id"])
+    assert by_id["recheck_due"] is True and by_id["recheck_at"] == got["recheck_at"]
+    # Whether a row is due is a question about now, not about the time asked.
+    now = _at(seconds=1)
+    for past in (
+        await ns.call("memory.get", memory_key=DUE, known_as_of=now),
+        await ns.call("memory.get_by_id", memory_id=due["memory_id"], known_as_of=now),
+    ):
+        assert past["found"] and past["recheck_due"] is False
+
+    async def both() -> dict[str, dict[str, Any]] | None:
+        hits = await ns.hits("Acme payments API requests support hours")
+        return hits if {DUE, AHEAD} <= hits.keys() else None
+
+    hits = await eventually(both, description="both rows searchable")
+    assert hits[DUE]["recheck_due"] is True
+    guidance = hits[DUE]["use_guidance"]
+    assert guidance["next_step"] == "recheck_source"
+    assert "recheck_date_passed" in guidance["reasons"]
+    assert guidance["freshness"]["recheck"] == "due"
+    # A row whose time is ahead says nothing of it on the wire but its guidance.
+    assert "recheck_due" not in hits[AHEAD]
+    assert hits[AHEAD]["use_guidance"]["freshness"]["recheck"] == "not_due"
+    assert "recheck_date_passed" not in hits[AHEAD]["use_guidance"]["reasons"]
+
+
+@pytest.mark.asyncio
+async def test_a_row_past_its_valid_to_drops_from_search_whatever_its_recheck_time(
+    ns: _Ns,
+) -> None:
+    await ns.call("memory.set", memory_key=DUE, value=DUE_TEXT, recheck_at=_at(days=-1))
+    gone = "vendor/old_rate_limit"
+    await ns.call(
+        "memory.set",
+        memory_key=gone,
+        value="The Acme payments API allowed 300 requests a minute per key.",
+        recheck_at=_at(days=-1),
+        valid_to=_at(seconds=-30),
+    )
+
+    async def served() -> dict[str, dict[str, Any]] | None:
+        hits = await ns.hits("Acme payments API requests a minute per key")
+        return hits if DUE in hits else None
+
+    hits = await eventually(served, description="the live row searchable")
+    assert hits[DUE]["recheck_due"] is True
+    assert gone not in hits
+
+
+@pytest.mark.asyncio
+async def test_verify_confirms_the_row_and_history_names_who(ns: _Ns) -> None:
+    await ns.call("memory.set", memory_key=DUE, value=DUE_TEXT, recheck_at=_at(days=-1))
+    assert (await ns.get(DUE))["recheck_due"] is True
+
+    out = await ns.call("memory.verify", agent="w", memory_key=DUE)
+    assert out["found"] and out["changed"] and out["verified_by"] == "human:ana@example.com"
+
+    got = await ns.get(DUE)
+    assert got["recheck_due"] is False and got["recheck_at"] is None
+    assert got["verification"] == "human"
+    rows = (await ns.call("memory.history", memory_key=DUE))["rows"]
+    newest, first = rows[0], rows[-1]
+    assert newest["version"] == out["version"] and newest["verified_by"] == out["verified_by"]
+    assert newest["recheck_at"] is None and first["recheck_at"] is not None
+    # Confirmed again with nothing left to move: no version.
+    again = await ns.call("memory.verify", agent="w", memory_key=DUE)
+    assert again["changed"] is False and again["version"] == out["version"]
+
+
+@pytest.mark.asyncio
+async def test_a_restatement_moves_a_cadence_forward_and_an_update_clears_it(ns: _Ns) -> None:
+    week = 7 * 86_400
+    await ns.call(
+        "memory.set",
+        memory_key=DUE,
+        value=DUE_TEXT,
+        recheck_after_seconds=week,
+        recheck_at=_at(hours=-1),
+    )
+    before = await ns.get(DUE)
+    assert before["recheck_due"] is True and before["recheck_after_seconds"] == week
+
+    await ns.call("memory.set", memory_key=DUE, value=DUE_TEXT)
+    after = await ns.get(DUE)
+    assert after["recheck_due"] is False and after["recheck_after_seconds"] == week
+    moved = _when(after["recheck_at"]) - datetime.now(UTC).replace(tzinfo=None)
+    assert timedelta(days=6, hours=23) < moved <= timedelta(days=7)
+
+    # A tags-only update confirms nothing; a clear drops both columns.
+    await ns.call("memory.update", memory_key=DUE, tags=["vendor"])
+    assert (await ns.get(DUE))["recheck_at"] == after["recheck_at"]
+    await ns.call("memory.update", memory_key=DUE, clear_recheck=True)
+    cleared = await ns.get(DUE)
+    assert cleared["recheck_at"] is None and "recheck_after_seconds" not in cleared
+
+    from loom.errors import LoomError
+
+    with pytest.raises(LoomError) as refused:
+        await ns.call(
+            "memory.set",
+            memory_key=DUE,
+            value=DUE_TEXT,
+            clear_recheck=True,
+            recheck_after_seconds=week,
+        )
+    assert refused.value.status == 422
+
+
+@pytest.mark.asyncio
+async def test_the_worklist_and_an_ask_name_the_due_row(ns: _Ns) -> None:
+    await ns.call("memory.set", memory_key=DUE, value=DUE_TEXT, recheck_at=_at(days=-1))
+    await ns.call("memory.set", memory_key=AHEAD, value=AHEAD_TEXT, recheck_at=_at(days=1))
+
+    # A due row no read serves any longer is not asked about: one past its valid_to, one
+    # past its expiry.
+    await ns.call(
+        "memory.set",
+        memory_key="vendor/old_rate_limit",
+        value="The Acme payments API allowed 300 requests a minute per key.",
+        recheck_at=_at(days=-1),
+        valid_to=_at(seconds=-30),
+    )
+    await ns.call(
+        "memory.set",
+        memory_key="vendor/promo_rate_limit",
+        value="During the launch week the Acme payments API allows 900 requests a minute.",
+        recheck_at=_at(days=-1),
+        ttl_seconds=1,
+    )
+    await asyncio.sleep(2)
+
+    listed = await ns.call("namespace.worklist", kinds=["recheck_due"])
+    kind = next(k for k in listed["kinds"] if k["kind"] == "recheck_due")
+    assert kind["total"] == 1 and kind["settle_op"] == "memory.verify"
+    assert [i["memory_key"] for i in listed["items"] if i["kind"] == "recheck_due"] == [DUE]
+
+    async def asked() -> dict[str, Any] | None:
+        out = await ns.call(
+            "memory.ask",
+            query="How many requests a minute does the Acme API allow?",
+            allow_synthesis=False,
+        )
+        return out if DUE in out["memory_keys"] else None
+
+    out = await eventually(asked, description="the due row recalled")
+    assert out["recheck_due"] == [DUE]
+
+
+@pytest.mark.asyncio
+async def test_a_moved_key_and_the_startup_pack_keep_the_recheck_time(ns: _Ns) -> None:
+    week = 7 * 86_400
+    await ns.call(
+        "memory.pin",
+        memory_key=DUE,
+        value=DUE_TEXT,
+        recheck_after_seconds=week,
+        recheck_at=_at(hours=-1),
+    )
+    before = await ns.get(DUE)
+    assert before["recheck_due"] is True
+
+    pack = await ns.call("context.pack", agent="w", query="")
+    line = next(x for x in pack["rendered"].splitlines() if DUE in x)
+    assert "recheck_due=true" in line
+
+    moved = "vendor/acme_rate_limit"
+    await ns.call("memory.move", from_key=DUE, to_key=moved)
+    after = await ns.get(moved)
+    assert after["recheck_due"] is True
+    assert (after["recheck_at"], after["recheck_after_seconds"]) == (
+        before["recheck_at"],
+        week,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_packed_decision_past_its_recheck_time_says_so(ns: _Ns) -> None:
+    key = "decision/acme_batch_endpoint"
+    await ns.call(
+        "memory.set",
+        memory_key=key,
+        memory_type="decision",
+        value="Send Acme payments calls through the batch endpoint: the API allows 600 a minute.",
+        recheck_at=_at(days=-1),
+    )
+
+    async def packed() -> str | None:
+        out = await ns.call(
+            "context.pack", agent="w", query="Acme payments batch endpoint decision"
+        )
+        lines = [x for x in out["rendered"].splitlines() if key in x]
+        return lines[0] if lines else None
+
+    line = await eventually(packed, description="the decision packed")
+    assert "recheck_due=true" in line

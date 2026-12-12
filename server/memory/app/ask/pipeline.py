@@ -50,6 +50,7 @@ from server.memory.app.ask.result import (
     MemoryAskResult,
     _keys_of,
     answer_grounding,
+    due_keys,
     pool_composition,
 )
 from server.memory.app.ask.source_context import (
@@ -156,10 +157,12 @@ async def _reuse_precedent(
         )
         if prior is not None:
             _shown_keys = _keys_of(run.memories)
+            _cited = [k for k in prior.cited_keys if k in _shown_keys] or _shown_keys
             return MemoryAskResult(
                 answer=prior.answer,
                 source="precedent",
-                memory_keys=[k for k in prior.cited_keys if k in _shown_keys] or _shown_keys,
+                memory_keys=_cited,
+                recheck_due=due_keys(run.memories, _cited),
                 results=run.results,
                 embedding_model=run.model,
                 synth_model=prior.synth_model,
@@ -195,6 +198,7 @@ def _synthesized_result(
         pool_chunks=_pool_chunks,
         when_evidence_turns=ans.when_turns_used,
         memory_keys=ans.cited,
+        recheck_due=due_keys(run.memories, ans.cited),
         results=run.results,
         embedding_model=run.model,
         synth_model=_LAST_SYNTH_MODEL.get() or str(getattr(ans.client, "model", "") or ""),

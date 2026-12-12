@@ -585,6 +585,8 @@ report: 2 waiting, settled by admin (knowledge.reports.update)
   Someone reported that knowledge is missing, incorrect or outdated, and the report is open, taken or waits for evidence. A namespace admin takes it, then resolves it with the revision that corrected the target or dismisses it with a reason.
 stale_verification: 0 waiting, settled by writer (memory.verify)
   The row's verification went stale: its content changed after someone verified it, or its stored content hash cannot confirm the verification. Verifying it again stands behind the content as it is, and revoking withdraws the verification.
+recheck_due: 1 waiting, settled by writer (memory.verify)
+  The row is past the recheck time its writer set and is still served: the fact may have changed without notice. Check it at its source, then verify it, which moves or clears the time, or update it with what is true now.
 review: 2 waiting, settled by writer (stewardship.review)
   The item is under stewardship and its review needs a person: no review is recorded, the content changed since the last one, the last one asked for a correction or for evidence, the review ran out, or the item is unavailable. A signed-in person who can write the namespace records a review; an agent's token cannot. An unavailable item leaves the list when it is live again or an admin ends its stewardship.
 proposal: 3 waiting, settled by writer (memory.proposal_decide)

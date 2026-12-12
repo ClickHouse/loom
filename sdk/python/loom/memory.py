@@ -524,6 +524,9 @@ class MemorySearchHit:
     source_resource_id: str = ""
     verified: bool = False
     use_guidance: UseGuidance | None = field(default=None, kw_only=True)
+    # True when the row is past the recheck time its writer set: still served, but check
+    # the fact at its source, then confirm it (`verify`) or replace it.
+    recheck_due: bool = field(default=False, kw_only=True)
     # The identity axes the row was written under, when the server read them.
     agent: str = field(default="", kw_only=True)
     user_id: str = ""
@@ -765,6 +768,7 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         source_resource_id=str(r.get("source_resource_id") or ""),
         verified=bool(r.get("verified") or False),
         use_guidance=r.get("use_guidance"),
+        recheck_due=bool(r.get("recheck_due") or False),
         agent=str(r.get("agent") or ""),
         user_id=str(r.get("user_id") or ""),
         session_id=str(r.get("session_id") or ""),
@@ -974,6 +978,9 @@ class MemoryClient:
         if_match_sha256: str | None = None,
         valid_at: datetime | None = None,
         valid_to: datetime | None = None,
+        recheck_after_seconds: int | None = None,
+        recheck_at: datetime | None = None,
+        clear_recheck: bool = False,
         char_limit: int | None = None,
         relations: list[tuple[str, str, str]] | None = None,
         dry_run: bool = False,
@@ -1007,6 +1014,13 @@ class MemoryClient:
         `valid_to`: the date the fact stopped being true ("until 2024").
         NULL = still valid. Default reads drop a row past its `valid_to` the
         way they drop one past its TTL; `as_of` reads still see it.
+
+        `recheck_after_seconds` / `recheck_at`: when to look at a fact that may
+        change without notice again (a price, an owner, a rate limit). The row
+        stays served; past the time its reads carry `recheck_due: true`. A
+        cadence is due that long from now and again after each restatement,
+        new value or `verify`; `recheck_at` alone is one date, and with a
+        cadence its first. `clear_recheck=True` drops both.
 
         `char_limit`: server-enforced cap on the stringified value length.
         Server returns 422 if exceeded.
@@ -1074,6 +1088,9 @@ class MemoryClient:
             if_match_sha256=if_match_sha256,
             valid_at=valid_at,
             valid_to=valid_to,
+            recheck_after_seconds=recheck_after_seconds,
+            recheck_at=recheck_at,
+            clear_recheck=clear_recheck,
             char_limit=char_limit,
             relations=[list(f) for f in relations or []],
             dry_run=dry_run,
@@ -1202,6 +1219,9 @@ class MemoryClient:
         if_match_sha256: str | None = None,
         valid_at: datetime | None = None,
         valid_to: datetime | None = None,
+        recheck_after_seconds: int | None = None,
+        recheck_at: datetime | None = None,
+        clear_recheck: bool = False,
         char_limit: int | None = None,
         relations: list[tuple[str, str, str]] | None = None,
         dry_run: bool = False,
@@ -1233,6 +1253,9 @@ class MemoryClient:
             if_match_sha256=if_match_sha256,
             valid_at=valid_at,
             valid_to=valid_to,
+            recheck_after_seconds=recheck_after_seconds,
+            recheck_at=recheck_at,
+            clear_recheck=clear_recheck,
             char_limit=char_limit,
             relations=[list(f) for f in relations or []],
             dry_run=dry_run,

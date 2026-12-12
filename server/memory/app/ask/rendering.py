@@ -111,6 +111,7 @@ _TIMELINE_HEAD = (
 
 
 _UNDECIDED_MARK = "undecided, not a rule"
+_RECHECK_LABEL = " (past the recheck time its writer set: it may be out of date)"
 
 
 def _memory_text(m: Any) -> str:
@@ -150,7 +151,9 @@ def _memory_line(m: Any, *, nonce: str, mark: str = "") -> str:
     undecided = _UNDECIDED_MARK if getattr(m, "stage", "") == "undecided" else ""
     marks = [x for x in (mark, undecided) if x]
     kind = "; ".join([getattr(m, "memory_type", "") or "memory", *marks])
-    return f"[{_recorded_date(m)}] [{m.memory_key}] ({kind}){whose}{old} {body}"
+    # A row past the recheck time its writer set may be out of date: the reader says so.
+    due = _RECHECK_LABEL if getattr(m, "recheck_due", False) else ""
+    return f"[{_recorded_date(m)}] [{m.memory_key}] ({kind}){whose}{old}{due} {body}"
 
 
 def _window_lines(memories: list[Any], nonce: str, claims: WindowClaims) -> list[str]:

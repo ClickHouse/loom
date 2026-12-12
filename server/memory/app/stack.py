@@ -176,7 +176,7 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
                status, source_class, requires_review, verified_by, verified_sha256,
                content_sha256, source_resource_id, source_trace, conflict_with,
                memory_id, namespace, tags, files, user_id, agent, session_id, version,
-               redacted_at
+               redacted_at, recheck_at
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
           AND namespace = {{ns:String}}
@@ -252,7 +252,7 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
                status, source_class, requires_review, verified_by, verified_sha256,
                content_sha256, source_resource_id, source_trace, conflict_with,
                memory_id, namespace, tags, files, user_id, agent, session_id, version,
-               redacted_at
+               redacted_at, recheck_at
         FROM loom.memory FINAL
         {usage}
         WHERE org = {{org:String}}

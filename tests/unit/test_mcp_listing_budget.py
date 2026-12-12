@@ -568,16 +568,19 @@ def test_listing_budget_chars_over_four():
     # The write tool's text ends with the sentence on a namespace's review rule
     # (36 tokens), on every listing here: an agent whose write waits as a proposal
     # must know its next recall does not return it.
-    assert _tok({"tools": _listing("core", True)}) <= 10_107
+    # The write tool carries the recheck fields on every listing here, and the pin tool
+    # where it is listed (38 tokens a tool): an agent that writes a fact about the world
+    # sets when it wants the fact looked at again.
+    assert _tok({"tools": _listing("core", True)}) <= 10_183
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
     # The update tool's `entities` field (13 tokens) is on every listing that has the tool.
-    assert _tok({"tools": _listing("core", False)}) <= 6_693
+    assert _tok({"tools": _listing("core", False)}) <= 6_769
     # The coding listing carries the sentence of `loom_search` that says how to cite a
     # knowledge hit (19 tokens): its agents get the document's link on the hit's line
     # and need the rule that goes with it.
-    assert _tok({"tools": _listing("coding", False)}) <= 9_800
-    assert _tok({"tools": _listing("atomic", False)}) <= 5_050
+    assert _tok({"tools": _listing("coding", False)}) <= 9_838
+    assert _tok({"tools": _listing("atomic", False)}) <= 5_088
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.

@@ -83,8 +83,9 @@ DIAGNOSTIC_KEYS: frozenset[str] = frozenset(
 # Flags kept only when set: a row served short says so (`body_truncated`), which nothing
 # else says for a row whose `next` is empty (a shared row whose copy no read returned or
 # that the same search at the largest body budget does not serve whole, and under
-# search.query any shared row); every other hit leaves it off.
-KEEP_WHEN_SET: frozenset[str] = frozenset({"body_truncated"})
+# search.query any shared row); every other hit leaves it off. A row past its recheck time
+# says so (`recheck_due`), and one that is not says nothing.
+KEEP_WHEN_SET: frozenset[str] = frozenset({"body_truncated", "recheck_due"})
 
 # Keys whose empty value still carries meaning to a reader (a list that is
 # empty says "none"), so they survive the empty-value drop.
@@ -119,7 +120,7 @@ def _drops_stage(payload: dict[str, Any]) -> bool:
 
 def lean(payload: Any, *, top: bool = False) -> Any:
     """The trimmed copy of `payload`: diagnostic keys removed at every depth, a
-    KEEP_WHEN_SET flag kept only when true, empty values dropped (except the KEEP_EMPTY
+    KEEP_WHEN_SET key dropped when false, empty values dropped (except the KEEP_EMPTY
     collections), order kept.
     At the `top` level an empty list survives whatever its key: `inbox.list`
     with no inboxes must not answer `{}`, or the model cannot tell "none" from
@@ -132,7 +133,7 @@ def lean(payload: Any, *, top: bool = False) -> Any:
             if (
                 k in DIAGNOSTIC_KEYS
                 or (k == "degraded" and not (top and v))
-                or (k in KEEP_WHEN_SET and v is not True)
+                or (k in KEEP_WHEN_SET and v is False)
                 or (drop_stage and k in _STAGE_KEYS)
             ):
                 continue

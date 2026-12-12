@@ -1,0 +1,93 @@
+"""A recheck time: when a fact is due for a fresh look, without expiring it.
+
+`recheck_at` is when a row is due (NULL = never) and `recheck_after_seconds` the cadence a
+confirmation moves it forward by (0 = none). A read derives the state against its clock
+(`state`): a due row is still served, and its hit says `recheck_due`. Nothing sweeps a
+row when the time passes.
+
+What a version writes (`next_columns`):
+
+- a write that names a recheck field sets it: a cadence is due at now + cadence, or at
+  `recheck_at` when both are sent; `recheck_at` alone is one date with no cadence;
+  `clear_recheck` drops both;
+- a confirmation that names none (a restatement or a new value, an attestation) moves a
+  cadence forward to now + cadence, drops a one-off date that has passed and keeps one
+  still ahead;
+- every other version (a touch, a lock, a status change) carries both columns.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from typing import Any, Literal
+
+from server.core.datetimes import to_naive_utc, to_naive_utc_second
+
+RecheckState = Literal["due", "not_due", "not_set"]
+
+# The longest cadence a writer may set: ten years.
+MAX_RECHECK_SECONDS = 10 * 365 * 86_400
+# What a text line of a due row says beside its key.
+RECHECK_NOTE = " (recheck due)"
+# The statuses of a row a read still serves as current: only such a row is due.
+DUE_STATUSES = frozenset({"active", "conflicted"})
+
+
+def state(recheck_at: Any, now: datetime) -> RecheckState:
+    """`due` once `recheck_at` is at or before `now` (naive UTC), `not_due` before it,
+    `not_set` for a row with none."""
+    if not isinstance(recheck_at, datetime):
+        return "not_set"
+    return "due" if to_naive_utc(recheck_at) <= now else "not_due"
+
+
+def read_fields(row: Any, now: datetime) -> dict[str, Any]:
+    """What a read of `row` serves about its recheck time: the two columns and whether
+    the time has passed on a row still served as current (`recheck_due`)."""
+    recheck_at = getattr(row, "recheck_at", None)
+    return {
+        "recheck_at": recheck_at,
+        "recheck_after_seconds": int(getattr(row, "recheck_after_seconds", 0) or 0),
+        "recheck_due": state(recheck_at, now) == "due"
+        and getattr(row, "status", "active") in DUE_STATUSES,
+    }
+
+
+def names_recheck(request: Any) -> bool:
+    """Whether a write request sets or clears the recheck time itself."""
+    return (
+        bool(getattr(request, "clear_recheck", False))
+        or getattr(request, "recheck_at", None) is not None
+        or getattr(request, "recheck_after_seconds", None) is not None
+    )
+
+
+def next_columns(
+    row: Any, request: Any = None, *, confirmed: bool, now: datetime
+) -> dict[str, Any]:
+    """The `recheck_at` and `recheck_after_seconds` of a version written over `row` (None
+    for a first write) for `request` (the write's input; None names no field). `confirmed`:
+    the version restates or replaces the value, or attests it."""
+    now = to_naive_utc_second(now)
+    if getattr(request, "clear_recheck", False):
+        return _columns(None, 0)
+    cadence = getattr(request, "recheck_after_seconds", None)
+    first = getattr(request, "recheck_at", None)
+    if cadence is not None:
+        due = now + timedelta(seconds=cadence) if first is None else first
+        return _columns(to_naive_utc_second(due), cadence)
+    if first is not None:
+        return _columns(to_naive_utc_second(first), 0)
+    current = getattr(row, "recheck_at", None)
+    every = int(getattr(row, "recheck_after_seconds", 0) or 0)
+    if not confirmed:
+        return _columns(current, every)
+    if every > 0:
+        return _columns(now + timedelta(seconds=every), every)
+    if state(current, now) == "due":
+        return _columns(None, 0)
+    return _columns(current, 0)
+
+
+def _columns(recheck_at: datetime | None, recheck_after_seconds: int) -> dict[str, Any]:
+    return {"recheck_at": recheck_at, "recheck_after_seconds": recheck_after_seconds}

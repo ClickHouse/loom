@@ -4181,6 +4181,33 @@ full stop covers it.
      N. A rollback leaves the indexes, the table and its views in place, and N-1 keeps
      feeding them.
 
+213. **A recheck time on a memory** (migration `202_memory_recheck.sql`: `recheck_at` and
+     `recheck_after_seconds` on `loom.memory` and `loom.memory_versions`; the fields
+     `recheck_at`, `recheck_after_seconds` and `clear_recheck` on `memory.set`,
+     `memory.pin`, `memory.update` and `memory.update_by_id`; `recheck_due` on the reads,
+     the guidance reason `recheck_date_passed` and the worklist kind `recheck_due`).
+     N-1 has none of the three fields: a write it serves names them in `ignored_args`
+     and sets no recheck time. Its version of a row N gave one keeps both columns
+     (rule 2) and moves neither, so a restatement, a new value or a `memory.verify` N-1
+     serves confirms nothing, and a due row stays due until N confirms it. Under the
+     Postgres authority a head is stored as the build that writes it builds it: N-1's
+     version drops both columns from the head, so the row has no recheck time from then
+     on, and a writer sets it again after the rollout. Its ClickHouse copy keeps them
+     only when an N-1 process publishes it (rule 2), so N's worklist, which reads
+     ClickHouse, can list such a row as due until it is written again; a repeat
+     `memory.verify` by the same actor writes nothing there. N-1 keeps a `memory.ask`
+     precedent over a row that carries a recheck time, which N does not, so with
+     precedents on N can reuse such an answer without retrieval and without
+     `recheck_due` for up to `LOOM_MEMORY_ASK_PRECEDENTS_FAST_MAX_AGE_HOURS`. N-1's reads carry no `recheck_due` and its guidance never reads the
+     time; its worklist has no `recheck_due` kind and answers the name in
+     `unknown_kinds`. The use guidance reason `recheck_date_passed` and
+     `freshness.recheck` are derived per read; a client built from a closed enum of
+     reasons reads them once regenerated, and an older Rust client fails to parse a hit
+     that carries the reason. A snapshot N-1 takes carries no recheck time, and neither
+     does a restore it writes. A rollback needs no step: N-1 never reads the columns.
+     `tests/unit/test_memory_recheck.py` and `tests/integration/test_memory_recheck.py`
+     check N's side, and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

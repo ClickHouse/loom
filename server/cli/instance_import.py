@@ -1346,7 +1346,8 @@ def _bulk_entry(m: Any) -> dict[str, Any]:
     becomes the import's; its validity, sensitivity, expiry and temporal anchor stay the
     source's. A pin is not carried: it would refuse the target owners' own later writes
     of a close fact. Neither are the grade and the references of a `cited` head: they
-    name documents of the source, and an entry cannot claim the grade."""
+    name documents of the source, and an entry cannot claim the grade. Nor is a recheck
+    time: an entry takes no recheck field."""
     cited = m.grounding == CITED
     ttl = None
     if m.expires_at is not None:  # from the write; a row that expired since lands, and expires

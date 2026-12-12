@@ -16,6 +16,7 @@ from server.memory.domain.classify_endpoints import ClassifyEndpoint
 from server.memory.domain.code_change import CodeChangePolicy
 from server.memory.domain.curator import Mode as CuratorMode
 from server.memory.domain.proposal_policy import ProposalPolicy
+from server.memory.domain.recheck import MAX_RECHECK_SECONDS
 from server.memory.domain.rerank_names import RerankName
 from server.operations.base import GrantRoleStr
 
@@ -713,6 +714,10 @@ class _SnapshotMemoryRow(BaseModel):
     locked_at: datetime | None = None
     on_expire: str = ""
     expire_reason: str = ""
+    # When the row is due for a fresh look; None = never.
+    recheck_at: datetime | None = None
+    # The seconds a confirmation moves `recheck_at` forward by, at most ten years; 0 = none.
+    recheck_after_seconds: Annotated[int, Field(ge=0, le=MAX_RECHECK_SECONDS)] = 0
     files: list[str] = Field(default_factory=list)
     concepts: list[str] = Field(default_factory=list)
 

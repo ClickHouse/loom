@@ -63,6 +63,7 @@ from server.memory.app.get_output import (
 from server.memory.app.provenance import writer_actor
 from server.memory.app.write import handle_memory_set
 from server.memory.domain import lock as _lock
+from server.memory.domain import recheck
 from server.memory.domain import trust as _trust
 from server.memory.domain.delete_marks import delete_version_trace
 from server.memory.domain.event_refs import EventRef
@@ -1790,6 +1791,7 @@ def _by_id_output(row: Any, *, sha: str, omit_value: bool, **extra: Any) -> Memo
         expire_reason=getattr(row, "expire_reason", "") or "",
         valid_at=getattr(row, "valid_at", None),
         valid_to=getattr(row, "valid_to", None),
+        **recheck.read_fields(row, naive_utc_now()),
         pinned=row.pinned,
         # The hash of a short secret names it as well as the value does.
         content_sha256="" if omit_value else sha,
@@ -1913,6 +1915,8 @@ async def _memory_get_by_id_at(
         **fields,
     )
     out.sensitivity = answer.sensitivity
+    # Whether a row is due is a question about now, not about the time asked.
+    out.recheck_due = False
     return out
 
 

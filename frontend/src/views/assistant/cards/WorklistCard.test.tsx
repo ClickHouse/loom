@@ -851,6 +851,17 @@ describe("Assistant: the worklist card", () => {
     expect(card).toHaveTextContent(CLOSING);
   });
 
+  it("lists the rows past their recheck time under their own heading", async () => {
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [kind("conflict", 2), kind("recheck_due", 1, { settle_op: "memory.verify", settle_role: "writer" })],
+      items: [...WORKLIST.items, item({ kind: "recheck_due", memory_id: "r1", memory_key: "vendor/rate_limit" })],
+      entries: [],
+    });
+    const [row] = rowsOf(card, "Due for a recheck");
+    expect(row).toHaveTextContent("vendor/rate_limit");
+  });
+
   it("opens a review at its item on the Stewardship tab", async () => {
     const navigate = vi.fn();
     useStore.setState({ navigate });

@@ -30,6 +30,12 @@ from server.memory.store.served import BY_KEY_SQL
 KIND_SQL: dict[str, str] = {
     "conflict": "status = 'conflicted'",
     "stale_verification": "status IN ('active', 'conflicted') AND " + STALE_SQL,
+    # Only a row a read still serves: not past its expiry or `valid_to`, not anonymized.
+    "recheck_due": (
+        "status IN ('active', 'conflicted') AND recheck_at IS NOT NULL AND recheck_at <= now()"
+        " AND (expires_at IS NULL OR expires_at > now())"
+        " AND (valid_to IS NULL OR valid_to > now()) AND redacted_at IS NULL"
+    ),
     "proposal": "status = 'proposed'",
 }
 

@@ -128,6 +128,10 @@ def _destination_input(input: MemoryMoveInput, source: MemoryRow) -> Any:
         source_resource_id=input.source_resource_id or (source.source_resource_id or ""),
         valid_at=input.valid_at if input.valid_at is not None else source.valid_at,
         valid_to=source.valid_to,
+        # The destination keeps the source's date and cadence as they are, none included.
+        recheck_at=source.recheck_at,
+        recheck_after_seconds=source.recheck_after_seconds or None,
+        clear_recheck=source.recheck_at is None and not source.recheck_after_seconds,
         pinned=bool(source.pinned),
         char_limit=source.char_limit,
         sensitivity=str(getattr(source, "sensitivity", "") or ""),  # type: ignore[arg-type]

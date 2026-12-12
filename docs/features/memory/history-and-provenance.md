@@ -20,14 +20,16 @@ person can attest that a row is true. How the version mirror works is in
 
 On a maintained result, `use_guidance.next_step` tells the reader what it can do with
 the served revision. `reasons` lists every applicable reason in precedence order.
-Inspect `source_class`, `lifecycle`, `review`, `freshness.source`, `freshness.code`
-and `dispute` for the underlying facts. The first applicable rule selects the step.
+Inspect `source_class`, `lifecycle`, `review`, `freshness.source`, `freshness.code`,
+`freshness.recheck` and `dispute` for the underlying facts. The first applicable rule
+selects the step.
 
 | Evidence                                                                                             | Next step              |
 | ---------------------------------------------------------------------------------------------------- | ---------------------- |
 | Diagnostic-only lifecycle, including a quarantined procedure                                         | `inspect_only`         |
 | Visible unresolved dispute                                                                           | `clarify_dispute`      |
 | Changed or missing source, a source that is not syncing, or changed, unresolved or missing code      | `recheck_source`       |
+| A recheck time its writer set that has passed (`recheck_date_passed`)                                | `recheck_source`       |
 | Pending review or an attestation covering different content                                          | `obtain_review`        |
 | Unavailable required evidence, or a candidate procedure                                              | `validate_lead`        |
 | Eligible current content with a matching human attestation and applicable freshness checks satisfied | `follow_if_applicable` |
@@ -37,6 +39,10 @@ A memory nobody decided (`stage=undecided`, see
 [stage and speaker](extraction.md#stage-and-speaker)) adds `stage_undecided` after the
 rules' reasons. It changes no step: the label a printed line carries says the memory is
 no rule, and the reader asks the user before acting on it.
+
+`freshness.recheck` is `due` once the row's `recheck_at` has passed and `not_due` before
+it; a row with no recheck time leaves it off. The row is served either way
+([facts to recheck](writing.md#facts-to-recheck)).
 
 A person or process attests to a content hash. A missing hash gives `unknown`;
 a successful read showing no verifier gives `none`. Freshness measures the source
@@ -478,6 +484,8 @@ with who verified each and when
   (`changed=false`). Every attestation writes a version dated now, a repeat by the same
   actor on an unchanged row too, so a "still true" after a PR merges keeps a memory that
   names it ([memories made stale by an event](../../architecture/memory-architecture.md#memories-made-stale-by-an-event)).
+  The attestation is also a confirmation: it moves the row's recheck time
+  ([facts to recheck](writing.md#facts-to-recheck)).
 - Without sign-in, a call with no `actor` attests as `human:you` only when it is the
   single user's own HTTP call from this machine; otherwise (over MCP, or on a server with
   no single user) it is refused with 422, and an agent passes `actor: "process:you"`.

@@ -78,6 +78,7 @@ from server.memory.domain.evidence_pack import (
     PackedEvidence,
     cut_to_fit,
     pack_evidence,
+    recheck_label,
 )
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.read_receipts import MEMORY, Item
@@ -406,7 +407,8 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
         receipts.append(Item(MEMORY, *row) if row else getattr(entry, "_document", None))
         author = author_label([entry.actor]) if layer in STACK_ROW_LAYERS else ""
         label = label_part(f"{layer}/{entry.memory_key}")
-        lines.append(one_item(f"- [{label}{author}] {entry.value}"))
+        due = recheck_label(guidance[-1])
+        lines.append(one_item(f"- [{label}{author}{due}] {entry.value}"))
     st.put(
         "memory_stack",
         "\n".join(lines),
@@ -1074,7 +1076,8 @@ async def _pack_decisions_from_hits(
         scenario = str(rec.get("scenario") or "").strip() or served
         made = str(rec.get("made_at") or "")[:10]
         author = _hit_author(actors, input, h)
-        line = f"- [{label_part(f'{ns}/{h.memory_key}')}{author}]"
+        due = recheck_label(getattr(h, "use_guidance", None))
+        line = f"- [{label_part(f'{ns}/{h.memory_key}')}{author}{due}]"
         line += (f" {made}" if made else "") + code_change.hit_note(h)
         line += f" {served_label.lead(label)}{scenario}{_record_tail(rec, stage)}"
         lines.append(one_item(line))

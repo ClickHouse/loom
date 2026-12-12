@@ -27,7 +27,7 @@ from server.memory.domain.code_change import UNLINKED, worst
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.search_types import SHARED_AGENT, is_shared_row
 from server.memory.domain.temporal_sql import served_statuses
-from server.memory.domain.use_guidance import guidance_for_row
+from server.memory.domain.use_guidance import guidance_for_row, recheck_due
 from server.memory.store.reads import guidance_heads
 from server.memory.store.rows import IdentityKey
 from server.memory.store.shared import guidance_heads as shared_guidance_heads
@@ -330,7 +330,12 @@ async def attach_search_guidance(
         if i in denied or (parked and _fact_row(hit) and not hit.governed and i not in authorized):
             continue
         if _fact_row(hit):
-            row = usable.get(i, {"status": hit.status, "source_class": hit.source_class})
+            row = usable.get(i) or {
+                "status": hit.status,
+                "source_class": hit.source_class,
+                # The head's recheck time is its key's, whichever body the hit served.
+                "recheck_at": evidence.get(i, {}).get("recheck_at"),
+            }
             attach_stage(hit, row)
             hit.use_guidance = guidance_for_row(
                 row,
@@ -339,6 +344,7 @@ async def attach_search_guidance(
                 procedure_status=procedure_status_for_row(row | {"memory_type": hit.memory_type}),
                 stage=hit.stage,
             )
+            hit.recheck_due = recheck_due(hit.use_guidance)
             if parked:
                 # Link state can change while the served memory revision stays the same.
                 hit.code_state = worst([hit.use_guidance.freshness.code])

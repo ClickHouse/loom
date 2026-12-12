@@ -566,6 +566,8 @@ class _MemorySearchHit(BaseModel):
             data.pop("tags", None)
         if self.use_guidance is None:
             data.pop("use_guidance", None)
+        if not self.recheck_due:
+            data.pop("recheck_due", None)
         # Same rule for the reliance counters (`include_usage`).
         for name in _USAGE_FIELDS:
             if getattr(self, name, None) is None:
@@ -817,6 +819,9 @@ class _MemorySearchHit(BaseModel):
     verified: bool = False
     # Use guidance for maintained memory, derived from evidence for the served revision.
     use_guidance: UseGuidance | None = None
+    # True when the row's recheck time has passed: still served, but check the fact at its
+    # source, then confirm it (memory.verify) or replace it. Off the wire otherwise.
+    recheck_due: bool = False
     # Compact agent-facing provenance so a hit can be cited without search_trace.
     explanation: str = ""
     # Provenance: the `session_id` the memory was written under; "" when the

@@ -3566,6 +3566,9 @@
           "if_match_sha256",
           "valid_at",
           "valid_to",
+          "recheck_after_seconds",
+          "recheck_at",
+          "clear_recheck",
           "char_limit",
           "relations",
           "dry_run"
@@ -3708,6 +3711,9 @@
           "if_match_sha256",
           "valid_at",
           "valid_to",
+          "recheck_after_seconds",
+          "recheck_at",
+          "clear_recheck",
           "char_limit",
           "relations",
           "dry_run"

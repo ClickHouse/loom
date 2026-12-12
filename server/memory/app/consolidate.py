@@ -160,6 +160,12 @@ def _earliest(cluster: list[dict[str, Any]], col: str) -> datetime | None:
     return min(vals) if vals else None
 
 
+def _shortest_cadence(cluster: list[dict[str, Any]]) -> int:
+    """The shortest recheck cadence of the merged rows; 0 when none has one."""
+    cadences = (int(r.get("recheck_after_seconds") or 0) for r in cluster)
+    return min((c for c in cadences if c > 0), default=0)
+
+
 def _confidence_of_earliest_anchor(cluster: list[dict[str, Any]]) -> float:
     """The grade that belongs to the anchor the canonical row keeps (the
     earliest one) — never a blend across rows about different dates."""
@@ -293,6 +299,9 @@ def _consolidation_canonical_row(
         # A merged row is derived content: no integration captured it.
         "capture_origin": "",
         "capture_sha256": "",
+        # Due when its first source is due, at the shortest cadence a source holds.
+        "recheck_at": _earliest(cluster, "recheck_at"),
+        "recheck_after_seconds": _shortest_cadence(cluster),
     }
     missing = [c for c in MEMORY_PERSISTED_COLS if c not in row]
     if missing:  # pragma: no cover — schema drift guard
@@ -389,6 +398,8 @@ SELECT
     m.valid_at,
     m.temporal_anchor,
     m.temporal_confidence,
+    m.recheck_at,
+    m.recheck_after_seconds,
     m.sensitivity,
     e.embedding,
     -- Aliased: `loom.memory` has an `entities` column too, so ClickHouse names the

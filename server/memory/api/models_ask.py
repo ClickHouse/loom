@@ -282,6 +282,9 @@ class MemoryAskOutput(BaseModel):
         data: dict[str, Any] = handler(self)
         if self.coverage is None:
             data.pop("coverage", None)
+        # `recheck_due` only on an answer that cites a due row.
+        if not self.recheck_due:
+            data.pop("recheck_due", None)
         return data
 
     # Not on the wire: the hits whose passage the knowledge block given to the model
@@ -308,6 +311,9 @@ class MemoryAskOutput(BaseModel):
     # Citations: the memory_keys the answer drew on (all recalled keys in
     # retrieval_only mode).
     memory_keys: list[str] = Field(default_factory=list)
+    # Of `memory_keys`, those past the recheck time their writer set: the answer rests on
+    # a fact that may be out of date, so check it at its source. Absent when none.
+    recheck_due: list[str] = Field(default_factory=list)
     # The raw retrieved memories, so callers still see the sources.
     results: list[_MemorySearchHit] = Field(default_factory=list)
     # The sessions the cited memories were written under: the `session_id` of every hit

@@ -42,7 +42,7 @@ async def served_excerpts(
                if(startsWith(value, '"'), JSONExtractString(value), value) AS excerpt,
                pinned, confidence, conflict_with, CAST(status AS String) AS status_text,
                source_trace, source_class, source_resource_id, requires_review,
-               verified_by, verified_sha256, content_sha256, created_at,
+               verified_by, verified_sha256, content_sha256, created_at, recheck_at,
                {PROCEDURE_GUIDANCE_FIELDS}
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}

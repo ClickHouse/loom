@@ -20,7 +20,7 @@ from server.memory.domain.context_layout import (
     unshown_note,
 )
 from server.memory.domain.cut_mark import cut_mark
-from server.memory.domain.use_guidance import UseGuidance
+from server.memory.domain.use_guidance import UseGuidance, recheck_due
 
 
 @dataclass(frozen=True)
@@ -118,11 +118,17 @@ def _state(item: EvidenceItem) -> str:
     return code_change.shown(item.code_state.partition("@")[0])
 
 
+def recheck_label(guidance: UseGuidance | None) -> str:
+    """` recheck_due=true` on the line of a row past its writer's recheck time."""
+    return " recheck_due=true" if recheck_due(guidance) else ""
+
+
 def _line(item: EvidenceItem) -> str:
     """The item's line, `- [<citation><labels>] <served label> <text>`. A label is printed
     only where it tells the reader something to act on: the source unless it is a plain
-    fact, and the code state with its commit and day unless the link is fresh (`_state`)."""
-    marker = " conflict=true" if item.conflict else ""
+    fact, a passed recheck time, and the code state with its commit and day unless the
+    link is fresh (`_state`)."""
+    marker = (" conflict=true" if item.conflict else "") + recheck_label(item.use_guidance)
     date = f" date={item.temporal_anchor[:10]}" if item.temporal_anchor else ""
     code = ""
     if _state(item):

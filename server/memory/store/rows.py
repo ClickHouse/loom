@@ -196,6 +196,11 @@ class MemoryRow(BaseModel):
     # '' / 'tombstone' | 'demote' | 'anonymize'. Applied by the expiry sweep.
     on_expire: str = ""
     expire_reason: str = ""
+    # When the row is due for a fresh look (NULL = never; the row is still served after
+    # it) and the cadence a confirmation moves it forward by (0 = none):
+    # server/memory/domain/recheck.py.
+    recheck_at: datetime | None = None
+    recheck_after_seconds: int = 0
     # Code-native facets: file paths the fact references + code concepts
     # (functions / symbols / libraries / error tokens).
     files: list[str] = Field(default_factory=list)
@@ -343,6 +348,8 @@ MEMORY_PERSISTED_COLS: tuple[str, ...] = (
     "expire_reason",
     "capture_origin",
     "capture_sha256",
+    "recheck_at",
+    "recheck_after_seconds",
 )
 
 
@@ -577,6 +584,8 @@ FIRST_VERSION_DEFAULTS: dict[str, Any] = {
     "locked_at": None,
     "on_expire": "",
     "expire_reason": "",
+    "recheck_at": None,
+    "recheck_after_seconds": 0,
 }
 
 
@@ -987,6 +996,8 @@ def _hydrate(row: dict[str, Any]) -> MemoryRow:
         locked_at=row.get("locked_at"),
         on_expire=row.get("on_expire", "") or "",
         expire_reason=row.get("expire_reason", "") or "",
+        recheck_at=row.get("recheck_at"),
+        recheck_after_seconds=int(row.get("recheck_after_seconds") or 0),
     )
 
 

@@ -272,6 +272,7 @@ async def _rmw_procedure(
             if_match_sha256=sha,
         ).model_copy(update=stored)
         write._trace = trace
+        write._confirms = False  # folding run counts confirms nothing about the procedure
         try:
             result = await handle_memory_set(write)
             return int(result.version), new_value

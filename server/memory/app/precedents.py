@@ -155,6 +155,11 @@ async def fast_reuse(
     return prec
 
 
+def _has_recheck_time(m: Any) -> bool:
+    guidance = getattr(m, "use_guidance", None)
+    return guidance is not None and guidance.freshness.recheck != "not_set"
+
+
 def schedule_store(
     key: str,
     *,
@@ -171,12 +176,15 @@ def schedule_store(
     """Write the answer as a precedent, off the request path. The window is
     hashed NOW, after the answer; a memory edited between retrieval and this
     read leaves a hash the next lookup will not match, which is the safe
-    direction. Nothing is stored when any window row is unhashed."""
+    direction. Nothing is stored when any window row is unhashed, or carries a recheck
+    time: such a row falls due with no write, so the question is answered again."""
     from server.memory.store import ask_precedents as repo
 
     idents = window_identity(window, namespace)
     local = local_evidence(window)
     if (not idents and not local.hashes) or not (answer or "").strip():
+        return
+    if any(_has_recheck_time(m) for m in window):
         return
 
     async def _bg() -> None:

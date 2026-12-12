@@ -54,7 +54,7 @@ from server.memory.app.set_entities import (
 )
 from server.memory.app.triple_projections import project_stated_relations
 from server.memory.domain import lock as _lock
-from server.memory.domain import memory_stage
+from server.memory.domain import memory_stage, recheck
 from server.memory.domain.delete_marks import copied_trace
 from server.memory.domain.embed_text import _build_embed_text, key_axis_text
 from server.memory.domain.excerpt import build_excerpt
@@ -464,6 +464,13 @@ def _update_embedding_row(
         conflict_checked_at=conflict_checked_at,
         content_sha256=str(memory_row["content_sha256"] or ""),
     )
+
+
+def _recheck_columns(input: Any, existing: MemoryRow, pipeline: bool) -> dict[str, Any]:
+    """The revision's recheck columns: a caller's new value confirms the row, a tags-only
+    rewrite and a pipeline's revision (nobody looked at the fact) do not."""
+    confirmed = input.value is not None and not pipeline
+    return recheck.next_columns(existing, input, confirmed=confirmed, now=naive_utc_now())
 
 
 def _refuse_blind_revival(input: Any, existing: MemoryRow) -> None:
@@ -1141,6 +1148,7 @@ async def _write_revision(
     `owed_ok`, its `clear` revision that owes the resolver a judgement keeps the owed mark."""
     import server.memory.store as memory_repo
 
+    # A read_only lock refuses every revision, one that sets a recheck time included.
     _lock.assert_unlocked(existing, "value", op=op)
     _refuse_blind_revival(input, existing)
     check_update_precondition(input, existing)
@@ -1217,6 +1225,7 @@ async def _write_revision(
         sensitivity=sensitivity,
         **({} if entities is None else {"entities": stored_entities(entities, declared=declared)}),
         **({"expires_at": None} if input.revive else {}),
+        **_recheck_columns(input, existing, pipeline),
         **({} if files is None else {"files": list(files)}),
         **({"confidence": float(new_confidence)} if new_confidence is not None else {}),
         # A new value is not the redacted one, nor the one a rejection's reason was about.

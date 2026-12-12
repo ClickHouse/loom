@@ -492,6 +492,61 @@ $ loom call memory.set org=dev namespace=local agent=coder key=sprint-cache \
 `memory.touch` changes the expiry of a row that is already stored, without a new value.
 `clear_expiry=true` on `memory.set` drops a live expiry.
 
+## Facts to recheck
+
+A fact about the world can stop being true with nothing to mark the change: a price, an
+owner, another system's setting. Its writer rarely knows the date, so an expiry would
+take the fact out of reads while it may still hold. A recheck time flags it instead. Past
+the time the row is still served, and every read says it is due for a fresh look.
+
+`memory.set`, `memory.pin`, `memory.update` and `memory.update_by_id` take three fields:
+
+| Field                   | What it sets                                                                               |
+| ----------------------- | ------------------------------------------------------------------------------------------ |
+| `recheck_after_seconds` | A cadence: the row is due that long from now, and again that long after each confirmation. |
+| `recheck_at`            | One date. With `recheck_after_seconds` it is the first date of the cadence.                |
+| `clear_recheck`         | Drops both. Sent with either field above, the write answers 422.                           |
+
+A vendor's rate limit holds until the vendor changes it, so the writer asks to look at
+it again in a week:
+
+```console
+$ loom call memory.set memory_key=vendor/rate_limit \
+    value='The Acme payments API allows 600 requests a minute per key.' \
+    recheck_after_seconds=604800
+```
+
+A week later the row is due. `memory.get` and `memory.get_by_id` answer
+`recheck_due: true` beside `recheck_at` and `recheck_after_seconds`. A `memory.search` hit
+carries `recheck_due: true` and `use_guidance.next_step` `recheck_source` with the reason
+`recheck_date_passed`; a dispute or a retired row still decides first. `memory.for_file`
+marks the row's line `(recheck due)`, `context.pack` marks it `recheck_due=true`, and
+`memory.ask` names the due keys it cited under `recheck_due`. The row is listed under the
+kind `recheck_due` in [the worklist](../namespaces-and-sharing.md#the-worklist).
+
+The agent or a person checks the limit at its source. If it still holds, they confirm it:
+
+```console
+$ loom call memory.verify memory_key=vendor/rate_limit agent=<writer agent>
+```
+
+The attestation writes a version that names who confirmed it in `verified_by`, which
+`memory.history` lists, and moves the time a week on from then. A restatement of the
+same value on `memory.set`, or a new value on `memory.set`, `memory.update` or
+`memory.update_by_id`, confirms the row the same way. On a row with a one-off
+`recheck_at` and no cadence, a confirmation clears a date that has passed and keeps one
+still ahead. If the limit changed, write the new value: it supersedes the old one as any
+revision does, and the cadence starts again from it. A touch, a lock, a status change
+and a tags-only update leave the time as it is. A `read_only` lock refuses a recheck
+field: `memory.set` and `memory.pin` answer 423 with `refused_action` `expire`, as for an
+expiry, and `memory.update` refuses every revision of such a row.
+
+A recheck time never takes a row out of service. A row past its `valid_to` drops from
+search, and one past its expiry from every read, whatever its recheck time. A row that is
+no longer current (superseded, rejected, a duplicate) is never due. A `memory.set` whose
+value the store already holds under another key writes nothing there (`merged_into_key`,
+`noop`), so it sets no recheck time either: set it on the key that holds the value.
+
 ## Importing from another memory system
 
 `memory.import` writes up to 200 facts another memory system already distilled. Each

@@ -47,7 +47,7 @@ from server.memory.app.set_commit import (
 )
 from server.memory.domain import lock as _lock
 from server.memory.domain import provenance as _prov
-from server.memory.domain import review_policy
+from server.memory.domain import recheck, review_policy
 from server.memory.domain.expire_reasons import carried_reason
 from server.memory.domain.files import files_for_set
 from server.memory.domain.graph_quality import canonical_entities
@@ -113,7 +113,7 @@ def _guard_existing_row(
     restated = _content_sha256(input.value) == existing_sha
     if not restated:
         _lock.assert_unlocked(existing, "value", op="memory.set")
-    if input.clear_expiry or input.ttl_seconds is not None:
+    if input.clear_expiry or input.ttl_seconds is not None or recheck.names_recheck(input):
         _lock.assert_unlocked(existing, "expire", op="memory.set")
     if not getattr(existing, "pinned", False) or input.pinned:
         return restated, None
@@ -593,6 +593,9 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         "expires_at": expires_at,
         "valid_at": input.valid_at,
         "valid_to": input.valid_to,
+        # A set restates or replaces the value: a confirmation (`recheck.next_columns`),
+        # unless the server rewrites the row itself (`MemorySetInput._confirms`).
+        **recheck.next_columns(existing, input, confirmed=input._confirms, now=now_naive),
         "char_limit": input.char_limit,
         "pinned": 1 if input.pinned else 0,
         "memory_id": memory_id,

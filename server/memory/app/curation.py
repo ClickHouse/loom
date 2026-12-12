@@ -469,6 +469,7 @@ def _history_row(r: HistoryVersion, guard: HistoryGuard) -> _MemoryHistoryRow:
         lock_mode=r.lock_mode,
         lock_reason=r.lock_reason,
         lock_until=r.lock_until,
+        recheck_at=r.recheck_at,
         valid_from=valid_from,
         valid_basis=valid_basis,
         valid_to=None if r.valid_to is None else as_aware_utc(r.valid_to),

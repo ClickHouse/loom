@@ -2546,6 +2546,8 @@ pub enum UseGuidanceReasonsItem {
     SourceRecheckNeeded,
     #[serde(rename = "code_recheck_needed")]
     CodeRecheckNeeded,
+    #[serde(rename = "recheck_date_passed")]
+    RecheckDatePassed,
     #[serde(rename = "review_pending")]
     ReviewPending,
     #[serde(rename = "review_hash_mismatch")]
@@ -2684,11 +2686,24 @@ pub enum GuidanceFreshnessCode {
     Unknown,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum GuidanceFreshnessRecheck {
+    #[serde(rename = "due")]
+    Due,
+    #[serde(rename = "not_due")]
+    NotDue,
+    #[serde(rename = "not_set")]
+    NotSet,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct GuidanceFreshness {
     pub source: GuidanceFreshnessSource,
     pub code: GuidanceFreshnessCode,
+    #[serde(default = "default_guidance_freshness_recheck")]
+    pub recheck: GuidanceFreshnessRecheck,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4809,6 +4824,24 @@ pub struct MemoryGetOutput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub recheck_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub recheck_after_seconds: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub recheck_due: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub temporal_anchor: Option<Option<String>>,
     #[serde(
         default,
@@ -5415,6 +5448,8 @@ pub struct MemorySearchHit {
     pub verified: bool,
     #[serde(default = "default_memory_search_hit_use_guidance")]
     pub use_guidance: Option<UseGuidance>,
+    #[serde(default = "default_memory_search_hit_recheck_due")]
+    pub recheck_due: bool,
     #[serde(default = "default_memory_search_hit_explanation")]
     pub explanation: String,
     #[serde(default = "default_memory_search_hit_session_id")]
@@ -7006,6 +7041,24 @@ pub struct MemorySetInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub recheck_after_seconds: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub recheck_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub clear_recheck: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub pinned: Option<bool>,
@@ -7078,6 +7131,9 @@ impl MemorySetInput {
             expire_reason: None,
             valid_at: None,
             valid_to: None,
+            recheck_after_seconds: None,
+            recheck_at: None,
+            clear_recheck: None,
             pinned: None,
             classify: None,
             if_match_sha256: None,
@@ -7190,6 +7246,26 @@ impl MemorySetInput {
     }
     pub fn valid_to_null(mut self) -> Self {
         self.valid_to = Some(None);
+        self
+    }
+    pub fn recheck_after_seconds(mut self, recheck_after_seconds: impl Into<Integer>) -> Self {
+        self.recheck_after_seconds = Some(Some(recheck_after_seconds.into()));
+        self
+    }
+    pub fn recheck_after_seconds_null(mut self) -> Self {
+        self.recheck_after_seconds = Some(None);
+        self
+    }
+    pub fn recheck_at(mut self, recheck_at: impl Into<String>) -> Self {
+        self.recheck_at = Some(Some(recheck_at.into()));
+        self
+    }
+    pub fn recheck_at_null(mut self) -> Self {
+        self.recheck_at = Some(None);
+        self
+    }
+    pub fn clear_recheck(mut self, clear_recheck: bool) -> Self {
+        self.clear_recheck = Some(clear_recheck);
         self
     }
     pub fn pinned(mut self, pinned: bool) -> Self {
@@ -42278,6 +42354,8 @@ pub struct MemoryAskOutput {
     pub abstain_reason: String,
     #[serde(default = "default_memory_ask_output_memory_keys")]
     pub memory_keys: Vec<String>,
+    #[serde(default = "default_memory_ask_output_recheck_due")]
+    pub recheck_due: Vec<String>,
     #[serde(default = "default_memory_ask_output_results")]
     pub results: Vec<MemorySearchHit>,
     #[serde(default = "default_memory_ask_output_cited_sessions")]
@@ -44061,6 +44139,24 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
         deserialize_with = "present_nullable"
     )]
     pub valid_to: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub recheck_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub recheck_after_seconds: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub recheck_due: Option<bool>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -48171,6 +48267,8 @@ pub struct MemoryForFileHit {
     pub code_state: MemoryForFileHitCodeState,
     #[serde(default = "default_memory_for_file_hit_use_guidance")]
     pub use_guidance: Option<UseGuidance>,
+    #[serde(default = "default_memory_for_file_hit_recheck_due")]
+    pub recheck_due: bool,
     #[serde(default = "default_memory_for_file_hit_code_moved")]
     pub code_moved: Vec<CodeLink>,
 }
@@ -48422,6 +48520,12 @@ pub struct MemoryGetByIdOutput {
     pub valid_at: Option<String>,
     #[serde(default = "default_memory_get_by_id_output_valid_to")]
     pub valid_to: Option<String>,
+    #[serde(default = "default_memory_get_by_id_output_recheck_at")]
+    pub recheck_at: Option<String>,
+    #[serde(default = "default_memory_get_by_id_output_recheck_after_seconds")]
+    pub recheck_after_seconds: Integer,
+    #[serde(default = "default_memory_get_by_id_output_recheck_due")]
+    pub recheck_due: bool,
     #[serde(default = "default_memory_get_by_id_output_pinned")]
     pub pinned: bool,
     #[serde(default = "default_memory_get_by_id_output_content_sha256")]
@@ -48838,6 +48942,8 @@ pub struct MemoryHistoryRow {
     pub lock_reason: String,
     #[serde(default = "default_memory_history_row_lock_until")]
     pub lock_until: Option<String>,
+    #[serde(default = "default_memory_history_row_recheck_at")]
+    pub recheck_at: Option<String>,
     #[serde(default = "default_memory_history_row_withheld")]
     pub withheld: Option<MemoryHistoryRowWithheld>,
     #[serde(default = "default_memory_history_row_valid_from")]
@@ -52873,6 +52979,24 @@ pub struct MemoryPinInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub recheck_after_seconds: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub recheck_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub clear_recheck: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub pinned: Option<bool>,
@@ -52945,6 +53069,9 @@ impl MemoryPinInput {
             expire_reason: None,
             valid_at: None,
             valid_to: None,
+            recheck_after_seconds: None,
+            recheck_at: None,
+            clear_recheck: None,
             pinned: None,
             classify: None,
             if_match_sha256: None,
@@ -53057,6 +53184,26 @@ impl MemoryPinInput {
     }
     pub fn valid_to_null(mut self) -> Self {
         self.valid_to = Some(None);
+        self
+    }
+    pub fn recheck_after_seconds(mut self, recheck_after_seconds: impl Into<Integer>) -> Self {
+        self.recheck_after_seconds = Some(Some(recheck_after_seconds.into()));
+        self
+    }
+    pub fn recheck_after_seconds_null(mut self) -> Self {
+        self.recheck_after_seconds = Some(None);
+        self
+    }
+    pub fn recheck_at(mut self, recheck_at: impl Into<String>) -> Self {
+        self.recheck_at = Some(Some(recheck_at.into()));
+        self
+    }
+    pub fn recheck_at_null(mut self) -> Self {
+        self.recheck_at = Some(None);
+        self
+    }
+    pub fn clear_recheck(mut self, clear_recheck: bool) -> Self {
+        self.clear_recheck = Some(clear_recheck);
         self
     }
     pub fn pinned(mut self, pinned: bool) -> Self {
@@ -58551,6 +58698,24 @@ pub struct MemoryUpdateInput {
         deserialize_with = "present_value"
     )]
     pub relations: Option<Vec<(String, String, String)>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub recheck_after_seconds: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub recheck_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub clear_recheck: Option<bool>,
 }
 impl MemoryUpdateInput {
     pub fn new(memory_key: impl Into<String>) -> Self {
@@ -58572,6 +58737,9 @@ impl MemoryUpdateInput {
             revive: None,
             entities: None,
             relations: None,
+            recheck_after_seconds: None,
+            recheck_at: None,
+            clear_recheck: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -58658,6 +58826,26 @@ impl MemoryUpdateInput {
         self.relations = Some(relations);
         self
     }
+    pub fn recheck_after_seconds(mut self, recheck_after_seconds: impl Into<Integer>) -> Self {
+        self.recheck_after_seconds = Some(Some(recheck_after_seconds.into()));
+        self
+    }
+    pub fn recheck_after_seconds_null(mut self) -> Self {
+        self.recheck_after_seconds = Some(None);
+        self
+    }
+    pub fn recheck_at(mut self, recheck_at: impl Into<String>) -> Self {
+        self.recheck_at = Some(Some(recheck_at.into()));
+        self
+    }
+    pub fn recheck_at_null(mut self) -> Self {
+        self.recheck_at = Some(None);
+        self
+    }
+    pub fn clear_recheck(mut self, clear_recheck: bool) -> Self {
+        self.clear_recheck = Some(clear_recheck);
+        self
+    }
     pub async fn send(
         self,
         client: &crate::Client,
@@ -58741,6 +58929,24 @@ pub struct MemoryUpdateByIdInput {
         deserialize_with = "present_value"
     )]
     pub relations: Option<Vec<(String, String, String)>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub recheck_after_seconds: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub recheck_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub clear_recheck: Option<bool>,
 }
 impl MemoryUpdateByIdInput {
     pub fn new(memory_id: impl Into<String>) -> Self {
@@ -58755,6 +58961,9 @@ impl MemoryUpdateByIdInput {
             revive: None,
             entities: None,
             relations: None,
+            recheck_after_seconds: None,
+            recheck_at: None,
+            clear_recheck: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -58807,6 +59016,26 @@ impl MemoryUpdateByIdInput {
     }
     pub fn relations(mut self, relations: Vec<(String, String, String)>) -> Self {
         self.relations = Some(relations);
+        self
+    }
+    pub fn recheck_after_seconds(mut self, recheck_after_seconds: impl Into<Integer>) -> Self {
+        self.recheck_after_seconds = Some(Some(recheck_after_seconds.into()));
+        self
+    }
+    pub fn recheck_after_seconds_null(mut self) -> Self {
+        self.recheck_after_seconds = Some(None);
+        self
+    }
+    pub fn recheck_at(mut self, recheck_at: impl Into<String>) -> Self {
+        self.recheck_at = Some(Some(recheck_at.into()));
+        self
+    }
+    pub fn recheck_at_null(mut self) -> Self {
+        self.recheck_at = Some(None);
+        self
+    }
+    pub fn clear_recheck(mut self, clear_recheck: bool) -> Self {
+        self.clear_recheck = Some(clear_recheck);
         self
     }
     pub async fn send(
@@ -63261,6 +63490,18 @@ pub struct SnapshotMemoryRow {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub recheck_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub recheck_after_seconds: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub files: Option<Vec<String>>,
@@ -63331,6 +63572,8 @@ impl SnapshotMemoryRow {
             locked_at: None,
             on_expire: None,
             expire_reason: None,
+            recheck_at: None,
+            recheck_after_seconds: None,
             files: None,
             concepts: None,
         }
@@ -63590,6 +63833,18 @@ impl SnapshotMemoryRow {
     }
     pub fn expire_reason(mut self, expire_reason: impl Into<String>) -> Self {
         self.expire_reason = Some(expire_reason.into());
+        self
+    }
+    pub fn recheck_at(mut self, recheck_at: impl Into<String>) -> Self {
+        self.recheck_at = Some(Some(recheck_at.into()));
+        self
+    }
+    pub fn recheck_at_null(mut self) -> Self {
+        self.recheck_at = Some(None);
+        self
+    }
+    pub fn recheck_after_seconds(mut self, recheck_after_seconds: impl Into<Integer>) -> Self {
+        self.recheck_after_seconds = Some(recheck_after_seconds.into());
         self
     }
     pub fn files(mut self, files: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -64100,6 +64355,12 @@ pub struct NamespaceSnapshotOutputSnapshotMemoryRow {
     pub on_expire: String,
     #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_expire_reason")]
     pub expire_reason: String,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_recheck_at")]
+    pub recheck_at: Option<String>,
+    #[serde(
+        default = "default_namespace_snapshot_output_snapshot_memory_row_recheck_after_seconds"
+    )]
+    pub recheck_after_seconds: Integer,
     #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_files")]
     pub files: Vec<String>,
     #[serde(default = "default_namespace_snapshot_output_snapshot_memory_row_concepts")]
@@ -80279,6 +80540,9 @@ fn default_context_block_source_count() -> Integer {
 fn default_context_pack_output_blocks() -> Vec<ContextBlock> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_guidance_freshness_recheck() -> GuidanceFreshnessRecheck {
+    serde_json::from_str("\"not_set\"").expect("schema default")
+}
 fn default_use_guidance_definition_dispute() -> Option<DefinitionDisputeDetail> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -80771,6 +81035,9 @@ fn default_memory_search_hit_verified() -> bool {
 }
 fn default_memory_search_hit_use_guidance() -> Option<UseGuidance> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_search_hit_recheck_due() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_memory_search_hit_explanation() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -86420,6 +86687,9 @@ fn default_memory_ask_output_abstain_reason() -> String {
 fn default_memory_ask_output_memory_keys() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_memory_ask_output_recheck_due() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_memory_ask_output_results() -> Vec<MemorySearchHit> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -87274,6 +87544,9 @@ fn default_memory_for_file_hit_code_state() -> MemoryForFileHitCodeState {
 fn default_memory_for_file_hit_use_guidance() -> Option<UseGuidance> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_for_file_hit_recheck_due() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_memory_for_file_hit_code_moved() -> Vec<CodeLink> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -87378,6 +87651,15 @@ fn default_memory_get_by_id_output_valid_at() -> Option<String> {
 }
 fn default_memory_get_by_id_output_valid_to() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_get_by_id_output_recheck_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_get_by_id_output_recheck_after_seconds() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_get_by_id_output_recheck_due() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_memory_get_by_id_output_pinned() -> bool {
     serde_json::from_str("false").expect("schema default")
@@ -87561,6 +87843,9 @@ fn default_memory_history_row_lock_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_history_row_lock_until() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_history_row_recheck_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_history_row_withheld() -> Option<MemoryHistoryRowWithheld> {
@@ -89432,6 +89717,12 @@ fn default_namespace_snapshot_output_snapshot_memory_row_on_expire() -> String {
 }
 fn default_namespace_snapshot_output_snapshot_memory_row_expire_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_memory_row_recheck_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_memory_row_recheck_after_seconds() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_namespace_snapshot_output_snapshot_memory_row_files() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")

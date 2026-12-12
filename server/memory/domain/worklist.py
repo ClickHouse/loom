@@ -103,6 +103,16 @@ KINDS: tuple[Kind, ...] = (
         settle_role="writer",
     ),
     Kind(
+        kind="recheck_due",
+        reason=(
+            "The row is past the recheck time its writer set and is still served: the fact "
+            "may have changed without notice. Check it at its source, then verify it, "
+            "which moves or clears the time, or update it with what is true now."
+        ),
+        settle_op="memory.verify",
+        settle_role="writer",
+    ),
+    Kind(
         kind="review",
         reason=(
             "The item is under stewardship and its review needs a person: no review is "
