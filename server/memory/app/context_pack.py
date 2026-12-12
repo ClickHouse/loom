@@ -42,7 +42,7 @@ from server.memory.app.read_receipts import document_item, hit_item, note_row, o
 from server.memory.app.search import taken_up
 from server.memory.app.search.payload import _get_call
 from server.memory.app.stack import recall_guidance_for_rows
-from server.memory.domain import code_change, session_change
+from server.memory.domain import code_change, memory_stage, served_label, session_change
 from server.memory.domain.context_layout import (
     _BLOCK_LABELS,
     _DEFAULT_SECTION_TOKENS,
@@ -478,10 +478,11 @@ def _startup_listing(input: ContextPackInput, namespace: str) -> tuple[Any, dict
         user_id=named(input.user_id) or "*",
         session_id=_own_session(input) or "*",
     )
-    # Transcripts and the duplicate, superseded, proposed and lapsed rows leave in the
-    # statement, before the limit, or they would take listed rows' places. Across sessions
-    # the recall also leaves out what an unfiltered memory.search does (session replays,
-    # profiles, reflections).
+    # Transcripts and the duplicate, superseded, proposed, lapsed and undecided rows leave
+    # in the statement, before the limit, or they would take listed rows' places: an
+    # undecided memory answers queries, never session start. Across sessions the recall
+    # also leaves out what an unfiltered memory.search does (session replays, profiles,
+    # reflections).
     shape: dict[str, Any] = {
         "exclude_high_sensitivity": True,
         "exclude_transcripts": True,
@@ -489,6 +490,7 @@ def _startup_listing(input: ContextPackInput, namespace: str) -> tuple[Any, dict
         "include_superseded": False,
         "include_proposed": False,
         "include_lapsed": False,
+        "exclude_undecided": True,
         "exclude_memory_types": (
             excluded_from_unfiltered_search() if ident.session_id == "*" else []
         ),
@@ -556,7 +558,8 @@ async def _pack_startup_recall(st: _PackState) -> None:
     evidence = [
         EvidenceItem(
             citation=f"memory:{input.namespace}/{r.memory_key}",
-            text=_code_now(h) + _value_text(r.value),
+            # No undecided row is listed: a pinned idea prints the option alone.
+            text=_code_now(h) + memory_stage.decided_value(_value_text(r.value)),
             source="fact",
             group=f"fact:{input.namespace}",
             score=float(r.confidence or 0.0),
@@ -637,8 +640,8 @@ class _OtherNamespace:
 async def _read_other_namespace(input: ContextPackInput, namespace: str) -> _OtherNamespace:
     """The guide and the newest pinned rows of `namespace`, listed as the home namespace's
     startup recall lists its own (`_startup_listing`): no high-sensitivity row, no
-    transcript, no duplicate, superseded, proposed or lapsed row, inside the request's read
-    scope. The limit therefore counts `active` and `conflicted` rows only."""
+    transcript, no duplicate, superseded, proposed, lapsed or undecided row, inside the
+    request's read scope. The limit therefore counts `active` and `conflicted` rows only."""
     import server.memory.store as memory_repo
     from server.identity.app.namespace_guide import current_guide
 
@@ -699,7 +702,7 @@ def _other_pins(
     evidence = [
         EvidenceItem(
             citation=f"memory:{namespace}/{r.memory_key}",
-            text=_value_text(r.value),
+            text=memory_stage.decided_value(_value_text(r.value)),
             source="fact",
             group=f"fact:{namespace}",
             temporal_anchor=(
@@ -999,14 +1002,19 @@ def _code_places(served: list[tuple[str, Any]], namespace: str) -> dict[str, Any
     return {"code_places": places} if places else {}
 
 
+# A decision record's stage as the memory stage of its row.
+_RECORD_STAGES = {"proposed": "undecided", "decided": "decided"}
+
+
 async def _pack_decisions_from_hits(
     st: _PackState, decision_hits: list[Any], actors: _KeyWriters, *, abstained: bool
 ) -> None:
     """Decision-typed hits leave the memories block and render as their
     own tagged section with the structured record (scenario, outcome,
     realized outcome). One search, two planes on the wire: the reader
-    sees which plane each line came from. A decision recorded as proposed
-    reads "proposed" instead of "decided"."""
+    sees which plane each line came from. An undecided decision (a proposed record,
+    or an idea a coding session floated) is labelled before its text, the section opens
+    with the label legend, and its outcome is not called decided."""
     from server.memory.app.search.scoring import one_per_key
 
     input = st.input
@@ -1029,38 +1037,40 @@ async def _pack_decisions_from_hits(
         log.warning("context.pack: decision records unavailable: %s", e)
     lines: list[str] = []
     citations: list[str] = []
+    labels: list[str] = []  # the label each line prints, "" for none
     for h in decision_hits:
         ns = getattr(h, "namespace", "") or input.namespace
         rec = records.get(str(h.memory_key)) or {}
         excerpt = str(getattr(h, "content_excerpt", "") or "").strip()
         if rec and getattr(h, "use_guidance", None) is not None:
-            # The record is read by key, so bind its statement to the guided revision.
+            # The record is read by key, so bind its statement to the guided revision. The
+            # stored excerpt is compared, never its served text.
             statement = memory_value(rec, proposed=rec.get("stage") == "proposed")
             digest = getattr(h, "_guidance_content_sha256", "")
             matches = served_content_sha256(statement) == digest if digest else statement == excerpt
             if ns != input.namespace or not matches:
                 rec = {}
-        scenario = str(rec.get("scenario") or "").strip() or excerpt
-        outcome = str(rec.get("outcome") or "").strip()
-        realized = str(rec.get("realized_outcome") or "").strip()
-        reasoning = str(rec.get("reasoning") or "").strip()
+        # The hit's stage is read from its tags, so a hit with no record is labelled too;
+        # a hit whose tags were not read takes its record's.
+        record_stage = _RECORD_STAGES.get(str(rec.get("stage") or ""), "")
+        stage = str(getattr(h, "stage", "") or "") or record_stage
+        label = served_label.label(stage, str(getattr(h, "said_by", "") or ""))
+        labels.append(label)
+        served = served_label.text(excerpt, stage, str(getattr(h, "memory_type", "") or ""))
+        scenario = str(rec.get("scenario") or "").strip() or served
         made = str(rec.get("made_at") or "")[:10]
         author = _hit_author(actors, input, h)
         line = f"- [{label_part(f'{ns}/{h.memory_key}')}{author}]"
         line += (f" {made}" if made else "") + code_change.hit_note(h)
-        line += f" {scenario}"
-        if outcome:
-            line += f" → {rec['stage']}: {outcome}"
-        if states_reason(rec):
-            line += f" (because {reasoning[:160]})"
-        if realized:
-            succ = rec.get("success")
-            verdict = " (succeeded)" if succ is True else " (failed)" if succ is False else ""
-            line += f"; realized: {realized}{verdict}"
+        line += f" {served_label.lead(label)}{scenario}{_record_tail(rec, stage)}"
         lines.append(one_item(line))
         citations.append(f"decision:{ns}/{h.memory_key}")
-    if compared := code_change.compared(_code_state_and_commit(h)[0] for h in decision_hits):
-        lines.insert(0, compared)
+    # Every decision line names its writer (`by=`), so the said part says whose that is.
+    opening = [
+        code_change.compared(_code_state_and_commit(h)[0] for h in decision_hits),
+        served_label.legend(labels, writer_shown=True),
+    ]
+    lines[:0] = [sentence for sentence in opening if sentence]
     st.put(
         "decisions",
         "\n".join(lines),
@@ -1073,6 +1083,22 @@ async def _pack_decisions_from_hits(
         guidance=[getattr(h, "use_guidance", None) for h in decision_hits],
         source_count=len(decision_hits),
     )
+
+
+def _record_tail(rec: dict[str, Any], stage: str) -> str:
+    """What a decisions line adds from its record: the outcome (` → decided: …` on a
+    decided line; an undecided line's label already says so, and "proposed" is never
+    printed), the reasoning it states and the realized outcome."""
+    tail = ""
+    if outcome := str(rec.get("outcome") or "").strip():
+        tail += f" → decided: {outcome}" if stage == "decided" else f" → {outcome}"
+    if states_reason(rec):
+        tail += f" (because {str(rec.get('reasoning') or '').strip()[:160]})"
+    if realized := str(rec.get("realized_outcome") or "").strip():
+        succ = rec.get("success")
+        verdict = " (succeeded)" if succ is True else " (failed)" if succ is False else ""
+        tail += f"; realized: {realized}{verdict}"
+    return tail
 
 
 def _hit_citation(h: Any, home: str) -> str:
@@ -1088,10 +1114,14 @@ def _hit_evidence(
 ) -> EvidenceItem:
     """A search hit as one line of a recalled section. Its section says which group it
     is capped in, the score it is ordered by, how its writer is named and whether the
-    session-change comparison applies."""
+    session-change comparison applies. The hit's stage labels the line and serves its
+    text (`served_label`)."""
+    stage = str(getattr(h, "stage", "") or "")
+    served = served_label.text(_line_text(h), stage, str(getattr(h, "memory_type", "") or ""))
     return EvidenceItem(
         citation=_hit_citation(h, home),
-        text=_code_now(h) + _line_text(h),
+        text=_code_now(h) + served,
+        served_label=served_label.label(stage, str(getattr(h, "said_by", "") or "")),
         source=getattr(h, "source", "fact") or "fact",
         group=group,
         score=score,
@@ -1199,6 +1229,16 @@ def _put_taken_up(st: _PackState, taken: list[Any], out: Any) -> None:
     )
 
 
+# The hits a startup pack's search asks for beyond `top_k`, so the undecided hits it
+# drops do not leave the primer short.
+STARTUP_UNDECIDED_SLACK = 5  # not a setting: a few more rows scored by the same search
+
+
+def _decided_only(hits: list[Any]) -> list[Any]:
+    """`hits` without the undecided ones (`memory_stage`)."""
+    return [h for h in hits if getattr(h, "stage", "") != "undecided"]
+
+
 async def _pack_memories(st: _PackState) -> None:
     input = st.input
     default_section_tokens = st.default_section_tokens
@@ -1234,7 +1274,9 @@ async def _pack_memories(st: _PackState) -> None:
         session_id=_own_session(input),
         read_scope=input.read_scope,
         query=input.query,
-        top_k=input.top_k,
+        # At session start the undecided hits are dropped below, so the search asks for
+        # a few more, and the primer is not left short.
+        top_k=input.top_k + (STARTUP_UNDECIDED_SLACK if input.mode == "startup" else 0),
         exclude_keys=input.exclude_keys,
         auto_touch=False,
         quality_filter=True,  # facts, not junk
@@ -1272,6 +1314,11 @@ async def _pack_memories(st: _PackState) -> None:
     with scope:
         out = await handle_memory_search(search_input)
     found = list(out.results or [])
+    taken_up_found = list(getattr(out, "taken_up_results", None) or [])
+    if input.mode == "startup":
+        # An undecided memory answers queries, never the primer.
+        found = _decided_only(found)[: input.top_k]
+        taken_up_found = _decided_only(taken_up_found)
     # read before the filter below takes the tags off the hits
     tags_of = {id(h): tuple(getattr(h, "tags", None) or ()) for h in found}
     hits = _without_transcript_rows(found)
@@ -1285,7 +1332,7 @@ async def _pack_memories(st: _PackState) -> None:
     # Put whatever the home search found: a taken-up row is the answer exactly when
     # the pack's own namespace has none. No await from here to the `memories` put, so
     # a deadline that stops this section leaves the taken-up one out with it.
-    if taken := _without_transcript_rows(list(getattr(out, "taken_up_results", None) or [])):
+    if taken := _without_transcript_rows(taken_up_found):
         _put_taken_up(st, taken, out)
     if hits:
         section = _MemoryLines(input.namespace)

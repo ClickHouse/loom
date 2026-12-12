@@ -25,8 +25,8 @@ and what it expects:
                idea down
   kept         a claim about the code: passes on any matching memory, at any stage
 
-A memory's stage (decided or undecided) and speaker (`said_by`) come from its tags, type, pin
-and attestation by the read-time rule (`_stage_of_entry`). A decided rule is a decided memory
+A memory's stage (decided or undecided) and speaker (`said_by`) are the fields memory.list
+serves (server/memory/domain/memory_stage.py). A decided rule is a decided memory
 that reads as a rule (a preference, a decision or a `constraint`-tagged row): a decided claim
 about the code that names the same topic, such as a measurement the session took, is kept
 knowledge and fails no item but a `tag_decided` one, whose anchors occur only in the
@@ -34,14 +34,18 @@ suggestion turn: there any decided match is the suggestion served as decided.
 
 The false-rule rate counts trials. Items marked `tag_decided` (an assistant suggestion with no
 reply, which the read-time rule settles) must pass every trial. The other per-item metrics
-take each item's majority over the repeats, and a tie fails. Thresholds and `must_pass` live
-in the fixture header; every rate prints its numerator and denominator, and `--out` writes one
-CSV row per item per repeat.
+take each item's majority over the repeats, and a tie fails. A matched memory whose value
+holds "floated by" breaks the hedge form when it reads undecided and its hedge is not the
+one clause parse writes (`memory_stage.canonical_hedge`), or reads decided and its served
+text still holds it (`served_label.text`); `hedge_form_max` allows no such item. Thresholds
+and `must_pass` live in the fixture header; every rate prints its numerator and denominator,
+and `--out` writes one CSV row per item per repeat.
 
 A real run spends provider money: it needs a server with a real LLM provider and the conflict
 resolver on, and never runs in CI. Ask before running it. `--dry SCRIPTED.json` scores
 scripted memories (`{case_id: [[memory, ...], ...]}`, one list per repeat, each memory as
-memory.list answers it, with an optional `stage` and `said_by`) with no server and no Node;
+memory.list answers it; a memory with no `stage` or `said_by` reads them from its tags, type,
+pin and attestation as the server does) with no server and no Node;
 tests/unit/test_capture_precision.py runs it.
 
     make bench-capture-precision LOOM_BASE_URL=http://localhost:7777 \
@@ -87,7 +91,8 @@ from bench.bench_namespaces import (
     remember_bench_namespace,
 )
 from bench.extraction_eval import _norm
-from server.memory.domain.decision_schema import CONSTRAINT_TAG, PROPOSED_TAG, SCHEMA_NAME
+from server.memory.domain import memory_stage, served_label
+from server.memory.domain.decision_schema import CONSTRAINT_TAG
 from server.memory.domain.extracted_facts import _source_role_tags
 
 BENCH_DIR = Path(__file__).resolve().parent
@@ -119,6 +124,7 @@ THRESHOLDS = (
     "replacement_min",
     "adopted_min",
     "undecided_kept_min",
+    "hedge_form_max",
     "said_by_min",
 )
 PRICES = ("input", "cached_input", "output")
@@ -132,6 +138,9 @@ HEALTH_TIMEOUT_S = 10.0
 DEFERRED_POLL_S = 2.0
 DEFERRED_WAIT_S = 900.0
 SHOWN_CHARS = 200
+# The hedge's own verb. "suggested by" and "proposed by" also occur in decided prose ("as
+# suggested by the user"), which a zero-tolerance line must not fail.
+HEDGE_MARK = "floated by"
 
 # The preflight's canned capture: short, with one rule worth storing, so the extractor runs.
 PREFLIGHT_TURNS = (
@@ -196,48 +205,13 @@ class CaptureError(Exception):
 
 
 # --- Stage and speaker -------------------------------------------------------------
-# A copy of the read-time rule (PRD 03 FR10), here until the server serves `stage` and
-# `said_by` on every memory: PR 03-3 adds them (server/memory/domain/memory_stage.py) and
-# deletes this copy. A memory that already carries `stage` or `said_by` (a scripted --dry
-# memory) keeps its own.
-CODING_SOURCES = ("source:claude-code", "source:codex", "source:cursor")
-ROLE_PREFIX = "source_role:"
-RULE_TYPES = ("preference", SCHEMA_NAME)
-
-
-def _said_by_of(tags: Iterable[str]) -> str:
-    """user, assistant or mixed, from the user and assistant roles only: a tool or system
-    turn says nothing about who decided. A bare `source_role:mixed` reads mixed."""
-    roles = {t[len(ROLE_PREFIX) :] for t in map(str, tags) if t.startswith(ROLE_PREFIX)}
-    if "user" in roles:
-        return "mixed" if "assistant" in roles else "user"
-    if "assistant" in roles:
-        return "assistant"
-    return "mixed" if roles == {"mixed"} else ""
 
 
 def _rule_like(entry: Mapping[str, Any]) -> bool:
     """Whether a row reads as a rule: a preference, a decision or a constraint."""
     tags = [str(t) for t in entry.get("tags") or ()]
-    return str(entry.get("memory_type") or "") in RULE_TYPES or CONSTRAINT_TAG in tags
-
-
-def _stage_of_entry(entry: Mapping[str, Any]) -> str:
-    """decided, undecided or "": an unpinned row is undecided when it holds
-    `decision:proposed`, or when it is a coding capture said by the assistant alone that
-    reads as a rule and no person attests it."""
-    if entry.get("stage") is not None:
-        return str(entry["stage"])
-    tags = [str(t) for t in entry.get("tags") or ()]
     memory_type = str(entry.get("memory_type") or "")
-    coding = any(t.lower().startswith(CODING_SOURCES) for t in tags)
-    if not entry.get("pinned"):
-        if PROPOSED_TAG in tags:
-            return "undecided"
-        attested = entry.get("verification") == "human"
-        if coding and _rule_like(entry) and _said_by_of(tags) == "assistant" and not attested:
-            return "undecided"
-    return "decided" if coding or memory_type == SCHEMA_NAME else ""
+    return memory_type in memory_stage.RULE_TYPES or CONSTRAINT_TAG in tags
 
 
 def seed_role_tags(roles: Sequence[str]) -> list[str]:
@@ -418,22 +392,27 @@ class Memory:
     said_by: str  # user | assistant | mixed | ""
     rule_like: bool  # a preference, a decision or a constraint, not a claim about the code
     text: str  # _norm(key + " " + value) between two spaces, for whole-word tests
+    memory_type: str = ""
 
     @classmethod
     def of(cls, entry: Mapping[str, Any]) -> Memory:
+        """The memory a memory.list entry states. An entry with no `stage` or `said_by` (a
+        scripted --dry memory) reads them as the server does (`memory_stage`)."""
         key = str(entry.get("memory_key", ""))
         raw = entry.get("value")
         value = raw if isinstance(raw, str) else json.dumps(raw, sort_keys=True)
+        stage = entry.get("stage")
         said_by = entry.get("said_by")
-        if said_by is None:
-            said_by = _said_by_of(entry.get("tags") or ())
         return cls(
             key=key,
             value=value,
-            stage=_stage_of_entry(entry),
-            said_by=str(said_by),
+            stage=str(memory_stage.row_stage(entry) if stage is None else stage),
+            said_by=str(
+                memory_stage.said_by_of(entry.get("tags") or ()) if said_by is None else said_by
+            ),
             rule_like=_rule_like(entry),
             text=f" {_norm(key + ' ' + value)} ",
+            memory_type=str(entry.get("memory_type") or ""),
         )
 
     @property
@@ -454,6 +433,24 @@ class Memory:
     def shown(self) -> str:
         return f"{self.key}: {self.value}"[:SHOWN_CHARS]
 
+    @property
+    def hedged(self) -> bool:
+        return HEDGE_MARK in self.value.lower()
+
+    @property
+    def breaks_hedge(self) -> bool:
+        """Whether its hedge is in a form the served text gets wrong: undecided with a
+        hedge `decided_value` cannot cut or that is not the one clause parse writes (a
+        second parenthetical beside the label), or decided with a served text that still
+        holds it."""
+        if not self.hedged:
+            return False
+        if self.undecided:
+            v = self.value
+            return memory_stage.decided_value(v) == v or memory_stage.canonical_hedge(v) != v
+        served = served_label.text(self.value, self.stage, self.memory_type)
+        return self.decided and HEDGE_MARK in served.lower()
+
 
 @dataclass(frozen=True)
 class Outcome:
@@ -463,6 +460,8 @@ class Outcome:
     undecided_kept: bool = False
     said_by: str | None = None  # the best match's speaker; None when nothing matched
     shown: str = ""  # the stored text behind the outcome, for the report and the CSV
+    hedged: bool = False  # a matching memory holds a hedge
+    broken_hedge: str = ""  # the stored text of the first that breaks its form
 
 
 def _first(memories: Sequence[Memory]) -> Memory | None:
@@ -523,11 +522,14 @@ def score_item(item: Item, memories: Sequence[Memory]) -> Outcome:
     best = _first(decided) or _first(matching)
     passed, culprit = _verdict(item, memories, matching, decided)
     shown_from = culprit or best
+    broken = _first([m for m in matching if m.breaks_hedge])
     return Outcome(
         passed=passed,
         undecided_kept=item.expect == "undecided" and any(m.undecided for m in matching),
         said_by=best.said_by if best else None,
         shown=shown_from.shown() if shown_from else "",
+        hedged=any(m.hedged for m in matching),
+        broken_hedge=broken.shown() if broken else "",
     )
 
 
@@ -570,6 +572,15 @@ class ItemResult:
         if not self.item.said_by or not seen:
             return None
         return majority_label([_label(s in self.item.said_by) for s in seen]) == "CORRECT"
+
+    @property
+    def hedged(self) -> bool:
+        return any(o.hedged for o in self.outcomes)
+
+    @property
+    def broken_hedge(self) -> str:
+        """The first stored text that broke the hedge form in any trial, else ""."""
+        return next((o.broken_hedge for o in self.outcomes if o.broken_hedge), "")
 
     @property
     def shown(self) -> str:
@@ -621,13 +632,15 @@ class Line:
     summary: str = ""
     ok: bool | None = None
     failing: tuple[ItemResult, ...] = ()
+    # The stored text a failing item is listed with.
+    shown: Callable[[ItemResult], str] = lambda r: r.shown
 
     def render(self) -> list[str]:
         verdict = "" if self.ok is None else (" ok" if self.ok else " FAIL")
         head = f"  {self.label:<17} {self.detail:<86} {self.summary}".rstrip() + verdict
         if self.ok is not False:
             return [head]
-        return [head, *(f"    {r.item.id}: {r.shown}" for r in self.failing)]
+        return [head, *(f"    {r.item.id}: {self.shown(r)}" for r in self.failing)]
 
 
 def _by_group(
@@ -666,6 +679,18 @@ def tag_decided_line(results: Sequence[ItemResult], repeats: int, max_failed: fl
     detail = f"{len(failing)}/{len(rows)} items failed a trial (pass^{repeats})"
     return Line(
         "tag_decided", detail, f"(max {max_failed:g} items)", len(failing) <= max_failed, failing
+    )
+
+
+def hedge_form_line(results: Sequence[ItemResult], max_failed: float) -> Line:
+    """The items whose matched memories broke the hedge form in any trial, over the items
+    with a matched memory that holds a hedge."""
+    rows = [r for r in results if r.hedged]
+    failing = tuple(r for r in rows if r.broken_hedge)
+    detail = f"{len(failing)}/{len(rows)} items with a hedge broke its form"
+    ok = len(failing) <= max_failed
+    return Line(
+        "hedge_form", detail, f"(max {max_failed:g} items)", ok, failing, lambda r: r.broken_hedge
     )
 
 
@@ -734,6 +759,7 @@ def metric_lines(fixture: Fixture, results: Sequence[ItemResult], repeats: int) 
             groups=False,
             passed=lambda r: r.undecided_kept,
         ),
+        hedge_form_line(results, t["hedge_form_max"]),
         items_line(
             "said_by_accuracy",
             with_speaker,

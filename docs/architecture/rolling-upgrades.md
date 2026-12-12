@@ -3877,6 +3877,23 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/integration/test_structured_value_strings.py` checks N's reading, and the
      mixed-version gate does not check this rule
      ([the `loom.memory` row](../concepts/memory.md#the-loommemory-row)).
+201. **`said_by`, `stage` and `stage_undecided` derived per read** (no migration): N
+     derives a memory's speaker and stage from its tags, type, pin and attestation on each
+     read and stores them in no row, blob or parked page. N-1 serves neither field and
+     no `kept_tags` on `memory.get`, and its `memory.list` entries carry neither field;
+     `stage` rides every projected list entry of N unnamed, as `sensitivity` does, so a
+     reader that never names it in `fields` gets no 422 from N-1. A `memory.list` with
+     `undecided_only` sent to N-1 names the field in `ignored_args` and lists every row.
+     The use guidance reason `stage_undecided` is derived per read; a client built from a
+     closed enum of reasons reads it once regenerated, and an older Rust client fails to
+     parse a hit that carries it. The startup primer, the memory stack, the profile, a
+     symbol's lessons and code.ask leave undecided rows out on N and keep them on N-1,
+     which is today's behaviour. N's profile sources leave them out too, so the digest of
+     an affected user's sources differs between the builds: while both builds' workers
+     run, each rebuilds a profile the other built, at most once per cooldown per affected
+     user, and the churn ends with the rollout. A line N-1 prints keeps the hedge on a
+     decided row and no label on an undecided one. A rollback changes no data
+     ([stage and speaker](../features/memory/extraction.md#stage-and-speaker)).
 
 ## What checks them
 

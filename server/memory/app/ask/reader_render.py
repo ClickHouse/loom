@@ -14,7 +14,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
-from server.memory.domain import code_change
+from server.memory.domain import code_change, served_label
 from server.memory.domain.context_layout import (
     dispute_item_line,
     one_item,
@@ -77,8 +77,11 @@ def render_reader_block(
     names it beside its type: `(decision, code-acme)`. A hit that names code says
     before its excerpt which state its code is in, the commit its link was anchored
     at and the day it was written, and one whose code is now at another name or path
-    says where (`code_change.hit_note`). The block then opens with what was compared
-    (`code_change.compared`).
+    says where (`code_change.hit_note`). An undecided hit carries its label
+    (`served_label.label`) before its served text (`served_label.text`), and no `[use: …]`:
+    a step beside the label would be a second instruction on one line. The block then
+    opens with what was compared (`code_change.compared`) and the legend of the labels
+    printed (`served_label.legend`).
 
     A definition whose guidance carries a dispute object is followed, inside its
     paragraph, by one indented item per other claim (`dispute_items`): data with its own
@@ -109,18 +112,24 @@ def render_reader_block(
     ]
     leads, under = place_dispute_items(disputes)
     parts = []
+    labels = []
     read_named = False
     for h, lead, claims, noted in zip(ordered, leads, under, unshown_notes(disputes), strict=True):
         key = str(_get(h, "memory_key") or "")
-        mtype = str(_get(h, "memory_type") or "memory")
+        raw_type = str(_get(h, "memory_type") or "")
+        mtype = raw_type or "memory"
         if label_namespace and _get(h, "namespace") == label_namespace:
             mtype = f"{mtype}, {label_namespace}"
-        text = str(_get(h, "content_excerpt") or "")[:READER_EXCERPT_CHARS]
+        stage = str(_get(h, "stage") or "")
+        lbl = served_label.label(stage, str(_get(h, "said_by") or ""))
+        labels.append(lbl)
+        excerpt = served_label.text(str(_get(h, "content_excerpt") or ""), stage, raw_type)
+        text = excerpt[:READER_EXCERPT_CHARS]
         guidance = _get(h, "use_guidance")
-        step = _get(guidance, "next_step") if guidance else ""
+        step = _get(guidance, "next_step") if guidance and not lbl else ""
         use = f" [use: {step}]" if step else ""
         code = code_change.hit_note(h)
-        text = f"{lead} {text}" if lead else text
+        text = served_label.lead(lbl) + (f"{lead} {text}" if lead else text)
         items = ""
         for claim in claims:
             line = dispute_item_line(claim, body_chars=None, read=not read_named)
@@ -135,7 +144,8 @@ def render_reader_block(
             f"{_restatement_note(h, keys)}{items}{note}"
         )
     compared = code_change.compared(str(_get(h, "code_state") or "") for h in ordered)
-    return "\n\n".join([compared, *parts] if compared else parts)
+    opening = [x for x in (compared, served_label.legend(labels)) if x]
+    return "\n\n".join([*opening, *parts])
 
 
 def _restatement_note(h: Any, keys_in_block: set[str]) -> str:

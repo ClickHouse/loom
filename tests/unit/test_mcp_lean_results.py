@@ -555,3 +555,13 @@ def test_a_time_field_with_no_scope_named_searches_one_namespace_over_mcp() -> N
         arguments = {"query": "q", **fields}
         coerce_search_arguments(arguments)
         assert arguments["namespace_scope"] == scope, fields
+
+
+def test_stage_kept_only_when_undecided() -> None:
+    decided = {"memory_key": "a", "said_by": "user", "stage": "decided", "value": "x"}
+    undecided = {"memory_key": "b", "said_by": "assistant", "stage": "undecided", "value": "y"}
+    assert lean(decided) == {"memory_key": "a", "value": "x"}
+    assert lean(undecided) == undecided
+    # a payload with `stage` and no `said_by` is some other object's stage
+    other = {"name": "build", "stage": "decided"}
+    assert lean(other) == other

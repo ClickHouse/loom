@@ -24,6 +24,7 @@ from server.memory.app.for_file import current_file_rows
 from server.memory.app.read_receipts import document_item, note_document, note_selected
 from server.memory.app.stack_knowledge import StackKnowledge
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
+from server.memory.domain import memory_stage
 from server.memory.domain.use_guidance import (
     UseGuidance,
     document_guidance,
@@ -50,6 +51,12 @@ def _value_str(v: Any) -> str:
     if isinstance(v, str):
         return v
     return json.dumps(v, default=str)
+
+
+def _served_value(v: Any) -> str:
+    """A stored value as a stack entry prints it (`_value_str`), without the hedge an idea
+    was stored with while nobody had decided it (`memory_stage.decided_value`)."""
+    return memory_stage.served_json(_value_str(v), memory_stage.decided_value)
 
 
 def _est_tokens(s: str) -> int:
@@ -192,7 +199,8 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
     note_selected(input.namespace, pinned_rows)  # past the head filter: the rows served
     guidance = await recall_guidance_for_rows(input.org, pinned_rows)
     for r, use_guidance in zip(pinned_rows, guidance, strict=True):
-        val = _value_str(r.get("value"))
+        # A pin decides an undecided row: its idea prints the option alone.
+        val = _served_value(r.get("value"))
         cost = _est_tokens(val)
         if not fill.fits(cost):
             break
@@ -213,8 +221,9 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
 
 
 async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> str:
-    """Section 3: recent recall (excludes pinned, already returned). Returns
-    the most recent recalled excerpt, the knowledge section's fallback query."""
+    """Section 3: recent recall (excludes pinned, already returned, and undecided rows,
+    which are standing context in no mode). Returns the most recent recalled excerpt, the
+    knowledge section's fallback query."""
     pinned_keys = {e.memory_key for e in fill.entries if e.section == "pinned"}
     # Recent recall is query-independent: it replays whatever was recalled
     # lately into every pack. A `medium` row (a contact detail) recalled by an
@@ -255,6 +264,7 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
           AND status IN ('active', 'conflicted')
           AND (sensitivity != 'medium' OR {{medium_ok:UInt8}} = 1)
           AND pinned = 0
+          AND NOT {memory_stage.UNDECIDED_SQL}
           AND {usage_counters.RECALL_COUNT} > 0
           {scope}
         ORDER BY ({usage_counters.RECALL_COUNT} + {usage_counters.EVIDENCE_COUNT} * 0.5) DESC,
@@ -272,7 +282,7 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
     for r, use_guidance in zip(recent_rows, guidance, strict=True):
         if r["memory_key"] in pinned_keys:
             continue
-        val = _value_str(r.get("value"))
+        val = _served_value(r.get("value"))
         cost = _est_tokens(val)
         if not fill.fits(cost):
             break

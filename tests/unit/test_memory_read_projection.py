@@ -142,7 +142,7 @@ def test_empty_fields_means_no_projection() -> None:
     assert read_projection.resolve(MemoryGetOutput, None, always=read_projection.GET_ALWAYS) is None
 
 
-def test_list_entry_projection_always_keeps_memory_key_and_sensitivity() -> None:
+def test_list_entry_projection_always_keeps_memory_key_sensitivity_and_stage() -> None:
     e = _MemoryListEntry(
         memory_key="lesson_1",
         memory_type="semantic",
@@ -158,17 +158,42 @@ def test_list_entry_projection_always_keeps_memory_key_and_sensitivity() -> None
     e._projection = read_projection.resolve(
         _MemoryListEntry, ["value", "tags"], always=read_projection.LIST_ENTRY_ALWAYS
     )
-    # `sensitivity` too: a reader never names it, so it never 422s on an older replica
+    # `sensitivity` too: a reader never names it, so it never 422s on an older replica;
+    # `stage` too, so a projected list still says which rows nobody decided
     assert e.model_dump(mode="json") == {
         "memory_key": "lesson_1",
         "sensitivity": "",
+        "stage": "",
         "tags": ["kind:false_positive"],
         "value": "never flag X",
     }
     # through the envelope too
     out = MemoryListOutput(entries=[e], truncated=False)
     entry = out.model_dump(mode="json")["entries"][0]
-    assert set(entry) == {"memory_key", "sensitivity", "tags", "value"}
+    assert set(entry) == {"memory_key", "sensitivity", "stage", "tags", "value"}
+
+
+def test_stage_always_on_list_entries() -> None:
+    def entry(**kw: Any) -> _MemoryListEntry:
+        return _MemoryListEntry(
+            memory_key="ci_cache",
+            memory_type="decision",
+            confidence=1.0,
+            version=1,
+            created_at=datetime(2026, 9, 1),
+            tags=["source:claude-code", "source_role:assistant"],
+            value="Move CI caching to a Redis sidecar",
+            **kw,
+        )
+
+    e = entry()
+    assert (e.said_by, e.stage) == ("assistant", "undecided")
+    e._projection = read_projection.resolve(
+        _MemoryListEntry, ["value"], always=read_projection.LIST_ENTRY_ALWAYS
+    )
+    assert e.model_dump(mode="json")["stage"] == "undecided"
+    assert entry(pinned=True).stage == "decided"
+    assert entry(verification="human").stage == "decided"
 
 
 # ------------------------------------------------------------- handlers
@@ -409,7 +434,7 @@ async def test_list_tags_filter_is_the_any_case_predicate_on_both_paths(monkeypa
     assert len(score) == 2 and all(_ANY_CASE_TAGS in s for s, _ in score)
     dumped = out.model_dump(mode="json")
     assert dumped["entries"] == [
-        {"memory_key": "lesson_1", "value": "never flag X", "sensitivity": ""}
+        {"memory_key": "lesson_1", "value": "never flag X", "sensitivity": "", "stage": ""}
     ]
 
     # no tags, no fields: no predicate, the whole entry
@@ -535,3 +560,69 @@ def test_context_pack_pins_full_bodies() -> None:
     from server.memory.app import context_pack as context
 
     assert 'bodies="full"' in inspect.getsource(context)
+
+
+@pytest.mark.asyncio
+async def test_undecided_only_reaches_every_list_path(monkeypatch) -> None:
+    from server.memory.app import past_time_list
+    from server.memory.app import query as Q
+    from server.memory.domain import memory_stage
+    from server.memory.store import reads
+
+    ch = _CH()
+    monkeypatch.setattr(Q, "get_client", lambda: ch)
+    monkeypatch.setattr(reads, "_default_client", lambda: ch)
+    monkeypatch.setattr(Q, "_record_read_exposure", lambda *a, **k: None)
+    monkeypatch.setattr(Q, "_cap_viewer_list_limit", lambda i: i)
+
+    def listing(**kw: Any) -> MemoryListInput:
+        return MemoryListInput(org="o", namespace="n", agent="a", undecided_only=True, **kw)
+
+    # the page read and both counts
+    await Q.handle_memory_list(listing(limit=5))
+    reads_ = [s for s, _ in ch.calls if "FROM loom.memory FINAL" in s]
+    assert len(reads_) == 3 and all(memory_stage.UNDECIDED_SQL in s for s in reads_)
+    # the hidden-keys count of a prefix read that finds nothing
+    ch.calls.clear()
+    monkeypatch.setattr(ch, "query_one", _no_rows_count(ch))
+    await Q.handle_memory_list(listing(prefix="none_", limit=5))
+    counts = [s for s, _ in ch.calls if "count()" in s]
+    assert len(counts) == 3 and all(memory_stage.UNDECIDED_SQL in s for s in counts)
+    # the score path
+    ch.calls.clear()
+    await Q.handle_memory_list(listing(sort_by="score", limit=5))
+    score = [s for s, _ in ch.calls if "FROM loom.memory FINAL" in s]
+    assert score and all(memory_stage.UNDECIDED_SQL in s for s in score)
+
+    # a list at another time keeps the rows `row_stage` reads undecided
+    assistant = ["source:claude-code", "source_role:assistant"]
+    row = MemoryRow(
+        org="o",
+        namespace="n",
+        agent="a",
+        memory_key="idea",
+        memory_type="preference",
+        user_id="-",
+        session_id="-",
+        pinned=False,
+        expires_at=None,
+        value="Pin exact versions",
+        confidence=1,
+        version=1,
+        created_at=datetime(2026, 9, 1),
+        memory_id="11111111-1111-1111-1111-111111111111",
+        tags=assistant,
+    )
+    assert past_time_list._matches(listing(), None, row)
+    assert not past_time_list._matches(listing(), None, row.model_copy(update={"pinned": True}))
+    assert past_time_list._cursor_scope(listing()) != past_time_list._cursor_scope(
+        listing().model_copy(update={"undecided_only": False})
+    )
+
+
+def _no_rows_count(ch: Any) -> Any:
+    async def query_one(sql: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        ch.calls.append((sql, params or {}))
+        return {"n": 0}
+
+    return query_one

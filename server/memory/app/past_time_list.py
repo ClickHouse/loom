@@ -41,7 +41,7 @@ from server.memory.app import past_time
 from server.memory.app.get_output import item_fields
 from server.memory.app.past_time import KeyAnswer, ReadRule
 from server.memory.app.served_superseded import served_flags
-from server.memory.domain import trust
+from server.memory.domain import memory_stage, trust
 from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.past_time import list_served_statuses
 from server.memory.store.past_time import HeadFilters, KeyId, ScopeQuery
@@ -68,6 +68,7 @@ def _cursor_scope(input: MemoryListInput) -> list[str]:
         "source_trace": input.source_trace or "",
         "pinned_only": bool(input.pinned_only),
         "conflicted_only": bool(input.conflicted_only),
+        "undecided_only": bool(input.undecided_only),
         "include_duplicates": bool(input.include_duplicates),
         "include_superseded": bool(input.include_superseded),
         "include_proposed": bool(input.include_proposed),
@@ -152,6 +153,8 @@ def _matches(input: MemoryListInput, tag_filter: TagFilter | None, row: MemoryRo
     if input.pinned_only and not row.pinned:
         return False
     if input.conflicted_only and row.status != "conflicted":
+        return False
+    if input.undecided_only and memory_stage.row_stage(row) != "undecided":
         return False
     return tag_filter is None or tags_match(tag_filter, row.tags or [])
 
