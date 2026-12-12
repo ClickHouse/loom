@@ -47,6 +47,9 @@ export const PATHSPECS = [
   ":(glob).claude/rules/**/*.md",
 ];
 const LOADED_FILE = /^(?:(?:[^/]+\/)*(?:AGENTS|CLAUDE|AGENTS\.override)\.md|\.claude\/rules\/.+\.md)$/;
+// `git grep` output as markerPaths parses it, whatever the user's git config
+// says: no line or column numbers, no colour.
+const GREP_PLAIN = ["-c", "grep.lineNumber=false", "-c", "grep.column=false", "-c", "color.grep=never"];
 // The marker as `git grep -E` matches it, and as a line holds it.
 const MARKER_ERE = "<!-- loom:[0-9a-f]{12}\\.[0-9a-f]{8} -->";
 const MARKER_IN_TEXT = /<!-- (loom:[0-9a-f]{12}\.[0-9a-f]{8}) -->/g;
@@ -150,7 +153,8 @@ async function remoteDefaultRef(root, remote) {
 
 /** {commit, committedAt} of `ref` (epoch seconds), or null. */
 export async function commitOf(root, ref) {
-  const out = await gitOut(["log", "-1", "--format=%H %ct", ref, "--"], root);
+  // log.showSignature would print gpg's lines first.
+  const out = await gitOut(["log", "-1", "--no-show-signature", "--format=%H %ct", ref, "--"], root);
   const [commit, at] = (out || "").trim().split(" ");
   return /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(commit) ? { commit, committedAt: Number(at) } : null;
 }
@@ -164,10 +168,11 @@ export async function commitOf(root, ref) {
  *  2,000 markers or past 1,500 files to look at for loaded_by. `review` reads
  *  the markers alone (`withLoadedBy: false`). */
 export async function markersAt(root, ref, { withLoadedBy = true } = {}) {
-  const grep = await gitRun(["grep", "-z", "-I", "-o", "-E", MARKER_ERE, ref, "--", ...PATHSPECS], root);
+  const grep = await gitRun([...GREP_PLAIN, "grep", "-z", "-I", "-o", "-E", MARKER_ERE, ref, "--", ...PATHSPECS], root);
   // Exit 1 with no output: no file holds a marker.
   if (grep.failed || (grep.code !== 0 && !(grep.code === 1 && grep.stdout === ""))) return { ok: false, why: "git" };
   const found = markerPaths(grep.stdout, `${ref}:`);
+  if (!found) return { ok: false, why: "git" };
   if (found.size > MAX_MARKERS) return { ok: false, why: "too_many" };
   const markers = [...found].map(([marker, paths]) => ({ marker, path: paths[0] }));
   if (!withLoadedBy || !found.size) return { ok: true, markers };
@@ -187,16 +192,20 @@ export async function markersAt(root, ref, { withLoadedBy = true } = {}) {
 
 /** marker → the paths that hold it, from `git grep -z -o` records
  *  "<ref>:<path>\0<match>\n". A path holds no NUL, so each record parses
- *  whatever else the path holds. */
+ *  whatever else the path holds. null when a record does not parse: a list
+ *  cut short would decline every marker after it. */
 function markerPaths(out, prefix) {
   const found = new Map();
-  for (const [, named, marker] of out.matchAll(/([^\0]*)\0<!-- (loom:[0-9a-f]{12}\.[0-9a-f]{8}) -->\n/gy)) {
+  let end = 0;
+  for (const m of out.matchAll(/([^\0]*)\0<!-- (loom:[0-9a-f]{12}\.[0-9a-f]{8}) -->\n/gy)) {
+    const [, named, marker] = m;
+    end = m.index + m[0].length;
     const path = named.startsWith(prefix) ? named.slice(prefix.length) : named;
     const paths = found.get(marker);
     if (!paths) found.set(marker, [path]);
     else if (!paths.includes(path)) paths.push(path);
   }
-  return found;
+  return end === out.length ? found : null;
 }
 
 const CLIENTS = ["claude-code", "codex"];
@@ -422,50 +431,52 @@ function savedOutcomes(file) {
 
 /** Sync the markers of the default branch (or `ref`) when the repository's
  *  commit changed since the last saved sync (`syncDue`; `force` skips that).
- *  Saves the outcome either way: {commit, ok, why, ns, unwritable, ref, at}
- *  under the repository id. Resolves to {ref, commit, markers (the count
- *  sent), outcome, body} after a request, {ref, skipped: why} when git could not list the markers, or null
- *  when there is nothing to sync. Never throws: SessionStart runs it. */
+ *  Saves the outcome of every try that names a ref: {commit, ok, why, ns,
+ *  unwritable, ref, at} under the repository id. Resolves to {ref, commit,
+ *  markers (the count sent), outcome, body} after a request; {ref, skipped:
+ *  why} when git could not read the ref ("git") or it holds too many markers
+ *  ("too_many"); {skipped: "no_remote"} when no remote is the repository;
+ *  null when there is nothing to sync. Throws only for a server URL it
+ *  cannot use (EndpointError) or a fault: SessionStart catches. */
 export async function syncFromDefaultBranch(
   scope,
   root,
   { token, serverUrl, ref = "", force = false, ns, timeoutMs = 1000, now = Date.now() } = {},
 ) {
-  try {
-    if (!scope?.repo || !root) return null;
-    const at = ref || (await defaultRef(root, scope.repo.id));
-    const head = at && (await commitOf(root, at));
-    if (!head) return null;
-    const file = askedStatePath(SYNC_STATE, root);
-    if (!force && !syncDue(savedOutcomes(file)[scope.repo.id], head.commit, now)) return null;
-    const sent = ns || checkoutNamespaces(scope, root);
-    const save = (outcome) =>
-      writeJsonFile(file, {
-        ...savedOutcomes(file),
-        [scope.repo.id]: { commit: head.commit, ref: at, ns: sent.namespaces[0] || "", at: now, ...outcome },
-      });
-    const found = await markersAt(root, at);
-    if (!found.ok) {
-      save({ ok: false, why: found.why, unwritable: [] });
-      return { ref: at, skipped: found.why };
-    }
-    const body = {
-      org: scope.org,
-      repo: `repo:${scope.repo.id}`,
-      repo_name: scope.repo.slug,
-      commit: head.commit,
-      committed_at: head.committedAt,
-      markers: found.markers,
-      ...sent,
-    };
-    const res = await postBoundedResult("memory.instructions_sync", body, { token, serverUrl, timeoutMs });
-    const outcome = syncOutcome(res);
-    save(outcome);
-    return { ref: at, commit: head.commit, markers: found.markers.length, outcome, body: res.body };
-  } catch {
-    // A hook never throws: a sync that failed here is retried at the next session.
-    return null;
+  if (!scope?.repo || !root) return null;
+  const at = ref || (await defaultRef(root, scope.repo.id));
+  if (!at) return { skipped: "no_remote" };
+  const head = await commitOf(root, at);
+  const file = askedStatePath(SYNC_STATE, root);
+  const sent = ns || checkoutNamespaces(scope, root);
+  const save = (outcome) =>
+    writeJsonFile(file, {
+      ...savedOutcomes(file),
+      [scope.repo.id]: { commit: head?.commit || "", ref: at, ns: sent.namespaces[0] || "", at: now, ...outcome },
+    });
+  if (!head) {
+    save({ ok: false, why: "git", unwritable: [] });
+    return { ref: at, skipped: "git" };
   }
+  if (!force && !syncDue(savedOutcomes(file)[scope.repo.id], head.commit, now)) return null;
+  const found = await markersAt(root, at);
+  if (!found.ok) {
+    save({ ok: false, why: found.why, unwritable: [] });
+    return { ref: at, skipped: found.why };
+  }
+  const body = {
+    org: scope.org,
+    repo: `repo:${scope.repo.id}`,
+    repo_name: scope.repo.slug,
+    commit: head.commit,
+    committed_at: head.committedAt,
+    markers: found.markers,
+    ...sent,
+  };
+  const res = await postBoundedResult("memory.instructions_sync", body, { token, serverUrl, timeoutMs });
+  const outcome = syncOutcome(res);
+  save(outcome);
+  return { ref: at, commit: head.commit, markers: found.markers.length, outcome, body: res.body };
 }
 
 /** {ok, why, ns?, unwritable} from a sync answer. Pure. ok: a 200 with
@@ -753,17 +764,37 @@ export function readSavedPlan(repoId, root) {
 /** Number this plan's entries and save them; returns them with their
  *  numbers (`n`). The numbers continue the saved plan when it is for the
  *  same target and the target's text before this plan hashes to its
- *  after_sha256 (a plan on the last one's output, such as "add 7 anyway");
+ *  after_sha256 (a plan on the last one's output, such as "add 7 anyway"),
+ *  and each removed line of the old entries moves with this plan's `edits`;
  *  otherwise they start at 1 and the old entries are dropped. */
-export function savePlan(repoId, root, { target, beforeSha256, afterSha256, entries }) {
+export function savePlan(repoId, root, { target, beforeSha256, afterSha256, entries, edits = [] }) {
   const saved = readSavedPlan(repoId, root);
   const continues = saved?.target === target && saved.after_sha256 === beforeSha256;
   let next = continues ? Number(saved.next) || 1 : 1;
   const numbered = entries.map((entry) => ({ ...entry, n: next++ }));
   const kept = continues ? saved.entries : {};
+  for (const entry of Object.values(kept)) if (entry?.op === "-") entry.at = newLineOf(edits, entry.at);
   const added = Object.fromEntries(numbered.map(({ n, ...entry }) => [String(n), entry]));
   writeJsonFile(planFile(repoId, root), { target, after_sha256: afterSha256, next, entries: { ...kept, ...added } });
   return numbered;
+}
+
+/** Carry the saved plan across a decline or keep that edited the target
+ *  from `before` to `after`, when `before` was the plan's output: its
+ *  after_sha256 becomes `after`'s, so the next keep and a plan on this text
+ *  continue the numbers, and each removed line moves with the line removed
+ *  at `removedLine` or with entry `keptNumber` put back. Lines that went back
+ *  before the same line keep their order in the old text. */
+export function noteTargetEdited(repoId, root, before, after, { removedLine = 0, keptNumber = "" } = {}) {
+  const saved = readSavedPlan(repoId, root);
+  if (!saved || saved.after_sha256 !== sha256(before)) return;
+  const back = saved.entries[keptNumber];
+  for (const [n, entry] of Object.entries(saved.entries)) {
+    if (entry?.op !== "-" || n === keptNumber) continue;
+    if (removedLine && entry.at > removedLine) entry.at -= 1;
+    if (back && (entry.at > back.at || (entry.at === back.at && entry.line > back.line))) entry.at += 1;
+  }
+  writeJsonFile(planFile(repoId, root), { ...saved, after_sha256: sha256(after) });
 }
 
 // --- commits the CI workflow wrote ------------------------------------------------

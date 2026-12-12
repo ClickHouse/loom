@@ -479,6 +479,8 @@ test("one ! line lists every private rule, and an = line not applied carries the
   const dry = cli.renderPlan(out, { ...WORDS, dryRun: true });
   assert.match(dry, /^Loom would add 3 rules to AGENTS.md \(acme\/app\); nothing was written\.\n {2}\+ A\n/);
   assert.doesNotMatch(dry, /decline \d|Review with/);
+  // The CI job's log has no numbers: the count form.
+  assert.match(cli.renderPlan(out, { ...WORDS, ci: true, written: true }), /\n {2}! 2 rules come from your private/);
 });
 
 test("pr-body code spans hold backticks, name no namespace, and end with the marker search sentence", () => {
@@ -556,21 +558,91 @@ test("real git: markers in AGENTS.md and sub/AGENTS.md are sent once each, with 
   assert.deepEqual(await lib.markersAt(empty, "refs/remotes/origin/main"), { ok: true, markers: [] });
 });
 
-test("an ls-tree failure sends no request", { skip: WINDOWS }, async (t) => {
-  const dir = checkout(t, { "AGENTS.md": `- one ${tag(marker("a"))}\n` });
+test("markersAt reads the same records whatever the user's git config says", async (t) => {
+  const m1 = marker("a");
+  const m2 = marker("b");
+  const dir = checkout(t, { "AGENTS.md": `- one ${tag(m1)}\n`, "sub/AGENTS.md": `- two ${tag(m2)}\n` });
+  const config = path.join(tempDir(t, "loom-instr-config-"), "gitconfig");
+  fs.writeFileSync(config, "[grep]\n\tlineNumber = true\n\tcolumn = true\n[color]\n\tgrep = always\n");
+  const found = await withEnv({ GIT_CONFIG_GLOBAL: config }, () => lib.markersAt(dir, "refs/remotes/origin/main"));
+  assert.equal(found.ok, true);
+  assert.deepEqual(found.markers.map((entry) => entry.marker).sort(), [m1, m2]);
+});
+
+/** A PATH whose `git` runs the shell `action` for the subcommand `sub` and
+ *  is the real git otherwise. */
+function gitWrapper(t, sub, action) {
   const wrap = tempDir(t, "loom-instr-git-");
   const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
-  fs.writeFileSync(path.join(wrap, "git"), `#!/bin/sh\n[ "$2" = "ls-tree" ] && exit 1\nexec "${realGit}" "$@"\n`, {
-    mode: 0o755,
-  });
+  const script = [
+    "#!/bin/sh",
+    // The subcommand: the first argument that is neither an option nor the value of -c.
+    'sub=""; skip=""',
+    'for a in "$@"; do',
+    '  if [ -n "$skip" ]; then skip=""; continue; fi',
+    '  case "$a" in -c) skip=1 ;; -*) ;; *) sub="$a"; break ;; esac',
+    "done",
+    `if [ "$sub" = "${sub}" ]; then ${action}; fi`,
+    `exec "${realGit}" "$@"`,
+  ];
+  fs.writeFileSync(path.join(wrap, "git"), `${script.join("\n")}\n`, { mode: 0o755 });
+  return `${wrap}${path.delimiter}${process.env.PATH}`;
+}
+
+/** syncFromDefaultBranch for `dir` in process, with `PATH` (a git wrapper first), against a stub. */
+async function syncThrough(t, dir, PATH = process.env.PATH) {
   const server = await stub(t);
   const scope = { org: "o", namespace: "ns", repo: { id: REPO_ID, slug: "acme/app" } };
-  const result = await withEnv(
-    { PATH: `${wrap}${path.delimiter}${process.env.PATH}`, LOOM_BASE_URL: server.url, LOOM_API_KEY: TOKEN },
-    () =>
-      withTmpdir(tempDir(t, "loom-instr-tmp-"), () => lib.syncFromDefaultBranch(scope, dir, { serverUrl: server.url })),
+  const result = await withEnv({ PATH, LOOM_BASE_URL: server.url, LOOM_API_KEY: TOKEN }, () =>
+    withTmpdir(tempDir(t, "loom-instr-tmp-"), () => lib.syncFromDefaultBranch(scope, dir, { serverUrl: server.url })),
   );
-  assert.deepEqual(result, { ref: "refs/remotes/origin/main", skipped: "git" });
+  return { result, calls: server.calls };
+}
+
+const SKIPPED_GIT = { result: { ref: "refs/remotes/origin/main", skipped: "git" }, calls: [] };
+
+test("an ls-tree failure, a failed git grep and a record that does not parse send no request", {
+  skip: WINDOWS,
+}, async (t) => {
+  const dir = checkout(t, { "AGENTS.md": `- one ${tag(marker("a"))}\n` });
+  assert.deepEqual(await syncThrough(t, dir, gitWrapper(t, "ls-tree", "exit 1")), SKIPPED_GIT);
+  assert.deepEqual(await syncThrough(t, dir, gitWrapper(t, "grep", "exit 2")), SKIPPED_GIT);
+  // A record with a line number: the list is not cut short at it, it is refused.
+  const numbered = `printf 'refs/remotes/origin/main:AGENTS.md\\000%s\\000%s\\n' 1 '${tag(marker("a"))}'; exit 0`;
+  assert.deepEqual(await syncThrough(t, dir, gitWrapper(t, "grep", numbered)), SKIPPED_GIT);
+});
+
+test("a slow git grep times out without holding the event loop, and sends no request", { skip: WINDOWS }, async (t) => {
+  const dir = checkout(t, { "AGENTS.md": `- one ${tag(marker("a"))}\n` });
+  let ticks = 0;
+  const timer = setInterval(() => ticks++, 50);
+  try {
+    assert.deepEqual(await syncThrough(t, dir, gitWrapper(t, "grep", "exec sleep 5")), SKIPPED_GIT);
+  } finally {
+    clearInterval(timer);
+  }
+  assert.ok(ticks > 5, `the timer ran ${ticks} times while git was slow`);
+});
+
+test("too many markers, or markers in too many folders, skip the sync with no request", async (t) => {
+  const hex = (i) => i.toString(16).padStart(12, "0");
+  const many = Array.from({ length: 2001 }, (_, i) => `- r${i} ${tag(`loom:${hex(i)}.11111111`)}`).join("\n");
+  const crowded = checkout(t, { "AGENTS.md": `${many}\n` });
+  const tooMany = { result: { ref: "refs/remotes/origin/main", skipped: "too_many" }, calls: [] };
+  assert.deepEqual(await syncThrough(t, crowded), tooMany);
+  const folders = Object.fromEntries(
+    Array.from({ length: 501 }, (_, i) => [`d${i}/AGENTS.md`, `- one ${tag(marker("a"))}\n`]),
+  );
+  assert.deepEqual(await syncThrough(t, checkout(t, folders)), tooMany, "1,503 candidate paths");
+  // review names the count, not git.
+  const home = tempDir(t, "loom-instr-home-");
+  git(crowded, ["branch", "rules"]);
+  const server = await stub(t);
+  const result = await run(crowded, home, ["review", "main", "rules", "main"], { LOOM_BASE_URL: server.url });
+  assert.deepEqual(
+    [result.code, result.stdout],
+    [1, "Loom: main has more than 2,000 Loom markers; nothing was sent.\n"],
+  );
   assert.equal(server.calls.length, 0);
 });
 
@@ -587,6 +659,7 @@ function syncer(t, server) {
         withTmpdir(tmp, () => lib.syncFromDefaultBranch(scope, dir, { serverUrl: server.url, ...opts })),
       ),
     last: (dir) => withEnv(env, () => withTmpdir(tmp, () => lib.lastSyncOutcome(dir, REPO_ID))),
+    tmp,
   };
 }
 
@@ -740,6 +813,20 @@ test("a second plan continues the numbers, and plan --memory N adds a skipped ru
   assert.match(dry.stdout, /\n {2}\+ Use pnpm/);
 });
 
+test("plan --dry-run saves no plan", async (t) => {
+  const home = tempDir(t, "loom-instr-home-");
+  const dir = checkout(t, { "AGENTS.md": "# Rules\n" });
+  const edits = [{ op: "insert", line: 2, lines: [`r ${tag(RULE)}`] }];
+  const server = await stub(t, planAnswer(edits, { added: [ruleLine(RULE, "r")] }));
+  const dry = await run(dir, home, ["plan", "--dry-run"], { LOOM_BASE_URL: server.url });
+  assert.equal(dry.code, 0, dry.stdout);
+  assert.equal(read(dir, "AGENTS.md"), "# Rules\n");
+  const saved = () => withTmpdir(home, () => lib.readSavedPlan(REPO_ID, dir));
+  assert.equal(saved(), null);
+  assert.equal((await run(dir, home, ["plan"], { LOOM_BASE_URL: server.url })).code, 0);
+  assert.equal(saved().entries["1"].marker, RULE, "the plan without --dry-run saves it there");
+});
+
 test("plan exits 3 for a key block, a text that changed, and edits that do not reproduce the server's", async (t) => {
   const home = tempDir(t, "loom-instr-home-");
   const edits = [{ op: "insert", line: 1, lines: [`x ${tag(RULE)}`] }];
@@ -822,6 +909,32 @@ test("symlinked CLAUDE.md targets AGENTS.md and the link survives the write", { 
   const out = await run(linked, home, ["plan", "--target", "CLAUDE.md"], { LOOM_BASE_URL: server.url });
   assert.equal(out.code, 2);
   assert.match(out.stdout, /CLAUDE.md links outside the repository; pass --target/);
+});
+
+test("with core.symlinks=false a CLAUDE.md link checked out as text targets AGENTS.md", async (t) => {
+  const home = tempDir(t, "loom-instr-home-");
+  const dir = checkout(t, { "AGENTS.md": "# Rules\n" });
+  git(dir, ["config", "core.symlinks", "false"]);
+  const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], {
+    cwd: dir,
+    input: "AGENTS.md",
+    encoding: "utf8",
+  });
+  git(dir, ["update-index", "--add", "--cacheinfo", `120000,${blob.trim()},CLAUDE.md`]);
+  git(dir, ["checkout", "--", "CLAUDE.md"]);
+  assert.ok(!fs.lstatSync(path.join(dir, "CLAUDE.md")).isSymbolicLink());
+  assert.equal(read(dir, "CLAUDE.md"), "AGENTS.md");
+  assert.equal((await run(dir, home, ["target"])).stdout, "AGENTS.md\n");
+  const server = await stub(
+    t,
+    planAnswer([{ op: "insert", line: 2, lines: [`r ${tag(RULE)}`] }], { added: [ruleLine(RULE, "r")] }),
+  );
+  const result = await run(dir, home, ["plan"], { LOOM_BASE_URL: server.url });
+  assert.equal(result.code, 0, result.stdout);
+  const body = server.calls[0].body;
+  assert.deepEqual([body.target_path, body.files.map((file) => file.path)], ["AGENTS.md", ["AGENTS.md"]]);
+  assert.equal(read(dir, "AGENTS.md"), `# Rules\nr ${tag(RULE)}\n`);
+  assert.equal(read(dir, "CLAUDE.md"), "AGENTS.md");
 });
 
 test("a bare checkout targets AGENTS.md, and Codex with only AGENTS.override.md targets it", async (t) => {
@@ -913,6 +1026,60 @@ test("keep N restores the removed line, and decline N on a removal points to kee
   const moved = await p.run(["keep", "1"]);
   assert.match(moved.stdout, /changed since the plan, so put the line back with git checkout -p AGENTS.md/);
   assert.equal(read(p.dir, "AGENTS.md"), "rewritten\n");
+});
+
+test("keep 2 3 restores both removed lines, in either order and in separate runs", async (t) => {
+  const [a, b, r] = [marker("b"), marker("c"), marker("e")];
+  const text = `# Rules\nA ${tag(a)}\nB ${tag(b)}\nlast\n`;
+  // Descending, as the server sends them: both removed lines go back before "last" (line 2).
+  const edits = [
+    { op: "insert", line: 5, lines: [`R ${tag(r)}`] },
+    { op: "remove", line: 3 },
+    { op: "remove", line: 2 },
+  ];
+  const extra = {
+    added: [ruleLine(r, "R")],
+    removed: [
+      ruleLine(a, "A", { path: "AGENTS.md", line: 2, reason: "deleted in Loom" }),
+      ruleLine(b, "B", { path: "AGENTS.md", line: 3, reason: "deleted in Loom" }),
+    ],
+  };
+  const restored = `${text}R ${tag(r)}\n`;
+  for (const runs of [[["2", "3"]], [["3", "2"]], [["3"], ["2"]]]) {
+    const p = await planned(t, text, edits, extra);
+    assert.equal(read(p.dir, "AGENTS.md"), `# Rules\nlast\nR ${tag(r)}\n`);
+    for (const numbers of runs) {
+      const kept = await p.run(["keep", ...numbers]);
+      assert.equal(kept.code, 0, kept.stdout);
+      assert.doesNotMatch(kept.stdout, /git checkout -p/);
+    }
+    assert.equal(read(p.dir, "AGENTS.md"), restored, runs.map((n) => `keep ${n.join(" ")}`).join(", "));
+  }
+});
+
+test("decline, then add N anyway, keeps the first plan's numbers", async (t) => {
+  const [x, r, c] = [marker("b"), marker("e"), marker("c")];
+  const added = [ruleLine(r, "R1")];
+  const removed = [ruleLine(x, "X", { path: "AGENTS.md", line: 2, reason: "deleted in Loom" })];
+  const close = [ruleLine(c, "C", { path: "AGENTS.md", line: 1, line_text: "# Rules" })];
+  const edits = [
+    { op: "insert", line: 4, lines: [`R1 ${tag(r)}`] },
+    { op: "remove", line: 2 },
+  ];
+  const p = await planned(t, `# Rules\nX ${tag(x)}\nlast\n`, edits, { added, removed, close });
+  assert.equal(read(p.dir, "AGENTS.md"), `# Rules\nlast\nR1 ${tag(r)}\n`);
+  assert.equal((await p.run(["decline", "1"])).code, 0);
+  assert.equal(read(p.dir, "AGENTS.md"), "# Rules\nlast\n");
+  // "add 3 anyway": the plan of the declined file's text continues at 4, and line 2 moves down.
+  p.answer(planAnswer([{ op: "insert", line: 2, lines: [`C ${tag(c)}`] }], { added: [ruleLine(c, "C")] }));
+  const anyway = await p.run(["plan", "--memory", "3"]);
+  assert.equal(anyway.code, 0, anyway.stdout);
+  assert.match(anyway.stdout, /\n {2}4 \+ C /);
+  const kept = await p.run(["keep", "2"]);
+  assert.equal(kept.code, 0, kept.stdout);
+  assert.match(kept.stdout, /^Loom: line 2 \("X"\) is back in AGENTS.md and kept;/);
+  assert.equal(read(p.dir, "AGENTS.md"), `# Rules\nC ${tag(c)}\nX ${tag(x)}\nlast\n`);
+  assert.match((await p.run(["decline", "1"])).stdout, /^Loom: rule 1 \("R1"\) is declined/, "1 still names R1");
 });
 
 test("decline N on a rewrite puts the old line back", async (t) => {
@@ -1144,6 +1311,47 @@ test("sync prints the counts and the partial line, and an N-1 server exits 2", a
   const n1 = await run(dir, home, ["sync"], { LOOM_BASE_URL: old.url });
   assert.equal(n1.code, 2);
   assert.match(n1.stdout, /does not have repository rules yet/);
+});
+
+test("the checkout's code namespace reaches optional_namespaces on plan, a marker decline and the sync", async (t) => {
+  const { writeCache } = await import("../lib/repo-scope.mjs");
+  const home = tempDir(t, "loom-instr-home-");
+  const dir = checkout(t, { "AGENTS.md": `- one ${tag(RULE)}\n` });
+  const server = await stub(t, planAnswer([], { reason: "all_stated" }));
+  const lookup = { indexed: true, primaryNamespace: "team", org: "o" };
+  writeCache(dir, lookup, home, { serverUrl: server.url, token: TOKEN });
+  for (const args of [["plan"], ["decline", RULE], ["sync"]]) {
+    const result = await run(dir, home, args, { LOOM_BASE_URL: server.url });
+    assert.equal(result.code, 0, `${args.join(" ")}: ${result.stdout}`);
+  }
+  // SessionStart's sync names no namespaces: it reads the same cached lookup.
+  const { sync, tmp } = syncer(t, server);
+  writeCache(dir, lookup, tmp, { serverUrl: server.url, token: TOKEN });
+  assert.equal((await sync(dir)).outcome.ok, true);
+  assert.deepEqual(
+    server.calls.map((call) => [call.op, call.body.namespaces, call.body.optional_namespaces]),
+    [
+      ["memory.instructions_plan", ["ns"], ["team"]],
+      ["memory.instructions_sync", ["ns"], ["team"]],
+      ["memory.instructions_sync", ["ns"], ["team"]],
+      ["memory.instructions_sync", ["ns"], ["team"]],
+    ],
+  );
+});
+
+test("sync names a checkout with no remote of the repository apart from a ref git cannot read", async (t) => {
+  const home = tempDir(t, "loom-instr-home-");
+  const dir = checkout(t, { "AGENTS.md": `- one ${tag(RULE)}\n` });
+  const server = await stub(t);
+  const missing = await run(dir, home, ["sync", "--ref", "refs/remotes/origin/nope"], { LOOM_BASE_URL: server.url });
+  assert.deepEqual(
+    [missing.code, missing.stdout],
+    [1, "Loom: git could not read origin/nope; the sync was skipped.\n"],
+  );
+  git(dir, ["update-ref", "-d", "refs/remotes/origin/main"]);
+  const none = await run(dir, home, ["sync"], { LOOM_BASE_URL: server.url });
+  assert.deepEqual([none.code, none.stdout], [2, "Loom: no remote of this checkout is acme/app; nothing to sync.\n"]);
+  assert.equal(server.calls.length, 0);
 });
 
 test("plan and decline from the agent's shell reach the server SessionStart saved", async (t) => {

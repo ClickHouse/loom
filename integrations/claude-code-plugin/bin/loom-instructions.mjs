@@ -37,6 +37,7 @@ import {
   markersAt,
   markersIn,
   newLineOf,
+  noteTargetEdited,
   readFileText,
   readSavedPlan,
   redactedRootFiles,
@@ -292,9 +293,10 @@ export function renderPlan(
     .filter(([e]) => "+~".includes(e.op) && e.line.own_namespace);
   if (privateRules.length) {
     const n = privateRules.length;
-    const who = dryRun
-      ? `${n} ${plural(n, "rule comes", "rules come")}`
-      : `${plural(n, "Rule", "Rules")} ${listed(privateRules.map(([, i]) => num(i)))} ${plural(n, "comes", "come")}`;
+    const numbered = !dryRun && numbers.length > 0;
+    const who = numbered
+      ? `${plural(n, "Rule", "Rules")} ${listed(privateRules.map(([, i]) => num(i)))} ${plural(n, "comes", "come")}`
+      : `${n} ${plural(n, "rule comes", "rules come")}`;
     lines.push(
       `  ! ${who} from your private namespace; anyone who reads the repository will see ${plural(n, "it", "them")}.`,
     );
@@ -544,6 +546,7 @@ async function plan(args) {
       beforeSha256: sha256(current.text),
       afterSha256: sha256(written ?? current.text),
       entries: savedEntries(planEntries(out), current.text, edits),
+      edits,
     }).map((entry) => entry.n);
     try {
       setOfferState(scope.repo.id, { unanswered: 0, last: Date.now(), pending: null });
@@ -609,14 +612,14 @@ async function changeRules(cmd, args) {
   const checkoutNs = changes.some((change) => !change.entry) ? namespacesFor(scope, root, args) : null;
   requireToken();
   for (const change of changes) {
-    const ns = change.entry?.namespace ? entryNamespaces(change.entry) : checkoutNs || namespacesFor(scope, root, args);
-    process.stdout.write(await changeOne(cmd, change, { root, scope, target, saved, ns }));
+    const ns = change.entry ? entryNamespaces(change.entry) : checkoutNs;
+    process.stdout.write(await changeOne(cmd, change, { root, scope, target, ns }));
   }
 }
 
 /** Send one decline, keep or undecline; edit the target only after the
  *  server recorded it (a 200 with no reason and nothing unmatched). */
-async function changeOne(cmd, { arg, entry }, { root, scope, target, saved, ns }) {
+async function changeOne(cmd, { arg, entry }, { root, scope, target, ns }) {
   const field = { decline: "declined", keep: "kept", undecline: "undeclined" }[cmd];
   const marker = entry ? entry.marker : arg;
   const value = cmd === "undecline" ? id12Of(entry ? entry.memory_id || entry.marker : arg) : { marker };
@@ -646,22 +649,31 @@ async function changeOne(cmd, { arg, entry }, { root, scope, target, saved, ns }
 
   const { text, exists } = targetText(root, target);
   const at = exists ? lineWithMarker(text, entry.marker) : 0;
+  const repoId = scope.repo.id;
+  /** Write the target and keep the saved plan's hash and removed lines in step. */
+  const edit = (edits, moved) => {
+    const after = applyEdits(text, edits);
+    writeAtomic(join(root, target), after);
+    noteTargetEdited(repoId, root, text, after, moved);
+  };
   if (cmd === "decline" && entry.op === "+") {
-    if (at) writeAtomic(join(root, target), applyEdits(text, [{ op: "remove", line: at }]));
+    if (at) edit([{ op: "remove", line: at }], { removedLine: at });
     return `Loom: rule ${arg} ("${entry.text}") is declined and removed from ${target}; say "undecline ${arg}" to undo.\n`;
   }
   if (cmd === "decline") {
-    if (at) writeAtomic(join(root, target), applyEdits(text, [{ op: "replace", line: at, lines: [entry.old] }]));
+    if (at) edit([{ op: "replace", line: at, lines: [entry.old] }]);
     return (
       `Loom: the rewrite of line ${entry.line} ("${entry.text}") is declined and the old line is back in ${target}; ` +
       `say "undecline ${arg}" to undo.\n`
     );
   }
   // keep: put the removed line back where it stood, unless the file moved on.
-  const planOutput = sha256(text) === saved.after_sha256;
-  const back = !at && planOutput ? applyEdits(text, [{ op: "insert", line: entry.at, lines: [entry.old] }]) : null;
-  if (back !== null) writeAtomic(join(root, target), back);
-  if (at || back !== null) {
+  // An earlier change of this run may have moved the line and the plan's hash on.
+  const saved = readSavedPlan(repoId, root);
+  const n = String(Number(arg));
+  const back = !at && sha256(text) === saved?.after_sha256;
+  if (back) edit([{ op: "insert", line: saved.entries[n]?.at ?? entry.at, lines: [entry.old] }], { keptNumber: n });
+  if (at || back) {
     return `Loom: line ${arg} ("${entry.text}") is back in ${target} and kept; Loom will not propose removing it again unless the memory changes.\n`;
   }
   return `Loom: line ${arg} ("${entry.text}") is kept; ${target} changed since the plan, so put the line back with git checkout -p ${target}.\n`;
@@ -745,6 +757,7 @@ export async function reviewMarkers(root, def, tip, end, { allCommits = false } 
   const addedIds = new Set([...added].map((marker) => marker.slice(5, 17)));
   for (const marker of removed) if (addedIds.has(marker.slice(5, 17))) removed.delete(marker);
   const found = await markersAt(root, end, { withLoadedBy: false });
+  if (found.why === "too_many") throw stop(1, `Loom: ${end} has more than 2,000 Loom markers; nothing was sent.`);
   if (!found.ok) throw stop(1, `Loom: git could not read ${end}; nothing was sent.`);
   const atEnd = new Set(found.markers.map((entry) => entry.marker));
   return {
@@ -839,8 +852,7 @@ async function sync(args) {
   const ns = namespacesFor(scope, root, args);
   requireToken();
   const result = await syncFromDefaultBranch(scope, root, { ref, force: true, ns, timeoutMs: CALL_TIMEOUT_MS });
-  if (!result) {
-    if (ref) throw stop(1, `Loom: git could not read ${ref}; the sync was skipped.`);
+  if (result.skipped === "no_remote") {
     throw stop(2, `Loom: no remote of this checkout is ${scope.repo.slug}; nothing to sync.`);
   }
   const at = shortRef(result.ref);

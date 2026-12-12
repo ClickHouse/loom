@@ -193,9 +193,12 @@ async function main() {
   const code = planeEnabled("code");
   // The Loom markers of the default branch, recorded before the pack asks, so
   // the primer leaves out what the merged instruction file already says. Sent
-  // only when the branch moved since the last sync (lib/instructions.mjs).
+  // only when the branch moved since the last sync (lib/instructions.mjs);
+  // one that fails is retried at the next session.
   const synced =
-    memory && scope.repo ? syncFromDefaultBranch(scope, gitToplevel(checkoutDir(payload)), { token, serverUrl }) : null;
+    memory && scope.repo
+      ? syncFromDefaultBranch(scope, gitToplevel(checkoutDir(payload)), { token, serverUrl }).catch(() => null)
+      : null;
   // The model must not log turns itself: the Stop hook does when the owner's
   // Record conversations switch is on. The plugin's own entry says it only
   // where its toolset lists the tools that would: `all`, or a toolset the URL
@@ -316,7 +319,7 @@ function attentionFor(scope, serverUrl, { memory, healthBody, nsState, conflictT
 
 const SYNC_WAIT_MS = 1000;
 
-/** `promise` settled, or `ms` passed, whichever is first; never rejects. */
+/** `promise` (which never rejects) settled, or `ms` passed, whichever is first. */
 function settledWithin(promise, ms) {
   if (!promise) return null;
   let timer;
@@ -324,7 +327,7 @@ function settledWithin(promise, ms) {
     timer = setTimeout(done, ms);
     timer.unref?.();
   });
-  return Promise.race([promise.catch(() => null), bound]).finally(() => clearTimeout(timer));
+  return Promise.race([promise, bound]).finally(() => clearTimeout(timer));
 }
 
 /** The session-start pack. A new or cleared conversation in a checkout on
