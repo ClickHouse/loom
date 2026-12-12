@@ -109,6 +109,11 @@ async def handle_namespace_list_ontology(
     )
 
 
+# The characters of an entity type's description extraction is shown, and the most a
+# drafted definition keeps. Not a setting: it bounds the prompt.
+DESCRIPTION_CHARS = 160
+
+
 class OntologyEntry(NamedTuple):
     kind: str
     name: str
@@ -139,19 +144,19 @@ async def load_ontology(org: str, namespace: str) -> tuple[OntologyEntry, ...]:
     hit = _ontology_cache.get(key)
     if hit is not None and now - hit[0] < settings.namespace_ontology_cardinality_ttl_s:
         return hit[1]
-    # The extraction prompt shows a type's description as cut here, the one cut; a
-    # verb's is unused.
+    # The extraction prompt shows a type's description as cut here; a verb's is unused.
     rows = await get_client().query_all(
         """
         SELECT kind, name, cardinality,
-               if(kind = 'entity_type', leftUTF8(description, 160), '') AS description
+               if(kind = 'entity_type', leftUTF8(description, {chars:UInt32}), '')
+                   AS description
         FROM loom.namespace_ontology FINAL
         WHERE org = {org:String}
           AND namespace = {ns:String}
           AND status = 'accepted'
         ORDER BY kind, name
         """,
-        params={"org": org, "ns": namespace},
+        params={"org": org, "ns": namespace, "chars": DESCRIPTION_CHARS},
     )
     entries = tuple(
         OntologyEntry(

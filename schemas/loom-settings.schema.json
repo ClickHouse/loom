@@ -6252,6 +6252,13 @@
           "type": "integer",
           "description": "Most live documents namespace.tune re-chunks in process to judge the chunk size and stride, picked by a hash of their source_uri; the report states the cap."
         },
+        "namespace_tune_types_timeout_s": {
+          "default": 20.0,
+          "exclusiveMinimum": 0,
+          "maximum": 120,
+          "type": "number",
+          "description": "Seconds namespace.tune waits for the model that drafts entity types (`draft_entity_types`); past it namespace.tune drafts no entity type and lists the timeout in `skipped`."
+        },
         "namespace_write_marks_flush_interval_s": {
           "default": 5.0,
           "type": "number",
