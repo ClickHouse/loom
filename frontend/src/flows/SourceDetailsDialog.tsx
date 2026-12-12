@@ -16,10 +16,13 @@ import {
   type PlaceNoun,
 } from "../lib/knowledgeSources";
 import { humanizeError } from "../lib/errorWords";
+import { fmtInt } from "../lib/format";
 import { useAbortableEffect } from "../lib/hooks";
 import { NameBadge } from "../components/AgentBadge";
+import { CopyButton } from "../components/CopyButton";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { Alert, ListTime, Loading, MetaList, MetaRow, SectionHeading } from "../components/ui";
+import { heldWords } from "../views/admin/ProposalChecksCell";
 
 const UNAVAILABLE = "Not available to you";
 const WORKER = "Not shown for worker sources";
@@ -69,6 +72,10 @@ export function SourceDetailsDialog({
   const ownerLive =
     !hidden && detail?.credential_mode === "connected" && detail.owned_by_caller === true && rule.token !== "";
   const copies = [rule.copy, rule.later].filter(Boolean);
+  // The files a required regression suite holds, as the server listed them to this caller;
+  // a source whose copies are in a mirror, and an older server, answer none.
+  const held = detail?.sync.checks_held ?? [];
+  const heldTotal = detail?.sync.checks_held_total ?? 0;
   return (
     <Modal open onOpenChange={(v) => !v && onClose()} title={name} className="w-full max-w-[640px]">
       {!!error && <Alert role="alert" state="danger" text={humanizeError(error, { read: true })} />}
@@ -147,6 +154,47 @@ export function SourceDetailsDialog({
               </MetaRow>
             )}
           </MetaList>
+          {heldTotal > 0 && (
+            <section>
+              <SectionHeading label="Held by a required regression suite" level={3} count={heldTotal} />
+              <p className="text-sm text-text-muted">
+                These files changed at the source and wait for passing results. The stored revision of each stays
+                served.
+              </p>
+              <ul className="mt-1 max-h-64 overflow-y-auto divide-y divide-border">
+                {held.map((h) => {
+                  const words = heldWords(h);
+                  return (
+                    <li key={h.source_uri} className="space-y-1 py-1.5 text-xs">
+                      <div className="break-all font-mono">{h.source_uri}</div>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <span>
+                          Suite <span className="break-all font-mono">{h.suite}</span>, revision {fmtInt(h.revision)}
+                        </span>
+                        {words && <Badge text={words.text} state={words.state} size="sm" ellipsisContent={false} />}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <span className="break-all font-mono">{h.content_sha256}</span>
+                        <CopyButton
+                          text={h.content_sha256}
+                          label="Copy hash"
+                          ariaLabel={`Copy hash of ${h.source_uri}`}
+                          className="shrink-0"
+                        />
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+              {heldTotal > held.length && (
+                <p className="mt-1 text-xs text-text-muted">and {fmtInt(heldTotal - held.length)} more</p>
+              )}
+              <p className="mt-1 text-xs text-text-muted">
+                An administrator of the namespace records passing results for a hash with
+                knowledge.suites.submit_results; the next sync writes the file.
+              </p>
+            </section>
+          )}
           <section>
             <SectionHeading label="Documents" level={3} count={hidden ? undefined : detail.documents.length} />
             {hidden ? (

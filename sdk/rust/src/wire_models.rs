@@ -47620,6 +47620,8 @@ pub struct MemoryForFileOutput {
     pub printed: Vec<MemoryForFilePrintedRow>,
     #[serde(default = "default_memory_for_file_output_stale_dropped")]
     pub stale_dropped: Integer,
+    #[serde(default = "default_memory_for_file_output_in_instruction_file_dropped")]
+    pub in_instruction_file_dropped: Integer,
     #[serde(default = "default_memory_for_file_output_namespaces_skipped")]
     pub namespaces_skipped: Vec<String>,
 }
@@ -50295,6 +50297,12 @@ pub struct MemoryListEntry {
         deserialize_with = "present_nullable"
     )]
     pub valid_to: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub instruction_refs: Option<Vec<InstructionRef>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -50329,6 +50337,17 @@ pub enum MemoryListInputSortBy {
     Recency,
     #[serde(rename = "score")]
     Score,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryListInputInstructionState {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "present")]
+    Present,
+    #[serde(rename = "declined")]
+    Declined,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -50516,6 +50535,18 @@ pub struct MemoryListInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub marker: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub instruction_state: Option<MemoryListInputInstructionState>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub pinned_only: Option<bool>,
     #[serde(
         default,
@@ -50576,6 +50607,8 @@ impl MemoryListInput {
             tags: None,
             tags_every: None,
             contains: None,
+            marker: None,
+            instruction_state: None,
             pinned_only: None,
             conflicted_only: None,
             undecided_only: None,
@@ -50717,6 +50750,14 @@ impl MemoryListInput {
     }
     pub fn contains_null(mut self) -> Self {
         self.contains = Some(None);
+        self
+    }
+    pub fn marker(mut self, marker: impl Into<String>) -> Self {
+        self.marker = Some(marker.into());
+        self
+    }
+    pub fn instruction_state(mut self, instruction_state: MemoryListInputInstructionState) -> Self {
+        self.instruction_state = Some(instruction_state);
         self
     }
     pub fn pinned_only(mut self, pinned_only: bool) -> Self {
@@ -63398,6 +63439,8 @@ pub enum TuneProposalTarget {
     NamespaceCategory,
     #[serde(rename = "namespace.guide")]
     NamespaceGuide,
+    #[serde(rename = "namespace.ontology")]
+    NamespaceOntology,
     #[serde(rename = "settings.knowledge_chunking")]
     SettingsKnowledgeChunking,
     #[serde(rename = "settings.document_extractors_json")]
@@ -63473,6 +63516,8 @@ pub struct TuneProposal {
     pub apply: TuneApply,
     #[serde(default = "default_tune_proposal_apply_also")]
     pub apply_also: Vec<TuneApply>,
+    #[serde(default = "default_tune_proposal_reject")]
+    pub reject: Option<TuneApply>,
     #[serde(default = "default_tune_proposal_preview")]
     pub preview: Option<ChunkingPreview>,
     #[serde(default = "default_tune_proposal_limits")]
@@ -63559,6 +63604,18 @@ pub struct NamespaceTuneInput {
         deserialize_with = "present_value"
     )]
     pub max_category_proposals: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub max_ontology_proposals: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub draft_entity_types: Option<bool>,
 }
 impl Default for NamespaceTuneInput {
     fn default() -> Self {
@@ -63574,6 +63631,8 @@ impl NamespaceTuneInput {
             sample_limit: None,
             min_rows: None,
             max_category_proposals: None,
+            max_ontology_proposals: None,
+            draft_entity_types: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -63600,6 +63659,14 @@ impl NamespaceTuneInput {
         self.max_category_proposals = Some(max_category_proposals.into());
         self
     }
+    pub fn max_ontology_proposals(mut self, max_ontology_proposals: impl Into<Integer>) -> Self {
+        self.max_ontology_proposals = Some(max_ontology_proposals.into());
+        self
+    }
+    pub fn draft_entity_types(mut self, draft_entity_types: bool) -> Self {
+        self.draft_entity_types = Some(draft_entity_types);
+        self
+    }
     pub async fn send(
         self,
         client: &crate::Client,
@@ -63618,6 +63685,8 @@ pub enum TuneApplyResultTarget {
     NamespaceCategory,
     #[serde(rename = "namespace.guide")]
     NamespaceGuide,
+    #[serde(rename = "namespace.ontology")]
+    NamespaceOntology,
     #[serde(rename = "settings.knowledge_chunking")]
     SettingsKnowledgeChunking,
     #[serde(rename = "settings.document_extractors_json")]
@@ -63692,6 +63761,8 @@ pub enum TuneApplyProposalTarget {
     NamespaceCategory,
     #[serde(rename = "namespace.guide")]
     NamespaceGuide,
+    #[serde(rename = "namespace.ontology")]
+    NamespaceOntology,
     #[serde(rename = "settings.knowledge_chunking")]
     SettingsKnowledgeChunking,
     #[serde(rename = "settings.document_extractors_json")]
@@ -86098,6 +86169,9 @@ fn default_memory_for_file_output_printed() -> Vec<MemoryForFilePrintedRow> {
 fn default_memory_for_file_output_stale_dropped() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_memory_for_file_output_in_instruction_file_dropped() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_memory_for_file_output_namespaces_skipped() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -88145,6 +88219,9 @@ fn default_tune_proposal_effect() -> TuneProposalEffect {
 }
 fn default_tune_proposal_apply_also() -> Vec<TuneApply> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_tune_proposal_reject() -> Option<TuneApply> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_chunk_stats_over_input_limit() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")

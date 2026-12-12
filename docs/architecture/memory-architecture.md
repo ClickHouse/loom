@@ -1450,8 +1450,9 @@ and shared duplicate selection by phrase completion.
    linked code changed, was not found again or is gone moves down within them (`output.move_stale`,
    `code_change.rank_down`); the verdict has already been read, so a move never decides
    whether the search abstains.
-   Trace, exposure and query-node rows are inserted directly, fire-and-forget (an exposure a
-   breadth rule counts is a waited insert before the answer).
+   Trace and query-node rows are inserted directly, fire-and-forget. The exposure row joins
+   the process's read batch, sent every half second (`server/memory/app/read_batch.py`);
+   one a breadth rule counts is a waited insert before the answer.
 
 Search pages use a versioned payload. A build accepts only its own page version, so a
 build that cannot enforce governed-hit freshness cannot read a page that carries one.
@@ -2303,8 +2304,9 @@ ends in its marker, `loom:<first 12 hex of the memory id>.<first 8 hex of the co
 (`server/memory/domain/instruction_lines.py`). `loom.memory_instruction_refs` records,
 per repository and namespace, which memories those files carry, which lines a reviewer
 declined or kept, and which clients load each file. `memory.instructions_sync`
-(`server/memory/app/instructions.py`) writes it; `memory.get` and `memory.get_by_id`
-show a memory's refs as `instruction_refs`.
+(`server/memory/app/instructions.py`) writes it; `memory.get`, `memory.get_by_id` and
+`memory.list` show a memory's refs as `instruction_refs`; and a session in the repository
+no longer receives a memory its instruction file already carries.
 
 The refs are a fact about a repository's tree, not about a memory, so they live in their
 own table and a sync writes no memory version, no revision and no webhook event: under
@@ -2348,7 +2350,20 @@ through `guidance_heads`, which reads Postgres heads there.
   Python. `memory.get` reads the newest row per repository with `argMax` by memory id,
   `namespace` in the predicate (a restored namespace keeps its memory ids); an org that
   holds no ref pays no read, from a per-process cache of whether the org has any. A
-  failed read serves the memory without refs and notes a partial answer.
+  failed read serves the memory without refs and notes a partial answer. `memory.list`
+  reads the refs of a page's entries in one statement, and every entry carries them
+  (`LIST_ENTRY_ALWAYS`), so the dashboard gets them without naming the field.
+- **List filters.** `memory.list` `instruction_state` lists the memories whose newest
+  ref is `present` or `kept` (`present`) or `declined` (`declined`, an undone decline
+  left out). The list, its counts and the score path filter on `memory_id IN` an
+  `argMax` subquery of the namespace's refs, so the ids stay in ClickHouse however many
+  there are: a bound list of them would outgrow one form field at about 3,000 ids. A
+  `LIMIT 1` probe of the same subquery, behind the cached answer of whether the org holds
+  any ref, answers an empty page without reading `loom.memory` when no memory is in the
+  state, and a poll whose namespace version has not moved reads no ref. `marker` lists the
+  memory whose id starts with the marker's 12 hex digits and reads `loom.memory` only,
+  since a marker in an open rules pull request has no ref yet. Both are refused beside a
+  time field: they read today's state.
 - **Authorization.** The op names a list of namespaces, so the transport only checks that
   the token reads somewhere in the org (`row_scoped`, role viewer); the handler records
   only in the namespaces where `row_reach` admits the caller at writer, failing closed,
@@ -2362,9 +2377,40 @@ through `guidance_heads`, which reads Postgres heads there.
   has no row left in loom.memory, as the code-link writer does: a sync that read before
   the erasure would otherwise bring them back. The lines stay in the repository:
   Loom deletes only what its writer asked, and the repository is not Loom's.
+- **Hiding what a file carries.** The coding-agent plugins send
+  `X-Loom-Repo: repo:<10 hex>` (the checkout's repository tag) and `X-Loom-Client`
+  (`claude-code` or `codex`); both transports publish them on per-request context variables
+  (`server/memory/domain/request_repo.py`). A served memory is left out while a
+  `present` or `kept` ref of that repository holds it at its current hash, in a file the
+  request's client loads (`loaded_by`); a request with no `X-Loom-Client` leaves out only
+  what both clients load, and one with no `X-Loom-Repo` leaves out nothing. The check
+  runs on the search pool before the window is cut, after a duplicate is exchanged for
+  its canonical, so a seated canonical is judged too, on the `anchor_first` and
+  `recent_first` tier rows, on taken-up hits before their cut, on `context.pack`'s
+  startup recall before the cut to `top_k`, on another namespace's pins, and on
+  `memory.for_file`'s rows (`server/memory/app/instruction_hide.py`); a search inside
+  `context.pack` or `loom_search` goes through the search pool. A search whose hits are
+  not served to the agent runs as a request that names no repository
+  (`without_request_repo`): `memory.apply`'s search target, which a write acts on, the
+  `memory.ask` and `code.ask` pools, which Loom's model reads, and the decision
+  extractor's check for a frozen restatement. A hidden memory gives
+  its place to the next row, except in `memory.for_file`, which reads `top_k` rows and
+  is not refilled. The count is `retrieval_work.in_instruction_file_dropped` on a
+  search, the memories section's `in_instruction_file_dropped` on a startup pack, and
+  `in_instruction_file_dropped` on `memory.for_file`, each absent at 0, and the
+  `loom.memory.drops` counter at stage `instruction_file`. It is a serving decision, not
+  a belief change: no memory is written, and a revised memory, whose hash no longer
+  matches the line, is served again. The repository's present refs are read once a
+  minute per replica, by key prefix under `FINAL`, and an org with no refs reads only
+  the per-org probe; a sync drops its replica's cache at once, and another replica serves
+  the old answer for at most a minute. A failed read serves every memory and notes a
+  partial answer. The dashboard, the SDKs and a plain MCP client send no header and see
+  every memory.
 - **Rolling upgrade.** The migration is additive. N-1 answers the op with the unknown-op
-  error and serves `memory.get` without `instruction_refs`. An erasure N-1 runs misses
-  the table ([rule 203](rolling-upgrades.md#the-rules)).
+  error and serves `memory.get` without `instruction_refs`. N-1 ignores `X-Loom-Repo` and
+  `X-Loom-Client`, so a session it serves receives a memory beside the file's line that
+  carries it. An erasure N-1 runs misses the table
+  ([rule 203](rolling-upgrades.md#the-rules)).
 
 ## Audit rows
 
