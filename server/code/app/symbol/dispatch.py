@@ -243,11 +243,12 @@ async def _dispatch_seeds(
         bases: list[str] = []
         try:
             cls_rows = await repo.symbols_by_name(org, ns, cls, limit=5)
-            # a Swift extension holds the conformances of the methods it adds
+            # a Swift extension holds the conformances of the methods it adds, and a Swift
+            # enum conforms to protocols as a struct does
             frontier = [
                 str(r["symbol_id"])
                 for r in cls_rows
-                if r.get("kind") in ("class", "struct", "type_extension")
+                if r.get("kind") in ("class", "struct", "enum", "type_extension")
             ]
             for _ in range(3):
                 if not frontier:

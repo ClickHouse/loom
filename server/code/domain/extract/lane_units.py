@@ -18,7 +18,7 @@ grammar lanes get for free:
     when ambiguous or unknown.
 
 Outside the extractor stamp with the lane modules: neither `chunker.py` nor
-`edges_treesitter.py` changes for a new lane. That is why the Ruby and C# lanes,
+`edges_treesitter.py` changes for a new lane. That is why the Ruby, C# and Swift lanes,
 which have a grammar, take their chunks and edges from here too.
 """
 

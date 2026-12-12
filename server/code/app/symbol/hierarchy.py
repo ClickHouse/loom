@@ -6,7 +6,7 @@ import asyncio
 import logging
 from typing import Any
 
-from server.code.app.symbol.resolve import _seed_ids_of
+from server.code.app.symbol.resolve import walk_ids
 from server.code.store.index import CodeRepo
 from server.code.store.index import prefer_scip_edges as _prefer_scip_edges
 from server.observability import degradations
@@ -33,11 +33,13 @@ def _hierarchy_rows(
     edges: list[dict[str, Any]],
     far: str,
     kinds: dict[str, str],
-    near_kind: str,
+    near_kinds: dict[str, str],
 ) -> list[dict[str, Any]]:
     """One side of the hierarchy, folded by the far symbol's qualified name
     (both tiers carry the same type under different ids; compiler edges sort
-    first, so the fold keeps them)."""
+    first, so the fold keeps them). Each edge takes the kind of its own seed:
+    a protocol and its extension are seeds of one name."""
+    near = "from" if far == "to" else "to"
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
     for e in edges:
@@ -47,6 +49,7 @@ def _hierarchy_rows(
             continue
         seen.add(symbol)
         far_kind = kinds.get(far_id, "")
+        near_kind = near_kinds[str(e[f"{near}_symbol_id"])]
         derived_kind, base_kind = (near_kind, far_kind) if far == "to" else (far_kind, near_kind)
         out.append(
             {
@@ -89,7 +92,9 @@ async def _hierarchy_of(
     ns: str,
     seeds: list[dict[str, Any]],
 ) -> dict[str, list[dict[str, Any]]]:
-    ids = _seed_ids_of(seeds)
+    # each id a walk from the seeds starts at, with its seed's kind
+    near_kinds = {sid: str(s.get("kind") or "") for s in seeds for sid in walk_ids(s)}
+    ids = list(near_kinds)
     ups, downs = await asyncio.gather(
         repo.edges_for_symbols(
             org,
@@ -118,10 +123,9 @@ async def _hierarchy_of(
         str(s["symbol_id"]): str(s.get("kind") or "")
         for s in (await repo.symbols_by_ids(org, ns, far_ids) if far_ids else [])
     }
-    seed_kind = str(seeds[0].get("kind") or "")
     out: dict[str, list[dict[str, Any]]] = {}
     if ups:
-        out["supertypes"] = _hierarchy_rows(ups, "to", kinds, seed_kind)
+        out["supertypes"] = _hierarchy_rows(ups, "to", kinds, near_kinds)
     if downs:
-        out["subtypes"] = _hierarchy_rows(downs, "from", kinds, seed_kind)
+        out["subtypes"] = _hierarchy_rows(downs, "from", kinds, near_kinds)
     return out

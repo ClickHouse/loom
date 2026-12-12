@@ -19,6 +19,7 @@ from typing import Any
 from server.code.domain.extract import bounded_parse
 from server.code.domain.extract.lane_tree import (
     KIND_FUNCTION,
+    MAX_SIGNATURE,
     SITE_BARE,
     SITE_CALL,
     SITE_HERITAGE,
@@ -163,11 +164,15 @@ class _SwiftWalk(LaneWalk):
     ) -> Frame:
         """`LaneWalk.declare`, with ` #<n>` on the signature of the n-th declaration of one
         qualified name and signature in the file (two extensions of a type with one header,
-        the branches of an `#if`), so each keeps an id and a row of its own."""
+        the branches of an `#if`), so each keeps an id and a row of its own. The signature
+        is cut to `MAX_SIGNATURE` first and the ordinal fits inside it, so two signatures
+        that differ only past the cut are a repeat too."""
+        signature = signature[:MAX_SIGNATURE]
         key = (*frame.names, name, signature)
         n = self._declared[key] = self._declared.get(key, 0) + 1
         if n > 1:
-            signature = f"{signature} #{n}"
+            suffix = f" #{n}"
+            signature = signature[: MAX_SIGNATURE - len(suffix)] + suffix
         return super().declare(node, name, kind, frame, signature=signature, **fields)
 
     def ident(self, node: Any) -> str:

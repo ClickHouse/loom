@@ -16,6 +16,7 @@ from server.code.app.index.ingest_edges import _lane_site_edges
 from server.code.app.index.ingest_parse import parse_for_ingest
 from server.code.domain.extract import lang_swift
 from server.code.domain.extract.edges_treesitter import extract_edges_and_misses
+from server.code.domain.extract.lane_tree import MAX_SIGNATURE
 from server.code.domain.extract.lang_detect import detect_by_extension
 from server.code.domain.extract.lang_swift import parse_swift, reference_sites
 from server.code.domain.extract.name_scope import qualified_name_class
@@ -176,6 +177,23 @@ typealias Color = NSColor
     ]
     # each keeps a row of its own: `code_symbols` keys a file's rows by qualified name and id
     assert len({(s.qualified_name, s.id) for s in symbols}) == len(symbols)
+
+
+def test_a_repeat_of_a_signature_past_the_cap_keeps_its_ordinal() -> None:
+    params = ", ".join(f"argument{i}: Int" for i in range(25))  # over 300 characters
+    src = f"""struct Builder {{
+#if DEBUG
+    init({params}, debug: Bool) {{ }}
+#else
+    init({params}, release: Bool) {{ }}
+#endif
+}}
+""".encode()
+    inits = [s for s in parse_swift("Sources/Builder.swift", src).symbols if s.name == "init"]
+    assert len(inits) == 2 and len(inits[0].signature) > 290
+    # the two differ only past the cut, so the second is a repeat, its ordinal inside the cap
+    assert inits[1].signature.endswith(" #2") and len(inits[1].signature) == MAX_SIGNATURE
+    assert inits[0].id != inits[1].id
 
 
 def test_init_deinit_subscript_and_computed_property() -> None:

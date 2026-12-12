@@ -428,5 +428,3 @@ def test_large_lane_containers_take_the_outline_path_not_only_the_member_fold_se
     assert not _is_large_container(row("function", 5000)), "a long function keeps its body"
     assert not _is_large_container(row("namespace", 5000)), "a namespace has no skeleton"
     assert "trait" not in _MEMBER_FOLD_KINDS and "namespace" in _MEMBER_FOLD_KINDS
-    # a Swift extension in another file is used through the members it adds
-    assert "type_extension" in _MEMBER_FOLD_KINDS

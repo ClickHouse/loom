@@ -337,6 +337,58 @@ async def test_a_swift_method_reaches_its_requirement_through_the_extension() ->
     ]
 
 
+class _SwiftEnumRepo(_Repo):
+    """A Swift enum that conforms to a protocol in its own declaration."""
+
+    async def edges_for_symbols(self, org, ns, ids, *, direction, edge_kinds=None, limit=200):
+        if direction == "callees" and ids == ["en"] and edge_kinds == ["inherits"]:
+            return [{"to_qualified_name": "Sources.Notes.Note::Renderable", "to_symbol_id": "p"}]
+        return []
+
+    async def symbols_by_name(self, org, ns, name, *, limit=50):
+        if name == "Sources.Notes.Note::Priority":
+            return [{"symbol_id": "en", "qualified_name": name, "kind": "enum"}]
+        if name == "Sources.Notes.Note::Renderable::display":
+            return [{"symbol_id": "req", "qualified_name": name, "kind": "function"}]
+        return []
+
+
+@pytest.mark.asyncio
+async def test_a_swift_enum_method_reaches_its_requirement() -> None:
+    seeds = [
+        {
+            "symbol_id": "m",
+            "qualified_name": "Sources.Notes.Note::Priority::display",
+            "kind": "function",
+            "signature": "(width: Int) -> String",
+            "path": "Sources/Notes/Note.swift",
+        }
+    ]
+    out = await dispatch._dispatch_seeds(_SwiftEnumRepo(), "o", "n", seeds)  # type: ignore[arg-type]
+    assert [(r["qualified_name"], r["via"]) for r in out] == [
+        ("Sources.Notes.Note::Renderable::display", "inherits")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_swift_extension_seed_folds_the_members_it_adds() -> None:
+    ext = "Sources.Note+Renderable::Note"
+    member = {"symbol_id": "d", "qualified_name": f"{ext}::display", "kind": "function"}
+
+    class _Members:
+        def __init__(self) -> None:
+            self.asked: list[list[str]] = []
+
+        async def members_of(self, org, ns, qualified_names, limit=64):
+            self.asked.append(list(qualified_names))
+            return [member]
+
+    repo = _Members()
+    seeds = [{"symbol_id": "x", "kind": "type_extension", "qualified_name": ext}]
+    assert await dispatch._member_seeds(repo, "o", "n", seeds) == [member]  # type: ignore[arg-type]
+    assert repo.asked == [[ext]]
+
+
 def test_partial_relationship_languages() -> None:
     assert dispatch._partial_relationships("clickhouse.go")
     assert dispatch._partial_relationships("web/src/Grid.tsx")
