@@ -1201,6 +1201,7 @@ jobs:
           tests/integration/test_copy_rule_erasure.py
           tests/integration/test_copy_rule_unattended.py
           tests/integration/test_copy_rule_runs_worker.py
+          tests/integration/test_instructions.py
       # The usage meter's billing cases include a POLICY_FORBIDDEN refusal, so they run
       # against a server that enforces the history policy (`policy_mode` is read at boot).
       - name: Boot control plane with the history policy enforced
