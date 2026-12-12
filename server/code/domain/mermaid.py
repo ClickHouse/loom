@@ -362,14 +362,17 @@ def check_flowchart(text: str) -> list[str]:
     """The ways `text` leaves the subset `render_flowchart` writes, as "line N: problem";
     [] when it is inside it.
 
-    Line 1 is the header and line 2 may be a comment. Every other line is a node, a
-    subgraph or its `end`, an edge, a `CLASSDEFS` line or a `class` line, indented two
-    spaces per open subgraph. Ids are unique; nodes and subgraphs come before the first
-    edge; edge ends and class members are defined nodes; a node has at most one class,
-    whose `classDef` comes first; subgraphs balance, hold a node and nest at most
-    `NESTING_MAX` deep. Labels decode to at most `LABEL_MAX` characters (`EDGE_LABEL_MAX`
-    on an edge), and the text keeps to `MAX_EDGES` and `MAX_TEXT`. The only blank line is
-    the final newline."""
+    Line 1 is the header and line 2 may be a comment, whose text holds no `%` and does not
+    start with `{`. Every other line is a node, a subgraph or its `end`, an edge, a
+    `CLASSDEFS` line or a `class` line, indented two spaces per open subgraph. Ids are
+    unique; nodes and subgraphs come before the first edge; edge ends and class members
+    are defined nodes; each `classDef` line is written once; a node has at most one class,
+    whose `classDef` comes first. Subgraphs balance, hold a node, nest at most
+    `NESTING_MAX` deep and number at most `SUBGRAPHS_MAX`, and no edge, `classDef` or
+    `class` line comes inside one. Labels decode to at most `LABEL_MAX` characters
+    (`EDGE_LABEL_MAX` on an edge), and none has `style` or `classDef` before a `:`
+    (`_MANGLED`): Mermaid drops the last `;` of such a line. The text keeps to `MAX_EDGES`
+    and `MAX_TEXT`, and the only blank line is the final newline."""
     check = _Check()
     lines = text.split("\n")  # only "\n": str.splitlines also splits on characters a label may hold
     if lines[-1]:

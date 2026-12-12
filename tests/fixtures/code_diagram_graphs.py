@@ -179,7 +179,7 @@ GRAPHS: dict[str, FixtureGraph] = {
         ),
         (
             MEdge("sym:ops", "sym:read"),
-            MEdge("sym:read", "sym:fill"),
+            MEdge("sym:read", "sym:fill", style="thick"),
             MEdge("sym:fill", "sym:blob", "2 sites"),
             MEdge("sym:blob", "sym:show"),
         ),

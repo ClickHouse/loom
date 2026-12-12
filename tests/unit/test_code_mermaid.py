@@ -15,6 +15,7 @@ import re
 from collections import Counter
 from dataclasses import replace
 from pathlib import Path
+from typing import get_args
 
 import pytest
 from hypothesis import HealthCheck, given, settings
@@ -262,6 +263,14 @@ def test_each_fixture_graph_renders_to_its_golden(name: str) -> None:
     assert golden.read_bytes() == text.encode("utf-8"), (
         f"{golden.name} differs; LOOM_UPDATE_DIAGRAM_GOLDENS=1 rewrites it"
     )
+
+
+def test_the_goldens_hold_each_arrow_with_and_without_a_label() -> None:
+    # Mermaid's parser reads only the goldens, so each edge form the builder writes is in one.
+    forms = {(e.style, bool(e.label)) for graph in GRAPHS.values() for e in graph.edges}
+    assert forms == {
+        (style, labelled) for style in get_args(EdgeStyle) for labelled in (False, True)
+    }
 
 
 @pytest.mark.parametrize("golden", sorted(p.name for p in GOLDENS.glob("*.mmd")))

@@ -19,7 +19,6 @@ describe("code.diagram goldens parse as Mermaid", () => {
   for (const name of goldens ?? []) {
     it(name, async () => {
       const text = await repositoryText(GOLDENS, name);
-      expect(text).not.toBeNull();
       await expect(mermaid.parse(text ?? "")).resolves.toMatchObject({ diagramType: "flowchart-v2" });
     });
   }
