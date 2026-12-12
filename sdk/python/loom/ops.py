@@ -182,6 +182,7 @@ OpName = Literal[
     "inbox.register",
     "insights.catalog",
     "insights.query",
+    "insights.sql_access",
     "instance.bundle.get_part",
     "instance.bundle.put_part",
     "instance.export",
@@ -253,6 +254,7 @@ OpName = Literal[
     "knowledge.source.worker_accounts",
     "knowledge.source.worker_approve",
     "knowledge.source.worker_assign",
+    "knowledge.source.worker_assign_preview",
     "knowledge.source.worker_capabilities",
     "knowledge.source.worker_disconnect",
     "knowledge.source.worker_enroll",
@@ -324,6 +326,7 @@ OpName = Literal[
     "memory.import_curated",
     "memory.import_evidence",
     "memory.inspect",
+    "memory.instructions_plan",
     "memory.instructions_sync",
     "memory.keys",
     "memory.lineage",
@@ -660,6 +663,7 @@ OP_NAMES: tuple[str, ...] = (
     "inbox.register",
     "insights.catalog",
     "insights.query",
+    "insights.sql_access",
     "instance.bundle.get_part",
     "instance.bundle.put_part",
     "instance.export",
@@ -731,6 +735,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.worker_accounts",
     "knowledge.source.worker_approve",
     "knowledge.source.worker_assign",
+    "knowledge.source.worker_assign_preview",
     "knowledge.source.worker_capabilities",
     "knowledge.source.worker_disconnect",
     "knowledge.source.worker_enroll",
@@ -802,6 +807,7 @@ OP_NAMES: tuple[str, ...] = (
     "memory.import_curated",
     "memory.import_evidence",
     "memory.inspect",
+    "memory.instructions_plan",
     "memory.instructions_sync",
     "memory.keys",
     "memory.lineage",
@@ -2122,7 +2128,7 @@ OPS: dict[str, OpSpec] = {
         "ConversationSetLoggingBody",
         "ConversationSetLoggingOutput",
         True,
-        "admin",
+        "writer",
         "experimental",
         200,
         True,
@@ -2667,6 +2673,18 @@ OPS: dict[str, OpSpec] = {
         "viewer",
         "experimental",
         2000,
+        False,
+        True,
+    ),
+    "insights.sql_access": OpSpec(
+        "insights.sql_access",
+        "InsightsSqlAccessInput",
+        "InsightsSqlAccessBody",
+        "InsightsSqlAccessOutput",
+        True,
+        "viewer",
+        "experimental",
+        300,
         False,
         True,
     ),
@@ -3525,6 +3543,18 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "knowledge.source.worker_assign_preview": OpSpec(
+        "knowledge.source.worker_assign_preview",
+        "KnowledgeSourceWorkerAssignPreviewInput",
+        "KnowledgeSourceWorkerAssignPreviewBody",
+        "KnowledgeSourceWorkerAssignPreviewOutput",
+        False,
+        "admin",
+        "experimental",
+        400,
+        False,
+        False,
+    ),
     "knowledge.source.worker_capabilities": OpSpec(
         "knowledge.source.worker_capabilities",
         "KnowledgeSourceWorkerCapabilitiesInput",
@@ -4378,6 +4408,18 @@ OPS: dict[str, OpSpec] = {
         False,
         True,
     ),
+    "memory.instructions_plan": OpSpec(
+        "memory.instructions_plan",
+        "MemoryInstructionsPlanInput",
+        "MemoryInstructionsPlanBody",
+        "MemoryInstructionsPlanOutput",
+        True,
+        "viewer",
+        "experimental",
+        4000,
+        False,
+        True,
+    ),
     "memory.instructions_sync": OpSpec(
         "memory.instructions_sync",
         "MemoryInstructionsSyncInput",
@@ -4540,7 +4582,7 @@ OPS: dict[str, OpSpec] = {
         "MemoryProposalDecideBody",
         "MemoryProposalDecideOutput",
         True,
-        "admin",
+        "writer",
         "experimental",
         800,
         True,
@@ -8618,6 +8660,7 @@ class CodeIndexStatusOutput(TypedDict, total=False):
     chunks_total: NotRequired[int]
     chunks_embedded: NotRequired[int]
     embedding_coverage: NotRequired[float]
+    event_coverage: NotRequired[Optional["EventCoverage"]]
 
 
 class CodeCompilerTier(TypedDict, total=False):
@@ -8660,6 +8703,30 @@ class CodeWorkerStatus(TypedDict, total=False):
     consecutive_failures: NotRequired[int]
     total_runs: NotRequired[int]
     last_error: NotRequired[str]
+
+
+class EventCoverage(TypedDict, total=False):
+    repo: Required[str]
+    repo_tag: Required[str]
+    state: Required[Literal["on", "partial", "off"]]
+    cause: NotRequired[
+        Literal[
+            "",
+            "repo_not_indexed",
+            "forge_unsupported",
+            "pr_history_off",
+            "link_worker_off",
+            "awaiting_first_index",
+            "forge_merged_only",
+            "no_github_token",
+            "added_without_token",
+            "issue_sync_off",
+        ]
+    ]
+    reason: NotRequired[str]
+    setting: NotRequired[str]
+    action: NotRequired[str]
+    line: NotRequired[str]
 
 
 class CodeMapInput(TypedDict, total=False):
@@ -11033,47 +11100,67 @@ class ConversationSavedStatusOutput(TypedDict, total=False):
 
 
 class ConversationSearchInput(TypedDict, total=False):
-    "Rank conversation messages by embedding similarity to `query`."
+    "Find recorded user and assistant turns by words, phrase or meaning."
 
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
-    query: Required[str]
+    query: NotRequired[str]
+    phrase: NotRequired[Optional[str]]
+    search_mode: NotRequired[Literal["hybrid", "semantic", "lexical"]]
+    order: NotRequired[Optional[Literal["relevance", "recent"]]]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+    mine: NotRequired[bool]
     thread_id: NotRequired[Optional[str]]
     run_id: NotRequired[Optional[str]]
     role: NotRequired[Optional[Literal["user", "assistant", "system", "tool"]]]
     user_id: NotRequired[Optional[str]]
     top_k: NotRequired[int]
     namespace_scope: NotRequired[Literal["this", "all_mine"]]
+    lexical_weight: NotRequired[float]
 
 
 class ConversationSearchBody(TypedDict, total=False):
-    "Rank conversation messages by embedding similarity to `query`."
+    "Find recorded user and assistant turns by words, phrase or meaning."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
-    query: Required[str]
+    query: NotRequired[str]
+    phrase: NotRequired[Optional[str]]
+    search_mode: NotRequired[Literal["hybrid", "semantic", "lexical"]]
+    order: NotRequired[Optional[Literal["relevance", "recent"]]]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+    mine: NotRequired[bool]
     thread_id: NotRequired[Optional[str]]
     run_id: NotRequired[Optional[str]]
     role: NotRequired[Optional[Literal["user", "assistant", "system", "tool"]]]
     user_id: NotRequired[Optional[str]]
     top_k: NotRequired[int]
     namespace_scope: NotRequired[Literal["this", "all_mine"]]
+    lexical_weight: NotRequired[float]
 
 
 class ConversationSearchOutput(TypedDict, total=False):
     hits: Required[list["ConversationHit"]]
     namespaces_skipped: NotRequired[list[str]]
+    lexical_truncated: NotRequired[bool]
 
 
 class ConversationHit(TypedDict, total=False):
+    ref: Required[str]
     thread_id: Required[str]
-    msg_id: Required[str]
-    role: Required[Literal["user", "assistant", "system", "tool"]]
-    content_excerpt: Required[str]
+    msg_id: NotRequired[str]
+    said: Required[Literal["user", "assistant"]]
     ts: Required[str]  # date-time as ISO-8601 text
+    title: NotRequired[str]
+    by: NotRequired[str]
+    content_excerpt: Required[str]
     namespace: NotRequired[str]
+    source: NotRequired[Literal["conversation", "evidence"]]
+    match: Required[Literal["lexical", "semantic", "both"]]
 
 
 class ConversationSearchSavedMessagesInput(TypedDict, total=False):
@@ -11563,6 +11650,8 @@ class CuratorStatusOutput(TypedDict, total=False):
     next_due_at: NotRequired[Optional[str]]
     last_pass: NotRequired[Optional["CuratorLastPass"]]
     setup: NotRequired[list["CuratorSetup"]]
+    mirrored_source: NotRequired[bool]
+    mirrored_source_note: NotRequired[str]
     proposals: NotRequired[Optional["CuratorProposals"]]
     flagged: NotRequired[Optional["CuratorFlagged"]]
     stale: NotRequired[Optional["CuratorFindings"]]
@@ -13068,6 +13157,33 @@ class InsightsQueryOutput(TypedDict, total=False):
 class AnalysisColumn(TypedDict, total=False):
     name: Required[str]
     type: Required[str]
+
+
+class InsightsSqlAccessInput(TypedDict, total=False):
+    org: Required[str]
+    namespace: Required[str]
+
+
+class InsightsSqlAccessBody(TypedDict, total=False):
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+
+
+class InsightsSqlAccessOutput(TypedDict, total=False):
+    grants: NotRequired[list["SqlAccessGrant"]]
+    total: NotRequired[int]
+    truncated: NotRequired[bool]
+    views_unread: NotRequired[bool]
+    restricted: NotRequired[bool]
+    restricted_in_configuration_only: NotRequired[bool]
+    statement: Required[str]
+
+
+class SqlAccessGrant(TypedDict, total=False):
+    user: NotRequired[Optional[str]]
+    views: NotRequired[Optional[list[str]]]
+    scope: Required[Literal["namespace", "organization", "deployment"]]
+    updated_at: Required[str]  # date-time as ISO-8601 text
 
 
 class InstanceBundleGetPartInput(TypedDict, total=False):
@@ -16529,6 +16645,53 @@ class KnowledgeSourceWorkerAssignOutput(TypedDict, total=False):
     changed: NotRequired[bool]
 
 
+class KnowledgeSourceWorkerAssignPreviewInput(TypedDict, total=False):
+    "Preview an assignment of a document source to a worker subject and write nothing."
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    worker_subject: Required[str]
+    reader: Required[str]
+    ref: Required[str]
+    generation: Required[int]
+    profile_digest: Required[str]
+    selection: Required[str]
+    changed_since: NotRequired[bool]
+    items: Required[list["KnowledgeSourceAssignedItem"]]
+    max_documents: NotRequired[int]
+    paused: NotRequired[bool]
+
+
+class KnowledgeSourceWorkerAssignPreviewBody(TypedDict, total=False):
+    "Preview an assignment of a document source to a worker subject and write nothing."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    worker_subject: Required[str]
+    reader: Required[str]
+    ref: Required[str]
+    generation: Required[int]
+    profile_digest: Required[str]
+    selection: Required[str]
+    changed_since: NotRequired[bool]
+    items: Required[list["KnowledgeSourceAssignedItem"]]
+    max_documents: NotRequired[int]
+    paused: NotRequired[bool]
+
+
+class KnowledgeSourceWorkerAssignPreviewOutput(TypedDict, total=False):
+    name: Required[str]
+    source_id: NotRequired[str]
+    created: Required[bool]
+    changed: Required[bool]
+    access_rule: Required["KnowledgeSourceAccessRule"]
+    stores_copy: Required[bool]
+    includes_later_matches: Required[bool]
+    item_count: Required[int]
+
+
 class KnowledgeSourceWorkerCapabilitiesInput(TypedDict, total=False):
     "Read what the server behind the caller's own worker account supports; nothing is stored."
 
@@ -18363,6 +18526,7 @@ class MemoryGetOutput(TypedDict, total=False):
     session_id: NotRequired[str]
     status: NotRequired[Optional[str]]
     code: NotRequired[list["CodeLink"]]
+    events: NotRequired[list["EventRef"]]
     instruction_refs: NotRequired[list["InstructionRef"]]
     superseded_by: NotRequired[str]
     duplicate_of: NotRequired[str]
@@ -18389,6 +18553,18 @@ class MemoryGetOutput(TypedDict, total=False):
     locked_by: NotRequired[str]
     recall_by_agent: NotRequired[list["RecallByAgent"]]
     sensitivity: NotRequired[str]
+
+
+class EventRef(TypedDict, total=False):
+    "One ref of a memory as memory.get serves it."
+
+    ref: Required[str]
+    kind: Required[Literal["unknown", "pr", "issue", "branch"]]
+    state: Required[Literal["unknown", "open", "merged", "closed"]]
+    state_reason: NotRequired[str]
+    at: NotRequired[Optional[str]]
+    cue: NotRequired[str]
+    marks: NotRequired[bool]
 
 
 class InstructionRef(TypedDict, total=False):
@@ -19613,6 +19789,7 @@ class MemoryForFileOutput(TypedDict, total=False):
     truncated: NotRequired[bool]
     printed: NotRequired[list["MemoryForFilePrintedRow"]]
     stale_dropped: NotRequired[int]
+    in_instruction_file_dropped: NotRequired[int]
     namespaces_skipped: NotRequired[list[str]]
 
 
@@ -19771,6 +19948,7 @@ class MemoryHealthInput(TypedDict, total=False):
     run_id: NotRequired[str]
     silent_after_days: NotRequired[int]
     top_k: NotRequired[int]
+    events_only: NotRequired[bool]
 
 
 class MemoryHealthBody(TypedDict, total=False):
@@ -19784,6 +19962,7 @@ class MemoryHealthBody(TypedDict, total=False):
     run_id: NotRequired[str]
     silent_after_days: NotRequired[int]
     top_k: NotRequired[int]
+    events_only: NotRequired[bool]
 
 
 class MemoryHealthOutput(TypedDict, total=False):
@@ -19827,6 +20006,25 @@ class MemoryHealthStaleness(TypedDict, total=False):
     pinned: NotRequired[int]
     days_since_reinforced_p50: NotRequired[int]
     days_since_reinforced_p90: NotRequired[int]
+    event_flagged: NotRequired[int]
+    event_flagged_lower_bound: NotRequired[bool]
+    event_flagged_rows: NotRequired[list["EventStaleSample"]]
+    event_coverage: NotRequired[list["EventCoverage"]]
+
+
+class EventStaleSample(TypedDict, total=False):
+    "One out-of-date memory and the event that makes it so."
+
+    memory_key: Required[str]
+    memory_id: Required[str]
+    ref: Required[str]
+    kind: Required[str]
+    state: Required[str]
+    state_reason: NotRequired[str]
+    event_at: Required[str]  # date-time as ISO-8601 text
+    cue: Required[str]
+    by: Required[str]
+    phrase: Required[str]
 
 
 class MemoryHealthFootprint(TypedDict, total=False):
@@ -20180,6 +20378,147 @@ class InspectSettings(TypedDict, total=False):
     extraction_instructions_refs: NotRequired[list[str]]
 
 
+class MemoryInstructionsPlanInput(TypedDict, total=False):
+    "Plan the rules from Loom for one instruction file of a repository."
+
+    org: Required[str]
+    namespaces: NotRequired[list[str]]
+    optional_namespaces: NotRequired[list[str]]
+    include_taken_up: NotRequired[bool]
+    repo: Required[str]
+    files: NotRequired[list["InstructionFile"]]
+    target_path: NotRequired[str]
+    client: NotRequired[str]
+    memory_ids: NotRequired[list[str]]
+    limit: NotRequired[int]
+    count_only: NotRequired[bool]
+    user_id: NotRequired[str]
+
+
+class InstructionFile(TypedDict, total=False):
+    path: Required[str]
+    text: Required[str]
+
+
+class MemoryInstructionsPlanBody(TypedDict, total=False):
+    "Plan the rules from Loom for one instruction file of a repository."
+
+    org: NotRequired[str]
+    namespaces: NotRequired[list[str]]
+    optional_namespaces: NotRequired[list[str]]
+    include_taken_up: NotRequired[bool]
+    repo: Required[str]
+    files: NotRequired[list["InstructionFile"]]
+    target_path: NotRequired[str]
+    client: NotRequired[str]
+    memory_ids: NotRequired[list[str]]
+    limit: NotRequired[int]
+    count_only: NotRequired[bool]
+    user_id: NotRequired[str]
+
+
+class MemoryInstructionsPlanOutput(TypedDict, total=False):
+    repo: Required[str]
+    target_path: Required[str]
+    base_sha256: Required[str]
+    edits: NotRequired[list["InstructionEdit"]]
+    new_text: NotRequired[Optional[str]]
+    diff: NotRequired[str]
+    added: NotRequired[list["InstructionLine"]]
+    updated: NotRequired[list["InstructionLine"]]
+    removed: NotRequired[list["InstructionLine"]]
+    already_stated: NotRequired[list["InstructionLine"]]
+    close: NotRequired[list["InstructionLine"]]
+    refused: NotRequired[list["InstructionRefusal"]]
+    reason: NotRequired[
+        Literal[
+            "",
+            "no_namespace",
+            "not_readable",
+            "no_repo_tagged_memories",
+            "none_eligible",
+            "no_room",
+            "only_close",
+            "all_stated",
+        ]
+    ]
+    refused_namespace: NotRequired[str]
+    scanned: NotRequired["InstructionsScanned"]
+    unavailable: NotRequired[list[str]]
+    notes: NotRequired[list[Literal["over_200_lines", "over_32_kib", "cut_at_32_kib"]]]
+    lines_after: NotRequired[int]
+
+
+class InstructionEdit(TypedDict, total=False):
+    "One line edit of the target's text as received, in the order to apply: descending"
+
+    op: Required[Literal["insert", "replace", "remove", "mark"]]
+    line: Required[int]
+    lines: NotRequired[list[str]]
+    marker: NotRequired[str]
+
+
+class InstructionLine(TypedDict, total=False):
+    memory_id: Required[str]
+    marker: Required[str]
+    key: Required[str]
+    namespace: Required[str]
+    own_namespace: NotRequired[bool]
+    served_days: NotRequired[int]
+    text: NotRequired[str]
+    path: NotRequired[str]
+    line: NotRequired[int]
+    line_text: NotRequired[str]
+    reason: NotRequired[str]
+    applied: NotRequired[bool]
+    also_in: NotRequired[str]
+
+
+class InstructionRefusal(TypedDict, total=False):
+    memory_id: Required[str]
+    reason: Required[
+        Literal[
+            "not_found",
+            "not_tagged_for_repo",
+            "said_by_assistant",
+            "undecided",
+            "not_active",
+            "expired",
+            "declined",
+            "sensitive",
+            "another_user",
+            "procedural",
+            "not_text",
+            "multi_line",
+            "too_long",
+            "has_html_comment",
+            "id_prefix_collision",
+            "ambiguous_prefix",
+            "past_32_kib",
+        ]
+    ]
+    detail: NotRequired[str]
+
+
+class InstructionsScanned(TypedDict, total=False):
+    "What the plan looked at. Each memory counted in `repo_tagged` is counted once more,"
+
+    namespaces: NotRequired[list[str]]
+    repo_tagged: NotRequired[int]
+    eligible: NotRequired[int]
+    marked: NotRequired[int]
+    already_stated: NotRequired[int]
+    declined: NotRequired[int]
+    said_by_assistant: NotRequired[int]
+    undecided: NotRequired[int]
+    other: NotRequired[int]
+    waiting_review: NotRequired[int]
+    addable: NotRequired[int]
+    more_ready: NotRequired[int]
+    looked_at: NotRequired[int]
+    truncated: NotRequired[bool]
+
+
 class MemoryInstructionsSyncInput(TypedDict, total=False):
     "Record which memories a repository's instruction files carry at one default-branch"
 
@@ -20402,6 +20741,8 @@ class MemoryListInput(TypedDict, total=False):
     tags: NotRequired[list[str]]
     tags_every: NotRequired[bool]
     contains: NotRequired[Optional[str]]
+    marker: NotRequired[str]
+    instruction_state: NotRequired[Literal["", "present", "declined"]]
     pinned_only: NotRequired[bool]
     conflicted_only: NotRequired[bool]
     undecided_only: NotRequired[bool]
@@ -20438,6 +20779,8 @@ class MemoryListBody(TypedDict, total=False):
     tags: NotRequired[list[str]]
     tags_every: NotRequired[bool]
     contains: NotRequired[Optional[str]]
+    marker: NotRequired[str]
+    instruction_state: NotRequired[Literal["", "present", "declined"]]
     pinned_only: NotRequired[bool]
     conflicted_only: NotRequired[bool]
     undecided_only: NotRequired[bool]
@@ -20515,6 +20858,7 @@ class MemoryListEntry(TypedDict, total=False):
     actor: NotRequired[str]
     source_class: NotRequired[str]
     valid_to: NotRequired[Optional[str]]
+    instruction_refs: NotRequired[list["InstructionRef"]]
 
 
 class MemoryLockInput(TypedDict, total=False):
@@ -20929,7 +21273,7 @@ class MemoryProposalDecideInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     memory_keys: Required[list[str]]
-    decision: Required[Literal["accept", "reject"]]
+    decision: Required[Literal["accept", "reject", "reopen"]]
     approved_sha256: NotRequired[dict[str, str]]
     reason: NotRequired[str]
 
@@ -20938,7 +21282,7 @@ class MemoryProposalDecideBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     memory_keys: Required[list[str]]
-    decision: Required[Literal["accept", "reject"]]
+    decision: Required[Literal["accept", "reject", "reopen"]]
     approved_sha256: NotRequired[dict[str, str]]
     reason: NotRequired[str]
 
@@ -20987,6 +21331,7 @@ class MemoryProposalsInput(TypedDict, total=False):
     order: NotRequired[Literal["newest", "oldest"]]
     cursor: NotRequired[str]
     count_only: NotRequired[bool]
+    mine: NotRequired[bool]
 
 
 class MemoryProposalsBody(TypedDict, total=False):
@@ -21000,6 +21345,7 @@ class MemoryProposalsBody(TypedDict, total=False):
     order: NotRequired[Literal["newest", "oldest"]]
     cursor: NotRequired[str]
     count_only: NotRequired[bool]
+    mine: NotRequired[bool]
 
 
 class MemoryProposalsOutput(TypedDict, total=False):
@@ -21037,6 +21383,7 @@ class MemoryProposal(TypedDict, total=False):
     source: NotRequired[Optional["ProposalSource"]]
     same_text_keys: NotRequired[list[str]]
     same_text_total: NotRequired[int]
+    kept_tags: NotRequired[list[str]]
 
 
 class ProposalAdviceReason(TypedDict, total=False):
@@ -22128,6 +22475,7 @@ class MemorySetFromMessagesOutput(TypedDict, total=False):
     about_other: NotRequired[int]
     premise_facts: NotRequired[int]
     learning_candidates: NotRequired[int]
+    adopted: NotRequired[int]
     ignored_args: NotRequired[list[str]]
     segmenter: NotRequired[str]
     cached_tokens_in: NotRequired[int]
@@ -24524,6 +24872,7 @@ class OrgClaimed(TypedDict, total=False):
     owner_claim_version: Required[int]
     owner_claim_expires_at: Required[Optional[str]]
     claimed_at: Required[Optional[str]]
+    suspended_at: NotRequired[Optional[str]]
     owner_claim: Required[str]
     claim_url: Required[str]
 
@@ -24549,6 +24898,7 @@ class OrgGetOutput(TypedDict, total=False):
     owner_claim_version: Required[int]
     owner_claim_expires_at: Required[Optional[str]]
     claimed_at: Required[Optional[str]]
+    suspended_at: NotRequired[Optional[str]]
 
 
 class OrgListInput(TypedDict, total=False):
@@ -24637,6 +24987,7 @@ class OrgUpdateInput(TypedDict, total=False):
     version: Required[int]
     display_name: NotRequired[Optional[str]]
     reissue_owner_claim: NotRequired[bool]
+    state: NotRequired[Optional[Literal["active", "suspended"]]]
     remove_org_admin: NotRequired[str]
 
 
@@ -24645,6 +24996,7 @@ class OrgUpdateBody(TypedDict, total=False):
     version: Required[int]
     display_name: NotRequired[Optional[str]]
     reissue_owner_claim: NotRequired[bool]
+    state: NotRequired[Optional[Literal["active", "suspended"]]]
     remove_org_admin: NotRequired[str]
 
 

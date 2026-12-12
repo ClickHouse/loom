@@ -18,6 +18,7 @@ import {
   normalizeToolName,
   patchFiles,
   pathUnder,
+  repoHeader,
   repoIdentity,
   shuntCachePath,
 } from "./loom-client.mjs";
@@ -475,7 +476,9 @@ export function forFileBody(scope, rel, tokenBudget, entry, repoIds) {
  * errors. `post` is injectable for tests.
  */
 export async function lookupFileContext({ scope, rel, tokenBudget, entry, repoIds, post, bound = {} }) {
-  const res = await post("memory.for_file", forFileBody(scope, rel, tokenBudget, entry, repoIds), bound);
+  // The server leaves out what the checkout's instruction file already says.
+  const opts = { ...bound, headers: repoHeader(scope) };
+  const res = await post("memory.for_file", forFileBody(scope, rel, tokenBudget, entry, repoIds), opts);
   if (!res) return null;
   const rendered = res.total > 0 && typeof res.rendered === "string" ? res.rendered : "";
   const printed = rendered && Array.isArray(res.printed) ? res.printed : [];

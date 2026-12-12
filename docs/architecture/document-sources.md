@@ -299,6 +299,18 @@ audience is the namespace's, the assignment fixes it where it is made:
 An assigned source counts against the namespace's source quota
 (`LOOM_KNOWLEDGE_SOURCES_MAX_PER_NAMESPACE`), not a person's.
 
+`knowledge.source.worker_assign_preview` (experimental;
+`loom knowledge source assign --dry-run`) takes the assignment's input, makes every
+check of the table through the same code and answers the refusal the assignment would.
+Otherwise it answers what the assignment would do and who would read the result:
+`created` and `changed`, the `source_id` of a source that exists, the `access_rule` the
+stored source would then show, `stores_copy`, `includes_later_matches` (true only for a
+`listed` source) and `item_count`. It writes no row, no sync state, no audit entry and
+no idempotency record. It takes no lease either, so it describes the moment it read:
+the assignment makes every check again under the lease, and a source another call
+changed in between is answered by the assignment, not by the preview. A build that does
+not know the operation answers 404 and writes nothing.
+
 ### Where an assigned source lives
 
 The worker subject's kind decides the namespace, and the subject's form decides the
@@ -337,14 +349,16 @@ row names a subject that is no agent's in an agent's namespace: the assignment r
 it, and a trust never makes an agent's namespace over a name that holds an active source,
 which counts as a namespace in use.
 
-Only the subject that assigned a source changes it, an org administrator included: the
-source is managed where it was turned on. `knowledge.source.list` and `inspect` show it
-to every reader of the namespace, since it holds no private detail: its `kind`,
-`credential_mode`, `access`, `items`, `worker_subject`, `reader`, `max_documents`,
-`managed_by` (the subject that assigned it) and its `sync`. `add`, `update`, `check`,
-`rotate`, the push ops and the sealed registration's ops refuse it as they refuse any
-worker source. The restore checks that refuse a deployment holding worker rows refuse
-one holding an assignment too.
+Only the subject that assigned a source changes it, an org administrator included. That
+subject sends the assignment again from the API, with `loom knowledge source assign`,
+or with **Edit assignment** on the dashboard's Sources list, which edits the items and
+`max_documents` and saves only an assignment the preview answered.
+`knowledge.source.list` and `inspect` show it to every reader of the namespace, since
+it holds no private detail: its `kind`, `credential_mode`, `access`, `items`,
+`worker_subject`, `reader`, `max_documents`, `managed_by` (the subject that assigned it)
+and its `sync`. `add`, `update`, `check`, `rotate`, the push ops and the sealed
+registration's ops refuse it as they refuse any worker source. The restore checks that
+refuse a deployment holding worker rows refuse one holding an assignment too.
 
 ### A worker subject's turn
 
@@ -2567,7 +2581,8 @@ requests. That design has to answer what this page found:
   of its namespace. It is read from the plan the request already prepared, after the
   titles; every other source and caller gets `""`, which confirms nothing, and `list`
   answers no state. `knowledge.source.worker_assign` assigns
-  a source to a worker subject
+  a source to a worker subject and `knowledge.source.worker_assign_preview` says what
+  that assignment would do, writing nothing
   ([assigned sources](#a-source-a-worker-syncs-for-an-agent)), and `list` and `inspect`
   answer its `uri_prefix`, the start of its copies' addresses
   ([a worker subject's turn](#a-worker-subjects-turn)), and in its `sync` block
@@ -2576,8 +2591,8 @@ requests. That design has to answer what this page found:
   ([copies of a connection nobody verified](#copies-of-a-connection-nobody-verified)).
   Python and TypeScript SDKs are regenerated.
 - **CLI.** `loom knowledge source add|update|list --namespace <ns> --link <url>...`
-  (`--credential-file`, `--connected`), `loom knowledge source assign`,
-  `loom connect gdrive|notion|linear`,
+  (`--credential-file`, `--connected`), `loom knowledge source assign` (`--dry-run`
+  previews it), `loom connect gdrive|notion|linear`,
   `loom connection list|disconnect`, `loom knowledge mirror erase --all` ([restores and
   rollback](#rolling-upgrades)), and `loom doctor`'s line for the oldest listing start
   of each mirrored source (for a platform admin; a connected owner reads the listing
@@ -2603,7 +2618,9 @@ requests. That design has to answer what this page found:
   row of a source no person owns. An assigned source whose copies are
   withheld says so on its row, with how many, since when and when they are deleted; the
   Library's Sources button carries a warning mark while a source of the place is
-  withheld, and `?sources=open` opens the section.
+  withheld, and `?sources=open` opens the section. The subject that assigned a source
+  edits its items and its document limit from the row's Edit assignment, which saves
+  only an assignment the preview answered.
 - **Agents.** Every op reaches an agent through `loom_op`. The mentor reference gains a
   line: handed a store link and asked to bring it in, call `knowledge.source.update`
   with `links` on the caller's connected source for that store, or `add` one; with no

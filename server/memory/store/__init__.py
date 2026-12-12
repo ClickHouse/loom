@@ -83,6 +83,7 @@ from server.memory.store.entities import (
     find_unentitied_keys,
     find_unentitied_memories,
     heal_divergent_entities,
+    held_entity_spellings,
     read_unentitied_rows,
 )
 from server.memory.store.history import (
@@ -153,6 +154,7 @@ from server.memory.store.reads import (
     live_keys,
     live_row_count,
     live_tally,
+    memory_id_where,
     memory_rows_by_identity_keys,
     namespace_version,
     namespaces_of_id,
@@ -325,6 +327,7 @@ __all__ = [
     "get_many_by_keys",
     "heads_by_ids",
     "heal_divergent_entities",
+    "held_entity_spellings",
     "Identity",
     "identity_key",
     "IdentityKey",
@@ -348,6 +351,7 @@ __all__ = [
     "high_memory_ids",
     "identity_tally",
     "list_by_namespace",
+    "memory_id_where",
     "list_history",
     "overlay_usage_totals_many",
     "usage_totals_by_id",

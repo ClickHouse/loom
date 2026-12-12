@@ -126,7 +126,7 @@ async def tie_group(
         WHERE {" AND ".join([*where, CANDIDATE, HAS_TEXT, tied])}
         ORDER BY distance ASC
         LIMIT {{places:UInt32}}
-        {vector_search_settings(table="loom.chunks")}
+        {vector_search_settings(limit=places, table="loom.chunks")}
         """,
         params={**_without(params, "top_k"), "bits": int(bits), "places": int(places)},
         **text_index_settings(where),

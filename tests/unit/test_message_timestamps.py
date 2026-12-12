@@ -10,6 +10,7 @@ to the day) takes the turn's time. CH-free.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -98,6 +99,29 @@ def test_cited_facts_take_the_turn_time_when_only_the_day_is_known() -> None:
     assert out["f5"].temporal_anchor is None and out["f6"].temporal_anchor is None
     # no stamps anywhere → identity
     assert apply_message_timestamps(facts, [{"role": "user", "content": "a"}]) == facts
+
+
+def test_a_fact_that_ended_before_its_turn_takes_no_start_from_it() -> None:
+    """A turn on or after a fact's end is not when the fact started: the fact keeps the
+    start the extractor stated, or none, and still anchors to the turn. Fails when the
+    turn's time becomes the start of a fact said to have ended before it."""
+    msgs = [{"role": "user", "content": "a", "timestamp": "2026-03-10T09:00"}]
+    ended = ExtractedFact(
+        memory_key="e1", value="ended", valid_to="2026-03-01T00:00:00", source_message_indices=[0]
+    )
+    one_day = ExtractedFact(
+        memory_key="e2",
+        value="closed that day",
+        valid_at="2026-03-10T00:00:00",
+        valid_to="2026-03-10T00:00:00",
+        source_message_indices=[0],
+    )
+    out = {f.memory_key: f for f in apply_message_timestamps([ended, one_day], msgs)}
+    assert (out["e1"].valid_at, out["e1"].temporal_anchor) == (None, "2026-03-10T09:00:00")
+    assert out["e2"].valid_at == "2026-03-10T00:00:00"
+    # A fact that ends after the turn still takes its time.
+    later = replace(ended, memory_key="e3", valid_to="2026-04-01T00:00:00")
+    assert apply_message_timestamps([later], msgs)[0].valid_at == "2026-03-10T09:00:00"
 
 
 def test_recorded_date_keeps_a_turn_time_and_drops_midnight() -> None:

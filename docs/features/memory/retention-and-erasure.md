@@ -340,6 +340,11 @@ address and the unkeyed SHA-256 of one revision's title and text, and no title o
 a `namespace` erasure removes it
 ([regression suites](../../architecture/regression-suites.md#erasure)).
 
+Session search's word statistics (`loom.session_term_freq`) carry no user either, so a
+`user_id` erasure leaves them, and a `namespace` erasure removes them. They hold, per
+namespace and month, hashed terms and turn counts, no words; an erased user's turns stop
+counting once `loom lexical-stats-rebuild` rebuilds the namespace.
+
 A `user_id` erasure removes the verbatim chunks stamped with the user, and the chunks
 stamped with no user (`-`) under one of the user's `(namespace, key)` pairs, whoever's
 memory they belong to: a `-` chunk can hold the user's text, and the write path retires
@@ -399,9 +404,10 @@ flowchart TD
 ```
 
 - **Checkpointed, idempotent steps.** Each finished step is recorded in
-  `steps_completed`. The `erasure_recovery` worker resumes a saga stranded
-  `in_progress` or `failed` from its checkpoint. A step waits up to
-  `LOOM_ERASURE_MUTATION_WAIT_S` for its mutation, then fails naming it.
+  `steps_completed`. The `erasure_recovery` worker resumes a saga stranded `in_progress`
+  or `failed` from its checkpoint. A step waits up to `LOOM_ERASURE_MUTATION_WAIT_S` for
+  its mutation, then fails naming it, and the server log names the last failure reason
+  ([a mutation that keeps failing](#a-mutation-that-keeps-failing)).
 - **Document sources stop before the documents go.** A namespace erasure retires the
   namespace's [document sources](../knowledge.md#document-sources) in
   `knowledge_sources.retire`, its first step, clearing their credentials, then waits for
@@ -707,12 +713,19 @@ their census and the rows of the history of shared copies stamped before it
 ### A mutation that keeps failing
 
 ClickHouse retries a mutation that fails and keeps it queued. The step waiting on it
-fails with `MutationFailed` in the saga's `failure_reason`, and the server log names the
-mutation and its reason. Each rerun of the saga finds that mutation still queued, waits
-on it and fails again. While one on `loom.memory_usage_events` is queued, every
-[credit retraction](../runs.md#taking-back-a-runs-credit) that is not a dry run answers
-`503 BACKEND_UNAVAILABLE`, in every namespace. This read names the mutation and its
-cause (`loom` is your `LOOM_CH_DATABASE`):
+fails with `MutationFailed` in the saga's `failure_reason` after three polls in a row
+report a failure, and the server log names the mutation and its reason. A poll that
+reports a part out of memory (code 241, `MEMORY_LIMIT_EXCEEDED`) is left out of the
+three: ClickHouse retries such a part once the server has room, so the step keeps
+waiting. Polls that report any failure for 45 seconds in a row fail the step with
+`MutationFailed` too. That is under any `erasure_recovery` pass deadline, so the worker
+counts the attempt and goes on to the next saga. A step still waiting at
+`LOOM_ERASURE_MUTATION_WAIT_S` fails with `MutationStillRunning`, and the server log
+names the last failure reason. Each rerun of the saga finds a failing mutation still
+queued, waits on it and fails again. While one on `loom.memory_usage_events` is queued,
+every [credit retraction](../runs.md#taking-back-a-runs-credit) that is not a dry run
+answers `503 BACKEND_UNAVAILABLE`, in every namespace. This read names the mutation and
+its cause (`loom` is your `LOOM_CH_DATABASE`):
 
 ```sql
 SELECT table, mutation_id, latest_fail_reason FROM system.mutations

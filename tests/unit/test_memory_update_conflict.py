@@ -191,7 +191,8 @@ async def test_clear_verdict_writes_an_active_version_and_resets_the_old_mark(wi
     assert rows[0]["status"] == "active" and rows[0]["conflict_with"] == []
     assert calls.embedding_rows[0]["status"] == "active"
     assert not calls.marked and not calls.refined
-    # Same-key supersession ran with the value-carrying one-row batch.
+    # Same-key supersession ran with the value-carrying one-row batch, which carries what
+    # the revision's stage is read from.
     assert calls.superseded == [
         [
             {
@@ -199,6 +200,10 @@ async def test_clear_verdict_writes_an_active_version_and_resets_the_old_mark(wi
                 "memory_key": "deploy_day",
                 "value": '"Deploys happen on Thursday"',
                 "user_id": "-",
+                "memory_type": "semantic",
+                "tags": [],
+                "pinned": False,
+                "verification": "",
             }
         ]
     ]
@@ -230,6 +235,57 @@ async def test_conflict_verdict_flags_both_sides_after_the_write(wired) -> None:
     assert calls.marked == [
         {"org": "test", "new_memory_id": _ID_A, "peer_ids": [_ID_P], "namespace": "personal"}
     ]
+
+
+_IDEA_TAGS = ["source:claude-code", "source_role:assistant"]
+
+
+@pytest.mark.asyncio
+async def test_an_undecided_revision_disputes_nothing(wired, monkeypatch) -> None:
+    """A revision whose tags read undecided lands active and clear: no peer is flagged
+    and its vector owes the conflict resolver no judgement."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_conflict_resolver_enabled", True)
+    ch, calls = wired(
+        ConflictResult(verdict="conflict", peers=[_peer()], review=True),
+        row=_row(memory_type="preference"),
+    )
+    out = await update_mod.handle_memory_update(_input(tags=_IDEA_TAGS))
+    assert out.updated and (out.conflict_verdict, out.conflict_peers) == ("clear", 0)
+    ((_, rows),) = ch.inserts
+    assert (rows[0]["status"], rows[0]["conflict_with"]) == ("active", [])
+    assert not calls.marked
+    assert calls.embedding_rows[0].get("conflict_checked_at") is None
+
+
+@pytest.mark.asyncio
+async def test_a_verified_idea_revised_in_its_tags_alone_still_disputes(wired, monkeypatch) -> None:
+    """A person's attestation of the text the revision keeps still decides the row: its
+    conflict stands, the peer is flagged and the resolver owes the pair a judgement."""
+    from server.memory.store.conflict_resolver import OWED_MARK
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_conflict_resolver_enabled", True)
+    sha = update_mod._content_sha256("Deploys happen on Tuesday")
+    verified = _row(
+        memory_type="preference",
+        status="active",
+        conflict_with=[],
+        tags=_IDEA_TAGS,
+        content_sha256=sha,
+        verified_by="human:alice",
+        verified_sha256=sha,
+    )
+    ch, calls = wired(
+        ConflictResult(verdict="conflict", peers=[_peer()], review=True), row=verified
+    )
+    out = await update_mod.handle_memory_update(_input(value=None, tags=[*_IDEA_TAGS, "ci"]))
+    assert out.updated and (out.conflict_verdict, out.conflict_peers) == ("conflict", 1)
+    assert [m["peer_ids"] for m in calls.marked] == [[_ID_P]]
+    assert calls.embedding_rows[0]["conflict_checked_at"] == OWED_MARK
+    # Same-key supersession reads the same stage.
+    assert calls.superseded[0][0]["verification"] == "human"
 
 
 @pytest.mark.asyncio
@@ -562,6 +618,117 @@ async def test_a_pipelines_revision_writes_the_files_it_gives_over_those_it_read
     (_, swapped), (_, kept) = ch.inserts
     assert swapped[0]["files"] == ["docs/io.md", "src/io/read.py"]
     assert kept[0]["files"] == ["src/io/reader.py", "docs/io.md"]
+
+
+@pytest.mark.asyncio
+async def test_a_pipelines_revision_replaces_the_tags_only_when_it_gives_them(
+    wired, pipeline
+) -> None:
+    row = _row(**_ACTIVE, tags=["ci", "decision:proposed"])
+    ch, _calls = wired(ConflictResult(verdict="clear", peers=[]), row=row)
+    assert (await _revise_as_pipeline(row, tags=["ci"])).updated
+    assert (await _revise_as_pipeline(row)).updated
+    (_, given), (_, kept) = ch.inserts
+    assert (given[0]["tags"], kept[0]["tags"]) == (["ci"], ["ci", "decision:proposed"])
+
+
+@pytest.mark.asyncio
+async def test_owed_ok_writes_an_owed_revision_with_its_mark(wired, pipeline, monkeypatch) -> None:
+    """A `clear` verdict the resolver owes a judgement is written with the mark on its
+    vector row; a `conflict` is still refused (409), with nothing written."""
+    from server.memory.store.conflict_resolver import OWED_MARK
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_conflict_resolver_enabled", True)
+    row = _row(**_ACTIVE)
+    ch, calls = wired(_OWED, row=row)
+    assert (await _revise_as_pipeline(row, owed_ok=True)).updated
+    assert calls.embedding_rows[0]["conflict_checked_at"] == OWED_MARK and not calls.marked
+    ch, calls = wired(ConflictResult(verdict="conflict", peers=[_peer()], review=True), row=row)
+    with pytest.raises((PreconditionFailedError, HTTPException)) as refused:
+        await _revise_as_pipeline(row, owed_ok=True)
+    assert refused.value.status_code == 409 and ch.inserts == [] and not calls.marked
+
+
+@pytest.mark.asyncio
+async def test_adoption_lands_beside_resolver_band_peer(wired, pipeline, monkeypatch) -> None:
+    """A capture's adoption runs the real revision and conflict check: beside a decided
+    peer of the same type and another idea of the same writer, each at similarity 0.70,
+    the idea disputes nothing and the peer is owed a judgement. One version lands `clear`
+    with the owed mark on its vector row, and every column but the revised ones is the
+    head's (the write-path rule)."""
+    from server.memory.app import pipeline as mp
+    from server.memory.app.pipeline_state import WorkflowState
+    from server.memory.domain import memory_stage
+    from server.memory.domain.provenance import pipeline_actor
+    from server.memory.store.conflict_resolver import OWED_MARK
+    from server.memory.store.rows import build_memory_version_row
+    from server.settings import settings
+    from tests.unit.test_conflict_stage import _row as _peer_row
+    from tests.unit.test_conflict_stage import _RowsCH
+
+    real_check = cf.check_on_commit
+    idea_tags = ["source:claude-code", "decision", "decision:proposed", "source_role:assistant"]
+    head = _row(
+        **_ACTIVE | {"source_class": "extracted"},
+        memory_type="decision",
+        memory_key="ci_cache_redis_sidecar",
+        value="Move CI caching to a Redis sidecar — floated by the assistant",
+        tags=idea_tags,
+        conflict_with=[],
+    )
+    ch, calls = wired(ConflictResult(verdict="clear", peers=[]), row=head)
+    peers = _RowsCH(
+        [
+            _peer_row("rule", "CI caches build outputs in the Actions cache", 0.30),
+            _peer_row("idea2", "Run the test job as four shards", 0.30, undecided=True),
+        ]
+    )
+
+    async def threshold(*a: Any, **k: Any) -> float:
+        return 0.85
+
+    async def duplicate(*a: Any, **k: Any) -> float:
+        return 0.97
+
+    async def allow(*a: Any, **k: Any) -> dict[str, tuple[str, str]]:
+        return {}
+
+    async def policy(*a: Any, **k: Any) -> str:
+        return "auto_reinforce"
+
+    monkeypatch.setattr(cf, "check_on_commit", real_check)
+    monkeypatch.setattr(cf, "get_client", lambda: peers)
+    monkeypatch.setattr(cf, "_resolve_threshold", threshold)
+    monkeypatch.setattr(cf, "_resolve_duplicate_threshold", duplicate)
+    monkeypatch.setattr(cf, "_allowlisted_keys", allow)
+    monkeypatch.setattr(cf, "namespace_conflict_policy", policy)
+    monkeypatch.setattr(settings, "memory_conflict_resolver_enabled", True)
+    monkeypatch.setattr(settings, "memory_conflict_resolver_min_similarity", 0.60)
+    state = WorkflowState(
+        org="test",
+        namespace="personal",
+        agent="cursor",
+        messages=[{"role": "user", "content": "yes, move CI caching to the Redis sidecar"}],
+        extra_tags=["source:claude-code"],
+    )
+    decision = "CI caching moves to a Redis sidecar."
+    fact = {
+        "key": "ci_cache",
+        "value": decision,
+        "tags": ["decision"],
+        "source_message_indices": [0],
+    }
+    with pipeline_actor("human:alice"):
+        assert await mp._adopt(state, [(fact, _ID_A)]) == []
+    assert state.adopted == 1 and not calls.marked
+    ((_, rows),) = ch.inserts
+    assert calls.embedding_rows[0]["conflict_checked_at"] == OWED_MARK
+    tags = memory_stage.adopted_tags(idea_tags, ["user"])
+    assert (rows[0]["value"], rows[0]["tags"]) == (f'"{decision}"', tags)
+    expected = build_memory_version_row(head)
+    moved = {k for k in expected if rows[0][k] != expected[k]}
+    assert moved <= {"value", "tags", "version", "content_sha256", "source_class", "updated_at"}
 
 
 @pytest.mark.asyncio

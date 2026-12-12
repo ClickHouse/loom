@@ -16,8 +16,8 @@ from typing import Any, NotRequired, TypedDict, cast
 
 from pydantic import BaseModel, ConfigDict
 
-from server.core import bm25, org_registry
-from server.core.ch import caller_shaped, own_write_reads, sequential_reads
+from server.core import org_registry
+from server.core.ch import own_write_reads, sequential_reads
 from server.core.ch_errors import WIDTH_MISMATCH_CODE, error_code
 from server.core.ch_params import chunks
 from server.core.ch_writes import batched_insert_settings, committed_insert_settings
@@ -691,107 +691,6 @@ async def saved_message_ids(
     return {str(r["msg_id"]) for r in rows}
 
 
-async def lexical_saved_messages(
-    org: str,
-    namespace: str,
-    agent: str,
-    tokens: list[str],
-    *,
-    scope: ReadFilters,
-    user_id: str,
-    conversation_id: str | None = None,
-    role: str | None = None,
-    limit: int = 20,
-    reach: Reach,
-    ch: _CHClient | None = None,
-) -> list[dict[str, Any]]:
-    """Okapi BM25 over the whole text of `user_id`'s saved messages in the caller's
-    `reach`, best first, rows scoring 0 dropped. The reach and its retention window are
-    the vector leg's, so both legs read the same messages. The corpus is one user's
-    explicit saves, so its statistics (size, average length, per-token document
-    frequency) are computed in the same statement rather than kept in a term-frequency
-    view. One row per message: a save racing an append can leave two rows of a turn."""
-    if not tokens:
-        return []
-    ch = ch or _default_client()
-    params: dict[str, Any] = {
-        "org": org,
-        "ns": namespace,
-        "uid": user_id,
-        "toks": list(tokens),
-        "lim": int(limit),
-    }
-    where = [
-        "org = {org:String}",
-        "namespace = {ns:String}",
-        "is_saved",
-        "tombstoned_at IS NULL",
-        "user_id = {uid:String}",
-        reach_sql(reach, params, time_column="ts"),
-    ]
-    if agent not in ("*", "-"):
-        where.append("agent = {agent:String}")
-        params["agent"] = agent
-    if conversation_id:
-        where.append("thread_id = {tid:String}")
-        params["tid"] = conversation_id
-    if role:
-        where.append("role = {role:String}")
-        params["role"] = role
-    where.extend(scope_where(scope, params))
-    words = f"arrayFilter(t -> length(t) >= {bm25.MIN_TERM_LEN}, splitByNonAlpha(lowerUTF8(body)))"
-    score = bm25.bm25_sum_sql(
-        "[tf]",
-        "[log(1 + (s.n - count() OVER (PARTITION BY word) + 0.5) / "
-        "(count() OVER (PARTITION BY word) + 0.5))]",
-        dl="dl",
-        avgdl="greatest(s.avgdl, 1.0)",
-    )
-    # Count matching terms as rows; capturing every document's word array in a
-    # lambda over query tokens copies that array once per token.
-    with caller_shaped():
-        return await ch.query_all(
-            f"""
-            WITH docs AS (
-                SELECT thread_id, msg_id, any(role) AS msg_role, argMax(content, ts) AS body,
-                       max(ts) AS saved_at, {words} AS words
-                FROM loom.conversations
-                WHERE {" AND ".join(where)}
-                GROUP BY thread_id, msg_id
-            ),
-            stats AS (
-                SELECT count() AS n, avg(length(words)) AS avgdl FROM docs
-            ),
-            terms AS (
-                SELECT thread_id, msg_id, word, count() AS tf,
-                       any(dl) AS dl, any(saved_at) AS saved_at
-                FROM (
-                    SELECT thread_id, msg_id, saved_at, words, length(words) AS dl FROM docs
-                )
-                ARRAY JOIN words AS word
-                WHERE word IN {{toks:Array(String)}}
-                GROUP BY thread_id, msg_id, word
-            ),
-            scored AS (
-                SELECT thread_id, msg_id, saved_at, {score} AS term_score
-                FROM terms CROSS JOIN stats AS s
-            ),
-            ranked AS (
-                SELECT thread_id, msg_id, max(saved_at) AS saved_at, sum(term_score) AS score
-                FROM scored
-                GROUP BY thread_id, msg_id
-                ORDER BY score DESC, saved_at DESC
-                LIMIT {{lim:UInt32}}
-            )
-            SELECT d.thread_id AS thread_id, d.msg_id AS msg_id, d.msg_role AS role,
-                   d.body AS content, d.saved_at AS saved_at, r.score AS score
-            FROM ranked AS r INNER JOIN docs AS d USING (thread_id, msg_id)
-            ORDER BY score DESC, saved_at DESC
-            """,
-            params=params,
-        )
-
-
 async def namespace_logging_enabled(
     org: str,
     namespace: str,
@@ -1034,87 +933,6 @@ async def tombstone_thread(
 # The cursor is a wire format the other build of a rollout reads, so carrying the hash
 # too is a change under docs/architecture/rolling-upgrades.md, rule 4.
 TURN = "msg_id, cityHash64(content)"
-
-
-async def search_substring(
-    org: str,
-    namespaces: list[str],
-    agent: str,
-    query: str,
-    *,
-    scope: ReadFilters,
-    thread_id: str | None = None,
-    role: str | None = None,
-    run_id: str | None = None,
-    user_id: str | None = None,
-    saved_only: bool = False,
-    limit: int = 50,
-    reach: Reach,
-    ch: _CHClient | None = None,
-) -> list[MessageRow]:
-    """Case-insensitive substring search over loom.conversations in
-    `namespaces`, in one statement, inside the caller's `reach`.
-
-    The lexical fallback for conversation.search when the embedder is
-    unavailable. Ordering is `ts DESC` (recency-first); cosineDistance
-    is not relevant for substring matches.
-    """
-    ch = ch or _default_client()
-    params: dict[str, Any] = {
-        "org": org,
-        "nss": list(namespaces),
-        "q": query,
-        "limit": int(limit),
-    }
-    where = [
-        "org = {org:String}",
-        "namespace IN {nss:Array(String)}",
-        "positionCaseInsensitive(content, {q:String}) > 0",
-        "tombstoned_at IS NULL",
-        reach_sql(reach, params, time_column="ts"),
-    ]
-    # "*"/"-" spans every agent, as the vector search does.
-    if agent not in ("*", "-"):
-        where.append("agent = {agent:String}")
-        params["agent"] = agent
-    if thread_id:
-        where.append("thread_id = {thread_id:String}")
-        params["thread_id"] = thread_id
-    if role:
-        where.append("role = {role:String}")
-        params["role"] = role
-    if run_id is not None:
-        where.append("run_id = {run_id:String}")
-        params["run_id"] = run_id
-    if user_id is not None:
-        where.append("user_id = {user_id:String}")
-        params["user_id"] = user_id
-    where.extend(scope_where(scope, params))
-    if saved_only:
-        where.append("is_saved")
-
-    columns = """org, namespace, agent, thread_id, msg_id, role, content,
-               reasoning, user_id, run_id, metadata, tokens, ts"""
-    source = f"loom.conversations WHERE {' AND '.join(where)}"
-    if agent in ("*", "-"):
-        # Across agents a turn two agents logged comes back once, collapsed before the
-        # limit so the page holds `limit` turns, on the thread read's key (`TURN`) and as
-        # its first copy, the one a thread read shows.
-        source = f"""(
-            SELECT {columns} FROM {source}
-            ORDER BY ts ASC, agent ASC
-            LIMIT 1 BY namespace, thread_id, {TURN}
-        )"""
-    rows = await ch.query_all(
-        f"""
-        SELECT {columns}
-        FROM {source}
-        ORDER BY ts DESC
-        LIMIT {{limit:UInt32}}
-        """,
-        params=params,
-    )
-    return [_hydrate(r) for r in rows]
 
 
 async def list_thread(

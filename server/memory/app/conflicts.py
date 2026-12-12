@@ -5,7 +5,10 @@
 2. Canonical-normalize both texts; exact match → no-op restatement,
    return existing memory_id, no insert.
 3. Embeddings close, normalized forms differ → real conflict. Caller
-   inserts and flags both rows status='conflicted' + conflict_with.
+   inserts and flags both rows status='conflicted' + conflict_with. A peer
+   that reads undecided (`memory_stage`) is in no conflict and owes the
+   conflict resolver no judgement; merge, duplicate and a substitution's
+   refinement still read it.
 4. Pinned short-circuit: a non-pinned write conflicting with a pinned
    peer is rejected with 409 PINNED_CONFLICT — pinned is a write-time
    invariant, not a UI badge.
@@ -19,6 +22,7 @@ before any of this: it reads no peers and is always clear.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -37,6 +41,7 @@ from server.identity.domain.read_scope import (
     row_in_read_scope,
     scope_and,
 )
+from server.memory.domain import memory_stage
 from server.memory.domain.conflicts import (
     APPEND_ONLY_POLICY,
     ConflictPeer,
@@ -211,8 +216,8 @@ async def same_key_mark(
     same subject holds the row's key live: a shared key is not proof of one attribute,
     so the resolver judges the pair (as bulk writes do). Not under `newest_wins`, which
     retires the older row itself, nor `append_only`, nor for the anonymous user
-    (`keys_held_elsewhere`), nor for a definition, whose key is its identity. One query;
-    fail-open."""
+    (`keys_held_elsewhere`), nor for a definition, whose key is its identity, nor for an
+    undecided row, which disputes nothing. One query; fail-open."""
     from server.memory.app.key_supersession import keys_held_elsewhere
     from server.memory.store.conflict_resolver import OWED_MARK
 
@@ -221,6 +226,8 @@ async def same_key_mark(
         return mark
     if is_definition(memory_row):
         return None  # a definition's key is its identity: nothing to judge
+    if memory_stage.row_stage(memory_row) == "undecided":
+        return None  # an undecided row disputes nothing: nothing to judge
     try:
         ch = get_client()
         policy = policy or await namespace_conflict_policy(org, namespace, ch=ch)
@@ -298,7 +305,7 @@ async def nearest_peer_rows(
     in_scope = scope_and(scope, params) + not_renamed_key(params)
     k = _PEER_FIRST_K
     while True:
-        cand = await ch.query_all(_peer_candidates_sql(in_scope), params={**params, "k": k})
+        cand = await ch.query_all(_peer_candidates_sql(k, in_scope), params={**params, "k": k})
         inside = [c for c in cand if float(c["dist"]) <= float(params["max_dist"])]
         live: dict[tuple[str, str, str, str], dict[str, Any]] = {}
         if inside:
@@ -340,6 +347,9 @@ async def _peer_rows_joined(
         SELECT
             m.memory_id, m.memory_key, m.value, m.pinned,
             m.agent, m.user_id, m.session_id, m.run_id, m.valid_at,
+            """
+        + memory_stage.undecided_sql("m")
+        + """ AS undecided,
             """
         + "cosineDistance(e.embedding, {emb:Array(Float32)})"
         + """ AS dist
@@ -451,6 +461,7 @@ def _peer_of(r: dict[str, Any]) -> ConflictPeer:
         value=str(r.get("value") or ""),
         run_id=str(r.get("run_id") or "-"),
         valid_at=_as_datetime(r.get("valid_at")),
+        undecided=bool(r.get("undecided")),
     )
 
 
@@ -487,7 +498,12 @@ async def _substitution_verdict(
         policy = ""
     if policy != "newest_wins":
         return None
-    return substitution_result(subst, peers, new_valid_at=new_valid_at)
+    result = substitution_result(subst, peers, new_valid_at=new_valid_at)
+    if result.verdict != "conflict":
+        return result
+    # A conflict names no undecided peer; with none left, steps 3a and 3b decide.
+    disputed = [p for p in result.peers if not p.undecided]
+    return dataclasses.replace(result, peers=disputed) if disputed else None
 
 
 async def check_on_commit(
@@ -527,8 +543,9 @@ async def check_on_commit(
     blocks it, and so does a shared one (`user_id` '-'), unless the write restates
     its value under a namespace-wide token.
 
-    `new_valid_at`: the new row's validity date when the writer supplied one; it decides
-    which side of a templated substitution `newest_wins` retires.
+    `new_valid_at`: the new row's date (`conflict_date`: its `valid_at`, else a second
+    before the `valid_to` of a fact that ended with no start); it decides which side of
+    a templated substitution `newest_wins` retires.
 
     `candidate_rows`: the peers a caller already read (`peer_rows` under the Postgres
     authority), pinned arm included; the peer and pinned statements are skipped.
@@ -592,9 +609,11 @@ async def check_on_commit(
 
     all_peers, foreign = _split_by_writer_scope([_peer_of(r) for r in rows], scope)
     peers = [p for p in all_peers if p.similarity >= threshold]
+    # Merge, the pinned fence, substitution and duplicate read `peers`; a conflict and the
+    # resolver's mark read only the peers a write can dispute.
+    disputed = [p for p in all_peers if not p.undecided]
     if keyed:
-        verdict = "conflict" if peers else "clear"
-        return ConflictResult(verdict=verdict, peers=peers, review=bool(all_peers))
+        return _disputed_verdict(disputed, threshold)
     new_canonical = canonical(new_value)
     # A pinned row outside the writer's scope still blocks it. A restatement of it
     # contradicts nothing and is written, except under a token bounded to one user,
@@ -612,7 +631,7 @@ async def check_on_commit(
     )
     if not peers and foreign_blocker is None:
         # Peers below the threshold only ask the conflict resolver to look.
-        return ConflictResult(verdict="clear", peers=[], review=bool(all_peers))
+        return ConflictResult(verdict="clear", peers=[], review=bool(disputed))
 
     # Step 2 — canonical-form match → merge (return existing id, skip insert), unless
     # the write is run-scoped and the peer is not this run's: then the row is inserted
@@ -674,7 +693,17 @@ async def check_on_commit(
 
     # Step 3b — close-but-different (below duplicate_threshold but
     # above conflict threshold) → conflict, for the conflict resolver to judge.
-    return ConflictResult(verdict="conflict", peers=peers, review=True)
+    return _disputed_verdict(disputed, threshold)
+
+
+def _disputed_verdict(disputed: list[ConflictPeer], threshold: float) -> ConflictResult:
+    """`conflict` with the disputed peers at or above the threshold, else `clear`. Any
+    disputed peer in reach owes the conflict resolver a judgement. An undecided peer is
+    never disputed: an idea nobody decided is no rule to contradict, whoever wrote it."""
+    near = [p for p in disputed if p.similarity >= threshold]
+    return ConflictResult(
+        verdict="conflict" if near else "clear", peers=near, review=bool(disputed)
+    )
 
 
 async def namespace_conflict_policy(org: str, namespace: str, *, ch: Any) -> str:

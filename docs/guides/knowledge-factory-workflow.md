@@ -21,13 +21,15 @@ The run does not exercise the following, and its result lists each under `covera
 - the MCP transport, which `run --transport mcp` exercises with the stage `mcp_run`
   ([Over MCP](#over-mcp))
 - the seven extensions the [Coverage](#coverage) table names, none of which gates;
-  `run --stage stewardship` exercises the extension `stewardship`,
-  `run --stage skill` the extension `skills` and `run --stage required-suite` the
-  extension `required_suite`
+  `run --stage use-guidance` exercises the extension `use_guidance`,
+  `run --stage stewardship` the extension `stewardship`, `run --stage skill` the
+  extension `skills` and `run --stage required-suite` the extension `required_suite`
 - a namespace that requires independent review, which `run --stage review-policy`
   exercises with the criterion `review_policy`
 - a report from two collections, which `run --case two-source` exercises with the
   extension `audience`
+- a grant revoked between two runs, which `run --case two-source --stage revoked-access`
+  exercises with the criterion `revoked_access`
 - two definitions of one name that disagree, which `run --case dispute` exercises with
   the extension `disputes`
 
@@ -80,8 +82,8 @@ A case can take flags of its own, which `run --help` lists under it:
 it is a usage error.
 
 `run --stage NAME` adds an opt-in stage of the case after its own stages and may be
-repeated; `run --help` lists them under each case. The default case has `stewardship`,
-`skill`, `required-suite` and `review-policy`.
+repeated; `run --help` lists them under each case. The default case has
+`use-guidance`, `stewardship`, `skill`, `required-suite` and `review-policy`.
 [Opt-in stages](knowledge-factory-cases.md#opt-in-stages) gives their order and what
 each does.
 
@@ -139,6 +141,7 @@ Three things to know before running:
 | `run_2`          | reporter, reviewer | A new client, session and run on week 2's numbers: the first search result is the governed definition, the report passes, and `run.reliance` lists the copy the correction's promotion wrote                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `evidence`       | reporter           | `run.get` for both runs, the reflection, `memory.provenance`, which names the source document's address, the resolved report (`knowledge.reports.get`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `mcp_run`        | reporter, reviewer | Only with `--transport mcp`: the fresh run repeated in one MCP session, `run.reliance` for it, the first report filed again, and the reviewer's `knowledge.reports.list` ([Over MCP](#over-mcp))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `use-guidance`   | all three          | Only with `--stage use-guidance`: the curator's `memory.set` of a note, its `memory.verify` and the reviewer's, each with the hash of the row its sender read with `memory.get`, the reporter's `memory.search` and `search.query` of the note before and after each review, and both searches of the question, whose hits each carry use guidance ([Use guidance](knowledge-factory-cases.md#use-guidance))                                                                                                                                                                                                                                                                                                                                         |
 | `stewardship`    | all three          | Only with `--stage stewardship`: the curator's refused `stewardship.assign`, the reviewer's own, `stewardship.list`, a confirmed `stewardship.review` with the hash of the text read, `stewardship.get`, and the reporter's `memory.search` and `memory.get` of the definition ([Stewardship](knowledge-factory-cases.md#stewardship))                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `skill`          | all three          | Only with `--stage skill`: the curator's `skill.save` of a draft, its refused `skill.decide`, the reviewer's publish by the hash of the draft it read, the reporter's `context.pack`, a run that fetches the skill with a labelled `skill.get` and its `run.reliance`, the same for a second revision, and `skill.usage` ([Skill](knowledge-factory-cases.md#skill))                                                                                                                                                                                                                                                                                                                                                                                 |
 | `required-suite` | all three          | Only with `--stage required-suite`: the reviewer's `knowledge.suites.publish` of a required suite, the curator's `memory.set` of a proposal and of a second text over it, the reviewer's `memory.proposals`, `knowledge.suites.results` and `knowledge.suites.submit_results`, its four `memory.proposal_decide`, of which the last is admitted, and the reporter's `memory.get` and `memory.search` of the accepted note ([Required suite](knowledge-factory-cases.md#required-suite))                                                                                                                                                                                                                                                              |
@@ -195,11 +198,13 @@ So does a JSON-RPC error frame, after which the server may have acted: a write i
 sent again. Preflight asks the deployment for the stage's operations and fields beside
 the loop's, so a build without one ends the run `unavailable` before any write.
 
-Every case accepts the flag. A case without an MCP stage, such as `two-source`, records
-`transport: "mcp"` and sends nothing to `/mcp`. With the flag the case `dispute` reads
-its dispute and searches its name over MCP in three of its stages, and its `reach`
-lists the reporter's calls of those stages
-([A dispute](knowledge-factory-cases.md#a-dispute)).
+Every case accepts the flag. A run that has no stage over MCP, such as `two-source`
+without its opt-in stage, records `transport: "mcp"` and sends nothing to `/mcp`. With
+the flag the case `dispute` reads its dispute and searches its name over MCP in three
+of its stages ([A dispute](knowledge-factory-cases.md#a-dispute)), and the stage
+`revoked-access` of the case `two-source` repeats its two replies over MCP
+([A revoked grant over MCP](knowledge-factory-cases.md#a-revoked-grant-over-mcp)). The
+`reach` of each lists the reporter's calls of those stages.
 
 On each surface:
 
@@ -227,7 +232,7 @@ record with `run.get` over HTTP as the reporter.
 | A plan does not replace a revision its author did not read  | Enforced: an item names its target's `version` and `content_sha256`, and a close or an accept on a target that moved is refused ([change plans](../architecture/corrections.md#change-plans))                                                                                                                                                                                                                 | The plan's item names the revision the curator read                                                                                                                                     |
 | The approver of a definition is a person                    | Enforced for a plan: `knowledge.corrections.apply` answers 403 to a service account. Enforced where the namespace requires independent review: `memory.promote` answers 403 to a service account; not enforced elsewhere                                                                                                                                                                                      | Preflight requires a person's token for the reviewer, which also sends the first `memory.promote`                                                                                       |
 | The approver is not the author                              | Enforced for a plan: 403 with the reason `actor` to the caller who prepared it ([who accepts](../architecture/corrections.md#who-accepts)). Not enforced for `memory.promote`                                                                                                                                                                                                                                 | The curator prepares the plan and the reviewer accepts it; the result shows author and approver                                                                                         |
-| Deciding a proposal needs `admin` on the namespace          | Enforced: `memory.proposal_decide` answers 403 to a `writer`                                                                                                                                                                                                                                                                                                                                                  |                                                                                                                                                                                         |
+| A `writer` does not decide a proposal it did not capture    | Enforced: `memory.proposal_decide` answers 403 to a `writer` in a namespace that is not its own; where the namespace is its own (every namespace of a server without sign-in) it decides only the session memories it wrote, and any other key answers `not_writer`                                                                                                                                           | The curator's rejection decides nothing                                                                                                                                                 |
 | A person other than the proposer accepts a proposal         | Enforced by `memory.proposal_decide` ([proposals](../features/memory/writing.md#proposals))                                                                                                                                                                                                                                                                                                                   | The reviewer cannot accept a note it proposed: 200 with nothing decided                                                                                                                 |
 | A proposal is not served                                    | Enforced: a `proposed` row is in no search result                                                                                                                                                                                                                                                                                                                                                             | The same search returns the row once it is accepted                                                                                                                                     |
 | A `writer` cannot change an active team row without review  | Enforced for a writer who is not a person where the namespace's `review_policy` is `independent`: a write, a promotion, a conflict settlement, a guide save, a rollback, a restore and a consolidation ([the review rule](../features/memory/writing.md#the-review-rule)); not enforced otherwise                                                                                                             | `run --stage review-policy` turns the rule on and sends a service account's write of a new row and its write over the definition; a default run leaves the rule off: a limit, below     |
@@ -251,12 +256,14 @@ explains when a definition is governed and how a query matches its term.
 
 ## What the example checks
 
-1. Only an administrator publishes, and a `writer` cannot decide a proposal. The
-   curator's and the reporter's `knowledge.corrections.apply` and the curator's
-   `memory.proposal_decide` answer 403, and the published definition is unchanged after
-   them. The curator's decision is a rejection, which the role alone refuses: an
-   acceptance also needs a person. A refusal counts only as Loom's 403, which carries
-   the code `AUTH_INSUFFICIENT`. After publication `memory.get` names the reviewer as
+1. Only an administrator publishes, and a `writer` cannot decide a proposal it did not
+   capture. The curator's and the reporter's `knowledge.corrections.apply` answer 403,
+   the curator's `memory.proposal_decide` decides nothing, and the published definition
+   is unchanged after them. The curator's decision is a rejection, which an acceptance's
+   need for a person does not refuse: it answers 403, or, where the namespace is the
+   curator's own (every namespace of a server without sign-in), `not_writer` for its
+   key. A refusal counts only as Loom's 403, which carries the code
+   `AUTH_INSUFFICIENT`. After publication `memory.get` names the reviewer as
    the row's `actor`, `memory.lineage` names the reviewer as `promoted_by`, and the
    correction names the curator as `opened_by`. The row is `derived`: its
    `source_trace` is `correction:<correction_id>:definition`, its `source_resource_id`
@@ -480,29 +487,32 @@ means that it holds no count, not zero
 
 ## Coverage
 
-| Entry                                                                                                | Exercised by             | Needs                                                                                                                                                                 |
-| ---------------------------------------------------------------------------------------------------- | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `run_1`, `report`, `investigation`, `review`, `publication`, `run_2`, `evidence`, `control_question` | `--case correction`      |                                                                                                                                                                       |
-| `revision_receipts`, `repeated_report`, `curation_pass`, `interrupted_pass_retry`                    | `--case correction`      |                                                                                                                                                                       |
-| `stale_source_refusal`, `duplicate_publication_guard`                                                | `--case correction`      |                                                                                                                                                                       |
-| `real_agent_run`                                                                                     | nothing yet              | `agent_runner`: an agent runner; does not gate                                                                                                                        |
-| `mcp_path`                                                                                           | `--transport mcp`        | does not gate                                                                                                                                                         |
-| `review_policy`                                                                                      | `--stage review-policy`  | does not gate                                                                                                                                                         |
-| `skills`                                                                                             | `--stage skill`          | does not gate                                                                                                                                                         |
-| `stewardship`                                                                                        | `--stage stewardship`    | does not gate                                                                                                                                                         |
-| `source_schema_check`                                                                                | nothing yet              | `registered_database_source`: a check of data-access guidance against a registered database source ([schema checks](../architecture/schema-checks.md)); does not gate |
-| `required_suite`                                                                                     | `--stage required-suite` | does not gate                                                                                                                                                         |
-| `two_source_report`, `audience`                                                                      | `--case two-source`      | does not gate                                                                                                                                                         |
-| `disputes`                                                                                           | `--case dispute`         | does not gate                                                                                                                                                         |
-| `use_guidance`                                                                                       | nothing yet              | `use_guidance_stage`: a stage that reads the [use guidance](../features/memory/history-and-provenance.md#using-retrieved-guidance) of served items; does not gate     |
+| Entry                                                                                                | Exercised by                               | Needs                                                                                                                                                                 |
+| ---------------------------------------------------------------------------------------------------- | ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `run_1`, `report`, `investigation`, `review`, `publication`, `run_2`, `evidence`, `control_question` | `--case correction`                        |                                                                                                                                                                       |
+| `revision_receipts`, `repeated_report`, `curation_pass`, `interrupted_pass_retry`                    | `--case correction`                        |                                                                                                                                                                       |
+| `stale_source_refusal`, `duplicate_publication_guard`                                                | `--case correction`                        |                                                                                                                                                                       |
+| `real_agent_run`                                                                                     | nothing yet                                | `agent_runner`: an agent runner; does not gate                                                                                                                        |
+| `mcp_path`                                                                                           | `--transport mcp`                          | does not gate                                                                                                                                                         |
+| `review_policy`                                                                                      | `--stage review-policy`                    | does not gate                                                                                                                                                         |
+| `revoked_access`                                                                                     | `--case two-source --stage revoked-access` | does not gate                                                                                                                                                         |
+| `skills`                                                                                             | `--stage skill`                            | does not gate                                                                                                                                                         |
+| `stewardship`                                                                                        | `--stage stewardship`                      | does not gate                                                                                                                                                         |
+| `source_schema_check`                                                                                | nothing yet                                | `registered_database_source`: a check of data-access guidance against a registered database source ([schema checks](../architecture/schema-checks.md)); does not gate |
+| `required_suite`                                                                                     | `--stage required-suite`                   | does not gate                                                                                                                                                         |
+| `two_source_report`, `audience`                                                                      | `--case two-source`                        | does not gate                                                                                                                                                         |
+| `disputes`                                                                                           | `--case dispute`                           | does not gate                                                                                                                                                         |
+| `use_guidance`                                                                                       | `--stage use-guidance`                     | does not gate                                                                                                                                                         |
 
 An entry reads exercised in a run that ran its checks. In any other run its `needs`
 names the flag that runs it, such as `--case correction` in a run of another case and
-`--transport mcp`, `--stage stewardship`, `--stage skill`, `--stage required-suite` or
-`--stage review-policy` in a default run without it, or the word for what is not built,
-the first word of the table's `Needs` cell. The example does not register a database
-source, so `source_schema_check` names one. Only the entries of the case `correction`
-gate `qualified`.
+`--transport mcp`, `--stage use-guidance`, `--stage stewardship`, `--stage skill`,
+`--stage required-suite` or `--stage review-policy` in a default run without it, or the
+word for what is not built, the first word of the table's `Needs` cell. An opt-in stage
+of another case is named with its case, as `--case two-source --stage revoked-access`,
+and its entry lists under `transports` the transports its checks were made on. The
+example does not register a database source, so `source_schema_check` names one. Only
+the entries of the case `correction` gate `qualified`.
 
 `curation_pass` is the investigation as a recorded correction, and
 `interrupted_pass_retry` the open of the same inputs by a new client after the
@@ -515,6 +525,13 @@ third collection that adds nothing. `audience` is a reply whose audience changes
 ([audience-scoped retrieval](audience-scoped-retrieval.md)): the same reader gets
 another reply when the audience holds the third collection. The
 [two-source case](knowledge-factory-cases.md#two-sources) runs both.
+
+`revoked_access` is a reader whose grant on one collection is revoked between two runs:
+its next answer equals the answer of a reader who never held the grant, and its new run
+holds no receipt under that collection. The opt-in stage
+[`revoked-access`](knowledge-factory-cases.md#a-revoked-grant) of the two-source case
+runs it, and with `--transport mcp` shows the same over MCP: its `transports` then
+names `mcp` beside `http`.
 
 `stewardship` is a steward and a dated review of the corrected definition
 ([stewardship](../features/memory/history-and-provenance.md#stewardship)). The opt-in
@@ -537,6 +554,12 @@ and is admitted once the exact text has a passing result. The opt-in stage
 write of a new shared row is stored as a proposal, its write over the published
 definition is refused, and a person's write is stored as before. The opt-in stage
 [`review-policy`](knowledge-factory-cases.md#review-policy) runs it.
+
+`use_guidance` is the
+[use guidance](../features/memory/history-and-provenance.md#using-retrieved-guidance)
+on what a search serves: every hit of the reader's two searches carries a step with its
+reasons, and a note reads as a lead until a person has reviewed it. The opt-in stage
+[`use-guidance`](knowledge-factory-cases.md#use-guidance) runs it.
 
 `disputes` is a name that two definitions hold with different texts
 ([definitions that differ](../concepts/identities-and-namespaces.md#definitions-that-differ)):
@@ -717,7 +740,7 @@ On each surface:
   A reviewer signed in through an identity provider, and a token pinned to one user,
   are not covered by the example's tests.
 - **Preview ops.** The example calls these ops that the [status page](../reference/status.md) lists as preview:
-  - marked `experimental`: `memory.definitions.list`, `memory.promote`, `memory.lineage`, `memory.history`, `memory.proposals`, `memory.proposal_decide`, `knowledge.upsert`, `knowledge.reports.submit`, `knowledge.reports.get`, `knowledge.reports.update`, `knowledge.reports.list`, `knowledge.corrections.open`, `knowledge.corrections.checkpoint`, `knowledge.corrections.close`, `knowledge.corrections.get`, `knowledge.corrections.list`, `knowledge.corrections.cancel`, `knowledge.corrections.apply`, `run.reliance`, `run.grade`, `search.query`, `audit.list`, `erasure.status`, `erasure.list`, in the case `two-source` `collection.create`, `collection.list`, `collection.delete`, in the case `dispute` `memory.definitions.disputes`, with `--stage stewardship` `stewardship.assign`, `stewardship.list`, `stewardship.review`, `stewardship.get`, with `--stage skill` `skill.save`, `skill.get`, `skill.decide`, `skill.usage`, and with `--stage required-suite` `knowledge.suites.publish`, `knowledge.suites.submit_results`, `knowledge.suites.results`
+  - marked `experimental`: `memory.definitions.list`, `memory.promote`, `memory.lineage`, `memory.history`, `memory.proposals`, `memory.proposal_decide`, `knowledge.upsert`, `knowledge.reports.submit`, `knowledge.reports.get`, `knowledge.reports.update`, `knowledge.reports.list`, `knowledge.corrections.open`, `knowledge.corrections.checkpoint`, `knowledge.corrections.close`, `knowledge.corrections.get`, `knowledge.corrections.list`, `knowledge.corrections.cancel`, `knowledge.corrections.apply`, `run.reliance`, `run.grade`, `search.query`, `audit.list`, `erasure.status`, `erasure.list`, in the case `two-source` `collection.create`, `collection.list`, `collection.delete` and, for its stage `revoked-access`, `grants.revoke`, in the case `dispute` `memory.definitions.disputes`, with `--stage stewardship` `stewardship.assign`, `stewardship.list`, `stewardship.review`, `stewardship.get`, with `--stage skill` `skill.save`, `skill.get`, `skill.decide`, `skill.usage`, and with `--stage required-suite` `knowledge.suites.publish`, `knowledge.suites.submit_results`, `knowledge.suites.results`
 
 ## Related
 

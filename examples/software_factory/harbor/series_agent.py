@@ -45,8 +45,8 @@ FIRST_STREAM = "claude-code.txt"
 # Carries a correction's text into the container, as Harbor passes the task
 # instruction: in the environment, never on the command line.
 CORRECTION_VARIABLE = "LOOM_SERIES_CORRECTION"
-# The Loom arms' image copies the project guidance to the workspace root after the
-# repository. It is the harness's file, so the diff the conventions read leaves it out.
+# A CLAUDE.md the harness writes into the workspace (no study image carries one now)
+# is not the agent's change, so the diff the conventions read leaves it out.
 DIFF_PATHSPEC = "-- . ':(exclude)CLAUDE.md'"
 # The plugin's detached senders hold one of these job files until their last send.
 DRAIN_COMMAND = (
@@ -62,6 +62,12 @@ class SeriesOptions(ClaudeCodeOptions):
     task_index: int = Field(ge=1, description="The task's position in the series, from 1.")
     plugin: bool = Field(
         default=False, description="Load the Loom plugin into every process (the Loom arms)."
+    )
+    correction_rounds: int = Field(
+        default=CORRECTION_ROUNDS,
+        ge=0,
+        le=CORRECTION_ROUNDS,
+        description="Correction turns at most; qualification sends none.",
     )
 
 
@@ -125,7 +131,7 @@ class SeriesClaudeCode(ClaudeCode):
         self.receipt["session_ids"].append(session_id)
         await self._check_result(environment, FIRST_STREAM)
         diff = await self._diff(environment, base_commit)
-        for round_ in range(1, CORRECTION_ROUNDS + 1):
+        for round_ in range(1, self.options.correction_rounds + 1):
             violations = self._violations(diff)
             self.record_round(round_, violations, diff)
             if not violations:

@@ -278,6 +278,7 @@ These prove the scorers, not Loom. They exit non-zero when a self-check fails.
 | `make bench-capture-precision`            | `capture_precision.py`, three repeats, real LLM provider             | `/tmp/loom_capture_precision_<ts>.csv` (one row per item per repeat); the rates on stdout            | a threshold or `must_pass` miss                  |
 | `make bench-quick`                        | `longmemeval.py --limit 30 --shuffle --answer-judge --concurrency 1` | `/tmp/bench_quick_<ts>.csv`; per-category recall@30 and judged accuracy on stdout                    | a harness fails                                  |
 | `make bench-quick LIMIT=100`              | a tighter interval                                                   | as above                                                                                             |                                                  |
+| `bench/web_cpu_per_op.py`                 | each op's main-thread CPU, then a mix at 1, 2 and 4 processes        | a JSON report on stdout and in `--out`                                                               | a p99 over its budget, or an exponent under 0.95 |
 
 A direct `quality.py` run does not gate (`--min-recall` defaults to 0); the Makefile sets
 the floor.
@@ -335,7 +336,106 @@ $SSF verify --state m1.json
 6. The recall gate: `$SSF recall m1-queries-default.csv p-queries-default.csv` exits 1
    when recall, MRR or rank@1 falls, or when either run has an errored query.
    `replay_only.json` holds the queries with no served answer, so it is never scored.
-7. `$SSF erase --state` each copy.
+7. Mode parity, for a change to either authority's branch of the search path or to the
+   Postgres authority's publication, and for a release candidate: on the change's build,
+   seed copy `ch` on a ClickHouse-authority server and copy `pg` on a Postgres-authority
+   server, make the same runs, and check that each command exits 0 for every file and
+   parameter set:
+
+   ```bash
+   $SSF compare ch-X.csv pg-X.csv --only-stable stable-X.json
+   $SSF recall ch-queries-default.csv pg-queries-default.csv
+   $SSF recall pg-queries-default.csv ch-queries-default.csv
+   ```
+
+   ClickHouse ranks under both authorities, so the lists are the same. Both servers run with
+   `LOOM_BACKGROUND_WORKERS=off`; a 2 GiB ClickHouse then holds the fixture.
+
+8. `$SSF erase --state` each copy.
+
+### Stalling the providers
+
+A change to a provider-bound path (a provider call's bound, the fallback after it, a
+provider client, or a leg that calls a provider) checks the degraded-answer contract with
+`bench/provider_stall.py` under each storage authority, and so does a release candidate. The
+harness serves a stub LLM, embedder and rerank endpoint, and has each call stall or fail on
+command. Through each one, the server must stop waiting on the call at its bound, name the
+dropped leg in `degraded` and serve the list the same request serves with that leg answering
+nothing; an op that cannot answer refuses with a 5xx whose `category` is `dependency` and
+writes nothing. The stub times each stalled call until the server hangs up, so the wait it
+checks is the call's, whatever else the request spends. No provider is paid.
+
+Start the server with auth off on stores of its own, pointing at the stub's port:
+
+```bash
+export LOOM_AUTH_REQUIRED=false LOOM_BACKGROUND_WORKERS=off LOOM_ADAPTIVE_THRESHOLDS=false
+export LOOM_MEMORY_ASK_RECENCY_WEIGHT=0
+export LOOM_LLM_PROVIDER=local LOOM_LOCAL_LLM_BASE_URL=http://127.0.0.1:17998/v1
+export LOOM_LLM_MODEL=stub
+export LOOM_EMBEDDING_PROVIDER=compatible LOOM_EMBEDDING_BASE_URL=http://127.0.0.1:17998/v1
+export LOOM_EMBEDDING_MODEL=stub-trigram LOOM_EMBEDDING_DIM=1024 LOOM_EMBEDDING_API_KEY=stub
+export LOOM_RERANK_ENDPOINTS_JSON='{"stub": "http://127.0.0.1:17998/rerank"}'
+export LOOM_BUILD_COMMIT=$(git rev-parse --short HEAD)
+```
+
+```bash
+PS="env PYTHONPATH=$PWD .venv/bin/python bench/provider_stall.py"
+$PS run --base-url http://127.0.0.1:7790 --port 17998 --out stall-ch.json
+# the same against a server with LOOM_STORAGE_AUTHORITY=postgres
+$PS run --base-url http://127.0.0.1:7790 --port 17998 --out stall-pg.json
+$PS compare stall-ch.json stall-pg.json
+```
+
+`run` writes its corpus into a fresh org and exits 1 when a row does not hold, apart from
+the known gaps below. A request the store refuses (503 `BACKEND_UNAVAILABLE`) is resent, at
+most twice. `run` refuses a server whose `/v1/health` reports the fake embedder, an LLM
+provider other than `local`, adaptive thresholds on or no `build_commit`, and names the
+setting to fix. Gates calibrated on the stub's vectors mark distinct corpus facts as
+duplicates, and a calibration probe is an embed that a row could stall. `run` also refuses a
+`--stall-s` (30 s) that does not pass every selected row's bound plus `--slack-s` (1 s, what
+a wait may pass its bound by): the stub would fail the call before the server's bound ran
+out. `compare` refuses two runs of one authority or of two builds, and exits 1 when the two
+authorities served a different list for any request. The ask's recency rerank is off: it
+ranks rows by the second each was written, which differs from run to run. The bounds are the
+catalog defaults; the knowledge read's query embed has none, so its row holds it to the
+search's:
+
+| Call                                        | Bound             | Op          | The answer                                                              |
+| ------------------------------------------- | ----------------- | ----------- | ----------------------------------------------------------------------- |
+| HyDE, stalled                               | 6 s               | search      | `memory.search: hyde_dropped`; the list of `hyde=false`                 |
+| Query triples, `search_mode=graph`, stalled | 3 s               | search, ask | `llm: query_entities_dropped`; the list with no triples                 |
+| Verb synonyms, stalled                      | 3 s               | search      | `llm: verb_synonyms_dropped`; the list with the verb alone              |
+| Intent call on a count question, stalled    | 6 s               | search      | `llm: derived_intent_dropped`; the list with no aggregate               |
+| Judge, `recipe=quality`, stalled            | 6 s               | search      | `llm: judge_skipped`; the list when the judge says answered             |
+| Every LLM call, `recipe=quality`, stalled   | 6 s               | search      | HyDE spends the wait, the budget refuses the judge: `hyde_dropped`      |
+| Side embeds of a set question, stalled      | 2.5 s a try, two  | search, ask | `embedder: sub_query_dropped`; the list when the phrases find nothing   |
+| Named rerank, stalled                       | 8 s               | search      | `rerank: input_order_kept`; the list of a reranker that keeps the order |
+| Query embed, stalled                        | 2.5 s a try, two  | search, ask | 503 `EMBED_TIMEOUT`                                                     |
+| Knowledge read's query embed, stalled       | 2.5 s a try, two  | ask         | `memory.ask: knowledge_dropped`; the list when the read finds nothing   |
+| Synthesis, failing                          | four tries        | ask         | 5xx of category `dependency`                                            |
+| Embedder, failing or stalled                | 20 s a try, three | set         | 5xx of category `dependency`, and no row                                |
+
+The every-LLM-call row fails when any call other than HyDE's is stalled too: the waits would
+add up past the budget. Under `memory.ask`, the knowledge read embeds the question first and
+the memory search's two tries both wait on that one call, so `ask_query_embed` allows that
+call 5 s. Sent with its `observation_date`, a question with a date word ("yesterday") is
+embedded by the memory search with the date resolved, so only the knowledge read waits on
+the stalled call, and `ask_knowledge_embed` allows each of its tries 2.5 s. The synthesis
+call has no bound below the LLM client's request timeout, so the harness fails it at once
+instead of stalling it. The judge runs only while the search's wall budget affords its
+round: on a host slow enough to spend that budget, its row reports the call as never
+reached.
+
+Four rows fail on the server as it is, on two known gaps. A provider failure on a set or on
+an ask's synthesis reaches the transport as an unhandled exception and answers 500
+`INTERNAL_ERROR`, which is also the answer to a crash, so the three refused rows fail until
+the server names the failure as its dependency's. The knowledge read's query embed has no
+bound of its own and waits the embedding client's 20 s a try over three tries, so
+`ask_knowledge_embed` fails until that embed is bounded like the search's. Each of these
+rows names its gap and the problem the gap leaves, and reports `gap` instead of `FAIL` while
+that problem is the only one it has, so `run` exits 0 while every other row holds. Any other
+problem on a gap row fails the run, and so does a gap row that holds: the change that closes
+the gap drops the row's `gap` and this paragraph's account of it.
 
 ### Sweeps and A/B
 
@@ -725,6 +825,69 @@ make bench OP=memory.search C=5 D=60                  # point --namespace at one
 the rows. `scripts/ops/benchmark.py` records the base URL, build commit, schema version
 and assigned traffic class; exit 0 means at least one call succeeded.
 
+### Web CPU a call
+
+A web process's main thread runs its event loop, so the CPU one call takes there sets how
+many processes a deployment needs and how long that call holds the loop from the others.
+`bench/web_cpu_per_op.py` is the release check of that CPU, a step of [cutting the
+release](../development/release-process.md#cutting-the-release): run it on the release's
+build, once on ClickHouse alone and once under the Postgres authority. It starts this
+checkout's web tier itself (`scripts/serve.sh` with background workers off, on `--port`) and
+one process that runs the background workers on the next port, each labelled
+`bench:web-cpu:<port>`, against the stores the environment names, so export the server's
+environment first, with the fake providers. A single Postgres of your own has no synchronous
+standby, so the second run sets `LOOM_PG_DURABILITY=local`:
+
+```bash
+export LOOM_EMBEDDING_MODEL=fake-ngram-3072 LOOM_EMBEDDING_DIM=3072 LOOM_LLM_PROVIDER=fake
+PYTHONPATH=$PWD .venv/bin/python bench/web_cpu_per_op.py --out /tmp/web_cpu.json
+LOOM_STORAGE_AUTHORITY=postgres LOOM_PG_DSN=postgresql://... LOOM_PG_DURABILITY=local \
+  PYTHONPATH=$PWD .venv/bin/python bench/web_cpu_per_op.py --out /tmp/web_cpu_pg.json
+```
+
+Before the first stage it refuses a port where something already listens, and it waits until
+each web process has answered `/v1/health` as ready. At one web process it sends 300 calls
+(`--calls`) of each op one at a time. A call's main-thread CPU is the time the process's
+main thread ran from that call's send to the next one's
+(`/proc/<pid>/task/<pid>/schedstat`), less the thread's idle rate; the last call's window
+closes a second after its answer. The p99 of each op must stay inside its budget:
+
+| Call                            | Main-thread CPU p99 |
+| ------------------------------- | ------------------- |
+| `memory.search`                 | 50 ms               |
+| `memory.get` of a stored key    | 12 ms               |
+| `memory.set` of a new key       | 60 ms               |
+| `memory.set` that revises a key | 60 ms               |
+
+Then it sends a mix at 1, 2 and 4 web processes: get 0.4, search 0.4 and set 0.2, 0.6 of the
+sets on a new key, dealt from shuffled decks of 25 in those exact shares. Each count sends
+whole decks, open loop at 9 requests a second a process (`--rate`), which holds a process
+about a third busy, for about 30 seconds (`--seconds`; 11 decks a process at the defaults),
+so its ops hold the exact shares and its CPU a request does not move with which ones came
+up. It reads the web processes' CPU a request (utime+stime from `/proc/<pid>/stat`, less
+their idle rate). A count's capacity is its processes over its CPU a request, and the CPU
+exponent, the least-squares slope of ln(capacity) over ln(processes), must be at least 0.95:
+processes that add to each other's CPU a request, contending for something they share, pull
+it below 1. The exponent reads CPU, not answers a second, so neither the stores' latency nor
+the run's length moves it. A wait that uses no CPU, such as one on a lock the processes
+share, does not move it either, and the check does not judge such a wait. It shows in the
+mix's latency p50 and p99 at each count, which the report holds unjudged: they also move
+with the stores' latency at four times the rate and with the host's load.
+
+It exits 1 when a p99 passes its budget or the CPU exponent is below 0.95, and 2 when a
+server did not start or a measured call was not answered 200, since a rate-limited or failed
+call makes the run no verdict. Arguments that would measure nothing, or round to no whole
+deck a process, are refused with 2. The verdict reads the figures before the JSON report
+rounds them to four places, as the failure lines print them. The report also holds the
+storage authority, embedder and LLM provider the servers name on `/v1/health`, CPU a call
+over all the web processes, each op's latency, answers a second at each count, the build
+commit and the host's 1-minute load at the end of each measure. Set aside a measure whose
+load reached the host's cores: it measures the host. The run writes into fresh
+`cpu-<run>-<n>` namespaces of `--org` and leaves the rows, so point it at stores of your
+own. With `LOOM_AUTH_REQUIRED=true`, `--token` (default `LOOM_API_KEY`) must be a writer on
+`--org`'s namespaces, minted without `--traffic-class bench`: the bench class's half-size
+rate buckets refuse the mix sooner.
+
 ### Source worker copy capacity
 
 The `MCP source worker copy capacity` workflow
@@ -856,6 +1019,70 @@ pass after which the faults went on in `faults_on_after_pass`.
 The driver exits 1 only for a harness error, which `harness_errors` names; the figures
 never fail the run. Its unit tests are in `tests/unit/test_bench_source_worker_copies.py`.
 The committed runs are in [results](./results.md#source-worker-copies).
+
+### The corrections study (Harbor)
+
+The study spends real provider money and runs for days, so each paid stage needs the
+owner's yes; its numbers are internal and never go to [results](./results.md). The host
+needs Docker and the Harbor launcher's setup
+([example](../../examples/software_factory/README.md)). The study needs a profile with a
+conventions file. Only flask has one
+([its conventions](../../examples/software_factory/evals/flask/README.md#conventions));
+`corrections plan` and the launch refuse any other profile before Docker with
+`launch: evals/<eval>/conventions.json not found; the corrections study needs a
+profile with conventions (flask has one)`. The corrections decision rows
+need two repositories. Until a second profile exists the study is descriptive: it
+informs no default, and `corrections report` prints `single repository: descriptive
+only; a second repository profile is needed before any decision row` in place of the
+decision rows.
+
+1. Print the pilot's attempts and spend. With the suite lock's pinned dataset, the plan
+   also reads the reference patches and prints each convention's applicable tasks and
+   the exact qualification attempts; it refuses a replacement pair they cannot test:
+
+   ```bash
+   curl -L -o tasks.parquet https://huggingface.co/datasets/princeton-nlp/SWE-bench/resolve/e48e2bd1e9fecd5bbd641e9414ac59da9f2e69f6/data/test-00000-of-00001.parquet
+   PYTHONPATH=$PWD .venv/bin/python -m examples.software_factory.harbor.corrections plan \
+     --eval flask --repeats 1 --max-spend-usd 300 --dataset tasks.parquet
+   ```
+
+2. Run qualification and one series per arm. Qualification prints each dropped
+   convention with its reason and `replacement pairs qualified: <n>`. Every flask
+   convention is in a pair, so for flask n = 0 means nothing qualified and the launch
+   stops at qualify with `qualify: no convention qualified`. The launch prints the
+   failure rate per arm and the relaunch command:
+
+   ```bash
+   ANTHROPIC_API_KEY=… python3 -m examples.software_factory run --eval flask \
+     --study corrections --repeats 1 --max-spend-usd 300 --output ./corr-flask-1
+   ```
+
+3. Run the relaunch it printed. After a pilot failure rate of 3% it asks for 6
+   repeats, and the cap is the five remaining repeats at the high figure:
+
+   ```bash
+   python3 -m examples.software_factory run --eval flask --study corrections \
+     --repeats 6 --repeats-from 1 --qualified-from ./corr-flask-1 \
+     --max-spend-usd 580 --output ./corr-flask-1-r1
+   ```
+
+4. A second repository needs its own profile with a `conventions.json`; until one
+   exists, skip this step. With one, steps 1–3 for it run as a second launch beside
+   flask's.
+5. Print the verdicts per Loom arm (with a second repository, list its outputs too and
+   the decision rows print), and one metric's table:
+
+   ```bash
+   PYTHONPATH=$PWD .venv/bin/python -m examples.software_factory.harbor.corrections \
+     report ./corr-flask-1 ./corr-flask-1-r1
+   cat ./corr-flask-*/ledger.jsonl > all.jsonl
+   PYTHONPATH=$PWD .venv/bin/python bench/session_ab.py all.jsonl \
+     --metric repeat_corrections --baseline no-loom
+   ```
+
+A stop keeps whole finished repeats only and prints the relaunch command; a corrections
+launch never resumes. The [Harbor report guide](../../examples/software_factory/harbor/README.md#corrections-study)
+describes the ledger, the failures and what a stop keeps.
 
 ### Everything else
 
@@ -1006,7 +1233,8 @@ skips paths with a `datasets` segment.
 | `bench/fixtures/agent_command/`                                                  | 1 request, 1 reply                                                              | `tests/unit/test_bench_agent_command.py`                                | Hand-written samples of the [agent command contract](#run-an-agent-as-a-command); made-up names           |
 | `bench/fixtures/coding_agent_qa.json`                                            | 13 lessons, 16 questions                                                        | `coding_agent_qa.py`                                                    | Generic coding lessons                                                                                    |
 | `bench/fixtures/dialogue_consistency_smoke.json`                                 | 7 dialogues                                                                     | `dialogue_consistency.py --dataset smoke`                               | Synthetic; a lost fact shows as a contradiction                                                           |
-| `bench/fixtures/op_planning_tasks.jsonl`                                         | 42 tasks (retired ones in `op_planning_tasks_retired.jsonl`)                    | `op_planning.py`                                                        | Hand-written tasks with a gold plan and store assertions                                                  |
+| `bench/fixtures/op_planning_tasks.jsonl`                                         | 50 tasks, 8 about earlier work (retired: `op_planning_tasks_retired.jsonl`)     | `op_planning.py`                                                        | Hand-written tasks with a gold plan and store assertions                                                  |
+| `bench/fixtures/claude_code_request.json`                                        | 1 Claude Code session (4 requests, hooks' calls, environment), a hook preview   | `raw_sessions.py` (shipped arms), `test_bench_agent_arms.py`            | Recorded by `record_claude_code_request.py`; Claude Code's own prompt as sizes                            |
 | `bench/fixtures/code_intel_qa.jsonl`                                             | 60 questions: 10 `symbol_def`, 4 `callers`, 36 `conceptual`, 10 `abstain_probe` | `code_intel_qa.py`, `make bench-code-intel`, `acceptance/code_agent.py` | Over the ClickHouse repository; structural gold grep-verified, conceptual gold checked on an index        |
 | `bench/fixtures/code_intel_qa_multilang.jsonl`                                   | 27 questions                                                                    | `code_intel_qa.py --dataset …`                                          | Python / shell / SQL / CI lanes over ClickHouse's `tests/` and `ci/`                                      |
 | `bench/fixtures/code_intel_qa_sqlsh.jsonl`                                       | 45 questions (mostly `test_set`)                                                | `code_intel_qa.py --dataset …`                                          | SQL and shell test lanes                                                                                  |

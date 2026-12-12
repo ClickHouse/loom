@@ -259,20 +259,23 @@ error as it came back. A shared credential is typed into a password field, sent 
 request and never shown again; changing the kind or the account clears it, so it only
 goes to the store it was typed for.
 
-A worker source's row menu holds up to five items, by the source's kind and the caller.
+A worker source's row menu holds up to six items, by the source's kind and the caller.
 The server authorizes each call, and a refusal is shown as it came back:
 
-| Worker source                         | Caller                                               | Items                                                                                           |
-| ------------------------------------- | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| A source worker's registration        | Its owner with the writer role, or a namespace admin | Pause or Resume, Sync now unless the registration is `live`, Retire                             |
-| A source assigned to a worker subject | The subject that assigned it                         | Pause with the writer role or Resume with the admin role, Sync now with the writer role, Retire |
-| A source assigned to a worker subject | Any other writer of the namespace                    | Sync now                                                                                        |
-| A source assigned to a worker subject | A platform admin                                     | Retire                                                                                          |
+| Worker source                         | Caller                                               | Items                                                                                                                                |
+| ------------------------------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| A source worker's registration        | Its owner with the writer role, or a namespace admin | Pause or Resume, Sync now unless the registration is `live`, Retire                                                                  |
+| A source assigned to a worker subject | The subject that assigned it                         | Edit assignment with the admin role, Pause with the writer role or Resume with the admin role, Sync now with the writer role, Retire |
+| A source assigned to a worker subject | Any other writer of the namespace                    | Sync now                                                                                                                             |
+| A source assigned to a worker subject | A platform admin                                     | Retire                                                                                                                               |
 
 The owner of a source worker's registration, with the writer role, also gets **Edit
 selection**, first in the menu, when the list entry carries `worker.source_id`
 ([changing a source worker's selection](#changing-a-source-workers-selection)). A
 namespace admin who is not the owner does not: the server answers that preview `denied`.
+**Edit assignment** is first in the menu of the subject that assigned a source
+([a source assigned to a worker subject](#a-source-assigned-to-a-worker-subject)), and
+the list stops offering it once a review finds that the server knows no preview.
 
 Anyone else gets no menu, and a place that takes no new source offers Retire alone.
 Pause, Resume and a registration's Sync now show only when the list entry carries
@@ -837,6 +840,31 @@ likes; a changed `generation`, `profile_digest`, `selection`, item list,
 `max_documents` (2,000 by default, at most `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS`) or
 `paused` writes one version of the same source.
 
+`--dry-run` previews the assignment and writes nothing
+(`knowledge.source.worker_assign_preview`, experimental, with the same input):
+
+```bash
+loom knowledge source assign --dry-run --namespace fleet-scout --name notes \
+  --worker-subject sa:fleet:scout --reader pages --ref notes-1 --generation 1 \
+  --profile-digest <64 hex digits> --selection selected --item page-1 --item page-2
+```
+
+```text
+Would create source notes.
+Read by: every reader of the namespace.
+A copy is stored.
+Later matches are not included: only the items named are read.
+Items named: 2.
+Nothing was written.
+```
+
+The preview makes every check the assignment makes and answers the same refusal.
+Otherwise it answers `created` and `changed` as the assignment would, the `access_rule`
+the source would then show, `stores_copy`, `includes_later_matches` and `item_count`.
+It holds nothing between the two calls, so the assignment checks again. Against a
+server that does not know the operation the command prints "This server cannot preview;
+nothing was written." and exits 2.
+
 - An agent's source lives only in that agent's own namespace, and a source of any
   other worker subject only in a shared namespace; every reader of the namespace reads
   its copies (`access_rule` answers `collection_wide`). Any other pairing answers
@@ -861,7 +889,7 @@ subject that assigned it), its `sync` and its `uri_prefix`
 ([the start of its copies' addresses](#searching-one-source-and-reading-a-copy-by-its-id)).
 The dashboard lists it with "Synced by",
 "Managed by" and its status, and offers a writer of the namespace Sync now, the subject
-that assigned it Pause or Resume and Retire, and a platform admin Retire
+that assigned it Edit assignment, Pause or Resume and Retire, and a platform admin Retire
 ([a worker source's row menu](#document-sources)). `knowledge.source.sync_now` records a
 request, and the worker subject's next turn runs at once. The subject that assigned the
 source pauses and resumes it with `knowledge.source.update` (`paused`), and every reader
@@ -880,8 +908,31 @@ are deleted at the second; a source that holds no copy answers "Nothing is store
 this source." `--resume` answers "Stored copies are kept."; it needs the admin role on
 the namespace, as assigning the source does, where a pause needs writer. A paused source
 refuses `sync_now` with `SOURCE_PAUSED` (409), and the command prints the command that
-resumes it. The other source operations, and `update` with any other change, refuse the
-source with `SOURCE_WORKER_OWNED`. The design is in
+resumes it.
+
+Only the subject that assigned a source changes its assignment, by sending all of it
+again from the API, the CLI or the dashboard. On the dashboard that subject, with the
+admin role on the namespace, opens **Edit assignment** in the source's row menu. The
+dialog reads the assignment as `inspect` answers it to that subject, says who syncs the
+source and how its items are read, and edits two things: the document ids, one a line
+(for a `listed` source, its one container), and the document limit. An id is sent as
+typed, and a list the server would refuse whole is named under the field: no id, more
+than 1,000, a repeated id, an id over 2,048 bytes or one that holds a control
+character. **Review** sends the assignment to the preview and shows who will read the
+copies, whether a copy is stored, whether documents that appear in the container later
+are imported, and how many documents are named, added, removed and kept. **Save** sends
+the reviewed assignment and nothing else; any edit asks for a new review, and a review
+that answers no change, or a source that no longer exists, offers no save. The
+assignment makes a source that is not there and takes no condition that it is, so a
+source removed between the review and the save is assigned again under a new id, and
+the dialog says so. The worker
+subject, reader, connection, generation, profile, selection and pause go back as they
+were read and are not edited there. Where the dialog cannot read the whole assignment
+it changes nothing and names `loom knowledge source assign`. On a server that knows no
+preview it says so, offers no save and changes nothing.
+
+The other source operations, and `update` with any other change, refuse the source with
+`SOURCE_WORKER_OWNED`. The design is in
 [document sources](../architecture/document-sources.md#a-source-a-worker-syncs-for-an-agent).
 
 #### A service account's source in a shared namespace
@@ -3958,6 +4009,9 @@ changes nothing else. It then says whether the report was filed, was already fil
 taken or waits for evidence, or was not filed because a report in the same words is
 closed, and links to the report. It takes the writer role on the namespace that holds the
 item ([how the dashboard files a report](../architecture/knowledge-reports.md#dashboard)).
+
+A search on the dashboard's Recall page that abstained or found nothing offers **Report
+missing knowledge…**, which files a report with no target that names the search.
 
 In the dashboard, the Review queue's [Reports tab](dashboard.md#the-review-queue) opens a
 report with the acts its state allows. An admin takes or releases it, asks its reporter

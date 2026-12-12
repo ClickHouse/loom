@@ -16,12 +16,13 @@ from datetime import datetime
 from typing import Any
 
 from server.core.ch import statement_ceilings
-from server.core.ch_errors import error_code
+from server.core.ch_errors import TOO_MANY_ROWS_CODE, error_code
 from server.core.ch_params import chunks
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.instruction_lines import NIL_ID
 from server.memory.store.code_links import erasing_orgs
+from server.settings import settings
 
 log = logging.getLogger(__name__)
 
@@ -30,13 +31,10 @@ TABLE = "loom.memory_instruction_refs"
 # Rows `refs_for_repo` reads for one repository: far above any real repository, and a
 # bound on a read every sync and every hide of the repository makes.
 REFS_PER_REPO = 5_000
-# Rows of loom.memory the locate may read before it is refused (TOO_MANY_ROWS).
-LOCATE_MAX_ROWS = 10_000_000
-_TOO_MANY_ROWS = 158
 
 
 class LocateTooBroad(Exception):
-    """The locate of a repository's memories passed `LOCATE_MAX_ROWS` rows."""
+    """The locate of a repository's memories passed its row ceiling."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,19 +126,20 @@ async def locate_repo_keys(
     of a memory id's text, `uuid_prefix`), only keys whose memory id starts with one.
     No `FINAL`, so the `tags` bloom filter skips granules; a later version that dropped
     the tag is caught by the caller's head check. Raises `LocateTooBroad` past
-    `LOCATE_MAX_ROWS` rows read."""
+    `memory_instructions_locate_max_rows_to_read` rows read."""
     params: dict[str, Any] = {"org": org, "nss": list(namespaces), "repo": repo_tag, "cap": cap}
     prefix_clause = ""
     if prefixes:
         params["prefixes"] = list(prefixes)
         prefix_clause = "\n  AND substring(toString(memory_id), 1, 13) IN {prefixes:Array(String)}"
     sql = _LOCATE_SQL.format(prefixes=prefix_clause, scope=scope_and(scope, params))
+    ceiling = settings.memory_instructions_locate_max_rows_to_read
     try:
-        with statement_ceilings(max_rows_to_read=LOCATE_MAX_ROWS):
+        with statement_ceilings(max_rows_to_read=ceiling):
             rows = await (ch or _default_client()).query_all(sql, params)
     except Exception as e:
-        if error_code(e) == _TOO_MANY_ROWS:
-            raise LocateTooBroad(str(e)) from e
+        if error_code(e) == TOO_MANY_ROWS_CODE:
+            raise LocateTooBroad from e
         raise
     return [
         Located(
@@ -253,6 +252,35 @@ async def refs_for_memories(
             )
         )
     return out
+
+
+# memory.list's `instruction_state` filter: the ids of the namespace's memories whose newest
+# ref in some repository is in one of `ref_states`. `argMax`, not `FINAL`, and the state is
+# tested after the merge (`HAVING`), so an older row never stands in for a newer one. A
+# `declined` row with no hash is an undone decline and never matches; a watermark row's
+# `synced` state is never asked for. The list, its counts and the score order read it as a
+# subquery (`reads.memory_id_where`), so the set stays in ClickHouse however large it is: a
+# bound id list stops fitting one form field at about 3,000 ids (`server/core/ch_params.py`).
+REF_STATE_IDS_SQL = """
+SELECT memory_id
+FROM loom.memory_instruction_refs
+WHERE org = {org:String} AND namespace = {ns:String}
+GROUP BY repo_id, memory_id
+HAVING toString(argMax(state, version)) IN {ref_states:Array(String)}
+   AND (argMax(state, version) != 'declined' OR argMax(content_sha8, version) != '')
+"""
+
+
+async def any_memory_in_state(
+    org: str, namespace: str, ref_states: Sequence[str], *, ch: _CHClient | None = None
+) -> bool:
+    """Whether some memory of the namespace has its newest ref in one of `ref_states`
+    (`REF_STATE_IDS_SQL`), so a list that would match none reads nothing in loom.memory."""
+    rows = await (ch or _default_client()).query_all(
+        f"{REF_STATE_IDS_SQL}LIMIT 1",
+        {"org": org, "ns": namespace, "ref_states": list(ref_states)},
+    )
+    return bool(rows)
 
 
 async def org_has_refs(org: str, *, ch: _CHClient | None = None) -> bool:

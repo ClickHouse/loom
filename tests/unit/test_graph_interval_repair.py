@@ -184,6 +184,26 @@ def test_single_valued_gate_matches_stored_lemma_forms() -> None:
     assert not is_single_valued_relation("mentions")
 
 
+def test_a_fact_closes_no_value_stored_under_another_spelling_of_its_subject() -> None:
+    """A spelling a lookup also tries is no proof of one entity: "Tomas" closes no value
+    of "toma" (another person, or a row a build without the noun lexicon wrote)."""
+    from datetime import datetime
+
+    from server.memory.domain.graph_quality import triple_interval_repairs
+
+    stored = {"relation": "live_in", "object": "porto", "valid_from": datetime(2020, 1, 1)}
+    moved = {
+        "new_relation": "live_in",
+        "new_object": "lisbon",
+        "new_valid_at": datetime(2024, 1, 1),
+        "declared": {"live_in": "one"},
+    }
+    other = [{**stored, "subject": "toma", "valid_to": None}]
+    same = [{**stored, "subject": "tomas", "valid_to": None}]
+    assert triple_interval_repairs(existing=other, new_subject="Tomas", **moved) == []
+    assert len(triple_interval_repairs(existing=same, new_subject="Tomas", **moved)) == 1
+
+
 def test_interval_repair_fires_for_stored_lemma_relation() -> None:
     """triple_interval_repairs receives triples exactly as stored (lemma
     forms) — it must produce a closure for them."""
@@ -292,6 +312,38 @@ async def test_undated_single_valued_fact_orders_by_arrival(_declared) -> None:
     _, qparams = ch.query_all_calls[0]
     assert qparams["subjects"] == ["task-1"] and qparams["relations"] == ["status"]
     assert isinstance(repairs[0].valid_to, datetime)
+
+
+@pytest.mark.asyncio
+async def test_an_ended_value_with_no_start_does_not_close_a_value_that_began_before_it(
+    _declared,
+) -> None:
+    """ "User lived in London until 2023-06-01", written after "User lives in Paris" from
+    2026-05-01: London has no start, so it sits a second before its end, older than
+    Paris, and closes its own row. Fails when London sits at its arrival and closes the
+    current Paris."""
+    ch = StubCH()
+    ch.query_all_returns.append(
+        [
+            {
+                "subject": "user",
+                "relation": "live_in",
+                "object": "paris",
+                "valid_from": datetime(2026, 5, 1),
+                "valid_to": None,
+                "seen_at": _SEEN_BEFORE,
+            },
+        ]
+    )
+    london = {
+        "subject": "user",
+        "relation": "live_in",
+        "object": "london",
+        "valid_from": None,
+        "valid_to": datetime(2023, 6, 1),
+    }
+    repairs = await _repair_contradictory_triples(_bulk_input(), [london], ch=ch, at=_T)
+    assert [(r.old_object, r.new_object) for r in repairs] == [("london", "paris")]
 
 
 @pytest.mark.asyncio

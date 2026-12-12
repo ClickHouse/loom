@@ -30,7 +30,7 @@ from server.memory.app.auto_resolution import (
     refuse_outranked,
     settle_retirements,
 )
-from server.memory.domain import lock
+from server.memory.domain import lock, memory_stage
 from server.memory.domain.memory_types import is_namespace_definition
 from server.memory.store import pg_memory
 
@@ -87,13 +87,15 @@ def same_key_victims(
 ) -> list[dict[str, Any]]:
     """Pure: which live rows retire behind the rows a write just inserted.
 
-    `new_rows` carry `memory_id` and `memory_key` (the last row for a key is
-    the newest when a caller sent a key twice); `live_rows` are the
-    namespace's live rows for those keys with their embedding identity
-    (`namespace`, `agent`, `user_id`, `session_id`) and `pinned`. A live row
-    retires when it shares a key with a new row, is not one of the new rows,
-    is not pinned and is not a definition's namespace-wide row (`live_rows` carry
-    `memory_type`); `superseded_by` is the new row's id."""
+    `new_rows` carry `memory_id`, `memory_key` and the columns their stage is read
+    from (`memory_stage.row_stage`; the last row for a key is the newest when a
+    caller sent a key twice); `live_rows` are the namespace's live rows for those
+    keys with their embedding identity (`namespace`, `agent`, `user_id`,
+    `session_id`) and `pinned`. A live row retires when it shares a key with a new
+    row, is not one of the new rows, is not pinned and is not a definition's
+    namespace-wide row (`live_rows` carry `memory_type`); `superseded_by` is the
+    new row's id. A key whose newest new row is undecided retires nothing: an
+    undecided row disputes nothing."""
     newest_by_key: dict[str, str] = {}
     new_ids: set[str] = set()
     for r in new_rows:
@@ -101,8 +103,11 @@ def same_key_victims(
         mid = str(r.get("memory_id") or "")
         if not key or not mid:
             continue
-        newest_by_key[key] = mid
         new_ids.add(mid)
+        if memory_stage.row_stage(r) == "undecided":
+            newest_by_key.pop(key, None)
+        else:
+            newest_by_key[key] = mid
     out: list[dict[str, Any]] = []
     for m in live_rows:
         key = str(m.get("memory_key") or "")
@@ -136,7 +141,8 @@ async def keys_held_elsewhere(
     such a pair, since a shared key is not proof of one attribute. None for the
     anonymous user (`-`, or a user_id sent empty), whose sessions are separate tasks: a
     verdict there could only clear a flag, and a fresh write has none. Inside the
-    writer's read scope only; a 'high' row is never a peer."""
+    writer's read scope only; a 'high' row is never a peer, nor an undecided one, which
+    is no rule to contradict (the resolver judges no unflagged idea)."""
     if not memory_rows:
         return set()
     # The stored values as they are: a session sent empty is stored "", so a '-'
@@ -168,6 +174,7 @@ async def keys_held_elsewhere(
             and not (str(h["agent"]) == params["own_agent"] and str(h["session_id"]) in own)
             and h.get("sensitivity") != "high"
             and h.get("status") in ("active", "conflicted")
+            and memory_stage.row_stage(h) != "undecided"
         }
     in_scope = scope_and(scope, params)
     rows = await ch.query_all(
@@ -179,7 +186,8 @@ async def keys_held_elsewhere(
           AND NOT (agent = {{own_agent:String}}
                    AND session_id IN {{own_sessions:Array(String)}})
           AND tombstoned_at IS NULL AND sensitivity != 'high'
-          AND status IN ('active', 'conflicted'){in_scope}
+          AND status IN ('active', 'conflicted')
+          AND NOT {memory_stage.UNDECIDED_SQL}{in_scope}
         """,
         params=params,
     )

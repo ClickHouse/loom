@@ -1311,7 +1311,8 @@ async def test_the_reports_write_no_usage_audit_or_receipt_row(
     await ch.insert("loom.sentinel", [{"n": 1}])
 
     found = await finding_counts.reports(ORG, "team")
-    # The three reports answered over the empty namespace: each rule that ran is 0.
+    # The three reports answered over the empty namespace: each rule that ran is 0. The
+    # org indexes no repository, so `event_stale` does not apply: no rule was skipped.
     assert found.rules_skipped == [] and found.complete
     assert {key.split(".")[0] for key in found.counts} == {"audit", "validate", "worklist"}
     assert set(found.counts.values()) == {0}

@@ -12,7 +12,8 @@ import asyncio
 import logging
 import time
 from collections import Counter
-from typing import Any
+from datetime import datetime
+from typing import TYPE_CHECKING, Any
 
 from server.core.datetimes import parse_iso_dt
 from server.core.errors import caller_text
@@ -29,7 +30,12 @@ from server.memory.api.models_crud import MemoryDeleteInput
 from server.memory.app.assistant_learnings import file_assistant_rules
 from server.memory.app.pipeline_state import PipelineStep, StepCallable, WorkflowState
 from server.memory.domain import memory_stage
-from server.memory.domain.decision_schema import CONSTRAINT_TAG
+from server.memory.domain.decision_schema import (
+    CONSTRAINT_TAG,
+    DECISION_TAG,
+    PROPOSED_TAG,
+    SCHEMA_NAME,
+)
 from server.memory.domain.extracted_facts import (
     _disambiguate_key,
     _merge_extractions,
@@ -48,10 +54,15 @@ from server.memory.domain.forget_requests import (
     replacement_facts,
 )
 from server.memory.domain.ownership import ownership_of, user_names_in
+from server.memory.domain.past_time import start_before_end
 from server.memory.domain.premise_facts import premise_facts_from_messages
 from server.memory.domain.recall_echoes import key_tokens, recall_echoes
 from server.observability import degradations
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.memory.app.durability_verifier import Decides, VerifyResult
+    from server.memory.store import MemoryRow
 
 log = logging.getLogger(__name__)
 
@@ -405,6 +416,7 @@ async def _step_llm_extract(
             "prompt_version": extraction.prompt_version,
             "evidence": str(getattr(f, "evidence", "") or ""),
             "grounding": str(getattr(f, "grounding", "") or ""),
+            "stage": str(getattr(f, "stage", "") or ""),
         }
         for f in extraction.facts
     ]
@@ -853,6 +865,32 @@ async def _reinforce_restated(state: WorkflowState, memory_ids: list[str]) -> No
             log.warning("verify_durable: restatement reinforcement failed (non-fatal): %s", e)
 
 
+def _clean(fact: dict[str, Any]) -> dict[str, Any]:
+    """The fact as the write takes it: without the verifier's `_` marks and the
+    `source_role` it was shown with."""
+    return {k: v for k, v in fact.items() if not k.startswith("_") and k != "source_role"}
+
+
+async def _writer_actors(state: WorkflowState) -> set[str]:
+    """Every spelling of the capture's principal (`search.trace.reader_actors`): the
+    token's actor, or the replay's pipeline actor in the deferred worker."""
+    from server.memory.app.provenance import writer_actor
+    from server.memory.app.search.trace import reader_actors
+
+    return set(await reader_actors(state.org, writer_actor()))
+
+
+async def _undecided_ids(state: WorkflowState, near: list[list[Any]]) -> frozenset[str]:
+    """The ids of the shown stored rows that read undecided and that this capture's
+    writer wrote: one person never adopts another's idea. The writer's spellings are
+    read only when a shown row reads undecided."""
+    undecided = [r for rows in near for r in rows if memory_stage.row_stage(r) == "undecided"]
+    if not undecided:
+        return frozenset()
+    mine = await _writer_actors(state)
+    return frozenset(str(r.memory_id) for r in undecided if str(r.actor or "") in mine)
+
+
 async def _step_verify_durable(
     state: WorkflowState,
     config: dict[str, Any],
@@ -861,7 +899,9 @@ async def _step_verify_durable(
     capture's fix record. Drops a fact every verifier model calls non-durable, folds a
     fact into the fact of the capture that says the same more completely or that
     replaces it, and drops a fact a stored memory already states, reinforcing that
-    memory. `state.skipped_unverified` counts the drops, and `loom.memory_drops` counts
+    memory. A user's decision of a stored undecided memory of the same writer goes to
+    `state.adopting` (`_route_decides`), which `_step_bulk_write` adopts.
+    `state.skipped_unverified` counts the drops, and `loom.memory_drops` counts
     them under stage `extract.verify` by reason: `non_durable`, `same_claim` (either
     fold) or `already_stored`. Fails open."""
     del config
@@ -875,43 +915,135 @@ async def _step_verify_durable(
     from server.memory.app import durability_verifier
 
     near = await _stored_neighbours(state, facts)
+    # Only a session capture's user turn decides an idea (`_adopts`): a trajectory replay is
+    # shown no speaker and no undecided row. The verifier reads each fact's speaker
+    # (`durability_verifier._role` reads `source_role`).
+    session = _is_session_capture(state)
+    shown = (
+        [
+            dict(f, source_role=memory_stage.said_by_of(_source_role_tags(state.messages, f)))
+            for f in facts
+        ]
+        if session
+        else facts
+    )
     result = await durability_verifier.verify(
-        facts,
+        shown,
         clients,
         timeout_s=float(settings.memory_extract_verify_timeout_s),
         # The goal and what the lookups returned
         context=durability_verifier.capture_context(state.messages, state.session_values),
-        session_capture=_is_session_capture(state),
+        session_capture=session,
         stored=[
             [(str(r.memory_id), str(r.value or "")[:STORED_VALUE_CHARS]) for r in rows]
             for rows in near
         ],
+        undecided_ids=await _undecided_ids(state, near) if session else frozenset(),
     )
-    await _reinforce_restated(state, [f["_stored"] for f in result.dropped if "_stored" in f])
-    state.extracted_facts = [
-        {k: v for k, v in f.items() if not k.startswith("_")} for f in result.kept
-    ] + held
+    adopting, kept, dropped = _route_decides(state, result)
+    state.adopting = [(_clean(f), memory_id) for f, memory_id in adopting]
+    await _reinforce_restated(state, [f["_stored"] for f in dropped if "_stored" in f])
+    state.extracted_facts = [_clean(f) for f in kept] + held
     state.tokens_in = int(getattr(state, "tokens_in", 0) or 0) + result.tokens_in
     state.tokens_out = int(getattr(state, "tokens_out", 0) or 0) + result.tokens_out
-    if result.dropped:
-        state.skipped_unverified = len(result.dropped)
+    if dropped:
+        state.skipped_unverified = len(dropped)
         from server.memory.app.drops import record_drop
 
         # The class alone: a non-durable verdict carries the model's own words after
         # the colon, and a reason is a metric label. No item: a key would be held where
         # a user's erasure does not reach.
-        reasons = Counter(str(f.get("_verify", "")).split(":", 1)[0] for f in result.dropped)
+        reasons = Counter(str(f.get("_verify", "")).split(":", 1)[0] for f in dropped)
         for reason, n in reasons.items():
             record_drop(state.org, state.namespace, "extract.verify", reason, n=n)
         log.info(
             "set_from_messages: verifier dropped %d fact(s) %s",
-            len(result.dropped),
+            len(dropped),
             [
                 f"{f.get('_verify', '')[:24]}:{f.get('key') or f.get('memory_key') or ''}"
-                for f in result.dropped
+                for f in dropped
             ][:8],
         )
     return state
+
+
+def _adopts(state: WorkflowState, fact: dict[str, Any]) -> bool:
+    """Whether `fact` is a user's decision that can adopt a stored undecided memory: a
+    session capture's fact the stage rule reads decided, cited to a user turn. An
+    assistant's restatement of its own idea never adopts."""
+    if not _is_session_capture(state):
+        return False
+    mem_type, tags = _fact_row(state, fact)
+    decided = memory_stage.stage_of(mem_type, tags, person_attested=False) == "decided"
+    return decided and memory_stage.said_by_of(tags) in ("user", "mixed")
+
+
+def _restates(state: WorkflowState, fact: dict[str, Any]) -> bool:
+    """Whether a listed fact that cannot adopt re-pitches the idea: one the assistant alone
+    said, or an option again. A fact that cites no turn is neither."""
+    _, tags = _fact_row(state, fact)
+    return memory_stage.said_by_of(tags) == "assistant" or fact.get("stage") == "proposed"
+
+
+def _last_turn(fact: dict[str, Any]) -> int:
+    """The latest message the fact cites; -1 when it cites none."""
+    cited = fact.get("source_message_indices") or []
+    return max((i for i in cited if isinstance(i, int)), default=-1)
+
+
+def _one_adopter_per_row(decides: list[Decides]) -> dict[str, Decides]:
+    """{memory_id: the entry that adopts it}. Per row, the fact citing the latest turn
+    adopts: the user's last word on the idea. On a tie the later fact in the extractor's
+    order wins."""
+    latest: dict[str, Decides] = {}
+    for d in decides:
+        held = latest.get(d.memory_id)
+        if held is None or _last_turn(d.fact) >= _last_turn(held.fact):
+            latest[d.memory_id] = d
+    return latest
+
+
+def _route_decides(
+    state: WorkflowState, result: VerifyResult
+) -> tuple[list[tuple[dict[str, Any], str]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """(adopting, kept, dropped): the verifier's verdicts with each `decides` entry settled.
+    One user's decision per row adopts it. Every other entry is kept or dropped here, so
+    the step reinforces and counts it with the verifier's own verdicts. A member the
+    verifier left standing for a representative it dropped yields to that representative,
+    and is folded when that one adopts."""
+    from server.memory.app.durability_verifier import ALREADY_STORED
+
+    routed = [(d, _adopts(state, d.fact)) for d in result.decides]
+    able = {id(d.fact) for d, ok in routed if ok}
+    # A standing member carries its representative's claim: while that one can adopt, the
+    # member is no candidate, as its listing would have moved had Part A kept it.
+    yields = {id(m) for m, rep in result.standing if id(rep) in able}
+    adopters = _one_adopter_per_row([d for d, ok in routed if ok and id(d.fact) not in yields])
+    kept, dropped = list(result.kept), list(result.dropped)
+    for d, ok in routed:
+        if adopters.get(d.memory_id) is d:
+            continue  # adopts in `_step_bulk_write` (`_adopt`)
+        if ok or d.inherited or not _restates(state, d.fact):
+            # A decision that lost its row to a later turn or yields to its representative,
+            # a listing inherited from a fold, or a fact whose speaker is unknown: the
+            # verdict it had without Part D.
+            verdict = d.fallback
+        else:
+            # Its own listing on the assistant's word or an option: a restatement of the idea.
+            verdict = dict(d.fact, _verify=ALREADY_STORED, _stored=d.memory_id)
+        if verdict is None:
+            kept.append(d.fact)
+        else:
+            dropped.append(verdict)
+    # A member left standing beside a representative Part A dropped is folded when that
+    # representative adopts, as `decide` folds a member into a kept representative.
+    adopted = {id(d.fact) for d in adopters.values()}
+    for m, rep in result.standing:
+        if id(rep) in adopted and any(k is m for k in kept):
+            kept = [k for k in kept if k is not m]
+            rep_key = str(rep.get("key") or rep.get("memory_key") or "")
+            dropped.append(dict(m, _verify="same_claim", _duplicate_of=rep_key))
+    return [(d.fact, memory_id) for memory_id, d in adopters.items()], kept, dropped
 
 
 async def _step_hash_dedup(
@@ -1019,13 +1151,189 @@ async def _file_agent_rules(state: WorkflowState) -> None:
     state.learning_candidates = await file_assistant_rules(state, agent_rules)
 
 
+def _fact_row(state: WorkflowState, fact: dict[str, Any]) -> tuple[str, list[str]]:
+    """(memory_type, tags) as `_step_bulk_write` writes the fact: its own tags, the
+    caller's, its role tags. A coding capture's `constraint` tag is left out: only a
+    caller's tag makes its row a rule for its files, the extractor's word for a claim
+    never does. A session capture's proposed fact is a decision tagged
+    `decision:proposed`. Any other fact is typed from its tags, so the memory_type axis
+    is informative (preference boosting, decision recall, per-type quotas): `preference`,
+    else `decision`, else `semantic`."""
+    coding = _is_coding_capture(state)
+    own = [t for t in fact.get("tags") or [] if not (coding and t == CONSTRAINT_TAG)]
+    proposed = _is_session_capture(state) and fact.get("stage") == "proposed"
+    extra = [DECISION_TAG, PROPOSED_TAG] if proposed else []
+    candidates = [*own, *state.extra_tags, *_source_role_tags(state.messages, fact), *extra]
+    tags = list(dict.fromkeys(t for t in map(str, candidates) if t))
+    if proposed:
+        return SCHEMA_NAME, tags
+    if "preference" in tags:
+        return "preference", tags
+    return (SCHEMA_NAME if DECISION_TAG in tags else "semantic"), tags
+
+
+async def _review_rule_holds(state: WorkflowState) -> bool:
+    """Whether the namespace's review rule covers this capture's writes, as bulk_set
+    reads it. A failed read answers True: no adoption, and the decisions are written as
+    new facts, which the rule then decides as any write."""
+    from server.core.ch import get_client
+    from server.memory.domain import review_policy
+    from server.memory.store import review_gate
+
+    if not review_policy.applies(review_gate.writer(), state.user_id, state.session_id):
+        return False
+    try:
+        rules = await review_gate.rule_of(get_client(), state.org, state.namespace)
+    except Exception as e:  # noqa: BLE001 — an unread rule refuses the adoption, not the capture
+        log.warning("adoption: review rule read failed, no adoption: %s", type(e).__name__)
+        return True
+    return review_policy.rule_on(rules[(state.org, state.namespace)])
+
+
+async def _adopt_one(
+    state: WorkflowState, fact: dict[str, Any], memory_id: str, mine: set[str]
+) -> str | None:
+    """Revise the stored undecided memory `memory_id` into `fact`, the user's decision:
+    a new version of the same row, its value the decided statement, without
+    `decision:proposed`, its roles joined with the adopter's
+    (`memory_stage.adopted_tags`). The memory's key once adopted; None when it is not.
+    Fail-open: no error escapes."""
+    import server.memory.store as memory_repo
+    from server.core import pg_lease
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.app import update
+    from server.memory.app.drops import record_drop
+    from server.memory.domain import lock as _lock
+    from server.memory.domain.trust import row_content_sha256
+    from server.observability.otel import traced
+
+    memory_key: str | None = None
+    head: MemoryRow | None = None
+    try:
+        with traced("extract.adopt"):
+            head = await memory_repo.get_by_id(
+                memory_id,
+                org=state.org,
+                namespace=state.namespace,
+                fresh=True,
+                strong=True,
+                scope=WHOLE_NAMESPACE,
+            )
+            if (
+                head is None
+                or memory_stage.row_stage(head) != "undecided"
+                or str(head.actor or "") not in mine
+                or _lock.refuses(head, "value")
+            ):
+                return None  # gone, decided meanwhile, another writer's, or locked
+            memory_key = head.memory_key
+            _, fact_tags = _fact_row(state, fact)
+            prefix = memory_stage.ROLE_PREFIX
+            roles = [t.removeprefix(prefix) for t in fact_tags if t.startswith(prefix)]
+            out = await update.revise_as_pipeline(
+                state.org,
+                state.namespace,
+                memory_id,
+                str(fact.get("value") or ""),
+                if_match_sha256=row_content_sha256(head),
+                if_match_files=[str(f) for f in head.files or []],
+                tags=memory_stage.adopted_tags(head.tags, roles),
+                owed_ok=True,
+            )
+        # Not updated: the head went between the two reads.
+        return memory_key if out.updated else None
+    except pg_lease.PublicationPending:
+        return memory_key  # committed; the delivery worker publishes it: never written twice
+    except Exception as e:  # noqa: BLE001 — an adoption must not fail the capture's write
+        status = int(getattr(e, "status_code", 0) or 0)
+        if 400 <= status < 500:
+            record_drop(state.org, state.namespace, "extract.adopt", "refused")
+            return None
+        log.warning("adoption of %s failed (non-fatal): %s", memory_id, type(e).__name__)
+        # On ClickHouse a revision raises after its version row is in when its embedding or
+        # its edges fail: the decision landed and is not written a second time.
+        if memory_key and head and await _adoption_landed(state, memory_id, head.version):
+            return memory_key
+        record_drop(state.org, state.namespace, "extract.adopt", "failed")
+        return None
+
+
+async def _adoption_landed(state: WorkflowState, memory_id: str, read_version: int) -> bool:
+    """Whether a revision that raised landed anyway: the head read again is newer than the
+    one revised and no longer reads undecided. An unread head answers False, and the
+    decision is written as a new fact."""
+    import server.memory.store as memory_repo
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+
+    try:
+        head = await memory_repo.get_by_id(
+            memory_id,
+            org=state.org,
+            namespace=state.namespace,
+            fresh=True,
+            strong=True,
+            scope=WHOLE_NAMESPACE,
+        )
+    except Exception as e:  # noqa: BLE001 — an unread head writes the decision as a new fact
+        log.warning("adoption: re-read of %s failed: %s", memory_id, type(e).__name__)
+        return False
+    return (
+        head is not None
+        and head.version > read_version
+        and memory_stage.row_stage(head) != "undecided"
+    )
+
+
+async def _adopt(
+    state: WorkflowState, pairs: list[tuple[dict[str, Any], str]]
+) -> list[dict[str, Any]]:
+    """Adopt each stored undecided memory a user's decision decided (`_adopt_one`).
+    `pairs` holds one fact per row (`_route_decides` settled the others at the verifier
+    step). Returns every fact it did not adopt, which the caller writes as a new fact
+    instead: a user's decision is never skipped."""
+    if not pairs or await _review_rule_holds(state):
+        return [f for f, _ in pairs]  # no adoption: each decision is written as a new fact
+    mine = await _writer_actors(state)
+    unadopted: list[dict[str, Any]] = []
+    for fact, memory_id in pairs:
+        memory_key = await _adopt_one(state, fact, memory_id, mine)
+        if memory_key is None:
+            unadopted.append(fact)
+            continue
+        state.adopted += 1
+        state.adopted_links.append((memory_key, memory_id, fact))
+    if state.adopted:
+        log.info("set_from_messages: adopted %d undecided memory(s)", state.adopted)
+    return unadopted
+
+
+def _stand_in_start(
+    fact: dict[str, Any], state: WorkflowState, end: datetime | None
+) -> datetime | None:
+    """The start of a fact the extractor gave none: the call's `valid_at`, else (with an
+    observation date) the fact's `temporal_anchor` when it is not in the future, since a
+    plan holds from when it was stated, else the observation date. The first of them
+    before the end the text gave: all fall on or after it for a fact that ended before
+    it was said. A foresight end, set later, is not tested: "until tonight" ends at
+    midnight of the day it was said."""
+    fallbacks = [state.valid_at]
+    obs_dt = parse_iso_dt(state.observation_date)
+    if obs_dt is not None:
+        anchor_dt = parse_iso_dt(fact.get("temporal_anchor"))
+        fallbacks.append(anchor_dt if anchor_dt is not None and anchor_dt <= obs_dt else obs_dt)
+    return next((f for f in fallbacks if start_before_end(f, end) is not None), None)
+
+
 async def _step_bulk_write(
     state: WorkflowState,
     config: dict[str, Any],
 ) -> WorkflowState:
-    """Convert extracted_facts to bulk_set entries and write."""
+    """Convert extracted_facts to bulk_set entries and write. First, adopt the stored
+    undecided memories the verifier step routed here; a decision not adopted is
+    written with the rest."""
     del config
     await _file_agent_rules(state)
+    state.extracted_facts += await _adopt(state, state.adopting)
     # The deterministic passes read the messages, not the extractor's output — a session
     # that is only "please forget X" / "got it" extracts to nothing and still has work
     # here. Under an operator policy every row comes from the model that was given it,
@@ -1066,20 +1374,8 @@ async def _step_bulk_write(
     entity_types: dict[str, dict[str, str]] = {}
     facts, forget_keys, keep = await _forget_plan(state, facts)
     batch_user_names = user_names_in(facts, state.existing_memories)
-    # Only a caller's tag makes a coding capture's row a rule for its files; the
-    # extractor's word for a claim never does.
-    coding = _is_coding_capture(state)
     for fact in facts:
-        # Merge extracted tags with caller's extra_tags
-        seen: set[str] = set()
-        merged: list[str] = []
-        role_tags = _source_role_tags(state.messages, fact)
-        own_tags = [t for t in fact.get("tags") or [] if not (coding and t == CONSTRAINT_TAG)]
-        for t in own_tags + list(state.extra_tags) + role_tags:
-            ts = str(t)
-            if ts and ts not in seen:
-                seen.add(ts)
-                merged.append(ts)
+        mem_type, merged = _fact_row(state, fact)
         key = str(fact.get("key", "")).strip()
         if not key:
             continue
@@ -1127,33 +1423,10 @@ async def _step_bulk_write(
             trace = f"{trace}|prompt={prompt_version}"
         if verdict in ("UNCERTAIN", "CORRECT"):
             trace = f"{trace}|verdict={verdict.lower()}"
-        # valid_at precedence: extractor value, then per-call default, then
-        # the fact's own temporal_anchor (only if non-future — a fact about a
-        # plan is true from when it was stated, not the planned date), then
-        # observation_date. All NULL only when no observation_date was given.
-        fact_valid_at = parse_iso_dt(fact.get("valid_at")) or state.valid_at
-        if fact_valid_at is None:
-            obs_dt = parse_iso_dt(state.observation_date)
-            if obs_dt is not None:
-                anchor_dt = parse_iso_dt(fact.get("temporal_anchor"))
-                fact_valid_at = (
-                    anchor_dt if anchor_dt is not None and anchor_dt <= obs_dt else obs_dt
-                )
         fact_valid_to = parse_iso_dt(fact.get("valid_to"))
-        # Type the fact from its extracted tags so the memory_type axis is
-        # informative (preference boosting, decision recall, per-type quotas)
-        # instead of collapsing to "semantic". Both "preference" and "decision"
-        # are searchable types, so this never drops a row from search; the
-        # extractor already tags these (see extraction_prompts.py). The decision
-        # rationale ("what they chose/rejected and why") lives in the value, and
-        # any decision↔fact relationship rides the entity_triples emitted from
-        # `relations` below.
-        if "preference" in merged:
-            mem_type = "preference"
-        elif "decision" in merged:
-            mem_type = "decision"
-        else:
-            mem_type = "semantic"
+        fact_valid_at = parse_iso_dt(fact.get("valid_at")) or _stand_in_start(
+            fact, state, fact_valid_to
+        )
         # Ownership: a fact about someone other than the user
         # carries `about:other`, so the profile fold leaves it out and the
         # reader sees whose preference it is.

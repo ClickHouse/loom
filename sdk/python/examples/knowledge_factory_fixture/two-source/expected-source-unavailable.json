@@ -253,6 +253,12 @@
         "gates_qualified": false,
         "needs": "--case correction"
       },
+      "revoked_access": {
+        "kind": "criterion",
+        "exercised": false,
+        "gates_qualified": false,
+        "needs": "--case two-source --stage revoked-access"
+      },
       "skills": {
         "kind": "extension",
         "exercised": false,
@@ -292,7 +298,7 @@
         "kind": "extension",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "use_guidance_stage"
+        "needs": "--case correction"
       }
     },
     "checks": [
@@ -813,6 +819,12 @@
         "gates_qualified": false,
         "needs": "--case correction"
       },
+      "revoked_access": {
+        "kind": "criterion",
+        "exercised": false,
+        "gates_qualified": false,
+        "needs": "--case two-source --stage revoked-access"
+      },
       "skills": {
         "kind": "extension",
         "exercised": false,
@@ -852,7 +864,7 @@
         "kind": "extension",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "use_guidance_stage"
+        "needs": "--case correction"
       }
     },
     "checks": [

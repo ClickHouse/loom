@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import get_args
 
 from server.knowledge.api.models_knowledge import KnowledgeGetOutput
+from server.knowledge.api.models_reports import KnowledgeReportSearch
 from server.memory.api.models_context import ContextPackInput
 from server.memory.api.models_crud import MemoryGetOutput, MemorySetOutput
 from server.operations.base import Role
@@ -57,6 +58,8 @@ _READ_FIELDS = {
     "doc_id": KnowledgeGetOutput,
     "revision": KnowledgeGetOutput,
 }
+# The fields of a search's result that a report of missing knowledge sends in `search`.
+_SEARCH_VERDICT = ("request_id", "op", "abstain_code", "term_leg", "retrieval_risk")
 # In backticks: a word, a dotted op name, and a `field: "value"` pair.
 _WORD = re.compile(r"[a-z_]+")
 _OP_NAME = re.compile(r"[a-z_]+(?:\.[a-z_]+)+")
@@ -261,6 +264,8 @@ def test_the_report_section_names_fields_the_ops_have() -> None:
         | {role.name.lower() for role in Role}
         | set(mcp_op.TOOLS_BY_NAME)
         | {mcp_op.LOOM_OP_TOOL_NAME}
+        # The fields of the search a report with no target names.
+        | set(KnowledgeReportSearch.model_fields)
     )
     for path in (SKILL / "reference.md", INSTRUCTIONS_PAGE):
         where, text = path.name, _section(path, REPORT_TITLE)
@@ -289,8 +294,13 @@ def test_the_report_section_names_fields_the_ops_have() -> None:
             "suggested_correction",
             *_READ_FIELDS,
             "report_id",
+            # What a report of missing knowledge takes from the search's result.
+            "search",
+            *_SEARCH_VERDICT,
         }
         assert not needed - set(tokens), f"{where} does not name {sorted(needed - set(tokens))}"
+        assert set(_SEARCH_VERDICT) <= set(KnowledgeReportSearch.model_fields)
+        assert "search.query" in get_args(KnowledgeReportSearch.model_fields["op"].annotation)
         for name, model in _READ_FIELDS.items():
             assert name in model.model_fields, f"{where}: {model.__name__} has no `{name}`"
         assert "report_id" in answered, f"{where}: {REPORT_OP} answers no `report_id`"
@@ -361,6 +371,27 @@ def test_why_undecided_paragraph_is_one_text() -> None:
     page = _why_undecided(ROOT / "docs" / "features" / "memory" / "extraction.md")
 
     assert _why_undecided(PLUGIN / "README.md") == page
+
+
+def test_session_answer_only_where_a_capture_runs() -> None:
+    """Fails when a skill copy for a client with no capture (installed without a plugin,
+    or served over MCP) tells the agent a user's answer in the session decides an idea,
+    or a plugin copy leaves the answer out: only a capture adopts it."""
+    captured = ("claude-code-plugin", "codex-plugin")
+    for skill in ("loom-memory", "loom-status"):
+        for plugin in captured:
+            text = " ".join((ROOT / "integrations" / plugin / "skills" / skill / "SKILL.md")
+                            .read_text(encoding="utf-8").split())  # fmt: skip
+            assert "The user decides it by saying so" in text, f"{plugin} {skill}"
+            assert "capture adopts, or by pinning it." in text, f"{plugin} {skill}"
+    for path in (
+        ROOT / "skills" / "loom-memory" / "SKILL.md",
+        ROOT / "skills" / "loom-status" / "SKILL.md",
+        SERVED_SKILLS / "loom-memory" / "SKILL.md",
+    ):
+        text = " ".join(path.read_text(encoding="utf-8").split())
+        assert "The user decides it by pinning it." in text, path
+        assert "capture adopts" not in text, path
 
 
 def test_every_legend_part_names_a_label_prompt_recall_keeps_it_for() -> None:

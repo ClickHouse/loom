@@ -54,6 +54,7 @@ from server.memory.app.set_entities import (
 )
 from server.memory.app.triple_projections import project_stated_relations
 from server.memory.domain import lock as _lock
+from server.memory.domain import memory_stage
 from server.memory.domain.delete_marks import copied_trace
 from server.memory.domain.embed_text import _build_embed_text, key_axis_text
 from server.memory.domain.excerpt import build_excerpt
@@ -122,11 +123,17 @@ async def _revision_supersession(
     org: str,
     existing: Any,
     serialized_value: str,
+    tags: Sequence[str],
     ch: Any,
     policy: str | None,
     follows: list[Follow],
+    *,
+    person_attested: bool = False,
 ) -> None:
-    """Same-key supersession for a revision; `policy` None reads it."""
+    """Same-key supersession for a revision; `policy` None reads it. `tags`: the
+    revision's, which with the row's type, its pin and `person_attested` (the row's
+    attestation binds the revised text) give its stage (an undecided row retires
+    nothing)."""
     from server.memory.app.key_supersession import supersede_same_key_rows
 
     batch = [
@@ -135,6 +142,10 @@ async def _revision_supersession(
             "memory_key": existing.memory_key,
             "value": serialized_value,
             "user_id": existing.user_id,
+            "memory_type": existing.memory_type,
+            "tags": list(tags),
+            "pinned": existing.pinned,
+            "verification": "human" if person_attested else "",
         }
     ]
     await supersede_same_key_rows(
@@ -203,18 +214,23 @@ async def revise_as_pipeline(
     if_match_sha256: str,
     if_match_files: Sequence[str],
     files: Sequence[str] | None = None,
+    tags: Sequence[str] | None = None,
+    owed_ok: bool = False,
 ) -> MemoryUpdateByIdOutput:
     """memory.update_by_id's write for a pipeline of Loom's own that read the row and its
     namespace itself, so no caller is authorized: `value` over the head that hashes
     `if_match_sha256` and holds the files `if_match_files` (409 PRECONDITION_FAILED once
     either moved: what the pipeline derived from them is of another head), the row's
-    cap kept, and `files` in place of the row's when given (a caller's revision keeps
-    them). Nobody asked for the revision, so it is refused (409) over a head someone
-    stands behind or that is not `active` (`_refuse_stood_behind`), and it changes this
-    row alone: it is refused (409) where a caller's would mark the row a duplicate, flag
-    or retire a peer, or queue the pair for the conflict resolver (`_refuse_unsettled`),
-    and it retires no same-key row. The version stays its writer's row and is never
-    promoted (`_authorship`); the audit row names the enclosing `pipeline_actor`."""
+    cap kept, and `files` and `tags` in place of the row's when given (a caller's
+    revision keeps the files). Nobody asked for the revision, so it is refused (409) over
+    a head someone stands behind or that is not `active` (`_refuse_stood_behind`), and it
+    changes this row alone: it is refused (409) where a caller's would mark the row a
+    duplicate, flag or retire a peer, or, unless `owed_ok`, queue the pair for the
+    conflict resolver (`_refuse_unsettled`), and it retires no same-key row. With
+    `owed_ok` (an extraction adopting an undecided memory a user decided) a `clear`
+    revision that owes the resolver a judgement is written with its owed mark, so the
+    resolver judges it as any decided write. The version stays its writer's row and is
+    never promoted (`_authorship`); the audit row names the enclosing `pipeline_actor`."""
     import server.memory.store as memory_repo
 
     existing = await memory_repo.get_by_id(
@@ -228,6 +244,7 @@ async def revise_as_pipeline(
         value=value,
         if_match_sha256=if_match_sha256,
         char_limit=existing.char_limit,  # None would drop the row's cap
+        tags=list(tags) if tags is not None else None,
     )
     return await _update_live_row(
         input,
@@ -237,6 +254,7 @@ async def revise_as_pipeline(
         pipeline=True,
         if_match_files=if_match_files,
         files=files,
+        owed_ok=owed_ok,
     )
 
 
@@ -717,13 +735,16 @@ def _refuse_refiled(head: MemoryRow, read: Sequence[str]) -> None:
         raise PreconditionFailedError("the memory's files changed")
 
 
-def _refuse_unsettled(conflict_result: Any, mark: datetime | None) -> None:
+def _refuse_unsettled(
+    conflict_result: Any, mark: datetime | None, *, owed_ok: bool = False
+) -> None:
     """A pipeline's revision changes its own row alone. Refused before anything is
     written where a caller's would do more: a verdict other than `clear` marks the row
     a duplicate or flags or retires a peer, and `mark` queues the pair for the conflict
-    resolver, which may retire the older of the two. No check ran: nothing to settle."""
+    resolver, which may retire the older of the two. With `owed_ok` the mark is no
+    refusal: the version is written carrying it. No check ran: nothing to settle."""
     clear = conflict_result is None or conflict_result.verdict == "clear"
-    if not clear or mark is not None:
+    if not clear or (mark is not None and not owed_ok):
         raise PreconditionFailedError("the revised text is close to another memory's")
 
 
@@ -794,10 +815,11 @@ async def _update_live_row(
     pipeline: bool = False,
     if_match_files: Sequence[str] = (),
     files: Sequence[str] | None = None,
+    owed_ok: bool = False,
 ) -> MemoryUpdateByIdOutput:
     """A conditional update re-reads the head under the key's write lock, and a
     pipeline's (always conditional) is refused there over a head it may not revise, or
-    whose `files` are not `if_match_files`."""
+    whose `files` are not `if_match_files`. `owed_ok`: as `revise_as_pipeline`'s."""
     if not input.if_match_sha256:
         return await _write_revision(input, existing, ch, op=op, pipeline=pipeline)
     import server.memory.store as memory_repo
@@ -823,7 +845,9 @@ async def _update_live_row(
         if pipeline:
             _refuse_stood_behind(head)
             _refuse_refiled(head, if_match_files)
-        return await _write_revision(input, head, ch, op=op, pipeline=pipeline, files=files)
+        return await _write_revision(
+            input, head, ch, op=op, pipeline=pipeline, files=files, owed_ok=owed_ok
+        )
 
 
 # Its own function: _write_revision is at the function-length gate's 50 statements.
@@ -1107,13 +1131,14 @@ async def _write_revision(
     op: str,
     pipeline: bool = False,
     files: Sequence[str] | None = None,
+    owed_ok: bool = False,
 ) -> MemoryUpdateByIdOutput:
-    """The write half shared by memory.update_by_id and memory.update:
-    lock, expiry/revive, hash precondition, char cap, blacklist, one new
-    version row, its audit row, embedding refresh. `input` carries value / tags / concepts /
-    entities / if_match_sha256 / char_limit / revive (and, for memory.update, confidence).
-    `pipeline`: the revision is one nobody asked for (`revise_as_pipeline`), which may give the
-    row's `files`; a caller's keeps them."""
+    """The write half shared by memory.update_by_id and memory.update: lock, expiry/revive, hash
+    precondition, char cap, blacklist, one new version row, its audit row, embedding refresh.
+    `input` carries value / tags / concepts / entities / if_match_sha256 / char_limit / revive
+    (and, for memory.update, confidence). `pipeline`: the revision is one nobody asked for
+    (`revise_as_pipeline`), which may give the row's `files`; a caller's keeps them. With
+    `owed_ok`, its `clear` revision that owes the resolver a judgement keeps the owed mark."""
     import server.memory.store as memory_repo
 
     _lock.assert_unlocked(existing, "value", op=op)
@@ -1153,6 +1178,16 @@ async def _write_revision(
     cfg_task = _cf_start_write_config(input.org, existing, embedder is not None)
     embedding, key_embedding, key_text, conflict_result = await _embed_and_check(
         input, existing, embedder, serialized_value, cfg_task, op=op
+    )
+    # An undecided revision disputes nothing: its conflict lands clear, owing no judgement.
+    # The version carries the row's attestation, which still binds a value it keeps.
+    attested = memory_stage.person_attested(existing.verified_by, existing.verified_sha256, new_sha)
+    conflict_result = memory_stage.undisputed(
+        conflict_result,
+        existing.memory_type,
+        new_tags,
+        pinned=existing.pinned,
+        person_attested=attested,
     )
     duplicate_of_id, status_cols = _status_columns(conflict_result)
     revision_run_id = _revision_run_id(input, existing)
@@ -1200,7 +1235,7 @@ async def _write_revision(
         policy=(await cfg_task).policy,
     )
     if pipeline:
-        _refuse_unsettled(conflict_result, mark)
+        _refuse_unsettled(conflict_result, mark, owed_ok=owed_ok)
     # If searchable, prepare the embedding row too. The authority commits the
     # memory row before publishing its embedding, as memory.set does.
     emb_rows = (
@@ -1257,7 +1292,14 @@ async def _write_revision(
         # own revision retires the older rows of its key, one nobody asked for retires none.
         if not pipeline:
             await _revision_supersession(
-                input.org, existing, serialized_value, ch, (await cfg_task).policy, follows
+                input.org,
+                existing,
+                serialized_value,
+                new_tags,
+                ch,
+                (await cfg_task).policy,
+                follows,
+                person_attested=attested,
             )
         await _revised_edges(
             existing, memory_row, new_value, new_sha, sensitivity, entities, declared, op=op, ch=ch

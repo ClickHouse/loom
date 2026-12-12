@@ -419,6 +419,23 @@ Latency, throughput and storage at scale.
   in its own process; `scale_drain.py`). Free with the fake providers; point it only
   at a private ClickHouse and Postgres
   ([results](../docs/benchmarks/results.md#memory-at-scale)).
+- **`cost_per_million.py`** — cost per million memories at list prices: each memory
+  op's ClickHouse CPU a call from `results/scale_memory.json`'s cost runs, priced a
+  million calls, and every line of a Postgres-mode cell's monthly bill a million
+  memories, fixed for peak, from those runs and the prices and cell in
+  `results/cost_prices.json`. It prints the results page's two tables and the
+  sentences that state their inputs, which `tests/unit/test_cost_per_million.py`
+  holds to its output. Free: it reads committed files and calls nothing
+  ([results](../docs/benchmarks/results.md#memory-at-scale)).
+- **`web_cpu_per_op.py`** — the release check of the web tier's CPU: starts this
+  checkout's web tier at one process and times each call's main-thread CPU for
+  `memory.get`, `memory.set` of a new key and of a revision, and `memory.search`, one
+  call at a time, then sends a mix at 1, 2 and 4 processes and reads their CPU a
+  request. Exits 1 when a p99 passes its budget (search 50 ms, get 12 ms, a set 60 ms)
+  or capacity, processes over CPU a request, grows with the processes at a CPU exponent
+  under 0.95; a wait that uses no CPU, such as one on a lock the processes share, is not
+  judged. Free with the fake providers; it leaves its rows, so point it at stores of your
+  own ([running](../docs/benchmarks/running.md#web-cpu-a-call)).
 - **`documents_scale.py`** — documents at scale: loads a synthetic document corpus
   straight into ClickHouse (`loom.chunks`, `loom.documents`,
   `loom.chunk_supersessions`) in one of two sizes, merges it, then sends each
@@ -635,3 +652,4 @@ Langfuse's run-comparison view shows which queries moved. Details:
 | Does aggregation still work?                                                   | `aggregate.py`                                                                |
 | Does a coding agent get the right answer and reuse prior fixes?                | `coding_agent_qa.py` (`--dry` for the offline gate)                           |
 | Does write/search latency degrade at scale?                                    | `locomo.py`                                                                   |
+| Does each provider call past its bound give the answer with that leg off?      | `provider_stall.py` (stub providers, both authorities, no spend)              |

@@ -36,8 +36,8 @@ table, so a case added to the set changes its row here in the same change.
 
 | Route            | Calls | List | Read | Decide | Keys decided |
 | ---------------- | ----- | ---- | ---- | ------ | ------------ |
-| batch            | 15    | 1    | 10   | 4      | 7            |
-| one key per call | 44    | 17   | 10   | 17     | 7            |
+| batch            | 16    | 1    | 10   | 5      | 7            |
+| one key per call | 46    | 18   | 10   | 18     | 7            |
 
 ## Keys decided per decide call
 
@@ -50,6 +50,7 @@ sent. A call refused whole decides none of its keys.
 | `reviewer`   | reject   | 5            | 8         |
 | `author`     | accept   | 0            | 1         |
 | `triage_bot` | accept   | 0            | 1         |
+| `reviewer`   | reopen   | 0            | 1         |
 
 On the other route every call sends one key: the row of that route above gives its
 decide calls and how many of them decide their key.
@@ -59,18 +60,19 @@ decide calls and how many of them decide their key.
 A key is undecided when its result carries a `code`, as the table of results under
 [deciding proposals from a script](../features/memory/writing.md#deciding-proposals-from-a-script)
 names them, or when its call is refused whole, which counts under the code of the
-refusal (`AUTH_INSUFFICIENT`).
+refusal (such as `AUTH_INSUFFICIENT`).
 
-| Code                | Keys |
-| ------------------- | ---- |
-| `AUTH_INSUFFICIENT` | 1    |
-| `ambiguous`         | 1    |
-| `changed`           | 3    |
-| `checks_required`   | 1    |
-| `hash_required`     | 1    |
-| `not_independent`   | 1    |
-| `proposer_unknown`  | 1    |
-| `value_refused`     | 1    |
+| Code               | Keys |
+| ------------------ | ---- |
+| `ambiguous`        | 1    |
+| `changed`          | 3    |
+| `checks_required`  | 1    |
+| `hash_required`    | 1    |
+| `not_independent`  | 1    |
+| `not_rejected`     | 1    |
+| `not_writer`       | 1    |
+| `proposer_unknown` | 1    |
+| `value_refused`    | 1    |
 
 ## A recommendation follows its inputs
 
@@ -107,8 +109,10 @@ authority and are skipped under the Postgres one.
 ## A server that leaves a case out
 
 One case of the set is a proposal written with no token, which a server that requires
-one refuses, and one records a contradiction by a write to ClickHouse, which the rows of
-the Postgres memory authority lack. Against such a server the run leaves that case out,
+one refuses. One is a service account's acceptance in a namespace that is its own, as
+every namespace is on a server without sign-in; with sign-in on, the call is refused
+whole. One records a contradiction by a write to ClickHouse, which the rows of the
+Postgres memory authority lack. Against such a server the run leaves that case out,
 prints which case it left out, and compares its figures with the table of the cases it
 ran: those are the figures of the set without that case, not the ones on this page.
 

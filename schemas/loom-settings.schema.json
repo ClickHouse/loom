@@ -2674,11 +2674,18 @@
           "description": "context.offload: largest single parked tool result, in bytes."
         },
         "conversation_search_excerpt_chars": {
-          "default": 240,
+          "default": 200,
           "maximum": 2048,
           "minimum": 1,
           "type": "integer",
-          "description": "Characters of a turn a conversation search hit or a saved-message listing shows; it changes no stored row. At most 2048, the most an embedding row stores (EMBEDDED_EXCERPT_CHARS), so the vector path can always fill it. A saved-message listing reads this many characters and a fixed margin past them, and checks them all for a high shape before it cuts the excerpt."
+          "description": "Characters of a turn a conversation search hit or a saved-message listing shows, centred on the first match in a search hit; it changes no stored row. A saved-message listing reads this many characters and a fixed margin past them, and checks them all for a high shape before it cuts the excerpt."
+        },
+        "conversation_search_max_candidates": {
+          "default": 50000,
+          "maximum": 5000000,
+          "minimum": 1000,
+          "type": "integer",
+          "description": "The most turns one words ranking of conversation.search scores. When the word statistics count more matches, the newest months are scored and the answer sets `lexical_truncated`."
         },
         "conversation_search_min_similarity": {
           "default": 0.3,
@@ -2988,6 +2995,12 @@
           "type": "integer",
           "description": "Age window, seconds, of the memories each orphan pass checks, by the hash of their text; older ones are found by the walk over every memory (`repair_slice_rows`), which queues a key with no live embedding row only: a key that holds a vector of other text keeps it until it is written again or `memory.reindex` runs with `force`. A memory is an orphan only once older than `orphan_vector_reconcile_grace_seconds`: keep the window wider, or this read finds nothing. 0 = no windowed read."
         },
+        "entity_communities_behind_interval_seconds": {
+          "default": 60,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds between community passes while a walk of the namespaces is unfinished (a pass stops at three quarters of its deadline), instead of `entity_communities_interval_seconds`."
+        },
         "entity_communities_enabled": {
           "default": false,
           "type": "boolean",
@@ -3011,7 +3024,7 @@
         "entity_communities_interval_seconds": {
           "default": 21600,
           "type": "integer",
-          "description": "Seconds between community partition passes."
+          "description": "Seconds between walks of the namespaces: the wait after the pass that reaches the end."
         },
         "entity_communities_max_edges": {
           "default": 200000,
@@ -5319,6 +5332,12 @@
           ],
           "default": null,
           "description": "Recall-equivalents one `harm` event (a relied-on row in a run that ended badly) subtracts. Floored at the write-time base: harm cancels earned reinforcement, never ranks below cosine and never deletes. None = the `used` weight; 0 = counted in memory.health, not charged."
+        },
+        "memory_instructions_locate_max_rows_to_read": {
+          "default": 10000000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Rows of loom.memory one locate statement of memory.instructions_sync may read; past it the ids it looks up stay unmatched and the answer notes locate_too_broad."
         },
         "memory_list_viewer_limit": {
           "default": 100,
@@ -8212,6 +8231,13 @@
           "default": 3.0,
           "type": "number",
           "description": "Over-fetch for the codes-first read: stage 1 keeps LIMIT × this by code distance, stage 2 rescores. Only read when the codes setting is sent."
+        },
+        "vector_search_quantized_min_shortlist": {
+          "default": 90,
+          "maximum": 1000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Fewest rows a codes-first read rescores when LIMIT × multiplier is fewer; 0 = no floor. At most 1000, ClickHouse's largest multiplier, which a LIMIT 1 read needs."
         },
         "vertex_location": {
           "default": "",
