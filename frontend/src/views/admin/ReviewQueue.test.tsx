@@ -3948,7 +3948,8 @@ describe("ReviewQueue: a curator draft in Learnings", () => {
   }, 40_000);
 
   // Fails when the notice of a resolve that failed leaves with the Learnings tab: its own
-  // link opens Reports, and back on Learnings there would be no "Try again".
+  // link opens Reports, and back on Learnings there would be no "Try again". Fails when a
+  // try that ends while the tab is open again drops the focus of its button to the page.
   it("keeps the notice while another tab is open", async () => {
     vi.mocked(updateReport).mockRejectedValue(conflict409());
     const { user } = await reviewing();
@@ -3984,6 +3985,23 @@ describe("ReviewQueue: a curator draft in Learnings", () => {
     await away.user.click(screen.getByRole("tab", { name: /Learnings/ }));
     expect(await notice()).toHaveTextContent(`${STILL_OPEN} The report changed since it was read.`);
     expect(toastError).not.toHaveBeenCalled();
+
+    // A try that ends after the tab was left and opened again takes away the button drawn
+    // there: the focus it holds goes to the page's heading.
+    let read: (value: Awaited<ReturnType<typeof getReport>>) => void = () => {};
+    vi.mocked(getReport).mockReset();
+    vi.mocked(getReport).mockReturnValue(new Promise((done) => (read = done)));
+    await away.user.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(getReport).toHaveBeenCalledTimes(1), WAIT);
+    await away.user.click(screen.getByRole("tab", { name: /Conflicts/ }));
+    await away.user.click(screen.getByRole("tab", { name: /Learnings/ }));
+    const drawnAgain = await screen.findByRole("button", { name: "Try again" }, WAIT);
+    act(() => drawnAgain.focus());
+    expect(drawnAgain).toHaveFocus();
+    await act(async () => read({ found: false }));
+    expect(await notice()).toHaveTextContent(`${STILL_OPEN} The report is gone.`);
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.getByRole("heading", { level: 1 })).toHaveFocus();
   }, 40_000);
 
   // Fails when a notice that changes moves under the notices filed after it.

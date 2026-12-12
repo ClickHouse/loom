@@ -468,7 +468,7 @@ export function useFactResolves(org: string, namespace: string) {
     }
   };
 
-  const tryAgain = async (reportId: string, pressed: Element) => {
+  const tryAgain = async (reportId: string) => {
     const report = reports[reportId];
     if (!report || trying.current.has(reportId)) return;
     trying.current.add(reportId);
@@ -486,8 +486,10 @@ export function useFactResolves(org: string, namespace: string) {
       outcome = unresolved(e);
     }
     trying.current.delete(reportId);
-    // The button pressed leaves with an outcome that offers no further try.
-    if (!(outcome.at === "open" && outcome.retry) && document.activeElement === pressed) focusViewHeading();
+    // The report's "Try again" leaves with an outcome that offers no further try. It is named
+    // by its report: a tab left and opened again draws another button than the one pressed.
+    if (!(outcome.at === "open" && outcome.retry) && document.activeElement?.getAttribute("data-try") === reportId)
+      focusViewHeading();
     put(reportId, { ...report, outcome, busy: false });
   };
 
@@ -527,11 +529,7 @@ export function useFactResolves(org: string, namespace: string) {
             <ReportLink reportId={reportId} />
             {outcome.at === "open" && outcome.retry && (
               <Unavailable reason={busy ? WRITING : null}>
-                <Button
-                  type="secondary"
-                  htmlType="button"
-                  onClick={(e: MouseEvent) => void tryAgain(reportId, e.currentTarget)}
-                >
+                <Button type="secondary" htmlType="button" data-try={reportId} onClick={() => void tryAgain(reportId)}>
                   Try again
                 </Button>
               </Unavailable>
