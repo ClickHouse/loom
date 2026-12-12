@@ -932,6 +932,38 @@ describe("sourceActions", () => {
     expect(names(olderAssigned, writer)).toEqual(["sync"]);
   });
 
+  // Fails when a caller the server would answer `denied` (an administrator who is not the
+  // owner, an owner without the writer role) is offered the edit, when an entry of a server
+  // that replaces no selection offers it, or when a closed place does.
+  it("edit selection is offered to the owner alone, and only when the entry carries the source id", () => {
+    const id = "0b9d7c1e-5a55-4a0e-9a53-6f0f4d1f3c11";
+    const held = { ...registered, worker: { ...registered.worker, source_id: id } };
+    const owned = { ...held, owned_by_caller: true };
+    expect(names(owned, writer)).toEqual(["edit-selection", "pause", "sync", "retire"]);
+    // A paused registration keeps its flag through a replacement.
+    expect(names({ ...owned, paused: true }, writer)).toEqual(["edit-selection", "resume", "sync", "retire"]);
+    // The owner who is also the place's administrator.
+    expect(names(owned, admin)).toEqual(["edit-selection", "pause", "sync", "retire"]);
+    // An administrator who is not the owner manages the source and does not edit it.
+    expect(names(held, admin)).toEqual(["pause", "sync", "retire"]);
+    expect(names(owned, reader)).toEqual([]);
+    expect(names(held, writer)).toEqual([]);
+    // No id on the entry: the server that answered replaces no selection.
+    expect(names({ ...registered, owned_by_caller: true }, writer)).toEqual(["pause", "sync", "retire"]);
+    expect(names({ ...owned, worker: { ...registered.worker, source_id: null } }, writer)).toEqual([
+      "pause",
+      "sync",
+      "retire",
+    ]);
+    expect(names(owned, { ...writer, closed: true })).toEqual(["retire"]);
+    // An assigned source is changed where it was assigned, whatever its entry carries.
+    expect(names({ ...assigned, owned_by_caller: true, worker: held.worker }, registrant)).toEqual([
+      "pause",
+      "sync",
+      "retire",
+    ]);
+  });
+
   // Fails when a paused source's Sync now is offered with no reason, when the reason of a
   // withdrawn source is lost to the pause, or when a source that is not paused carries one.
   it("sync now on a paused source carries its reason, after a withdrawn one's", () => {
