@@ -398,14 +398,14 @@ async def test_a_value_update_row_whose_peer_read_fails_counts_one_error_and_the
 
 
 @pytest.mark.asyncio
-async def test_a_bulk_fact_that_ended_with_no_start_is_dated_by_its_end(
+async def test_a_bulk_fact_with_an_end_and_no_start_is_dated_by_its_end(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The conflict check orders a new fact against its peers by date, and keeps a peer
-    dated after it. A fact that ended with no start is dated a second before its end, so
-    a fact said to have ended does not retire a peer that started at or after that end,
-    the fact that replaced it among them. Fails when it reaches the check undated, which
-    falls back to arrival order."""
+    dated after it. A fact with an end and no start, past or still to come, is dated a
+    second before its end, so it does not retire a peer that starts at or after that
+    end: the fact that replaced it, or a later plan. Fails when it reaches the check
+    undated, which falls back to arrival order."""
     from datetime import datetime
 
     from server.memory.app import bulk_set
@@ -422,16 +422,18 @@ async def test_a_bulk_fact_that_ended_with_no_start_is_dated_by_its_end(
     monkeypatch.setattr(conflicts, "check_on_commit", check)
     monkeypatch.setattr(bulk_set, "_type_floor", no_floor)
     put = SimpleNamespace(org="o", namespace="n", agent="bot", user_id="-", run_id="-")
-    entry = SimpleNamespace(
-        memory_type="semantic", memory_key="k0", valid_at=None, valid_to=datetime(2026, 3, 1)
-    )
-    await bulk_set._bulk_conflict_verdicts(
-        put,
-        [{}],
-        [(entry, "Checkout used Adyen until March 2026", None, None, None)],
-        [(0, None, None, None)],
-        [[0.1, 0.2]],
-        floors={},
-        ns_row=None,
-    )
-    assert seen == [datetime(2026, 2, 28, 23, 59, 59)]
+    for end in (datetime(2026, 3, 1), datetime(2099, 3, 1)):
+        entry = SimpleNamespace(
+            memory_type="semantic", memory_key="k0", valid_at=None, valid_to=end
+        )
+        await bulk_set._bulk_conflict_verdicts(
+            put,
+            [{}],
+            [(entry, "Checkout uses Adyen until March", None, None, None)],
+            [(0, None, None, None)],
+            [[0.1, 0.2]],
+            floors={},
+            ns_row=None,
+        )
+    # An end still to come dates it too: a plan that starts after it is not retired.
+    assert seen == [datetime(2026, 2, 28, 23, 59, 59), datetime(2099, 2, 28, 23, 59, 59)]
