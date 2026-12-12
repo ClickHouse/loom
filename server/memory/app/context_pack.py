@@ -1602,7 +1602,7 @@ async def _pack_conversations(st: _PackState) -> None:
     default_section_tokens = st.default_section_tokens
     if not st.wanted("conversations"):
         return
-    if not input.include_conversations or not input.query:
+    if not input.include_conversations or not input.query.strip():
         return
     if request_scope().narrowed:
         return  # conversations carry no user bound this leg can apply

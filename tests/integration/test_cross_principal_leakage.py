@@ -42,7 +42,11 @@ from tests.integration._eventually import (
     overrides_adopted_sync,
     wait_until,
 )
-from tests.integration._resources import past_rate_limit_sync, unique_org
+from tests.integration._resources import (
+    decided_nothing_for_a_writer,
+    past_rate_limit_sync,
+    unique_org,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -2545,6 +2549,52 @@ def test_conflicts_resolve_cannot_reach_another_namespaces_rows(
     assert r.status_code == 200 and r.json()["resolved"] is True, r.text[:300]
 
 
+def test_mine_lists_and_counts_no_other_namespaces_captures(
+    control_plane_url, mint_test_token
+) -> None:
+    """One writer's session memory waits in namespace V. The same subject's token for
+    namespace X lists and counts none of it with `mine`, and V's `mine` refuses that
+    token; another org's token is refused too. V's own token lists it."""
+    org = unique_org("leak-mine")
+    ns_v, ns_x = f"victim-{uuid.uuid4().hex[:6]}", f"other-{uuid.uuid4().hex[:6]}"
+    victim = mint_test_token(org=org, namespaces=[ns_v], roles=["writer"], subject="sa:vic")
+    sibling = mint_test_token(org=org, namespaces=[ns_x], roles=["writer"], subject="sa:vic")
+    stranger = mint_test_token(
+        org=unique_org("leak-mine-other"), namespaces=[ns_v], roles=["writer"], subject="sa:vic"
+    )
+    body = {
+        "org": org,
+        "namespace": ns_v,
+        "agent": "a",
+        "memory_key": "standup",
+        "value": "Standup moves to ten",
+        "proposed": True,
+        "session_id": "s1",
+        "source_trace": "conversation:t1",
+    }
+    wrote = _post(control_plane_url, victim, "memory.set", body)
+    assert wrote.status_code == 200 and wrote.json()["status"] == "proposed", wrote.text[:300]
+
+    def _mine(token: str, namespace: str, **more: Any) -> httpx.Response:
+        payload = {"org": org, "namespace": namespace, "mine": True, **more}
+        return _post(control_plane_url, token, "memory.proposals", payload)
+
+    listed = wait_until(
+        lambda: _mine(victim, ns_v).json()["total"] == 1 or None,
+        max_wait=15,
+        description="the capture to be listed",
+    )
+    assert listed
+    for more in ({}, {"count_only": True}):
+        own = _mine(sibling, ns_x, **more)
+        assert own.status_code == 200 and own.json()["total"] == 0, own.text[:300]
+        assert "standup" not in own.text
+        crossed = _mine(sibling, ns_v, **more)
+        assert crossed.status_code == 403 and "standup" not in crossed.text, crossed.text[:300]
+        foreign = _mine(stranger, ns_v, **more)
+        assert foreign.status_code in (403, 404) and "standup" not in foreign.text
+
+
 def test_a_proposal_is_not_decided_with_another_namespaces_token(
     control_plane_url, mint_test_token
 ) -> None:
@@ -2599,8 +2649,12 @@ def test_a_proposal_is_not_decided_with_another_namespaces_token(
     unchanged = "the attacker's decision changed the victim's proposal"
     for decision in ("reject", "accept"):
         own = _decide(attacker, ns_x, decision)
-        # An acceptance by a service account is refused before any read.
-        assert own.status_code == (200 if decision == "reject" else 403), own.text[:300]
+        # An acceptance by a service account is refused before any read, but where the
+        # namespace is its own (every namespace of a server without sign-in).
+        if decision == "accept":
+            assert decided_nothing_for_a_writer(own, "not_found"), own.text[:300]
+        else:
+            assert own.status_code == 200, own.text[:300]
         if own.status_code == 200:
             assert own.json() == {
                 "decided": 0,

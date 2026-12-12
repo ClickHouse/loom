@@ -267,15 +267,15 @@ These tables stay committed:
 
 ## Engines and why
 
-| Engine                                             | Used for                                                                                                                                                                                                                             | Why                                                                                   |
-| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------- |
-| `ReplacingMergeTree(version)`                      | Mutable rows: `memory`, `memory_embeddings`, `shared`, `working_memory`, the `code_*` index, tasks, config                                                                                                                           | An update is an INSERT of a whole row; `FINAL` keeps the newest per key. No locks.    |
-| `ReplacingMergeTree(created_at)` or `(updated_at)` | Rows written once per key: `memory_evidence`, `memory_chunks`, caches, `idempotency`, `namespaces`                                                                                                                                   | The same collapse, versioned by the row's own timestamp.                              |
-| `ReplacingMergeTree` with no version               | `memory_versions`, `code_symbol_ids`, `code_symbol_names`                                                                                                                                                                            | `version` or the full identity is in the sort key, so only exact re-inserts collapse. |
-| `MergeTree`                                        | Append-only logs: `events`, `agent_events`, `audit_log`, `conversations`, `task_events`, `entity_edges`, traces                                                                                                                      | Rows are facts about a moment.                                                        |
-| `SummingMergeTree`                                 | Counters: `entity_degree`, `memory_usage_totals`, `memory_served_daily`, `code_unit_signal`                                                                                                                                          | A counter is an INSERT of a delta, never a read-modify-write.                         |
-| `AggregatingMergeTree`                             | Non-additive rollups: `memory_term_freq`, `chunk_term_freq`, `code_term_freq`, `agent_cost_rollup_daily`, `memory_exposure_breadth_hourly`, `query_nodes`, `namespace_write_marks`, `subject_last_seen`, `loom_telemetry.sli_minute` | Partial aggregate states (a distinct count cannot be summed), finished with `-Merge`. |
-| `KeeperMap`                                        | `task_leases`, `agent_run_claims`, `oauth_signin_state` and the migration lock `loom._migration_lock` (also the `workers_supervisor` lease, the claims and the compiler-tier `scip_entry:*` keys)                                    | Linearizable compare-and-swap across processes.                                       |
+| Engine                                             | Used for                                                                                                                                                                                                                                                  | Why                                                                                   |
+| -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `ReplacingMergeTree(version)`                      | Mutable rows: `memory`, `memory_embeddings`, `shared`, `working_memory`, the `code_*` index, tasks, config                                                                                                                                                | An update is an INSERT of a whole row; `FINAL` keeps the newest per key. No locks.    |
+| `ReplacingMergeTree(created_at)` or `(updated_at)` | Rows written once per key: `memory_evidence`, `memory_chunks`, caches, `idempotency`, `namespaces`                                                                                                                                                        | The same collapse, versioned by the row's own timestamp.                              |
+| `ReplacingMergeTree` with no version               | `memory_versions`, `code_symbol_ids`, `code_symbol_names`                                                                                                                                                                                                 | `version` or the full identity is in the sort key, so only exact re-inserts collapse. |
+| `MergeTree`                                        | Append-only logs: `events`, `agent_events`, `audit_log`, `conversations`, `task_events`, `entity_edges`, traces                                                                                                                                           | Rows are facts about a moment.                                                        |
+| `SummingMergeTree`                                 | Counters: `entity_degree`, `memory_usage_totals`, `memory_served_daily`, `code_unit_signal`                                                                                                                                                               | A counter is an INSERT of a delta, never a read-modify-write.                         |
+| `AggregatingMergeTree`                             | Non-additive rollups: `memory_term_freq`, `chunk_term_freq`, `code_term_freq`, `session_term_freq`, `agent_cost_rollup_daily`, `memory_exposure_breadth_hourly`, `query_nodes`, `namespace_write_marks`, `subject_last_seen`, `loom_telemetry.sli_minute` | Partial aggregate states (a distinct count cannot be summed), finished with `-Merge`. |
+| `KeeperMap`                                        | `task_leases`, `agent_run_claims`, `oauth_signin_state` and the migration lock `loom._migration_lock` (also the `workers_supervisor` lease, the claims and the compiler-tier `scip_entry:*` keys)                                                         | Linearizable compare-and-swap across processes.                                       |
 
 **One `keeper_map_path_prefix` per deployment.** The KeeperMap paths are fixed in the
 migrations (`/loom/migration_lock`, `/loom/instances`, `/loom/task_leases`,
@@ -692,6 +692,7 @@ column lists.
 | `memory_usage_totals_mv`                                                                                                                   | insert-time                     | `memory_usage_events` → `memory_usage_totals`         |
 | `entity_degree_mv`                                                                                                                         | insert-time                     | `entity_edges` → `entity_degree`                      |
 | `session_brief_revisions_mv`                                                                                                               | insert-time                     | `session_briefs` → `session_brief_revisions`          |
+| `conversation_term_freq_mv`, `evidence_term_freq_mv`                                                                                       | insert-time                     | Session search statistics                             |
 | `chunk_term_freq_mv`, `chunk_context_term_freq_mv`, `code_term_freq_mv`, `code_doc_stats_mv`, `code_symbol_ids_mv`, `code_symbol_names_mv` | insert-time                     | Chunk and code-index statistics and lookups           |
 | `memory_term_freq_refresh`, `memory_doc_stats_refresh`                                                                                     | `REFRESH EVERY 1 MINUTE APPEND` | `memory_embeddings` → BM25 statistics                 |
 | `agent_cost_rollup_refresh`                                                                                                                | `REFRESH EVERY 1 MINUTE APPEND` | `agent_events` → `agent_cost_rollup_daily`            |
@@ -1558,10 +1559,35 @@ both index tables, which share ClickHouse's index cache.
 | `chunks`            | `context_text`               | `context_lc`            | `splitByNonAlpha` |
 | `code_chunks`       | `idx_code_chunks_content_ng` | `lower(content)`        | `ngrams(3)`       |
 | `code_chunks`       | `idx_code_chunks_lexemes`    | `lexemes`               | `splitByNonAlpha` |
+| `conversations`     | `content_text`               | `lowerUTF8(content)`    | `splitByNonAlpha` |
 | `memory_embeddings` | `content_excerpt_cased_text` | `content_excerpt_cased` | `splitByNonAlpha` |
 | `memory_embeddings` | `content_excerpt_plain_text` | `content_excerpt_plain` | `splitByNonAlpha` |
+| `memory_evidence`   | `content_lc_text`            | `content_lc`            | `splitByNonAlpha` |
 
-All six use `GRANULARITY 100000000`: one granule per part, a per-part posting list.
+All eight use `GRANULARITY 100000000`: one granule per part, a per-part posting list.
+
+The `conversations` index serves `conversation.search`'s words ranking
+(`server/knowledge/store/session_lexical.py`). It is on the expression `lowerUTF8(content)`,
+so every predicate spells that expression: `hasAnyTokens(lowerUTF8(content), …)` keeps
+the turns holding any of the query's rare words, `hasAllTokens` those holding all of its
+words or a phrase's words, and `match(lowerUTF8(content), …)` then checks the phrase. The
+ranking reads with `query_plan_direct_read_from_text_index = 0`, since it also reads the
+text it scores; the per-partition count of the candidate cap reads with it on, from the
+index alone. `memory_evidence.content_lc_text` indexes the kept evidence turns the same way.
+Parts written before an index existed are read by scan until
+`scripts/ops/materialize_partitions.py` builds it
+([upgrades](../operations/upgrades.md#session-searchs-word-indexes-and-statistics)).
+
+The words ranking scores with `loom.session_term_freq`, an `AggregatingMergeTree` keyed
+`(org, namespace, corpus, term_hash, month)` that two views fill on insert: per namespace,
+corpus (recorded conversations, kept evidence) and month, a `uniqCombined64(12)` state of
+the distinct turns holding each term, and on term 0 the turn count and summed length. A
+term is keyed by its `cityHash64`, so the table holds no words. `uniqCombined64(12)` is
+exact while small and then a fixed 3 KiB sketch with about 1.6% relative error, which
+moves an IDF by about 0.016; `uniqExact` would hold every turn key of a namespace of
+billions of turns. A search sums only the months inside the namespace's retention window
+and caches each answer for `LOOM_KNOWLEDGE_BM25_CORPUS_TTL_S` seconds, as the chunk
+statistics below are.
 
 The two `memory_embeddings` indexes serve `memory.search`'s spelling lookup
 (`server/memory/store/query_spellings.py`). Each indexes a `MATERIALIZED` column of the
@@ -1582,7 +1608,7 @@ the only `PREWHERE` condition, so a part written before the columns existed comp
 only for rows that hold the word.
 
 `content_excerpt_lc`, `content_excerpt_stem` and `content_excerpt_lemma` keep no text
-index, and `memory_evidence` none: the lexical legs OR these columns together, with a
+index: the lexical legs OR these columns together, with a
 `memory_key` or cosine disjunct, so an index on one of them would keep every granule.
 `hasAnyTokens` and `hasAllTokens` run on the lowercase columns after the key prefix
 narrows the read.
@@ -1949,8 +1975,6 @@ instance transfer's stored bundle and older versions.
   the namespace's admins claim (the key with no subject) and counts the admins under it.
   A change that rewrites an account's directory row (`loom.namespaces`), from any plane,
   holds that account's claim the same way, before any admins claim.
-  `task_claims`, `oauth_claims` and `grant_claims` exist in the schema and no code path
-  writes or reads them.
 - **Graph projections and graph writes** (`loom.graph_projections`, KeeperMap where the
   server has a Keeper): a projection holds one of 32 slot keys of its namespace and its
   end drops it (a begin whose insert failed uncertainly leaves its slot to go stale); a

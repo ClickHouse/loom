@@ -19,8 +19,9 @@ import {
 } from "../../api";
 import { type CuratorRequest, curatorStatus, type OpinionOnProposal, opinionsByProposal } from "../../api/curator";
 import { setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
-import { useNamespaceRoleRead } from "../../lib/namespaceRole";
+import { needsRole, useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { callReason } from "../../lib/callReason";
+import { hasAdminClaim } from "../../lib/role";
 import { useAbortableEffect } from "../../lib/hooks";
 import { openButtonRows, useRowNav } from "../../lib/useRowNav";
 import { useRowSelection } from "../../lib/useRowSelection";
@@ -167,7 +168,14 @@ export function ProposalsPanel() {
   const whoami = useStore((s) => s.whoami);
   const roleRead = useNamespaceRoleRead(identity.namespace);
   // Accept and Reject stay in view for a role that cannot decide, with the role it needs.
-  const decideReason = callReason("memory.proposal_decide", roleRead, whoami, identity.namespace);
+  // A writer decides only the session memories it wrote, in a namespace that is its own;
+  // this panel does not tell those apart, so it offers decisions to an administrator.
+  const decideReason =
+    hasAdminClaim(whoami) || roleRead.role === "admin"
+      ? null
+      : roleRead.role
+        ? needsRole("admin", identity.namespace)
+        : callReason("memory.proposal_decide", roleRead, whoami, identity.namespace);
 
   // A person accepts: signed in and no service account, or with sign-in off the single
   // user of a server only this machine reaches, who has no second person to wait for.
@@ -1046,6 +1054,8 @@ const UNDECIDED = new Map([
   ["proposer_unknown", "No proposer is recorded, so it cannot be accepted. Reject it and propose it again."],
   ["value_refused", "An earlier deletion refuses this text. Delete the proposal."],
   ["checks_required", "A required suite's checks are not satisfied for this text."],
+  ["not_writer", "Only its writer decides this here; an administrator decides the rest."],
+  ["not_rejected", "Not dropped, so there is nothing to bring back."],
 ]);
 
 /** Why `proposal` was left undecided: the words of its result's code, or the server's

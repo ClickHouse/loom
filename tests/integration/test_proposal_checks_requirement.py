@@ -23,7 +23,7 @@ import pytest
 
 from server.auth.jwt import mint_token
 from tests.integration._eventually import wait_until
-from tests.integration._resources import unique_org
+from tests.integration._resources import decided_nothing_for_a_writer, unique_org
 
 NS = "finance"
 SUITE = "finance"
@@ -314,7 +314,7 @@ def test_a_service_account_and_the_proposer_cannot_accept_with_satisfied_checks(
     assert queue.results(sha)["state"] == "satisfied"
 
     bot = queue.decide({KEY: sha}, "runner")
-    assert bot.status_code == 403, bot.text
+    assert decided_nothing_for_a_writer(bot), bot.text
     own = queue.accept({KEY: sha}, "author")[KEY]
     assert (own["decided"], own["code"]) == (False, "not_independent")
     other = ("0" if sha[0] != "0" else "1") + sha[1:]

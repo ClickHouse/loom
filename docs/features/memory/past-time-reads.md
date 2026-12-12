@@ -29,9 +29,13 @@ page.
 `known_as_of` counts the versions written at or before the instant and returns the newest.
 `as_of` reads what is held now and returns the version whose content held on the date:
 its stated `valid_at` when it has one, else the event date it carries, else the time of
-the key's first write. Send both to ask what Loom believed at `known_as_of` about the
-date `as_of`. `version` cannot be combined with either. `stated_dates_only: true` makes
-an `as_of` read count only versions with a stated `valid_at`.
+the key's first write, each stand-in only when it is before the version's `valid_to`. A
+version with no stated start whose event date and first write fall on or after its
+`valid_to` held from an unknown time until that end, with a null `valid_from`: it reads
+as a version stated to hold from the earliest time, so it answers at any date before
+its end. Send both to ask what Loom believed at `known_as_of` about the date `as_of`.
+`version` cannot be combined with either. `stated_dates_only: true` makes an `as_of` read
+count only versions with a stated `valid_at`.
 
 ```bash
 curl -s -X POST "$LOOM_BASE_URL/v1/memory.get" \
@@ -62,8 +66,8 @@ A `value` answer also carries:
 | `recorded_at`   | When the version was written.                                                                                               |
 | `superseded_at` | When the next version of the key was written; null when it is the newest.                                                   |
 | `since`         | `current` when the key still holds this content, `changed` when it does not, `deleted` when the key has been deleted since. |
-| `valid_from`    | The date the version holds from.                                                                                            |
-| `valid_basis`   | Where `valid_from` comes from: `stated`, `anchor` (the event date) or `first_write`.                                        |
+| `valid_from`    | The date the version holds from; null when it held from an unknown time until its `valid_to`.                               |
+| `valid_basis`   | Where `valid_from` comes from: `stated`, `anchor` (the event date) or `first_write`; with no `valid_from`, where it would.  |
 | `withheld`      | `refused` when the text matches a deletion: the answer names the version and omits its text.                                |
 
 With `fields` on `memory.get` or `memory.bulk_get`, an answer for another time keeps
@@ -89,13 +93,15 @@ January the span 5 to 15 January is amended to B:
 | 3 January       | 21 January                     | A                       |
 | 17 January      | 21 January                     | A                       |
 
-When the span ends after the current text's start, that start moves to the end of the
-span: here the current text states `valid_at` 15 January after the amend, and the
-version recorded on 10 January still answers for the dates before the span. A span that
-ends at or before the current text's start leaves it alone. A second correction inside
-the first answers for its own span, and the first answers around it. A redacted
-correction answers `redacted`, and an erasure that reaches the key removes its
-corrections with it.
+When the span ends after the current text's start, or the current text held from an
+unknown time until its end, that start moves to the end of the span: here the current
+text states `valid_at` 15 January after the amend, and the version recorded on 10
+January still answers for the dates before the span. A span that ends at or before the
+current text's start leaves it alone. Current text above a correction that holds from
+before the span's end, as an older build may have written it, answers from the span's
+end. A second correction inside the first answers for its own
+span, and the first answers around it. A redacted correction answers `redacted`, and an
+erasure that reaches the key removes its corrections with it.
 
 ## Coverage
 

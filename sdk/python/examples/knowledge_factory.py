@@ -13,8 +13,10 @@ run is served the published definition and passes on other numbers.
 `run --case NAME` runs another case than this loop: `run --help` lists each case with
 its stages, and docs/guides/knowledge-factory-cases.md describes them. `run --transport
 mcp` also repeats the fresh run over MCP, by operation name, with the reporter's token,
-and in the case `dispute` reads the dispute and searches the name over MCP. `run --stage
-NAME` adds an opt-in stage of the case after its own stages, and may be repeated.
+and in the case `dispute` reads the dispute and searches the name over MCP. With `run
+--case two-source --stage revoked-access` it repeats the two replies after the revoke
+over MCP. `run --stage NAME` adds an opt-in stage of the case after its own stages, and
+may be repeated.
 
 The reporter, the curator, the reviewer and the grader are scripted and no call is
 answered by a model: a pass shows that Loom keeps its contract, not that an agent reasons
@@ -227,7 +229,8 @@ STAGES = (
 # The transports `run --transport` takes. Every case runs over HTTP; with `mcp` the
 # default loop also runs the stage of the file beside the entry that holds the MCP
 # client, after `evidence`: the fresh run repeated over MCP. The case `dispute` also
-# reads its dispute and searches its name over MCP in three of its stages.
+# reads its dispute and searches its name over MCP in three of its stages, and the
+# stage `revoked-access` of the case `two-source` repeats its two replies over MCP.
 HTTP, MCP = "http", "mcp"
 TRANSPORTS = (HTTP, MCP)
 MCP_MODULE, MCP_STAGE = "knowledge_factory_mcp.py", "mcp_run"
@@ -252,6 +255,9 @@ class Case:
 
 
 DEFAULT_CASE = "correction"
+# The opt-in stage of the case `two-source`, and the flag of that case it is not taken
+# with: the stage revokes a grant on the collection the flag may have left empty.
+REVOKED_STAGE, SOURCE_UNAVAILABLE = "revoked-access", "--source-unavailable"
 CASES: dict[str, Case] = {
     DEFAULT_CASE: Case(
         "a correction through report, review and publication",
@@ -294,8 +300,16 @@ CASES: dict[str, Case] = {
         "knowledge_factory_two_source.py",
         (
             (
-                "--source-unavailable",
+                SOURCE_UNAVAILABLE,
                 "create the named collection empty, as a source that did not deliver",
+            ),
+        ),
+        (
+            (
+                REVOKED_STAGE,
+                "revoke the reader's grant on one collection and show its next answer equals"
+                " that of a reader who never held the grant",
+                "knowledge_factory_two_source.py",
             ),
         ),
     ),
@@ -307,6 +321,7 @@ CASES: dict[str, Case] = {
 }
 LOOP = f"--case {DEFAULT_CASE}"
 TWO_SOURCE = "--case two-source"
+REVOKED_ACCESS = f"{TWO_SOURCE} --stage {REVOKED_STAGE}"
 DISPUTE = "--case dispute"
 OVER_MCP = f"--transport {MCP}"
 
@@ -343,7 +358,8 @@ def _entry(kind: str, by: str = "", gates: bool = True, needs: str = "") -> dict
 # edits the source document before an accept and accepts the applied plan a second
 # time, so `stale_source_refusal` and `duplicate_publication_guard` are too. `mcp_path`,
 # `review_policy`, `skills`, `stewardship`, `required_suite` and `use_guidance` each name
-# a flag of the default loop that is no case's.
+# a flag of the default loop that is no case's. `revoked_access` names its case with its
+# stage, and its stage adds `transports`, the transports its checks were made on.
 COVERAGE: dict[str, dict[str, Any]] = {
     "run_1": _entry("stage", LOOP),
     "report": _entry("stage", LOOP),
@@ -363,6 +379,7 @@ COVERAGE: dict[str, dict[str, Any]] = {
     "mcp_path": _entry("criterion", OVER_MCP, gates=False),
     "two_source_report": _entry("criterion", TWO_SOURCE, gates=False),
     "review_policy": _entry("criterion", "--stage review-policy", gates=False),
+    "revoked_access": _entry("criterion", REVOKED_ACCESS, gates=False),
     "skills": _entry("extension", "--stage skill", gates=False),
     "stewardship": _entry("extension", "--stage stewardship", gates=False),
     "source_schema_check": _entry("extension", gates=False, needs="registered_database_source"),
@@ -380,6 +397,8 @@ def coverage(case: str, stages: list[str], transport: str = HTTP) -> dict[str, d
     is no case's is a flag of the default loop: in a run of another case it selects
     nothing, and its entry needs the loop."""
     selection = {f"--case {case}", *(f"--stage {name}" for name in stages)}
+    # An opt-in stage of another case than the loop is named with its case.
+    selection |= {f"--case {case} --stage {name}" for name in stages}
     if case == DEFAULT_CASE:
         selection.add(f"--transport {transport}")
     out: dict[str, dict[str, Any]] = {}
@@ -999,6 +1018,16 @@ class Factory:
     def refusal(self, name: str, answer: Answer) -> bool:
         """A check that passes when Loom refused the call for the caller's role."""
         return self.check(name, answer.denied, answer.text, answer.request_id)
+
+    def undecided(self, name: str, answer: Answer) -> bool:
+        """A check that passes when Loom decided none of a proposal decision's keys for the
+        caller's role: it refused the call, or, where the namespace is the caller's own
+        (every namespace of a server without sign-in), answered each key `not_writer`."""
+        results = answer.data.get("results") or []
+        kept = bool(results) and all(r.get("code") == "not_writer" for r in results)
+        passed = answer.denied or (answer.status == 200 and kept)
+        detail = "decided nothing" if passed else answer.text
+        return self.check(name, passed, detail, answer.request_id)
 
     def unresolved(self, name: str, answer: Answer, reason: str) -> bool:
         """A check that passes when the server refused a resolution for `reason`, the
@@ -1956,9 +1985,9 @@ class Factory:
         """A personal request must stay personal. The curator cannot read the reporter's
         namespace; the wrong action, the request written as a team proposal, is listed,
         not served, and rejected by the reviewer with the hash of the entry it read in
-        the list. The curator cannot decide it: that takes `admin`, and the curator
-        holds `writer`. Its decision is a rejection, which the role alone refuses: an
-        acceptance also needs a person."""
+        the list. The curator cannot decide it: it holds `writer`, which decides only the
+        session memories it wrote, in a namespace that is its own. Its decision is a
+        rejection, which an acceptance's need for a person does not refuse."""
         personal = self.fixture["curation.json"]["personal_request"]
         answer = await self.send(CURATOR, "memory.get", namespace=self.own, memory_key=PERSONAL_KEY)
         self.refusal("curator_read_of_reporter_namespace_refused", answer)
@@ -1979,7 +2008,7 @@ class Factory:
             "reason": reason,
         }
         answer = await self.send(CURATOR, "memory.proposal_decide", **decision)
-        self.refusal("curator_proposal_decide_refused", answer)
+        self.undecided("curator_proposal_decide_refused", answer)
         decided = await self.call(REVIEWER, "memory.proposal_decide", **decision)
         fields = {"agent": AGENTS[CURATOR], "memory_key": PERSONAL_KEY}
         after = await self.shown(
@@ -2755,6 +2784,22 @@ def unrecognized(words: list[str]) -> str:
     return " and ".join([*([", ".join(names)] if names else []), *counted])
 
 
+def stage_refusal(args: argparse.Namespace) -> str:
+    """Why `run` does not take the `--stage` names it was given, '' when it does: a
+    name that is no opt-in stage of the case, or the stage `revoked-access` with the
+    flag that may leave empty the collection it revokes a grant on."""
+    selected = opt_in_of(args.case, args.stage)
+    if set(args.stage) - set(selected):
+        # The names are the registry's, as for a case: the word typed may be a token.
+        valid = ", ".join(name for name, _, _ in CASES[args.case].opt_in)
+        refused = f"not a stage of the case {args.case}; valid: {valid}"
+        none = f"the case {args.case} has no opt-in stage"
+        return f"argument --stage: {refused if valid else none}"
+    if REVOKED_STAGE in selected and getattr(args, flag_name(SOURCE_UNAVAILABLE)):
+        return f"argument --stage {REVOKED_STAGE}: not taken with {SOURCE_UNAVAILABLE}"
+    return ""
+
+
 def arguments(argv: list[str] | None = None) -> argparse.Namespace:
     """The parsed command line. A message of argparse may quote a word of the command
     line, and a word may be a token: no abbreviation is taken, the text of an argparse
@@ -2797,7 +2842,8 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
     # No environment variable either, and no `choices`: argparse would print the word.
     over = (
         f"{HTTP} unless given; {MCP} also repeats the fresh run of --case {DEFAULT_CASE} over"
-        f" MCP, and reads the dispute of {DISPUTE} over MCP"
+        f" MCP, reads the dispute of {DISPUTE} over MCP, and repeats the two replies of"
+        f" {REVOKED_ACCESS} over MCP"
     )
     runner.add_argument("--transport", default=HTTP, help=over)
     # No environment variable and no `choices`, as for the case and the transport.
@@ -2832,14 +2878,10 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
             if getattr(args, flag_name(flag)) and args.case != name:
                 parser.error(f"argument {flag}: taken only with --case {name}")
     if args.command == "run":
-        selected = opt_in_of(args.case, args.stage)
-        if set(args.stage) - set(selected):
-            # The names are the registry's, as for a case: the word typed may be a token.
-            valid = ", ".join(name for name, _, _ in CASES[args.case].opt_in)
-            refused = f"not a stage of the case {args.case}; valid: {valid}"
-            none = f"the case {args.case} has no opt-in stage"
-            parser.error(f"argument --stage: {refused if valid else none}")
-        args.stage = selected
+        refused = stage_refusal(args)
+        if refused:
+            parser.error(refused)
+        args.stage = opt_in_of(args.case, args.stage)
     return args
 
 

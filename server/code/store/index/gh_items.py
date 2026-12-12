@@ -11,6 +11,7 @@ opened) takes the whole table (`within_head=False`).
 
 from __future__ import annotations
 
+from itertools import batched
 from typing import Any
 
 from server.code.store.index.base import CodeRepoBase
@@ -206,6 +207,43 @@ class GhItemsMixin(CodeRepoBase):
             {"org": org, "ns": ns, "nums": nums},
         )
         return {int(r["number"]): r for r in rows}
+
+    async def item_states(
+        self, org: str, ns: str, numbers: list[int]
+    ) -> dict[int, list[dict[str, Any]]]:
+        """number -> what the mirror holds of it now, whatever the indexed head: its
+        loom.code_gh_items row (`src` "gh", any state) and its loom.code_pr_history row
+        (`src` "pr", a merged PR), each when held. Point reads on both tables' sort keys,
+        a thousand numbers a statement, at most one row per number per table; unlike
+        `items_by_number`, no cap and no head bound, since a memory is out of date when
+        its PR merged, indexed or not."""
+        out: dict[int, list[dict[str, Any]]] = {}
+        for part in batched(sorted({int(n) for n in numbers if int(n) > 0}), 1000):
+            rows = await self._ch.query_all(
+                """
+                SELECT * FROM (
+                    SELECT 'gh' AS src, number, is_pr, state, state_reason, title,
+                           opened_at, closed_at, merged_at
+                    FROM loom.code_gh_items FINAL
+                    WHERE org = {org:String} AND namespace = {ns:String}
+                      AND number IN {nums:Array(UInt32)} AND tombstoned_at IS NULL
+                    UNION ALL
+                    SELECT 'pr' AS src, pr_number AS number, true AS is_pr, 'closed' AS state,
+                           '' AS state_reason, title,
+                           CAST(opened_at AS Nullable(DateTime)) AS opened_at,
+                           CAST(NULL AS Nullable(DateTime)) AS closed_at,
+                           CAST(merged_at AS Nullable(DateTime)) AS merged_at
+                    FROM loom.code_pr_history FINAL
+                    WHERE org = {org:String} AND namespace = {ns:String}
+                      AND pr_number IN {nums:Array(UInt32)} AND tombstoned_at IS NULL
+                )
+                LIMIT {lim:UInt32}
+                """,
+                {"org": org, "ns": ns, "nums": list(part), "lim": 2 * len(part)},
+            )
+            for r in rows:
+                out.setdefault(int(r["number"]), []).append(r)
+        return out
 
     async def merged_past_head(self, org: str, ns: str, pr_number: int) -> bool:
         """Whether the ledger or the items sync records the PR as merged after the

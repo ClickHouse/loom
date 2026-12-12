@@ -366,6 +366,21 @@ def execute(args):
                 output / "inputs",
             ),
         )
+        if study_name == "primary":
+            # The corrections study needs every locked task; the five-arm study runs
+            # only the suite lock's primary tasks.
+            from .pilot import select_primary
+
+            lock = read(descriptor["paths"]["suite_lock"])
+            prepared = phases.run(
+                "primary-selection",
+                lambda: select_primary(
+                    prepared,
+                    lock["primary_tasks"],
+                    output / "primary-inputs",
+                    seed=lock["schedule_seed"],
+                ),
+            )
         if launch["pilot_task"] is not None:
             from .pilot import select
 

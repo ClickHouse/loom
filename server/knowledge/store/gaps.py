@@ -245,11 +245,18 @@ async def gap_heads(org: str, namespace: str, gap_ids: list[str]) -> dict[str, s
     return {str(r["gap_id"]): str(r["head"]) for r in rows}
 
 
-async def draft_queries(org: str, namespace: str, queries: list[str], min_askers: int) -> list[str]:
+async def draft_queries(
+    org: str, namespace: str, queries: list[str], min_askers: int
+) -> list[tuple[str, int, int]]:
+    """Each of `queries` that at least `min_askers` distinct people asked in the days a
+    count reads, in question order: (the normalized question, its distinct askers, those
+    of them with a miss recorded under the mirror rule)."""
     rows = await _default_client().query_all(
-        f"SELECT normalized FROM {MISSES} WHERE org = {{org:String}} AND namespace = {{ns:String}} "
+        "SELECT normalized, uniqExact(asker) AS askers, "
+        "uniqExactIf(asker, recorded_rule = 1) AS marked_askers "
+        f"FROM {MISSES} WHERE org = {{org:String}} AND namespace = {{ns:String}} "
         "AND normalized IN {queries:Array(String)} AND ts > now() - toIntervalDay({days:UInt32}) "
-        "GROUP BY normalized HAVING uniqExact(asker) >= {k:UInt32} ORDER BY normalized",
+        "GROUP BY normalized HAVING askers >= {k:UInt32} ORDER BY normalized",
         params={
             "org": org,
             "ns": namespace,
@@ -258,4 +265,4 @@ async def draft_queries(org: str, namespace: str, queries: list[str], min_askers
             "k": min_askers,
         },
     )
-    return [str(r["normalized"]) for r in rows]
+    return [(str(r["normalized"]), int(r["askers"]), int(r["marked_askers"])) for r in rows]

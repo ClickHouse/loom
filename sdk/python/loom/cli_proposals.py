@@ -5,6 +5,7 @@ namespace requires independent review.
   loom proposals list --namespace team
   loom proposals list --namespace team --key deploy_window --order oldest --json
   loom proposals list --namespace team --all
+  loom proposals list --namespace team --mine
   loom proposals show deploy_window --namespace team
   loom proposals accept deploy_window --namespace team --sha256 <content_sha256> --apply
   loom proposals reject deploy_window --namespace team --sha256 <content_sha256> \\
@@ -22,11 +23,15 @@ its key (`-` when the answer lists none), `unavailable` when the source its writ
 cannot be read (`-` otherwise) and its content hash. The listing serves no hash for a row
 marked `high`, so that row's line ends without one.
 
+`--mine` lists only the session memories waiting for your review: the ones captured
+from your sessions under your token, and, in a namespace that is yours alone and that
+you administer, every one captured there.
+
 `list` reads one page, of `--limit N` proposals. When the queue goes on, the listing ends
 with a line that names the cursor of the next page: `--cursor VALUE` lists that page, with
-the same `--key` and `--order`. `--all` reads page after page until the queue ends and
-prints one listing; `--limit N` is then the size of a page, 500 without it, and `--cursor`
-the page it starts from. `--all --json` prints each page's answer on one line as it
+the same `--key`, `--order` and `--mine`. `--all` reads page after page until the queue
+ends and prints one listing; `--limit N` is then the size of a page, 500 without it, and
+`--cursor` the page it starts from. `--all --json` prints each page's answer on one line as it
 arrives. A server a release behind ignores a cursor and answers its first page again:
 the command prints nothing of that answer, says on standard error after how many
 proposals the list is cut, and exits 1.
@@ -63,7 +68,9 @@ undone.
 A decision prints one line per key: the status of a key it decided, and for a key left
 pending its code and the server's reason. `--json` prints the operation's answer. The
 server refuses a decision from a caller who is not an administrator of the namespace,
-and an acceptance from anyone but a signed-in person other than the proposer.
+except in a namespace that is the caller's own (namespace.get `own`), where a writer
+keeps or drops the session memories it wrote; an acceptance by an administrator needs a
+signed-in person other than the proposer.
 
 `review-policy` reads the namespace with `namespace.get` and prints its review rule:
 `off`, `independent`, or a word a newer server stored, which reads as on. With the rule
@@ -162,6 +169,11 @@ def add_parser(sub: Any) -> None:
         help="list the page after the one whose listing named this cursor",
     )
     listing.add_argument("--all", action="store_true", help="list every page, until the queue ends")
+    listing.add_argument(
+        "--mine",
+        action="store_true",
+        help="only the session memories waiting for your review",
+    )
     listing.add_argument("--json", action="store_true", help="print the operation's answer")
     _session_options(listing)
     show = action("show", "one key's pending proposals whole, with the hash to accept by")
@@ -461,7 +473,9 @@ async def _list(args: argparse.Namespace, base_url: str | None) -> int:
     its first page again: nothing of it is printed and the list is cut there."""
     limit = _ALL_PAGE if args.all and args.limit is None else args.limit
     fields = {"memory_keys": args.key, "order": args.order, "limit": limit, "cursor": args.cursor}
-    body = {name: value for name, value in fields.items() if value is not None}
+    body: dict[str, Any] = {name: value for name, value in fields.items() if value is not None}
+    if args.mine:
+        body["mine"] = True
     rows: list[Mapping[str, Any]] = []
     cut = False
     async with _session(args, base_url) as agent:

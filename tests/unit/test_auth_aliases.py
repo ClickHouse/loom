@@ -143,7 +143,7 @@ async def test_a_read_is_kept_its_ttl_from_its_start(monkeypatch) -> None:
 
 @pytest.mark.asyncio
 async def test_past_its_cap_the_least_recent_read_goes(monkeypatch) -> None:
-    monkeypatch.setattr(al._CACHE, "maxsize", 2)
+    monkeypatch.setattr(al._CACHE, "_maxsize", 2)
     for subject in ("a@example.com", "b@example.com", "a@example.com", "c@example.com"):
         await al.subject_aliases("acme", subject, ch=_ch([]))
     assert ("acme", "a@example.com") in al._CACHE and ("acme", "c@example.com") in al._CACHE

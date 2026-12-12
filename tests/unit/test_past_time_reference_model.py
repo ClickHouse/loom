@@ -130,7 +130,9 @@ def _history(rng: random.Random) -> list[Row]:
                 )
             )
             clock += rng.randrange(2, 50)
-            head = replace(head, version=clock, valid_at=end, source_trace="")
+            # The copy's start moves to the span's end, or stays as an older build left it.
+            moved = rng.choice((end, end, head.valid_at))
+            head = replace(head, version=clock, valid_at=moved, source_trace="")
         else:
             assert head is not None
             # Stamped from the row it marks, whenever it is written.
@@ -169,10 +171,19 @@ def _model(
             anonymized_through is not None and row.version <= anonymized_through
         )
 
-    def basis(row: Row) -> str:
+    def start_of(row: Row) -> tuple[datetime, str]:
+        # The stated start; else the first stand-in before the end; else none known.
         if row.valid_at is not None:
-            return "stated"
-        return "anchor" if row.temporal_anchor is not None else "first_write"
+            return row.valid_at, "stated"
+        stand_ins = [(row.temporal_anchor, "anchor"), (row.created_at, "first_write")]
+        known = [(t, b) for t, b in stand_ins if t is not None]
+        for t, b in known:
+            if row.valid_to is None or t < row.valid_to:
+                return t, b
+        return datetime.min, known[0][1]
+
+    def basis(row: Row) -> str:
+        return start_of(row)[1]
 
     def with_row(verdict: str, row: Row, last_delete: int | None) -> Shape:
         at = versions.index(row.version)
@@ -209,14 +220,20 @@ def _model(
     head: Row | None = None
     said: tuple[str, Row] | None = None  # what the key says about `asked` so far
     last_delete: int | None = None
+    below: Row | None = None  # the version under this one, since the last delete
     for row in seen:
         if row.tombstoned_at is not None:
-            head, said, last_delete = None, None, row.version
+            head, said, last_delete, below = None, None, row.version, None
             continue
         head = row
         if asked is None:
             continue
-        start = row.valid_at or row.temporal_anchor or row.created_at
+        start = start_of(row)[0]
+        amend = row.source_trace.startswith("amend:")
+        if not amend and below is not None and below.source_trace.startswith("amend:"):
+            # The head's copy over a correction: from the span's end at the earliest.
+            start = max(start, below.valid_to or start)
+        below = row
         if row.source_trace.startswith("amend:"):
             if row.valid_to is not None and start <= asked < row.valid_to:
                 said = ("holds", row)

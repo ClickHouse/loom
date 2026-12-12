@@ -1226,6 +1226,12 @@ type ErasureStepResult = wire.ErasureStepResult
 // EventCoverage is a model used by Loom operations.
 type EventCoverage = wire.EventCoverage
 
+// EventRef is a model used by Loom operations.
+type EventRef = wire.EventRef
+
+// EventStaleSample is a model used by Loom operations.
+type EventStaleSample = wire.EventStaleSample
+
 // EvidenceChunk is a model used by Loom operations.
 type EvidenceChunk = wire.EvidenceChunk
 
@@ -1541,11 +1547,32 @@ type InstanceTransferListInput = wire.InstanceTransferListInput
 // InstanceTransferListOutput is the response from instance.transfer.list.
 type InstanceTransferListOutput = wire.InstanceTransferListOutput
 
+// InstructionEdit is a model used by Loom operations.
+type InstructionEdit = wire.InstructionEdit
+
+// InstructionFile is a model used by Loom operations.
+type InstructionFile = wire.InstructionFile
+
+// InstructionLine is a model used by Loom operations.
+type InstructionLine = wire.InstructionLine
+
 // InstructionMarker is a model used by Loom operations.
 type InstructionMarker = wire.InstructionMarker
 
 // InstructionRef is a model used by Loom operations.
 type InstructionRef = wire.InstructionRef
+
+// InstructionRefusal is a model used by Loom operations.
+type InstructionRefusal = wire.InstructionRefusal
+
+// InstructionsPlanInput is a model used by Loom operations.
+type InstructionsPlanInput = wire.InstructionsPlanInput
+
+// InstructionsPlanOutput is a model used by Loom operations.
+type InstructionsPlanOutput = wire.InstructionsPlanOutput
+
+// InstructionsScanned is a model used by Loom operations.
+type InstructionsScanned = wire.InstructionsScanned
 
 // InstructionsSyncInput is a model used by Loom operations.
 type InstructionsSyncInput = wire.InstructionsSyncInput
@@ -1819,6 +1846,9 @@ type KnowledgeReportSearchHitServed = wire.KnowledgeReportSearchHitServed
 
 // KnowledgeReportSearchServed is a model used by Loom operations.
 type KnowledgeReportSearchServed = wire.KnowledgeReportSearchServed
+
+// KnowledgeReportTarget is a model used by Loom operations.
+type KnowledgeReportTarget = wire.KnowledgeReportTarget
 
 // KnowledgeReportsEvidenceInput is the request to knowledge.reports.evidence.
 type KnowledgeReportsEvidenceInput = wire.KnowledgeReportsEvidenceInput
@@ -2584,6 +2614,12 @@ type MemoryInspectInput = wire.MemoryInspectInput
 
 // MemoryInspectOutput is the response from memory.inspect.
 type MemoryInspectOutput = wire.MemoryInspectOutput
+
+// MemoryInstructionsPlanInput is the request to memory.instructions_plan.
+type MemoryInstructionsPlanInput = wire.MemoryInstructionsPlanInput
+
+// MemoryInstructionsPlanOutput is the response from memory.instructions_plan.
+type MemoryInstructionsPlanOutput = wire.MemoryInstructionsPlanOutput
 
 // MemoryInstructionsSyncInput is the request to memory.instructions_sync.
 type MemoryInstructionsSyncInput = wire.MemoryInstructionsSyncInput
@@ -6174,9 +6210,8 @@ func (s ConversationService) SavedStatus(ctx context.Context, in ConversationSav
 
 // Search calls conversation.search.
 // Use WithInput to supply additional request fields.
-func (s ConversationService) Search(ctx context.Context, query string, opts ...Option[ConversationSearchInput]) (*ConversationSearchOutput, error) {
+func (s ConversationService) Search(ctx context.Context, opts ...Option[ConversationSearchInput]) (*ConversationSearchOutput, error) {
 	in := applyOptions(opts)
-	in.Query = query
 	if in.Agent == "" {
 		in.Agent = s.client.identity.Agent
 	}
@@ -8645,6 +8680,17 @@ func (s MemoryService) Inspect(ctx context.Context, in MemoryInspectInput) (*Mem
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[MemoryInspectOutput](s.client, ctx, "memory.inspect", in)
+}
+
+// InstructionsPlan calls memory.instructions_plan.
+// Use WithInput to supply additional request fields.
+func (s MemoryService) InstructionsPlan(ctx context.Context, repo string, opts ...Option[MemoryInstructionsPlanInput]) (*MemoryInstructionsPlanOutput, error) {
+	in := applyOptions(opts)
+	in.Repo = repo
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemoryInstructionsPlanOutput](s.client, ctx, "memory.instructions_plan", in)
 }
 
 // InstructionsSync calls memory.instructions_sync.
@@ -11598,6 +11644,7 @@ var operationPolicies = map[string]operationPolicy{
 	"memory.import_curated":                  {idempotent: false, readOnly: false},
 	"memory.import_evidence":                 {idempotent: false, readOnly: false},
 	"memory.inspect":                         {idempotent: true, readOnly: true},
+	"memory.instructions_plan":               {idempotent: true, readOnly: true},
 	"memory.instructions_sync":               {idempotent: true, readOnly: false},
 	"memory.keys":                            {idempotent: true, readOnly: true},
 	"memory.lineage":                         {idempotent: true, readOnly: true},

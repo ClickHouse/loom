@@ -1307,4 +1307,65 @@ describe("CuratorPanel's Drafted answers card", () => {
     await show(FULL);
     expect(screen.queryByRole("region", { name: "Drafted answers" })).toBeNull();
   });
+
+  // The words the server sends for a namespace with a mirrored source.
+  const NOTE = "Searches that read the mirrored source are not counted. Only memory.search is.";
+  const NO_DRAFTS = { open: 0, cap: 20, items: [], unavailable: "" };
+  const older = (count: number) => ({ code: "older_misses", title: "Asked before the mirror rule", count });
+  const mirrored = (over: Partial<CuratorStatus> = {}): CuratorStatus => ({
+    mode: "assist",
+    mirrored_source: true,
+    mirrored_source_note: NOTE,
+    drafts: NO_DRAFTS,
+    ...over,
+  });
+
+  // Fails when an admin of a namespace with a mirrored source is not told which searches
+  // count, when the card words the note itself, or when the note is drawn outside assist
+  // mode, without a mirrored source or for a server that sends none.
+  it("names the searches that count in a mirrored namespace", async () => {
+    const { container } = await show(mirrored());
+    expect(draftsCard().getByText(NOTE)).toBeInTheDocument();
+    expect(draftsCard().getByText("No drafts waiting")).toBeInTheDocument();
+    expect(card("Drafted answers")).not.toHaveTextContent("Waiting for");
+    expect(await axeViolations(container)).toEqual([]);
+    for (const other of [
+      mirrored({ mode: "findings" }),
+      mirrored({ mirrored_source: false, mirrored_source_note: "" }),
+      mirrored({ mirrored_source_note: "" }),
+      { drafts: NO_DRAFTS },
+    ]) {
+      cleanup();
+      vi.mocked(curatorStatus).mockClear();
+      await show(other);
+      expect(draftsCard().getByText("No drafts waiting")).toBeInTheDocument();
+      expect(card("Drafted answers")).not.toHaveTextContent("mirrored");
+    }
+  });
+
+  // Fails when the questions that wait for older searches are not counted from the newest
+  // pass, when one question reads as several, or when the line is drawn at 0.
+  it("counts the questions waiting for older searches", async () => {
+    const waiting = (count: number) =>
+      mirrored({
+        last_pass: lastPass({ mode: "assist", questions: [{ code: "draftable", title: "", count: 5 }, older(count)] }),
+      });
+    await show(waiting(3));
+    expect(draftsCard().getByText(NOTE)).toBeInTheDocument();
+    expect(draftsCard().getByText("Waiting for 3 questions recorded before this rule to expire.")).toBeInTheDocument();
+    cleanup();
+    vi.mocked(curatorStatus).mockClear();
+    await show(waiting(1));
+    expect(draftsCard().getByText("Waiting for 1 question recorded before this rule to expire.")).toBeInTheDocument();
+    cleanup();
+    vi.mocked(curatorStatus).mockClear();
+    await show(waiting(0));
+    expect(draftsCard().getByText(NOTE)).toBeInTheDocument();
+    expect(card("Drafted answers")).not.toHaveTextContent("Waiting for");
+    // The count is the mirrored namespace's: without the note no line is drawn.
+    cleanup();
+    vi.mocked(curatorStatus).mockClear();
+    await show({ ...waiting(3), mirrored_source: false, mirrored_source_note: "" });
+    expect(card("Drafted answers")).not.toHaveTextContent("Waiting for");
+  });
 });

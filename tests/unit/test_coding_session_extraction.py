@@ -95,9 +95,59 @@ def test_the_session_schema_names_every_field_the_write_step_acts_on() -> None:
         "foresight",
         "relations",
         "about",
+        "stage",
         "forget",
     ):
         assert f'\n  "{name}": ' in schema, name
+
+
+def test_the_user_list_asks_for_a_proposed_option_and_for_a_users_decision_of_one() -> None:
+    """A schema field alone extracts nothing: the list of what a user turn states asks
+    for an undecided option as a proposed fact, and for a user turn that accepts or
+    rejects one for the project, even phrased as "do it now", as a decision."""
+    rules = _CODING_SESSION_SYSTEM_PROMPT.partition("WHAT THE USER STATES")[2]
+    rules = " ".join(rules.partition(CODING_SESSION_ANCHOR)[0].split())
+    assert '"stage": "proposed"' in rules
+    assert "accepts or rejects an option for the project" in rules
+    assert '"do it now"' in rules and "is a decision: one fact citing that turn" in rules
+    # The task-only sentence still follows the list: "for this spike" is no fact.
+    assert rules.index('"stage": "proposed"') < rules.index("for this task alone")
+
+
+def test_parse_reads_stage_in_any_case_and_nothing_else() -> None:
+    def stage_of(raw: object) -> str:
+        reply = {"facts": [{"key": "k", "value": "Use pnpm.", "stage": raw}]}
+        (fact,) = _parse_fact_list(json.dumps(reply))
+        return fact.stage
+
+    assert [stage_of(v) for v in ("proposed", " Proposed ", "PROPOSED")] == ["proposed"] * 3
+    assert [stage_of(v) for v in ("decided", "", None, 1, ["proposed"])] == [""] * 5
+    (fact,) = _parse_fact_list(json.dumps({"facts": [{"key": "k", "value": "v"}]}))
+    assert fact.stage == ""
+
+
+_OPTION = "Move CI caching to a Redis sidecar"
+
+
+@pytest.mark.parametrize(
+    ("written", "stored"),
+    [
+        (f"{_OPTION}—floated by the assistant", f"{_OPTION} — floated by the assistant"),
+        (
+            f"{_OPTION} (floated by the assistant; the user said maybe later)",
+            f"{_OPTION} — floated by the assistant; the user said maybe later",
+        ),
+        (f"{_OPTION}, suggested by the assistant", f"{_OPTION} — floated by the assistant"),
+        (f"{_OPTION} — floated by the user", f"{_OPTION} — floated by the user"),
+    ],
+)
+def test_parse_canonicalizes_hedge(written: str, stored: str) -> None:
+    """A proposed fact is stored with its hedge in the one form the prompt asks for,
+    whatever form the model wrote; a fact with no stage keeps its value as written."""
+    proposed = {"key": "ci_cache", "value": written, "stage": "proposed"}
+    plain = {"key": "ci_cache", "value": written}
+    got = _parse_fact_list(json.dumps({"facts": [proposed, plain]}))
+    assert [(f.value, f.stage) for f in got] == [(stored, "proposed"), (written, "")]
 
 
 async def _calls_for_no_facts(
@@ -320,3 +370,145 @@ async def test_a_coding_capture_fact_is_not_stored_as_a_constraint(
     )
     assert "constraint" in await tags_of(["topic:life"], ["diet", "constraint"])
     assert "constraint" in await tags_of(["source:codex", "constraint"], ["code", "constraint"])
+
+
+@pytest.mark.parametrize(
+    ("extra", "fact_tags", "stage", "expected"),
+    [
+        # A session capture's proposed fact is a decision tagged as proposed (FR9).
+        (
+            ["source:claude-code"],
+            ["ci"],
+            "proposed",
+            (
+                "decision",
+                [
+                    "ci",
+                    "source:claude-code",
+                    "source_role:assistant",
+                    "decision",
+                    "decision:proposed",
+                ],
+            ),
+        ),
+        # A proposed preference is a decision too; its own tags stay.
+        (
+            ["source:codex"],
+            ["preference", "preference:editor"],
+            "proposed",
+            (
+                "decision",
+                [
+                    "preference",
+                    "preference:editor",
+                    "source:codex",
+                    "source_role:assistant",
+                    "decision",
+                    "decision:proposed",
+                ],
+            ),
+        ),
+        # Decided facts keep today's tags and type.
+        (
+            ["source:claude-code"],
+            ["ci"],
+            "",
+            ("semantic", ["ci", "source:claude-code", "source_role:assistant"]),
+        ),
+        (
+            ["source:claude-code"],
+            ["preference", "decision"],
+            "",
+            (
+                "preference",
+                ["preference", "decision", "source:claude-code", "source_role:assistant"],
+            ),
+        ),
+        (
+            ["source:claude-code"],
+            ["decision", "constraint"],
+            "",
+            ("decision", ["decision", "source:claude-code", "source_role:assistant"]),
+        ),
+        # A conversation capture never reads the stage.
+        (
+            ["topic:life"],
+            ["diet", "constraint"],
+            "proposed",
+            ("semantic", ["diet", "constraint", "topic:life", "source_role:assistant"]),
+        ),
+        # Nor does a trajectory replay.
+        (
+            ["from_observation"],
+            ["code"],
+            "proposed",
+            ("semantic", ["code", "from_observation", "source_role:assistant"]),
+        ),
+    ],
+)
+def test_fact_row_types_and_tags_a_fact_as_the_write_does(
+    extra: list[str], fact_tags: list[str], stage: str, expected: tuple[str, list[str]]
+) -> None:
+    instructions = TRAJECTORY_EXTRACTION_INSTRUCTIONS if "from_observation" in extra else ""
+    state = _capture(
+        extra,
+        instructions,
+        messages=[{"role": "user", "content": "hi"}, {"role": "assistant", "content": "idea"}],
+    )
+    fact = {
+        "key": "k",
+        "value": "v",
+        "tags": fact_tags,
+        "stage": stage,
+        "source_message_indices": [1],
+    }
+    assert pipeline._fact_row(state, fact) == expected
+
+
+@pytest.mark.asyncio
+async def test_a_proposed_fact_moves_only_its_tags_and_type_on_the_written_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Write-path rule: the entry a session capture writes for a proposed fact equals the
+    one for the same fact undecorated in every field but `tags` and `memory_type`; a
+    conversation capture writes both the same."""
+    entries: list[Any] = []
+
+    async def bulk(input: MemoryBulkSetInput, **_kw: Any) -> object:
+        entries.extend(input.entries)
+        return SimpleNamespace(written=[], stage_ms={})
+
+    async def never_newest_wins(state: object) -> bool:
+        return False
+
+    monkeypatch.setattr(bulk_set, "handle_memory_bulk_set", bulk)
+    monkeypatch.setattr(pipeline, "_newest_wins", never_newest_wins)
+
+    async def entry(extra: list[str], stage: str) -> dict[str, Any]:
+        entries.clear()
+        state = _capture(
+            extra,
+            messages=[{"role": "user", "content": "hi"}, {"role": "assistant", "content": "x"}],
+        )
+        state.extracted_facts = [
+            {
+                "key": "ci_cache",
+                "value": "Move CI caching to a Redis sidecar — floated by the assistant",
+                "tags": ["ci"],
+                "entities": ["redis"],
+                "topics": ["ci caching"],
+                "source_message_indices": [1],
+                "stage": stage,
+            }
+        ]
+        await pipeline._step_bulk_write(state, {})
+        (written,) = entries
+        return written.model_dump()
+
+    decided = await entry(["source:claude-code"], "")
+    proposed = await entry(["source:claude-code"], "proposed")
+    moved = {k for k in decided if decided[k] != proposed[k]}
+    assert moved == {"tags", "memory_type"}
+    assert (decided["memory_type"], proposed["memory_type"]) == ("semantic", "decision")
+    assert proposed["tags"] == [*decided["tags"], "decision", "decision:proposed"]
+    assert await entry(["topic:life"], "proposed") == await entry(["topic:life"], "")

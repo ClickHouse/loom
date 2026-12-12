@@ -20,24 +20,33 @@ the index reaches the commit, which is all a poller waits for.
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
 
+from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 
 SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 
-# (git_dir, commit, watermark) -> bool | None; bounded, positive answers only
-# are permanent (a watermark only moves forward), negatives expire with it.
-_MEMO: dict[tuple[str, str, str], bool] = {}
-_MEMO_MAX = 4096
+# (git_dir, commit, watermark) -> whether the commit is the watermark's ancestor. History
+# does not change, so an answer never expires; the least recently read goes past the cap.
+_MEMO: TtlCache[tuple[str, str, str], bool] = TtlCache(math.inf, name="code.covered", maxsize=4096)
 
 
 # How far the index has moved past the commit. Immutable history, so memoized per pair:
-# (git_dir, since, until) -> count / paths.
-_COUNT_MEMO: dict[tuple[str, str, str], int] = {}
-_PATHS_MEMO: dict[tuple[str, str, str], list[str]] = {}
-_PATHS_MEMO_MAX = 512
+# (git_dir, since, until) -> count / paths. A range's paths may run to the diff's 100,000,
+# so the paths memo is also bounded by the paths it holds.
+_COUNT_MEMO: TtlCache[tuple[str, str, str], int] = TtlCache(
+    math.inf, name="code.commits_since", maxsize=4096
+)
+_PATHS_MEMO: TtlCache[tuple[str, str, str], list[str]] = TtlCache(
+    math.inf,
+    name="code.paths_since",
+    maxsize=512,
+    weigh=len,
+    maxweight=400_000,
+)
 PATHS_CAP = 300
 
 
@@ -49,16 +58,15 @@ async def _commits_since(git_dir: str, commit: str, watermark: str) -> int:
     if not git_dir:
         return -1
     key = (git_dir, commit.lower(), watermark.lower())
-    if key in _COUNT_MEMO:
-        return _COUNT_MEMO[key]
+    known = _COUNT_MEMO.get(key)
+    if known is not None:
+        return known
     try:
         count = int(await gitrepo.commit_count_between(git_dir, commit, watermark))
     except Exception as e:  # noqa: BLE001 — unknown sha: -1, never a guess
         degradations.partial("git_mirror", "commits_since_unread", e)
         return -1
-    if len(_COUNT_MEMO) >= _MEMO_MAX:
-        _COUNT_MEMO.clear()
-    _COUNT_MEMO[key] = count
+    _COUNT_MEMO.put(key, count)
     return count
 
 
@@ -70,16 +78,15 @@ async def _paths_since(git_dir: str, commit: str, head: str) -> list[str] | None
     if not git_dir:
         return None
     key = (git_dir, commit.lower(), head.lower())
-    if key in _PATHS_MEMO:
-        return _PATHS_MEMO[key]
+    known = _PATHS_MEMO.get(key)
+    if known is not None:
+        return known
     try:
         paths = await gitrepo.diff_name_only(git_dir, commit, head, limit=100_000)
     except Exception as e:  # noqa: BLE001 — an unknown sha or a failed diff: None, never a guess
         degradations.partial("git_mirror", "paths_since_unread", e)
         return None
-    if len(_PATHS_MEMO) >= _PATHS_MEMO_MAX:
-        _PATHS_MEMO.clear()
-    _PATHS_MEMO[key] = paths
+    _PATHS_MEMO.put(key, paths)
     return paths
 
 
@@ -99,17 +106,16 @@ async def covered(git_dir: str, commit: str, watermark: str) -> bool | None:
     if not git_dir:
         return None  # no mirror here to walk the history with
     key = (git_dir, commit.lower(), watermark.lower())
-    if key in _MEMO:
-        return _MEMO[key]
+    known = _MEMO.get(key)
+    if known is not None:
+        return known
     try:
         got = await gitrepo.is_ancestor(git_dir, commit, watermark)
     except Exception as e:  # noqa: BLE001 — a timeout or a missing mirror is "unknown"
         degradations.partial("git_mirror", "ancestry_unread", e)
         return None
     if got is not None:
-        if len(_MEMO) >= _MEMO_MAX:
-            _MEMO.clear()
-        _MEMO[key] = got
+        _MEMO.put(key, got)
     return got
 
 

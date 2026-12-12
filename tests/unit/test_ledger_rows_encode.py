@@ -1,5 +1,5 @@
-"""A ledger row stores a string UTF-8 cannot encode with `?` in its place, and the
-insert that carries the row is written."""
+"""A ledger row stores a string UTF-8 cannot encode with `?` in its place and a count past
+its column's type at the type's maximum, and the insert that carries the row is written."""
 
 from __future__ import annotations
 
@@ -234,6 +234,17 @@ _TABLE = {_exposure: "loom.memory_exposures", _decision: "loom.policy_decisions"
         pytest.param(_exposure, {"session_id": TEXT}, "session_id", "x-?", id="exposure-session"),
         pytest.param(_exposure, {"run_id": TEXT}, "run_id", "x-?", id="exposure-run"),
         pytest.param(_exposure, {"keys": [TEXT]}, "returned_keys", ["x-?"], id="exposure-keys"),
+        pytest.param(_exposure, {"top_k": 100_000}, "top_k", 65_535, id="exposure-top-k"),
+        pytest.param(
+            _exposure,
+            {"keys": [f"k{n}" for n in range(70_000)]},
+            "returned_count",
+            65_535,
+            id="exposure-returned-count",
+        ),
+        pytest.param(
+            _exposure, {"below_floor": 70_000}, "below_floor_count", 65_535, id="exposure-below"
+        ),
         pytest.param(_decision, {"agent": TEXT}, "agent", "x-?", id="decision-agent"),
         pytest.param(_decision, {"user_id": TEXT}, "user_id", "x-?", id="decision-user"),
         pytest.param(_decision, {"session_id": TEXT}, "session_id", "x-?", id="decision-session"),

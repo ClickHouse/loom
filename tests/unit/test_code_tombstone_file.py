@@ -118,9 +118,7 @@ def test_a_failing_disclosure_table_still_retires_the_file(fail: str) -> None:
     assert (stats.guards_tombstoned if fail == "guards" else stats.misses_tombstoned) == 0
 
 
-def test_the_cached_header_text_of_a_deleted_file_is_forgotten(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(ingest_headers, "_header_cache", {("o", "n", PATH): "struct Gone {};"})
+def test_the_cached_header_text_of_a_deleted_file_is_forgotten() -> None:
+    ingest_headers._header_cache.put(("o", "n", PATH), "struct Gone {};")
     _tombstone(_Repo())
     assert ("o", "n", PATH) not in ingest_headers._header_cache

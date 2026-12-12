@@ -359,6 +359,20 @@ def as_person(subject: str, org: str, namespace: str) -> Iterator[None]:
         set_current_auth(before)
 
 
+def decided_nothing_for_a_writer(r: httpx.Response, code: str = "not_writer") -> bool:
+    """Whether `memory.proposal_decide` decided nothing for a caller with no reach of the
+    keys it sent: refused whole with 403 where sign-in is on, and each key answered
+    `code` where it is off, since every namespace is then the caller's own and a writer
+    there decides the session memories it wrote. Read from this process's settings, as
+    `decides_as_single_user` is."""
+    from server.settings import settings
+
+    if settings.auth_actually_required():
+        return r.status_code == 403 and r.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+    results = (r.json().get("results") or []) if r.status_code == 200 else []
+    return bool(results) and all(not x["decided"] and x["code"] == code for x in results)
+
+
 def decides_as_single_user(base_url: str) -> bool:
     """Whether an HTTP call with no token to `base_url` is the single user's own decision
     (`server.auth.single_user.single_user_person`): a single-user server only this machine

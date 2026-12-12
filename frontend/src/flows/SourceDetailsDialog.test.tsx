@@ -699,6 +699,33 @@ describe("the files a required suite holds", () => {
     expect(section).toHaveTextContent("and 22 more");
   });
 
+  it("an assigned source's details list its held documents", async () => {
+    // A worker source's sync row and documents are withheld; the held list is drawn from
+    // the count the server sent, for a source assigned to a worker subject too.
+    const uri = `source-doc:11111111-2222-4333-8444-000000000005:${"c4".repeat(32)}`;
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      kind: "mcp",
+      credential_mode: "worker",
+      worker_subject: "sa:docs-sync",
+      managed_by: "sa:host-control",
+      created_by: "",
+      config: {},
+      documents: [],
+      sync: { ...DETAIL.sync, status: "ok", error: "", checks_held: [file(uri, SHA_A)], checks_held_total: 3 },
+    });
+    open();
+    const section = (await screen.findByRole("heading", { name: new RegExp(HEADING) })).closest("section")!;
+    expect(screen.getByText("A worker source's documents are not shown.")).toBeInTheDocument();
+    const [held] = within(section).getAllByRole("listitem");
+    expect(held).toHaveTextContent(uri);
+    expect(held).toHaveTextContent("Suite finance, revision 3");
+    expect(held).toHaveTextContent("2 failed");
+    expect(held).toHaveTextContent(SHA_A);
+    expect(within(held).getByRole("button", { name: `Copy hash of ${uri}` })).toBeInTheDocument();
+    expect(section).toHaveTextContent("and 2 more");
+  });
+
   it("a mirrored source shows no held list", async () => {
     // The server answers a source whose copies are in a mirror no held file.
     answer({ checks_held: [], checks_held_total: 0 });

@@ -59,10 +59,9 @@ up front.
   those. `system` and `tool` turns stay in the transcript unindexed, except a
   compaction's summary.
 - **The embed is fail-open.** A failed embed still stores the turn, with the error
-  recorded on its embedding row. The turn stays out of vector search and is found only
-  by the substring fallback until a re-sent `conversation.import` of the same turn,
-  within the namespace's retention, embeds it again; a re-sent `conversation.append`
-  does not.
+  recorded on its embedding row. Search finds the turn by its words but not by meaning
+  until a re-sent `conversation.import` of the same turn, within the namespace's
+  retention, embeds it again; a re-sent `conversation.append` does not.
 - **The reply says whether the turn is searchable by vector.** `indexed` is true when
   the turn holds a search vector after the call, written now or already there on a
   duplicate; a duplicate is judged on the stored turn, not the re-sent text. A stored
@@ -72,7 +71,7 @@ up front.
 - **A turn that reads as high is not embedded.** A turn whose text holds a high shape (a
   pasted API key, a `password=` assignment, a card number, an SSN or a stated PIN) is
   stored as written but gets no embedding row, and its text is never sent to the embedder.
-  `conversation.search` never returns it, by vector or by the substring fallback, and
+  `conversation.search` never returns it, by words or by meaning, and
   `conversation.threads` lists such a last turn with an empty excerpt (and a title that
   reads as high as empty); it checks the 240 characters its excerpt shows and
   1,024 past them. The titler never sends such a turn to its model. A thread whose
@@ -112,8 +111,9 @@ They differ from `conversation.append` and `conversation.search` in six ways:
   a BM25 leg reads its whole text, so an exact term (a ticket id, a table name) or a
   phrase deep in a long saved answer still ranks. `search_mode="hybrid"` (default) fuses
   the two by reciprocal rank, `semantic` and `lexical` run one leg, and `lexical_weight`
-  (0–1) scales the BM25 leg. A BM25 hit's excerpt is centred on the matched terms. The
-  corpus is one user's saved messages, so its statistics are computed per query.
+  (0–1) scales the BM25 leg. A hit's excerpt is centred on the matched terms. It is
+  [session search](#searching-past-sessions) over the saved turns, so its word
+  statistics are those of every turn the namespace holds.
 - **A token pinned to one user works here.** An integration that serves many users through
   one credential mints it with `--read-scope own_user` (and `--read-user-id` for one
   user). The saved-message ops then act as that user only: a body naming another
@@ -179,17 +179,58 @@ by user removes saved messages with the rest of that user's conversation rows.
 | `conversation.threads` | viewer | Recent threads of a namespace, newest first (`window_days`, `limit`, `offset` up to 100,000; `agent="*"` for every agent). |
 | `conversation.get`     | viewer | One thread's metadata; `include_messages=true` pages its turns (`order="desc"` for the tail).                              |
 | `conversation.list`    | viewer | A thread's turns, cursor-paginated, optionally by `run_id`.                                                                |
-| `conversation.search`  | viewer | Vector search over embedded turns, optionally by thread, run or role.                                                      |
+| `conversation.search`  | viewer | Finds turns by words, an exact phrase or meaning, within a time window, thread, run or role.                               |
 | `conversation.update`  | writer | Change a thread's `title`, `metadata` or `run_id`.                                                                         |
 
-`conversation.search` ranks turns by cosine similarity, drops any below
-`LOOM_CONVERSATION_SEARCH_MIN_SIMILARITY` (0.30) and fans out over the caller's namespaces by default
-(`namespace_scope="all_mine"`). When the embedder is unavailable it falls back to a
-substring match so the op still answers. Hits show the first
-`LOOM_CONVERSATION_SEARCH_EXCERPT_CHARS` characters of a turn (240 by default); read the turn
-with `conversation.get` or `conversation.list`. The op is hidden from MCP;
-agents get the conversation section of [`loom_search`](./unified-search.md). The steps
-for a coding agent, and what a token narrowed below the namespace receives, are in
+### Searching past sessions
+
+`conversation.search` finds recorded user and assistant turns. System and tool turns are
+never searched. It fans out over the caller's namespaces by default
+(`namespace_scope="all_mine"`).
+
+- **By words.** `search_mode="lexical"` ranks turns by Okapi BM25 over the whole turn, so
+  an exact term (an error code, a ticket id, a table name) deep in a long turn still ranks.
+  The query's rarest words, at most 16, narrow the read through the text index on the
+  turn's lower-cased text: a turn holding any word that at most a fifth of the turns hold,
+  or, when every word is that common, a turn holding all of them. Words shorter than three
+  bytes do not rank; a query made only of those finds nothing.
+- **By meaning.** `search_mode="semantic"` ranks the turn embeddings by cosine
+  similarity and drops any below `LOOM_CONVERSATION_SEARCH_MIN_SIMILARITY` (0.30).
+- **Both.** `search_mode="hybrid"` (default) fuses the two rankings by reciprocal rank. A
+  turn both found is one hit, with `match: "both"`. When the embedder fails, the words
+  ranking answers alone and `degraded` names it.
+- **An exact phrase.** `phrase` (up to 200 characters) keeps only the turns that hold it,
+  case-insensitive, its words in order with any whitespace between them, and word-bounded,
+  so `reset` does not match `preset`. It applies in every mode. With `query`, the
+  query's words narrow the turns holding the phrase as above and rank them; in
+  `semantic` mode only the phrase narrows.
+- **A time window.** `since` and `until` take an ISO date or time, UTC when no offset is
+  given; a bare `until` date reads through that day's end. With no `query`, the turns
+  are listed newest first (`order="recent"`, the default without a query).
+- **Only your sessions.** `mine: true` keeps the sessions the caller wrote, in every
+  namespace searched.
+
+A query needs one of `query`, `phrase`, `since`/`until` or `thread_id`. A turn several
+agents logged is one hit. Each hit carries a `ref` (`session:<id>#<n>`, the turn's place in
+its session), `said` (`user` or `assistant`), the thread's `title`, `by` (who wrote the
+session when it is not the caller), `match`, and an excerpt of
+`LOOM_CONVERSATION_SEARCH_EXCERPT_CHARS` characters (200 by default) centred on the first
+match. `namespace` is set only on a hit outside the addressed namespace. No hit returns
+text that reads as high: each turn is checked whole. Read the turn with
+`conversation.get` or `conversation.list`.
+
+The word statistics come from `loom.session_term_freq`, which views fill as turns are
+written: per namespace and month, the number of turns holding each term (keyed by the
+term's hash, so the table holds no words), the turn count and their summed length. A
+search reads only the months inside the namespace's retention window. When more turns
+match the words than `LOOM_CONVERSATION_SEARCH_MAX_CANDIDATES` (50,000), only the newest
+months are scored and the answer says `lexical_truncated: true`; narrow with `since`,
+`until` or `thread_id`.
+
+The op is not listed on MCP; an agent calls it through `loom_op`
+(`{"op": "conversation.search", "arguments": {"query": "ECONNRESET", "search_mode": "lexical"}}`),
+and gets the conversation section of [`loom_search`](./unified-search.md). The steps for a
+coding agent, and what a token narrowed below the namespace receives, are in
 [search your past sessions](./integrations/claude-code.md#search-your-past-sessions).
 
 `memory.recall` is a different read: it searches the turns an extraction read (kept in
@@ -394,6 +435,7 @@ provider the turns are still recorded.
 | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `LOOM_CONVERSATION_SEARCH_MIN_SIMILARITY`                                   | The cosine floor of `conversation.search` ([Knowledge → Conversations](../reference/configuration.md#conversations)).                                                     |
 | `LOOM_CONVERSATION_SEARCH_EXCERPT_CHARS`                                    | How much of a turn a search hit or a saved-message listing shows, live ([Knowledge → Conversations](../reference/configuration.md#conversations)).                        |
+| `LOOM_CONVERSATION_SEARCH_MAX_CANDIDATES`                                   | The most turns the words ranking scores before it reads only the newest months, live ([Knowledge → Conversations](../reference/configuration.md#conversations)).          |
 | `LOOM_CONVERSATION_TITLER_*`                                                | The titler worker's switch, cadence, window and per-pass cap ([Knowledge → Conversations](../reference/configuration.md#conversations)).                                  |
 | `LOOM_RETENTION_CONVERSATIONS_DAYS`, `LOOM_TIERING_CONVERSATIONS_WARM_DAYS` | Opt-in TTL and warm-volume move for transcripts ([Retention](../reference/configuration.md#retention), [storage tiering](../reference/configuration.md#storage-tiering)). |
 | `LOOM_SESSION_BRIEF_LLM`, `…_LLM_MODEL`, `…_WINDOW_CHARS`, `…_MAX_WINDOWS`  | How briefs are condensed ([Context](../reference/configuration.md#context)).                                                                                              |
@@ -404,9 +446,9 @@ provider the turns are still recorded.
 - **"I appended but nothing is there."** Recording is off for the namespace; the append
   answered `stored: false`. Turn it on with `conversation.set_logging`.
 - **Transcripts are not mined.** Recorded turns never become memories on their own.
-- **`conversation.search` is vector-first.** Exact wording that the embedding does not
-  capture may rank low; `memory.recall` does lexical and time-window reads over the
-  turns extraction read.
+- **Word statistics count inserts.** A deleted turn still counts toward its terms'
+  document frequency until `loom lexical-stats-rebuild --org <org> --namespace <ns>`
+  rebuilds the namespace from its live turns.
 - **Briefs are bounded.** A rendered brief stays under about 12,000 characters; each
   list section has a cap (for example 20 decisions, 12 dead ends, 8 next steps), so old
   items fall off.

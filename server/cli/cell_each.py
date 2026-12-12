@@ -49,11 +49,11 @@ def _integer(value: str, maximum: int, minimum: int = 0) -> int:
     return number
 
 
-def _number(value: str, *, positive: bool = False) -> float:
+def _number(value: str, *, minimum: float = 0.0) -> float:
     if not re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", value):
         raise _refuse()
     number = float(value)
-    if not math.isfinite(number) or number < 0 or (positive and number == 0):
+    if not math.isfinite(number) or number < minimum:
         raise _refuse()
     return number
 
@@ -203,7 +203,7 @@ def _rate(tokens: list[str]) -> Command:
             "namespace": namespace,
             "op_class": op_class,
             "clear": clear,
-            "capacity": None if clear else _number(options["--capacity"], positive=True),
+            "capacity": None if clear else _number(options["--capacity"], minimum=1.0),
             "rate": None if clear else _number(options["--rate"]),
         },
     )

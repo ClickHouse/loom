@@ -53,6 +53,10 @@ from tests.integration._spawn import loom_server
 from tests.integration.test_memory_code_links import (  # noqa: F401 — `env`: a fixture
     env,
 )
+from tests.integration.test_structured_value_strings import (
+    _store_with_inference,
+    _stored_types,
+)
 
 pytestmark = pytest.mark.lite_zero_server_uuid  # the module starts a second Loom server
 
@@ -271,6 +275,41 @@ def test_a_persons_write_and_a_private_scope_write_are_stored_as_before(space: _
     assert space.get("facts/owned")["value"] == "revised by a person"
     # A pin that brings another value is new content over a fact.
     _over_fact(space.post("memory.pin", {**same, "value": "pinned by a bot"}, "bot"))
+
+
+def test_a_rewrite_of_a_row_stored_with_date_inference_on_keeps_the_served_content(
+    space: _Space, ch_client: Any
+) -> None:
+    """Fails when the commit check reads the object of a version written without a new
+    value from its JSON column: the column of a row stored with date inference on renders
+    `2024-1-1` as `2024-01-01`, so a service account's new expiry reads as new content
+    and is refused with 403. A promotion of the row shares the value as it was written."""
+    if space.http.get(f"{space.main}/v1/health").json().get("storage_authority") == "postgres":
+        pytest.skip("the JSON column serves no read under the Postgres authority")
+    space.turn("independent")
+    written = {"day": "2024-1-1", "plain": "written by a person"}
+    assert space.set("facts/period", written, "alice").status_code == 200
+    served = space.serves("facts/period", written)
+    me = {"org": space.org, "namespace": NS}
+    _store_with_inference(ch_client, me, "facts/period")
+    types, rendered = _stored_types(ch_client, me, "facts/period")
+    assert "Date" in types and json.loads(rendered)["day"] == "2024-01-01", (types, rendered)
+
+    same = {"agent": AGENT, "memory_key": "facts/period"}
+    touched = space.post("memory.touch", {**same, "ttl_seconds": 86400}, "bot")
+    assert touched.status_code == 200, touched.text
+    got = space.get("facts/period")
+    assert (got["value"], got["content_sha256"]) == (written, served["content_sha256"])
+    assert got["expires_at"] is not None, got
+
+    promoted = space.post("memory.promote", {**same, "target_key": "shared/period"}, "alice")
+    assert promoted.status_code == 200, promoted.text
+    shared = ch_client.query(
+        "SELECT value FROM loom.shared FINAL WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND memory_key = 'shared/period'",
+        parameters={"org": space.org, "ns": NS},
+    ).result_rows
+    assert [json.loads(row[0]) for row in shared] == [written]
 
 
 def test_after_one_process_turns_the_policy_on_the_next_write_through_another_is_not_served(

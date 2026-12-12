@@ -74,10 +74,11 @@ stored as `{"sha256", "chars"}`, its SHA-256 and length (the hash a memory's
 `content_sha256` would carry, so a moved value's matches it), since erasure does not reach
 `loom.audit_log`. Three rows a handler writes itself store text in that shape under the
 field's name: `memory.cross_promote`'s and `memory.copy_to`'s `rationale`,
-`memory.proposal_accept`'s and `memory.proposal_reject`'s `reason` (a
-`memory.proposal_reject` row the owner's policy writes records the policy's mode and
-thresholds instead; a `memory.proposal_accept` row of a key a regression suite covers
-also holds `checks`, the suite, its revision and the state the acceptance read), and
+`memory.proposal_accept`'s, `memory.proposal_reject`'s and `memory.proposal_reopen`'s
+`reason` (a `memory.proposal_reject` row the owner's policy writes records the policy's
+mode and thresholds instead; a `memory.proposal_accept` row of a key a regression suite
+covers also holds `checks`, the suite, its revision and the state the acceptance read,
+and one of a session memory its writer kept, `self_review: true`), and
 `triple.follows_row_supersession`'s `closed`, whose actor is the writing principal or
 `process:loom`. A hash of a short value can be recovered by guessing; the rule keeps long
 text out of the trail, not every word. An op whose input carries a credential (a tracker

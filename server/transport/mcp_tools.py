@@ -17,6 +17,7 @@ from typing import Any, get_args
 
 from server.code.domain.scope import current_code_scope
 from server.core.datetimes import utc_now as _now
+from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.knowledge.domain.synced_from import document_part, imported_line
 from server.memory.api.models_loom_search import SearchInput, SearchOutput
 from server.memory.api.models_search import MemorySearchInput
@@ -896,28 +897,21 @@ READER_RULE_POINTER = (
     "\nReading rule: as given at this session's first search — the fact row or CURRENT FACTS "
     "line beats a digest, trust the most recent, cite each claim with its [memory_key]."
 )
-_INSTRUCTED_TTL_S = 12 * 3600
-_INSTRUCTED_CAP = 5000
-_INSTRUCTED: dict[str, float] = {}
+# The MCP sessions that received the reading rule in the last 12 hours.
+_INSTRUCTED: TtlCache[str, bool] = TtlCache(
+    12 * 3600.0, name="transport.mcp_instructed", maxsize=5000, fresh_s=RECENT_USE_S
+)
 
 
-def _instructions_due(session_id: str, *, now: float | None = None) -> bool:
+def _instructions_due(session_id: str) -> bool:
     """True when this MCP session has not yet received the reading rule (or
-    the client has no session id).
-    Marks the session on a True answer; entries expire after 12 h."""
+    the client has no session id). Marks the session on a True answer."""
     sid = str(session_id or "").strip()
     if not sid:
         return True
-    import time as _t
-
-    t = _t.monotonic() if now is None else now
-    seen = _INSTRUCTED.get(sid)
-    if seen is not None and t - seen < _INSTRUCTED_TTL_S:
+    if sid in _INSTRUCTED:
         return False
-    if len(_INSTRUCTED) >= _INSTRUCTED_CAP:
-        for k in sorted(_INSTRUCTED, key=lambda sid: _INSTRUCTED[sid])[: _INSTRUCTED_CAP // 10]:
-            _INSTRUCTED.pop(k, None)
-    _INSTRUCTED[sid] = t
+    _INSTRUCTED.put(sid, True)
     return True
 
 

@@ -24,19 +24,25 @@ from typing import Any
 
 import pytest
 
-from server.core import ch_params
-from server.core.ch import query_tag
-from server.knowledge.app import document_state
+from server.core import ch_params, request_work
+from server.core.ch import get_client, query_tag
+from server.knowledge.app import document_state, gap_drafts
+from server.knowledge.app import gaps as gaps_app
 from server.knowledge.app.gap_drafts import BuiltGap
 from server.knowledge.domain import citation_pointer
+from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.gaps import gap_id, normalize_query
+from server.knowledge.workers import knowledge_gaps
 from server.memory.app import curator_citing, curator_drafts, curator_questions, curator_status
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import curator as curator_store
 from server.memory.store import learnings as learnings_store
 from server.memory.workers import curator as worker
+from server.settings import settings
 from server.tasks.domain.session_runs import PASS_AGENT, pass_run_id
+from tests.fixtures import curator_mirrored_cases as mirrored_cases
+from tests.integration import _mirrored_copy
 from tests.integration.test_curator_draft_candidate import _token
 from tests.integration.test_curator_pass import (
     ANSWERS,
@@ -1087,3 +1093,374 @@ async def test_a_head_read_that_fails_mid_scan_lists_nothing_of_the_citing_kinds
     assert [f.code for f in section.listed] == ["source_changed"]
     calls.clear()
     assert await curator_status.count_sections(org.org, team, ["stale"], 20) == {"stale": (1, "")}
+
+
+# ---- a namespace with a mirrored source ------------------------------------------------
+
+_MISSES = (
+    "SELECT asker, recorded_rule FROM loom.search_misses "
+    "WHERE org = {org:String} AND namespace = {ns:String} ORDER BY asker"
+)
+NOTE = (
+    "Questions asked through the MCP search tool, a document search or the assistant read "
+    "the mirrored source and are not counted. Drafts come from memory searches made over "
+    "HTTP, an SDK or the CLI."
+)
+
+
+class _Asker:
+    """The token a search is made with: a person's, by its subject."""
+
+    def __init__(self, subject: str) -> None:
+        self.subject, self.creator = subject, ""
+
+
+async def _mirrored(o: _Org, copy: str = mirrored_cases.UNRELATED) -> str:
+    """A namespace in `assist` mode with an active mirrored source whose mirror holds
+    `copy` under an access list."""
+    team = await o.namespace("assist")
+    await _mirrored_copy.install(o.org, team, copy, AccessList(owner="source-owner"))
+    return team
+
+
+async def _search(
+    o: _Org, namespace: str, asker: str, question: str, *, op: str = "memory.search"
+) -> None:
+    """One search of `asker` for `question` that found nothing, reported as the op's
+    handler reports it, on a deployment that records knowledge gaps for people who sign
+    in. `knowledge.search` reads the namespace's mirror, so its request carries the
+    mirror mark. The miss runs in-process, as the tick does: the server under test
+    records none, since CI runs it with gaps off and one identity for every caller.
+    The insert `record_miss` schedules is awaited here."""
+    scheduled: list[Any] = []
+
+    def schedule(coro: Any, *, name: str, scope: Any = None) -> object:
+        scheduled.append(coro)
+        return object()
+
+    with pytest.MonkeyPatch.context() as patch, request_work.bind(request_work.RequestWork()):
+        patch.setattr(settings, "knowledge_gaps_enabled", True)
+        patch.setattr(settings, "identity_provider", "gateway")
+        patch.setattr(gaps_app, "every_replica_erases_gaps", lambda: True)
+        patch.setattr(gaps_app, "current_capture_level", lambda: "query")
+        patch.setattr(gaps_app, "current_operation", lambda: op)
+        patch.setattr("server.auth.context.current_auth", lambda: _Asker(asker))
+        patch.setattr("server.memory.app.after_write.schedule", schedule)
+        if op == mirrored_cases.READS_THE_MIRROR:
+            assert request_work.mark_mirrored()
+        gaps_app.record_miss(op=op, org=o.org, namespace=namespace, query=question)
+    for insert in scheduled:
+        await insert
+
+
+async def _older_miss(o: _Org, namespace: str, asker: str, question: str) -> None:
+    """A miss as a build that does not state the rule stores it: a row inserted without
+    the `recorded_rule` column."""
+    row = {"org": o.org, "namespace": namespace, "asker": asker}
+    await get_client().insert(
+        "loom.search_misses", [{**row, "normalized": normalize_query(question)}]
+    )
+
+
+def _stored_misses(ch_client: Any, o: _Org, namespace: str) -> list[tuple[str, int]]:
+    """Each miss the namespace stores as (its asker, its rule mark), by asker."""
+    scope = {"org": o.org, "ns": namespace}
+    return [(str(a), int(m)) for a, m in ch_client.query(_MISSES, parameters=scope).result_rows]
+
+
+async def _built(o: _Org, namespace: str, monkeypatch: pytest.MonkeyPatch) -> int | None:
+    """One gap build of the namespace, on a deployment that records knowledge gaps and
+    keeps query text, as the pass that follows reads it: the gaps it holds."""
+    monkeypatch.setattr(settings, "knowledge_gaps_enabled", True)
+    monkeypatch.setattr(settings, "langfuse_capture_io_level", "query")
+    monkeypatch.setattr(gaps_app, "every_replica_erases_gaps", lambda: True)
+    return await knowledge_gaps.build_namespace(o.org, namespace)
+
+
+def _scripted(monkeypatch: pytest.MonkeyPatch, answer: str = DRAFT) -> _Model:
+    """A scripted model in place of the deployment's, for the opinions and the drafts."""
+    model = _Model(answer)
+    _asks(monkeypatch, model)
+    monkeypatch.setattr(curator_drafts.llm_client, "get_llm_client", lambda: model)
+    return model
+
+
+async def _decided(o: _Org, namespace: str) -> list[str]:
+    """Run one tick and return the code of each question its pass row holds for the
+    namespace."""
+    assert (await worker.run_pass())["failed"] == 0
+    (row,) = await o.passes(namespace)
+    return list(row["metadata"]["questions"]["by_hash"].values())
+
+
+def _cited(ch_client: Any, o: _Org, namespace: str) -> list[tuple[str, str]]:
+    """Of each drafted answer the namespace holds: the namespace and the address of the
+    document it cites."""
+    pointers = [json.loads(row[-1]) for row in _candidates(ch_client, o, namespace)]
+    return [(str(p["namespace"]), str(p["key"])) for p in pointers]
+
+
+async def test_three_marked_misses_in_a_mirrored_namespace_get_one_draft(
+    org: _Org,  # noqa: F811 — the fixture
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a namespace with a mirrored source gets no draft for a question three
+    people asked through `memory.search`: when a miss is stored without the rule mark,
+    when the walk stops for the mirrored source, or when the draft cites anything but
+    the namespace's shared document."""
+    _scripted(monkeypatch)
+    team = await _mirrored(org)
+    await _document(org, team, DOC, ANSWERS)
+    for user in ("u1", "u2", "u3"):
+        await _search(org, team, user, QUESTION)
+    assert _stored_misses(ch_client, org, team) == [("u1", 1), ("u2", 1), ("u3", 1)]
+    assert await _built(org, team, monkeypatch) == 1
+
+    assert await _decided(org, team) == ["drafted"]
+    assert _cited(ch_client, org, team) == [(team, DOC)]
+    served = await org.call("curator.status", namespace=team, sections=["drafts"])
+    assert (served["mirrored_source"], served["mirrored_source_note"]) == (True, NOTE)
+    assert served["drafts"]["open"] == 1
+    assert served["last_pass"]["questions"] == [
+        {"code": "draftable", "title": "A shared document could answer it", "count": 0},
+        {"code": "drafted", "title": "An answer was drafted for review", "count": 1},
+    ]
+
+
+async def test_a_search_that_read_the_mirror_gives_no_question_and_the_status_says_so(
+    org: _Org,  # noqa: F811 — the fixture
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a search that read the mirror stores a miss, when the namespace then
+    has a question to draft from, or when the status does not say which searches
+    count."""
+    _scripted(monkeypatch)
+    team = await _mirrored(org)
+    await _document(org, team, DOC, ANSWERS)
+    for user in ("u1", "u2", "u3"):
+        await _search(org, team, user, QUESTION, op=mirrored_cases.READS_THE_MIRROR)
+    assert _stored_misses(ch_client, org, team) == []
+    # A sentinel miss of another namespace landed, so the empty read is not a late one.
+    other = await org.namespace("off")
+    await _search(org, other, "u1", QUESTION)
+    assert _stored_misses(ch_client, org, other) == [("u1", 1)]
+    assert _stored_misses(ch_client, org, team) == []
+    assert await _built(org, team, monkeypatch) == 0
+
+    assert await _decided(org, team) == []
+    assert _cited(ch_client, org, team) == []
+    served = await org.call("curator.status", namespace=team, sections=["drafts"])
+    assert (served["mirrored_source"], served["mirrored_source_note"]) == (True, NOTE)
+    assert "no_mirrored_source" not in {entry["code"] for entry in served["setup"]}
+    # A namespace without a mirrored source sends no note.
+    plain = await org.call("curator.status", namespace=other, sections=["drafts"])
+    assert (plain["mirrored_source"], plain["mirrored_source_note"]) == (False, "")
+
+
+async def test_a_passage_only_in_a_mirrored_document_gives_no_draft(
+    org: _Org,  # noqa: F811 — the fixture
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a passage that only a mirrored copy holds counts as one every reader
+    of the namespace can read: the question must end `no_evidence`, with no call and no
+    draft whose reference names the mirror or the copy."""
+    model = _scripted(monkeypatch)
+    team = await _mirrored(org, copy=ANSWERS)
+    await _document(org, team, "kb://kitchen.md", mirrored_cases.UNRELATED)
+    for user in ("u1", "u2", "u3"):
+        await _search(org, team, user, QUESTION)
+    assert await _built(org, team, monkeypatch) == 1
+
+    assert await _decided(org, team) == ["no_evidence"]
+    assert _cited(ch_client, org, team) == [] and _draft_calls(model) == []
+
+
+async def test_an_older_builds_miss_counts_as_unmarked(
+    org: _Org,  # noqa: F811 — the fixture
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a row inserted without the column reads as marked: three such misses
+    in a namespace with a mirrored source must end `older_misses` and draft nothing,
+    and the same three must stay draftable where no source is mirrored."""
+    model = _scripted(monkeypatch)
+    team = await _mirrored(org)
+    plain = await org.namespace("assist")
+    for namespace in (team, plain):
+        await _document(org, namespace, DOC, ANSWERS)
+        for user in ("u1", "u2", "u3"):
+            await _older_miss(org, namespace, user, QUESTION)
+        assert _stored_misses(ch_client, org, namespace) == [("u1", 0), ("u2", 0), ("u3", 0)]
+        assert await _built(org, namespace, monkeypatch) == 1
+
+    assert (await worker.run_pass())["failed"] == 0
+    (waiting,) = await org.passes(team)
+    assert waiting["metadata"]["questions"]["counts"] == {"draftable": 0, "older_misses": 1}
+    assert _cited(ch_client, org, team) == []
+    (drafted,) = await org.passes(plain)
+    assert drafted["metadata"]["questions"]["counts"] == {"draftable": 0, "drafted": 1}
+    assert _cited(ch_client, org, plain) == [(plain, DOC)]
+    # One draft call: the question that waits was shown to no model.
+    assert len(_draft_calls(model)) == 1
+    served = await org.call("curator.status", namespace=team, sections=["drafts"])
+    assert served["last_pass"]["questions"][1] == {
+        "code": "older_misses",
+        "title": "Asked by enough people only through searches recorded before the mirror rule",
+        "count": 1,
+    }
+
+
+async def test_the_gap_draft_op_answers_as_before(
+    org: _Org,  # noqa: F811 — the fixture
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `knowledge.gaps.draft` counts marked askers alone in a namespace
+    with a mirrored source: three unmarked misses still give one definition draft
+    resting on the question, as in a namespace without one."""
+    from server.knowledge.api.models_gaps import KnowledgeGapsDraftInput
+    from server.llm import client
+    from server.llm.fake import FakeLLMClient
+
+    model = FakeLLMClient()
+    shown: list[dict[str, Any]] = []
+    complete = model.complete
+
+    async def counted(system: str, user: str, **kwargs: Any) -> Any:
+        shown.append(json.loads(user))
+        return await complete(system, user, **kwargs)
+
+    monkeypatch.setattr(model, "complete", counted)
+    monkeypatch.setattr(client, "get_llm_client", lambda: model)
+    team = await _mirrored(org)
+    for user in ("u1", "u2", "u3"):
+        await _older_miss(org, team, user, QUESTION)
+    assert await _built(org, team, monkeypatch) == 1
+    gap = gap_id(org.org, team, normalize_query(QUESTION))
+    minimum = settings.knowledge_gaps_min_askers
+    since = int(time.time())
+    # The curator's count and the op's differ only by the mark.
+    marked = await gap_drafts.eligibility(org.org, team, gap, since, minimum, marked_only=True)
+    assert marked == ("older_misses", [])
+    counted_all = await gap_drafts.eligibility(org.org, team, gap, since, minimum)
+    assert counted_all == ("", [normalize_query(QUESTION)])
+    drafted = await gap_drafts.handle_gap_draft(
+        KnowledgeGapsDraftInput(org=org.org, namespace=team, gap_id=gap)
+    )
+    assert shown == [{"queries": [normalize_query(QUESTION)]}]
+    row = await learnings_store.find_candidate(org.org, team, drafted.candidate_id)
+    assert row is not None and row["source_kind"] == "knowledge_gap"
+    assert json.loads(row["proposed_value"])["rests_on"] == {"gap_id": gap}
+
+
+async def _case(
+    o: _Org, case: dict[str, Any], ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> tuple[str, str | None, str | None]:
+    """Run one case of the fixture in a namespace of its own: the namespace, the code
+    its one question ended with (None when it has no question) and the address of the
+    document its draft cites (None when it has no draft)."""
+    (copy,) = case["mirrored_copies"]
+    team = await _mirrored(o, copy=copy)
+    for document in case["shared_documents"]:
+        await _document(o, team, document["uri"], document["content"])
+    for miss in case["misses"]:
+        if miss["marked"] or miss["route"] == mirrored_cases.READS_THE_MIRROR:
+            await _search(o, team, miss["asker"], case["question"], op=miss["route"])
+        else:
+            await _older_miss(o, team, miss["asker"], case["question"])
+    _scripted(monkeypatch, case["model_answer"])
+    await _built(o, team, monkeypatch)
+    decided = await _decided(o, team)
+    cited = _cited(ch_client, o, team)
+    assert len(decided) <= 1 and len(cited) <= 1, case["name"]
+    assert all(namespace == team for namespace, _ in cited), case["name"]
+    return team, (decided[0] if decided else None), (cited[0][1] if cited else None)
+
+
+async def test_the_five_mirrored_cases_end_as_expected(
+    org: _Org,  # noqa: F811 — the fixture
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a case of `tests/fixtures/curator_mirrored_cases.py` ends with
+    another code than it names, or its draft cites another document: a marked asker
+    that is not counted, an unmarked one that is, a miss stored for a search that read
+    the mirror, or a mirrored copy read as a shared document."""
+    assert len(mirrored_cases.CASES) == 5
+    ended = {}
+    for case in mirrored_cases.CASES:
+        _, code, cited = await _case(org, case, ch_client, monkeypatch)
+        ended[case["name"]] = (code, cited)
+    assert ended == {
+        case["name"]: (case["expected_code"], case["expected_cited_key"])
+        for case in mirrored_cases.CASES
+    }
+
+
+async def test_the_walk_with_ten_thousand_misses_reads_the_range_once(
+    org: _Org,  # noqa: F811 — the fixture
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when counting marked askers adds a statement over the misses or a second
+    read of the namespace's range to the walk: each question is counted by one
+    statement, which reads less than twice the range, with the mark and without it
+    (`system.query_log`)."""
+    questions = (
+        "what is the refund window for annual plans",
+        "who approves travel expenses over the limit",
+        "where is the holiday calendar published",
+        "how do we rotate the signing keys",
+    )
+    team = await _mirrored(org)
+    scope = {"org": org.org, "namespace": team}
+    # 2,500 askers a question, every second one through a marked miss; the last
+    # question's misses are all unmarked.
+    rows = [
+        {
+            **scope,
+            "asker": f"u{n}",
+            "normalized": normalize_query(question),
+            "recorded_rule": int(n % 2 == 1 and question != questions[-1]),
+        }
+        for question in questions
+        for n in range(2_500)
+    ]
+    await get_client().insert("loom.search_misses", rows)
+    assert await _built(org, team, monkeypatch) == len(questions)
+    # The walk's statements carry this test's tag in place of the worker's.
+    monkeypatch.setattr(curator_questions, "set_query_tag", lambda tag: None)
+
+    async def walked(mirrored: bool) -> tuple[list[str], list[int]]:
+        """The codes of one walk, and the rows each of its statements over the misses
+        read."""
+
+        async def registered(org_: str, namespace: str) -> bool:
+            return mirrored
+
+        monkeypatch.setattr(curator_questions.gates, "mirrored_source", registered)
+        tag = f"walk-misses-{uuid.uuid4().hex}"
+        with query_tag(tag):
+            walk = await curator_questions.walk(org.org, team, time.monotonic())
+        assert walk is not None and walk.marked_only is mirrored
+        ch_client.command("SYSTEM FLUSH LOGS query_log")
+        read = ch_client.query(
+            "SELECT read_rows FROM system.query_log WHERE type = 'QueryFinish' "
+            "AND position(log_comment, {tag:String}) > 0 "
+            "AND has(tables, 'loom.search_misses')",
+            parameters={"tag": tag},
+        ).result_rows
+        return sorted(code for _, code in walk.decided), [int(r[0]) for r in read]
+
+    # The namespace holds no shared document, so a question that reaches the floor
+    # ends `no_evidence` with no search.
+    codes_marked, read_marked = await walked(True)
+    assert codes_marked == ["no_evidence"] * 3 + ["older_misses"]
+    codes_all, read_all = await walked(False)
+    assert codes_all == ["no_evidence"] * 4
+    for read in (read_marked, read_all):
+        # One statement a question, each reading the namespace's range once.
+        assert len(read) == len(questions), read
+        assert all(len(rows) <= rows_read < 2 * len(rows) for rows_read in read), read

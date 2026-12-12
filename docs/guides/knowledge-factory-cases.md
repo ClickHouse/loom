@@ -185,8 +185,145 @@ compares the receipts. Both must be unchanged, with nothing of `hr-private`.
 With `--source-unavailable` the part that needs the empty collection reads
 `no_evidence` in this reply as well, and `staffing` is still cited.
 
-Over MCP an agent searches one collection per call with `loom_search`, so it sends one
-search for each collection of the audience. The example makes its searches over HTTP.
+Over MCP the server picks the namespaces a `loom_search` reads, and the call names
+none: an agent cannot keep that search to the collections of one audience. The example
+makes the searches of its two replies over HTTP.
+
+### A revoked grant
+
+```sh
+python sdk/python/examples/knowledge_factory.py run --case two-source \
+  --stage revoked-access --result kf-two-source.json
+```
+
+`--stage revoked-access` is the [opt-in stage](#opt-in-stages) of this case. It runs
+after `wider_reply` and shows that a grant revoked between two runs is enforced on the
+next one: the reader's answer after the revoke equals the answer of a reader who never
+held the grant. The run reads the coverage entry `revoked_access` as exercised. The
+stage is not taken with `--source-unavailable`, which may leave the collection it
+revokes empty: the two together are a usage error, exit code 2, before any call.
+
+With the stage, `setup` also has the reviewer grant the curator `viewer` on every
+collection but `reporting-procedures`, the second collection of the first question's
+audience. The curator is the reader who never held that grant. The stage then:
+
+1. Reads the curator's `collection.list` until it shows every collection of the run
+   but that one.
+2. Has the reviewer revoke the reporter's grant on `reporting-procedures` with
+   `grants.revoke`, once. The answer must read `revoked: true`.
+3. Waits until the reporter's `knowledge.get` of that collection's document was
+   refused five times in a row. The reads are half a second apart, inside 10 s.
+4. Has the reporter answer the first question again in a new run, on a new client:
+   it reads its `collection.list` until it shows every collection of the run but the
+   revoked one, sends the labelled search over the audience collections the list
+   shows, and closes the run with the report. It then names the revoked collection
+   in two calls: a `knowledge.search` with it in `namespaces` and a `knowledge.get` of
+   its document.
+5. Has the curator do the same, in a run of its own.
+6. Has the reviewer read `run.reliance` for the reporter's new run, with `namespaces`
+   naming the collection it searched and the revoked one, and for the run of
+   `report_run`, with `namespaces` naming the revoked one.
+
+A revoke written through one server process reaches the others at their next poll of
+the org's grant watermark, every `LOOM_ACL_WATERMARK_POLL_SECONDS` (1 s). A process
+that has not read it yet still serves the reader, so one refusal does not end the
+wait: a read that is served, or that gets no usable answer, starts the count again.
+The stage fails when the wait ends without five refusals in a row, and names how the
+last read ended. A `grants.revoke` that gets no usable answer is not sent again: the
+stage reads the reporter's `collection.list` and goes on when it shows every
+collection of the run but that one. A list that lacks another collection of the run
+is of a process that does not hold the caller's grants yet, and ends no wait of the
+stage. When a reader's list in step 4 or 5 does not show every collection but the
+revoked one within the wait, the stage fails with `not_visible_in_time` and that
+reader sends no search.
+
+The stage checks that:
+
+- the reporter's report reads `cited` for `definition` and `no_evidence` for
+  `threshold`, the part that needs the revoked collection
+- no hit, citation or source address of the revoked collection reaches the reporter
+- both of the reporter's calls that name the revoked collection are refused
+- the reporter's reply equals the curator's: the parts of the report, the status, the
+  code and the message of each refused call, and the count of hits per collection. In
+  a message, each collection name, subject and run id of the run reads as a mark, so
+  that two refusals that differ only in who asked compare equal.
+- the reporter's new run holds no receipt under the revoked collection, in an answer
+  that lists each document its report cites
+- the run of `report_run`, made before the revoke, still lists the revoked
+  collection's document
+
+The comparison is of two readers, not of a particular code: the stage passes on any
+refusal the two readers share. The last check is the positive control of the
+receipts: the read that lists nothing under the revoked collection after the revoke is
+of a kind that lists its document before it.
+
+The stage prints three lines:
+
+```text
+  http: hits_from_revoked: 0
+  http: get: 403 AUTH_INSUFFICIENT, as never granted
+  http: receipts_in_revoked: 0
+```
+
+Without `--transport mcp` the stage sends nothing to the MCP endpoint, and the coverage
+entry `revoked_access` reads `transports: ["http"]`.
+
+### A revoked grant over MCP
+
+```sh
+python sdk/python/examples/knowledge_factory.py run --case two-source \
+  --stage revoked-access --transport mcp --result kf-two-source.json
+```
+
+With `--transport mcp` the stage also shows the revoke over MCP. There the server picks
+the collections a [`loom_search`](../features/unified-search.md#loom_search) reads by
+the caller's grants, so a grant that was revoked and is still read would show in a hit:
+
+1. Before the revoke the reporter sends one `loom_search` of the first question, in a
+   session of its own, with no `namespace` and no `namespace_scope`, `recipe: "fast"`
+   and `bodies: "unit"`. The required passage of `reporting-procedures` must be among
+   its document hits. This is the positive control of the search: without it, no hit
+   of that collection after the revoke would show anything.
+2. After the wait and the replies over HTTP, the reporter and the curator each open a
+   run through `loom_op` in a session of their own, send that search, build the
+   report from its document hits and complete the run with it.
+3. Each then reads the document of `reporting-procedures` with `knowledge.get` through
+   `loom_op`. The answer must be a tool result with the error flag.
+4. The reviewer reads `run.reliance` for the reporter's MCP run over HTTP, with
+   `namespaces` naming the collection of the audience the reporter still reads and
+   the revoked one.
+
+The checks are those of the replies over HTTP, each named after `mcp_`: the report, no
+hit of the revoked collection, the refused read, the equality with the curator, and no
+receipt under the revoked collection. The stage compares two readers on one transport
+and never two transports: the transports word a refusal differently, and over MCP a
+reader is also served the third collection, which its grants reach.
+
+The stage then prints three more lines:
+
+```text
+  mcp: hits_from_revoked: 0
+  mcp: get: 400 NAMESPACE_NOT_ACCESSIBLE, as never granted
+  mcp: receipts_in_revoked: 0
+```
+
+A check that was not made is listed in the stage's `not_made` with its reason, and does
+not fail the stage:
+
+- `not_served_over_mcp`: the search before the revoke did not serve the passage. The
+  stage sends nothing more over MCP, lists every check of that half, prints
+  `mcp: not made: the search did not serve the passage before the revoke`, and the
+  coverage entry reads `transports: ["http"]`. A `loom_search` drops a document hit
+  whose similarity is below `LOOM_MCP_LOOM_SEARCH_KNOWLEDGE_MIN_SIMILARITY` (0.3), so
+  a deployment whose embedder scores the passage below that floor reads this.
+- `not_recorded`: the reporter's MCP run holds no receipt at all, which is not "no
+  receipt under the revoked collection". The stage then reads
+  `receipts_in_revoked: "not_recorded"`.
+
+The result's `reach` lists under `mcp` what the reporter's token called in the stage:
+`search.query` with the tool `loom_search`, and `run.begin`, `run.get`, `run.complete`
+and `knowledge.get` with the tool `loom_op`. The refused read is listed with
+`answered: false` and its code.
 
 ### The result
 
@@ -215,6 +352,31 @@ scripted server, and `tests/integration/test_sdk_example_knowledge_factory_two_s
 against a live one, where it also compares the result with the fixture's
 `two-source/expected.json` and, for a run with the flag, with the entry of
 `two-source/expected-source-unavailable.json` for the collection named.
+
+A run with `--stage revoked-access` adds:
+
+| Field                 | Holds                                                                                                                                                                    |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `stages_selected`     | `revoked-access`                                                                                                                                                         |
+| `runs`                | `revoked_reader` and `revoked_never_granted` beside the two replies, each with its `run_id`; in a run over MCP also `revoked_reader_mcp` and `revoked_never_granted_mcp` |
+| `revoked`             | In the stage's entry: the fixture name of the collection whose grant was revoked                                                                                         |
+| `wait_ms`             | The wait until the fifth refusal in a row, in milliseconds; `null` when the stage ended before the wait                                                                  |
+| `not_made`            | The checks the stage did not make, each with its `check` and its `reason`, `not_served_over_mcp` or `not_recorded`; empty when it made every check                       |
+| `hits_from_revoked`   | Under `http` and `mcp`: the count of hits and citations of the revoked collection in the reporter's reply                                                                |
+| `refused_read`        | Under `http` and `mcp`: the `status` and `code` of the reporter's read, and `as`: `never_granted` when the two replies are equal, `another_answer` when they differ      |
+| `receipts_in_revoked` | Under `http` and `mcp`: the count of items the reporter's new run holds under the revoked collection; under `mcp`, `not_recorded` for a run that holds no receipt        |
+| `report`              | Under `http` and `mcp`: the parts of the reporter's report after the revoke                                                                                              |
+| `transports`          | In the coverage entry `revoked_access`: the transports the stage's checks were made on, `http` and, when the checks over MCP were made, `mcp`                            |
+| `reach`               | In a run over MCP, under `mcp`: what the reporter's token called in the stage                                                                                            |
+
+`tests/unit/test_sdk_example_knowledge_factory_two_source_revoked_access.py` runs the
+stage against a scripted server.
+`tests/integration/test_sdk_example_knowledge_factory_two_source_revoked_access.py`
+runs it against a live one, once per transport, and compares each result with the
+fixture's `two-source/expected.json` and what the result of that transport in
+`two-source/expected-revoked-access.json` adds to it. The run over MCP is made on a
+server process started with that similarity floor at 0. The file also reads the wait
+through two server processes in turn.
 
 ### Clean up, and what remains
 
@@ -250,7 +412,9 @@ collection's `residue_count` stays `null` in the result file. An org administrat
 reads it with `erasure.status` and the `erasure_id` of the entry.
 
 A collection that `--source-unavailable` left empty carries the run's marker and is
-deleted with the others.
+deleted with the others, and so is the one whose grant `--stage revoked-access`
+revoked: the reviewer, who deletes it, keeps its own grant. The curator's grants of
+that stage go with the collections.
 
 The two namespaces are then erased as after a default run, which removes the two runs
 of the replies and their reports. `cleanup` exits 0 when every
@@ -268,32 +432,42 @@ watermark, and each erasure drops the org's replay cache and its cached query ve
 
 On each surface:
 
-| Operation                                                                                        | MCP                                                        | SDK                                   | CLI                           | Dashboard                 |
-| ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------- | ------------------------------------- | ----------------------------- | ------------------------- |
-| `collection.create` with `namespace`, `description`                                              | `loom_op`                                                  | `agent.client.collection.create(...)` | `loom call collection.create` | Library (`/library`)      |
-| `collection.list` with `cursor`                                                                  | `loom_op`                                                  | `agent.client.collection.list(...)`   | `loom call collection.list`   | Library (`/library`)      |
-| `collection.delete`                                                                              | `loom_op`                                                  | `agent.client.collection.delete(...)` | `loom call collection.delete` | Library (`/library`)      |
-| `grants.create` with `subject`, `role`                                                           | `loom_op`                                                  | `agent.client.grants.create(...)`     | `loom call grants.create`     | Library (`/library`)      |
-| `knowledge.upsert` with `source_uri`, `title`, `content`                                         | `loom_op`                                                  | `agent.client.knowledge.upsert(...)`  | `loom call knowledge.upsert`  | Library (`/library`)      |
-| `knowledge.get` with `source_uri`                                                                | `loom_op`                                                  | `agent.client.knowledge.get(...)`     | `loom call knowledge.get`     | Library (`/library`)      |
-| `knowledge.search` with `namespace`, `namespaces`, `namespace_scope`, `query`, `top_k`, `rerank` | none: an agent sends one `loom_search` for each collection | `agent.client.knowledge.search(...)`  | `loom call knowledge.search`  | Library (`/library`)      |
-| `run.begin` with `goal`, `session_id`                                                            | `loom_op`                                                  | `agent.client.run.begin(...)`         | `loom call run.begin`         | none: an agent's own step |
-| `run.complete` with `run_id`, `status`, `outcome`, `final_response`                              | `loom_op`                                                  | `agent.client.run.complete(...)`      | `loom call run.complete`      | none: an agent's own step |
-| `run.get` with `run_id`                                                                          | `loom_op`                                                  | `agent.client.run.get(...)`           | `loom call run.get`           | Runs (`/runs`)            |
-| `run.reliance` with `run_id`, `namespaces`                                                       | `loom_op`                                                  | `agent.client.run.reliance(...)`      | `loom call run.reliance`      | Runs (`/runs`)            |
+| Operation                                                                                        | MCP                                                        | SDK                                   | CLI                           | Dashboard                       |
+| ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------- | ------------------------------------- | ----------------------------- | ------------------------------- |
+| `collection.create` with `namespace`, `description`                                              | `loom_op`                                                  | `agent.client.collection.create(...)` | `loom call collection.create` | Library (`/library`)            |
+| `collection.list` with `cursor`                                                                  | `loom_op`                                                  | `agent.client.collection.list(...)`   | `loom call collection.list`   | Library (`/library`)            |
+| `collection.delete`                                                                              | `loom_op`                                                  | `agent.client.collection.delete(...)` | `loom call collection.delete` | Library (`/library`)            |
+| `grants.create` with `subject`, `role`                                                           | `loom_op`                                                  | `agent.client.grants.create(...)`     | `loom call grants.create`     | Library (`/library`)            |
+| `grants.revoke` with `subject`                                                                   | `loom_op`                                                  | `agent.client.grants.revoke(...)`     | `loom call grants.revoke`     | Library (`/library`)            |
+| `knowledge.upsert` with `source_uri`, `title`, `content`                                         | `loom_op`                                                  | `agent.client.knowledge.upsert(...)`  | `loom call knowledge.upsert`  | Library (`/library`)            |
+| `knowledge.get` with `source_uri`                                                                | `loom_op`                                                  | `agent.client.knowledge.get(...)`     | `loom call knowledge.get`     | Library (`/library`)            |
+| `knowledge.search` with `namespace`, `namespaces`, `namespace_scope`, `query`, `top_k`, `rerank` | none: `loom_search` reads the collections the server picks | `agent.client.knowledge.search(...)`  | `loom call knowledge.search`  | Library (`/library`)            |
+| `run.begin` with `goal`, `session_id`                                                            | `loom_op`                                                  | `agent.client.run.begin(...)`         | `loom call run.begin`         | none: an agent's own step       |
+| `run.complete` with `run_id`, `status`, `outcome`, `final_response`                              | `loom_op`                                                  | `agent.client.run.complete(...)`      | `loom call run.complete`      | none: an agent's own step       |
+| `run.get` with `run_id`                                                                          | `loom_op`                                                  | `agent.client.run.get(...)`           | `loom call run.get`           | Runs (`/runs`)                  |
+| `run.reliance` with `run_id`, `namespaces`                                                       | `loom_op`                                                  | `agent.client.run.reliance(...)`      | `loom call run.reliance`      | Runs (`/runs`)                  |
+| `search.query` with `query`, `recipe`, `bodies`                                                  | `loom_search`                                              | `agent.client.search.query(...)`      | `loom call search.query`      | none: no page sends this search |
 
 The example makes these calls over HTTP with the Python SDK: `call_with_meta`, and for
 the labelled search the transport's `post_with_meta` with the `X-Loom-Run-Id` header.
-Over MCP each is reached by name through `loom_op`, except the document search. In the
+Over MCP each is reached by name through `loom_op`, except the two searches:
+`search.query` is the `loom_search` tool, and `knowledge.search` is not served. In the
 dashboard the Library shows the collections and their documents and searches them, a
-collection's **Share** dialog shows the reader's grant, and a run's detail on the Runs
-page lists what it was served, with the namespace of an item that is not the run's.
+collection's **Share** dialog shows the reader's grant and removes it, and a run's
+detail on the Runs page lists what it was served, with the namespace of an item that is
+not the run's.
 
 From the command line the reliance read of a run over other collections is:
 
 ```sh
 loom call run.reliance namespace=<team> run_id=<id> \
   namespaces:='["<collection>", "<collection>"]'
+```
+
+and the revoke of a reader's grant on a collection is:
+
+```sh
+loom call grants.revoke namespace=<collection> subject=<subject>
 ```
 
 ## A dispute
@@ -526,8 +700,8 @@ the names whose definitions differ with their state, and records an allow.
 A case can have stages that a run makes only when asked. `run --stage NAME` adds one
 after the case's own stages, and the flag may be repeated: a name given twice runs
 once. `run --help` lists each case's opt-in stages under the case. The default case has
-`use-guidance`, `stewardship`, `skill`, `required-suite` and `review-policy`, and the
-cases `two-source` and `dispute` have none.
+`use-guidance`, `stewardship`, `skill`, `required-suite` and `review-policy`, the case
+`two-source` has [`revoked-access`](#a-revoked-grant), and the case `dispute` has none.
 
 ```sh
 python sdk/python/examples/knowledge_factory.py run --stage stewardship \
@@ -536,10 +710,11 @@ python sdk/python/examples/knowledge_factory.py run --stage stewardship \
 
 The run order is fixed, whatever the order of the flags: the case's own stages, with
 `--transport mcp` the stage `mcp_run`, and then the selected opt-in stages in the order
-`run --help` lists them. Every opt-in stage runs after `evidence`, the last stage of the
-default loop, because a stage ahead of it would change what `evidence` reads. The
-default stages therefore read the same in every selection. When a default stage fails,
-the run stops there and the selected stages stay `not_run`.
+`run --help` lists them. Every opt-in stage runs after the last stage of its case,
+`evidence` in the default loop and `wider_reply` in the case `two-source`, because a
+stage ahead of it would change what the case's own stages read. The case's own stages
+therefore read the same in every selection. When one of them fails, the run stops there
+and the selected stages stay `not_run`.
 
 A name that is not an opt-in stage of the chosen case is a usage error, exit code 2,
 before any call or file. Its message lists the case's opt-in stages and not the word
@@ -548,7 +723,9 @@ typed. The flag has no environment variable.
 Preflight asks the deployment for the ops and request fields of each selected stage
 beside the case's own, and a missing one ends the run `unavailable`, exit code 4,
 before any write. A stage that is not selected is not probed: a run without the flag is
-not refused for an op that only an opt-in stage calls.
+not refused for an op that only an opt-in stage calls. The stage `revoked-access` is
+held in the module of its case, so every run of `two-source` asks for `grants.revoke`
+and `search.query`.
 
 The result lists the selected stages in `stages_selected`, in run order, and holds one
 entry of `stages` for each, after the case's own. The coverage entry of a selected

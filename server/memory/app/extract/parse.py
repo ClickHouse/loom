@@ -15,6 +15,7 @@ from server.memory.app.extract.models import (
     ExtractedFact,
     ExtractionError,
 )
+from server.memory.domain import memory_stage
 from server.memory.domain import temporal_confidence as _temporal_confidence
 
 
@@ -190,6 +191,7 @@ def _parse_fact_list(
         # Foresight window, carried only when it is an object.
         _raw_fs = raw.get("foresight")
         _foresight: dict[str, Any] | None = dict(_raw_fs) if isinstance(_raw_fs, dict) else None
+        stage, value = _parse_stage(raw.get("stage"), value)
         facts.append(
             ExtractedFact(
                 memory_key=_sanitize_key(key),
@@ -212,9 +214,20 @@ def _parse_fact_list(
                 question_topic=question_topic,
                 topics=topics,
                 evidence=evidence,
+                stage=stage,
             )
         )
     return facts
+
+
+def _parse_stage(raw_stage: object, value: str) -> tuple[str, str]:
+    """(stage, value) of a fact the model marked "proposed", in any case: its value's
+    hedge in the one form the coding prompt asks for (`memory_stage.canonical_hedge`), so
+    `decided_value` cuts it once the idea is decided and an undecided line carries no
+    second parenthetical. ("", value) for any other fact: its value as written."""
+    if str(raw_stage or "").strip().lower() != "proposed":
+        return "", value
+    return "proposed", memory_stage.canonical_hedge(value)
 
 
 def _parse_about(raw_about: object) -> str:

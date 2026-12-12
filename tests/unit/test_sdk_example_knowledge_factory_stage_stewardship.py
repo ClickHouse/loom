@@ -143,7 +143,7 @@ async def test_the_stewardship_stage_passes_and_its_entry_reads_exercised(
     assert json.loads(printed.out) == result
     said = printed.err.splitlines()
     assert "  stewardship: never_reviewed -> current, next review in 90 days" in said
-    assert said[-1] == "15 of 25 coverage entries exercised; qualified: true"
+    assert said[-1] == "15 of 26 coverage entries exercised; qualified: true"
     assert result["stages_selected"] == [STAGE]
     assert [entry["stage"] for entry in result["stages"]] == [*kf.STAGES, STAGE]
     entry = stage(result, STAGE)
@@ -349,7 +349,7 @@ async def test_an_assign_by_the_curator_that_is_accepted_fails_the_stage(
 # ---- the flag -----------------------------------------------------------------------------
 
 
-NO_STAGE = "argument --stage: the case two-source has no opt-in stage"
+NO_STAGE = "argument --stage: the case dispute has no opt-in stage"
 REFUSED = [
     (
         "",
@@ -357,16 +357,26 @@ REFUSED = [
         "argument --stage: not a stage of the case correction; valid: use-guidance,"
         " stewardship, skill, required-suite, review-policy",
     ),
-    ("two-source", "", NO_STAGE),
+    ("dispute", "", NO_STAGE),
     # A stage of another case is no stage of this one.
-    ("two-source", STAGE, NO_STAGE),
+    ("dispute", STAGE, NO_STAGE),
+    (
+        "two-source",
+        STAGE,
+        "argument --stage: not a stage of the case two-source; valid: revoked-access",
+    ),
 ]
 
 
 @pytest.mark.parametrize(
     "case,word,message",
     REFUSED,
-    ids=["the default case", "two-source", "a stage of another case"],
+    ids=[
+        "the default case",
+        "a case without one",
+        "a stage of another case",
+        "a stage of another case than the one named",
+    ],
 )
 async def test_a_stage_the_case_does_not_have_is_refused_with_the_valid_names(
     kf: ModuleType,
@@ -413,7 +423,7 @@ async def test_help_lists_the_opt_in_stages_of_each_case(
         lines += "".join(f"    --stage {stage}: {text}\n" for stage, text, _ in case.opt_in)
         assert head + lines in listed, name
     assert (
-        listed.count("--stage ") == len(kf.CASES[kf.DEFAULT_CASE].opt_in)
+        listed.count("--stage ") == sum(len(case.opt_in) for case in kf.CASES.values())
         and (
             "    --stage stewardship: assign a steward to the corrected definition and record"
             " a dated review of its text\n"
@@ -422,7 +432,8 @@ async def test_help_lists_the_opt_in_stages_of_each_case(
     )
     # The registry names the stage's module, which the help did not load.
     files = {name: file_name for name, _, file_name in kf.CASES[kf.DEFAULT_CASE].opt_in}
-    assert files[STAGE] == MODULE and not kf.CASES["two-source"].opt_in
+    assert files[STAGE] == MODULE and not kf.CASES["dispute"].opt_in
+    assert [stage for stage, _, _ in kf.CASES["two-source"].opt_in] == ["revoked-access"]
     with pytest.raises(SystemExit):
         await kf.main(["cleanup", "--help"])
     assert "--stage" not in capsys.readouterr().out

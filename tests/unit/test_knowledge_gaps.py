@@ -1402,7 +1402,8 @@ async def test_both_callers_share_one_eligibility_function(
         return None if closed == "left_the_build" else {"head": question, "samples": []}
 
     async def draft_queries(org: str, namespace: str, queries: list[str], minimum: int) -> Any:
-        return [] if closed == "under_the_floor" else queries
+        # Three askers a question, none through a miss that carries the rule mark.
+        return [] if closed == "under_the_floor" else [(q, 3, 0) for q in queries]
 
     drafted: list[dict[str, Any]] = []
 
@@ -1420,10 +1421,13 @@ async def test_both_callers_share_one_eligibility_function(
     shared = gap_drafts.eligibility
     asked: list[tuple[str, int]] = []
 
-    async def eligibility(org: str, namespace: str, gid: str, since_s: int, minimum: int) -> Any:
+    async def eligibility(
+        org: str, namespace: str, gid: str, since_s: int, minimum: int, *, marked_only: bool = False
+    ) -> Any:
         # A floor that changed between the caller's read and the check.
         asked.append((gid, minimum))
-        return await shared(org, namespace, gid, since_s, minimum + (closed == "floor"))
+        floor = minimum + (closed == "floor")
+        return await shared(org, namespace, gid, since_s, floor, marked_only=marked_only)
 
     monkeypatch.setattr(gap_drafts, "eligibility", eligibility)
 
@@ -1443,3 +1447,17 @@ async def test_both_callers_share_one_eligibility_function(
     # The walk holds no read of the rules beside it.
     for name in ("capture_consent", "gaps", "repo"):
         assert not hasattr(curator_questions, name), name
+    # Counting marked askers alone, as the walk does in a namespace with a mirrored
+    # source, the same rules close the gap first; one they leave open waits for marked
+    # askers, since none of its three askers has a marked miss.
+    marked = await curator_questions.eligibility("o", "ns", gap, 100, marked_only=True)
+    assert marked == (walk_code or "older_misses")
+
+
+def test_a_recorded_miss_carries_the_rule_mark(scheduled: list[dict[str, Any]]) -> None:
+    """A miss without the mark reads as one an older build wrote, which a namespace with
+    a mirrored source never counts: no question asked there would reach its draft."""
+    from server.knowledge.domain.gaps import RECORDED_RULE_MIRROR
+
+    _record()
+    assert [row["recorded_rule"] for row in scheduled] == [RECORDED_RULE_MIRROR] == [1]

@@ -285,7 +285,7 @@ async def _shared_values_refused(
     ch: _CHClient, conn: Any, sources: Sequence[Mapping[str, Any]], *, erasure_only: bool = True
 ) -> bool:
     refused = False
-    inspected = [refusals.inspect(served_row_value(sources[0]))]
+    inspected = [refusals.inspect(value) for value in _readings(sources[0])]
     keys = {(str(row["org"]), str(row["namespace"]), str(row["user_id"])) for row in sources}
     with sequential_reads():
         for key in sorted(keys):
@@ -296,6 +296,19 @@ async def _shared_values_refused(
                 else await _matches_clickhouse(ch, key, inspected, erasure_only=erasure_only)
             )
     return refused
+
+
+def _readings(row: Mapping[str, Any]) -> list[Any]:
+    """The value `row` serves and, where its JSON column alone parses to another value,
+    that one too. A build that reads the column alone records a deleted row under the
+    digest of the column's object and checks a row by it, so a record holds the digests
+    of both readings and a check inspects both."""
+    served = served_row_value(row)
+    encoded = row.get("value_json")
+    if not isinstance(row.get("value"), str) or encoded == row["value"]:
+        return [served]
+    column = served_row_value({"value_json": encoded})
+    return [served] if column is None or column == served else [served, column]
 
 
 def _policy(
@@ -310,14 +323,16 @@ def _policy(
     for row in rows:
         if row.get("value_truncated"):
             raise ValidationError("A complete value is required to record refusal policy")
-        value = served_row_value(row)
-        if row.get("capture_kind") == "metadata" and value in (None, "", {}, []):
+        values = _readings(row)
+        if row.get("capture_kind") == "metadata" and values[0] in (None, "", {}, []):
             continue
-        fingerprints = (
-            refusals.payload_fingerprints(value)
-            if row.get("capture_kind") == "payload"
-            else refusals.fingerprint(value)
-        )
+        fingerprints: set[refusals.Fingerprint] = set()
+        for value in values:
+            fingerprints.update(
+                refusals.payload_fingerprints(value)
+                if row.get("capture_kind") == "payload"
+                else refusals.fingerprint(value)
+            )
         for kind, units, digest in sorted(fingerprints):
             result.append(
                 {
@@ -353,7 +368,7 @@ def _live_groups(rows: Sequence[Mapping[str, Any]]) -> dict[tuple[str, str, str]
     for row in rows:
         if row.get("tombstoned_at") is None:
             key = (str(row["org"]), str(row["namespace"]), str(row.get("user_id") or "-"))
-            groups.setdefault(key, []).append(refusals.inspect(served_row_value(row)))
+            groups.setdefault(key, []).extend(refusals.inspect(v) for v in _readings(row))
     return groups
 
 
@@ -520,7 +535,9 @@ async def refused_rows(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> list
     for at, row in enumerate(rows):
         key = (str(row["org"]), str(row["namespace"]), str(row.get("user_id") or "-"))
         retired = row.get("tombstoned_at") is not None
-        groups.setdefault((key, retired), []).append((at, refusals.inspect(served_row_value(row))))
+        groups.setdefault((key, retired), []).extend(
+            (at, refusals.inspect(value)) for value in _readings(row)
+        )
     refused: list[int] = []
     async with AsyncExitStack() as stack:
         conn = None
@@ -541,7 +558,8 @@ async def refused_rows(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> list
         for group, members in groups.items():
             if await refuses(*group, members):
                 refused += await _refused_members(partial(refuses, *group), members)
-    return sorted(refused)
+    # A row with two readings is a member twice.
+    return sorted(set(refused))
 
 
 async def _refused_members(
@@ -1072,6 +1090,19 @@ async def insert_content_rows(ch: _CHClient, table: str, rows: Sequence[Mapping[
                 )
 
 
+def _holds(head: Mapping[str, Any], digest: str) -> bool:
+    """Whether `digest` is the hash of the value `head` holds: as a read serves it (a
+    verification, a restore) or as its text holds it (every write), which differ where
+    the JSON column does not render the object as written. Never the head's stored hash:
+    a redaction keeps it. A text nested past what the parser reads has one form."""
+    if digest == sha256_value(served_row_value(head)):
+        return True
+    try:
+        return digest == sha256_value(served_row_value({"value": head.get("value")}))
+    except RecursionError:
+        return False
+
+
 async def _embedding_sources(
     ch: _CHClient, rows: Sequence[Mapping[str, Any]]
 ) -> tuple[list[Mapping[str, Any]], list[Mapping[str, Any]]]:
@@ -1100,10 +1131,11 @@ async def _embedding_sources(
             if head is not None:
                 sources.append(head)
             continue
+        digest = hash_text(row.get("content_sha256"))
         if (
             head is not None
             and head.get("tombstoned_at") is None
-            and hash_text(row.get("content_sha256")) == sha256_value(served_row_value(head))
+            and _holds(head, digest)
             and row.get("status", "active") == head.get("status", "active")
         ):
             accepted.append(row)
@@ -1215,7 +1247,7 @@ async def _embedding_retirements(
             accepted.append(row)
             continue
         head = heads.get(identity_key(row))
-        values = [served_row_value(head)] if head is not None else []
+        values = _readings(head) if head is not None else []
         if row.get("content_excerpt"):
             values.append(row["content_excerpt"])
         inspected = refusals.inspect(values)

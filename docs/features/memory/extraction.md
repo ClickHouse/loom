@@ -34,18 +34,18 @@ flowchart LR
    (`memory.recall`).
 2. The default pipeline runs these steps in order:
 
-   | Step                              | What it does                                                                                                                                                                                                              |
-   | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-   | `loom.fetch_namespace_categories` | Loads the namespace's categories, so extracted tags use that taxonomy.                                                                                                                                                    |
-   | `loom.fetch_existing_memories`    | Shows the extractor the nearest existing memories, so it does not repeat them.                                                                                                                                            |
-   | `loom.llm_extract`                | The extraction call; long transcripts are split into segments, one call each. Outside a session capture it reads the namespace's accepted entity types and verbs first ([entity types](../entity-graph.md#entity-types)). |
-   | `loom.drop_recall_echoes`         | Drops a fact whose value names another memory key of the namespace.                                                                                                                                                       |
-   | `loom.drop_session_echoes`        | Drops facts that restate what the session's own Loom calls wrote, asked or got (`session_values`).                                                                                                                        |
-   | `loom.drop_activity_narration`    | Drops narration of tool activity with no outcome ("User read lines 1-1000 of X").                                                                                                                                         |
-   | `loom.drop_non_durable`           | Coding captures only: drops status snapshots, housekeeping, first-person plans, in-batch repeats.                                                                                                                         |
-   | `loom.verify_durable`             | Coding captures only: a model pass drops a fact that is non-durable, that another fact of the capture restates or replaces, or that a stored memory already states. Fails open.                                           |
-   | `loom.hash_dedup`                 | Drops facts whose canonical content hash is already stored.                                                                                                                                                               |
-   | `loom.bulk_write`                 | Writes through `memory.bulk_set`, with verdicts and one hash-only audit row per write.                                                                                                                                    |
+   | Step                              | What it does                                                                                                                                                                                                                                                                         |
+   | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+   | `loom.fetch_namespace_categories` | Loads the namespace's categories, so extracted tags use that taxonomy.                                                                                                                                                                                                               |
+   | `loom.fetch_existing_memories`    | Shows the extractor the nearest existing memories, so it does not repeat them.                                                                                                                                                                                                       |
+   | `loom.llm_extract`                | The extraction call; long transcripts are split into segments, one call each. Outside a session capture it reads the namespace's accepted entity types and verbs first ([entity types](../entity-graph.md#entity-types)).                                                            |
+   | `loom.drop_recall_echoes`         | Drops a fact whose value names another memory key of the namespace.                                                                                                                                                                                                                  |
+   | `loom.drop_session_echoes`        | Drops facts that restate what the session's own Loom calls wrote, asked or got (`session_values`).                                                                                                                                                                                   |
+   | `loom.drop_activity_narration`    | Drops narration of tool activity with no outcome ("User read lines 1-1000 of X").                                                                                                                                                                                                    |
+   | `loom.drop_non_durable`           | Coding captures only: drops status snapshots, housekeeping, first-person plans, in-batch repeats.                                                                                                                                                                                    |
+   | `loom.verify_durable`             | Coding captures only: a model pass drops a fact that is non-durable, that another fact of the capture restates or replaces, or that a stored memory already states, and routes a user's decision of a stored idea to [adoption](#a-users-decision-adopts-a-stored-idea). Fails open. |
+   | `loom.hash_dedup`                 | Drops facts whose canonical content hash is already stored.                                                                                                                                                                                                                          |
+   | `loom.bulk_write`                 | Adopts the stored ideas the verifier routed to it, then writes through `memory.bulk_set`, with verdicts and one hash-only audit row per write.                                                                                                                                       |
 
 3. The handler then links each memory to its evidence, drafts a session digest and
    projects entities.
@@ -88,6 +88,12 @@ A fact with a `valid_at`, a `valid_to` or a `foresight` window is compared with 
 memory. A `valid_at` equal to the time of the latest timestamped turn the fact cites does
 not count: that fact is compared. An `append_only` namespace skips this read.
 
+A fact the text says ended (`valid_to`) takes no stand-in start on or after that end: not
+the cited turn's time, the call's `valid_at`, the fact's `temporal_anchor` or the
+observation date. With none before the end, the row keeps no `valid_at`, nor its edges
+and triples a `valid_from`: the fact held from an unknown time until that end. A start
+the extractor stated is kept, as is a foresight row's.
+
 **Coding captures** are requests whose `extra_tags` carry `source:claude-code`,
 `source:codex` or `source:cursor` (the plugins tag every capture), or a trajectory replay
 from the observe plane. Only these run `loom.drop_non_durable` and `loom.verify_durable`.
@@ -110,7 +116,17 @@ because most captures hold nothing to keep and the prompt is then what the call 
 session that made a tested change is sent about 1,200 characters more (the
 [fix record](#the-fix-record) rules). What the user states that holds beyond the session is kept: a standing rule, a
 preference, a decision, a fact about their setup. What the user asks for the task alone is
-not. Its schema asks for the fields a coding fact uses and for the end of a state the user
+not. An option a turn put forward that no user turn decided is one fact with
+`"stage": "proposed"`, written as the option, then the hedge: "Move CI caching to a Redis
+sidecar — floated by the assistant; the user said maybe later". The parser writes the
+hedge in that form whatever punctuation the model used, and the write types the fact
+`decision` and tags it `decision` and `decision:proposed`, so it reads undecided
+([stage and speaker](#stage-and-speaker)). A user turn that accepts or rejects an option
+for the project, an earlier session's too, even as "do it now", is a decision: one fact
+citing that turn, which can [adopt](#a-users-decision-adopts-a-stored-idea) the stored
+idea. A fact of a session capture that cites no user turn keeps the turns it cites: the
+citation repair that re-points a fact to the user turn sharing most of its words leaves
+it, because who spoke decides whether an option was decided. Its schema asks for the fields a coding fact uses and for the end of a state the user
 bounds (`valid_to`, `foresight`), so a freeze "until Friday" stops being served after that
 day. The prompt asks for no `valid_at`, `temporal_confidence`, occurrence record or
 `question_topic` on a session capture's fact. The row takes its `valid_at` from the time
@@ -169,6 +185,43 @@ assistant turn states as its premise, what its turns ask to forget, and its turn
 evidence and verbatim chunks. An embedding is not one of these calls: the capture's turns
 are still embedded to read the memories near them, and what it stores is embedded as it
 is written. Other captures (a conversation, a trajectory replay) are extracted as before.
+
+### A user's decision adopts a stored idea
+
+The verifier is told which of the stored memories it is shown read undecided and were
+written by the capture's own writer, under any spelling of that principal: one person
+never adopts another's idea. Each fact is shown with its speaker, `[user]`, `[assistant]`
+or `[mixed]` (it cites a turn of each), and `[proposed]` for an option. The verifier lists
+a fact marked `[user]` or `[mixed]` that decides one of those memories for the project,
+never for the task alone; a rejection that keeps a decided choice names the rejected idea.
+A fact a user turn said that is listed against the nearest such memory among its own
+adopts it: the write revises that row into a new version of the same row, the decision as
+its value, without `decision:proposed`, its `source_role:` tags joined with the user's, so
+it reads decided and loads at session start. The reply's `adopted` counts these, and the
+adopting turns are linked as the row's evidence. A fact the assistant alone said, or an
+option, that is listed against an idea is a restatement: it is dropped `already_stored`
+and the idea gets one `evidence` usage event. A listed fact that cites no turn keeps the
+verdict it had without the listing. A capture with no writer identity, an inline call to a
+server without sign-in, adopts nothing.
+
+A listing overrides a non-durable drop, since a user's decision of an earlier idea is no
+narration of the session, but never a fold. A paraphrase, or a statement the session
+itself replaced, hands its listing to the fact that carries the claim, even when the
+verifier also dropped it. A fact the verifier dropped that a listing revives takes over
+the facts folded into it as a kept fact would: a fact the verifier kept beside it is not
+written once it adopts. Of two facts aimed at one idea, the one citing the latest turn
+adopts it, the user's last word. The other keeps the verdict it had without the listing,
+as does a fact that only inherited a listing and cannot adopt.
+
+The decision is written as a new fact instead when the row was deleted, decided, pinned,
+attested or locked since the verifier read it, when the namespace's
+[review rule](./writing.md#the-review-rule) covers the capture's writer (or the rule
+cannot be read), and when the revision is refused or fails before its version is in. The
+revision is refused as a pipeline's is ([conflicts](conflicts-and-refusal.md)): next to
+another memory that would make it a duplicate, a merge, a refinement or a conflict, or
+with a pinned contradiction. Beside a peer that only the conflict resolver would judge, it
+is written, and the resolver owes the pair a judgement. A refused or failed adoption is
+counted under the stage `extract.adopt`.
 
 ### The fix record
 
@@ -1022,9 +1075,14 @@ undecided decision record's statement prints without its "Proposed" verb. The JS
 No undecided memory reaches the session-start primer (its pinned and recent listings and
 its search), the memory stack, the profile, a symbol's lessons, the review brief's
 decision listing or the memory excerpts of `code.ask`. A search still finds it,
-labelled, and `memory.list undecided_only=true` lists every one. An agent that meets an
-undecided line asks the user before acting on it and never rewrites it as decided; the
-user decides it by pinning it.
+labelled, and `memory.list undecided_only=true` lists every one, as the dashboard's
+Memories page does under Status → Undecided. An agent that meets an undecided line asks
+the user before acting on it and never rewrites it as decided; the user decides it by
+pinning it, by editing it on the dashboard, or by saying so, which the session's capture
+[adopts](#a-users-decision-adopts-a-stored-idea). The dashboard's pin and edit write the
+`kept_tags` that `memory.get` serves for a memory undecided by its tags, so the memory
+then reads decided whether or not it is pinned
+([undecided memories on the dashboard](../dashboard.md#undecided-memories)).
 
 ### Why a memory no longer appears at session start
 
@@ -1032,9 +1090,11 @@ A memory a coding session stored from an option nobody decided (an assistant's
 suggestion, or a user's "maybe") reads `stage=undecided`. Loom leaves it out of the
 session-start primer, the profile and the memory stack, and a search still finds it,
 labelled `(undecided)` or `(undecided, said=assistant)`. Older memories said by the
-assistant alone are read the same way. To make one standing context, decide it: pin it.
-`memory.get` shows a memory's `stage` and `said_by`, and `memory.list undecided_only`
-lists them.
+assistant alone are read the same way. To make one standing context, decide it: say so
+in a session ("yes, move CI caching to the Redis sidecar"), and the session's capture
+adopts it; or pin it, or edit it on the dashboard. To see them all, filter the
+dashboard's Memories by Status → Undecided. `memory.get` shows a memory's `stage` and
+`said_by`, and `memory.list undecided_only` lists them.
 
 ## When captures keep task-only instructions
 
@@ -1102,7 +1162,7 @@ Field lists: [operations reference](../../reference/operations.md#memory),
 | `extra_tags`                   | Added to every extracted fact. `source:<client>` marks a coding capture.                                                                    |
 | `extraction_instructions`      | A prompt suffix (up to 4,096 characters). The [operator's policy](#operator-extraction-policy) outranks it.                                 |
 | `record_schema` + `memory_key` | Extract one typed record ([typed records](./writing.md#typed-records)). Never deferred by the allowlist.                                    |
-| `valid_at`                     | Fallback validity time for facts the extractor did not anchor.                                                                              |
+| `valid_at`                     | Fallback validity time for facts the extractor did not anchor; not taken by a fact that ended on or before it.                              |
 | `defer`                        | `true` queues instead of extracting inline; `false` extracts inline even for an agent on `LOOM_EXTRACTION_DEFER_AGENTS`.                    |
 | `agent_learnings`              | `false` stops filing the assistant's rules for this call ([above](#rules-the-assistant-states-about-itself)); only the setting turns it on. |
 
@@ -1120,6 +1180,8 @@ Field lists: [operations reference](../../reference/operations.md#memory),
 - `segments`, `segmenter` (`whole` or `size`).
 - `forgotten`, `forgotten_keys`, `evidence_ids`.
 - `learning_candidates`: rules that wrote a new candidate or this session's support of one.
+- `adopted`: stored undecided memories this capture's user turns decided, each revised
+  into a new version ([adoption](#a-users-decision-adopts-a-stored-idea)).
 - `ignored_args`: request fields not applied: unknown keys, and `agent_learnings=true`
   while the setting is off.
 - `stage_ms`: wall time per stage (`step.<step_id>`, `bulk.<phase>`).
@@ -1200,7 +1262,9 @@ Cadences and switches: [workers reference](../../reference/workers.md).
   sums them. A verifier loss has the stage `extract.verify` and one of three reasons:
   `non_durable` (every verifier model calls the fact non-durable), `same_claim` (the fact
   is folded into another fact of the capture, which says the same or replaces it) and
-  `already_stored` (a stored memory already states it).
+  `already_stored` (a stored memory already states it). An adoption that did not land
+  has the stage `extract.adopt` and the reason `refused` (the revision answered a 4xx)
+  or `failed`; its decision is written as a new fact.
 - **At most 400 messages and 20 `last_messages` per call.** Split longer imports.
 - **Custom pipelines are global and sequential.** No per-namespace pipeline, branching or
   step retry.

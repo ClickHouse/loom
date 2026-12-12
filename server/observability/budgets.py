@@ -264,6 +264,17 @@ def effective_budget_ms(op_name: str, declared_ms: int, *, consumer: str | None 
     return held_budget_ms(op_name, declared_budget_ms(op_name, declared_ms), consumer=consumer)
 
 
+def judged_budget_ms(op_name: str, declared_ms: int) -> int:
+    """The budget a request's ledger row and `budget.violated` row judge it by: its
+    effective budget plus the gates' waits its op's budget does not price
+    (`request_work.gate_wait_ms`), which count in its `latency_ms` but not against its op. A
+    budget of 0 is left at 0, so an override that forces violations still does."""
+    from server.core import request_work
+
+    budget = effective_budget_ms(op_name, declared_ms)
+    return budget + request_work.gate_wait_ms() if budget > 0 else budget
+
+
 def held_budget_ms(op_name: str, priced_ms: int, *, consumer: str) -> int:
     """The budget a request of `consumer` priced at `priced_ms` (the op's budget, or its
     shape's) is held to: the override registry's resolution scaled by the deployment's
@@ -301,5 +312,6 @@ __all__ = [
     "effective_budget_ms",
     "get_overrides",
     "held_budget_ms",
+    "judged_budget_ms",
     "request_time_left_s",
 ]

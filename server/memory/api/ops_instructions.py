@@ -4,8 +4,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from server.memory.api.models_instructions import InstructionsSyncInput, InstructionsSyncOutput
+from server.memory.api.models_instructions import (
+    InstructionsPlanInput,
+    InstructionsPlanOutput,
+    InstructionsSyncInput,
+    InstructionsSyncOutput,
+)
 from server.memory.app.instructions import handle_instructions_sync, normalise_repo
+from server.memory.app.instructions_plan import handle_instructions_plan
 from server.operations.base import Operation, Role
 
 
@@ -41,6 +47,25 @@ memory_instructions_sync = Operation(
     audit=True,
     writes=True,
     audit_subject=_sync_audit_subject,
+    skip_namespace_authz=True,
+    row_scoped=True,  # The handler authorizes each namespace it names
+)
+
+
+# A read: the plan writes nothing, and the client applies its edits. It carries the
+# working tree's instruction files (`session_content`), so it is never audited. The handler
+# authorizes each namespace it reads, at VIEWER (`row_scoped`).
+memory_instructions_plan = Operation(
+    name="memory.instructions_plan",
+    input_model=InstructionsPlanInput,
+    output_model=InstructionsPlanOutput,
+    handler=handle_instructions_plan,
+    idempotent=True,
+    required_role=Role.VIEWER,
+    maturity="experimental",
+    audit=False,
+    writes=False,
+    session_content=True,
     skip_namespace_authz=True,
     row_scoped=True,  # The handler authorizes each namespace it names
 )

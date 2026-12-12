@@ -975,13 +975,14 @@
         },
         "code_corpus_stats_max_terms": {
           "default": 50000,
+          "minimum": 1,
           "type": "integer",
-          "description": "Max terms whose df the per-process cache holds; the oldest goes first."
+          "description": "Max terms whose df the per-process cache holds, at least 1; the least recently read goes first."
         },
         "code_corpus_stats_ttl_s": {
           "default": 300,
           "type": "integer",
-          "description": "Seconds the BM25 corpus statistics (term df, chunk count, mean length) are cached per process; 0 = no cache. Bounded by `code_corpus_stats_max_terms`, oldest out."
+          "description": "Seconds the BM25 corpus statistics (term df, chunk count, mean length) are cached per process; 0 = no cache. Bounded by `code_corpus_stats_max_terms`, least recently read out."
         },
         "code_coverage_check_pattern": {
           "default": "%per_test_coverage%",
@@ -2681,11 +2682,18 @@
           "description": "context.offload: largest single parked tool result, in bytes."
         },
         "conversation_search_excerpt_chars": {
-          "default": 240,
+          "default": 200,
           "maximum": 2048,
           "minimum": 1,
           "type": "integer",
-          "description": "Characters of a turn a conversation search hit or a saved-message listing shows; it changes no stored row. At most 2048, the most an embedding row stores (EMBEDDED_EXCERPT_CHARS), so the vector path can always fill it. A saved-message listing reads this many characters and a fixed margin past them, and checks them all for a high shape before it cuts the excerpt."
+          "description": "Characters of a turn a conversation search hit or a saved-message listing shows, centred on the first match in a search hit; it changes no stored row. A saved-message listing reads this many characters and a fixed margin past them, and checks them all for a high shape before it cuts the excerpt."
+        },
+        "conversation_search_max_candidates": {
+          "default": 50000,
+          "maximum": 5000000,
+          "minimum": 1000,
+          "type": "integer",
+          "description": "The most turns one words ranking of conversation.search scores. When the word statistics count more matches, the newest months are scored and the answer sets `lexical_truncated`."
         },
         "conversation_search_min_similarity": {
           "default": 0.3,
@@ -2995,6 +3003,12 @@
           "type": "integer",
           "description": "Age window, seconds, of the memories each orphan pass checks, by the hash of their text; older ones are found by the walk over every memory (`repair_slice_rows`), which queues a key with no live embedding row only: a key that holds a vector of other text keeps it until it is written again or `memory.reindex` runs with `force`. A memory is an orphan only once older than `orphan_vector_reconcile_grace_seconds`: keep the window wider, or this read finds nothing. 0 = no windowed read."
         },
+        "entity_communities_behind_interval_seconds": {
+          "default": 60,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds between community passes while a walk of the namespaces is unfinished (a pass stops at three quarters of its deadline), instead of `entity_communities_interval_seconds`."
+        },
         "entity_communities_enabled": {
           "default": false,
           "type": "boolean",
@@ -3018,7 +3032,7 @@
         "entity_communities_interval_seconds": {
           "default": 21600,
           "type": "integer",
-          "description": "Seconds between community partition passes."
+          "description": "Seconds between walks of the namespaces: the wait after the pass that reaches the end."
         },
         "entity_communities_max_edges": {
           "default": 200000,
@@ -3749,7 +3763,7 @@
           "maximum": 100000,
           "minimum": 1,
           "type": "integer",
-          "description": "Query-history circuit states kept per process, at most; older sources are evicted first."
+          "description": "Query-history circuit states kept per process, at most; the source read least recently goes first."
         },
         "knowledge_query_history_max_drafts": {
           "default": 20,
@@ -6244,7 +6258,7 @@
           "default": 4096,
           "exclusiveMinimum": 0,
           "type": "integer",
-          "description": "Namespaces whose vector row count each process keeps for the `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound; past it the oldest count goes."
+          "description": "Namespaces whose vector row count each process keeps for the `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound; past it the count read least recently goes."
         },
         "namespace_scan_size_ttl_s": {
           "default": 300,
@@ -6663,9 +6677,9 @@
         },
         "pg_admission_recent_vectors": {
           "default": 4096,
-          "minimum": 0,
+          "minimum": 1,
           "type": "integer",
-          "description": "Vectors of this process's recent writes kept to rule out a commit landing in another write's check without reading ClickHouse."
+          "description": "Vectors of this process's recent writes kept to rule out a commit landing in another write's check without reading ClickHouse; at least 1."
         },
         "pg_admission_rounds": {
           "default": 3,
@@ -6874,7 +6888,7 @@
         "process_cache_entries": {
           "default": "",
           "type": "string",
-          "description": "JSON map {cache name: entries}, each replacing the cap of the process cache it names (the `cache` attribute of loom.cache.evictions); \"\" keeps every default."
+          "description": "JSON map {cache name: entries}, each replacing the cap of the process cache it names (the `cache` attribute of loom.cache.evictions); \"\" keeps every default. A value that is not a positive integer stops startup. A name no cache has, or that of a cache sized by its own setting, is logged and ignored."
         },
         "profile_consolidation_cooldown_seconds": {
           "default": 86400,

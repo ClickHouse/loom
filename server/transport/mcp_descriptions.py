@@ -763,7 +763,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "log). Use for cross-key, time-ordered narratives.\n"
         "ARGS: At least one of `entity` / `tags` / `memory_key_prefix` "
         "is required so the result is scoped. Optional `since` / "
-        "`until` ISO datetimes window the result. `order=desc` "
+        "`until` ISO datetimes window each event's time (`valid_at`, "
+        "else when it was written; an undated fact that ended before "
+        "it was written, its `valid_to`). `order=desc` "
         "(default; newest first) or `asc`. `top_k` caps the page; "
         "`total_matching` in the response tells you if there are "
         "more events beyond the page."
@@ -1054,15 +1056,17 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "proposals written alone."
     ),
     "memory.proposal_decide": (
-        "Accept (→ active, served by default) or reject one pending proposal "
-        "per key. `approved_sha256` maps each key to the `content_sha256` of "
-        "the text that was read (memory.get_by_id to accept; that or "
-        "memory.proposals to reject); a key without it stays undecided. Only "
-        "a human administrator who did not propose a row accepts it, and a "
-        "required regression suite refuses an accept whose checks are not "
-        "satisfied for that content. Each "
-        "result has a `code` and the `memory_id` judged; each decision is a "
-        "new version with an audit row."
+        "Accept, reject or reopen pending proposals by key, only with a decision the "
+        "user gave in this conversation, never on your own judgement. "
+        "`approved_sha256` maps each key to the `content_sha256` of the text that "
+        "was read (memory.get_by_id to accept; that or memory.proposals to reject; "
+        "the rejected text's to reopen); a key without it stays undecided. In the "
+        "user's own namespace (namespace.get `own`) the user may keep or drop the "
+        "memories captured from their sessions; elsewhere only a human administrator "
+        "who did not propose a row accepts it, and an administrator rejects. A "
+        "required regression suite refuses an accept whose checks are not satisfied "
+        "for that content. Each result has a `code` and the `memory_id` judged; each "
+        "decision is a new version with an audit row."
     ),
     "run.get": (
         "Replay one run: goal, status, final response, the memories it relied "
@@ -1376,9 +1380,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "conversation.list": ("Enumerate stored conversation threads for an agent / namespace."),
     "conversation.search": (
-        "Semantic search across stored conversations. Use when the user "
-        'asks "have we talked about X before" and wants the original '
-        "thread, not extracted facts."
+        "Find past-session turns by words, an exact `phrase` or meaning, within a "
+        "`since`/`until` window. Use when the user asks what was said before and wants "
+        "the original turns, not extracted facts."
     ),
     "conversation.update": (
         "Edit a conversation's metadata (title, tags). Not for editing "

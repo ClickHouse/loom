@@ -38,6 +38,7 @@ EXEMPT: dict[str, str] = {
     "loom.chunk_term_freq": _DERIVED,
     "loom.memory_term_freq": _DERIVED,
     "loom.memory_doc_stats": _DERIVED,
+    "loom.session_term_freq": _DERIVED,
     "loom.entity_canonical_map": _DERIVED,
     "loom.namespace_calibration_result": _DERIVED,
     "loom.namespace_finding_counts": _DERIVED,

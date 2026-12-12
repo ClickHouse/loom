@@ -96,6 +96,9 @@ class ExtractedFact:
     # NEVER coarsens the value — under `memory_embed_answer_topic` it is
     # prepended to the EMBEDDED text only. Empty for non-answer facts.
     question_topic: str = ""
+    # "proposed" when nobody in the messages decided the fact (a coding session's
+    # option an assistant or a user put forward); "" otherwise.
+    stage: str = ""
 
 
 @dataclass(frozen=True)

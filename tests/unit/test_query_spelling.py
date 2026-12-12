@@ -37,6 +37,13 @@ def _empty_caches():
     app._failed.clear()
 
 
+def _streak() -> tuple[int, float]:
+    """The failure streak of namespace `ns`: (failures in a row, retry_at)."""
+    streak = app._failed.get(("o", "ns"))
+    assert streak is not None
+    return streak
+
+
 def _lookup_returns(monkeypatch, rows):
     async def spelling_rows(_ch, q, tokens):
         if isinstance(rows, BaseException):
@@ -142,7 +149,7 @@ def test_a_failing_namespace_backs_off_longer_each_time_and_warns_once(monkeypat
             assert asyncio.run(_spellings(_input())) is None
             # Once backing off, another query in the namespace waits it out too.
             asyncio.run(_spellings(_input("iceberg")))
-            clock[0] = app._failed[("o", "ns")][1] + 1  # wait out any back-off
+            clock[0] = _streak()[1] + 1  # wait out any back-off
     # Below the threshold every query reads (and fails); from the third, a minute, doubling.
     gaps = [round(b - a) for a, b in zip(calls, calls[1:], strict=False)]
     assert gaps == [0, 1, 61, 121, 241, 481]
@@ -153,7 +160,7 @@ def test_a_failing_namespace_backs_off_longer_each_time_and_warns_once(monkeypat
 def test_a_success_ends_the_back_off(monkeypatch):
     _lookup_returns(monkeypatch, TimeoutError())
     asyncio.run(_spellings(_input()))
-    app._failed[("o", "ns")] = (3, 0.0)  # its back-off has run out
+    app._failed.put(("o", "ns"), (3, 0.0))  # its back-off has run out
     _lookup_returns(monkeypatch, {"DataLakeCatalog": 7})
     assert asyncio.run(_spellings(_input())) == {"datalakecatalog": "DataLakeCatalog"}
     assert ("o", "ns") not in app._failed
@@ -296,8 +303,8 @@ async def test_lookups_failing_together_count_as_one_failure(monkeypatch, caplog
         got = await asyncio.gather(*(_spellings(_input(q)) for q in queries))
     assert got == [None] * 20
     # One slow moment, twenty lookups caught in it: one failure, no back-off, no warning.
-    assert app._failed[("o", "ns")][0] == 1
-    assert app._failed[("o", "ns")][1] <= time.monotonic()
+    assert _streak()[0] == 1
+    assert _streak()[1] <= time.monotonic()
     assert not [r for r in caplog.records if r.levelno == logging.WARNING]
 
 
@@ -369,15 +376,15 @@ def test_the_back_off_map_stays_bounded_and_forgets_ended_streaks(monkeypatch):
     clock = [1000.0]
     monkeypatch.setattr(app.time, "monotonic", lambda: clock[0])
     _lookup_returns(monkeypatch, TimeoutError())
-    monkeypatch.setattr(app, "_FAILED_SIZE", 16)
-    for i in range(app._FAILED_SIZE + 4):
+    monkeypatch.setattr(app._failed, "_maxsize", 16)
+    for i in range(20):
         asyncio.run(_spellings(_input().model_copy(update={"namespace": f"ns{i}"})))
-    assert len(app._failed) == app._FAILED_SIZE
-    assert ("o", "ns0") not in app._failed  # the oldest went first
-    # An hour after their back-offs end, the next failure clears them all.
+    assert len(app._failed) == 16
+    assert ("o", "ns0") not in app._failed  # the least recently read went first
+    # An hour after their back-offs end, they expire, and the next failure's put drops them.
     clock[0] += app._CACHE_TTL_S + app._MAX_BACKOFF_S + 1
     asyncio.run(_spellings(_input().model_copy(update={"namespace": "late"})))
-    assert list(app._failed) == [("o", "late")]
+    assert len(app._failed) == 1 and ("o", "late") in app._failed
 
 
 async def test_an_embed_that_raises_before_awaiting_leaves_no_task_running(monkeypatch):
@@ -422,12 +429,20 @@ async def test_a_failed_rewrite_embed_still_counts_both_calls(monkeypatch):
 
 
 def test_a_cache_hit_keeps_the_answer_from_being_evicted_first(monkeypatch):
-    _lookup_returns(monkeypatch, {"DataLakeCatalog": 7})
-    monkeypatch.setattr(app, "_CACHE_SIZE", 2)
+    looked = []
+
+    async def spelling_rows(_ch, _q, tokens):
+        looked.append(tuple(tokens))
+        return {"DataLakeCatalog": 7}
+
+    monkeypatch.setattr(app, "spelling_rows", spelling_rows)
+    monkeypatch.setattr(app, "get_client", lambda: None)
+    monkeypatch.setattr(app._cache, "_maxsize", 2)
     first, second, third = (_input(q) for q in ("datalakecatalog", "iceberg", "parquet"))
-    for inp in (first, second, first, third):
+    for inp in (first, second, first, third, first, second):
         asyncio.run(_spellings(inp))
-    assert [k[1] for k in app._cache] == [("datalakecatalog",), ("parquet",)]
+    # `first` was read again before `third` came, so `second` left and is looked up again.
+    assert looked == [("datalakecatalog",), ("iceberg",), ("parquet",), ("iceberg",)]
 
 
 async def test_a_dead_embedder_fails_the_search_without_claiming_a_fallback(monkeypatch, caplog):
@@ -598,8 +613,8 @@ def test_a_namespace_failing_for_weeks_stays_at_the_hour_and_never_fails_the_sea
     for _ in range(1100):  # past 2**1024, where an uncapped exponent overflows a float
         failed_at = clock[0]
         assert asyncio.run(_spellings(_input())) is None
-        clock[0] = app._failed[("o", "ns")][1] + 1
-    failures, retry_at = app._failed[("o", "ns")]
+        clock[0] = _streak()[1] + 1
+    failures, retry_at = _streak()
     assert failures == 1100 and retry_at - failed_at == app._MAX_BACKOFF_S
 
 
@@ -607,10 +622,12 @@ def test_a_namespace_whose_streak_ended_long_ago_starts_a_new_one(monkeypatch):
     clock = [1000.0]
     monkeypatch.setattr(app.time, "monotonic", lambda: clock[0])
     _lookup_returns(monkeypatch, TimeoutError())
-    app._failed[("o", "ns")] = (4, clock[0] - app._MAX_BACKOFF_S - 1)  # ended over an hour ago
+    for _ in range(app._BACKOFF_AFTER):
+        assert asyncio.run(_spellings(_input())) is None
+    clock[0] = _streak()[1] + app._MAX_BACKOFF_S  # an hour after its back-off ended
     assert asyncio.run(_spellings(_input())) is None
     # The count restarts: one failure, no back-off yet.
-    assert app._failed[("o", "ns")] == (1, clock[0])
+    assert _streak() == (1, clock[0])
 
 
 def test_one_slow_lookup_skips_only_its_own_query(monkeypatch):
@@ -663,5 +680,5 @@ async def test_a_stall_that_outlasts_several_deadlines_backs_off_under_load(monk
         await asyncio.sleep(0.005)
     await asyncio.gather(*lookups)
     # Overlapping failures count once per deadline, so the streak still reaches the back-off.
-    failures, retry_at = app._failed[("o", "ns")]
+    failures, retry_at = _streak()
     assert failures == app._BACKOFF_AFTER and retry_at > time.monotonic()

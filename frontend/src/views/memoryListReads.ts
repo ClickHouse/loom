@@ -24,7 +24,8 @@ import {
 
 // The fields the page and its cards read. Field names are a quarter of a row, so a field
 // the page does not read costs on every row. `sensitivity`, which marks a high row sent
-// without its value, comes with every entry, so it is not named.
+// without its value, and `stage`, which marks an undecided one, come with every entry, so
+// they are not named (a replica a release behind refuses a field it does not know).
 // `status` is how the Conflicted status keeps a row by its own status, not by a key another
 // agent's or user's row shares.
 const MEMORIES_LIST_FIELDS = [
@@ -557,8 +558,8 @@ export function useMemoryListRead({
   // the rows read: the read was cut short (a viewer token reads fewer rows than asked) and
   // the server matched the tags as the page does. Otherwise the rows on screen are the count.
   const [serverMatches, setServerMatches] = useState<number | null>(null);
-  // The status filter was answered by the server over the whole namespace (Pinned or
-  // Conflicted), not kept among the newest rows read.
+  // The status filter was answered by the server over the whole namespace (Pinned,
+  // Conflicted or Undecided), not kept among the newest rows read.
   const [statusServed, setStatusServed] = useState(false);
   const [newKeys, setNewKeys] = useState<Set<string>>(new Set());
   const knownKeysRef = useRef<Set<string>>(new Set());
@@ -641,6 +642,7 @@ export function useMemoryListRead({
             agent: filter.agent || undefined,
             pinnedOnly: filter.status === "pinned" && !showDeleted,
             conflictedOnly: filter.status === "conflicted" && !showDeleted,
+            undecidedOnly: filter.status === "undecided" && !showDeleted,
             instructionState: showDeleted ? undefined : INSTRUCTION_STATES[filter.status],
             signal,
             known_version: isFirst ? undefined : knownVersion || undefined,
@@ -658,6 +660,7 @@ export function useMemoryListRead({
             const served =
               (filter.status === "pinned" && !ignored.includes("pinned_only")) ||
               (filter.status === "conflicted" && !ignored.includes("conflicted_only")) ||
+              (filter.status === "undecided" && !ignored.includes("undecided_only")) ||
               (INSTRUCTION_STATES[filter.status] !== undefined && !ignored.includes("instruction_state"));
             setStatusServed(served);
             const statusExact = filter.status === "live" || served;

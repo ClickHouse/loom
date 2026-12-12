@@ -384,7 +384,9 @@ ROUTES: tuple[Route, ...] = (
     Route(
         PERSON_ONLY,
         ("knowledge.corrections.apply", "memory.proposal_decide"),
-        "accepts a proposal or a correction plan: taken only from a signed-in person",
+        "accepts a proposal or a correction plan: taken only from a signed-in person, but for "
+        "a session memory its writer keeps where the namespace is its own, which the rule "
+        "does not cover",
     ),
 )
 

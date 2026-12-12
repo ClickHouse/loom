@@ -140,7 +140,7 @@ from server.knowledge.app import source_gdrive_items as gdrive_items
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.in_flight import InFlight
 from server.knowledge.domain import access_list, convert, source_fields, transcripts
-from server.knowledge.domain.document_gate import SATISFIED
+from server.knowledge.domain.document_gate import SATISFIED, held_record
 from server.knowledge.domain.mcp_worker_source import worker_copied
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
@@ -1648,17 +1648,7 @@ def hold_for_checks(f: dict[str, Any], turn: TurnResult, error: ChecksRequiredEr
     if file_id not in turn.checks_held and len(turn.checks_held) >= CHECKS_HELD_RECORDED:
         turn.checks_held_over += 1
         return "held"
-    turn.checks_held[file_id] = {
-        "revision": str(f.get("modifiedTime") or ""),
-        "source_uri": entry.source_uri,
-        "content_sha256": entry.content_sha256,
-        "suite": entry.suite,
-        "suite_revision": entry.revision,
-        "state": entry.state,
-        "passed": entry.passed,
-        "failed": entry.failed,
-        "unavailable": entry.unavailable,
-    }
+    turn.checks_held[file_id] = held_record(entry, revision=str(f.get("modifiedTime") or ""))
     return "held"
 
 

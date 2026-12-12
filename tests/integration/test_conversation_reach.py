@@ -70,10 +70,15 @@ class _Team:
     def recording(self, on: bool) -> None:
         self.ok(self.admin, "conversation.set_logging", {"enabled": on})
 
-    def threads_found(self, token: str) -> set[str]:
+    def threads_found(self, token: str, **ask: Any) -> set[str]:
+        return set(self.found_by(token, **ask))
+
+    def found_by(self, token: str, **ask: Any) -> dict[str, str]:
+        """thread -> the hit's `by`, for a search of both turns' words."""
         query = f"rollout window {self.nonce}"
-        hits = self.ok(token, "conversation.search", {"agent": "*", "query": query, "top_k": 20})
-        return {h["thread_id"] for h in hits["hits"]}
+        body = {"agent": "*", "query": query, "top_k": 20, **ask}
+        hits = self.ok(token, "conversation.search", body)
+        return {h["thread_id"]: h["by"] for h in hits["hits"]}
 
     def listed(self, token: str) -> set[str]:
         out = self.ok(token, "conversation.threads", {"agent": "*"})
@@ -133,6 +138,11 @@ def test_recording_on_reads_every_session(team: _Team) -> None:
     team.recording(False)
     team.recording(True)
     assert team.threads_found(team.ben) == {ana, ben}
+    # Ben's own session carries no `by`; Ana's names her, by words alone too.
+    named = {ana: f"ana-{team.nonce}@example.com", ben: ""}
+    assert team.found_by(team.ben) == named
+    assert team.found_by(team.ben, search_mode="lexical") == named
+    assert team.threads_found(team.ben, mine=True) == {ben}
     assert team.listed(team.ben) == {ana, ben}
     assert team.messages(team.ben, ana) == 1
     assert team.recalled(team.ben) == {ana, ben}

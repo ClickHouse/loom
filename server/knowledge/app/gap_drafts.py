@@ -20,6 +20,9 @@ from server.settings import settings
 # groups, or any other rule no longer holds.
 ERASURE = "erasure"
 INELIGIBLE = "gap_ineligible"
+# Enough people asked a question of the gap, and too few of them through a search
+# recorded under the mirror rule: what a caller that counts marked askers alone is told.
+OLDER_MISSES = "older_misses"
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,22 +50,35 @@ async def validity(org: str, namespace: str, since_s: int, minimum: int) -> str:
 
 
 async def eligibility(
-    org: str, namespace: str, gap_id: str, since_s: int, minimum: int
+    org: str, namespace: str, gap_id: str, since_s: int, minimum: int, *, marked_only: bool = False
 ) -> tuple[str, list[str]]:
     """Whether a draft may rest on the gap, and on which of its questions: '' with the
     normalized questions of the gap that `minimum` distinct people still asked, counted
     again from the stored misses, or why not with none. A gap that left the latest
-    build, or whose every question fell under the floor, is `INELIGIBLE`."""
+    build, or whose every question fell under the floor, is `INELIGIBLE`.
+
+    With `marked_only`, a person counts only through a miss recorded under the mirror
+    rule (`RECORDED_RULE_MIRROR`), which is how the curator counts in a namespace with a
+    mirrored source. A gap that reaches the floor only with its other misses is
+    `OLDER_MISSES`: one unmarked miss never helps a question reach the floor, and never
+    holds back one that enough marked askers support."""
     code = await validity(org, namespace, since_s, minimum)
     if code:
         return code, []
     row = await repo.gap_for_draft(org, namespace, gap_id)
-    queries = (
+    counted = (
         await repo.draft_queries(org, namespace, [row["head"], *row["samples"]], minimum)
         if row
         else []
     )
-    return ("" if queries else INELIGIBLE), queries
+    if not marked_only:
+        queries = [query for query, _, _ in counted]
+        return ("" if queries else INELIGIBLE), queries
+    # At most a gap's head and samples: the statement counted, this picks.
+    queries = [query for query, _, marked in counted if marked >= minimum]
+    if queries:
+        return "", queries
+    return (OLDER_MISSES if counted else INELIGIBLE), []
 
 
 async def kept_questions(org: str, namespace: str, gap_ids: Sequence[str]) -> dict[str, str]:

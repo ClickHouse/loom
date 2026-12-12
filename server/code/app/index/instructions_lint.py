@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
 INSTRUCTION_FILE_PATTERNS: tuple[str, ...] = (
     r"^CLAUDE\.md$",
     r"^AGENTS\.md$",
+    r"^AGENTS\.override\.md$",
     r"^GEMINI\.md$",
     r"^\.cursorrules$",
     r"^\.github/copilot-instructions\.md$",

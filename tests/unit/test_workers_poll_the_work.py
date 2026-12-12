@@ -107,6 +107,19 @@ def test_a_failed_leg_on_a_long_interval_worker_retries_within_the_hour_then_bac
     assert sup.next_interval_seconds(weekly, ctx) == 7 * 24 * 3600.0  # a clean pass waits the week
 
 
+def test_a_partial_pass_whose_worker_retries_its_failed_legs_itself_waits_the_interval() -> None:
+    async def _noop() -> None:
+        pass
+
+    weekly = WorkerSpec("w", 7 * 24 * 3600, _noop, behind_interval_seconds=60)
+    with pass_context.ensure_pass("w") as ctx:
+        pass_context.skip_partial_retry()
+    assert sup.next_interval_seconds(weekly, ctx, partial=True) == 7 * 24 * 3600.0
+    # It never lengthens the behind interval of a pass that moved work.
+    ctx.behind = ctx.behind_despite_failures = True
+    assert sup.next_interval_seconds(weekly, ctx, partial=True) == 60.0
+
+
 async def test_the_supervisor_sleeps_the_idle_interval_after_an_idle_pass_and_the_interval_after_work(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

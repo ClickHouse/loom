@@ -79,6 +79,8 @@ _READ = {
     # The facts on trial and their graded counts
     "memory.proposals",
     "memory.copy_rule.list",
+    # A proposed edit to a repository's instruction file; it writes nothing
+    "memory.instructions_plan",
 }
 _UPDATE = {
     "memory.update",

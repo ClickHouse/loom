@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 231 tables + 6 views + 21 materialized views.
+-- Counts: 229 tables + 6 views + 23 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (231)
+-- Tables (229)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -1543,7 +1543,8 @@ CREATE TABLE IF NOT EXISTS loom.conversations
     `retention_days` UInt16 DEFAULT 0,
     `org_retention_days` UInt16 DEFAULT 0,
     `warm_days` UInt16 DEFAULT 0,
-    `writer` LowCardinality(String) DEFAULT ''
+    `writer` LowCardinality(String) DEFAULT '',
+    INDEX content_text lowerUTF8(content) TYPE text(tokenizer = splitByNonAlpha) GRANULARITY 100000000
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)
@@ -2253,16 +2254,6 @@ ENGINE = ReplacingMergeTree(published_at)
 ORDER BY path
 TTL published_at + toIntervalDay(30)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
-
--- loom.grant_claims
-CREATE TABLE IF NOT EXISTS loom.grant_claims
-(
-    `claim_key` String,
-    `holder` String,
-    `claimed_at` DateTime64(3)
-)
-ENGINE = KeeperMap('/loom/grant_claims')
-PRIMARY KEY claim_key;
 
 -- loom.graph_projections
 CREATE TABLE IF NOT EXISTS loom.graph_projections
@@ -3297,7 +3288,8 @@ CREATE TABLE IF NOT EXISTS loom.memory_evidence
     `created_at` DateTime DEFAULT now(),
     `metadata` String DEFAULT '{}',
     `tombstoned_at` Nullable(DateTime) DEFAULT NULL,
-    `writer` LowCardinality(String) DEFAULT ''
+    `writer` LowCardinality(String) DEFAULT '',
+    INDEX content_lc_text content_lc TYPE text(tokenizer = splitByNonAlpha) GRANULARITY 100000000
 )
 ENGINE = ReplacingMergeTree(created_at)
 PARTITION BY toYYYYMM(created_at)
@@ -4168,16 +4160,6 @@ PARTITION BY org
 ORDER BY (org, namespace)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
 
--- loom.oauth_claims
-CREATE TABLE IF NOT EXISTS loom.oauth_claims
-(
-    `claim_key` String,
-    `holder` String,
-    `claimed_at` DateTime64(3)
-)
-ENGINE = KeeperMap('/loom/oauth_claims')
-PRIMARY KEY claim_key;
-
 -- loom.oauth_signin_state
 CREATE TABLE IF NOT EXISTS loom.oauth_signin_state
 (
@@ -4768,7 +4750,8 @@ CREATE TABLE IF NOT EXISTS loom.search_misses
     `user_id` String DEFAULT '-',
     `session_id` String DEFAULT '-',
     `asker` String,
-    `normalized` String
+    `normalized` String,
+    `recorded_rule` UInt8 DEFAULT 0
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)
@@ -4943,6 +4926,25 @@ ENGINE = ReplacingMergeTree(version)
 PARTITION BY toYYYYMM(created_at)
 ORDER BY (org, namespace, agent, user_id, session_id, embedding_model)
 SETTINGS index_granularity = 128, min_bytes_for_wide_part = 134217728, non_replicated_deduplication_window = 1000;
+
+-- loom.session_term_freq
+CREATE TABLE IF NOT EXISTS loom.session_term_freq
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `corpus` LowCardinality(String),
+    `term_hash` UInt64,
+    `month` UInt32,
+    `df_state` AggregateFunction(uniqCombined64(12), Tuple(
+        String,
+        String,
+        String)),
+    `rows` SimpleAggregateFunction(sum, UInt64),
+    `dl_sum` SimpleAggregateFunction(sum, UInt64)
+)
+ENGINE = AggregatingMergeTree
+ORDER BY (org, namespace, corpus, term_hash, month)
+SETTINGS allow_dimensions_outside_sorting_key = 1, index_granularity = 256, non_replicated_deduplication_window = 1000;
 
 -- loom.shared
 CREATE TABLE IF NOT EXISTS loom.shared
@@ -5137,19 +5139,6 @@ CREATE TABLE IF NOT EXISTS loom.subject_last_seen
 ENGINE = AggregatingMergeTree
 ORDER BY (org, subject)
 SETTINGS allow_dimensions_outside_sorting_key = 1, index_granularity = 8192, non_replicated_deduplication_window = 1000;
-
--- loom.task_claims
-CREATE TABLE IF NOT EXISTS loom.task_claims
-(
-    `task_id` String,
-    `fence` UInt32,
-    `claimant` String,
-    `claim_ts` DateTime64(6) DEFAULT now64(6),
-    `claim_id` UUID DEFAULT generateUUIDv4()
-)
-ENGINE = MergeTree
-ORDER BY (task_id, fence, claim_ts, claim_id)
-SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
 
 -- loom.task_events
 CREATE TABLE IF NOT EXISTS loom.task_events
@@ -6297,7 +6286,7 @@ GROUP BY
     kind;
 
 -- ======================================================================
--- Materialized views (21)
+-- Materialized views (23)
 -- ======================================================================
 
 -- loom.agent_cost_rollup_refresh
@@ -6892,6 +6881,50 @@ GROUP BY
     namespace,
     term;
 
+-- loom.conversation_term_freq_mv
+CREATE MATERIALIZED VIEW IF NOT EXISTS loom.conversation_term_freq_mv TO loom.session_term_freq
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `corpus` String,
+    `term_hash` UInt64,
+    `month` UInt32,
+    `df_state` AggregateFunction(uniqCombined64(12), Tuple(
+        String,
+        String,
+        String)),
+    `rows` UInt64,
+    `dl_sum` UInt64
+)
+AS SELECT
+    org,
+    namespace,
+    'conversation' AS corpus,
+    term_hash,
+    month,
+    uniqCombined64State(12)(k) AS df_state,
+    toUInt64(countIf(term_hash = 0)) AS rows,
+    toUInt64(sumIf(dl, term_hash = 0)) AS dl_sum
+FROM
+(
+    SELECT
+        org,
+        namespace,
+        toYYYYMM(ts) AS month,
+        (thread_id, msg_id, toString(cityHash64(content))) AS k,
+        splitByNonAlpha(lowerUTF8(content)) AS toks,
+        length(arrayFilter(t -> (length(t) >= 3), toks)) AS dl,
+        arrayPushFront(arrayMap(t -> cityHash64(t), arrayDistinct(arrayFilter(t -> (length(t) >= 3), toks))), toUInt64(0)) AS hashes
+    FROM loom.conversations
+    WHERE (role IN ('user', 'assistant')) AND (content != '') AND (tombstoned_at IS NULL)
+)
+ARRAY JOIN hashes AS term_hash
+GROUP BY
+    org,
+    namespace,
+    month,
+    term_hash;
+
 -- loom.entity_degree_mv
 CREATE MATERIALIZED VIEW IF NOT EXISTS loom.entity_degree_mv TO loom.entity_degree
 (
@@ -6906,6 +6939,50 @@ AS SELECT
     arrayJoin([entity_a, entity_b]) AS entity,
     co_occur AS degree
 FROM loom.entity_edges;
+
+-- loom.evidence_term_freq_mv
+CREATE MATERIALIZED VIEW IF NOT EXISTS loom.evidence_term_freq_mv TO loom.session_term_freq
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `corpus` String,
+    `term_hash` UInt64,
+    `month` UInt32,
+    `df_state` AggregateFunction(uniqCombined64(12), Tuple(
+        String,
+        String,
+        String)),
+    `rows` UInt64,
+    `dl_sum` UInt64
+)
+AS SELECT
+    org,
+    namespace,
+    'evidence' AS corpus,
+    term_hash,
+    month,
+    uniqCombined64State(12)(k) AS df_state,
+    toUInt64(countIf(term_hash = 0)) AS rows,
+    toUInt64(sumIf(dl, term_hash = 0)) AS dl_sum
+FROM
+(
+    SELECT
+        org,
+        namespace,
+        toYYYYMM(observed_at) AS month,
+        (session_id, toString(role), toString(content_sha256)) AS k,
+        splitByNonAlpha(lowerUTF8(content)) AS toks,
+        length(arrayFilter(t -> (length(t) >= 3), toks)) AS dl,
+        arrayPushFront(arrayMap(t -> cityHash64(t), arrayDistinct(arrayFilter(t -> (length(t) >= 3), toks))), toUInt64(0)) AS hashes
+    FROM loom.memory_evidence
+    WHERE (role IN ('user', 'assistant')) AND (source_type = 'message') AND (content != '') AND (tombstoned_at IS NULL)
+)
+ARRAY JOIN hashes AS term_hash
+GROUP BY
+    org,
+    namespace,
+    month,
+    term_hash;
 
 -- loom.memory_code_link_queue_mv
 CREATE MATERIALIZED VIEW IF NOT EXISTS loom.memory_code_link_queue_mv TO loom.memory_code_link_queue

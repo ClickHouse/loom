@@ -380,9 +380,9 @@ class CuratorSetup(BaseModel):
 
     # `deployment_on`, `fleet_ready`, `mode` or `restricted_serve`, which a scheduled
     # pass needs; `provider`, `model_on`, `under_cap` or `guide`, which the model's
-    # opinions need as well; `gaps_on`, `capture_on`, `shared_documents` or
-    # `no_mirrored_source`, without which a pass counts no repeated question as
-    # `draftable`; `under_draft_cap`, without which a pass drafts no answer to one.
+    # opinions need as well; `gaps_on`, `capture_on` or `shared_documents`, without
+    # which a pass counts no repeated question as `draftable`; `under_draft_cap`,
+    # without which a pass drafts no answer to one.
     code: str
     # What holds when it is met, the same words on every surface.
     title: str
@@ -522,10 +522,12 @@ class CuratorQuestionCount(BaseModel):
     """How many of the questions people keep asking a pass decided one way."""
 
     # `draftable` for a question a shared document could answer and the pass did not
-    # take up, else why not: `gaps_off`, `capture_off` or `mirrored_source`, which hold
-    # for every question of the pass; `gap_ineligible`, `erasure`,
-    # `definition_draft_exists`, `already_drafted`, `drafted_other_wording`,
-    # `no_evidence` or `sensitive_passage`. For a question the pass took up to draft an
+    # take up, else why not: `gaps_off` or `capture_off`, which hold for every question
+    # of the pass; `gap_ineligible`; `older_misses`, in a namespace with a mirrored
+    # source, for a question enough people asked but too few through a search that is
+    # counted there; `erasure`, `definition_draft_exists`, `already_drafted`,
+    # `drafted_other_wording`, `no_evidence` or `sensitive_passage`. For a question the
+    # pass took up to draft an
     # answer to: `drafted`; `unchanged`, `answer_none`, `invalid_output`,
     # `sensitive_value`, `unquoted_link`, `quote_not_found`, `duplicate_of_fact`,
     # `blacklisted`, `key_holds_fact`, `pinned_conflict` or `write_refused`, which hold
@@ -598,6 +600,13 @@ class CuratorStatusOutput(BaseModel):
     # What the curator needs before it runs in the namespace, each with whether it is
     # met and who can change it; empty from a build that does not state it.
     setup: list[CuratorSetup] = Field(default_factory=list)
+    # Whether the namespace has an active mirrored document source, or the registration
+    # could not be read. A pass then counts a repeated question's askers only through
+    # searches that do not read the mirror.
+    mirrored_source: bool = False
+    # Which searches count in a namespace with a mirrored source, in words every surface
+    # prints as sent; "" when `mirrored_source` is false.
+    mirrored_source_note: str = ""
 
     # The proposal queue in counts: how many wait, how long the oldest has waited, and how
     # many were filed and decided in the last 7 days.

@@ -1,5 +1,4 @@
-"""The conversation store across agents: the substring fallback spans every agent on
-"*"/"-", as the vector search does, and a thread read with no agent reads every
+"""The conversation store across agents: a thread read with no agent reads every
 agent's turns."""
 
 from __future__ import annotations
@@ -31,25 +30,6 @@ class StubCH:
     async def query_one(self, sql, params=None):
         found = await self.query_all(sql, params)
         return found[0] if found else None
-
-
-@pytest.mark.asyncio
-async def test_substring_search_spans_every_agent_on_a_wildcard() -> None:
-    ch = StubCH()
-    await conversation_repo.search_substring(
-        "o", ["ns"], "bot", "deploy", scope=WHOLE_NAMESPACE, reach=REACH, ch=ch
-    )
-    sql, params = ch.calls[-1]
-    assert "agent = {agent:String}" in sql
-    assert params["agent"] == "bot"
-
-    for star in ("*", "-"):
-        await conversation_repo.search_substring(
-            "o", ["ns"], star, "deploy", scope=WHOLE_NAMESPACE, reach=REACH, ch=ch
-        )
-        sql, params = ch.calls[-1]
-        assert "agent = {agent:String}" not in sql
-        assert "agent" not in params
 
 
 @pytest.mark.asyncio
@@ -197,7 +177,6 @@ async def test_a_thread_list_reads_the_last_turn_only_when_asked(
 async def test_the_saved_list_reads_the_prefix_it_checks() -> None:
     """The saved list never carries a long message whole: the aggregate reads the first
     `listed` characters, which the listing checks and cuts."""
-    from server.identity.domain.read_scope import WHOLE_NAMESPACE
 
     ch = StubCH()
     await conversation_repo.list_saved_messages(
@@ -310,40 +289,6 @@ async def test_one_agents_count_is_the_rows_its_list_pages_through() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_substring_search_across_agents_collapses_before_its_limit() -> None:
-    # Collapsing after the limit would fill the page with copies and return fewer turns
-    # than match; the turn key is the full text, as the thread read's.
-    ch = StubCH()
-    await conversation_repo.search_substring(
-        "o", ["ns"], "*", "deploy", limit=5, scope=WHOLE_NAMESPACE, reach=REACH, ch=ch
-    )
-    sql, _ = ch.calls[-1]
-    assert sql.index("LIMIT 1 BY namespace, thread_id, msg_id, cityHash64(content)") < sql.index(
-        "LIMIT {limit:UInt32}"
-    )
-
-    await conversation_repo.search_substring(
-        "o", ["ns"], "bot", "deploy", limit=5, scope=WHOLE_NAMESPACE, reach=REACH, ch=ch
-    )
-    sql, _ = ch.calls[-1]
-    assert "LIMIT 1 BY" not in sql
-
-
-@pytest.mark.asyncio
-async def test_a_substring_hit_names_a_shared_turns_first_copy() -> None:
-    # The thread read keeps a turn's earliest copy; a hit opens that turn, so it names the
-    # same copy: the collapse runs oldest first, the page newest first.
-    ch = StubCH()
-    await conversation_repo.search_substring(
-        "o", ["ns"], "*", "deploy", limit=5, scope=WHOLE_NAMESPACE, reach=REACH, ch=ch
-    )
-    sql, _ = ch.calls[-1]
-    inner, _, outer = sql.partition("LIMIT 1 BY")
-    assert "ORDER BY ts ASC" in inner
-    assert "ORDER BY ts DESC" in outer
-
-
-@pytest.mark.asyncio
 async def test_a_shared_turns_first_copy_is_the_same_row_on_every_read() -> None:
     # Two agents can log a turn in one millisecond: the agent breaks that tie, so the copy a
     # read keeps does not depend on which part ClickHouse delivers first.
@@ -351,11 +296,6 @@ async def test_a_shared_turns_first_copy_is_the_same_row_on_every_read() -> None
     await conversation_repo.list_thread("o", "ns", None, "t-1", reach=REACH, ch=ch)
     inner = ch.calls[-1][0].partition("LIMIT 1 BY")[0]
     assert "ORDER BY ts ASC, msg_id ASC, cityHash64(content) ASC, agent ASC" in inner
-    await conversation_repo.search_substring(
-        "o", ["ns"], "*", "deploy", limit=5, scope=WHOLE_NAMESPACE, reach=REACH, ch=ch
-    )
-    inner = ch.calls[-1][0].partition("LIMIT 1 BY")[0]
-    assert "ORDER BY ts ASC, agent ASC" in inner
 
 
 @pytest.mark.asyncio

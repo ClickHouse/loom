@@ -236,6 +236,10 @@ export async function whoami(asToken?: string): Promise<WhoAmI> {
   return readJson(r);
 }
 
+/** `undecided`: an idea put forward in a session and never decided, which session start
+ *  leaves out. `decided` or "" for any other row. */
+export type MemoryStage = "" | "decided" | "undecided";
+
 export interface MemoryListEntry {
   version_text?: string;
   memory_key: string;
@@ -272,6 +276,11 @@ export interface MemoryListEntry {
   // This row's status (`active`, `conflicted`, ...): another row under the same key, an
   // other agent's or user's, has its own.
   status?: string;
+  // Who said it (`user`, `assistant`, `mixed`, or "" for a row with no role tag), and
+  // whether it is an idea put forward and never decided. Both come with every entry; a
+  // replica a release behind sends neither.
+  said_by?: string;
+  stage?: MemoryStage;
   // Only on a list with `known_as_of` or `as_of`: `value` or `redacted`, when the version
   // listed was recorded, what happened to the key since (`current`, `changed`, `deleted`),
   // and `refused` when the text matches a deletion and is not served.
@@ -745,6 +754,12 @@ export interface MemoryDetail {
   withheld?: string | null;
   /** Who wrote the version served. */
   actor?: string;
+  /** Who said it and its stage, as on a list entry. */
+  said_by?: string;
+  stage?: MemoryStage;
+  /** The tags a person's edit or pin writes to decide a row that reads undecided by its
+   *  tags; empty for any other row. */
+  kept_tags?: string[];
 }
 
 /** One reason an answer about the past may leave something out. */

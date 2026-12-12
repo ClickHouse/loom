@@ -23,13 +23,14 @@ from the grant cache every call uses and is cut at the same bound.
 from __future__ import annotations
 
 import asyncio
-import time
+import math
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
 from server.core.ch import statement_timeout
 from server.core.errors import LoomServerError, caller_text, error_kind
+from server.core.ttl_cache import TtlCache
 from server.insights.api.models_ops import (
     OpsFailingSource,
     OpsIncident,
@@ -55,16 +56,16 @@ _READ_TTL_S = 5.0
 # Each read parses every one of the org's sync states, their documents' maps included.
 # not a setting: a source's sync state changes once a pass (15 minutes by default)
 _SOURCES_TTL_S = 60.0
-# Each org polling holds an entry for its request counts and one for each collection
-# reach its callers have; past this the cache starts over.
-# not a setting: a memory bound, not a behaviour
-_CACHE_MAX = 1024
-
-# (read, key) -> (read at, what it read, the read's failure or ""), and the lock its
-# polls share while one reads; the key is the org (`""` for the worker streaks), for the
-# sources the org and the caller's collection reach
-_cache: dict[tuple[str, str], tuple[float, Any, str]] = {}
-_locks: dict[tuple[str, str], asyncio.Lock] = {}
+# (read, its key: the org, "org\nreach" for the sources, "" for the worker streaks and the
+# ping) -> (answer, failure or "").
+_cache: TtlCache[tuple[str, str], tuple[Any, str]] = TtlCache(
+    _READ_TTL_S, name="insights.incident_reads", maxsize=1024
+)
+# The same key -> the lock its polls share while one reads. A lock dropped while held lets
+# one more read start beside it.
+_locks: TtlCache[tuple[str, str], asyncio.Lock] = TtlCache(
+    math.inf, name="insights.incident_locks", maxsize=1024, fresh_s=_SOURCES_TTL_S
+)
 
 
 def _line(text: object) -> str:
@@ -88,13 +89,11 @@ async def _cached[T](
     entry = (name, key)
     lock = _locks.get(entry)
     if lock is None:
-        if len(_locks) >= _CACHE_MAX:
-            _locks.clear()
-            _cache.clear()
-        lock = _locks[entry] = asyncio.Lock()
+        lock = asyncio.Lock()
+        _locks.put(entry, lock)
     async with lock:
         hit = _cache.get(entry)
-        if hit is None or time.monotonic() - hit[0] >= ttl:
+        if hit is None:
             try:
                 bound = settings.readiness_check_timeout_s
                 async with asyncio.timeout(bound):
@@ -102,10 +101,11 @@ async def _cached[T](
                         answer, failure = await read(), ""
             except Exception as e:  # noqa: BLE001 — a failed read is noted; the others answer
                 answer, failure = unread, caller_text(e)
-            hit = _cache[entry] = (time.monotonic(), answer, failure)
-    if hit[2]:
-        degradations.partial("ops.incidents", f"{name}_unread", hit[2])
-    return hit[1], not hit[2]
+            hit = (answer, failure)
+            _cache.put(entry, hit, ttl_s=ttl)
+    if hit[1]:
+        degradations.partial("ops.incidents", f"{name}_unread", hit[1])
+    return hit[0], not hit[1]
 
 
 async def _readiness() -> list[OpsIncident]:

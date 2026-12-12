@@ -429,7 +429,8 @@ source (a path, document id or URL). The values are in
 its `valid_to`. `memory.get` and `memory.list` still return it. Extraction fills
 `valid_at` for past-tense state changes; most writers leave it unset.
 
-`memory.timeline` orders by `coalesce(valid_at, created_at)`. `memory.get`,
+`memory.timeline` orders by `coalesce(valid_at, created_at)`, or by `valid_to` for a row
+with no `valid_at` that ended before it was written. `memory.get`,
 `memory.get_by_id`, `memory.bulk_get`, `memory.list`, `memory.search`, `search.query` and
 `memory.ask` answer `as_of` (what held on that date) and `known_as_of` (what was
 recorded by then) from the version history, with what the answer covers
@@ -780,9 +781,19 @@ the review queue meet the same condition at their commit
 it for the key its shared row is served under; a write under a key outside the suite's
 selection is not checked.
 
-`memory.proposal_decide` requires an administrator. Acceptance also requires an
-authenticated human whose subject, including linked aliases, differs from the proposer.
-Service accounts and anonymous callers cannot approve. Either decision supplies
+`memory.proposal_decide` takes a writer. An administrator of the namespace decides any
+proposal, and an acceptance also requires an authenticated human whose subject,
+including linked aliases, differs from the proposer: service accounts and anonymous
+callers cannot approve. In a namespace that is the caller's own
+([own](../../architecture/security.md#session-reach)), a writer, a service account
+included, also keeps, drops and reopens the session memories it wrote: proposals
+extracted from one of its sessions (`source_class` `extracted` with a `session_id`).
+Such a keep attests nothing: the kept row has no `verified_by`, so a read that keeps
+only verified memories leaves it out. Any other proposal answers that writer
+`not_writer`, and in a namespace that is not its own a writer's call is refused whole
+with 403. Every keep of a session memory in a namespace that is the decider's own, an
+administrator's included, drops the `decision:proposed` tag and adds the user to the
+row's `source_role` tags, so the row reads as decided. Every decision supplies
 `approved_sha256`, a map from each key to the `content_sha256` of the text the reviewer
 read. A missing hash or changed content leaves that key undecided. The approved revision
 records the reviewer's identity and content hash. Pending review survives rejection,
@@ -797,8 +808,9 @@ writer stated and whether it can still be read, the proposer, the
 agent, when the fact was first proposed, its graded runs, which are the runs that started
 after this text was written, with the number of earlier runs set aside, and the advice above the complete
 text, and holds both decisions: the tab supplies the displayed hash when an administrator accepts,
-and a rejection can carry a reason. A rejection cannot be undone: the fact has to be
-proposed again.
+and a rejection can carry a reason. The tab does not undo a rejection:
+`memory.proposal_decide` with `decision` `reopen` and the hash of the rejected text puts
+the proposal back in the queue, waiting again from that moment.
 A call decides one pending row of a key, and the tab offers no decision for a key
 that more than one listed proposal holds. Accepting a proposal that recorded a
 contradiction while on trial stores it `conflicted`, and it waits on the **Conflicts** tab.
@@ -851,7 +863,8 @@ Review is the three calls in
 [deciding proposals from a script](#deciding-proposals-from-a-script): `memory.proposals`,
 a full read, then `memory.proposal_decide` with `approved_sha256` set to the
 `content_sha256` of that read. A decision without the hash does not bind. The caller
-is an administrator.
+is an administrator, or, for the session memories it wrote, a writer in a namespace that
+is its own.
 
 The accepter is not the proposer. A token for the same person who proposed the row
 answers `code` `not_independent`, `reason` `the reviewer proposed it; another
@@ -991,6 +1004,14 @@ A call whose keys hold more pending proposals than `memory_proposals_scan_cap` i
 with a 422 and decides nothing: send fewer keys. The owner's automatic policy names no
 text, so it rejects a key only while one pending proposal holds it.
 
+`memory.proposals` with `mine` lists only the session memories waiting for the caller's
+review: those extracted from its sessions under its token and, where the namespace is
+its own and it administers it as a person, or for the one user of a server without
+sign-in, every session memory there. Each proposal of a `mine` page carries
+`kept_tags`, the tags a keep writes, so a script that edits a memory instead of keeping
+it as it is sends them with its `memory.set`. A cursor of a `mine` listing pages only
+for the caller that asked for it.
+
 ```console
 $ loom call memory.proposals memory_keys:='["deploy_window"]'
 {
@@ -1067,8 +1088,8 @@ accept: 1 of 1 decided
 
 `list` prints each pending proposal's key, proposer, age, graded runs, `advice`, the
 `verdict_counts` of its `citation_check`, the `state` of its `checks`, a source column and
-the listed hash, and takes `--key` (repeatable), `--order`, `--limit`, `--cursor`, `--all`
-and `--json`. A listing that leaves proposals ends, after its count, with the line
+the listed hash, and takes `--key` (repeatable), `--mine`, `--order`, `--limit`,
+`--cursor`, `--all` and `--json`. A listing that leaves proposals ends, after its count, with the line
 `More: --cursor <value> lists the next page, --all lists every page.`; `--cursor <value>`
 lists that page, with the same `--key` and `--order`. `--all` reads page after page until
 the queue ends and prints one listing that ends `<n> pending`; `--limit` is then the size
@@ -1196,18 +1217,20 @@ row that was decided or judged (empty when the key named none), and for an undec
 a `code` with its `reason` sentence. A client shows a code it does not know by its
 `reason`.
 
-| `code`             | When                                         | `reason`                                                                            |
-| ------------------ | -------------------------------------------- | ----------------------------------------------------------------------------------- |
-| `""`               | The key is decided                           | `""`                                                                                |
-| `not_found`        | No live row holds the key                    | `no memory holds this key`                                                          |
-| `not_proposed`     | The key's newest row is not pending          | `not a proposal (status <status>)`                                                  |
-| `hash_required`    | The call sent no hash for the key            | `send the content hash of the text you read for this key`                           |
-| `changed`          | The hash names no pending row of the key     | `the text changed since it was read; read it again`                                 |
-| `ambiguous`        | Several pending rows of the key match        | `several pending proposals of this key match`                                       |
-| `not_independent`  | The reviewer, or a linked alias, proposed it | `the reviewer proposed it; another administrator accepts it`                        |
-| `proposer_unknown` | The stored proposer is not a valid actor     | `no proposer is recorded, so it cannot be accepted; reject it and propose it again` |
-| `value_refused`    | An earlier deletion refuses the row's text   | `the value is refused by an earlier deletion; delete the proposal`                  |
-| `checks_required`  | A required suite's checks are not satisfied  | `suite <suite> (revision <n>) is required: <what its results say>`                  |
+| `code`             | When                                                                                         | `reason`                                                                                      |
+| ------------------ | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `""`               | The key is decided                                                                           | `""`                                                                                          |
+| `not_found`        | No live row holds the key                                                                    | `no memory holds this key`                                                                    |
+| `not_proposed`     | The key's newest row is not pending                                                          | `not a proposal (status <status>)`                                                            |
+| `hash_required`    | The call sent no hash for the key                                                            | `send the content hash of the text you read for this key`                                     |
+| `changed`          | The hash names no pending row of the key                                                     | `the text changed since it was read; read it again`                                           |
+| `ambiguous`        | Several pending rows of the key match                                                        | `several pending proposals of this key match`                                                 |
+| `not_independent`  | The reviewer, or a linked alias, proposed it                                                 | `the reviewer proposed it; another administrator accepts it`                                  |
+| `proposer_unknown` | The stored proposer is not a valid actor                                                     | `no proposer is recorded, so it cannot be accepted; reject it and propose it again`           |
+| `value_refused`    | An earlier deletion refuses the row's text                                                   | `the value is refused by an earlier deletion; delete the proposal`                            |
+| `checks_required`  | A required suite's checks are not satisfied                                                  | `suite <suite> (revision <n>) is required: <what its results say>`                            |
+| `not_writer`       | A writer decides a row that is not a session memory it wrote, in a namespace that is its own | `here a writer decides only the session memories it wrote; an administrator decides the rest` |
+| `not_rejected`     | A reopen names a key with no rejected row                                                    | `no rejected proposal holds this key`                                                         |
 
 A decision never writes text an earlier deletion refuses: neither an acceptance nor a
 rejection. The key of such a proposal answers `value_refused` and stays pending, the
@@ -1233,8 +1256,9 @@ script sends for it, and the code of that call, of the same call sent again and 
 call after a correction. The cases are a plan made before the writer proposes other
 text, a rejection sent with the hash of another text, two pending proposals of one key
 with one text and with two, a text that gains a zero-width space after the plan, an
-acceptance by the proposer and one by a service account (refused whole with 403
-`AUTH_INSUFFICIENT`), a value an earlier deletion refuses, a `high` row decided from the
+acceptance by the proposer and one by a service account on a server without sign-in,
+where every namespace is the caller's own, a reopen of a proposal that is still
+pending, a value an earlier deletion refuses, a `high` row decided from the
 list and from its full read, a proposal written with no token on a server that
 requires none, an acceptance of a key a required suite covers with no results for
 its text, a proposal two graded runs relied on, a proposal filed under one user, of a
@@ -1249,7 +1273,8 @@ and once one key per call. It fails when an answer differs from its label, when 
 key does not hold the status of its decision, or when the batches take as many calls,
 and it prints the calls each route made, the keys each decide call decided and the
 undecided keys by code. Against a server that requires a token it leaves out the case
-written with no token and prints which case it left out. It counts calls and undecided
+written with no token and the service account's acceptance, and prints which cases it
+left out. It counts calls and undecided
 keys: it does not measure a reviewer's time or whether a decision was right.
 `tests/unit/test_proposal_triage_fixture.py` fails when a `code` of the table above has
 no case. The set also checks, with a scripted model, four cases of a recommendation that

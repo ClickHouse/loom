@@ -988,14 +988,16 @@ async def test_an_empty_namespace_answers_zeros(space: _Namespace) -> None:
         "gaps_on",
         "capture_on",
         "shared_documents",
-        "no_mirrored_source",
         "under_draft_cap",
     ]
     assert [setup[code]["met"] for code in ("mode", "guide", "under_cap")] == [False, False, True]
-    # The namespace holds no document, mirrors no source and has no draft waiting.
-    assert [
-        setup[code]["met"] for code in ("shared_documents", "no_mirrored_source", "under_draft_cap")
-    ] == [False, True, True]
+    # The namespace holds no document and has no draft waiting.
+    assert [setup[code]["met"] for code in ("shared_documents", "under_draft_cap")] == [
+        False,
+        True,
+    ]
+    # It mirrors no source, so the answer sends no note on which searches count.
+    assert (out.pop("mirrored_source"), out.pop("mirrored_source_note")) == (False, "")
     assert all(
         entry["title"]
         and entry["needed_for"] in ("pass", "opinions", "drafts")

@@ -4,8 +4,8 @@ A scheduled pass needs the deployment's switch, a fleet on the mode's migration,
 on the namespace and a classification the deployment's workers may read. The model step
 of an `assist` pass needs a model provider, the org's model calls, an unspent share of
 the namespace's daily cost cap and a guide. A repeated question of such a pass is
-counted as `draftable` only where knowledge gaps are on, the namespace keeps query text,
-holds a document written for no one user and mirrors no document source, and an answer
+counted as `draftable` only where knowledge gaps are on, the namespace keeps query text
+and holds a document written for no one user, and an answer
 to one is drafted only while fewer drafted answers than the cap wait for review. The
 worker's tick and pass, the model step, the question walk, the draft step and
 `curator.status` read each through the function here, so the `setup` list of the answer
@@ -13,6 +13,9 @@ says what the worker reads. `curator.opinions_request` refuses on the first of a
 and its opinions' that is not met (`first_unmet`). Each
 takes the namespace it is asked about, and one that reads the deployment alone ignores
 it. A prerequisite that cannot be read is not met (docs/architecture/curator.md).
+
+`mirrored_source` is no prerequisite: it says which misses the question walk counts,
+and the walk and `curator.status` read it through the function here.
 """
 
 from __future__ import annotations
@@ -135,9 +138,12 @@ async def shared_documents(org: str, namespace: str) -> bool:
     return await document_reads.has_shared_document(org, namespace)
 
 
-async def no_mirrored_source(org: str, namespace: str) -> bool:
-    """No active document source of the namespace is mirrored."""
-    return not await source_access.has_active_mirrored_sources(org, namespace)
+async def mirrored_source(org: str, namespace: str) -> bool:
+    """An active document source of the namespace is mirrored: the question walk then
+    counts a person only through a miss recorded under the mirror rule. No entry of
+    `GATES`: it stops nothing. A registration that cannot be read raises, and its
+    callers count the namespace as mirrored."""
+    return await source_access.has_active_mirrored_sources(org, namespace)
 
 
 async def under_draft_cap(org: str, namespace: str) -> bool:
@@ -161,7 +167,6 @@ GATES: dict[str, Callable[[str, str], Awaitable[object]]] = {
     "gaps_on": gaps_on,
     "capture_on": capture_on,
     "shared_documents": shared_documents,
-    "no_mirrored_source": no_mirrored_source,
     "under_draft_cap": under_draft_cap,
 }
 

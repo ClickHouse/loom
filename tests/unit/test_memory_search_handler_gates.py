@@ -469,7 +469,7 @@ async def test_a_broadened_aggregate_expands_its_predicate_once(
             return None
         return {"count": 2, "sum": 40.0, "avg": 20.0, "items": []}
 
-    monkeypatch.setattr(sllm, "_VERB_SYNONYM_CACHE", {})
+    sllm._VERB_SYNONYM_CACHE.clear()
     monkeypatch.setattr(llm_client, "get_llm_client", lambda: _FailingSynonyms())
     monkeypatch.setattr(msearch, "fetch_derived_aggregate", category_misses)
     search_env.hits = [_svc_hit("book_a", sim=0.80, rank=0.8)]
@@ -676,7 +676,7 @@ def llm_attempts(search_env, monkeypatch: pytest.MonkeyPatch) -> list[str]:
         return []
 
     monkeypatch.setattr(sllm, "extract_query_triples_llm", no_triples)
-    monkeypatch.setattr(sllm, "_VERB_SYNONYM_CACHE", type(sllm._VERB_SYNONYM_CACHE)())
+    sllm._VERB_SYNONYM_CACHE.clear()
     monkeypatch.setattr(msearch, "fetch_derived_aggregate", fetch_derived_aggregate)
     search_env.hits = [_svc_hit("a", sim=0.80, rank=0.8), _svc_hit("b", sim=0.40, rank=0.4)]
     return attempts

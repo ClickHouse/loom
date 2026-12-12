@@ -13,9 +13,18 @@ ends a question gives it its code:
 4. the namespace's shared documents hold a passage that answers it, by the rule that
    keeps a search from being recorded as a gap, and one that does not read as `high`.
 
-A question no step ended is `draftable`. With knowledge gaps off, a namespace that
-keeps no query text or one that mirrors a document source, no step runs and every
-question is counted under that reason. A prerequisite that cannot be read is not met.
+A question no step ended is `draftable`. With knowledge gaps off or a namespace that
+keeps no query text, no step runs and every question is counted under that reason. A
+prerequisite that cannot be read is not met.
+
+In a namespace with an active mirrored source, step 1 counts a person only through a
+miss recorded under the rule that a search of a mirror records none
+(`gap_drafts.eligibility` with `marked_only`): a question that reaches the asker floor
+only with its other misses is `older_misses`, and a later pass decides it once enough
+marked askers exist. The registration is read once, before the first question; one
+that cannot be read counts as mirrored, since a marked miss is safe to count in any
+namespace. The passages of step 4 are the namespace's own documents written for no one
+user, never a mirrored copy.
 
 The walk writes no fact and asks no chat model. Its search embeds the question, as the
 gap build did: a call made for the org and recorded as the namespace's spend, one cost
@@ -76,6 +85,9 @@ class Walk:
     # By question hash, the keyed hash of the material the draft step decided the
     # question on (`curator_drafts.material_hash`).
     shown: dict[str, str] = field(default_factory=dict)
+    # Whether the pass counts a person only through a miss recorded under the mirror
+    # rule: the namespace has an active mirrored source. The row does not store it.
+    marked_only: bool = False
 
     def record(self, question: str, code: str, material: str = "") -> None:
         """Give the question with the hash `question` the code the draft step found,
@@ -135,24 +147,45 @@ async def _stopped(org: str, namespace: str) -> str:
         return codes.QUESTION_GAPS_OFF
     if not await _holds(gates.capture_on(org, namespace)):
         return codes.QUESTION_CAPTURE_OFF
-    if not await _holds(gates.no_mirrored_source(org, namespace)):
-        return codes.QUESTION_MIRRORED_SOURCE
     return ""
 
 
-async def eligibility(org: str, namespace: str, gap: BuiltGap, built_s: int) -> str:
-    """Step 1: '' for a gap a draft may rest on, else its code. A consent that cannot
-    be read ends the question as ineligible, as an unreadable erasure ledger ends it as
-    erased."""
+async def _mirrored(org: str, namespace: str) -> bool:
+    """Whether the pass counts marked askers alone: the namespace has an active
+    mirrored source. A registration that cannot be read counts as one."""
+    try:
+        return bool(await gates.mirrored_source(org, namespace))
+    except Exception as e:  # noqa: BLE001 — an unread registration counts as mirrored
+        pass_context.note_failure(e, "mirrored_source")
+        return True
+
+
+# The question code of each reason `gap_drafts.eligibility` gives; any other reason is
+# `gap_ineligible`.
+_ELIGIBILITY = {
+    gap_drafts.ERASURE: codes.QUESTION_ERASURE,
+    gap_drafts.OLDER_MISSES: codes.QUESTION_OLDER_MISSES,
+}
+
+
+async def eligibility(
+    org: str, namespace: str, gap: BuiltGap, built_s: int, *, marked_only: bool = False
+) -> str:
+    """Step 1: '' for a gap a draft may rest on, else its code. With `marked_only`, the
+    pass's `Walk.marked_only`, a person counts only through a miss recorded under the
+    mirror rule. A consent that cannot be read ends the question as ineligible, as an
+    unreadable erasure ledger ends it as erased."""
     minimum = int(settings.knowledge_gaps_min_askers)
     try:
-        code, _ = await gap_drafts.eligibility(org, namespace, gap.gap_id, built_s, minimum)
+        code, _ = await gap_drafts.eligibility(
+            org, namespace, gap.gap_id, built_s, minimum, marked_only=marked_only
+        )
     except Exception as e:  # noqa: BLE001 — a rule that cannot be read is not met
         pass_context.note_failure(e, "eligibility")
         return codes.QUESTION_GAP_INELIGIBLE
     if not code:
         return ""
-    return codes.QUESTION_ERASURE if code == gap_drafts.ERASURE else codes.QUESTION_GAP_INELIGIBLE
+    return _ELIGIBILITY.get(code, codes.QUESTION_GAP_INELIGIBLE)
 
 
 async def _claimed(org: str, namespace: str, gap: BuiltGap) -> str:
@@ -212,12 +245,14 @@ async def _evidence(org: str, namespace: str, gap: BuiltGap) -> tuple[str, list[
 
 
 async def _question(
-    org: str, namespace: str, gap: BuiltGap, built_s: int, shared: bool
+    org: str, namespace: str, gap: BuiltGap, walked: Walk, shared: bool
 ) -> tuple[str, list[Any]]:
     """One question's code: that of the first step that ends it, else `draftable`
     with the passages that answer it. `shared` is whether the namespace holds a shared
     document at all; without one no search is made."""
-    code = await eligibility(org, namespace, gap, built_s) or await _claimed(org, namespace, gap)
+    code = await eligibility(
+        org, namespace, gap, walked.built_s, marked_only=walked.marked_only
+    ) or await _claimed(org, namespace, gap)
     if code:
         return code, []
     if not shared:
@@ -246,6 +281,7 @@ async def walk(org: str, namespace: str, began: float) -> Walk | None:
     if not await _holds(gates.under_cap(org, namespace)):
         return None
     shared = await _holds(gates.shared_documents(org, namespace))
+    walked.marked_only = await _mirrored(org, namespace)
     for gap in built:
         pass_context.check_stop()
         if time.monotonic() - began >= codes.PASS_SECONDS:
@@ -254,7 +290,7 @@ async def walk(org: str, namespace: str, began: float) -> Walk | None:
         if await store.pass_mode(org, namespace) != codes.MODE_ASSIST:
             walked.ended = codes.OUTCOME_MODE_CHANGED
             break
-        code, passages = await _question(org, namespace, gap, built_s, shared)
+        code, passages = await _question(org, namespace, gap, walked, shared)
         walked.decided.append((question_hash(gap.gap_id), code))
         if code == codes.QUESTION_DRAFTABLE:
             walked.draftable.append((gap, passages))

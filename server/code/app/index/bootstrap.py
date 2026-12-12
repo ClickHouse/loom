@@ -45,6 +45,7 @@ from server.code.domain.index.state import (
 )
 from server.core.background import gather_or_cancel
 from server.core.errors import error_kind
+from server.core.ttl_cache import TtlCache
 from server.llm import customer
 from server.settings import settings
 
@@ -404,11 +405,13 @@ async def _pin_ledger_merges(cfg: Any) -> None:
 # success not for `code_bootstrap_mirror_refresh_s`.
 _MIRROR_JOBS: dict[tuple[str, str], tuple[asyncio.Task[str], float]] = {}
 # Indexed heads a mirror is known to hold (checked once).
-_HAVE: set[tuple[str, str]] = set()
+_HAVE: TtlCache[tuple[str, str], bool] = TtlCache(math.inf, name="code.mirror_heads", maxsize=1024)
 # (git_dir, sha) a mirror lacks → (no fetch for it before, fetches made for it). A
 # sha no fetch brings waits `code_bootstrap_mirror_retry_s`, doubled per fetch up to
-# `code_bootstrap_backoff_max_s`.
-_FOREIGN: dict[tuple[str, str], tuple[float, int]] = {}
+# `code_bootstrap_backoff_max_s`. A sha the cap drops starts its wait over.
+_FOREIGN: TtlCache[tuple[str, str], tuple[float, int]] = TtlCache(
+    math.inf, name="code.foreign_commits", maxsize=1024
+)
 
 
 async def _logged(name: str, run: Any, cfg: Any) -> str:
@@ -544,29 +547,22 @@ async def holds(cfg: Any, want: str, *, fetchable: Any = None) -> bool:
         running = _current_job(("fetch", cfg.git_dir))
         if not cfg.git_remote or (running is not None and not running.done()):
             return False  # nothing to fetch from, or a fetch is under way
-        if len(_FOREIGN) > 1024:
-            _FOREIGN.clear()
         if not fetches_into(cfg) or (fetchable is not None and not await fetchable()):
-            _FOREIGN[key] = (now + settings.code_bootstrap_mirror_retry_s, 0)
+            _FOREIGN.put(key, (now + settings.code_bootstrap_mirror_retry_s, 0))
             return False
         if tries and not until:
             # The fetch made for it ended without it (the remote lost it): back off.
-            _FOREIGN[key] = (
-                now
-                + min(
-                    settings.code_bootstrap_mirror_retry_s * 2 ** (tries - 1),
-                    settings.code_bootstrap_backoff_max_s,
-                ),
-                tries,
+            wait = min(
+                settings.code_bootstrap_mirror_retry_s * 2 ** (tries - 1),
+                settings.code_bootstrap_backoff_max_s,
             )
+            _FOREIGN.put(key, (now + wait, tries))
             return False
-        _FOREIGN[key] = (0.0, tries + 1)
+        _FOREIGN.put(key, (0.0, tries + 1))
         await mirror_job("fetch", fetch_mirror, cfg, 0)
         return False
     _FOREIGN.pop(key, None)
-    if len(_HAVE) > 1024:
-        _HAVE.clear()
-    _HAVE.add(key)
+    _HAVE.put(key, True)
     return True
 
 

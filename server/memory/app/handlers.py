@@ -65,6 +65,7 @@ from server.memory.app.write import handle_memory_set
 from server.memory.domain import lock as _lock
 from server.memory.domain import trust as _trust
 from server.memory.domain.delete_marks import delete_version_trace
+from server.memory.domain.event_refs import EventRef
 from server.memory.domain.past_time import Verdict
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.resolved_head import assert_head_at
@@ -682,14 +683,20 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
     canonical = await _canonical_keys_for_rows(input.org, input.namespace, [row])
     duplicate_of = duplicate_of_shown(row, canonical.get(input.memory_key))
     from server.memory.app.code_link_reads import head_of, links_of
+    from server.memory.app.event_ref_reads import events_of
     from server.memory.app.instructions import instruction_refs_of
     from server.memory.app.served_superseded import shown_successors
 
     wants_code = not input.fields or "code" in input.fields
+    wants_events = not input.fields or "events" in input.fields
     wants_refs = not input.fields or "instruction_refs" in input.fields
+    head = head_of(row)
 
     async def code() -> list[CodeLink]:
-        return await links_of(input.org, head_of(row)) if wants_code else []
+        return await links_of(input.org, head) if wants_code else []
+
+    async def events() -> list[EventRef]:
+        return await events_of(input.org, head) if wants_events else []
 
     async def instruction_refs() -> list[InstructionRef]:
         if not wants_refs:
@@ -698,8 +705,8 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
             input.org, row.namespace, str(row.memory_id), sha, op="memory.get"
         )
 
-    successors, links, refs = await asyncio.gather(
-        shown_successors(input.org, input.namespace, [row]), code(), instruction_refs()
+    successors, links, served_events, refs = await asyncio.gather(
+        shown_successors(input.org, input.namespace, [row]), code(), events(), instruction_refs()
     )
     return row_output(
         row,
@@ -710,6 +717,7 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         duplicate_of=duplicate_of,
         superseded_by=successors.get(str(row.memory_id), ""),
         code=links,
+        events=served_events,
         resolved_from=resolved_from,
         conflict_verdict=verdict_from_status(row.status, duplicate_of),
         recall_by_agent=recall_by_agent,
@@ -1692,10 +1700,22 @@ async def handle_memory_touch(
             # nothing. Called once the rows are in, so a call that raises after that
             # (holder cleanup cancelled, a publication that fails) still records it.
             for existing, row in zip(touched, touch_rows, strict=True):
-                graph_write_marks.note_revision(existing, row, str(row["content_sha256"]))
+                graph_write_marks.mark_revision(existing, row, str(row["content_sha256"]))
+
+        async def settled() -> None:
+            # The single-valued relations of a row that holds again are settled once the
+            # rows are in ClickHouse, which under Postgres is after their publication:
+            # the settle reads the holders there.
+            for existing, row in zip(touched, touch_rows, strict=True):
+                graph_write_marks.settle_revision(existing, row, str(row["content_sha256"]))
 
         await memory_repo.insert_versions_over_heads(
-            touch_rows, touched, ch=ch, exact=expected_version is not None, on_commit=revived
+            touch_rows,
+            touched,
+            ch=ch,
+            exact=expected_version is not None,
+            on_commit=revived,
+            landed=settled,
         )
         # search filters on the denormalized memory_embeddings.expires_at, so mirror the new
         # expiry there or a touched row vanishes from search at its old expiry. A versioned

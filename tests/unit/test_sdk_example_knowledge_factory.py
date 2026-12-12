@@ -92,7 +92,7 @@ async def test_the_result_equals_the_expected_document(
     assert json.loads(printed.out) == result
     first, *_, last = printed.err.splitlines()
     assert "checks Loom's contract" in first and "does not measure an agent" in first
-    assert last == "14 of 25 coverage entries exercised; qualified: true"
+    assert last == "14 of 26 coverage entries exercised; qualified: true"
     assert (result["case"], result["stages_selected"]) == ("correction", [])
     assert [entry["stage"] for entry in result["stages"]] == list(kf.STAGES)
 

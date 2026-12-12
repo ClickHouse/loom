@@ -89,7 +89,12 @@ from server.memory.app.set_entities import declared_entities
 from server.memory.app.triple_projections import reconcile_row_facts, write_derived_facts
 from server.memory.app.write_fence import lift_above_deletes, lift_after_insert
 from server.memory.domain import memory_stage, review_policy, standing
-from server.memory.domain.conflicts import APPEND_ONLY_POLICY, ConflictResult, kept_versions
+from server.memory.domain.conflicts import (
+    APPEND_ONLY_POLICY,
+    ConflictResult,
+    conflict_date,
+    kept_versions,
+)
 from server.memory.domain.memory_types import is_definition, is_embedded
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.domain.webhook_events import EventType
@@ -1948,8 +1953,10 @@ async def _bulk_conflict_verdicts(
                     new_embedding=vec,
                     new_run_id=str(getattr(input, "run_id", "") or "-"),
                     new_user_id=input.user_id,
-                    new_valid_at=(
-                        getattr(entry, "valid_at", None) or getattr(input, "valid_at", None)
+                    new_valid_at=conflict_date(
+                        getattr(entry, "valid_at", None),
+                        getattr(entry, "valid_to", None),
+                        naive_utc_now(),
                     ),
                 )
             except customer.HOLDS:

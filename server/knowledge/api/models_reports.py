@@ -14,6 +14,8 @@ ReportKindWire = Literal["missing", "incorrect", "outdated"]
 ReportStateWire = Literal["open", "taken", "needs_evidence", "resolved", "dismissed"]
 TargetKindWire = Literal["", "memory", "document"]
 ReportActionWire = Literal["take", "release", "request_evidence", "resolve", "dismiss", "reopen"]
+# What `knowledge.reports.list` folds its answer by: the revision a report is about.
+GroupByWire = Literal["target"]
 # What a resolved report with no target names: a memory row stored under no user, the
 # namespace's shared copy of a key, or the namespace's own document; empty for none.
 ResolutionKindWire = Literal["", "memory", "shared", "document"]
@@ -294,7 +296,8 @@ class KnowledgeReportsGetOutput(BaseModel):
 class KnowledgeReportsListInput(BaseModel):
     """The namespace's report queue, newest change first: every report for an admin, the
     reports you filed for anyone else. Rows carry no problem text, correction or target
-    state: open one with knowledge.reports.get."""
+    state: open one with knowledge.reports.get. group_by ["target"] counts the reports,
+    reporters and runs of each reported revision instead."""
 
     org: str
     namespace: str
@@ -314,7 +317,26 @@ class KnowledgeReportsListInput(BaseModel):
         description="Only reports the person behind your token filed; not accepted beside"
         " `reporter`.",
     )
+    # A number or decimal text, as the submit's `target_version`. None is no filter; 0 is
+    # one: a document that was never numbered is reported at revision 0.
+    target_version: int | str | None = Field(
+        default=None,
+        description="Only reports about this version or revision of `target_key`, which"
+        " it is sent with; a decimal string keeps a memory version exact in JavaScript."
+        " Default: every revision.",
+    )
+    group_by: list[GroupByWire] = Field(
+        default_factory=list,
+        max_length=1,
+        description='["target"] answers `targets`, one row for each reported revision'
+        " with its counts, in place of `reports`. Default: the reports.",
+    )
     limit: int = Field(default=50, ge=1, le=200)
+
+    @field_validator("target_version")
+    @classmethod
+    def _decimal(cls, v: int | str | None) -> int | None:
+        return None if v is None else _version_number(v, "target_version")
 
     @model_validator(mode="after")
     def _one_person_filter_each(self) -> KnowledgeReportsListInput:
@@ -326,13 +348,65 @@ class KnowledgeReportsListInput(BaseModel):
             raise ValueError("send `filed_by_me` or `reporter`, not both")
         return self
 
+    @model_validator(mode="after")
+    def _a_revision_of_one_item(self) -> KnowledgeReportsListInput:
+        # A revision alone would match reports about documents whose address and revision
+        # the caller is not served, and so say their revision. With the key, the copies
+        # the caller may know of are chosen before any report is matched.
+        if self.target_version is not None and not self.target_key:
+            raise ValueError("send `target_key` with `target_version`")
+        return self
+
+
+class KnowledgeReportTarget(BaseModel):
+    """One reported revision: how many reports name it, from how many reporters and runs,
+    and when the newest was filed. It holds counts and no one's words."""
+
+    target_kind: Literal["memory", "document"]
+    target_key: str = Field(
+        default="",
+        description="The memory key, or the document's source URI; empty for a document"
+        " you may not know of.",
+    )
+    target_version: int = 0
+    # The same version as a decimal string, exact for a JavaScript caller. Set from
+    # `target_version`.
+    target_version_text: str = ""
+    target_agent: str = Field(
+        default="",
+        description="The agent of the memory row the reports are about, as they store it;"
+        " empty for a document.",
+    )
+    target_user_id: str = Field(
+        default="", description="The user_id of that memory row; empty as target_agent is."
+    )
+    target_session_id: str = Field(
+        default="", description="The session_id of that memory row; empty as target_agent is."
+    )
+    report_count: int
+    reporter_count: int
+    run_count: int = Field(
+        description="The distinct runs the reports name; a report that names none adds none."
+    )
+    last_reported_at: datetime
+
+    @model_validator(mode="after")
+    def _target_version_text(self) -> KnowledgeReportTarget:
+        self.target_version_text = str(self.target_version)
+        return self
+
 
 class KnowledgeReportsListOutput(BaseModel):
     reports: list[KnowledgeReport] = Field(default_factory=list)
+    targets: list[KnowledgeReportTarget] = Field(
+        default_factory=list,
+        description="With `group_by` target: the reported revisions, the one reported"
+        " last first; `reports` is then empty.",
+    )
     truncated: bool = Field(
         default=False,
-        description="True when more reports match than `limit`; narrow the filters to see"
-        " the rest.",
+        description="True when more reports, or with `group_by` more reported revisions,"
+        " match than `limit`; narrow the filters to see the rest.",
     )
 
 

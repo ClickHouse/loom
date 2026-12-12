@@ -11,10 +11,15 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Collection
 
 from server.auth.context import current_auth
 from server.auth.own_namespace import caller_owns
-from server.auth.service_accounts import RegistryUnreadable, inheriting_tokens_of
+from server.auth.service_accounts import (
+    RegistryUnreadable,
+    inheriting_tokens_of,
+    read_sa_creator,
+)
 from server.core.errors import BackendUnavailableError
 from server.knowledge.domain.session_reach import Reach, reach_from_rows
 from server.knowledge.store import conversations as conversation_repo
@@ -67,3 +72,23 @@ async def my_writer_list(org: str, me: str) -> tuple[str, ...]:
         return (me,)
     tokens = sorted(trust.actor_for(s, is_service_account=True) for s in subjects)
     return (me, *tokens)
+
+
+async def token_creators(org: str, writers: Collection[str]) -> dict[str, str]:
+    """writer -> its creator's subject, for each token writer whose registry row names a
+    person it reads as (an inheriting creator): what a hit prints for another person's
+    token. A writer left out (a person, no row, revoked, an agent sign-up's account, or an
+    unreadable registry) prints its own subject."""
+    tokens = sorted(w for w in set(writers) if w.startswith(trust.PROCESS_PREFIX))
+
+    async def creator_of(writer: str) -> str:
+        try:
+            found = await read_sa_creator(org, trust.subject_of(writer))
+        except RegistryUnreadable:
+            return ""
+        if found is None or not found.inherits or found.kind == "agent":
+            return ""
+        return found.subject
+
+    creators = await asyncio.gather(*(creator_of(w) for w in tokens))
+    return {w: c for w, c in zip(tokens, creators, strict=True) if c}

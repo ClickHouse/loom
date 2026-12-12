@@ -42,6 +42,12 @@ _T, _AUTHOR = Reviewer(frozenset({"t"})), Reviewer(frozenset({"author"}))
 _TEXT = "Refunds take thirty days"
 
 
+def _accept_refusal(row: Any, reviewer: Reviewer, sent: str, checks: Any) -> str:
+    """The code that leaves `row` pending when `reviewer`, an administrator, accepts it."""
+    code, _ = p._refusal(row, "accept", p.Decider(reviewer=reviewer, admin=True), sent, checks)
+    return code
+
+
 def _checks(state: str = "satisfied", *, required: bool = True, **counts: int) -> Any:
     """The checks of one content under the suite `finance` at revision 5."""
     of = {"passed": 0, "failed": 0, "unavailable": 0, **counts}
@@ -170,7 +176,7 @@ def test_each_state_has_its_refusal_text(checks: Any, said: str) -> None:
         memory_id=_id(1), actor="process:author", value=_TEXT, value_truncated=False
     )
     sent = sha256_value(_TEXT)
-    assert p._refusal(row, _T, sent, checks) == triage.CHECKS_REQUIRED
+    assert _accept_refusal(row, _T, sent, checks) == triage.CHECKS_REQUIRED
     result = p._undecided(_KEY, triage.CHECKS_REQUIRED, row, checks)
     assert result.reason == f"suite finance (revision 5) is required: {said}"
     assert (result.decided, result.code, result.memory_id) == (False, "checks_required", _id(1))
@@ -182,17 +188,17 @@ def test_checks_refuse_last_and_only_when_required() -> None:
     row = SimpleNamespace(actor="process:author", value=_TEXT, value_truncated=False)
     sent = sha256_value(_TEXT)
     for allowed in (None, _checks("satisfied", passed=3), _checks("failed", required=False)):
-        assert p._refusal(row, _T, sent, allowed) == ""
+        assert _accept_refusal(row, _T, sent, allowed) == ""
     held = _checks("failed", failed=1)
     passed = _checks("satisfied", passed=3)
     for checks in (held, passed):
         # The proposer, an unknown proposer and a stale hash are refused under either.
-        assert p._refusal(row, _AUTHOR, sent, checks) == triage.NOT_INDEPENDENT
+        assert _accept_refusal(row, _AUTHOR, sent, checks) == triage.NOT_INDEPENDENT
         nobody = SimpleNamespace(actor="", value=_TEXT, value_truncated=False)
-        assert p._refusal(nobody, _T, sent, checks) == triage.PROPOSER_UNKNOWN
-        assert p._refusal(row, _T, sha256_value("old"), checks) == triage.CHANGED
+        assert _accept_refusal(nobody, _T, sent, checks) == triage.PROPOSER_UNKNOWN
+        assert _accept_refusal(row, _T, sha256_value("old"), checks) == triage.CHANGED
     # A rejection is never held by a suite.
-    assert p._refusal(row, None, None, held) == ""
+    assert p._refusal(row, "reject", p.Decider(admin=True), None, held) == ("", False)
 
 
 @needs_clickhouse

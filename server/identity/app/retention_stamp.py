@@ -54,10 +54,8 @@ async def _read(keys: list[Key], ch: _CHClient | None) -> dict[Key, Stamp]:
     for key in keys:
         days, warm = own.get(key, (0, 0))
         out[key] = Stamp(days, orgs.get(key[0], 0), warm, started)
-    left = settings.namespace_retention_cache_ttl_s - (time.monotonic() - started)
-    if left > 0:
-        for key, stamp in out.items():
-            _CACHE.put(key, stamp, ttl_s=left)
+    for key, stamp in out.items():
+        _CACHE.put(key, stamp, started=started)
     return out
 
 

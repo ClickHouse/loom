@@ -2,8 +2,8 @@
 
 The state is derived, never stored: human/process while the attested hash
 equals the live hash, stale once the content moves, none when never attested.
-The handler writes one full version row (every column carried forward) and
-is a no-op when nothing would change.
+The handler writes one full version row (every column carried forward) for
+every attestation, and nothing for a revoke of a row that has none.
 """
 
 from __future__ import annotations
@@ -216,6 +216,20 @@ async def test_dev_mode_requires_a_well_formed_actor(monkeypatch: pytest.MonkeyP
 
 
 @pytest.mark.asyncio
+async def test_no_actor_422_names_process_actor(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the refusal an agent gets without sign-in or an actor names a `human:`
+    actor, which a server with no single user records as given."""
+    row = _row()
+    _wire(monkeypatch, row)
+    set_current_auth(None)
+    with pytest.raises(HTTPException) as ei:
+        await mv.handle_memory_verify(MemoryVerifyInput(org="o", memory_id=row.memory_id))
+    message = ei.value.detail["message"]
+    assert ei.value.status_code == 422
+    assert "process:you" in message and "human:" not in message
+
+
+@pytest.mark.asyncio
 async def test_addressing_by_identity_and_key(monkeypatch: pytest.MonkeyPatch) -> None:
     row = _row()
     _wire(monkeypatch, row)
@@ -307,7 +321,11 @@ async def test_a_writer_grant_admits_a_token_that_does_not_name_the_namespace(
 
 
 @pytest.mark.asyncio
-async def test_reverify_is_a_no_op_and_edit_makes_it_stale(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_reverify_writes_a_fresh_attestation_and_edit_makes_it_stale(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a repeat verify by the same actor writes nothing: its new `verified_at`
+    is what clears an out-of-date mark from an event after the first attestation."""
     sha = _sha("Tue and Thu only; never Friday.")
     live = _row(
         verified_by="human:alice", verified_sha256=sha, verified_at=_NOW, content_sha256=sha
@@ -315,7 +333,10 @@ async def test_reverify_is_a_no_op_and_edit_makes_it_stale(monkeypatch: pytest.M
     ch = _wire(monkeypatch, live)
     set_current_auth(_token("alice"))
     out = await mv.handle_memory_verify(MemoryVerifyInput(org="o", memory_id=live.memory_id))
-    assert out.found and out.changed is False and out.verification == "human" and ch.inserted == []
+    assert out.found and out.changed and out.verification == "human"
+    ((_, (new,)),) = ch.inserted
+    assert new["verified_by"] == "human:alice" and new["verified_sha256"] == sha
+    assert new["verified_at"] > _NOW
 
     # the same attestation on a row whose content moved reads stale, and a
     # re-verify writes a fresh binding
@@ -431,7 +452,7 @@ async def test_the_live_hash_attests(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.asyncio
 async def test_a_repeat_verify_still_checks_the_hash(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Without the check a repeat verify by the same actor answers `changed=False`."""
+    """A repeat verify by the same actor writes too, so it is refused on a moved hash."""
     sha = _sha("Tue and Thu only; never Friday.")
     attested = _row(verified_by="human:alice", verified_sha256=sha, verified_at=_NOW)
     ch = _wire(monkeypatch, attested)

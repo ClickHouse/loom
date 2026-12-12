@@ -14,13 +14,23 @@ from typing import Any
 from server.code.domain.extract.lang_reference import UNEMBEDDED_BY_DESIGN
 from server.code.domain.index.state import IndexState, StateEntry
 from server.code.store.index.base import CodeRepoBase
+from server.core.ttl_cache import TtlCache
 from server.core.vectors.code_tables import code_vector_table
+from server.settings import settings
 
 logger = logging.getLogger(__name__)
 
 
-# (org, ns) -> (state fingerprint, monotonic time, counts). See CodeRepo.table_counts.
-_COUNTS_CACHE: dict[tuple[str, str], tuple[str, float, dict[str, int]]] = {}
+def counts_kept_s() -> float:
+    """How long a namespace's counts are kept: the longer of the two max ages, since a
+    reader checks the one for the namespace's stage."""
+    return max(settings.code_status_building_counts_ttl_s, settings.code_status_steady_counts_ttl_s)
+
+
+# (org, ns) -> (state fingerprint, read at, counts). See CodeRepo.table_counts.
+_COUNTS_CACHE: TtlCache[tuple[str, str], tuple[str, float, dict[str, int]]] = TtlCache(
+    counts_kept_s, name="code.table_counts", maxsize=256
+)
 
 
 # Every compiler tier's watermark moves the symbol and edge
@@ -379,7 +389,7 @@ class StatusMixin(CodeRepoBase):
             else await self._shared_counts(org, ns)
         )
         if shared is not None:
-            _COUNTS_CACHE[key] = (fingerprint, now, dict(shared))
+            _COUNTS_CACHE.put(key, (fingerprint, now, dict(shared)))
             return dict(shared)
         return await self.refresh_table_counts(org, ns, fingerprint=fingerprint)
 
@@ -451,9 +461,7 @@ class StatusMixin(CodeRepoBase):
             if must_land:
                 raise
             logger.debug("code table_counts: shared row not written for %s/%s", org, ns)
-        if len(_COUNTS_CACHE) > 256:
-            _COUNTS_CACHE.clear()
-        _COUNTS_CACHE[(org, ns)] = (fingerprint, time.monotonic(), dict(out))
+        _COUNTS_CACHE.put((org, ns), (fingerprint, time.monotonic(), dict(out)))
         return out
 
     async def _chunk_embed_row(self, org: str, ns: str) -> dict[str, int]:

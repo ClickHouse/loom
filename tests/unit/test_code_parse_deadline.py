@@ -206,7 +206,7 @@ def test_a_header_whose_parse_stops_is_read_as_not_indexed(
 
     monkeypatch.setattr(settings, "code_parse_timeout_s", 0.2)
     monkeypatch.setattr(ih, "_needs_header", lambda pf, hd: True)
-    monkeypatch.setattr(ih, "_header_cache", {})
+    ih._header_cache.clear()
 
     async def header_text(repo: Any, org: str, ns: str, path: str) -> tuple[str, bool]:
         return _SLOW_HEADER, True
@@ -223,7 +223,8 @@ def test_a_header_whose_parse_stops_is_read_as_not_indexed(
     pf = parse_cpp("src/a.cpp", b"void f() { g(); }\n")
     stats = FileIngestStats(path="src/a.cpp")
     asyncio.run(ih.header_context(Repo(), "acme", "code", pf, "src/a.cpp", stats))
-    assert ih._header_cache[("acme", "code", "src/a.h")] is None
+    key = ("acme", "code", "src/a.h")
+    assert key in ih._header_cache and ih._header_cache.get(key) is None
 
 
 @pytest.mark.usefixtures("fresh_child")
@@ -290,7 +291,7 @@ def test_headers_whose_parses_stop_spend_the_deadline(monkeypatch: pytest.Monkey
 
     monkeypatch.setattr(settings, "code_parse_timeout_s", 0.2)
     monkeypatch.setattr(ih, "_needs_header", lambda pf, hd: True)
-    monkeypatch.setattr(ih, "_header_cache", {})
+    ih._header_cache.clear()
     read: list[str] = []
 
     async def header_text(repo: Any, org: str, ns: str, path: str) -> tuple[str, bool]:

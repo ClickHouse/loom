@@ -1,4 +1,4 @@
-"""Pilot selection preserves frozen issue, history and grading inputs."""
+"""Primary and pilot selection preserve frozen issue, history and grading inputs."""
 
 import json
 import tempfile
@@ -7,7 +7,7 @@ from pathlib import Path
 
 from examples.software_factory.harbor.arms import PRIMARY
 from examples.software_factory.harbor.live_support import schedule
-from examples.software_factory.harbor.pilot import select
+from examples.software_factory.harbor.pilot import select, select_primary
 from examples.software_factory.harbor.source import sha
 
 
@@ -60,4 +60,45 @@ class PilotSelection(unittest.TestCase):
             output = Path(directory) / "pilot"
             with self.assertRaisesRegex(ValueError, "frozen evaluation"):
                 select(prepared, "b", output)
+            self.assertFalse(output.exists())
+
+    def test_primary_tasks_keep_the_schedule_they_would_have_alone(self):
+        tasks = ("a", "b", "c", "d")
+        families = dict.fromkeys(tasks, "historical-issue")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest = root / "historical.json"
+            controls = root / "reference.json"
+            manifest.write_text(json.dumps({"tasks": [{"task_id": task} for task in tasks]}))
+            controls.write_text(json.dumps([{"instance_id": task} for task in tasks]))
+            prepared = {
+                "tasks": {task: {"scenario_family": families[task]} for task in tasks},
+                "memory_histories": {task: {"fixture_sha256": task * 64} for task in tasks},
+                "schedule": schedule(list(tasks), seed=741, task_families=families),
+                "historical_manifest": str(manifest),
+                "reference_controls_file": str(controls),
+                "public_inputs": {str(path): sha(path) for path in (manifest, controls)},
+            }
+            selected = select_primary(prepared, ["d", "b"], root / "primary", seed=741)
+            self.assertEqual(list(selected["tasks"]), ["b", "d"])
+            self.assertEqual(
+                selected["schedule"],
+                schedule(
+                    ["b", "d"], seed=741, task_families={"b": families["b"], "d": families["d"]}
+                ),
+            )
+            self.assertEqual(list(selected["memory_histories"]), ["b", "d"])
+            self.assertEqual(
+                json.loads(Path(selected["historical_manifest"]).read_text()),
+                {"tasks": [{"task_id": "b"}, {"task_id": "d"}]},
+            )
+            self.assertEqual(
+                json.loads(Path(selected["reference_controls_file"]).read_text()),
+                [{"instance_id": "b"}, {"instance_id": "d"}],
+            )
+            for path, digest in selected["public_inputs"].items():
+                self.assertEqual(sha(Path(path)), digest)
+            output = root / "unknown"
+            with self.assertRaisesRegex(ValueError, "frozen evaluation"):
+                select_primary(prepared, ["a", "z"], output, seed=741)
             self.assertFalse(output.exists())

@@ -258,27 +258,35 @@ Which of a conversation's messages a user has saved, in one call: a chat client 
 
 ## `conversation.search`
 
-Rank conversation messages by embedding similarity to `query`.
+Find recorded user and assistant turns by words, phrase or meaning.
 
-`POST /v1/conversation.search` · not served over MCP · role `viewer` · read
+`POST /v1/conversation.search` · MCP `loom_conversation_search` · role `viewer` · read · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `agent` | `str` | required | "*" or "-" searches every agent's turns; any other value, that one agent's. |
-| `query` | `str` | required | Text matched against message content, by embedding similarity, or by substring when the embedder is unavailable. |
+| `query` | `str` | `''` | Words to rank turns by. |
+| `phrase` | `str \| None` | `None` | An exact phrase, case-insensitive and word-bounded: every hit holds it, in every mode. |
+| `search_mode` | `Literal['hybrid', 'semantic', 'lexical']` | `'hybrid'` | hybrid = words and meaning fused; lexical = words (BM25); semantic = meaning only. |
+| `order` | `Literal['relevance', 'recent'] \| None` | `None` | relevance (needs a query) or recent (newest first). |
+| `since` | `datetime \| None` | `None` | Keep turns written at or after this ISO date or time (UTC when no offset is given; a bare date: its 00:00). |
+| `until` | `datetime \| None` | `None` | Keep turns written at or before this ISO date or time (UTC when no offset is given; a bare date: through that day's end). |
+| `mine` | `bool` | `False` | Only the sessions the caller wrote, in every namespace searched. |
 | `thread_id` | `str \| None` | `None` | optional: scope to one thread |
 | `run_id` | `str \| None` | `None` | optional: filter by run_id; None or "-" = every run |
-| `role` | `Literal['user', 'assistant', 'system', 'tool'] \| None` | `None` | Filter by speaker; system turns other than compaction summaries, and tool turns, are not embedded, so they match only on the substring fallback. |
+| `role` | `Literal['user', 'assistant', 'system', 'tool'] \| None` | `None` | Only this speaker's turns; system and tool turns are never searched. |
 | `user_id` | `str \| None` | `None` | Optional owner filter; None or "-" = every user. |
 | `top_k` | `int` | `20` | At most this many hits (1-200). |
 | `namespace_scope` | `Literal['this', 'all_mine']` | `'all_mine'` | "all_mine" also reads the caller's own namespaces, up to `memory_search_fanout_max_namespaces`, as knowledge.search does. |
+| `lexical_weight` | `float` | `1.0` | Weight of the words ranking in hybrid fusion (0-1); the meaning ranking weighs 1. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `hits` | `list[_ConversationHit]` | Matching messages, most similar first and empty when none clears the similarity floor; newest first, with no floor, on the substring fallback. |
+| `hits` | `list[_ConversationHit]` | Matching turns, best first (newest first under order "recent"); a meaning-only hit clears the similarity floor. |
 | `namespaces_skipped` | `list[str]` | Namespaces of the caller an all_mine search did not read because it stops at `memory_search_fanout_max_namespaces`; address one by name to search it. |
+| `lexical_truncated` | `bool` | More turns matched the words than `conversation_search_max_candidates`: the newest months were scored and older matches left out. |
 
 ## `conversation.search_saved_messages`
 

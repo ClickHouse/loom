@@ -930,35 +930,37 @@ async def pending_heads_by_keys(
     memory_keys: Sequence[str],
     *,
     cap: int,
+    status: str = "proposed",
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Every pending proposal under `memory_keys`, of every identity of the namespace: the
-    key columns and the stored `content_sha256`, with no value. At most `cap + 1` rows, so
-    the caller can tell that the keys hold more than `cap`. Sequentially consistent, since
-    a decision is written from the answer; under Postgres, the authority's heads, which
-    are whole rows."""
+    """Every live row in `status` (pending proposals by default; `rejected` for a reopen)
+    under `memory_keys`, of every identity of the namespace: the key columns, the stored
+    `content_sha256`, the writer's `actor` and the row's `source_class`, with no value. At
+    most `cap + 1` rows, so the caller can tell that the keys hold more than `cap`.
+    Sequentially consistent, since a decision is written from the answer; under Postgres,
+    the authority's heads, which are whole rows."""
     keys = sorted({k for k in memory_keys if k})
     if not keys:
         return []
     if pg.enabled():
         rows = await pg_memory.live_key_heads(
-            org, namespace, keys, scope=WHOLE_NAMESPACE, status="proposed"
+            org, namespace, keys, scope=WHOLE_NAMESPACE, status=status
         )
     else:
         ch = ch or _default_client()
         rows = await ch.query_all(
             f"""
-            SELECT {_LOCATE_COLUMNS}, content_sha256
+            SELECT {_LOCATE_COLUMNS}, content_sha256, actor, source_class
             FROM loom.memory FINAL
             WHERE org = {{org:String}}
               AND namespace = {{ns:String}}
               AND memory_key IN {{keys:Array(String)}}
               AND tombstoned_at IS NULL
-              AND status = 'proposed'
+              AND status = {{status:String}}
             LIMIT {{cap:UInt32}}
             {_SEQUENTIAL if read_your_writes_enabled() else ""}
             """,
-            params={"org": org, "ns": namespace, "keys": keys, "cap": cap + 1},
+            params={"org": org, "ns": namespace, "keys": keys, "status": status, "cap": cap + 1},
         )
     for r in rows:
         r["content_sha256"] = hash_text(r.get("content_sha256"))
