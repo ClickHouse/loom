@@ -33,7 +33,9 @@ type _Entry = tuple[str, str, str, str]
 type _Built = tuple[str, list[degradations.Entry]]
 # The build of each entry in flight in this process
 _RUNNING: dict[_Entry, asyncio.Task[_Built]] = {}
-# One JSON text for a value whatever order its mappings were built in
+# One JSON text for a value whatever order its mappings were built in. Unescaped, it can
+# hold a lone surrogate (a label read from JSON), so it is hashed and measured with
+# `surrogatepass`; the store refuses such a row, which costs one rebuild.
 _CANONICAL: dict[str, Any] = {"sort_keys": True, "separators": (",", ":"), "ensure_ascii": False}
 
 
@@ -63,7 +65,8 @@ class CommitCache:
         """`commit:<kind>:v<version>:<digest of parts>`; a new version is a new key. A part
         JSON cannot encode raises `TypeError`: the `str()` of a set follows the process's
         hash seed, so each replica would key it differently."""
-        digest = hashlib.sha256(json.dumps(parts, **_CANONICAL).encode()).hexdigest()[:32]
+        text = json.dumps(parts, **_CANONICAL)
+        digest = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:32]
         return f"commit:{self.kind}:v{self.version}:{digest}"
 
     async def get(
@@ -102,7 +105,7 @@ class CommitCache:
             return
         self._l1.put(entry, text)
         cap = settings.code_search_memo_max_payload_bytes
-        if cap and (size := len(text.encode())) > cap:
+        if cap and (size := len(text.encode("utf-8", "surrogatepass"))) > cap:
             logger.debug("commit cache %s: %d bytes kept in process only", self.kind, size)
             return
         try:

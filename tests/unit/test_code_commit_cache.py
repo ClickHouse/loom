@@ -48,6 +48,7 @@ class _Store:
     ) -> None:
         if self.write_error is not None:
             raise self.write_error
+        payload.encode()  # as the driver does: a lone surrogate raises
         self.inserts.append(
             {"org": org, "namespace": ns, "key": key, "commit": commit, "kind": kind}
         )
@@ -169,6 +170,24 @@ async def test_a_payload_over_the_cap_stays_in_the_process_cache(store, monkeypa
     assert len(store.inserts) == 2
 
 
+async def test_a_lone_surrogate_in_a_part_or_a_payload_raises_nowhere(store, monkeypatch):
+    # A label read from JSON can hold one: the store refuses the row, the process cache keeps it
+    monkeypatch.setattr(settings, "code_search_memo_max_payload_bytes", 200_000)
+    cache = _cache()
+    key = cache.key({"name": "\ud800"})
+    assert re.fullmatch(r"commit:diagram:v1:[0-9a-f]{32}", key)
+    assert key != cache.key({"name": "\udfff"})
+
+    async def build() -> dict[str, Any]:
+        return {"label": "\ud800"}
+
+    got = await cache.get_or_build("acme", "repo", {"x": 1}, commit=SHA, build=build)
+    assert got == {"label": "\ud800"}
+    await cache.put("acme", "repo", {"x": 2}, commit=SHA, payload={"label": "\ud800"})
+    assert store.inserts == []
+    assert await cache.get("acme", "repo", {"x": 2}, commit=SHA) == {"label": "\ud800"}
+
+
 async def test_the_l2_row_names_its_kind_and_commit(store):
     cache = _cache("rename_plan", version=2)
     await cache.put("acme", "repo", {"symbol": "f"}, commit=SHA, payload={"v": 1})
@@ -218,7 +237,7 @@ async def test_concurrent_misses_of_one_entry_share_one_build(store):
         *(cache.get_or_build("acme", "repo", {"x": 1}, commit=SHA, build=build) for _ in range(10))
     )
     assert runs == 1
-    assert len(store.reads) < 10, "a caller that arrives during the build joins it unread"
+    assert len(store.reads) == 1, "a caller that arrives during the build joins it unread"
     assert got == [{"rows": [1]}] * 10
     assert len({id(g) for g in got}) == 10, "each caller gets its own copy"
     assert len(store.inserts) == 1

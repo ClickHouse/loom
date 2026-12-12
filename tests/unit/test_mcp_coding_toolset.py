@@ -462,7 +462,9 @@ def test_a_bound_compact_coding_connection_lists_the_code_tools_alone(monkeypatc
     coding = [op for op in mt.listed_ops("coding") if op.name.startswith("code.")]
     assert list(tools) == [op.mcp_tool_name for op in coding]
     assert {"loom_code_read", "loom_code_search", "loom_code_callers"} <= tools.keys()
-    flagged = {name for name, tool in tools.items() if _unmarked(tool) != tool}
+    flagged = {
+        name for name, tool in tools.items() if "anthropic/alwaysLoad" in tool.get("_meta", {})
+    }
     assert flagged == {"loom_code_edit_context", "loom_code_grep"}
     grep = tools["loom_code_grep"]["inputSchema"]
     unbound = asyncio.run(mt._tools_descriptor(schema_profile="compact", toolset="coding"))
@@ -486,7 +488,9 @@ def test_a_bound_compact_coding_connection_lists_the_code_tools_alone(monkeypatc
     monkeypatch.setattr(settings, "mcp_always_load_tools", "loom_op,memory.set,code.callers")
     explicit = _bound_listing("coding", "compact")
     assert [tool["name"] for tool in explicit] == list(tools)
-    assert [tool["name"] for tool in explicit if _unmarked(tool) != tool] == ["loom_code_callers"]
+    assert [
+        tool["name"] for tool in explicit if "anthropic/alwaysLoad" in tool.get("_meta", {})
+    ] == ["loom_code_callers"]
 
 
 def test_a_reply_on_the_listing_of_code_tools_alone_names_no_tool_it_leaves_out() -> None:
@@ -849,7 +853,7 @@ def test_mcp_always_load_tools_names_the_flagged_ops(monkeypatch) -> None:
     assert flagged == {"loom_code_callers"}
     monkeypatch.setattr(settings, "mcp_always_load_tools", "")
     tools = asyncio.run(_tools_descriptor(toolset="coding"))
-    assert all(_unmarked(t) == t for t in tools)
+    assert not any("anthropic/alwaysLoad" in t.get("_meta", {}) for t in tools)
 
 
 @pytest.mark.parametrize("profile", ["standard", "compact", "full"])
