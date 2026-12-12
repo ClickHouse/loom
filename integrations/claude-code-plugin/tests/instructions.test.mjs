@@ -1081,7 +1081,11 @@ test("foreign-commits and isLoomCommit agree", async (t) => {
   git(dir, ["checkout", "-q", "main"]);
   commit(dir, { "AGENTS.md": "a\nmain's line\n" });
   git(dir, ["checkout", "-q", "loom-rules"]);
-  assert.throws(() => execFileSync("git", ["merge", "-q", "--no-edit", "main"], { cwd: dir, stdio: "ignore" }));
+  // Through git(): a merge without a committer identity stops before it starts.
+  assert.throws(
+    () => git(dir, ["merge", "-q", "--no-edit", "main"]),
+    (e) => /CONFLICT/.test(e.stdout),
+  );
   write(dir, { "AGENTS.md": `a\nmain's line\nr3 ${tag(RULE)}\n` });
   git(dir, ["add", "AGENTS.md"]);
   git(dir, ["commit", "-q", "--no-edit"]);
