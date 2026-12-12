@@ -805,7 +805,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "default) weighs co-mentions against the neighbour's own degree so "
         "a hop keeps what is about the parent, `co_occur` keeps the most "
         "co-mentioned (the biggest) nodes, `specificity` the rarest. Every "
-        "node carries `path` — the chain from the seed to it — so you can "
+        "node carries `path` — the stored chain to it, from the seed or "
+        "another spelling of it the graph holds — so you can "
         "cite the route, not just the endpoint."
     ),
     "facts.path": (
