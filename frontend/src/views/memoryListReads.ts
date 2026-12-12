@@ -9,7 +9,7 @@ import {
   type SearchHit,
 } from "../api";
 import { CARD_VALUE_CHARS } from "../components/MemoryCard";
-import { errorRequestId } from "../lib/format";
+import { errorRequestId } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
 import { useAbortableEffect, useVisiblePoll } from "../lib/hooks";
 import {

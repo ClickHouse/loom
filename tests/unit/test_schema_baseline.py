@@ -249,7 +249,8 @@ def test_the_journal_files() -> None:
         "200_session_term_backfill.sql",
         "201_drop_dead_claim_tables.sql",
         "202_code_contract_facets.sql",
-        "203_chunk_terms.sql",
+        "203_run_used_versions.sql",
+        "204_chunk_terms.sql",
     ]
 
 

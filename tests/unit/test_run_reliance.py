@@ -869,6 +869,7 @@ def test_the_receipt_read_binds_the_addressed_org_namespace_and_run_id(env) -> N
         "opened": T0,
         "closed": params["closed"],
         "reported": ["k1", "k2"],
+        "named": [0, 0],
         "memory": MEMORY,
         "pairs": runs_store.RECEIPT_PAIRS + 1,
         "lim": runs_store.DERIVED_LIMIT + 1,
@@ -1196,6 +1197,94 @@ def test_a_closed_run_with_no_report_lists_no_reported_item(env) -> None:
     assert fake.calls[-1][2]["reported"] == []
 
 
+# ------------------------------------------------------------- the version a report names
+
+
+def test_a_reported_version_the_run_was_served_reads_reported_and_served(env) -> None:
+    fake, h = env
+    # The run was served two contents of the key; the report names the older one.
+    fake.one.append(_run_row(memories_used=["k"], used_versions=[V1]))
+    fake.all.append([_receipts("k", [(H2, V2), (H1, V1)])])
+
+    [item] = _reliance(h).items
+
+    assert item.state == "reported_and_served"
+    # The answer says which served revision was named, as decimal text.
+    assert item.reported_version == str(V1)
+    assert [r.versions for r in item.revisions] == [[str(V2)], [str(V1)]]
+
+
+def test_a_reported_version_never_served_reads_reported_and_is_answered(env) -> None:
+    fake, h = env
+    fake.one.append(_run_row(memories_used=["k", "unread"], used_versions=[V3, V3]))
+    fake.all.append([_receipts("k", [(H1, V1)])])
+
+    served, unread = _reliance(h).items
+
+    # A report alone never reaches the state: the record holds no read at that version.
+    assert (served.state, served.reported_version) == ("reported", str(V3))
+    assert [r.versions for r in served.revisions] == [[str(V1)]]
+    # No read of the key on record, whatever version the report names.
+    assert (unread.state, unread.reported_version) == ("not_recorded", str(V3))
+
+
+def test_a_report_with_no_version_reads_reported(env) -> None:
+    fake, h = env
+    # One key with a version, one reported as unknown, and one item nobody reported.
+    fake.one.append(_run_row(memories_used=["named", "unknown"], used_versions=[V1, 0]))
+    fake.all.append(
+        [
+            _receipts("named", [(H1, V1)]),
+            _receipts("unknown", [(H1, V1)]),
+            _receipts("unreported", [(H1, V1)]),
+        ]
+    )
+
+    named, unknown, unreported = _reliance(h).items
+
+    assert (named.state, named.reported_version) == ("reported_and_served", str(V1))
+    assert (unknown.state, unknown.reported_version) == ("reported", "")
+    assert (unreported.state, unreported.reported_version) == ("returned", "")
+
+
+@pytest.mark.parametrize("versions", [[V1], [V1, V2, V3]], ids=["fewer", "more"])
+def test_a_row_whose_lists_disagree_reads_no_versions(env, versions: list[int]) -> None:
+    from server.tasks.domain.reliance import reported_entries
+
+    # No version is guessed for a key: which entry belongs to which key is not known.
+    assert reported_entries(["a", "b"], versions) == [Reported("a"), Reported("b")]
+    assert reported_entries(["a", "b"], [V1, V2]) == [Reported("a", V1), Reported("b", V2)]
+    assert reported_entries(["a", "b"], []) == [Reported("a"), Reported("b")]
+
+    fake, h = env
+    row = _run_row(memories_used=["a", "b"], used_versions=versions)
+    fake.one.append(row)
+    fake.all.append([_receipts("a", [(H1, V1)]), _receipts("b", [(H2, V2)])])
+
+    out = _reliance(h)
+
+    assert [(i.state, i.reported_version) for i in out.items] == [("reported", "")] * 2
+    assert h._row_to_model(row).used_versions == []
+
+
+def test_the_keys_filter_keeps_each_reported_version_with_its_key(env) -> None:
+    fake, h = env
+    fake.one.append(_run_row(memories_used=["a", "b"], used_versions=[V1, V2]))
+    fake.all.append([_receipts("b", [(H2, V2)])])
+
+    out = asyncio.run(
+        h.handle_run_reliance(RunRelianceInput(org="o", namespace="n", run_id="r1", keys=["b"]))
+    )
+
+    assert [(i.key, i.state, i.reported_version) for i in out.items] == [
+        ("b", "reported_and_served", str(V2))
+    ]
+    # The statement keeps the pairs of the version each key names, so the two lists it
+    # binds stay parallel under the filter.
+    params = fake.calls[-1][2]
+    assert (params["reported"], params["named"]) == (["b"], [V2])
+
+
 # ------------------------------------------------------------------ the session's reads
 
 
@@ -1227,6 +1316,7 @@ def test_a_run_with_no_session_label_reads_one_label(env, metadata: str) -> None
         "opened",
         "closed",
         "reported",
+        "named",
         "memory",
         "pairs",
         "lim",
@@ -1365,12 +1455,63 @@ def test_another_namespaces_item_with_a_reported_key_sorts_after_the_runs_report
 
     served, cut = asyncio.run(
         runs_store.receipted_items(
-            ch, "o", "n", runs_store.run_label("r1", window), ["k"], others=["team"]
+            ch, "o", "n", runs_store.run_label("r1", window), [Reported("k")], others=["team"]
         )
     )
 
     assert cut is False
     assert [(i.namespace, i.key) for i in served] == [("n", "k"), ("team", "k"), ("n", "newer")]
+
+
+def _reporting_run(opened: datetime, keys: list[str], versions: list[int]) -> str:
+    """Run `r1` of `o/n`, closed five seconds after it opened, whose report names `keys`
+    at `versions`."""
+    start, close = (
+        (opened + timedelta(seconds=s)).isoformat(sep=" ", timespec="seconds") for s in (0, 5)
+    )
+    return (
+        "INSERT INTO loom.agent_runs (org, namespace, agent, run_id, status, started_at,"
+        " completed_at, memories_used, used_versions, version) VALUES ('o', 'n', 'a', 'r1',"
+        f" 'completed', '{start}', '{close}', {keys}, {versions}, 1)"
+    )
+
+
+@needs_clickhouse
+def test_the_pairs_of_a_reported_version_are_kept_through_the_cut(tmp_path: Path) -> None:
+    """A run served one key at more versions than an answer lists, whose report names
+    the oldest, was served what it reports. A cut by version alone drops that pair, and
+    the answer says the run was not served it. A report that names no version keeps no
+    pair, and another namespace's item of a reported key is not reported: each lists its
+    highest versions."""
+    from server.tasks.app import run as h
+
+    opened = _opened()
+    past_the_cap = range(runs_store.RECEIPT_PAIRS + 1)
+    ch = _stored(
+        tmp_path,
+        _reporting_run(opened, ["named", "unknown"], [V1, 0]),
+        *(_receipt(opened, 1, "named", "r1", version=V1 + n) for n in past_the_cap),
+        *(
+            _receipt(opened, 1, "named", "r1", namespace="team", version=V1 + n)
+            for n in past_the_cap
+        ),
+        # A read that recorded no version, then as many versions as an answer lists.
+        _receipt(opened, 1, "unknown", "r1"),
+        *(_receipt(opened, 1, "unknown", "r1", version=V1 + n) for n in past_the_cap[1:]),
+    )
+
+    with patch.object(h, "get_client", return_value=ch), _readable(h, "team"):
+        out = _reliance(h, "r1", namespaces=("team",))
+
+    assert out.truncated is True
+    named, unknown, team = out.items
+    highest = [[str(V1 + n)] for n in past_the_cap[:0:-1]]
+    assert (named.state, named.reported_version) == ("reported_and_served", str(V1))
+    assert [r.versions for r in named.revisions] == [*highest[:-1], [str(V1)]]
+    assert (unknown.state, unknown.reported_version) == ("reported", "")
+    assert [r.versions for r in unknown.revisions] == highest
+    assert (team.namespace, team.key, team.state) == ("team", "named", "returned")
+    assert [r.versions for r in team.revisions] == highest
 
 
 @needs_clickhouse

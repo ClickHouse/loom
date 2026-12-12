@@ -32,7 +32,7 @@ from server.core.errors import AuthInsufficientError, IdentityIncompleteError
 from server.core.grant_cache import GrantMap
 from server.erasure.api.erasure import ErasureExportInput, ErasureRequestInput
 from server.erasure.app import handlers as erasure
-from server.identity.app import instance_transfers
+from server.identity.app import conversation_logging, instance_transfers
 from server.identity.app import namespace as namespace_app
 from server.identity.app import namespace_classification as classification
 from server.identity.app import orgs as org_admin
@@ -588,6 +588,16 @@ def _cross_promote(from_namespace: str) -> Awaitable[Any]:
     return copy_ops.handle_memory_cross_promote(asked)
 
 
+async def _set_logging(namespace: str) -> None:
+    """conversation.set_logging's check on `namespace`, registered to someone else, on a
+    server with sign-in on."""
+    row = {"active": True, "owner_email": "someone-else@example.com"}
+    with patch.object(
+        conversation_logging.namespaces_repo, "fetch_row", AsyncMock(return_value=row)
+    ):
+        await _auth_on(lambda: conversation_logging.check_may_set_logging(HOME, namespace))
+
+
 def _copy(from_namespace: str, to_namespace: str) -> Awaitable[Any]:
     asked = MemoryCopyToInput(
         from_org=HOME, from_namespace=from_namespace, memory_key="k", to_namespace=to_namespace
@@ -678,6 +688,7 @@ NOTED_WHERE_READ: dict[str, Callable[[AuthInfo, str], Any]] = {
     # An inbox is named for its owner namespace here (`off_gate`).
     "coverage watch, the owner": lambda a, ns: coverage_watch._authorize(HOME, "personal", ns),
     "inbox watch": lambda a, ns: watch_routes._resolve_key(HOME, ns, False, "", a),
+    "recording switch": lambda a, ns: _set_logging(ns),
 }
 # A caller that cannot read an inbox's owner namespace is told no inbox is there.
 _INBOX_UNSEEN = frozenset({"inbox poster", "coverage watch, the owner", "inbox watch"})
@@ -857,6 +868,7 @@ NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
         "erasure of a mirror",
         "erasure of a namespace list",
     ),
+    "server/identity/app/conversation_logging.py:check_may_set_logging": ("recording switch",),
     "server/identity/app/instance_transfers.py:_admin": ("instance transfer",),
     "server/identity/app/orgs.py:_admin": ("org administration",),
     "server/identity/app/namespace.py:require_admin_of_existing": (

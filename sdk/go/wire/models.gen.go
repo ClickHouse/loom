@@ -8971,6 +8971,7 @@ type MemoryAskOutput struct {
 	Abstain                *bool              `json:"abstain,omitempty"`
 	AbstainReason          *string            `json:"abstain_reason,omitempty"`
 	MemoryKeys             *[]string          `json:"memory_keys,omitempty"`
+	MemoryKeyVersions      *[]string          `json:"memory_key_versions,omitempty"`
 	Results                *[]MemorySearchHit `json:"results,omitempty"`
 	CitedSessions          *[]string          `json:"cited_sessions,omitempty"`
 	Next                   *string            `json:"next,omitempty"`
@@ -14805,6 +14806,7 @@ type RunCompleteInput struct {
 	FinalResponse     *string                     `json:"final_response,omitempty"`
 	Confidence        *float64                    `json:"confidence,omitempty"`
 	MemoriesUsed      *[]string                   `json:"memories_used,omitempty"`
+	UsedVersions      *[]json.RawMessage          `json:"used_versions,omitempty"`
 	MemoriesDelivered Optional[[]string]          `json:"memories_delivered,omitempty"`
 	RecalledKeys      *[]string                   `json:"recalled_keys,omitempty"`
 	Outcome           *string                     `json:"outcome,omitempty"`
@@ -14953,13 +14955,14 @@ type RunRelianceInput struct {
 
 // RunRelianceItem is a model used by Loom operations.
 type RunRelianceItem struct {
-	Namespace    *string                  `json:"namespace,omitempty"`
-	Kind         string                   `json:"kind"`
-	Key          string                   `json:"key"`
-	State        string                   `json:"state"`
-	Revisions    *[]RunRelianceRevision   `json:"revisions,omitempty"`
-	LastServedAt *string                  `json:"last_served_at,omitempty"`
-	Now          Optional[RunRelianceNow] `json:"now,omitempty"`
+	Namespace       *string                  `json:"namespace,omitempty"`
+	Kind            string                   `json:"kind"`
+	Key             string                   `json:"key"`
+	State           string                   `json:"state"`
+	Revisions       *[]RunRelianceRevision   `json:"revisions,omitempty"`
+	LastServedAt    *string                  `json:"last_served_at,omitempty"`
+	ReportedVersion *string                  `json:"reported_version,omitempty"`
+	Now             Optional[RunRelianceNow] `json:"now,omitempty"`
 }
 
 // RunRelianceNow is a model used by Loom operations.
@@ -15160,6 +15163,7 @@ type RunRow struct {
 	GradeRef        *string                     `json:"grade_ref,omitempty"`
 	GradedAt        *string                     `json:"graded_at,omitempty"`
 	MemoriesUsed    *[]string                   `json:"memories_used,omitempty"`
+	UsedVersions    *[]string                   `json:"used_versions,omitempty"`
 	MemoriesWritten *[]string                   `json:"memories_written,omitempty"`
 	Metadata        *map[string]json.RawMessage `json:"metadata,omitempty"`
 	BudgetUsd       *float64                    `json:"budget_usd,omitempty"`

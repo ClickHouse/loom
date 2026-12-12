@@ -230,6 +230,7 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `abstain` | `bool` | True when retrieval abstained and no record answered: `answer` is empty. |
 | `abstain_reason` | `str` | Carries the retrieval abstain reason, or "budget_capped" when synthesis was skipped because the namespace is over its cost cap. |
 | `memory_keys` | `list[str]` | Citations: the memory_keys the answer drew on (all recalled keys in retrieval_only mode). |
+| `memory_key_versions` | `list[str]` | The version of each key of `memory_keys`, in the same order, as decimal text: the version this answer's read receipt records for the row, which can differ from the `version` its hit in `results` prints. "0" when the answer holds no row… |
 | `results` | `list[_MemorySearchHit]` | The raw retrieved memories, so callers still see the sources. |
 | `cited_sessions` | `list[str]` | The sessions the cited memories were written under: the `session_id` of every hit in `results` whose key is in `memory_keys`, first-cited order, no repeats, "" skipped. |
 | `next` | `str` | Protocol nudge, set only when the call carried a run_id (see MemorySearchOutput.next). |
@@ -2123,7 +2124,7 @@ Re-embed a namespace's memories with no vector of the current embedding model (a
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `processed` | `int` | Rows re-embedded in this call. |
-| `left_out` | `int` | Rows read but left as they were: their text is too long for the embedding model by Loom's count, or the provider refused it with a 400, 413 or 422. |
+| `left_out` | `int` | Rows read but left as they were: the embedding model does not take their text (too long by Loom's count, or refused by the provider with a 400, 403, 413 or 422). |
 | `next_cursor` | `str \| None` | Pass as cursor to go on; null once the namespace was read to its oldest memory. |
 | `skipped_already_current` | `int` | Always 0: rows with a vector of the current model are not read unless `force`. |
 | `target_model` | `str` | The embedding model the rows were re-embedded under (the current one). |
@@ -2569,7 +2570,7 @@ Run LLM extraction on `messages` and write the extracted facts.
 | `coverage_sweep` | `bool \| None` | `None` | The coverage sweep (turn- and sentence-level second reading) per call — None = the namespace, then the density gates. |
 | `agent_learnings` | `bool \| None` | `None` | None follows memory_extract_agent_learnings (default off); false skips filing the assistant's rules for this call, and true while the setting is off is named in ignored_args. |
 | `pipeline_steps` | `list[dict[str, Any]]` | *(computed)* | Per-call workflow override. |
-| `valid_at` | `datetime \| None` | `None` | Fallback valid_at for facts the extractor didn't anchor itself, not taken by a fact that ended on or before it. |
+| `valid_at` | `datetime \| None` | `None` | Fallback valid_at for facts the extractor gave no start, or one on a later day than their end; not taken by a fact that ended on or before it. |
 | `defer` | `bool` | `False` | Capture now, extract later. |
 
 | Output field | Type | Meaning |
