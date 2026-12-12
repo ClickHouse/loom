@@ -559,8 +559,11 @@ of an older build serves, and in the other cases of
 
 The `evidence` stage holds `revision_outcomes`: under `reported` the version run 1
 was served, its `run_id`, the `grade` the listing holds for it and the `report_id` the
-revision names, and under `published` the same for the fresh run, without a report. Its
-`read` names the fields each value was read from. Both come from one answer of
+revision names, and under `published` the same for the fresh run, without a report.
+The version under `reported` is the one run 1's stage read from the run's receipt,
+which the `report` stage reads again as `served`; the version that stage prints as
+`reported` is the source row's. The entry's `read` names the fields each value was
+read from. Both come from one answer of
 `run.revision_runs`, which the reviewer repeats for up to 10 s, until both runs are
 listed with a grade and the report is named: a receipt and a grade are written after
 the calls that cause them. A value the answer does not hold reads `not_recorded` and

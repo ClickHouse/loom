@@ -474,7 +474,8 @@ def test_the_turn_holds_no_figure_no_column_and_no_fix(kf: ModuleType) -> None:
     assert "wrong" in words and "correction" in words
     assert not {"should", "instead", "replace", "use", "count"} & words
     # It is another text than the first report's problem, so it files another report.
-    assert " ".join(turn.split()) != " ".join(kf.PROBLEM.split())
+    problem = fixture["curation.json"][kf.PROBLEM_TURN]
+    assert " ".join(turn.split()) != " ".join(problem.split())
 
 
 async def test_a_run_without_the_stage_grades_no_run_of_the_published_revision_fail(
@@ -691,9 +692,11 @@ async def test_every_op_recurrence_calls_is_registered_and_is_in_its_needs(
     assert asked.keys() == {*kf.NEEDS, *module.NEEDS}
     for op in (MEMORY_GET, SEARCH, BEGIN, RUN_GET, GRADE, RELIANCE, REPORT_GET, REVISION_RUNS):
         assert set(module.NEEDS[op]) <= set(kf.NEEDS[op]) and asked[op] == kf.NEEDS[op]
-    # `related` on the submit and the list's two fields are the stage's alone.
+    # `related` on the submit and the list's two filters are the stage's alone: the
+    # loop lists the reports of a namespace whole.
     assert set(asked[SUBMIT]) - set(kf.NEEDS[SUBMIT]) == {"related"}
-    assert REPORT_LIST not in kf.NEEDS and asked[REPORT_LIST] == ["reporter", "target_key"]
+    assert set(asked[REPORT_LIST]) - set(kf.NEEDS[REPORT_LIST]) == {"reporter", "target_key"}
+    assert asked[REPORT_LIST] == [*kf.NEEDS[REPORT_LIST], *module.NEEDS[REPORT_LIST]]
 
 
 async def test_every_call_of_recurrence_stays_in_the_runs_org_and_named_scopes(
@@ -786,14 +789,21 @@ async def test_an_op_of_recurrence_missing_after_a_passing_probe_ends_unavailabl
     assert not server.state["rows"] and not server.state["reports"]
 
 
-async def test_the_default_run_passes_when_only_an_op_of_recurrence_is_missing(
+async def test_the_default_run_passes_when_only_a_field_of_recurrence_is_missing(
     kf: ModuleType, module: ModuleType, server: ScriptedLoom, tmp_path: Path
 ) -> None:
-    only = set(module.NEEDS) - set(kf.NEEDS)
-    assert only == {REPORT_LIST}
-    server.lacks_ops |= only
-    # A request field only the stage sends is not asked for either.
-    server.lacks_fields.add((SUBMIT, "related"))
+    # The loop calls every op of the stage, so the stage's alone are request fields:
+    # the link on the submit and the two filters of the list. A default run asks for
+    # none of them.
+    assert not set(module.NEEDS) - set(kf.NEEDS)
+    only = {
+        (op, name)
+        for op, names in module.NEEDS.items()
+        for name in names
+        if name not in kf.NEEDS[op]
+    }
+    assert only == {(SUBMIT, "related"), (REPORT_LIST, "reporter"), (REPORT_LIST, "target_key")}
+    server.lacks_fields |= only
     code, result = await run(kf, tmp_path / "result.json")
     assert code == 0 and result["status"] == "passed" and not misses(result)
 
