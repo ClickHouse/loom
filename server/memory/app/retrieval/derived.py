@@ -161,9 +161,9 @@ async def fetch_derived_aggregate(
         where.append("(" + " OR ".join(_cat_clauses) + ")")
     # Another spelling of the object term itself ("repo" for "repos") is no alias: it
     # joins the substring match instead of replacing it with an exact one.
-    own = set(entity_spellings(object_like)) if object_like else set()
     if object_canonical_expanded and len(object_canonical_expanded) > 1:
         params["objects_expanded"] = object_canonical_expanded
+        own = set(entity_spellings(object_like)) if object_like else set()
         if set(object_canonical_expanded) <= own:
             where.append(
                 "(positionCaseInsensitive(object, {obj:String}) > 0"

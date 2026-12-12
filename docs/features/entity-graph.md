@@ -206,7 +206,8 @@ spelling they were stored in: `facts.list` shows `toma` until the triple is writ
 from every spelling with edges at once and reports the first of them as `seed`; a node's `path` starts at the spelling
 its first edge is stored on (`mar` for a neighbour of `mar` reached from `Mars`). `facts.path` starts each end from all
 its spellings, and its `path` names the stored nodes. In `memory.search`, an `entity_filter` name also matches the
-other spellings of it that the namespace holds.
+other spellings of it that the namespace holds, and so do the subject and category of a computed aggregate. The
+`entity_type` that `facts.related` returns is the type of the canonical form alone.
 
 ### `facts.list`
 

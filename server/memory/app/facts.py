@@ -372,9 +372,11 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
         key=lambda x: -x.co_occur,
     )[: input.top_k]
 
-    types = await _types_of(ch, input, spellings, op="facts.related")
-    entity_type = next((types[s] for s in spellings if s in types), "")
-    return FactsRelatedOutput(entity=spellings[0], entity_type=entity_type, related=related)
+    # The type of the entity returned: another spelling can be another entity ("mar").
+    types = await _types_of(ch, input, spellings[:1], op="facts.related")
+    return FactsRelatedOutput(
+        entity=spellings[0], entity_type=types.get(spellings[0], ""), related=related
+    )
 
 
 async def _types_of(ch: Any, input: Any, entities: Collection[str], *, op: str) -> dict[str, str]:
