@@ -369,7 +369,8 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
     scip_commit = await repo.get_state(cfg.org, cfg.namespace, WATERMARK) or ""
     retry = await _retry(repo, cfg)
     uploaded, written = await _uploaded(repo, cfg, scip_commit)
-    deleted_from = ""  # the window a full run from an upload's watermark retires deletions of
+    # a full run from an upload's watermark still retires the deletions of its window
+    deleted_from = scip_commit if uploaded else ""
     if not retry and await _unnamed_module_failure(repo, cfg):
         # A module failure kept from before failed modules were retried names no module:
         # every module runs again, whether or not the branch has moved. The watermark is
@@ -384,9 +385,10 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
     elif uploaded:
         # An upload's batch moved the watermark for the modules it holds, and a module it
         # did not build can hold a change no build compiled, now or in a row the fast tier
-        # writes later: every module runs, as a first run does, so the watermark this pass
-        # writes vouches for the whole target.
-        deleted_from, scip_commit = scip_commit, ""
+        # writes later. Once a file was written after it, the branch moved past it, or a
+        # module is owed a retry, every module runs, as a first run does, so the watermark
+        # this pass writes vouches for the whole target.
+        scip_commit = ""
     shape = _delta_shape(cfg)
     # A pass of one run is held whole; one with retries holds each run apart (`_build`).
     if (not scip_commit or not retry) and await refusal_held(

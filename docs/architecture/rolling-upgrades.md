@@ -4227,9 +4227,13 @@ full stop covers it.
      tier takes no fence and stamps a row when it builds it, so a Go row it built before
      an N batch's watermark stamp, and that neither of the batch's reads saw (the read
      in the fence asks only for rows stamped since the batch first took it), reads as
-     current until its module's batch applies. A rollback leaves the marks, which read
-     stale as above. `tests/integration/test_code_scip_tier_watermark.py` checks N's
-     writes and ends; the mixed-version gate does not check this rule.
+     current until its module's batch applies. N's native pass that starts from a
+     watermark an uploaded batch wrote indexes every module once a Go row is newer than
+     the batch, the branch moved or a module is owed a retry, where N-1 runs the window
+     from the batch's commit: while N-1 runs the native passes, a file of a module the
+     batch did not build can read as current with older edges. A rollback leaves the
+     marks, which read stale as above. `tests/integration/test_code_scip_tier_watermark.py`
+     checks N's writes and ends; the mixed-version gate does not check this rule.
 
 ## What checks them
 

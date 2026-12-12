@@ -6,6 +6,7 @@ harness over those only, an unbuildable module is named, not fatal."""
 from __future__ import annotations
 
 import json
+import subprocess
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1600,12 +1601,22 @@ async def test_only_a_batch_s_watermark_reads_as_an_upload_s(
     ],
     ids=["current", "current-written", "moved"],
 )
+@pytest.mark.parametrize("unnamed_failure", [False, True], ids=["", "unnamed-failure"])
 async def test_a_native_pass_after_an_upload_s_batch_indexes_every_module(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, target: str, written: bool, runs: list[Any]
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    target: str,
+    written: bool,
+    runs: list[Any],
+    unnamed_failure: bool,
 ) -> None:
     """The batch held only the modules its producer built, so no window from its commit,
-    and no restamp, can vouch for the others."""
+    and no restamp, can vouch for the others. A module failure the upload recorded with
+    no module named runs every module too, and still retires the window's deletions."""
+    if unnamed_failure:
+        runs = [("--full", [])]
     _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w, "_unnamed_module_failure", AsyncMock(return_value=unnamed_failure))
     state = {"git_head": target, w.WATERMARK: _B}
     repo = _stateful_repo(state, details={w.WATERMARK: "batch-1"})
     repo.paths_written_after.return_value = ["a/x.go"] if written else []
@@ -1634,3 +1645,40 @@ async def test_a_native_pass_after_an_upload_s_batch_indexes_every_module(
     # the full run past the batch still retires the files the window deletes
     deletions = [c.args[3].deleted_files for c in applied.await_args_list]
     assert deletions == ([["a/gone.go"]] if target == _T else [])
+
+
+@pytest.mark.asyncio
+async def test_a_batch_commit_the_checkout_lacks_leaves_its_deletions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """As a full run after a cleared watermark leaves them: the full run still runs."""
+    applied = AsyncMock()
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(side_effect=w.BaseUnknown("gone")))
+    monkeypatch.setattr("server.code.app.index.scip_delta.apply_delta", applied)
+    await w._retire_deleted(AsyncMock(), _Cfg(), tmp_path, _B, _T)
+    applied.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_deletions_of_a_window_are_the_paths_it_deletes_or_renames_away(
+    tmp_path: Path,
+) -> None:
+    def git(*args: str) -> str:
+        out = subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True)
+        return out.stdout.decode().strip()
+
+    git("init", "-q")
+    for name in ("a/gone.go", "a/moved.go", "a/kept.go"):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(f"package a // {name}\n")
+    git("add", "-A")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "one")
+    base = git("rev-parse", "HEAD")
+    (tmp_path / "a/gone.go").unlink()
+    (tmp_path / "a/moved.go").rename(tmp_path / "a/new.go")
+    (tmp_path / "a/kept.go").write_text("package a // edited\n")
+    git("add", "-A")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "two")
+    head = git("rev-parse", "HEAD")
+    deleted = await w._changed_paths(tmp_path, base, head, deleted_only=True)
+    assert sorted(deleted) == ["a/gone.go", "a/moved.go"]
