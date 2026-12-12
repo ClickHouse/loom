@@ -194,7 +194,8 @@ operations and fields beside the loop's, so a build without one ends the run
 
 Every case accepts the flag. A case without an MCP stage, such as `two-source`, records
 `transport: "mcp"` and sends nothing to `/mcp`. With the flag the case `dispute` reads
-its dispute over MCP in three of its stages
+its dispute and searches its name over MCP in three of its stages, and its `reach`
+lists the reporter's calls of those stages
 ([A dispute](knowledge-factory-cases.md#a-dispute)).
 
 On each surface:
