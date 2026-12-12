@@ -2690,6 +2690,15 @@ class MemoryOps:
             "_ops.MemoryInspectOutput", await self._agent.call("memory.inspect", body, **options)
         )
 
+    async def instructions_plan(
+        self, body: _ops.MemoryInstructionsPlanBody | None = None, /, **options: Any
+    ) -> _ops.MemoryInstructionsPlanOutput:
+        """`memory.instructions_plan`."""
+        return cast(
+            "_ops.MemoryInstructionsPlanOutput",
+            await self._agent.call("memory.instructions_plan", body, **options),
+        )
+
     async def instructions_sync(
         self, body: _ops.MemoryInstructionsSyncBody | None = None, /, **options: Any
     ) -> _ops.MemoryInstructionsSyncOutput:
