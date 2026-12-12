@@ -94,8 +94,9 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
       const from = reembedFrom.current?.scope === scope ? reembedFrom.current.cursor : undefined;
       const r = await reembedMemories(identity, from);
       reembedFrom.current = r.next_cursor ? { scope, cursor: r.next_cursor } : null;
-      if (!r.processed && !r.next_cursor) return toast(`No memory here needs re-embedding with ${r.target_model}.`, "info");
-      const refused = r.left_out ? `; the provider refused ${r.left_out}` : "";
+      if (!r.processed && !r.left_out && !r.next_cursor)
+        return toast(`No memory here needs re-embedding with ${r.target_model}.`, "info");
+      const refused = r.left_out ? `; left out ${r.left_out} that ${r.target_model} does not take` : "";
       const rest = r.next_cursor ? "; run it again for the rest" : "";
       toast(`Re-embedded ${r.processed} with ${r.target_model}${refused}${rest}`, r.left_out ? "info" : "ok");
     });

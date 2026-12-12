@@ -156,14 +156,40 @@ def test_a_refused_text_is_found_by_halves_not_by_a_call_per_row(monkeypatch: An
     assert embedder.calls == 9  # the page, then two halves at each of four levels; 17 one by one
 
 
-def test_a_page_whose_every_text_is_refused_fails_the_call(monkeypatch: Any) -> None:
-    from server.embedding._provider import EmbedderInputTooLarge
+@pytest.mark.parametrize("kind", ["too long here", "too long at the provider"])
+def test_a_page_of_refused_texts_leaves_them_all_out_and_goes_on(
+    monkeypatch: Any, kind: str
+) -> None:
+    """What a walk meets once every other memory has a vector: only refused ones. They are
+    left out and the cursor goes on, so a later call is not stuck behind them."""
+    from tests.unit.test_code_embed_credentials import _status
     from tests.unit.test_memory_reindex_mirror import _run_with
 
-    ch = _PagingCH(_refuse(_memories(2), 0, 1))
-    with pytest.raises(EmbedderInputTooLarge):
-        _run_with(monkeypatch, ch, _RefusesOneText(), force=True)
-    assert _keys(ch) == []
+    error = None if kind == "too long here" else _status(400)
+    ch = _PagingCH(_refuse(_memories(3), 0, 1, 2))
+    out = _run_with(monkeypatch, ch, _RefusesOneText(error), force=True, limit=2)
+    assert out.processed == 0 and out.left_out == 2 and out.next_cursor and _keys(ch) == []
+
+
+class _RefusesEverything(_RefusesOneText):
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        self.calls += 1
+        raise self.error
+
+
+def test_a_provider_that_refuses_every_request_fails_the_call_after_one_probe(
+    monkeypatch: Any,
+) -> None:
+    import httpx
+
+    from tests.unit.test_code_embed_credentials import _status
+    from tests.unit.test_memory_reindex_mirror import _run_with
+
+    embedder = _RefusesEverything(_status(400))
+    ch = _PagingCH(_memories(8))
+    with pytest.raises(httpx.HTTPStatusError):
+        _run_with(monkeypatch, ch, embedder, force=True)
+    assert embedder.calls == 2 and _keys(ch) == []
 
 
 @pytest.mark.parametrize(

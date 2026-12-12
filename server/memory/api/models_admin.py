@@ -342,7 +342,8 @@ class MemoryReindexInput(BaseModel):
 class MemoryReindexOutput(BaseModel):
     # Rows re-embedded in this call.
     processed: int
-    # Rows read but left as they were: the provider refused their text.
+    # Rows read but left as they were: their text is too long for the embedding model by
+    # Loom's count, or the provider refused it with a 400, 413 or 422.
     left_out: int = 0
     # Pass as cursor to go on; null once the namespace was read to its oldest memory.
     next_cursor: str | None = None
