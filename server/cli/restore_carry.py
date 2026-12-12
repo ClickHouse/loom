@@ -198,6 +198,12 @@ _COPY_UNFINISHED = (
     "SELECT toString(id) AS erasure_id, org, scope_type, status, ({live}) AS live "
     "FROM loom.erasure_requests FINAL WHERE status != 'completed'"
 )
+# Whether an earlier apply of the record completed an erasure in the copy, its request
+# older than the live ledger or not.
+_APPLY_COMPLETED = (
+    "SELECT 1 AS hit FROM loom.erasure_requests WHERE id = {id:UUID} AND org = {org:String} "
+    "AND actor = {actor:String} AND status = 'completed' LIMIT 1"
+)
 _COMPLETED_IN_COPY = (
     "SELECT toString(id) AS erasure_id FROM loom.erasure_requests FINAL "
     "WHERE id IN {ids:Array(UUID)} AND status = 'completed'"
@@ -273,6 +279,14 @@ def _add_restore_carry_parser(sub: Any) -> None:
         "the refusals of each, and exits 3: send `erasure.request` for its user or "
         "namespace again",
     )
+    a.add_argument(
+        "--checkpoints-after-point",
+        action="store_true",
+        help="apply although the copy holds checkpoints of carried erasures later than the "
+        "point, which a store that is not a restored copy, or a point earlier than the "
+        "backup's start, shows too: a backup that copied the erasure ledger after a saga's "
+        "later steps. Each runs again from the steps done before the point",
+    )
     add_apply_flags(a, writes="issue the removals again")
     a.set_defaults(func=_cmd_apply)
 
@@ -328,6 +342,7 @@ def _cmd_apply(args: argparse.Namespace) -> int:
             ch=ch,
             other_deployment=args.other_deployment,
             past_window=args.past_erasure_window,
+            checkpoints_after_point=args.checkpoints_after_point,
         )
 
     return run_connected(_go, org_free=_apply_org_free(args))
@@ -645,6 +660,7 @@ async def apply_record(
     ch: Any,
     other_deployment: bool = False,
     past_window: bool = False,
+    checkpoints_after_point: bool = False,
 ) -> int:
     """The apply's body; returns its exit code."""
     from server.core.ch import sequential_reads
@@ -664,10 +680,10 @@ async def apply_record(
             return 2
         exported = _instant(header, "exported_at", "")
         run = _Apply(ch, apply, point, f"{ACTOR}/{header['exported_at']}", exported, _since(point))
-        return await _apply_run(path, run)
+        return await _apply_run(path, run, checkpoints_after_point)
 
 
-async def _apply_run(path: Path, run: _Apply) -> int:
+async def _apply_run(path: Path, run: _Apply, checkpoints_after_point: bool) -> int:
     """`apply_record` once nothing refuses it."""
     if run.apply:
         from server.code.app.index import repo_registry
@@ -680,7 +696,16 @@ async def _apply_run(path: Path, run: _Apply) -> int:
             )
             return 2
     uncarried = _uncarried_erasures(path, run)
-    await _ledger_notes(path, run)
+    if (later := await _ledger_notes(path, run)) and run.apply and not checkpoints_after_point:
+        # Run again, an erasure would delete what its user wrote after it.
+        print(
+            f"loom restore-carry: refused: the copy holds checkpoints of {later} carried "
+            "erasures later than the point. Check --point against the backup's own record "
+            "and that this store is a restored copy; when the backup copied the erasure "
+            "ledger after a saga's later steps, pass --checkpoints-after-point",
+            file=sys.stderr,
+        )
+        return 2
     if failed := await _steps(path, run):
         print(f"loom restore-carry: {failed} entries failed; run again", file=sys.stderr)
         return 1
@@ -813,12 +838,12 @@ def margin() -> timedelta:
     return timedelta(seconds=2 * write_limit_s())
 
 
-async def _ledger_notes(path: Path, run: _Apply) -> None:
+async def _ledger_notes(path: Path, run: _Apply) -> int:
     """Name each erasure the copy holds unfinished, however old, that the record does
     not carry (a carried delete in its scope waits for one that will run, as every memory
     write there does), and each carried erasure the copy holds a checkpoint of later than
-    the point: the point is earlier than the backup's start, or the backup ran while the
-    saga did."""
+    the point: the point is earlier than the backup's start, the backup ran while the saga
+    did, or this store is not a restored copy. Returns how many of those."""
     from server.core.ch_params import chunks
     from server.erasure.store.ledger import LIVE_LEDGER
 
@@ -830,6 +855,7 @@ async def _ledger_notes(path: Path, run: _Apply) -> None:
                 f"{row['scope_type']}, {row['status']}), which the record does not carry: "
                 f"a carried delete in its scope fails while it runs; {_to_finish(row)}"
             )
+    later = 0
     for part in chunks(sorted(carried)):
         for row in await run.ch.query_all(
             _LATER_CHECKPOINTS,
@@ -839,13 +865,16 @@ async def _ledger_notes(path: Path, run: _Apply) -> None:
                 "actor": run.actor,
             },
         ):
+            later += 1
             print(
                 f"  the copy holds a checkpoint of erasure {row['erasure_id']} at "
                 f"{as_aware_utc(row['at']).isoformat()}, "
                 "after the point: the backup started later, ran while the saga did, or this "
-                "store is not a restored copy; --apply runs the erasure again from the steps "
-                "done before the point"
+                "store is not a restored copy; --apply refuses unless "
+                "--checkpoints-after-point, which runs the erasure again from the steps done "
+                "before the point"
             )
+    return later
 
 
 def _to_finish(row: dict[str, Any]) -> str:
@@ -1205,6 +1234,10 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     trusted = await trusted_row(org, erasure_id, before=run.point, actor=run.actor, ch=run.ch)
     if trusted is not None and trusted["status"] == "completed":
         return "skipped: completed in the copy"
+    # The live ledger leaves out a request older than its window, an apply's rows too.
+    applied = {"id": erasure_id, "org": org, "actor": run.actor}
+    if await run.ch.query_one(_APPLY_COMPLETED, params=applied):
+        return "skipped: completed in the copy by an earlier apply"
     done = set(trusted["done"]) if trusted is not None else set()
     if not run.apply:
         return f"{WOULD} ({len(done)} steps done in the copy)" if done else WOULD

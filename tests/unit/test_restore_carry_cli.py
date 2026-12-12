@@ -540,7 +540,9 @@ def test_an_earlier_entry_is_checked_against_the_copy_and_shown_only_when_issued
     redaction for its mutations), so every entry but an erasure is read against the copy
     whatever its time; an earlier one the copy holds is counted, not listed."""
     held = [{"erasure_id": _erasure(BEFORE)["id"]}]
-    copy = _Copy(monkeypatch, _copy(RecordingCH().on("AND status = 'completed'", held)))
+    copy = _Copy(
+        monkeypatch, _copy(RecordingCH().on("IN {ids:Array(UUID)} AND status = 'completed'", held))
+    )
     copy.heads = {"k0": _head(12), "k2": _head(1)}
     copy.held = {
         ("identity", "n", "u1", k, str(u), d) for k, u, d in _refusal(BEFORE)["fingerprints"]
@@ -561,7 +563,9 @@ def test_an_erasure_within_the_write_bound_before_the_point_runs_again(
     """An erasure stamps its completion before its ledger row lands: one stamped within
     the bound before the point is checked against the copy, an earlier one is in it."""
     first, second = "00000000-0000-0000-0000-0000000000e1", "00000000-0000-0000-0000-0000000000e2"
-    completed = RecordingCH().on("AND status = 'completed'", [{"erasure_id": second}])
+    completed = RecordingCH().on(
+        "IN {ids:Array(UUID)} AND status = 'completed'", [{"erasure_id": second}]
+    )
     copy = _Copy(monkeypatch, _copy(completed))
     bound = restore_carry.margin()
     assert bound == timedelta(seconds=2 * 60)  # the default write limit
@@ -663,7 +667,7 @@ def test_held_rows_are_skipped_and_a_partly_held_refusal_writes_the_rest(
 ) -> None:
     ch = RecordingCH()
     ch.on("FROM loom.blacklist WHERE pattern_id", [{"pid": _pattern(AFTER)["pattern_id"]}])
-    ch.on("FROM loom.erasure_requests WHERE id = {id:UUID}", [_ledger("completed", [])])
+    ch.on("AND (last_checkpoint_at < {before:DateTime}", [_ledger("completed", [])])
     ch.on("FROM loom.namespace_grants FINAL", _grants(NOW, NOW))
     copy = _Copy(monkeypatch, _copy(ch))
     copy.held = {("identity", "n", "u1", "value", "0", "a" * 64)}
@@ -723,7 +727,7 @@ def test_an_erasure_trusts_only_the_copys_checkpoints_from_before_the_point(
     )
     copy = _Copy(
         monkeypatch,
-        _copy(RecordingCH().on("FROM loom.erasure_requests WHERE id = {id:UUID}", [ledger])),
+        _copy(RecordingCH().on("AND (last_checkpoint_at < {before:DateTime}", [ledger])),
     )
     path = _record(tmp_path, _erasure(AFTER))
     assert _run(path, apply=False, ch=copy.ch) == 0
@@ -731,8 +735,7 @@ def test_an_erasure_trusts_only_the_copys_checkpoints_from_before_the_point(
     assert _run(path, apply=True, ch=copy.ch) == 0
     ((_, kwargs),) = copy.issued
     assert kwargs["previously_completed"] == {"memory.tombstone"} | restore_carry._not_restored()
-    (read, *_) = copy.ch.statements("FROM loom.erasure_requests WHERE id = {id:UUID}")
-    assert "last_checkpoint_at < {before:DateTime}" in read.sql
+    (read, *_) = copy.ch.statements("AND (last_checkpoint_at < {before:DateTime}")
     assert read.params["before"] == POINT
     assert read.params["actor"] == f"process:cli:restore-carry/{_iso(NOW)}"
 
@@ -1120,7 +1123,8 @@ def test_a_copy_of_another_deployment_is_applied_only_when_asked(
 def test_a_carried_erasure_with_a_later_checkpoint_in_the_copy_is_named(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The point is earlier than the backup's start, or the backup ran with the saga."""
+    """The point is earlier than the backup's start, the backup ran with the saga, or the
+    store is not a restored copy."""
     later = (POINT + timedelta(minutes=3)).replace(tzinfo=None)
     entry = _erasure(AFTER)
     ch = RecordingCH().on("max(last_checkpoint_at)", [{"erasure_id": entry["id"], "at": later}])
@@ -1128,11 +1132,41 @@ def test_a_carried_erasure_with_a_later_checkpoint_in_the_copy_is_named(
     assert _run(_record(tmp_path, entry), apply=False, ch=copy.ch) == 0
     out = capsys.readouterr().out
     assert f"checkpoint of erasure {entry['id']} at {_iso(POINT + timedelta(minutes=3))}" in out
-    (read,) = copy.ch.statements("max(last_checkpoint_at)")
+    (read, *_) = copy.ch.statements("max(last_checkpoint_at)")
     assert read.params["ids"] == [entry["id"]] and read.params["point"] == POINT.replace(
         tzinfo=None
     )
     assert read.params["actor"] == f"process:cli:restore-carry/{_iso(NOW)}"
+    # Run again, the erasure would delete what its user wrote after it: the apply refuses
+    # unless the backup is said to have copied the ledger after the saga's later steps.
+    assert _run(_record(tmp_path, entry), apply=True, ch=copy.ch) == 2
+    assert "pass --checkpoints-after-point" in capsys.readouterr().err
+    assert copy.issued == []
+    rc = asyncio.run(
+        restore_carry.apply_record(
+            _record(tmp_path, entry), POINT, apply=True, ch=copy.ch, checkpoints_after_point=True
+        )
+    )
+    assert rc == 0 and copy.names() == ["erasure"]
+
+
+def test_an_erasure_an_earlier_apply_completed_is_skipped_past_the_live_ledger(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The live ledger leaves out a request older than its window, the rows an earlier
+    apply wrote for it too: its own completed row is read whatever the request's age."""
+    ch = RecordingCH().on("AND actor = {actor:String} AND status = 'completed'", [{"hit": 1}])
+    copy = _Copy(monkeypatch, _copy(ch))
+    entry = _erasure(AFTER)
+    assert _run(_record(tmp_path, entry), apply=True, ch=copy.ch) == 0
+    assert copy.issued == []
+    assert ": skipped: completed in the copy by an earlier apply" in capsys.readouterr().out
+    (read,) = copy.ch.statements("AND actor = {actor:String} AND status = 'completed'")
+    assert read.params == {
+        "id": entry["id"],
+        "org": "o",
+        "actor": f"process:cli:restore-carry/{_iso(NOW)}",
+    }
 
 
 def test_a_batch_of_deletes_reads_the_copy_once_under_sequential_reads(
@@ -1209,7 +1243,9 @@ def test_a_point_later_than_the_backup_is_refused_when_the_copy_lacks_an_erasure
     """An erasure that completed well before the point is in a copy of a backup that
     started at it; one the copy holds no completed row of means the backup started
     earlier, and skipped it would serve its scope again."""
-    copy = _Copy(monkeypatch, _copy(RecordingCH().on("AND status = 'completed'", [])))
+    copy = _Copy(
+        monkeypatch, _copy(RecordingCH().on("IN {ids:Array(UUID)} AND status = 'completed'", []))
+    )
     entry = _erasure(BEFORE)
     assert _run(_record(tmp_path, entry), apply=True, ch=copy.ch) == 2
     err = capsys.readouterr().err
@@ -1319,10 +1355,12 @@ def test_a_point_past_the_erasure_window_names_the_erasures_it_cannot_carry(
 def test_a_skipped_erasure_the_ledger_ttl_may_have_dropped_is_not_required(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    copy = _Copy(monkeypatch, _copy(RecordingCH().on("AND status = 'completed'", [])))
+    copy = _Copy(
+        monkeypatch, _copy(RecordingCH().on("IN {ids:Array(UUID)} AND status = 'completed'", []))
+    )
     entry = _erasure(BEFORE) | {"requested_at": _iso(NOW - timedelta(days=89, hours=1))}
     assert _run(_record(tmp_path, entry), apply=True, ch=copy.ch) == 0
-    assert copy.ch.statements("AND status = 'completed'") == []
+    assert copy.ch.statements("IN {ids:Array(UUID)} AND status = 'completed'") == []
 
 
 def test_a_dry_run_of_more_than_one_batch_remembers_what_it_would_tombstone(

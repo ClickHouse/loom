@@ -17412,6 +17412,7 @@
             "point",
             "other_deployment",
             "past_erasure_window",
+            "checkpoints_after_point",
             "dry_run",
             "dry_run"
            ]
@@ -17501,6 +17502,21 @@
            "type": null,
            "required": false,
            "help": "apply although the point is older than the erasures the record holds (its export less the ledger's 89 days): every other kind is carried, and an erasure requested before then is not. The apply names the line of the record that holds the refusals of each, and exits 3: send `erasure.request` for its user or namespace again",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--checkpoints-after-point"
+           ],
+           "dest": "checkpoints_after_point",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "apply although the copy holds checkpoints of carried erasures later than the point, which a store that is not a restored copy, or a point earlier than the backup's start, shows too: a backup that copied the erasure ledger after a saga's later steps. Each runs again from the steps done before the point",
            "metavar": null
           },
           {

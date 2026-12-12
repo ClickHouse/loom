@@ -571,10 +571,16 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   lists only the operations since the server last started).
   `SELECT formatDateTime(start_time, '%FT%TZ', 'UTC') FROM system.backup_log WHERE id = '<backup id>' AND status = 'BACKUP_CREATED'`
   prints it in UTC: the column reads in the server's time zone, with no offset. The dry
-  run names a carried erasure whose checkpoint in the copy is later than the point. The
-  apply refuses a file of another deployment, one cut off or unread, a point later than
-  the export, and a run while a worker reported a pass within two lease terms (a minute
-  by default). A point older than the erasures the file holds is refused too;
+  run names a carried erasure whose checkpoint in the copy is later than the point, and
+  `--apply` refuses then: a store that is not a restored copy, or a point earlier than the
+  backup's start, shows one, and run again the erasure would delete what its user wrote
+  after it. Pass `--checkpoints-after-point` only when the backup copied the erasure
+  ledger after a saga's later steps: each runs again from the steps done before the
+  point. The dry run does not run the erasures, so it lists an entry a carried erasure
+  removes as it would issue it; the apply runs the erasures first and skips it. The apply
+  refuses a file of another deployment, one cut off or unread, a point later than the
+  export, and a run while a worker reported a pass within two lease terms (a minute by
+  default). A point older than the erasures the file holds is refused too;
   `--past-erasure-window` carries every other kind. The apply names each erasure whose
   refusals the file holds from the point on and which it does not carry, one requested
   before the file's window, by the line of the file that holds its user or namespace: its
@@ -869,10 +875,12 @@ removed since. The restore ends both before any client reaches it:
    loom bot list
    ```
 
-   The record holds no memory value, but it holds digests of the deleted and redacted
-   values and, in clear, keys, user ids, erasure scopes, blacklist patterns, grant
-   subjects, actors and reasons ([above](#a-backup-from-before-a-delete)). When the
-   current directory is lost, nothing records what was removed since the backup.
+   Just after a stop the export refuses while a worker's last pass is within two lease
+   terms (a minute by default): run it again. The record holds no memory value, but it
+   holds digests of the deleted and redacted values and, in clear, keys, user ids,
+   erasure scopes, blacklist patterns, grant subjects, actors and reasons
+   ([above](#a-backup-from-before-a-delete)). When the current directory is lost, nothing
+   records what was removed since the backup.
 
 2. Move the directory aside, copy the backup to its path with `cp -a`, and put its
    settings back.
