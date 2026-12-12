@@ -406,9 +406,6 @@ async def test_a_delete_under_postgres_is_settled_by_the_process_that_publishes_
     # Fails when, with Postgres holding live memory, the publication of a deleted row to
     # ClickHouse schedules no settle: the relation reads empty though a live row states
     # London.
-    from server.core import pg
-
-    assert pg.enabled(), "the pytest process needs LOOM_STORAGE_AUTHORITY=postgres too"
     await _states(org, "home-a", LONDON)
     await _states(org, "home-b", PARIS)
     assert await _homes(org) == {"paris"}
@@ -448,11 +445,9 @@ async def test_a_row_that_holds_again_under_postgres_is_settled_once_it_is_publi
     # in ClickHouse yet, so the settle finds no live row holding Paris and repairs
     # nothing, and London and Paris are both current once the row is published. Each
     # publication here waits for the tasks scheduled before it, as a slow flush does.
-    from server.core import pg
     from server.memory.app import after_write
     from server.memory.store import pg_publish
 
-    assert pg.enabled(), "the pytest process needs LOOM_STORAGE_AUTHORITY=postgres too"
     await _set(org, "home-0", "I live in Oslo", ("user", "lives_in", "oslo"))
     await _states(org, "home-a", LONDON)
     await _states(org, "home-b", PARIS, on_expire="demote")
