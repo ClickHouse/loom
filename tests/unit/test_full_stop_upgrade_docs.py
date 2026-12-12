@@ -85,16 +85,18 @@ def test_the_pin_is_what_each_1_4_chart_renders(tag: str, tmp_path: Path) -> Non
 def test_the_rollback_stops_and_step_6_resumes_what_the_chart_renders() -> None:
     rendered = objects(render(*sets(*EVERYTHING)))
     pods = pod_components(list(rendered.values()))
-    found, components = named(commands("\n2. Pause the jobs and keep the new image", "\n3. "))
+    block = commands("\n2. Pause the jobs and keep the new image", "\n3. ")
+    found, components = named(block)
     assert found == {"Deployment/loom", "StatefulSet/loom-workers"}
-    assert components == {pods["StatefulSet/loom-workers"]}
-    assert pods["Deployment/loom"] == "web"
+    # Its last command lists what is left of the web, workers and export pods.
+    stopped = ["Deployment/loom", "StatefulSet/loom-workers", "CronJob/loom-analytics-export"]
+    assert components == {pods[name] for name in stopped}
     # A scale-down would delete the workers' claims, so rollback step 2 orphans the StatefulSet.
     workers = rendered["StatefulSet/loom-workers"]["spec"]
     assert workers["persistentVolumeClaimRetentionPolicy"]["whenScaled"] == "Delete"
+    assert "delete statefulset loom-workers --cascade=orphan" in block
     # Step 6 resumes the export by hand, since an upgrade leaves `suspend` as it is, and
     # exports again the days a stop past this deadline skipped.
     cronjob = rendered["CronJob/loom-analytics-export"]["spec"]
-    assert pods["CronJob/loom-analytics-export"] == "analytics-export"
     assert "suspend" not in cronjob
     assert cronjob["startingDeadlineSeconds"] == 3600

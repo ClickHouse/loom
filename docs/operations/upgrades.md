@@ -834,23 +834,28 @@ schema do not hold across it. To roll back:
    then stop every process of the new build as its step 3 does, except on Helm and the pair:
    - **Helm**: the new chart runs the workers as a StatefulSet. Scale the web Deployment to
      zero, delete the StatefulSet without its pods and claims, then its pods, and stop the
-     analytics export as step 3 of the full stop does. A scale-down of the StatefulSet would
-     delete the claims, which the StatefulSet of the new build's next start adopts with
-     their mirrors ([the workers' claims](./kubernetes.md#the-workers-claims)).
+     analytics export as step 3 of the full stop does. Orphaning keeps the claims, so the
+     new build's next start finds its mirrors; a scale-down would delete them
+     ([the workers' claims](./kubernetes.md#the-workers-claims)). Rollback step 4 keeps them
+     or frees their disks.
 
      ```bash
      kubectl -n loom scale deploy/loom --replicas=0
      # With workers.enabled:
      kubectl -n loom delete statefulset loom-workers --cascade=orphan
      kubectl -n loom delete pod -l app.kubernetes.io/instance=loom,app.kubernetes.io/component=workers
+     kubectl -n loom get pods -l 'app.kubernetes.io/instance=loom,app.kubernetes.io/component in (web,workers,analytics-export)'
      ```
+
+     The last command lists no pod once every one has exited, within
+     `terminationGracePeriodSeconds` (95 s by default); start rollback step 3 only then.
 
    - **The zero-downtime pair**: stop only the new colour's web and workers containers
      (`docker stop -t 75 loom-<new colour> loom-<new colour>-workers`) and leave
      `loom-proxy` running: `./redeploy.sh --rollback` reloads it.
-3. With every process stopped, and with sign-in on, record with the new build the token
-   revocations, the signing keys and the bots: `loom revoke-token --list --json`,
-   `loom signing-key list` and `loom bot list`
+3. With every process stopped, as the checks of step 4 of the full stop confirm, and with
+   sign-in on, record with the new build the token revocations, the signing keys and the
+   bots: `loom revoke-token --list --json`, `loom signing-key list` and `loom bot list`
    ([after a restore](./backup-and-recovery.md#connected-account-authority-after-a-restore)),
    and keep the output until the server below has issued them again. Restore the backups of
    step 5 of the full stop. Run every command after that with the old build:
@@ -953,10 +958,14 @@ schema do not hold across it. To roll back:
 4. Start the old build. On Helm, run the `helm upgrade` of rollback step 3 again without its
    three `--set` overrides, then resume the analytics export and export again the days it
    skipped, as step 6 of the full stop does. The old chart's workers keep their cache on pod
-   storage, so the new build's workers claims stay, unused, until a later upgrade's
-   StatefulSet adopts them; to free their disks (`workers.claim.size` each), delete them:
+   storage, so the claims that rollback step 2 kept stay unused until a later upgrade's
+   StatefulSet adopts them. To free their disks (`workers.claim.size` each), delete them:
    `kubectl -n loom delete pvc -l app.kubernetes.io/instance=loom,app.kubernetes.io/component=workers`.
-   On the installer, put back the `.env` lines rollback step 3 changed and run
+   That frees the disks only on a StorageClass with `reclaimPolicy: Delete`. With `Retain`,
+   the released volumes keep the mirrors and the transfer scratch, which nothing sweeps,
+   until they and their disks are deleted too
+   ([the workers' claims](./kubernetes.md#the-workers-claims)). On the installer, put back
+   the `.env` lines rollback step 3 changed and run
    `docker compose --project-directory "$dir" up -d`. On the pair,
    `./redeploy.sh --rollback` starts the stopped old colour. Once it serves, reopen each
    cell that rollback step 3 closed (`loom cell limit --cell <cell> --open`, on Helm in a
