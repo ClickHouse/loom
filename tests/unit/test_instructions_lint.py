@@ -168,6 +168,7 @@ def test_select_targets_adds_glob_matches_to_instruction_files() -> None:
 # --- the copies `loom instructions sync` generated
 
 RULES = "# Rules\n\nRead src/Core/Settings.cpp, not src/Gone/away.cpp."
+CLEAN = "# Rules\n\nRead src/Core/Settings.cpp."  # no stale reference: only drift fails
 CONFIG = '# Written by loom instructions sync.\nclients = ["copilot", "gemini"]\n'
 COPILOT = ".github/copilot-instructions.md"
 CURSOR = ".cursor/rules/loom-sync.mdc"
@@ -263,6 +264,46 @@ def test_drift_is_reported_per_file_with_its_message(tmp_path: Path) -> None:
     assert [f.path for f in only.files] == [COPILOT] and only.drift_count == 1
 
 
+@pytest.mark.parametrize(
+    ("files", "path", "message"),
+    [
+        (
+            {".loom/instructions.toml": 'clients = "copilot"\n'},
+            ".loom/instructions.toml",
+            ".loom/instructions.toml: source is not a string or clients is not a list; fix "
+            "it, or name the clients again: loom instructions sync --client <clients> --apply",
+        ),
+        (
+            {"AGENTS.md": f"{CLEAN}\n\n{SETUP}\n\n{SETUP}\n"},
+            "AGENTS.md",
+            "AGENTS.md holds 2 Loom setup blocks; delete all but one",
+        ),
+        (
+            {
+                CURSOR: "---\nalwaysApply: true\n---\n\nTheirs.\n",
+                ".loom/instructions.toml": 'clients = ["copilot", "cursor", "gemini"]\n',
+            },
+            CURSOR,
+            sync.FOREIGN_MDC,
+        ),
+    ],
+    ids=["config-does-not-parse", "source-refused", "foreign-cursor-file"],
+)
+def test_a_file_the_command_refuses_is_drift_on_that_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    files: dict[str, str],
+    path: str,
+    message: str,
+) -> None:
+    copies = {"AGENTS.md": f"{CLEAN}\n", COPILOT: _copy(CLEAN), "GEMINI.md": _copy(CLEAN)}
+    cfg = _repo(tmp_path, **{**copies, **files})
+    report = asyncio.run(lint_repo(cfg))
+    kind = "foreign" if path == CURSOR else "malformed"
+    assert (_drift(report), report.stale_count) == ({path: [(kind, message)]}, 0)
+    assert _lint_exit(monkeypatch, cfg, fail_on_stale=True) == 1
+
+
 def test_a_configured_target_missing_from_the_tree_is_drift(tmp_path: Path) -> None:
     config = 'clients = ["copilot", "cursor"]\n'
     cfg = _repo(tmp_path, **{COPILOT: _copy(), ".loom/instructions.toml": config})
@@ -281,6 +322,42 @@ def test_refs_inside_a_generated_block_are_not_linted_twice(tmp_path: Path) -> N
     assert [(f.ref.value, f.ref.line) for f in stale] == [("src/Gone/later.cpp", 11)]
     assert files[COPILOT].tokens == len(copy) // 4
     assert (files["GEMINI.md"].refs, files["GEMINI.md"].stale) == (0, [])
+
+
+def test_a_copy_reports_its_references_when_the_run_does_not_lint_its_source(
+    tmp_path: Path,
+) -> None:
+    rules = "docs/rules.md"
+    config = f'source = "{rules}"\nclients = ["copilot"]\n'
+    copy = f"{sync.block_text(rules, RULES)}\n"
+    files = {rules: f"{RULES}\n", COPILOT: copy, ".loom/instructions.toml": config}
+    cfg = _repo(tmp_path, **files)
+
+    def stale(**kwargs: Any) -> dict[str, list[str]]:
+        report = asyncio.run(lint_repo(cfg, **kwargs))
+        assert report.drift_count == 0
+        return {f.path: [x.ref.value for x in f.stale] for f in report.files if f.stale}
+
+    # AGENTS.md still holds RULES, and is no source here.
+    assert stale() == {"AGENTS.md": ["src/Gone/away.cpp"], COPILOT: ["src/Gone/away.cpp"]}
+    assert stale(globs=["docs/*.md"]) == {
+        "AGENTS.md": ["src/Gone/away.cpp"],
+        rules: ["src/Gone/away.cpp"],
+    }
+    assert stale(files=[COPILOT]) == {COPILOT: ["src/Gone/away.cpp"]}
+
+
+def test_a_symbolic_link_is_no_file_to_the_copies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Claude Code reads AGENTS.md through the link; the command reads no link, so it
+    # finds no CLAUDE.md holding text and writes no copy.
+    (tmp_path / "w/.claude").mkdir(parents=True)
+    (tmp_path / "w/.claude/CLAUDE.md").symlink_to("../AGENTS.md")
+    config = 'clients = ["claude-code"]\n'
+    cfg = _repo(tmp_path, **{"AGENTS.md": f"{CLEAN}\n", ".loom/instructions.toml": config})
+    assert asyncio.run(lint_repo(cfg)).drift_count == 0
+    assert _lint_exit(monkeypatch, cfg, fail_on_stale=True) == 0
 
 
 def test_to_dict_and_render_report_carry_drift() -> None:
@@ -306,9 +383,7 @@ def test_fail_on_stale_exits_1_on_drift(
     fail_on_stale: bool,
     code: int,
 ) -> None:
-    # No stale reference anywhere: only the drifted copy can fail the run.
-    clean = "# Rules\n\nRead src/Core/Settings.cpp."
-    files = {"AGENTS.md": f"{clean}\n", COPILOT: _copy(clean), "GEMINI.md": _copy("Older.")}
+    files = {"AGENTS.md": f"{CLEAN}\n", COPILOT: _copy(CLEAN), "GEMINI.md": _copy("Older.")}
     cfg = _repo(tmp_path, **files)
     assert _lint_exit(monkeypatch, cfg, fail_on_stale=fail_on_stale) == code
     assert "    - drift stale: stale (AGENTS.md changed since" in capsys.readouterr().out

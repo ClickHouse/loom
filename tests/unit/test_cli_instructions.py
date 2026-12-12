@@ -210,6 +210,35 @@ def test_config_is_saved_on_apply_and_read_by_check(
     }
 
 
+def test_a_saved_file_that_does_not_parse_is_written_again_when_the_clients_are_named(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _write(repo, ".loom/instructions.toml", 'clients = "copilot"\n')
+    assert _sync(capsys, "--apply")[0] == 2
+    code, out, err = _sync(capsys, "--client", "copilot", "--apply")
+    assert (code, err) == (0, "")
+    assert out.splitlines()[-1] == (
+        ".loom/instructions.toml: saved (source AGENTS.md; clients copilot)"
+    )
+    assert config.read_text().endswith('\nsource = "AGENTS.md"\nclients = ["copilot"]\n')
+    assert (repo / COPILOT).read_text() == f"{BLOCK}\n"
+    assert _sync(capsys, "--check")[0] == 0
+
+
+def test_a_source_named_outside_ascii_survives_the_saved_file(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = "docs/r\u00e8gles-\U0001f600.md"
+    _write(repo, source, f"{RULES}\n")
+    assert _sync(capsys, "--source", source, "--client", "copilot", "--apply")[0] == 0
+    assert f'source = "{source}"' in (repo / ".loom/instructions.toml").read_text()
+    assert _sync(capsys, "--check") == (
+        0,
+        f"instruction copies match {source} (sha256:{DIGEST})\n",
+        "",
+    )
+
+
 def test_a_dropped_client_loses_its_block_and_the_mdc_is_deleted(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -318,6 +347,25 @@ def test_gemini_settings_naming_the_source_skip_gemini(
         assert (repo / "GEMINI.md").read_text() == f"{BLOCK}\n"
 
 
+@pytest.mark.parametrize(
+    "unreadable",
+    [".gemini/settings.json/", ".gemini", "GEMINI.md/", ".claude/CLAUDE.md/"],
+    ids=["settings-is-a-folder", "gemini-is-a-file", "other-target-is-a-folder", "claude-md"],
+)
+def test_a_file_the_run_only_reads_never_blocks_it(
+    repo: Path, capsys: pytest.CaptureFixture[str], unreadable: str
+) -> None:
+    if unreadable.endswith("/"):
+        (repo / unreadable).mkdir(parents=True)
+    else:
+        _write(repo, unreadable, "a file where a folder is read\n")
+    assert _sync(capsys, "--client", "copilot", "--apply")[:2] == (
+        0,
+        f"{COPILOT}: wrote the generated block (AGENTS.md, sha256:{DIGEST})\n"
+        ".loom/instructions.toml: saved (source AGENTS.md; clients copilot)\n",
+    )
+
+
 def test_a_redundant_block_is_reported_and_removed(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -348,7 +396,7 @@ def test_an_agents_md_only_repo_gets_no_claude_md(
     assert code == 0
     assert out.splitlines()[0] == (
         "CLAUDE.md: skipped, Claude Code reads AGENTS.md where no CLAUDE.md holds text, and a "
-        "CLAUDE.md copy would stop it reading AGENTS.md"
+        "CLAUDE.md copy would stop it reading AGENTS.md and Loom's setup block in it"
     )
     assert (repo / "CLAUDE.md").exists() == (claude is not None)
     if claude is not None:
@@ -445,6 +493,25 @@ def test_a_rewrapped_copy_is_not_drift(repo: Path, capsys: pytest.CaptureFixture
     assert path.read_text() == rewrapped
 
 
+def test_a_whitespace_change_in_a_code_block_reaches_the_copies(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fenced = "- CI runs:\n\n  ```yaml\n  ci:\n    steps: 2\n  ```"
+    _write(repo, "AGENTS.md", f"{RULES}\n{fenced}\n")
+    _sync(capsys, "--client", "copilot", "--apply")
+    path = repo / COPILOT
+    # A formatter that re-indents the whole block, or ends its lines with CRLF, changes
+    # no line of the code.
+    path.write_text(path.read_text().replace("\n  ", "\n    ").replace("\n", "\r\n"))
+    assert _sync(capsys, "--check")[0] == 0
+    _write(repo, "AGENTS.md", f"{RULES}\n{fenced.replace('    steps', '  steps')}\n")
+    code, out, _ = _sync(capsys, "--check")
+    assert code == 1
+    assert out.startswith(f"{COPILOT}: stale (AGENTS.md changed since sha256:")
+    assert _sync(capsys, "--apply")[0] == 0
+    assert b"\r\n  ci:\r\n  steps: 2\r\n" in path.read_bytes()
+
+
 def test_a_crlf_cursor_file_is_up_to_date(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _write(repo, CURSOR, CURSOR_FILE.replace("\n", "\r\n"))
     _write(repo, ".loom/instructions.toml", 'clients = ["cursor"]\n')
@@ -529,8 +596,7 @@ def _symlink(root: Path) -> None:
         (
             lambda r: _write(r, CURSOR, "---\nalwaysApply: true\n---\n\nTheirs.\n"),
             ["--client", "copilot,cursor"],
-            f"{CURSOR} exists and was not written by loom instructions sync; move it or leave "
-            "cursor out",
+            f"{CURSOR}: a file loom instructions sync did not write. Move it, or leave cursor out",
         ),
         (
             None,
@@ -542,7 +608,14 @@ def _symlink(root: Path) -> None:
             None,
             ["--source", "../AGENTS.md", "--client", "copilot"],
             'the source "../AGENTS.md" must be a file inside the repository, written with "/" '
-            'and without "..", spaces or parentheses',
+            'and without "..", spaces, parentheses or control characters',
+        ),
+        (
+            # TOML holds no raw U+007F, so the saved file could not be read back.
+            lambda r: _write(r, "a\x7f.md", "Rules.\n"),
+            ["--source", "a\x7f.md", "--client", "copilot"],
+            'the source "a\x7f.md" must be a file inside the repository, written with "/" '
+            'and without "..", spaces, parentheses or control characters',
         ),
         (
             lambda r: (r / "AGENTS.md").unlink(),
@@ -577,6 +650,7 @@ def _symlink(root: Path) -> None:
         "foreign-mdc",
         "codex",
         "source-outside",
+        "source-control-character",
         "source-missing",
         "nothing-configured",
         "bad-config",
@@ -628,6 +702,17 @@ def test_check_finds_a_stale_copy_after_the_source_changes(
     assert out.splitlines()[:2] == [f"{COPILOT}: {stale}", f"GEMINI.md: {stale}"]
     assert _sync(capsys, "--apply")[0] == 0
     assert _sync(capsys, "--check")[0] == 0
+
+
+def test_check_names_a_cursor_file_sync_did_not_write_as_apply_refuses_it(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write(repo, CURSOR, "---\nalwaysApply: true\n---\n\nTheirs.\n")
+    _write(repo, ".loom/instructions.toml", 'clients = ["cursor"]\n')
+    line = f"{CURSOR}: {sync.FOREIGN_MDC}"
+    code, out, _ = _sync(capsys, "--check")
+    assert (code, out.splitlines()[0]) == (1, line)
+    assert _sync(capsys, "--apply") == (2, "", f"loom instructions: {line}\n")
 
 
 def test_check_without_config_passes_unless_a_block_is_orphaned(

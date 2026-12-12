@@ -13,8 +13,8 @@ heuristic re-reading of the repo. Pure functions here take text and a tree;
 A copy `loom instructions sync` generated is checked against its source at the same
 head (`instruction_sync`): a hand edit, a source changed since, a client the
 repository's `.loom/instructions.toml` no longer names. Its references are the
-source's, so only the source reports them. A file that only quotes the markers holds
-no copy.
+source's, so where the run lints the source only the source reports them. A file that
+only quotes the markers holds no copy.
 """
 
 from __future__ import annotations
@@ -305,10 +305,14 @@ async def lint_repo(
     from server.code.app.index import gitrepo
 
     head = await gitrepo.head_sha(cfg.git_dir, cfg.git_branch)
-    tree = set(await gitrepo.ls_tree(cfg.git_dir, head))
+    modes = await gitrepo.ls_tree_modes(cfg.git_dir, head)
+    tree = set(modes)
+    # The command reads no symbolic link, so a link holds no copy and decides nothing.
+    regular = {path for path, mode in modes.items() if mode != gitrepo.LINK_MODE}
     targets = files if files else select_targets(tree, globs)
+    linting = set(targets)
     reports: list[FileReport] = []
-    texts: dict[str, str] = {}
+    texts: dict[str, str] = {}  # the instruction files read: only they hold a copy
     for path in targets:
         try:
             raw = await gitrepo.show_file(
@@ -332,10 +336,13 @@ async def lint_repo(
                 )
             )
             continue
-        text = texts[path] = _decoded(raw)
-        # A generated copy's references are its source's, reported there once.
+        text = _decoded(raw)
+        if is_instruction_file(path) and path in regular:
+            texts[path] = text
+        # A generated copy's references are its source's: reported there once when this
+        # run lints the source, else here.
         block = _copy_block(path, text)
-        linted = sync.blanked(text, block) if block else text
+        linted = sync.blanked(text, block) if block and block.source in linting else text
         resolved: dict[str, bool] | None = None
         if symbols and repo is not None:
             resolved = {}
@@ -348,7 +355,7 @@ async def lint_repo(
         report.tokens = len(text) // 4
         reports.append(report)
     by_path = {r.path: r for r in reports}
-    for path, drift in (await _sync_drift(cfg, head, tree, texts)).items():
+    for path, drift in (await _sync_drift(cfg, head, regular, texts)).items():
         named = by_path.get(path)
         if (files and path not in files) or (named and named.skipped):
             continue  # an unread file's drift is unknown, and its report says why
@@ -376,17 +383,20 @@ def _copy_block(path: str, text: str) -> sync.SyncBlock | None:
 
 
 async def _sync_drift(
-    cfg: Any, head: str, tree: set[str], texts: dict[str, str]
+    cfg: Any, head: str, regular: set[str], texts: dict[str, str]
 ) -> dict[str, list[sync.Drift]]:
     """The drift of every copy `loom instructions sync` generated, by path, at `head`:
     each client `.loom/instructions.toml` names, and any other instruction file the lint
-    read that holds a generated block. `texts` holds the files the lint read; any other is
-    read here."""
+    read that holds a generated block. `regular` holds the paths at `head` that are no
+    symbolic link, the only files read; `texts` the instruction files the lint read, and
+    any other file is read here."""
     from server.code.app.index import gitrepo
 
     async def read(path: str) -> str | None:
-        if path in texts or path not in tree:
-            return texts.get(path)
+        if path not in regular:
+            return None
+        if path in texts:
+            return texts[path]
         try:
             raw = await gitrepo.show_file(
                 cfg.git_dir, head, path, max_bytes=settings.code_ingest_max_file_bytes

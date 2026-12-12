@@ -26,8 +26,8 @@ a client left out loses its block. `--check` writes nothing; it names each copy 
 drifted, the source to edit and the command to run.
 
 Exit 0 when done, also for a dry run and a clean check; 1 when `--check` found drift; 2
-when the command refused, and then nothing was written. It reads and writes files only:
-no server, no sign-in.
+when the command refused, and then nothing was written, or a write failed, which leaves
+each file old or new. It reads and writes files only: no server, no sign-in.
 """
 
 from __future__ import annotations
@@ -44,10 +44,6 @@ from typing import Any
 from loom import cli_apply
 from loom import instruction_sync as sync
 
-FOREIGN_MDC = (
-    f"{sync.CLIENTS['cursor']} exists and was not written by loom instructions sync; "
-    "move it or leave cursor out"
-)
 _MOVE_REASON = "Loom's setup block or a lesson line came after it"
 _DONE = {
     "write": "wrote",
@@ -152,7 +148,7 @@ def _peek(root: Path, rel: str) -> tuple[str | None, bool]:
     """`read_target` for a file this run reads only: one it cannot read is none."""
     try:
         return read_target(root, rel)
-    except sync.SyncRefused:
+    except (sync.SyncRefused, OSError):
         return None, False
 
 
@@ -180,7 +176,7 @@ def _plan(
     plan = FilePlan(
         target.path, target.client, text, text, "unchanged", drift=target.drift, bom=bom
     )
-    if "malformed" in kinds:
+    if kinds & {"malformed", "foreign"}:
         plan.refusal = f"{target.path}: {target.drift[0].message}"
         return plan
     if text and block and kinds & {"orphan", "redundant"}:
@@ -193,7 +189,6 @@ def _plan(
         plan.action, plan.reason = "skip", target.skip
     elif kinds and body is not None:
         if target.client == "cursor":
-            plan.refusal = FOREIGN_MDC if text is not None and block is None else ""
             plan.after = sync.cursor_file(source, body)
         else:
             plan.after = sync.placed(text or "", sync.block_text(source, body), block)
@@ -226,9 +221,16 @@ def run(args: argparse.Namespace) -> int:
 
 
 def _wanted(args: argparse.Namespace, root: Path) -> tuple[sync.Config, sync.Config | None]:
-    """(the source and clients of this run, the saved ones): flags over the saved file."""
+    """(the source and clients of this run, the saved ones): flags over the saved file. A
+    saved file that does not parse is refused unless `--client` names the clients again,
+    as the refusal says: then `--apply` writes it anew."""
     text, _ = read_target(root, sync.CONFIG_PATH)
-    saved = sync.parse_config(text) if text is not None else None
+    try:
+        saved = sync.parse_config(text) if text is not None else None
+    except sync.SyncRefused:
+        if not args.client:
+            raise
+        saved = None
     named = [c.strip() for flag in args.client or () for c in flag.split(",") if c.strip()]
     wanted = sync.config(
         args.source or (saved.source if saved else sync.DEFAULT_SOURCE),

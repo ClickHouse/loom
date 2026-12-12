@@ -11,11 +11,13 @@ and lesson marker patterns are the coding-agent plugins' and the server's own.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import posixpath
 import re
+import textwrap
 import tomllib
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Final
 
@@ -52,7 +54,10 @@ SYNC_HEADER_RE: Final = re.compile(
 )
 SYNC_PREFIX: Final = "<!-- loom-sync:"
 SYNC_END: Final = "<!-- loom-sync: end -->"
-_SOURCE_REFUSED: Final = re.compile(r"[\s()\\\uFEFF]")
+# The header's source class, and what the saved file cannot hold as `config_text` writes
+# it: U+007F, which TOML takes only escaped, and a surrogate, which only an undecodable
+# file name holds. No file name needs the other control characters.
+_SOURCE_REFUSED: Final = re.compile(r"[\s()\\\x00-\x1f\x7f\ud800-\udfff\uFEFF]")
 _FENCE: Final = re.compile(r"`{3,}|~{3,}")
 _IMPORT: Final = re.compile(r"@(\S+)")
 _NAMES: Final = {"claude-code": "Claude Code", "gemini": "Gemini CLI"}
@@ -63,6 +68,7 @@ MALFORMED: Final = (
     "a loom-sync marker has lost its pair, or the file holds two generated blocks. "
     f"Delete the broken block, then run: {COMMAND}"
 )
+FOREIGN_MDC: Final = "a file loom instructions sync did not write. Move it, or leave cursor out"
 
 
 class SyncRefused(ValueError):
@@ -82,7 +88,8 @@ class SyncBlock:
 
 @dataclass(frozen=True)
 class Drift:
-    kind: str  # missing, edited, stale, order, malformed, orphan, redundant, source_missing
+    # missing, edited, stale, order, malformed, foreign, orphan, redundant, source_missing
+    kind: str
     message: str
 
 
@@ -109,14 +116,32 @@ def words(text: str) -> str:
     return " ".join(text.split())
 
 
+def _fenced(text: str) -> Iterator[tuple[str, bool]]:
+    """Each line of `text`, and whether it is a code fence's line or inside one."""
+    fence = ""
+    for line in text.split("\n"):
+        mark = _FENCE.match(line.strip())
+        yield line, bool(fence or mark)
+        if mark:
+            # A fence ends at a run of its own character, at least as long.
+            fence = "" if fence and mark[0].startswith(fence) else fence or mark[0]
+
+
 def digest(body: str) -> str:
-    """The header's hash: of the words, so a re-wrap leaves a copy current."""
-    return hashlib.sha256(words(body).encode()).hexdigest()[:12]
+    """The header's hash: of the words of prose, so a re-wrap leaves a copy current, and
+    of each code fence's lines as written, where whitespace carries meaning, but for
+    trailing blanks and the indent all its lines share."""
+    parts: list[str] = []
+    for fenced, run in itertools.groupby(_fenced(body), key=lambda item: item[1]):
+        lines = [line.rstrip() for line, _ in run]
+        parts.append(textwrap.dedent("\n".join(lines)) if fenced else words(" ".join(lines)))
+    return hashlib.sha256("\n".join(p for p in parts if p).encode()).hexdigest()[:12]
 
 
 def config(source: str, clients: Iterable[str]) -> Config:
     """The source and clients, checked: a path inside the repository that no header
-    misreads, and known clients in `CLIENTS` order, none of whose targets is the source."""
+    misreads and the saved file holds, and known clients in `CLIENTS` order, none of
+    whose targets is the source."""
     path = posixpath.normpath(source) if source else ""
     if (
         path in ("", ".")
@@ -126,7 +151,7 @@ def config(source: str, clients: Iterable[str]) -> Config:
     ):
         raise SyncRefused(
             f'the source "{source}" must be a file inside the repository, written with "/" '
-            'and without "..", spaces or parentheses'
+            'and without "..", spaces, parentheses or control characters'
         )
     names = set(clients)
     if unknown := sorted(names - CLIENTS.keys()):
@@ -157,10 +182,14 @@ def parse_config(text: str) -> Config:
 
 
 def config_text(cfg: Config) -> str:
+    """The saved file. A JSON string is a TOML basic string once it keeps non-ASCII text
+    as it is (TOML refuses an escaped surrogate pair), and `config` refuses U+007F, the
+    one character TOML refuses raw that JSON leaves raw."""
     clients = ", ".join(json.dumps(c) for c in cfg.clients)
     return (
         "# Written by loom instructions sync: the file rendered and the clients it is "
-        f"rendered for.\nsource = {json.dumps(cfg.source)}\nclients = [{clients}]\n"
+        f"rendered for.\nsource = {json.dumps(cfg.source, ensure_ascii=False)}\n"
+        f"clients = [{clients}]\n"
     )
 
 
@@ -280,14 +309,8 @@ def blanked(text: str, block: SyncBlock) -> str:
 def imports(text: str, importer: str, source: str) -> int:
     """The 1-based line of `importer` that imports `source` (`@path`, from the
     importer's folder) outside a code fence, 0 when none does."""
-    fence = ""
-    for number, line in enumerate(text.split("\n"), start=1):
-        stripped = line.strip()
-        if mark := _FENCE.match(stripped):
-            # A fence ends at a run of its own character, at least as long.
-            fence = "" if fence and mark[0].startswith(fence) else fence or mark[0]
-            continue
-        found = None if fence else _IMPORT.fullmatch(stripped)
+    for number, (line, fenced) in enumerate(_fenced(text), start=1):
+        found = None if fenced else _IMPORT.fullmatch(line.strip())
         if found and not found[1].startswith("~/"):
             path = posixpath.join(posixpath.dirname(importer), found[1])
             if posixpath.normpath(path) == source:
@@ -325,7 +348,7 @@ def double_load(client: str, files: Mapping[str, str], source: str, body: str) -
         if not any(has_text(files[p]) for p in own if p in files):
             return (
                 f"Claude Code reads {source} where no CLAUDE.md holds text, and a "
-                f"CLAUDE.md copy would stop it reading {source}"
+                f"CLAUDE.md copy would stop it reading {source} and Loom's setup block in it"
             )
     for path in own:
         if path not in files:
@@ -363,7 +386,8 @@ def target_drift(
     """How `text`, `client`'s target, and `block`, its generated block (`parse_sync`), drift
     from the source rendered to `body` (None: the source is missing). A block where
     `client` is not one of `clients` ("" for a file that is no client's target) is an
-    orphan, and one where `skip_reason` says the client reads the source is redundant."""
+    orphan, one where `skip_reason` says the client reads the source is redundant, and a
+    Cursor file without one is foreign."""
     if client not in clients:
         return [Drift("orphan", _orphan(client, clients))] if block else []
     if body is None:
@@ -377,6 +401,9 @@ def target_drift(
     if skip_reason:
         message = f"{skip_reason}; this generated block is not needed there. {_RUN}"
         return [Drift("redundant", message)] if block else []
+    if client == "cursor" and text is not None and block is None:
+        # The whole file is generated, so one that holds no block is someone else's.
+        return [Drift("foreign", FOREIGN_MDC)]
     if text is None or block is None:
         return [Drift("missing", f"no generated block. {_RUN}")]
     drift: list[Drift] = []

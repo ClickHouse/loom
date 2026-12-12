@@ -20,7 +20,9 @@ only quotes it. `placed` writes the block in place, or at the end when the setup
 a lesson line follows it (`order_ok`), and `without_span` removes one as the plugins'
 `withoutBlock` removes the setup block. `double_load` gives the reason a client reads the
 source without a copy, and `target_drift` the drift of one copy; `targets` runs both for
-every client. The header's hash is over the rendered words, so a re-wrap is no drift.
+every client. The header's hash (`digest`) is over the rendered words, so a re-wrap is
+no drift, and over each line of a fenced code block, where whitespace carries meaning,
+without trailing blanks and the indent the block's lines share.
 
 **Command.** `sdk/python/loom/cli_instructions.py` reads every file before it writes one:
 the source, `.loom/instructions.toml` and each client's target, refused when it is a
@@ -34,12 +36,14 @@ old or new.
 (`server/code/app/index/instructions_lint.py::_sync_drift`, at most eight capped blob
 reads) and reports each copy's drift with the rules' server copy,
 `server/code/domain/index/instruction_sync.py`, which holds the SDK module's code byte for
-byte because the server does not import the SDK. Where the config names no client it
-renders no source, so only an orphaned block drifts. A generated block in an instruction
-file that is no client's target is an orphan too; a file the lint reads only through
-`--glob` holds no copy. A file over `code_ingest_max_file_bytes` is reported as not linted,
-with no drift. Before it extracts references it empties the lines of an instruction file's
-generated block (`blanked`), so a copy does not repeat the source's stale references.
+byte because the server does not import the SDK. A symbolic link in the tree
+(`gitrepo.ls_tree_modes`) is no file to it, as to the command. Where the config names no
+client it renders no source, so only an orphaned block drifts. A generated block in an
+instruction file that is no client's target is an orphan too, which the command does not
+look for; a file the lint reads only through `--glob` holds no copy. A file over
+`code_ingest_max_file_bytes` is reported as not linted, with no drift. Before it extracts
+references it empties the lines of a generated block whose source the run lints
+(`blanked`), so a copy does not repeat the source's stale references.
 
 **One format, three readers.** The plugins' setup (`lib/agent-instructions.mjs`) puts its
 block above a generated block, so the copy stays below it: its `SYNC_LINE_RE` and
@@ -50,4 +54,25 @@ fails when the server copy, a shared pattern or a removal differs.
 **Limits.** A copy holds the source's lesson lines, so one lesson marker can sit in two
 files of a commit; `memory.instructions_sync` records the marker at the first of those
 paths in path order (`server/memory/app/instructions.py::_apply_markers`). A `CLAUDE.md`
-above the repository is not read, so every machine gets the same result.
+above the repository is not read, so every machine gets the same result. An edit of the
+source's prose that changes only whitespace leaves the copies current until an edit that
+changes a word.
+
+**Source entry points.**
+
+- `sdk/python/loom/instruction_sync.py`: `render`, `parse_sync`, `placed`, `digest`,
+  `double_load`, `target_drift`, `targets`, `parse_config` and `config_text`.
+- `sdk/python/loom/cli_instructions.py`: `run`, `plan_files`, `read_target` and
+  `write_atomic`.
+- `server/code/domain/index/instruction_sync.py`, the server copy, and
+  `server/code/app/index/instructions_lint.py` (`lint_repo`, `_sync_drift`).
+
+**Invariants.**
+
+- Text outside the generated block keeps its bytes, line endings and byte order mark.
+- A run writes nothing when it refuses: every file is read and every plan is built
+  before the first write.
+- The command writes only the four targets and `.loom/instructions.toml`, never through a
+  symbolic link or outside the root.
+- The SDK module and the server copy hold the same code, and the command and the lint
+  take a target's block, skip reasons and drift from the same `targets`.

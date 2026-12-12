@@ -190,8 +190,11 @@ included. Each target holds it as one block:
 ```
 
 The blank lines around the text are the ones a Markdown formatter adds. The hash is of the
-copied words, so a formatter that re-wraps a copy, or an edit of the setup block in the
-source, leaves the copies current.
+copied words, and of each line of a fenced code block as written, so a formatter that
+re-wraps a copy, or an edit of the setup block in the source, leaves the copies current,
+and a change of indentation in a code block reaches them. An edit of the prose that
+changes only whitespace, such as nesting a list item, reaches the copies with the next
+edit that changes a word.
 
 | `--client`    | Target                                                               |
 | ------------- | -------------------------------------------------------------------- |
@@ -239,8 +242,11 @@ pip install clickhouse-loom && python -m loom instructions sync --check
 
 `loom code lint-instructions` reports the same drift for an indexed repository at the
 clone's head, and `--fail-on-stale` fails on it
-([code index operations](../../operations/code-index-operations.md)). A copy's references
-are its source's, so the lint reports a stale one once, on the source.
+([code index operations](../../operations/code-index-operations.md)). It also reports a
+generated block in any other instruction file, such as a page under `.claude/rules/`, as
+an orphan to delete, which `--check` does not look for. A copy's references are its
+source's, so a run that lints the source reports a stale one once, there; a run that
+does not, such as one whose source is a page outside `--glob`, reports it on each copy.
 
 The copy keeps relative links as written, and a link resolves from the copy's folder: a
 link in `.github/copilot-instructions.md` resolves from `.github/`.
@@ -248,6 +254,9 @@ link in `.github/copilot-instructions.md` resolves from `.github/`.
 The plugins' `loom-instructions sync` is another command: it reports the rules merged into
 a repository's instruction file to Loom
 ([repository instruction files](../memory/repo-instructions.md)).
+
+How the command and the lint are built:
+[one instruction source](../../architecture/coding-session-control.md#one-instruction-source).
 
 ## Why these rules
 
