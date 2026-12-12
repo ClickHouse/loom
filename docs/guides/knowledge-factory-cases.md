@@ -969,26 +969,30 @@ turns the policy on while a service account is writing.
 
 On each surface:
 
-| Operation                                                                                              | MCP                                               | SDK                                         | CLI                                 | Dashboard                                                          |
-| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------- | ------------------------------------------- | ----------------------------------- | ------------------------------------------------------------------ |
-| `namespace.register` with `owner_email`, `kind`, `tags`, `description`, `review_policy`                | `loom_op`                                         | `agent.client.namespace.register(...)`      | `loom call namespace.register`      | none: the namespace settings dialog does not set the review policy |
-| `namespace.get`                                                                                        | `loom_op`                                         | `agent.client.namespace.get(...)`           | `loom call namespace.get`           | Memories, namespace settings (`/memories`)                         |
-| `memory.set` with `memory_key`, `value`, `memory_type`, `if_match_sha256`                              | `loom_op`                                         | `agent.client.memory.set(...)`              | `loom call memory.set`              | Memories (`/memories`)                                             |
-| `memory.get` with `memory_key`                                                                         | `loom_op`                                         | `agent.client.memory.get(...)`              | `loom call memory.get`              | Memories (`/memories`)                                             |
-| `memory.proposals`                                                                                     | `loom_op`                                         | `agent.client.memory.proposals(...)`        | `loom proposals list`               | Review queue, Proposals tab (`/admin/review_queue`)                |
-| `memory.proposal_decide` with `memory_keys`, `decision`, `approved_sha256`                             | `loom_op`                                         | `agent.client.memory.proposal_decide(...)`  | `loom proposals accept`             | Review queue, Proposals tab (`/admin/review_queue`)                |
-| `memory.definitions.list`                                                                              | `loom_op`                                         | `agent.client.memory.definitions_list(...)` | `loom call memory.definitions.list` | Review queue, Definitions tab (`/admin/review_queue`)              |
-| `memory.search` with `query`, `namespace_scope`, `search_mode`, `rerank`, `bodies`, `retrieval_budget` | none: an agent searches memory with `loom_search` | `agent.client.memory.search(...)`           | `loom call memory.search`           | Memories (`/memories`)                                             |
+| Operation                                                                                              | MCP                                               | SDK                                         | CLI                                 | Dashboard                                             |
+| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------- | ------------------------------------------- | ----------------------------------- | ----------------------------------------------------- |
+| `namespace.register` with `owner_email`, `kind`, `tags`, `description`, `review_policy`                | `loom_op`                                         | `agent.client.namespace.register(...)`      | `loom proposals review-policy`      | Memories, the namespace's Settings (`/memories`)      |
+| `namespace.get`                                                                                        | `loom_op`                                         | `agent.client.namespace.get(...)`           | `loom proposals review-policy`      | Memories, the namespace's Settings (`/memories`)      |
+| `memory.set` with `memory_key`, `value`, `memory_type`, `if_match_sha256`                              | `loom_op`                                         | `agent.client.memory.set(...)`              | `loom call memory.set`              | Memories (`/memories`)                                |
+| `memory.get` with `memory_key`                                                                         | `loom_op`                                         | `agent.client.memory.get(...)`              | `loom call memory.get`              | Memories (`/memories`)                                |
+| `memory.proposals`                                                                                     | `loom_op`                                         | `agent.client.memory.proposals(...)`        | `loom proposals list`               | Review queue, Proposals tab (`/admin/review_queue`)   |
+| `memory.proposal_decide` with `memory_keys`, `decision`, `approved_sha256`                             | `loom_op`                                         | `agent.client.memory.proposal_decide(...)`  | `loom proposals accept`             | Review queue, Proposals tab (`/admin/review_queue`)   |
+| `memory.definitions.list`                                                                              | `loom_op`                                         | `agent.client.memory.definitions_list(...)` | `loom call memory.definitions.list` | Review queue, Definitions tab (`/admin/review_queue`) |
+| `memory.search` with `query`, `namespace_scope`, `search_mode`, `rerank`, `bodies`, `retrieval_budget` | none: an agent searches memory with `loom_search` | `agent.client.memory.search(...)`           | `loom call memory.search`           | Memories (`/memories`)                                |
 
-The example makes these calls over HTTP with the Python SDK's `call_with_meta`. The
-policy is set through the API, an SDK, `loom_op` or the command line:
+The example makes these calls over HTTP with the Python SDK's `call_with_meta`. Over
+MCP every operation but the search is reached by name through `loom_op`, and the set of
+the policy still needs a person's token. From the command line
+`loom proposals review-policy` prints the stored policy, and with `independent` and
+`--apply` it sends the registration that sets it:
 
 ```sh
-loom call namespace.register namespace=<ns> owner_email=<stored owner> review_policy=independent
+loom proposals review-policy --namespace <ns> independent --apply
 ```
 
-In the dashboard the Review queue's Proposals tab lists the held write and accepts it,
-and a 409 `KEY_HOLDS_FACT` is answered by a correction a person accepts
+In the dashboard the namespace's **Settings** set the policy under **Independent
+review**, the Review queue's Proposals tab lists the held write and accepts it, and a
+409 `KEY_HOLDS_FACT` is answered by a correction a person accepts
 ([the review rule](../features/memory/writing.md#the-review-rule)).
 
 ## Related
