@@ -150,7 +150,12 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
    reads `chunk_id_seed` with `git_head` and `seed_cursor`, and a namespace carrying a `git_head`
    and a non-empty `seed_cursor` was finished by a build that is not the seed's, so its seed state
    is cleared there (`seed.clear`: the cursor, `seed_carried_from`, `chunk_id_seed` and the copy's
-   mark) and it drops out of the loaded map. A finish by a build that carries this rule needs no
+   mark) and it drops out of the loaded map. The cursor and the head find the namespace, not the
+   seed row, so a clear that stopped after the seed row went is taken again by the next refresh.
+   A cursor of `finish` is the seed's own publication only over a head the seed's finish wrote (its
+   detail, `seed.SEEDED_HEAD`); a build that is not the seed's writes the head with another detail,
+   at the same head or a later one, and its namespace is cleared like any other. A finish by a
+   build that carries this rule needs no
    repair: it clears the same state before it writes `git_head`
    (`bootstrap.finish_first_index`, by the `seeded` its caller states), so a crash cannot leave the
    watermark published with the seed still armed; `seed_from` stays as the record of the base. An

@@ -833,12 +833,14 @@ async def finish_first_index(
     written last, so it is the one row a crash can leave half made. A replica of an older
     build writes none of this: its seed residue is cleared by the ingest pass that reads
     the seed rows (`id_seed.refresh`)."""
-    if not seeded:
-        from server.code.app.index import seed as seed_build
+    from server.code.app.index import seed as seed_build
 
+    if not seeded:
         await seed_build.clear(repo, org, ns)
     await repo.set_state(org, ns, CURSOR_KEY, "")
-    await repo.set_state(org, ns, "git_head", head, detail="bootstrap")
+    await repo.set_state(
+        org, ns, "git_head", head, detail=seed_build.SEEDED_HEAD if seeded else "bootstrap"
+    )
     await record_backfill_stamps(repo, org, ns)
     stage = await _write_embed_stage(repo, org, ns, total=total, head=head[:12])
     logger.info(

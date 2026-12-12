@@ -488,7 +488,7 @@ async def test_a_pass_keeps_the_seed_of_a_build_that_is_publishing() -> None:
                     "detail": json.dumps({"base": "code-main", "head": "b" * 40}),
                 },
                 id_seed.SEED_KEY: {"value": "code-main"},
-                "git_head": {"value": head},
+                "git_head": {"value": head, "detail": seed.SEEDED_HEAD},
             },
         }
     )
@@ -498,6 +498,38 @@ async def test_a_pass_keeps_the_seed_of_a_build_that_is_publishing() -> None:
     assert id_seed.seed_for(_ORG, "code-feat") == "code-main"
     assert await repo.get_state(_ORG, "code-feat", id_seed.SEED_KEY) == "code-main"
     assert not await repo.get_state(_ORG, "code-feat", seed.CURSOR_KEY)
+    id_seed.reset()
+
+
+@pytest.mark.parametrize("head", ["b" * 40, "c" * 40])
+async def test_a_finish_cursor_over_a_head_another_build_wrote_is_not_the_seed_publishing(
+    head: str,
+) -> None:
+    """An older build that takes the branch after `_finish` wrote its cursor builds it in
+    full and writes `git_head` itself, at the head the heal reconciled or at a later one,
+    and leaves the cursor at `finish`. The cursor reads the same as the seed's own
+    publication; the head's writer does not, and the seed state goes."""
+    from server.code.app.index import id_seed
+
+    repo = _StateRepo(
+        {
+            "code-feat": {
+                seed.CURSOR_KEY: {
+                    "value": seed.FINISH,
+                    "detail": json.dumps({"base": "code-main", "head": "b" * 40}),
+                },
+                id_seed.SEED_KEY: {"value": "code-main"},
+                seed.CARRIED_FROM_KEY: {"value": "code-main"},
+                "git_head": {"value": head, "detail": "bootstrap"},
+            },
+        }
+    )
+    id_seed.reset()
+    await id_seed.refresh(repo)
+
+    assert id_seed.seed_for(_ORG, "code-feat") == "code-feat"
+    for key in (seed.CURSOR_KEY, id_seed.SEED_KEY, seed.CARRIED_FROM_KEY):
+        assert not await repo.get_state(_ORG, "code-feat", key), key
     id_seed.reset()
 
 
@@ -1059,6 +1091,17 @@ async def test_a_finish_that_is_not_the_seed_build_leaves_no_seed_state() -> Non
     id_seed.reset()
 
 
+async def test_only_the_seeds_finish_marks_the_head_it_writes() -> None:
+    """`seed.publishing` reads the writer of `git_head` from its detail."""
+    bootstrap = importlib.import_module("server.code.app.index.bootstrap")
+
+    for seeded, expected in ((True, True), (False, False)):
+        target = _cfg()
+        repo = _FinishRepo({target.namespace: dict(_SEEDED_STATE)})
+        await bootstrap.finish_first_index(repo, _ORG, target.namespace, "b" * 40, 4, seeded=seeded)
+        assert await seed.publishing(repo, _ORG, target.namespace) is expected
+
+
 async def test_a_seed_finish_keeps_its_own_bookkeeping() -> None:
     """The seed build's finish (`seeded`) writes the stage and leaves the cursor, the
     carried-from and the seed to `_finish`, the only place that knows the build was a
@@ -1419,6 +1462,42 @@ async def test_a_clear_that_fails_part_way_is_taken_again_by_the_next_refresh(cu
 
     await id_seed.refresh(repo)
     assert not await repo.get_state(_ORG, "code-feat", id_seed.SEED_KEY)
+    assert not await repo.get_state(_ORG, "code-feat", seed.CURSOR_KEY)
+    assert id_seed.seed_for(_ORG, "code-feat") == "code-feat"
+    id_seed.reset()
+
+
+@pytest.mark.parametrize("cursor", ["heal", "giving_up", "finish"])
+async def test_a_clear_whose_cursor_write_fails_is_taken_again_by_the_next_refresh(
+    cursor: str,
+) -> None:
+    """The cursor is `clear`'s last write. When that write fails after the seed row went,
+    the namespace still holds a head and a cursor: the next refresh finds it by those two,
+    not by the seed row, and the cursor goes. (A `finish` cursor over a head another build
+    wrote is the same case.)"""
+    from server.code.app.index import id_seed
+
+    repo = _FlakyClear(
+        {
+            "code-feat": {
+                seed.CURSOR_KEY: {
+                    "value": cursor,
+                    "detail": json.dumps({"base": "code-main", "head": "b" * 40}),
+                },
+                id_seed.SEED_KEY: {"value": "code-main"},
+                seed.CARRIED_FROM_KEY: {"value": "code-main"},
+                seed.MARK_KEY: {"value": "150"},
+                "git_head": {"value": "c" * 40, "detail": "bootstrap"},
+            }
+        },
+        fail_on=4,
+    )
+    id_seed.reset()
+    await id_seed.refresh(repo)
+    assert not await repo.get_state(_ORG, "code-feat", id_seed.SEED_KEY)
+    assert await repo.get_state(_ORG, "code-feat", seed.CURSOR_KEY) == cursor
+
+    await id_seed.refresh(repo)
     assert not await repo.get_state(_ORG, "code-feat", seed.CURSOR_KEY)
     assert id_seed.seed_for(_ORG, "code-feat") == "code-feat"
     id_seed.reset()
