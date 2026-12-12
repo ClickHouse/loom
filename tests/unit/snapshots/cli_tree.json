@@ -12521,7 +12521,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "org of the source namespace and --into",
        "metavar": null
       },
       {
@@ -12566,7 +12566,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "running server the sessions are posted to (default: $LOOM_BASE_URL, else http://127.0.0.1:7777)",
        "metavar": null
       },
       {
@@ -12614,7 +12614,7 @@
        "nargs": null,
        "type": "builtins:int",
        "required": false,
-       "help": null,
+       "help": "sessions posted at once (default 2)",
        "metavar": null
       },
       {
@@ -13616,7 +13616,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "org to read and write",
        "metavar": null
       },
       {
@@ -13691,7 +13691,7 @@
        "nargs": null,
        "type": "builtins:int",
        "required": false,
-       "help": null,
+       "help": "most diverged identity rows read per namespace (default 5000); rows held back for the Postgres authority count against it",
        "metavar": null
       },
       {
@@ -13799,7 +13799,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "org to read and write",
        "metavar": null
       },
       {
@@ -13814,7 +13814,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "namespace to read and write",
        "metavar": null
       },
       {
@@ -13844,7 +13844,7 @@
        "nargs": null,
        "type": "builtins:int",
        "required": false,
-       "help": null,
+       "help": "most identities planned in one run, those with the most session digests first (default 50)",
        "metavar": null
       },
       {
@@ -13859,7 +13859,7 @@
        "nargs": null,
        "type": "builtins:int",
        "required": false,
-       "help": null,
+       "help": "most periods written per identity (default 50)",
        "metavar": null
       },
       {
@@ -13982,7 +13982,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "org to read and write",
        "metavar": null
       },
       {
@@ -13997,7 +13997,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": null,
+       "help": "namespace to read and write",
        "metavar": null
       },
       {
@@ -14015,7 +14015,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": null,
+       "help": "demote: lower confidence x0.25; label: tag instead (default: demote)",
        "metavar": null
       },
       {
