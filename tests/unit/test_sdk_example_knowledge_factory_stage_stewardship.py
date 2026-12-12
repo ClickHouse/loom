@@ -354,8 +354,8 @@ REFUSED = [
     (
         "",
         "",
-        "argument --stage: not a stage of the case correction; valid: stewardship, skill,"
-        " required-suite, review-policy",
+        "argument --stage: not a stage of the case correction; valid: use-guidance,"
+        " stewardship, skill, required-suite, review-policy",
     ),
     ("dispute", "", NO_STAGE),
     # A stage of another case is no stage of this one.
@@ -431,7 +431,8 @@ async def test_help_lists_the_opt_in_stages_of_each_case(
         in listed
     )
     # The registry names the stage's module, which the help did not load.
-    assert kf.CASES[kf.DEFAULT_CASE].opt_in[0][2] == MODULE and not kf.CASES["dispute"].opt_in
+    files = {name: file_name for name, _, file_name in kf.CASES[kf.DEFAULT_CASE].opt_in}
+    assert files[STAGE] == MODULE and not kf.CASES["dispute"].opt_in
     assert [stage for stage, _, _ in kf.CASES["two-source"].opt_in] == ["revoked-access"]
     with pytest.raises(SystemExit):
         await kf.main(["cleanup", "--help"])

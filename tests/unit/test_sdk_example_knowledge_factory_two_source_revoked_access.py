@@ -562,8 +562,8 @@ async def test_the_stage_is_refused_with_source_unavailable_and_with_another_cas
             "argument --stage revoked-access: not taken with --source-unavailable"
         ),
         (): (
-            "argument --stage: not a stage of the case correction; valid: stewardship, "
-            "skill, required-suite, review-policy"
+            "argument --stage: not a stage of the case correction; valid: use-guidance, "
+            "stewardship, skill, required-suite, review-policy"
         ),
         ("--case", "dispute"): "argument --stage: the case dispute has no opt-in stage",
     }

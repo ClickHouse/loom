@@ -242,6 +242,8 @@ def test_the_journal_files() -> None:
         "193_memory_instruction_refs.sql",
         "194_session_writers.sql",
         "195_entity_type_rows.sql",
+        "196_memory_event_refs.sql",
+        "197_org_directory_state.sql",
     ]
 
 

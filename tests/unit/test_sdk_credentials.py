@@ -564,6 +564,21 @@ def test_a_replay_s_warning_is_kept(server) -> None:
         credentials.access_token(refused=credentials._read()["profiles"]["default"]["access_token"])
 
 
+def test_a_refresh_refused_for_a_suspended_org_says_why_and_keeps_the_profile(server) -> None:
+    credentials.login(_SERVER, open_browser=False, echo=lambda _: None)
+    suspended = "org 'acme' is suspended"
+    refused = httpx.Response(403, json={"error": "access_denied", "error_description": suspended})
+    server.queued["/oauth/token"] = [refused]
+    with pytest.raises(AuthInvalid, match="is suspended") as raised:
+        credentials.access_token(refused="a1")
+    assert "loom login" not in str(raised.value)
+    assert credentials.stored_login(_SERVER) is not None
+    # Signing in again is refused for the same reason, not as a declined sign-in.
+    server.queued["/oauth/token"] = [refused]
+    with pytest.raises(AuthInvalid, match="refused: org 'acme' is suspended"):
+        credentials.login(_SERVER, profile="other", open_browser=False, echo=lambda _: None)
+
+
 def test_a_refresh_answered_without_the_mark_still_rotates(server) -> None:
     # The server spent the old token: its answer is kept whatever its headers.
     credentials.login(_SERVER, open_browser=False, echo=lambda _: None)

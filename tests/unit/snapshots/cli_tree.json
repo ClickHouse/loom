@@ -16961,7 +16961,7 @@
        "nargs": null,
        "type": "server.cli.hygiene:_utc_instant",
        "required": false,
-       "help": "Re-verify the completed sagas whose census ran at or after this time, not the failed ones (UTC unless it names an offset): after a rollout, the erasures the previous build ran, and any erasure whose census a read receipt landed after. Three things are counted: their orphan row links (entity_triple_rows, entity_edge_rows and entity_type_rows rows whose memory has no live row and no row written since the census), the read receipts that landed after the census (a namespace's stamped before the second the census finished in, a user's stamped up to the second the erasure was recorded in) and the shared_versions rows of the scope stamped before that second, which a build without the table left; --resume deletes them",
+       "help": "Re-verify the completed sagas whose census ran at or after this time, not the failed ones (UTC unless it names an offset): after a rollout, the erasures the previous build ran, and any erasure whose census a read receipt landed after. Three things are counted: their orphan row links (entity_triple_rows, entity_edge_rows, entity_type_rows and memory_event_refs rows whose memory has no live row and no row written since the census), the read receipts that landed after the census (a namespace's stamped before the second the census finished in, a user's stamped up to the second the erasure was recorded in) and the shared_versions rows of the scope stamped before that second, which a build without the table left; --resume deletes them",
        "metavar": "ISO_TIMESTAMP"
       },
       {
@@ -17068,6 +17068,7 @@
         "restored",
         "point",
         "allow_live",
+        "json",
         "dry_run",
         "dry_run"
        ]
@@ -17146,6 +17147,21 @@
        "type": null,
        "required": false,
        "help": "run although a worker reported a pass within two workers-lease terms (LOOM_SUPERVISOR_LEASE_TTL_S, a minute by default); refused on a cell (LOOM_CELL), where the org stop wait does not cover this command's publishes",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--json"
+       ],
+       "dest": "json",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "print each step's start, end, seconds and rows as one JSON object on stdout, and the report on stderr",
        "metavar": null
       },
       {
@@ -21938,7 +21954,8 @@
         "name",
         "toolset",
         "dry_run",
-        "force"
+        "force",
+        "record_sessions"
        ]
       }
      ],
@@ -22076,6 +22093,22 @@
        "type": null,
        "required": false,
        "help": "claude-code: add the user-scope MCP entry even when the loom plugin is installed (it mounts the server itself; both = every tool listed twice).",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--record-sessions",
+        "--no-record-sessions"
+       ],
+       "dest": "record_sessions",
+       "action": "BooleanOptionalAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Keep full session transcripts in a namespace that is yours alone (record_sessions). claude-code: set in the plugin's option and its settings env; codex: set in ~/.loom/config.json. Unset, Codex asks on a terminal and Claude Code asks at `claude plugin install`.",
        "metavar": null
       }
      ]

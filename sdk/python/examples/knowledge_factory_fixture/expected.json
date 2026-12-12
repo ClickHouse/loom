@@ -533,7 +533,7 @@
         "kind": "extension",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "use_guidance_stage"
+        "needs": "--stage use-guidance"
       }
     },
     "checks": [

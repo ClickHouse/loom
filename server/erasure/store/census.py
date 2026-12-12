@@ -167,6 +167,8 @@ _CENSUS: tuple[Substrate, ...] = (
         "code_links.delete",
     ),
     Substrate("loom.memory_code_link_queue", "1", UID, "code_links.delete", "code_links.delete"),
+    # The PRs and issues a memory's text names: its identity and key, no text.
+    Substrate("loom.memory_event_refs", LIVE, UID, "code_links.delete", "code_links.delete"),
     Substrate("loom.memory_instruction_refs", "1", UID, "code_links.delete", "code_links.delete"),
     Substrate(
         "loom.working_memory",
@@ -637,10 +639,12 @@ _CENSUS: tuple[Substrate, ...] = (
 #   shared_embeddings.tombstone      — in the user scope, the search rows of the
 #                                       promoted rows matched by provenance.
 #   consolidated.tombstone           — loom.memory rows under another identity,
-#                                       their search rows and code links. The
-#                                       memory row counts the summaries in both
-#                                       scopes; their loom.memory_embeddings and
-#                                       loom.memory_code_links rows only in the
+#                                       their search rows, code links and event
+#                                       refs. The memory row counts the summaries
+#                                       in both scopes; their
+#                                       loom.memory_embeddings,
+#                                       loom.memory_code_links and
+#                                       loom.memory_event_refs rows only in the
 #                                       namespace scope. `memory.retire` (the
 #                                       user-scope owner of loom.memory) runs the
 #                                       same pass again.
@@ -712,7 +716,12 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     ),
     "subject_last_seen.delete": ("loom.subject_last_seen",),
     "shared_embeddings.tombstone": ("loom.memory_embeddings",),
-    "consolidated.tombstone": ("loom.memory", "loom.memory_embeddings", "loom.memory_code_links"),
+    "consolidated.tombstone": (
+        "loom.memory",
+        "loom.memory_embeddings",
+        "loom.memory_code_links",
+        "loom.memory_event_refs",
+    ),
     "procedure_runs.delete": ("loom.procedure_runs",),
     "query_nodes.delete": ("loom.query_nodes",),
     "session_outcomes.delete": SESSION_OUTCOME_TABLES,
@@ -893,8 +902,8 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.org_model_calls": "whether an org's data may go to a model, and who said so; no memory.",
     "loom.org_retention": "an org's default retention in days, and who set it; no memory.",
     "loom.org_directory": (
-        "with no router, each org's row: display name, origin, version and its owner claim's "
-        "hash and times; no memory, no subject or email."
+        "with no router, each org's row: display name, origin, version, state, when it was "
+        "suspended, and its owner claim's hash and times; no memory, no subject or email."
     ),
     "loom.org_usage": (
         "with no router under the ClickHouse authority, each org's counts of live memories "
@@ -1124,13 +1133,15 @@ def census_tables(scope_type: str) -> list[str]:
 
 # Census tables a namespace lookup leaves out: each row sits beside rows the lookup reads
 # already. The link queue and the LLM cache are a week-long queue and cache, not ordered
-# by org; a code link goes with its loom.memory row; an upload records who uploaded which
-# original, and a usage event a request's use of a memory, with no content.
+# by org; a code link goes with its loom.memory row, and so does an event ref; an upload
+# records who uploaded which original, and a usage event a request's use of a memory,
+# with no content.
 _BESIDE_OTHER_ROWS = frozenset(
     {
         "loom.memory_code_link_queue",
         "loom.llm_response_cache",
         "loom.memory_code_links",
+        "loom.memory_event_refs",
         "loom.blob_uploads",
         "loom.memory_usage_events",
     }

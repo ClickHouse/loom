@@ -856,6 +856,80 @@ describe("Memories status filters over the whole namespace", () => {
   });
 });
 
+// The two instruction-file statuses are asked of the server; the refs come with every
+// entry unnamed, so a replica a release behind (which lists every row) is filtered here.
+describe("Memories instruction-file statuses", () => {
+  const ref = { repo: "repo:0123456789", repo_name: "acme/app", path: "AGENTS.md", current: true };
+  const inFile = entry("e/in-file", { instruction_refs: [{ ...ref, state: "present" }] });
+  const kept = entry("f/kept", { instruction_refs: [{ ...ref, state: "kept" }] });
+  const declined = entry("g/declined", { instruction_refs: [{ ...ref, state: "declined", current: false }] });
+  const MIXED = [...ROWS, inFile, kept, declined];
+  const listed = () => MIXED.map((r) => r.memory_key).filter((k) => screen.queryByText(k));
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+    resetNamespaceRoleCache();
+    vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts): Promise<MemoryListResponse> => {
+      if (opts?.instructionState === "present")
+        return { entries: [inFile, kept], total: 2, today: 0, truncated: false };
+      if (opts?.instructionState === "declined") return { entries: [declined], total: 1, today: 0, truncated: false };
+      return { entries: MIXED, total: 1234, today: 2, truncated: false };
+    });
+    useStore.setState({
+      authed: true,
+      whoami: owner,
+      myNamespaces: [row],
+      identity: { org: "dev", namespace: "team", agent: "loom-ui" },
+      view: "memories",
+      inspectedMemoryKey: null,
+    });
+  });
+  afterEach(() => {
+    cleanup();
+    useStore.setState({ whoami: null, myNamespaces: null, identity: null });
+  });
+
+  it("asks the server for the memories an instruction file carries, kept lines included", async () => {
+    render(<Recent />);
+    await screen.findByText("d/plain");
+    await pick("Status", "in_file");
+    await waitFor(() => expect(listed()).toEqual(["e/in-file", "f/kept"]));
+    const opts = vi.mocked(listMemories).mock.calls.at(-1)?.[2];
+    expect(opts).toMatchObject({ instructionState: "present" });
+    // Named, the refs would 422 on a replica a release behind: they come with every entry.
+    expect(opts?.fields).not.toContain("instruction_refs");
+    // Each card says which file carries it.
+    expect(screen.getAllByText("In AGENTS.md · acme/app")).toHaveLength(2);
+  });
+
+  it("asks the server for the memories a review declined", async () => {
+    render(<Recent />);
+    await screen.findByText("d/plain");
+    await pick("Status", "declined_in_review");
+    await waitFor(() => expect(listed()).toEqual(["g/declined"]));
+    expect(vi.mocked(listMemories).mock.calls.at(-1)?.[2]).toMatchObject({ instructionState: "declined" });
+    expect(toolbar()).toHaveTextContent("1 match");
+  });
+
+  it("keeps the matching rows by their refs when the server does not know instruction_state", async () => {
+    vi.mocked(listMemories).mockResolvedValue({
+      entries: MIXED,
+      total: 1234,
+      today: 2,
+      truncated: true,
+      ignored_args: ["instruction_state"],
+    });
+    render(<Recent />);
+    await screen.findByText("d/plain");
+    await pick("Status", "declined_in_review");
+    await waitFor(() => expect(listed()).toEqual(["g/declined"]));
+    expect(screen.getByText("Showing the memories declined in review among the newest ones read.")).toBeInTheDocument();
+    await pick("Status", "in_file");
+    await waitFor(() => expect(listed()).toEqual(["e/in-file", "f/kept"]));
+  });
+});
+
 // "Verified by another person" is the search's filter. With nothing typed the page shows no
 // row and judges none itself: a listed row names no writer's actor.
 describe("Memories list under Verified by another person", () => {

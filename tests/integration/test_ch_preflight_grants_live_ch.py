@@ -20,6 +20,8 @@ from server.core.schema import preflight
 from server.erasure.store import steps_memory
 from tests.integration._resources import ch_client_from_env
 
+pytestmark = pytest.mark.oldest_clickhouse
+
 
 class _Users:
     """Makes users holding grants on the Loom database, through one admin client."""

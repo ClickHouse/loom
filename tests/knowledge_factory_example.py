@@ -57,9 +57,12 @@ VOLATILE = {
 }
 # What differs between two runs inside the entry of one opt-in stage, by the stage: the
 # usage report of the skill stage counts principals as a lower bound and holds the time
-# of the last fetch, and the required-suite stage records the sentence the server gave
-# for each acceptance it held. Outside that entry the names are compared as they are.
+# of the last fetch, the required-suite stage records the sentence the server gave for
+# each acceptance it held, and the use-guidance stage records the hits a search served,
+# every reason on a hit and the step the server decided for the published definition.
+# Outside that entry the names are compared as they are.
 STAGE_VOLATILE = {
+    "use-guidance": frozenset({"hits", "reply", "definition", "reasons"}),
     "skill": frozenset({"subjects", "last_at"}),
     "required-suite": frozenset({"reason"}),
 }
@@ -75,6 +78,7 @@ EXPECTED = {
 OVERLAYS: dict[str, dict[str, str]] = {
     "correction": {
         "--transport mcp": "stage-mcp-run/expected.json",
+        "--stage use-guidance": "stage-use-guidance/expected.json",
         "--stage stewardship": "stage-stewardship/expected.json",
         "--stage skill": "stage-skill/expected.json",
         "--stage required-suite": "stage-required-suite/expected.json",

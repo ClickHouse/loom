@@ -29,6 +29,7 @@ import {
   deepLinkNamespace,
   isCollectionName,
   isMemoryNamespace,
+  landableClaims,
   landingTarget,
   needsMemoryNamespace,
   needsNamespace,
@@ -513,7 +514,10 @@ export default function App() {
         // first (`reachAtBoot`). Loaded on demand, as `collectionPlaces` is: only such a boot
         // needs it, and a failed load leaves the link as the claims and grants decided.
         const savedUnreached =
-          !!known && !!saved && !isCollectionName(saved) && !reachableNamespaces(claims, known).has(saved);
+          !!known &&
+          !!saved &&
+          !isCollectionName(saved) &&
+          !reachableNamespaces(landableClaims(claims, known), known).has(saved);
         if (known && hasPlatformAdminClaim(w) && !readable && (linked !== null || savedUnreached)) {
           readable = await import("./lib/platformReach").then(
             (m) => m.reachAtBoot(effectiveOrg, linked, savedUnreached ? saved : null),
@@ -530,7 +534,7 @@ export default function App() {
         const denied = linked !== null && !readable && !collectionLink ? linked : null;
         const opened = readable ? linked : null;
         const pick = opened ?? saved;
-        const reach = opened ? [opened] : claims;
+        const reach = opened ? [opened] : membershipRead ? landableClaims(claims, mine) : claims;
         // URL routing: an explicit path (e.g. /memories) always wins — the landing rule decides a
         // view only for the bare root. A deep link keeps its view; its namespace is the
         // default-namespace chain's answer, else the first reachable namespace of the

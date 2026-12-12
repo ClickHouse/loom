@@ -298,7 +298,7 @@
         "kind": "extension",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "use_guidance_stage"
+        "needs": "--case correction"
       }
     },
     "checks": [
@@ -864,7 +864,7 @@
         "kind": "extension",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "use_guidance_stage"
+        "needs": "--case correction"
       }
     },
     "checks": [
