@@ -746,6 +746,17 @@ def _tier_health_unheld() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_coverage_gaps_read() -> Iterator[None]:
+    """Each test starts as a process that has not read the out-of-date coverage gaps, so
+    a refresh one test ran never adds problems to the next test's list."""
+    from server.memory.app import event_coverage_gaps
+
+    event_coverage_gaps.reset_for_tests()
+    yield
+    event_coverage_gaps.reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
 def _no_copy_head_check(request: pytest.FixtureRequest) -> Iterator[None]:
     """A vector copy re-reads its keys' heads after its insert
     (`retire_copies_under_unembedded_heads`); unit fakes answer statements by
@@ -1009,11 +1020,12 @@ def _no_overtaken_check(request: pytest.FixtureRequest) -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _no_relink_cursor(request: pytest.FixtureRequest) -> Iterator[None]:
-    """A walk or a path over pairs reads the relink worker's cursor to learn whether
-    a sweep that keys links has gone past its namespace (`server/memory/app/graph_support.py`),
-    and fails when the read does. The unit fakes hold no status row, so here no sweep
-    has gone past any namespace and the read follows every open pair, unless a test is
-    marked `relink_cursor` and answers the read."""
+    """A graph read (`facts.list`, `facts.related`, a walk, a path over pairs) reads the
+    relink worker's cursor to learn whether a sweep that keys links has gone past its
+    namespace (`server/memory/app/graph_support.py`), and fails when the read does. The
+    unit fakes hold no status row, so here no sweep has gone past any namespace and the
+    read serves every open pair and relation, unless a test is marked `relink_cursor`
+    and answers the read."""
     from server.memory.app import graph_support
 
     if request.node.get_closest_marker("relink_cursor"):

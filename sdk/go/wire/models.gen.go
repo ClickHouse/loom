@@ -1788,6 +1788,7 @@ type CodeIndexStatusOutput struct {
 	ChunksTotal        *int64                        `json:"chunks_total,omitempty"`
 	ChunksEmbedded     *int64                        `json:"chunks_embedded,omitempty"`
 	EmbeddingCoverage  *float64                      `json:"embedding_coverage,omitempty"`
+	EventCoverage      Optional[EventCoverage]       `json:"event_coverage,omitempty"`
 }
 
 // CodeLanguageCoverage is a model used by Loom operations.
@@ -5176,6 +5177,18 @@ type ErasureStepResult struct {
 	Step         string  `json:"step"`
 	RowsAffected int64   `json:"rows_affected"`
 	Notes        *string `json:"notes,omitempty"`
+}
+
+// EventCoverage is a model used by Loom operations.
+type EventCoverage struct {
+	Repo    string  `json:"repo"`
+	RepoTag string  `json:"repo_tag"`
+	State   string  `json:"state"`
+	Cause   *string `json:"cause,omitempty"`
+	Reason  *string `json:"reason,omitempty"`
+	Setting *string `json:"setting,omitempty"`
+	Action  *string `json:"action,omitempty"`
+	Line    *string `json:"line,omitempty"`
 }
 
 // EvidenceChunk is a model used by Loom operations.
