@@ -246,6 +246,12 @@ test("loom-status Node check applies the settings of the directory Claude Code s
       spawnSync("/usr/bin/plutil", ["-convert", "xml1", plist]);
       assert.doesNotMatch(at(sub), /Found only/);
     }
+    // A session started in the root directory is found there too.
+    fs.rmSync(path.join(f.dir, "managed"), { recursive: true, force: true });
+    fs.rmSync(path.join(f.dir, "mdm.plist"), { force: true });
+    fs.rmSync(path.join(f.dir, ".claude", "projects", slug), { recursive: true });
+    write(path.join(f.dir, ".claude", "projects", "-"), "s-1.jsonl", {});
+    assert.doesNotMatch(at(sub), /Found only/);
   } finally {
     fs.rmSync(f.dir, { recursive: true, force: true });
   }

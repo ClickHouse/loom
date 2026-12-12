@@ -953,20 +953,25 @@ _CLAUDE_MDM_FILES = {
 _CLAUDE_CONTROL_KEYS = {"managedSourcesBehavior", "wslInheritsWindowsSettings"}
 
 
+def _claude_project_folder(path: Path) -> str:
+    """The folder Claude Code keeps a session's transcript in for `path`. Its
+    JavaScript reads the path as UTF-8 with one U+FFFD per invalid run, then
+    writes `-` for each UTF-16 unit other than a letter or digit."""
+    name = os.fsencode(path).decode("utf-8", "replace")
+    return re.sub(r"[^A-Za-z0-9]", lambda m: "-" * (1 + (ord(m[0]) > 0xFFFF)), name)
+
+
 def _claude_start_dir(home: Path, env: dict[str, str]) -> Path:
     """The directory Claude Code started in. Its Bash tool keeps a `cd`
     between calls, so from there it is the nearest directory up from PWD that
-    holds this session's transcript (CLAUDE_CODE_SESSION_ID), in a folder named
-    for that path with each UTF-16 unit other than a letter or digit as `-`, as
-    Claude Code's JavaScript names it. Otherwise PWD."""
+    holds this session's transcript (CLAUDE_CODE_SESSION_ID), in the folder
+    `_claude_project_folder` names. Otherwise PWD."""
     here = Path(env.get("PWD") or os.getcwd()).resolve()
     session = env.get("CLAUDE_CODE_SESSION_ID", "")
     projects = Path(env.get("CLAUDE_CONFIG_DIR") or home / ".claude") / "projects"
     if re.fullmatch(r"[\w-]+", session):
         for d in (here, *here.parents):
-            units = lambda m: "-" * (len(m[0].encode("utf-16-le", "surrogatepass")) // 2)  # noqa: E731
-            slug = re.sub(r"[^A-Za-z0-9]", units, str(d))
-            if (projects / slug / f"{session}.jsonl").is_file():
+            if (projects / _claude_project_folder(d) / f"{session}.jsonl").is_file():
                 return d
     return here
 
