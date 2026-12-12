@@ -36,14 +36,25 @@ log = logging.getLogger(__name__)
 ACTOR = "process:code_coverage_notify"
 
 
-async def coverage_for(cfg: Any, commit: str, state: IndexState) -> dict[str, Any]:
+async def running_tiers(cfg: Any, state: IndexState) -> tuple[str, ...]:
+    """The tiers a watch on the entry waits on at `state`'s `git_head` (`judged_producers`)."""
+    from server.code.app.index.producer_inference import judged_producers
+
+    return judged_producers(cfg, state)
+
+
+async def coverage_for(
+    cfg: Any, commit: str, state: IndexState, runs: tuple[str, ...]
+) -> dict[str, Any]:
     """`code.index_status`'s `commit_coverage` block for `commit`, judged
-    against the heads in `state` (the namespace's `code_index_state` rows)."""
+    against the heads in `state` (the namespace's `code_index_state` rows) and
+    the tiers the entry `runs` (`running_tiers`)."""
     from server.code.app.index.commit_coverage import commit_coverage
     from server.code.app.index.mirrors import history_dir
+    from server.code.app.index.producer_inference import judged_primary
     from server.code.domain.index.compiler_tiers import compiler_tiers, state_value
 
-    tiers = compiler_tiers(cfg.scip_producer, state, {})
+    tiers = compiler_tiers(judged_primary(cfg, state), state, {}, runs)
     git_dir, gap = await history_dir(cfg)
     head = state_value(state, "git_head")
     return await commit_coverage(git_dir, commit, head, tiers, gap=gap)
@@ -183,9 +194,10 @@ async def notify_once(*, limit: int = 5000) -> NotifyResult:
                 unknown += len(rows)
                 continue
             state = states.get((org, ns)) or {}
+            runs = await running_tiers(cfg, state)
             for w in rows:
                 try:
-                    coverage = await coverage_for(cfg, w.commit_sha, state)
+                    coverage = await coverage_for(cfg, w.commit_sha, state, runs)
                     if not coverage.get("ready"):
                         continue
                     posted, _ = await deliver(w, coverage)

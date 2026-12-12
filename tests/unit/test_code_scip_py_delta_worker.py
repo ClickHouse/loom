@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from server.code.app.index.producer_inference import TREE_KEY, tree_scope
 from server.code.workers import scip_py_delta as w
 from tests.unit.code_fixtures import repo_config
 
@@ -33,6 +34,13 @@ def _repo(git_head: str, scip_commit_py: str) -> AsyncMock:
         return {"git_head": git_head, "scip_commit_py": scip_commit_py}.get(key, "")
 
     repo.get_state.side_effect = get_state
+
+    async def get_states(org, ns, keys):
+        # the tree published with the head calls for no tier: only a tier an entry names runs
+        tree = f"{git_head}:{tree_scope(_Cfg())}:"
+        return {k: v for k, v in {"git_head": git_head, TREE_KEY: tree}.items() if k in keys}
+
+    repo.get_states.side_effect = get_states
     repo.live_scip_paths.return_value = set()
     return repo
 

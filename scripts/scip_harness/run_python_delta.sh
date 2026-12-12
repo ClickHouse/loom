@@ -54,11 +54,11 @@ else
   # converter — a namespace-scoped writer token 403s on a body without
   # them; the transport then checks GLOBAL roles), the fast tier's git_head
   # (the commit this pass indexes — the checkout's own HEAD only says where
-  # the last pass left it), the entry's bare clone, and who may move the
-  # checkout: this pass (run under `loom code entry-lock`, the same lock a
-  # full C++ re-index holds), the in-process code_scip_py_delta worker, or the go/typescript
-  # worker whose checkout it is. "-" stands for an empty field so `read`
-  # keeps the columns aligned. An entry another Loom instance indexes ends
+  # the last pass left it), the entry's bare clone, whether this pass or the
+  # in-process code_scip_py_delta worker runs the tier (this pass runs under
+  # `loom code entry-lock`, the same lock a full C++ re-index holds), and
+  # Python's own checkout when a go/typescript worker moves the entry's.
+  # "-" stands for an empty field so `read` keeps the columns aligned. An entry another Loom instance indexes ends
   # the read with a non-zero exit, and with it the script: this host
   # fetches and checks out nothing for it.
   IDENT=$(
@@ -72,6 +72,7 @@ async def m():
     from server.code.app.index.producer_inference import worker_owns
     from server.code.domain.index.repos import (
         INDEXED_ELSEWHERE,
+        checkout_for,
         configured_repos,
         externally_indexed,
     )
@@ -91,31 +92,34 @@ async def m():
     head = await repo.get_state(org, ns, "git_head")
     bare = os.path.abspath(cfg.git_dir or settings.code_git_dir) if cfg else ""
     producer = cfg.scip_producer if cfg else ""
-    if cfg and settings.code_scip_py_delta_enabled and await worker_owns(repo, cfg, "python"):
+    owns = cfg is not None and await worker_owns(repo, cfg, "python")
+    if owns and settings.code_scip_py_delta_enabled:
         owner = "worker"
-    elif producer in ("go", "typescript"):
-        owner = producer  # its in-process worker moves this checkout
-    elif cfg and not producer and not await worker_owns(repo, cfg, "python"):
-        owner = "none"  # the tree calls for no Python tier
+    elif cfg and not owns:
+        # the entry excludes the tier, or neither it nor its tree calls for one
+        owner = "excluded" if "python" in cfg.scip_excluded_producers else "none"
     else:
         owner = "manual"
-    print(org, ns, wm or "-", head or "-", bare or "-", owner)
+    # the go/typescript worker moves the entry's checkout: Python indexes its own, as its worker would
+    moved = cfg and owner == "manual" and producer in ("go", "typescript")
+    own = os.path.abspath(checkout_for(cfg, "python")) if moved else ""
+    print(org, ns, wm or "-", head or "-", bare or "-", owner, own or "-")
     await c.disconnect()
 asyncio.run(m())
 PYEOF
   )
-  read -r ORG NS BASE HEAD_SHA BARE OWNER <<<"$IDENT"
+  read -r ORG NS BASE HEAD_SHA BARE OWNER OWN_CHECKOUT <<<"$IDENT"
   [[ "$BASE" == "-" ]] && BASE=""
   if [[ "$OWNER" == "worker" ]]; then
     echo ">> $NS: the code_scip_py_delta worker owns the python tier — skipping"
     exit 0
   fi
   if [[ "$OWNER" == "none" ]]; then
-    echo ">> $NS: the tree has no Python build file — no python tier"
+    echo ">> $NS: the tree has no Python build file and the entry names no python tier"
     exit 0
   fi
-  if [[ "$OWNER" != "manual" ]]; then
-    echo ">> $NS: the checkout belongs to the $OWNER worker — skipping the python tier"
+  if [[ "$OWNER" == "excluded" ]]; then
+    echo ">> $NS: scip_excluded_producers drops the python tier, skipping"
     exit 0
   fi
   if [[ "$HEAD_SHA" == "-" ]]; then
@@ -125,6 +129,24 @@ PYEOF
   if [[ "$BASE" == "$HEAD_SHA" ]]; then
     echo ">> python tier current at $HEAD_SHA — nothing to do"
     exit 0
+  fi
+  if [[ "$OWN_CHECKOUT" != "-" ]]; then
+    # A first pass starts it empty, fetching from the bare clone or the entry's origin.
+    ORIGIN_URL=$(git -C "$CHECKOUT" remote get-url origin 2>/dev/null || true)
+    mkdir -p "$OWN_CHECKOUT"
+    if [[ -z "$(ls -A "$OWN_CHECKOUT")" ]]; then
+      git init -q "$OWN_CHECKOUT"
+      if [[ -n "$ORIGIN_URL" ]]; then
+        git -C "$OWN_CHECKOUT" remote add origin "$ORIGIN_URL"
+      fi
+    fi
+    echo ">> $NS: the $OWN_CHECKOUT checkout holds the python tier beside the entry's"
+    CHECKOUT=$(absolute_dir "$OWN_CHECKOUT")
+  fi
+  # the fetch and forced checkout below would otherwise reach a repository around it
+  if ! checkout_root "$CHECKOUT"; then
+    echo "run_python_delta: $CHECKOUT is not a standalone git checkout; empty it or clone the repo there" >&2
+    exit 1
   fi
   # Bring the checkout to git_head. The bare clone is the fetch source the
   # worker uses; when this host user cannot read it (it belongs to the

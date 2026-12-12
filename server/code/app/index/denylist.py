@@ -304,21 +304,23 @@ def denylist_for(cfg: Any, ignore_text: str = "", attributes_text: str = "") -> 
     )
 
 
-async def load_denylist(cfg: Any, sha: str, show_file: Any) -> Denylist:
+async def load_denylist(cfg: Any, sha: str, show_file: Any, *, strict: bool = False) -> Denylist:
     """`denylist_for` with the repo-local ignore file and `.gitattributes` read at `sha`
     through `show_file(git_dir, sha, path, max_bytes=...)`, each up to 1 MiB and at most
     `REPO_PATTERNS_MAX` patterns together. A missing, unreadable or oversize file is no
-    patterns — never a failed pass."""
+    patterns — never a failed pass. With `strict` a read that fails raises instead, for a
+    caller whose answer must not rest on the file being missing when it is not; such a
+    caller passes `gitrepo.file_at`, which raises for a listed file it cannot read."""
     name = cfg.ignore_file
-    ignore_text = await _show_text(cfg, sha, show_file, name) if name else ""
-    attributes_text = await _show_text(cfg, sha, show_file, GITATTRIBUTES)
+    ignore_text = await _show_text(cfg, sha, show_file, name, strict=strict) if name else ""
+    attributes_text = await _show_text(cfg, sha, show_file, GITATTRIBUTES, strict=strict)
     return denylist_for(cfg, ignore_text, attributes_text)
 
 
 GITATTRIBUTES = ".gitattributes"
 
 
-async def _show_text(cfg: Any, sha: str, show_file: Any, name: str) -> str:
+async def _show_text(cfg: Any, sha: str, show_file: Any, name: str, *, strict: bool) -> str:
     """The file's text, read up to `PATTERN_FILE_MAX_BYTES`; '' past it."""
     from server.code.app.index.gitrepo import BlobTooLarge
 
@@ -327,6 +329,8 @@ async def _show_text(cfg: Any, sha: str, show_file: Any, name: str) -> str:
     except BlobTooLarge as e:
         logger.warning("code ingest: %s: %s not read, no patterns from it: %s", cfg.label, name, e)
         raw = None
-    except Exception:  # noqa: BLE001 — a repo-local file is best-effort
+    except Exception:  # a repo-local file is best-effort; strict re-raises
+        if strict:
+            raise
         raw = None
     return raw.decode("utf-8", "replace") if raw else ""

@@ -35,7 +35,7 @@ from server.code.app.index.pass_budget import (
     rotate_to,
 )
 from server.code.app.index.pass_fetch import _publish_clone_head, fetch_entry, prefetch_mirrors
-from server.code.app.index.pass_stream import ingest_round_robin
+from server.code.app.index.pass_stream import clear_landed_slice, ingest_round_robin
 from server.code.domain.index.repo_documents import STATE_KEY as REPO_DOCUMENTS_KEY
 from server.core import org_registry
 from server.core.errors import caller_text
@@ -410,6 +410,7 @@ async def _run_repo(
     import os
 
     from server.code.app.index import gitrepo
+    from server.code.app.index.producer_inference import publish_tree
     from server.code.store.index import CodeRepo
 
     org, ns = cfg.org, cfg.namespace
@@ -480,6 +481,10 @@ async def _run_repo(
         result.note = "no git_head watermark — run `loom code backfill` first"
         return None
     if watermark == head:
+        # A pass stopped between landing the head and clearing its cursor
+        await clear_landed_slice(repo, org, ns, head)
+        # A head another writer moved (a bootstrap, a backfill, a reset, an older build)
+        await publish_tree(repo, cfg, head, only_if_missing=True)
         return plan  # nothing new; the walk is still owed
 
     commits = await gitrepo.commits_between(

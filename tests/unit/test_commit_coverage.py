@@ -117,8 +117,9 @@ async def test_unknown_or_malformed_commits_are_never_ready(repo: tuple[str, lis
 async def test_short_shas_and_unset_tiers(repo: tuple[str, list[str]]) -> None:
     git_dir, (a, b, c, d) = repo
     got = await cc.commit_coverage(git_dir, a[:9], d, _tiers(c, ""))
-    # a tier with no watermark yet is not required; the others cover A
-    assert got["ready"] and got["tiers"][1]["covered"] is None
+    # the fast and C++ tiers cover A, and Python's first run has not happened yet
+    assert got["in_mirror"] and got["tiers"][1]["covered"] is None
+    assert not got["ready"] and got["waiting_on"] == ["Python"]
 
 
 def test_the_input_accepts_a_commit() -> None:

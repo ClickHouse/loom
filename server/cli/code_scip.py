@@ -73,16 +73,17 @@ async def _scip_full(args: argparse.Namespace) -> int:
     cfg = _local_entry(_repo_cfg(args))
     await connect_code_plane(get_client(), args)
     org, ns = _identity(args)
-    # scip-full runs scip-clang; an entry another compiler tier owns (Go,
-    # Python, TypeScript) is that worker's to re-index, and its checkout is
-    # the worker's to fetch. Same ownership test the delta pass applies.
+    # scip-full runs scip-clang, only for an entry that runs the clang tier: the
+    # same ownership test the delta pass applies.
     from server.code.app.index.producer_inference import worker_owns
     from server.code.store.index import CodeRepo
 
     if not await worker_owns(CodeRepo(), cfg, "clang"):
-        producer = cfg.scip_producer or "inferred"
-        print(f"skip {ns}: its compiler tier is {producer}, not clang; that tier's worker owns it")
-        _note(skipped="not_clang", producer=producer)
+        print(
+            f"skip {ns}: the entry does not run the clang tier "
+            "(not named, excluded, or no root CMakeLists.txt in its tree)"
+        )
+        _note(skipped="not_clang", producer=cfg.scip_producer or "inferred")
         return 0
     # The whole entry runs under its lock, so a delta skips this entry while
     # the checkout moves and the watermark is written; other entries' deltas

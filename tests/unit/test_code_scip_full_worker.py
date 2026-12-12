@@ -164,6 +164,31 @@ async def test_crossref_runs_once_per_git_head(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_failed_ownership_read_fails_only_its_crossref_entry(tmp_path, monkeypatch):
+    """Crossref reads the tree of an entry that names Go, and the read fails. That is the
+    entry's error, and the next entry, which names clang, still gets its pass."""
+    from server.code.domain.extract import crossref as extract
+
+    state = {("code-b", "git_head"): "b" * 40}
+    monkeypatch.setattr(
+        extract, "run_crossref_pass", AsyncMock(return_value=extract.CrossrefResult())
+    )
+    repo = _repo(state)
+    repo.get_states.side_effect = RuntimeError("manifest read timed out")
+    go_entry = repo_config(org="o", namespace="code-a", scip_producer="go")
+    with (
+        patch("server.code.store.index.CodeRepo", return_value=repo),
+        patch(
+            "server.code.domain.index.repos.configured_repos",
+            return_value=[go_entry, _cfg(tmp_path, "code-b")],
+        ),
+    ):
+        result = await crossref.run_pass()
+    assert result.passes_run == 1 and state[("code-b", "crossref_commit")] == "b" * 40
+    assert result.errors == ["code-a: RuntimeError: manifest read timed out"]
+
+
+@pytest.mark.asyncio
 async def test_every_hours_zero_only_seeds(tmp_path, monkeypatch):
     from server.settings import settings
 

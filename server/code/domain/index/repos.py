@@ -78,6 +78,9 @@ class RepoConfig:
     # (`checkout_for`) so two producers never move one working tree under each other:
     # a Python repository with a TypeScript frontend runs both.
     scip_extra_producers: tuple[str, ...] = ()
+    # Tiers the entry never runs although its tree calls for them (a build file that only
+    # serves tooling). Every other tier the tree calls for runs beside the named ones.
+    scip_excluded_producers: tuple[str, ...] = ()
     # The scip-typescript projects when the root is not one (no root tsconfig or
     # workspace): directories, each with its own tsconfig or indexed through one the
     # harness writes for its JavaScript. '' = the harness's own inference at the root.
@@ -676,6 +679,7 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
                 ),
                 scip_producer=str(e.get("scip_producer") or base.scip_producer),
                 scip_extra_producers=_globs(e.get("scip_extra_producers")),
+                scip_excluded_producers=_globs(e.get("scip_excluded_producers")),
                 scip_ts_projects=_globs(e.get("scip_ts_projects")),
                 embed_reuse_from=str(e.get("embed_reuse_from") or ""),
                 git_extra_branches=(

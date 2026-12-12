@@ -16,6 +16,7 @@ from server.code.app.index.pass_budget import (
     git_text_source,
 )
 from server.code.app.index.pass_commit import _ingest_commit
+from server.code.app.index.producer_inference import publish_tree
 from server.core.errors import caller_text
 from server.llm import customer
 from server.settings import settings
@@ -25,8 +26,8 @@ from server.workers.status import set_worker_identity
 logger = logging.getLogger("loom.workers.code_ingest")
 
 
-# `<base>..<sha>:<files durable>` — how far a commit too big
-# for one pass has been ingested. One per entry: commits land in order.
+# `<base>..<sha>:<files durable>` — the commit being ingested and how far it got (a commit
+# too big for one pass resumes there). One per entry: commits land in order.
 SLICE_KEY = "commit_slice"
 
 
@@ -39,6 +40,15 @@ async def _slice_done(repo: Any, org: str, ns: str, slice_key: str) -> int:
         return 0
     key, _, n = str(raw or "").rpartition(":")
     return int(n) if key == slice_key and n.isdigit() else 0
+
+
+async def clear_landed_slice(repo: Any, org: str, ns: str, head: str) -> None:
+    """Clear a cursor that names `head`, the commit `git_head` already names. A pass stopped
+    between the two writes leaves it, and a reader takes a named cursor as a commit still
+    landing."""
+    key = str(await repo.get_state(org, ns, SLICE_KEY) or "").rpartition(":")[0]
+    if head and key.partition("..")[2] == head:
+        await repo.set_state(org, ns, SLICE_KEY, "")
 
 
 _fake_llm_warned = False
@@ -158,15 +168,14 @@ class CommitStream:
         org, ns = cfg.org, cfg.namespace
         slice_key = f"{self.base}..{sha}"
         skip = await _slice_done(self.repo, org, ns, slice_key)
+        # Named before the commit's first file row, so a reader never takes its rows as settled
+        await self.repo.set_state(org, ns, SLICE_KEY, f"{slice_key}:{skip}")
         commit_started = time.monotonic()
         cost_accumulator.begin_op()
         try:
 
             async def _saved(n: int) -> None:
-                wrote.append(n)
                 await self.repo.set_state(org, ns, SLICE_KEY, f"{slice_key}:{n}")
-
-            wrote: list[int] = []
 
             with git_text_source(cfg.git_dir, sha):
                 done = await _ingest_commit(
@@ -209,9 +218,9 @@ class CommitStream:
                 done,
             )
             return None
-        if skip or wrote:
-            await self.repo.set_state(org, ns, SLICE_KEY, "")
         await self.repo.set_state(org, ns, "git_head", sha, detail=f"base {self.base[:12]}")
+        await self.repo.set_state(org, ns, SLICE_KEY, "")  # only once the head names the commit
+        await publish_tree(self.repo, cfg, sha, base=self.base)
         self.result.commits += 1
         self.result.commits_done += 1
         self.landed += 1

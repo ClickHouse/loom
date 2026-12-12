@@ -30,6 +30,7 @@ class _Cfg:
     git_branch = ""
     scip_producer = ""
     scip_extra_producers: tuple[str, ...] = ()
+    scip_excluded_producers: tuple[str, ...] = ()
     scip_ts_projects: tuple[str, ...] = ()
     exclude_generated = False
     source = "config"
@@ -84,6 +85,39 @@ async def test_an_entry_the_tier_does_not_own_is_not_counted(
     result, ctx = await _run(w, _Cfg(tmp_path), _repo(watermark), owns=False)
     assert (result.repos_checked, result.deltas_applied, result.skipped) == (0, 0, [])
     assert ctx.count == 0 and _outcome(worker)["reason"] == "current"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_ownership_read_fails_only_its_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Go pass reads the tree of an entry that names clang, and the read fails. That is
+    the entry's error, and the next entry, which names Go, still runs."""
+    from server.code.workers import scip_go_delta as w
+
+    first, second = _Cfg(tmp_path), _Cfg(tmp_path)
+    first.namespace, first.scip_producer = "code-a", "clang"
+    second.namespace, second.scip_producer = "code-b", "go"
+    repo = _repo(w.WATERMARK)
+    repo.get_states.side_effect = RuntimeError("manifest read timed out")
+    ran: list[str] = []
+
+    async def run_repo(_repo: Any, cfg: Any, _result: Any) -> None:
+        ran.append(cfg.namespace)
+
+    monkeypatch.setattr(w, "_run_repo", run_repo)
+    ctx = pass_context.begin("w")
+    try:
+        with (
+            patch("server.code.store.index.CodeRepo", return_value=repo),
+            patch("server.code.domain.index.repos.configured_repos", return_value=[first, second]),
+        ):
+            result = await w.run_pass()
+    finally:
+        pass_context.clear()
+    assert ran == ["code-b"]
+    assert result.errors == ["code-a: tree read failed: RuntimeError"]
+    assert ctx.count == 1 and ctx.failures[0][:2] == ("code-a", "RuntimeError")
 
 
 @pytest.mark.asyncio

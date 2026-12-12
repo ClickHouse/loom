@@ -25,6 +25,7 @@ from server.code.workers import coverage_notify as code_coverage_notify
 from server.core.errors import AuthInsufficientError, NotFoundError, ValidationError
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit.claims_fake import memory_claims
+from tests.unit.code_fixtures import repo_config
 
 ORG, NS, INBOX = "acme", "code-app", "reviewer-bot"
 # The server clock task events are stamped from, far from any host clock.
@@ -58,11 +59,26 @@ class Fake:
         self.watches: dict[tuple[str, str, str, str], CoverageWatch] = {}
         self.events: list[dict[str, Any]] = []
         self.state: dict[str, dict[str, Any]] = {}
+        # the build files of the indexed head's tree, as the ingest pass published them
+        self.tree: set[str] = {"CMakeLists.txt"}
+        # the live file rows, when a writer of a later commit has changed them
+        self.live: set[str] | None = None
         self.inboxes = {(ORG, INBOX): {"org": ORG, "inbox": INBOX, "owner_namespace": "bots"}}
         self.fail_watch_writes = 0
 
     def set_heads(self, fast: str, clang: str) -> None:
         self.state = {"git_head": {"value": fast}, "scip_commit": {"value": clang}}
+
+    def snapshot(self) -> dict[str, dict[str, Any]]:
+        """The state, with the tree the ingest pass published with the head: `tree`'s
+        build files, unless a test sets that row itself."""
+        from server.code.app.index.producer_inference import TREE_KEY, infer_producers
+
+        head = str((self.state.get("git_head") or {}).get("value") or "")
+        if TREE_KEY in self.state or not head:
+            return self.state
+        published = f"{head}:{_scope()}:{','.join(infer_producers(self.tree))}"
+        return {**self.state, TREE_KEY: {"value": published}}
 
     async def fetch_watch(self, org, ns, sha, inbox):
         row = self.watches.get((org, ns, sha, inbox))
@@ -108,6 +124,16 @@ def history(tmp_path: Path) -> tuple[str, list[str]]:
     return str(tmp_path / ".git"), shas
 
 
+def _scope() -> str:
+    """The `tree_scope` of the entry the `fake` fixture registers."""
+    from server.code.app.index.producer_inference import tree_scope
+    from server.code.domain.index import repos
+
+    cfg = repos.repo_for_namespace(ORG, NS)
+    assert cfg is not None
+    return tree_scope(cfg)
+
+
 @pytest.fixture()
 def fake(history: tuple[str, list[str]], monkeypatch: pytest.MonkeyPatch) -> Fake:
     from server.code.domain.index import repos
@@ -133,16 +159,23 @@ def fake(history: tuple[str, list[str]], monkeypatch: pytest.MonkeyPatch) -> Fak
 
     class _State:
         async def all_state(self, org, ns):
-            return f.state
+            return f.snapshot()
 
         async def get_state(self, org, ns, key):
-            return str((f.state.get(key) or {}).get("value") or "")
+            return str((f.snapshot().get(key) or {}).get("value") or "")
 
         async def all_state_many(self, pairs):
-            return {p: f.state for p in pairs}
+            return {p: f.snapshot() for p in pairs}
+
+        async def live_paths_present(self, org, ns, paths):
+            return {p for p in paths if p in (f.tree if f.live is None else f.live)}
+
+        async def live_paths_named(self, org, ns, name, *, limit):
+            live = f.tree if f.live is None else f.live
+            return [p for p in live if p.rsplit("/", 1)[-1] == name][:limit]
 
     monkeypatch.setattr(code_repo, "CodeRepo", _State)
-    cfg = SimpleNamespace(org=ORG, namespace=NS, git_dir=f.git_dir, scip_producer="clang")
+    cfg = repo_config(org=ORG, namespace=NS, git_dir=f.git_dir, scip_producer="clang")
     monkeypatch.setattr(
         repos, "repo_for_namespace", lambda o, n: cfg if (o, n) == (ORG, NS) else None
     )
@@ -194,6 +227,147 @@ async def test_watch_then_the_pass_once_covered_emits_one_event(
 
 
 @pytest.mark.asyncio
+async def test_a_tier_excluded_after_it_ran_holds_back_no_watch(
+    fake: Fake, history: tuple[str, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Go indexed up to A before the entry excluded it, and its watermark never moves
+    again: a commit the fast and C++ tiers cover is delivered."""
+    from server.code.domain.index import repos
+
+    _, (a, b, c) = history
+    cfg = dataclasses.replace(repos.repo_for_namespace(ORG, NS), scip_excluded_producers=("go",))
+    monkeypatch.setattr(
+        repos, "repo_for_namespace", lambda o, n: cfg if (o, n) == (ORG, NS) else None
+    )
+    fake.state = {
+        "git_head": {"value": c},
+        "scip_commit": {"value": b},
+        "scip_commit_go": {"value": a},
+    }
+    out = await h.handle_code_coverage_watch(_watch(b))
+    assert out.commit_coverage is not None and out.commit_coverage.waiting_on == []
+    assert out.ready and out.emitted and len(fake.events) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_tier_whose_last_build_file_went_holds_back_no_watch(
+    fake: Fake, history: tuple[str, list[str]]
+) -> None:
+    """The tree called for Go, which indexed up to A, until C removed the last go.mod.
+    The Go worker stops there, so the first pass at C delivers a watch on B that the
+    fast and C++ tiers cover, while the tree read at B is still fresh."""
+    _, (a, b, c) = history
+    fake.tree = {"CMakeLists.txt", "tools/go.mod"}
+    fake.state = {
+        "git_head": {"value": b},
+        "scip_commit": {"value": b},
+        "scip_commit_go": {"value": a},
+    }
+    out = await h.handle_code_coverage_watch(_watch(b))
+    assert out.commit_coverage is not None and out.commit_coverage.waiting_on == ["Go"]
+
+    fake.tree = {"CMakeLists.txt"}
+    fake.state["git_head"] = {"value": c}
+    got = await svc.notify_once()
+    assert (got.delivered, got.emitted) == (1, 1) and len(fake.events) == 1
+    out = await h.handle_code_coverage_watch(_watch(b))
+    assert out.commit_coverage is not None and out.commit_coverage.waiting_on == []
+
+
+@pytest.mark.asyncio
+async def test_a_tier_whose_build_file_returns_holds_back_the_watch(
+    fake: Fake, history: tuple[str, list[str]]
+) -> None:
+    """A has no go.mod and Go's watermark stays at A. B adds a go.mod, so once the fast
+    and C++ tiers reach B the watch on B waits for Go, while the tree read at A is still
+    fresh."""
+    _, (a, b, _) = history
+    fake.state = {
+        "git_head": {"value": a},
+        "scip_commit": {"value": a},
+        "scip_commit_go": {"value": a},
+    }
+    out = await h.handle_code_coverage_watch(_watch(b))
+    assert not out.ready
+
+    fake.tree = {"CMakeLists.txt", "go.mod"}
+    fake.state["git_head"] = fake.state["scip_commit"] = {"value": b}
+    got = await svc.notify_once()
+    assert (got.delivered, got.emitted) == (0, 0) and not fake.events
+    out = await h.handle_code_coverage_watch(_watch(b))
+    assert out.commit_coverage is not None and out.commit_coverage.waiting_on == ["Go"]
+
+    fake.state["scip_commit_go"] = {"value": b}
+    got = await svc.notify_once()
+    assert (got.delivered, got.emitted) == (1, 1) and len(fake.events) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_tier_before_its_first_run_holds_back_the_watch(
+    fake: Fake, history: tuple[str, list[str]]
+) -> None:
+    """B adds the tree's first go.mod, so Go is selected at B with no watermark yet. A
+    watch on B waits through every pass until Go's first run indexes B."""
+    _, (_, b, _) = history
+    fake.tree = {"CMakeLists.txt", "go.mod"}
+    fake.state = {"git_head": {"value": b}, "scip_commit": {"value": b}}
+    out = await h.handle_code_coverage_watch(_watch(b))
+    assert not out.ready and not out.emitted
+    assert out.commit_coverage is not None and out.commit_coverage.waiting_on == ["Go"]
+    for _ in range(2):
+        got = await svc.notify_once()
+        assert (got.pending, got.delivered, got.emitted) == (1, 0, 0) and not fake.events
+
+    fake.state["scip_commit_go"] = {"value": b}
+    got = await svc.notify_once()
+    assert (got.delivered, got.emitted) == (1, 1) and len(fake.events) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_previous_build_ingesting_the_next_commit_does_not_make_the_head_ready(
+    fake: Fake, history: tuple[str, list[str]]
+) -> None:
+    """A has a go.mod and Go has indexed only up to the commit before it. A previous build
+    ingests B, which deletes the go.mod: it writes B's file rows before it publishes
+    anything, so the live paths hold no go.mod while `git_head` still names A. The watch on
+    A waits for Go on the tree published with A."""
+    _, (before, a, _) = history
+    fake.live = {"CMakeLists.txt"}  # B's rows: the go.mod is tombstoned
+    fake.state = {
+        "git_head": {"value": a},
+        "scip_commit": {"value": a},
+        "scip_commit_go": {"value": before},
+        "tree_producers": {"value": f"{a}:{_scope()}:go,clang"},
+    }
+    out = await h.handle_code_coverage_watch(_watch(a))
+    assert not out.ready and not out.emitted
+    assert out.commit_coverage is not None and out.commit_coverage.waiting_on == ["Go"]
+    got = await svc.notify_once()
+    assert (got.delivered, got.emitted) == (0, 0) and not fake.events
+
+
+@pytest.mark.asyncio
+async def test_a_tree_published_with_another_commit_does_not_decide_the_tiers(
+    fake: Fake, history: tuple[str, list[str]]
+) -> None:
+    """A writer that publishes no tree (a previous build, a reset) moved the head to B, so
+    the row still names A, whose tree has no go.mod. B is judged on every tier the entry
+    may run, so Go is waited on."""
+    from server.code.domain.index import repos
+
+    _, (a, b, _) = history
+    fake.state = {
+        "git_head": {"value": b},
+        "scip_commit": {"value": b},
+        "tree_producers": {"value": f"{a}:{_scope()}:clang"},
+    }
+    out = await h.handle_code_coverage_watch(_watch(b))
+    assert not out.ready and out.commit_coverage is not None
+    assert "Go" in out.commit_coverage.waiting_on
+    assert "go" in await svc.running_tiers(repos.repo_for_namespace(ORG, NS), fake.state)
+
+
+@pytest.mark.asyncio
 async def test_a_crash_between_the_event_and_the_watch_update_does_not_duplicate(
     fake: Fake, history: tuple[str, list[str]]
 ) -> None:
@@ -222,7 +396,8 @@ async def test_two_racing_deliveries_report_one_emitted_event(
     await h.handle_code_coverage_watch(_watch(b))
     fake.set_heads(fast=c, clang=c)
     watch = fake.watches[(ORG, NS, b, INBOX)]
-    coverage = await svc.coverage_for(repos.repo_for_namespace(ORG, NS), b, fake.state)
+    cfg = repos.repo_for_namespace(ORG, NS)
+    coverage = await svc.coverage_for(cfg, b, fake.state, ("clang",))
 
     # The event check yields, so without the delivery's lease both deliverers
     # would check before either posted.
@@ -319,7 +494,10 @@ async def test_a_commit_the_index_has_not_reached_is_watched_by_its_full_sha(
     assert [t.covered for t in coverage.tiers] == [None]
     assert coverage.waiting_on == ["commit not in the index's mirror yet"]
     unknown = await svc.coverage_for(
-        SimpleNamespace(git_dir=fake.git_dir, scip_producer="clang"), "f" * 40, fake.state
+        SimpleNamespace(git_dir=fake.git_dir, scip_producer="clang"),
+        "f" * 40,
+        fake.state,
+        ("clang",),
     )
     assert coverage.model_dump() == {**unknown, "commit": c}
 

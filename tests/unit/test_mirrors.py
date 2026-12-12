@@ -23,6 +23,7 @@ class _Cfg:
         self.source, self.git_fetch_pr_heads = source, True
         self.scip_producer = ""
         self.scip_extra_producers: tuple[str, ...] = ()
+        self.scip_excluded_producers: tuple[str, ...] = ()
         self.scip_checkout_dir = ""
 
 
@@ -553,17 +554,23 @@ async def test_the_sweep_keeps_the_tier_checkouts_of_an_entry_naming_no_producer
 
 
 @pytest.mark.asyncio
-async def test_the_sweep_removes_a_tier_checkout_an_explicit_entry_no_longer_names(
+async def test_the_sweep_keeps_every_tier_checkout_an_explicit_entry_does_not_exclude(
     monkeypatch, tmp_path
 ) -> None:
-    """An entry that names its producer runs that tier and its extras only, so the
-    old checkout of a tier dropped from the extras goes while the named ones stay."""
+    """An entry that names its producer also runs the tiers its tree calls for, so the
+    sweep keeps each tier's checkout but a tier the entry excludes."""
     from server.code.store import index as store
 
     root = tmp_path / "self"
     monkeypatch.setattr(settings, "code_repos_root", str(root))
     monkeypatch.setattr(settings, "code_self_service_enabled", True)
-    for name in ("checkout-code-go", "checkout-code-go.python", "checkout-code-go.typescript"):
+    names = (
+        "checkout-code-go",
+        "checkout-code-go.python",
+        "checkout-code-go.typescript",
+        "checkout-code-go.clang",
+    )
+    for name in names:
         _old(root / name)
 
     class _Repo:
@@ -574,12 +581,14 @@ async def test_the_sweep_removes_a_tier_checkout_an_explicit_entry_no_longer_nam
     cfg.scip_producer = "go"
     cfg.scip_checkout_dir = str(root / "checkout-code-go")
     cfg.scip_extra_producers = ("python",)
+    cfg.scip_excluded_producers = ("typescript",)
     monkeypatch.setattr(store, "CodeRepo", _Repo)
     _repos(monkeypatch, [cfg])
     removed = {os.path.basename(p) for p in await mirrors.sweep()}
     assert removed == {"checkout-code-go.typescript"}
     assert sorted(p.name for p in root.iterdir() if p.is_dir()) == [
         "checkout-code-go",
+        "checkout-code-go.clang",
         "checkout-code-go.python",
     ]
 

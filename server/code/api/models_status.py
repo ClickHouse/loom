@@ -16,8 +16,9 @@ from server.code.domain.event_coverage import EventCoverage
 
 class CodeIndexStatusInput(_CodeIdentity):
     # A merge commit (7–40 hex) to check against every tier. The answer rides
-    # `commit_coverage`: `ready` once the fast tier and every compiler tier with a
-    # watermark have reached it. A reviewer polls this before analysing a merged PR.
+    # `commit_coverage`: `ready` once the fast tier and every compiler tier the entry
+    # runs have reached it, a tier still before its first run included. A reviewer
+    # polls this before analysing a merged PR.
     # Until the fast tier reaches the commit it answers as one the mirror does not hold.
     commit: str = Field(
         "",
@@ -150,6 +151,9 @@ class CodeIndexStatusOutput(BaseModel):
     # Compiler tiers inferred from the indexed tree, even before a compiler
     # worker has produced its first watermark.
     compiler_candidates: list[str] = Field(default_factory=list)
+    # Why each tier runs or is off, by producer: `scip_producer`, `scip_extra_producers`, `tree`
+    # (a build file), `scip_excluded_producers` (dropped) or `scip_producer_none` (opted out).
+    compiler_tier_rules: dict[str, str] = Field(default_factory=dict)
     # Actionable readiness gaps. Empty means the indexed fast/vector tiers are healthy;
     # compiler candidates remain optional precision upgrades.
     quality_warnings: list[str] = Field(default_factory=list)
@@ -165,7 +169,8 @@ class CodeIndexStatusOutput(BaseModel):
     # The primary compiler tier's producer (clang | typescript | go | python); '' when no tier has
     # a watermark.
     scip_producer: str = ""
-    # Every compiler tier with a watermark or configured for the entry, the primary first.
+    # The entry's configured tier and every other tier it runs over its current tree, the
+    # primary first; a tier before its first run has no commit.
     compiler_tiers: list[CodeCompilerTier] = Field(default_factory=list)
     # The last recorded outcome of each tier that has one (fetch, ingest, the compiler
     # tiers and the weekly C++ full run): a failing tier names its error kind, since
