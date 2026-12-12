@@ -170,9 +170,10 @@ async def test_verify_confirms_the_row_and_history_names_who(ns: _Ns) -> None:
     newest, first = rows[0], rows[-1]
     assert newest["version"] == out["version"] and newest["verified_by"] == out["verified_by"]
     assert newest["recheck_at"] is None and first["recheck_at"] is not None
-    # Confirmed again with nothing left to move: no version.
+    # Confirmed again with nothing left to move: a new attestation, still no recheck time.
     again = await ns.call("memory.verify", agent="w", memory_key=DUE)
-    assert again["changed"] is False and again["version"] == out["version"]
+    assert again["changed"] is True and again["version"] > out["version"]
+    assert (await ns.get(DUE))["recheck_at"] is None
 
 
 @pytest.mark.asyncio
