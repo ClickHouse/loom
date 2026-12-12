@@ -53,6 +53,8 @@ EOF
 size=$(( $(du -sm "$work/data" | cut -f1) + 1024 ))
 truncate -s "${size}M" "$work/data.img"
 mkfs.ext4 -q -L drill -d "$work/data" "$work/data.img"
+# The disk holds its own copy; a hosted runner has no room for two.
+rm -rf "$work/data"
 
 # The guest runs the drill once, writes its exit status to the serial console and
 # powers off; the runner reads only that console.
@@ -68,7 +70,7 @@ EOF
 cloud-localds "$work/seed.img" "$work/user-data"
 qemu-img create -q -f qcow2 -b "$work/base/$cloud" -F qcow2 "$work/root.qcow2" 40G
 
-timeout 50m qemu-system-x86_64 -enable-kvm -cpu host -smp "$(nproc)" -m 10G \
+timeout 50m qemu-system-x86_64 -enable-kvm -cpu host -smp "$(nproc)" -m 8G \
   -drive "file=$work/root.qcow2,if=virtio" \
   -drive "file=$work/seed.img,if=virtio,format=raw" \
   -drive "file=$work/data.img,if=virtio,format=raw,readonly=on" \
