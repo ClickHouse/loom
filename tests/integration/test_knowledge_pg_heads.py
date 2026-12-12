@@ -364,6 +364,102 @@ async def test_owed_heads_names_only_the_sources_own_heads(
             await pg_conn.execute(f"DELETE FROM loom.{table} WHERE org = $1", org)
 
 
+async def test_owed_heads_reads_the_sources_own_rows_under_statistics_of_a_quiet_queue(
+    pg_conn: Any, org: str, ns: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Statistics taken while no delivery is owed say the owed queue's index is empty and
+    know nothing of the organization. A plan chosen on those estimates reads every head
+    of the namespace and, for each, every tenant's owed deliveries. The statements' shape
+    keeps both reads on the source's own deliveries and each one's head by its key."""
+    from server.core import pg
+    from server.knowledge.domain.assigned_source import assigned_prefix
+    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+    from server.knowledge.store import pg_documents
+
+    sync = SYNC_WORKER_ACTOR
+    p, near, far = (assigned_prefix(str(uuid.uuid4())) for _ in range(3))
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def record(sql: str, *args: Any) -> list[Any]:
+        sent.append((sql, args))
+        return []
+
+    monkeypatch.setattr(pg, "fetch", record)
+    await pg_documents.owed_heads(org, ns, p, sync, "", 500, tombstones=True)
+    await pg_documents.owed_heads_at(org, ns, [p + name for name in "xyzv"], sync)
+
+    heads = (
+        "INSERT INTO loom.knowledge_heads "
+        "(org, namespace, source_uri, version, revision, deleted, user_id, row) "
+        "SELECT $1, $2, $3::text || n::text, 1, 1, false, '-', "
+        "jsonb_build_object('actor', $4::text, 'content', 'text') FROM generate_series(1, $5) n"
+    )
+    deliveries = (
+        "INSERT INTO loom.knowledge_deliveries (org, namespace, source_uri, version, "
+        "user_id, row, targets, lease_until, settled) "
+        "SELECT $1, $2, $3::text || n::text, 1, '-', '{}'::jsonb, 1, "
+        "now() + interval '1 day', $5 FROM generate_series(1, $4) n"
+    )
+    # Every row below is rolled back, and with it the column statistics.
+    quiet = pg_conn.transaction()
+    await quiet.start()
+    try:
+        # A quiet queue: other organizations' heads, each delivery settled.
+        for i in range(3):
+            await pg_conn.execute(heads, f"{org}-quiet-{i}", ns, far, sync, 1000)
+            await pg_conn.execute(deliveries, f"{org}-quiet-{i}", ns, far, 1000, True)
+        await pg_conn.execute("ANALYZE loom.knowledge_heads, loom.knowledge_deliveries")
+        # The queue fills, and nothing analyzes the tables again: 20,000 owed deliveries
+        # of other organizations, 4000 other documents and another source's 300 owed
+        # copies in the namespace, and the source's own five deliveries (x, y twice, z, v).
+        for i in range(20):
+            await pg_conn.execute(deliveries, f"{org}-busy-{i}", ns, far, 1000, False)
+        await pg_conn.execute(heads, org, ns, "docs/", "ann", 4000)
+        await pg_conn.execute(heads, org, ns, near, sync, 300)
+        await pg_conn.execute(deliveries, org, ns, near, 300, False)
+        await _seed_head(pg_conn, org, ns, p + "x", 2, deleted=False, actor=sync)
+        await _seed_delivery(pg_conn, org, ns, p + "x", 2)
+        await _seed_head(pg_conn, org, ns, p + "y", 2, deleted=True, actor=sync)
+        await _seed_delivery(pg_conn, org, ns, p + "y", 2)
+        await _seed_delivery(pg_conn, org, ns, p + "y", 1)
+        await _seed_head(pg_conn, org, ns, p + "z", 1, deleted=False, actor="wes")
+        await _seed_delivery(pg_conn, org, ns, p + "z", 1, parked=True)
+        await _seed_head(pg_conn, org, ns, p + "v", 3, deleted=False, actor=sync)
+        await _seed_delivery(pg_conn, org, ns, p + "v", 2, parked=True)
+        answers = [await pg_conn.fetch(sql, *args) for sql, args in sent]
+        plans = [
+            await pg_conn.fetchval(f"EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) {sql}", *args)
+            for sql, args in sent
+        ]
+    finally:
+        await quiet.rollback()
+    assert [[r["source_uri"] for r in rows] for rows in answers] == [[p + "x", p + "y"], [p + "x"]]
+
+    def nodes(node: dict[str, Any]) -> list[dict[str, Any]]:
+        return [node] + [n for child in node.get("Plans", []) for n in nodes(child)]
+
+    def by_key(node: dict[str, Any], index: str, *conditions: str) -> bool:
+        return (
+            node["Node Type"] == "Index Scan"
+            and node.get("Index Name") == index
+            and all(c in node.get("Index Cond", "") for c in conditions)
+        )
+
+    # The range read ends before the next prefix; the read at addresses, at the last one.
+    for plan, last in zip(plans, ("source_uri < ", "source_uri <= "), strict=True):
+        walked = nodes((json.loads(plan) if isinstance(plan, str) else plan)[0]["Plan"])
+        read = sorted((n for n in walked if "Relation Name" in n), key=lambda n: n["Relation Name"])
+        assert [n["Relation Name"] for n in read] == ["knowledge_deliveries", "knowledge_heads"]
+        found, head = read
+        assert by_key(found, "knowledge_deliveries_pkey", "source_uri >= ", last), walked
+        # The source's own five, read once: no other source's and no other tenant's.
+        assert found["Actual Loops"] == 1, walked
+        assert found["Actual Rows"] + found.get("Rows Removed by Filter", 0) == 5, walked
+        # One head for each of the five, at the delivery's own address.
+        assert by_key(head, "knowledge_heads_pkey", "source_uri = d.source_uri"), walked
+        assert head["Actual Loops"] == 5, walked
+
+
 async def test_an_owed_delivery_counts_only_for_the_source_whose_addresses_it_ends(
     pg_conn: Any, org: str, ns: str
 ) -> None:

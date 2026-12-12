@@ -1736,6 +1736,14 @@ kept only while `get_many_by_uris` serves it at the version ClickHouse listed, l
 document rewritten or deleted in Postgres since leaves the listing, counted in
 `skipped` (`listed.heads: …`).
 
+The removal of an assigned source and its sync turn ask which of the source's copies
+have a newest commit that still waits on its publication (`pg_documents.owed_heads`,
+`owed_heads_at`; [removing an assigned source](document-sources.md#removing-an-assigned-source)).
+The statement's shape bounds that read, not the planner's statistics: it reads the
+deliveries of the source's range of addresses first and then the head at each one's
+address, and it tests `settled` after the delivery is read, so the owed queue's index,
+which holds every tenant's owed deliveries, cannot serve the scan.
+
 An erasure's `pg_knowledge.delete` step, after `pg_memory.delete`, runs on a connection
 of its own in one transaction:
 
