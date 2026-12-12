@@ -24754,6 +24754,8 @@ pub enum ErasureRequestInputScopeType {
     Namespace,
     #[serde(rename = "namespace_list")]
     NamespaceList,
+    #[serde(rename = "session")]
+    Session,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50390,6 +50392,12 @@ pub struct InstructionsPlanInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub offer_shown_at: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub user_id: Option<String>,
 }
 impl InstructionsPlanInput {
@@ -50406,6 +50414,7 @@ impl InstructionsPlanInput {
             memory_ids: None,
             limit: None,
             count_only: None,
+            offer_shown_at: None,
             user_id: None,
         }
     }
@@ -50450,6 +50459,10 @@ impl InstructionsPlanInput {
     }
     pub fn count_only(mut self, count_only: bool) -> Self {
         self.count_only = Some(count_only);
+        self
+    }
+    pub fn offer_shown_at(mut self, offer_shown_at: impl Into<Integer>) -> Self {
+        self.offer_shown_at = Some(offer_shown_at.into());
         self
     }
     pub fn user_id(mut self, user_id: impl Into<String>) -> Self {

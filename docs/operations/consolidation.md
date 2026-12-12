@@ -198,6 +198,11 @@ waiting for a replay after a restore runs with `loom reconcile`. An import alrea
 applying when such an erasure is requested still writes the rest of its bundle, as any
 write after an erasure lands: the worker logs the erasures to request again.
 
+A session erasure, a writer's delete of one of their sessions, is an erasure of the org
+too: it drops the org's stored bundles and fails a running export, upload or import,
+whose refusal names `a session delete in <namespace> at <time>`. Run the transfer again
+once the delete completes.
+
 During a rolling upgrade, `instance.export`, `instance.import` and an upload's first
 part answer 503 until every replica serves the transfer tables
 ([rolling upgrades](../architecture/rolling-upgrades.md)). `instance.export`,

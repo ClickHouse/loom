@@ -524,7 +524,7 @@ NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     (
         "conversations.tombstone",
         (
-            (D, "loom.conversations"),
+            (L, "loom.conversations"),
             (D, "loom.conversation_threads"),
             (L, "loom.conversation_embeddings"),
         ),
@@ -788,7 +788,7 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     (
         "conversations.tombstone",
         (
-            (D, "loom.conversations"),
+            (L, "loom.conversations"),
             (D, "loom.conversation_threads"),
             (L, "loom.conversation_embeddings"),
         ),

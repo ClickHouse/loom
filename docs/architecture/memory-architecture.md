@@ -2232,7 +2232,8 @@ version's.
 ## Erasure saga
 
 `erasure.request` (`erasure/app/handlers.py`) starts a saga (`erasure/app/saga.py`)
-over a `user_id`, `namespace` or `namespace_list`. Each step is idempotent and
+over a `user_id`, `namespace`, `namespace_list` or `session` (one session's raw turns,
+`SESSION_STEPS`). Each step is idempotent and
 checkpointed as a new version of the `erasure_requests` row (`steps_completed`), so a
 restart resumes. The row keeps the request's audit actor (`actor`: the token's
 principal, else the command's pipeline actor, else the body's `requester`, else `-`).
