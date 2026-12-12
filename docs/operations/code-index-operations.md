@@ -1535,9 +1535,9 @@ docker exec loom-workers loom code backfill --namespace "$NS" --commit "$HEAD" -
 ```
 
 `--contract-facets` is repair mode over every file at the commit that can state a
-contract fact (TypeScript, JavaScript, Python, Go, protobuf, Thrift and GraphQL files,
-`package.json`, `pyproject.toml` and `go.mod`). It then retires the contract facts of the
-files the index no longer holds, and prints how many. Those are rows left at a path
+contract fact (TypeScript, JavaScript, Vue, Svelte, Python, Go, protobuf, Thrift and
+GraphQL files, `package.json`, `pyproject.toml` and `go.mod`). It then retires the
+contract facts of the files the index no longer holds, and prints how many. Those are rows left at a path
 that no longer exists by a build that does not maintain the table, which deletes or
 renames a file without them. The step skips a path whose newest row is younger than
 twice `LOOM_CODE_INGEST_MAX_PASS_SECONDS`: a file the worker is ingesting meanwhile

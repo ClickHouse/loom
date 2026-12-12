@@ -232,6 +232,8 @@ async def _ingest_one(store: _IngestStore, path: str, source: str) -> None:
         ("src/a.ts", ""),
         ("src/a.tsx", ""),
         ("src/a.mjs", ""),
+        ("src/App.vue", ""),
+        ("src/App.svelte", ""),
         ("app/a.py", ""),
         ("cmd/a.go", ""),
         ("api/a.proto", ""),
