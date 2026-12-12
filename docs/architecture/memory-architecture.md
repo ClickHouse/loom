@@ -197,6 +197,21 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     write retires it under `newest_wins` (a templated substitution or the same key) or
     the value-update pass retires it behind a later-dated row. A pinned row is decided.
 
+    A capture's adoption of an idea its writer floated
+    ([adoption](../features/memory/extraction.md#a-users-decision-adopts-a-stored-idea))
+    is a Revise of that row through `memory.update_by_id`'s write
+    (`update.revise_as_pipeline`, from `pipeline._adopt_one`), planned on the hash and
+    `files` of the head it read, with `memory_stage.adopted_tags` as the row's new tags.
+    It takes one rule of its own, `owed_ok`: a `clear` verdict that owes the conflict
+    resolver a judgement is written, with the resolver's mark on its vector row, where
+    a pipeline's other revisions are refused. The user asked for this write by stating
+    the decision, so it is judged as any decided write is. Refusing it beside every
+    decided peer in the resolver band would leave most decisions as a second row next to
+    an idea that stays labelled, and the resolver judges the new version as any owed row,
+    by the same mark build N-1 reads. A duplicate, a merge, a refinement, a `conflict` or
+    a pinned contradiction still refuses it, and the capture writes the decision as a new
+    fact.
+
 11. **Dry run** returns the verdict with version 0 and writes nothing, not even an audit
     row.
 12. **Dual write** (`_set_dual_write`). The `memory` row commits before its

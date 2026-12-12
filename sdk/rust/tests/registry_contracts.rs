@@ -1757,6 +1757,11 @@ fn memory_set_from_messages() {
         "memory.set_from_messages:learning_candidates"
     );
     assert_eq!(
+        encoded["adopted"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.set_from_messages:adopted"
+    );
+    assert_eq!(
         encoded["ignored_args"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.set_from_messages:ignored_args"
