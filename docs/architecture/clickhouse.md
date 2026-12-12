@@ -148,9 +148,10 @@ two groups:
   `entity_edge_rows` and `entity_triple_rows` row links those writes send before their edges
   and triples, `memory.bulk_set`'s `entity_type_rows`, a follow plan's successor inserts
   (`entity_triple_memories`, `entity_triple_rows`, `entity_triples`), the
-  `memory_served_daily` rows of an agent read,
-  and the `read_receipts` sender, which sends one insert each half second per process and so
-  holds one connection whatever the read rate ([read receipts](read-receipts.md#cost)).
+  `memory_served_daily` rows of an agent read, and the read batch's sender, which sends the
+  `read_receipts` and `memory_exposures` rows of each half second per process in one insert
+  a table and so holds one connection whatever the read rate
+  ([read receipts](read-receipts.md#cost)).
 
 ClickHouse collects the concurrent inserts into one table in one part per partition and
 answers each once those parts are written. On return the row is as durable and as visible as
@@ -170,7 +171,7 @@ also sends `async_insert_max_query_number = 10000`, so at high rates the window,
 ClickHouse's default of 450 statements, decides the flush.
 
 Two windows: the usage-event flusher and shutdown drain, the write-mark flush, the
-`memory_served_daily` rows and the `read_receipts` sender wait up to
+`memory_served_daily` rows and the read batch's sender wait up to
 `ch_batched_insert_background_wait_max_ms` (200 ms, ClickHouse's own default), so they
 collect more rows per part. Every other batched or waited async insert waits at most
 `ch_batched_insert_wait_max_ms` (50 ms), the `agent_events` timer flush included
@@ -215,12 +216,17 @@ above and whose pool cannot grow, or on a deployment with little traffic where l
 matters more than parts: with writes too sparse to share a part, each insert still waits
 `ch_batched_insert_wait_min_ms`.
 
-The `memory_exposures` row a read writes after its answer stays fire-and-forget
-(`wait_for_async_insert = 0`, `server/memory/app/exposure_ledger.py` (`record_exposure`)).
-Its insert starts after the answer, so waiting for it cannot order the row before an erasure
-the caller asks for next: waited or not, a row that lands between the erasure's delete and
-its residue census fails the erasure. Waiting would hold a pooled connection for the batch
-wait of every read that returns memories.
+The `memory_exposures` row a read writes after its answer joins the read batch
+(`server/memory/app/read_batch.py`): the process's sender sends the rows of each half second
+in one insert, so no read waits for its row or holds a connection for it. A row lands about
+half a second after its answer, later when the process stalls or the store is slow, so
+nothing orders it before an erasure the caller asks for next: a row that lands between the
+erasure's delete and its residue census fails the erasure, which completes when run again,
+and one that lands after the census stays until the next erasure of its scope or the table's
+TTL. The hourly roll-up that `memory.exposure_summary` reads
+(`memory_exposure_breadth_hourly_refresh`) takes only rows at least ten seconds old, so a
+row that lands within ten seconds of its read reaches it. A read that a `breadth_within`
+rule counts writes its row before its answer instead (the policy witness above).
 
 ClickHouse keys the async buffer by table, statement shape, settings and user, so one
 flush can hold rows from several orgs, and one row that fails (a vector of the wrong
@@ -733,7 +739,11 @@ flush never fails a request; a crash loses the queue.
   service by default, the column is stored without it. How to add the chain back is in
   [recommended settings](../operations/deployment.md#recommended-clickhouse-settings).
   Query vectors bind as `Array(Float32)`. A memory carries up to two vectors (value and
-  key), so at 3072 dimensions up to 12 KiB of vectors.
+  key), so at 3072 dimensions up to 12 KiB of vectors. clickhouse-connect formats a bound
+  list element by element in Python, 3.5 ms for 3,072 floats, on every statement that binds
+  it. Each embed a `memory.search` makes is therefore a `QueryVector` (`server/core/ch.py`):
+  the client builds its parameter text once, on the first statement that binds it, byte for
+  byte what the driver would build, and sends that text with every statement.
 - **One search reads a vector-similarity (HNSW) index.** Search is a `cosineDistance` scan
   over the rows the identity predicates leave: exact, or codes first and rescored where
   codes-first reads (below) apply. The bytes a read scans therefore grow with namespace
@@ -2243,7 +2253,9 @@ carries it (`server/core/schema/migrate.py`, `_stmt_experimental_settings`):
 
 A `vector_similarity` index is declared with no setting:
 `allow_experimental_vector_similarity_index` is obsolete and does nothing on ClickHouse
-26.4, the oldest release Loom runs on, and on the release CI tests.
+26.4, the oldest release Loom runs on, and on the release `latest` names. CI runs the
+integration cases marked `oldest_clickhouse` on both
+([the oldest release](../development/testing.md#integration-tests)).
 
 The two codec settings decide the vector layout, so the runner reads their `value`,
 `readonly`, `min`, `max` and `disallowed_values` from `system.settings` before it sends
