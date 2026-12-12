@@ -171,6 +171,7 @@ async def _serve(fd: int, alive_fd: int) -> None:
         # The source sync's worker copies read through the provisioned source workers; their
         # channels close once the supervised work has stopped.
         async with source_worker_runtime(settings.knowledge_source_worker_routes_file):
+            boot.build_embedder()
             supervisor.start_all()
             boot.freeze_startup_heap()  # no await since start_all(): no worker has run yet
             await stop.wait()

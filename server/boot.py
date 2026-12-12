@@ -1152,14 +1152,14 @@ def install_drain_on_sigterm() -> bool:
 
 def build_embedder() -> None:
     """Build the process's embedder before the startup heap freeze: it lives until exit, and
-    the local one imports its inference runtime as it is built. On a failure its first use
-    builds it again and raises; the provider report's probe logs that."""
+    the local one imports its inference runtime as it is built. On a failure its next use
+    builds it again and raises."""
     from server.embedding.embedder import get_embedder
 
     try:
         get_embedder()
-    except Exception:  # noqa: BLE001 — its first use raises it again; boot goes on
-        return
+    except Exception:  # noqa: BLE001 — its next use raises it again; boot goes on
+        pass
 
 
 def freeze_startup_heap() -> None:

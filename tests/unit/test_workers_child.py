@@ -475,7 +475,7 @@ async def test_the_child_stops_its_loops_before_its_writes_drain(monkeypatch) ->
 async def test_the_child_freezes_its_heap_once_its_workers_are_built_and_before_they_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from server import worker_main
+    from server import boot, worker_main
     from server.insights.app import provider_barrier
 
     # A full collection moves the interpreter's immortal objects to the permanent
@@ -490,6 +490,9 @@ async def test_the_child_freezes_its_heap_once_its_workers_are_built_and_before_
         counts["services started"] = gc.get_freeze_count()
         return []
 
+    def _build_embedder() -> None:
+        counts["embedder built"] = gc.get_freeze_count()
+
     async def _first_pass() -> None:
         counts["first pass"] = gc.get_freeze_count()
 
@@ -497,11 +500,13 @@ async def test_the_child_freezes_its_heap_once_its_workers_are_built_and_before_
         counts["workers built"] = gc.get_freeze_count()
         passes.append(asyncio.create_task(_first_pass()))
 
+    monkeypatch.setattr(boot, "build_embedder", _build_embedder)
     monkeypatch.setattr(worker_main, "_drain", AsyncMock())
     monkeypatch.setattr(provider_barrier, "retire_process", AsyncMock())
     await _start_and_stop_child(monkeypatch, _start_services, _Sup([], on_start=_build_workers))
     await asyncio.gather(*passes)
     assert counts["services started"] < bound
+    assert counts["embedder built"] < bound
     assert counts["workers built"] < bound
     assert counts["first pass"] >= bound
 

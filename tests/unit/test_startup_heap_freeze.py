@@ -4,13 +4,14 @@ full collections skip what startup built. The workers child's freeze is in
 
 from __future__ import annotations
 
+import ast
 import gc
 import weakref
 
 import pytest
 
 from server import boot
-from tests.unit.lifespan_calls import lifespan_calls
+from tests.unit.lifespan_calls import lifespan, lifespan_calls
 
 
 def test_the_freeze_collects_first_so_no_garbage_is_kept() -> None:
@@ -52,8 +53,6 @@ def test_a_failed_embedder_build_does_not_stop_the_boot(
 
 
 def test_the_lifespan_freezes_once_its_workers_are_built_and_before_they_run() -> None:
-    # start_all() only creates the workers' tasks, which first run at the lifespan's next
-    # await, after the freeze.
     wanted = [
         "_readiness.run_startup_gates",
         "boot.build_embedder",
@@ -63,3 +62,14 @@ def test_the_lifespan_freezes_once_its_workers_are_built_and_before_they_run() -
         "boot.provider_report",
     ]
     assert [c for c in lifespan_calls() if c in wanted] == wanted
+    # start_all() only creates the workers' tasks, which first run at the lifespan's next
+    # suspension point: none may come before the freeze.
+    tree = lifespan()
+    lines = {ast.unparse(n.func): n.lineno for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    start, freeze = lines["supervisor.start_all"], lines["boot.freeze_startup_heap"]
+    suspensions = [
+        n.lineno
+        for n in ast.walk(tree)
+        if isinstance(n, (ast.Await, ast.AsyncWith, ast.AsyncFor)) and start <= n.lineno <= freeze
+    ]
+    assert suspensions == []
