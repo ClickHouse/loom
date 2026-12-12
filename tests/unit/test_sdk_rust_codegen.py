@@ -255,6 +255,18 @@ def test_required_nullable_default_and_keyword_fields() -> None:
     assert 'from_str("5")' in em.defaults["default_contract_count"]
 
 
+def test_a_setter_named_after_an_operator_method_allows_clippys_trait_lint() -> None:
+    em = gen.Emitter()
+    em.model(
+        "Request",
+        {"properties": {"add": {"type": "string"}, "remove": {"type": "string"}}},
+        request=True,
+    )
+    text = em.declarations["Request"]
+    assert "#[allow(clippy::should_implement_trait)] pub fn add(" in text
+    assert "] pub fn remove(" not in text
+
+
 def test_type_field_and_method_collisions_are_refused() -> None:
     em = gen.Emitter()
     em.wire_type({"type": "string", "enum": ["yes"]}, "Label")

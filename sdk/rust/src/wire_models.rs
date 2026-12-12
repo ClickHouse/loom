@@ -35316,6 +35316,7 @@ impl KnowledgeSourceExcludeInput {
         self.namespace = Some(namespace.into());
         self
     }
+    #[allow(clippy::should_implement_trait)]
     pub fn add(mut self, add: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.add = Some(add.into_iter().map(Into::into).collect());
         self
