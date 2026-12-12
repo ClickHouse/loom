@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import ast
 import asyncio
+import contextlib
 import csv
 import dataclasses
 import hashlib
@@ -30,7 +31,7 @@ import pytest
 
 from bench import bench_namespaces, raw_sessions
 from bench._gate import DEFAULT_FAILURE_LIMIT
-from bench.agent_loop import CALIBRATION_KEY, SpendLedger, spend_cap
+from bench.agent_loop import CALIBRATION_KEY, LoopLimits, SpendLedger, spend_cap
 from bench.raw_sessions import (
     MINT_HINT,
     DatasetItem,
@@ -119,7 +120,7 @@ def _plan(tmp_path: Path, adapter: FakeAdapter, items: list[DatasetItem], **over
         "dry": True,
         "model": MODEL,
         "stage": "lme",
-        "agent_arms": "extracted,raw_sessions,both",
+        "agent_arms": ["extracted", "raw_sessions", "both"],
         "repeats": 1,
         "aa": False,
         "full_context": True,
@@ -203,7 +204,7 @@ def test_charge_then_erase_per_item(tmp_path: Path, capsys: pytest.CaptureFixtur
     record = json.loads((out / "record.json").read_text())
     assert len(rows) == 6 and {r["arm"] for r in rows} == {"extracted", "raw_sessions", "both"}
     assert len(done) == 2 and all(i["construction"]["complete"] and i["erased"] for i in done)
-    assert [r["question_id"] for r in fc] == record["plan"]["items"] or len(fc) == 2
+    assert [r["question_id"] for r in fc] == record["plan"]["items"]
     a = record["analysis"]
     assert a["gate"]["verdict"] == "pass" and a["gate"]["calibration"]
     assert all(p["passed"] for p in a["proofs"].values())
@@ -258,9 +259,8 @@ def test_paid_run_writes_plan_copy_and_run_json(
     assert "--model" not in resume and "--org" not in resume
     journal = raw_sessions.read_jsonl(out / "spend.jsonl")
     keys = [line["key"] for line in journal if line["op"] == "reserve"]
-    assert (
-        keys[0] == CALIBRATION_KEY and keys[-2:] == ["fc:q1", "fc:q2"] or keys[-1].startswith("fc:")
-    )
+    plan = json.loads(plan_path.read_text())
+    assert keys == [CALIBRATION_KEY, *plan["items"], *(f"fc:{i}" for i in plan["items"])]
 
 
 def test_ingest_indexes_msg_id_and_orders_ts(
@@ -416,6 +416,24 @@ def test_store_change_during_loops_flagged(
     assert "store changed during loops: 100.0% of items" in printed
 
 
+def test_tail_items_run_with_no_ingest_in_flight(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world = FakeWorld(yields=True)  # the items' requests interleave
+    adapter = FakeAdapter(world)
+    items = [make_item(f"q{i}") for i in range(6)]
+    plan_path = _plan(tmp_path, adapter, items, latency_tail=50, full_context=False)
+    plan = json.loads(plan_path.read_text())
+    tail = plan["latency_tail_items"]
+    assert tail == plan["items"][3:]  # capped at half the items
+    capsys.readouterr()
+    _paid(world, adapter, items, _args(tmp_path, plan=str(plan_path), concurrency=4))
+    rows = raw_sessions.read_jsonl(tmp_path / "out" / "rows.jsonl")
+    traced = [e for r in rows if r["item"] in tail for e in r["trace"]]
+    assert {r["item"] for r in rows} >= set(tail) and traced
+    assert [e["ingest_inflight"] for e in traced] == [0] * len(traced)
+
+
 def test_observed_model_guard_withholds(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     code, printed, world, out = _stage(tmp_path, capsys, FakeWorld(server_model="claude-haiku-5-5"))
     assert code == 3
@@ -427,6 +445,40 @@ def test_observed_model_guard_withholds(tmp_path: Path, capsys: pytest.CaptureFi
     record = json.loads((out / "record.json").read_text())
     assert record["stage_health"]["model_policy"]
     assert set(world.erased) >= set(_item_namespaces(world))  # erased on the way out
+
+
+def test_loops_wait_for_the_model_guard(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The guard sees no row until the second item has settled too: that item waits for
+    # the verdict instead of starting paid loops on a run the verdict withholds.
+    monkeypatch.setattr(raw_sessions, "GUARD_TIMEOUT_S", 5.0)
+    world = FakeWorld(server_model="claude-haiku-5-5")
+
+    def late(body: dict[str, Any]) -> httpx.Response | None:
+        settled = {b["namespace"] for op, b in world.log if op == "memory.list"}
+        return httpx.Response(200, json={"rows": []}) if len(settled) < 2 else None
+
+    world.overrides["cost.summary"] = late
+    code, printed, world, _ = _stage(tmp_path, capsys, world, concurrency=2)
+    assert code == 3 and "withheld: model_policy: the server ran claude-haiku-5-5" in printed
+    assert [b for op, b in world.log if op == "anthropic.messages" and "tools" in b] == []
+
+
+def test_model_guard_withholds_when_no_llm_call_shows(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world = FakeWorld()
+    world.overrides["cost.summary"] = lambda body: httpx.Response(200, json={"rows": []})
+    code, printed, _, out = _stage(tmp_path, capsys, world)
+    assert code == 3
+    assert (
+        "withheld: model_policy: no server LLM call recorded for the first item within 0 s; "
+        "the guard could not check the extraction model"
+    ) in printed
+    assert raw_sessions.read_jsonl(out / "rows.jsonl") == []
+    record = json.loads((out / "record.json").read_text())
+    assert record["stage_health"]["model_policy"]
 
 
 def test_one_dollar_cap_refuses_first_item(
@@ -561,6 +613,23 @@ def test_plan_hash_mismatch_refuses(tmp_path: Path, capsys: pytest.CaptureFixtur
     capsys.readouterr()
     assert _paid(world, adapter, items, _args(tmp_path, plan=str(plan_path))) == 2
     assert "plan: system_prompt_sha256 at this checkout differs" in capsys.readouterr().out
+    assert world.log == []
+
+
+def test_plan_with_other_loop_limits_refuses(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world = FakeWorld()
+    adapter = FakeAdapter(world)
+    items = [make_item("q1"), make_item("q2")]
+    plan_path = _plan(tmp_path, adapter, items)
+    plan = json.loads(plan_path.read_text())
+    assert raw_sessions.plan_limits(plan) == LoopLimits()
+    plan["limits"]["tool_calls"] += 1
+    plan_path.write_text(json.dumps(plan))
+    capsys.readouterr()
+    assert _paid(world, adapter, items, _args(tmp_path, plan=str(plan_path))) == 2
+    assert "plan: limits at this checkout differs" in capsys.readouterr().out
     assert world.log == []
 
 
@@ -904,7 +973,12 @@ def _item_record(item: str) -> dict[str, Any]:
     }
 
 
-def _analyse(rows: list[dict[str, Any]], plan: dict[str, Any], **kw: Any) -> dict[str, Any]:
+def _analyse(
+    rows: list[dict[str, Any]],
+    plan: dict[str, Any],
+    items: list[dict[str, Any]] | None = None,
+    **kw: Any,
+) -> dict[str, Any]:
     filled = [
         {
             "calls": 0,
@@ -924,8 +998,9 @@ def _analyse(rows: list[dict[str, Any]], plan: dict[str, Any], **kw: Any) -> dic
         }
         for r in rows
     ]
-    items = [_item_record(i) for i in plan["items"]]
-    return raw_sessions.analyse(plan, items, filled, [], calibration=kw.get("calibration"))
+    items = items or [_item_record(i) for i in plan["items"]]
+    kw.setdefault("calibration", None)
+    return raw_sessions.analyse(plan, items, filled, [], **kw)
 
 
 def test_band_scaled_to_gate_n() -> None:
@@ -961,7 +1036,42 @@ def test_latency_frontier_reads_tail_items() -> None:
     ]
     lat = raw_sessions.latency(rows, _plan_for(("extracted",), ["q1", "q2"]))
     assert lat["tail"]["extracted"] == (2.0, 2.0) and lat["all"]["extracted"] == (2.0, 9.0)
-    assert lat["tail_items"] == 1
+    assert lat["tail_items"] == 1 and lat["loaded_items"] == 1
+
+
+def test_latency_with_no_loaded_items_says_so() -> None:
+    record = _golden_record("pilot")
+    record["analysis"]["latency"]["loaded_items"] = 0
+    text = raw_sessions.report(record)
+    assert "\nlatency (no loaded items to compare)\n" in text
+    assert "under ingest load" not in text
+
+
+def test_build_cost_is_paid_once_per_namespace() -> None:
+    # Two questions share each namespace: the table splits the build between them, the
+    # utility and the break-even pay it once per namespace.
+    items = ["q1", "q2"]
+    records = []
+    for i in items:
+        record = _item_record(i)
+        record["construction"].update(
+            raw={"tokens": 0, "embed_tokens": 100, "cost_usd": 0.02},
+            extracted={"tokens": 1000, "embed_tokens": 0, "cost_usd": 0.10},
+        )
+        records.append(record)
+    rows = [
+        _row(i, arm, "CORRECT", modelled_usd=0.01 if arm == "extracted" else 0.03)
+        for i in items
+        for arm in ("extracted", "raw_sessions")
+    ]
+    plan = _plan_for(("extracted", "raw_sessions"), items)
+    a = _analyse(rows, plan, records, questions_per_namespace=2)
+    e = a["arms"]["extracted"]
+    assert (e["build_tok"], e["build_tok_ns"]) == (500, 1000)
+    assert e["build_usd"] == pytest.approx(0.05) and e["build_usd_ns"] == pytest.approx(0.10)
+    assert e["utility_q1"] == pytest.approx(100 / (0.10 + 0.01))
+    assert e["utility_q10"] == pytest.approx(100 / (0.01 + 0.01))
+    assert a["break_even"]["dollars"] == "Q = 4.0 (raw cheaper below it)"
 
 
 def test_rejudge_flip_rate() -> None:
@@ -1203,6 +1313,57 @@ def test_resume_twice_counts_each_interruption_once(
     assert len(raw_sessions.read_jsonl(tmp_path / "out" / "items.jsonl")) == 2
 
 
+def test_resume_reruns_an_item_whose_done_line_was_cut(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world = FakeWorld()
+    _kill_on(world, "conversation.set_logging", 2)  # the second item, after the first finished
+    adapter, items, plan_path = _killed_stage(tmp_path, capsys, world)
+    out = tmp_path / "out"
+    done = out / "items.jsonl"
+    done.write_bytes(done.read_bytes()[:-10])  # a kill in the middle of the append
+    assert raw_sessions.read_jsonl(done) == []
+    assert len(raw_sessions.read_jsonl(out / "rows.jsonl")) == 3  # its rows went first
+    assert _paid(world, adapter, items, _resume_args(tmp_path)) == 0
+    plan = json.loads(plan_path.read_text())
+    assert sorted(i["item"] for i in raw_sessions.read_jsonl(done)) == sorted(plan["items"])
+    rows = raw_sessions.read_jsonl(out / "rows.jsonl")
+    assert sorted((r["item"], r["arm"]) for r in rows) == sorted(
+        (i, a) for i in plan["items"] for a in raw_sessions.ARMS
+    )
+
+
+def test_resume_erases_a_killed_runs_probe(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    @contextlib.asynccontextmanager
+    async def no_exit_block(*a: Any, **k: Any) -> Any:
+        yield
+
+    monkeypatch.setattr(raw_sessions, "erase_on_exit", no_exit_block)  # a hard kill skips it
+    world = FakeWorld()
+    _kill_on(world, "conversation.set_logging", 1)
+    adapter, items, _ = _killed_stage(tmp_path, capsys, world)
+    probe = next(b["namespace"] for b in world.ops("namespace.register"))
+    assert "-probe-" in probe and probe not in world.erased
+    monkeypatch.setattr(raw_sessions, "erase_on_exit", bench_namespaces.erase_on_exit)
+    assert _paid(world, adapter, items, _resume_args(tmp_path)) == 0
+    assert probe in world.erased
+
+
+def test_resume_with_no_journal_records_the_resume(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world = FakeWorld()
+    _kill_on(world, "conversation.set_logging", 1)
+    adapter, items, _ = _killed_stage(tmp_path, capsys, world)
+    out = tmp_path / "out"
+    (out / "spend.jsonl").unlink()  # killed after run.json, before the journal opened
+    assert _paid(world, adapter, items, _resume_args(tmp_path)) == 0
+    assert "resume: nothing was in flight at the interruption" in capsys.readouterr().out
+    assert len(raw_sessions.read_jsonl(out / "resumes.jsonl")) == 1
+
+
 def test_resume_keeps_cap_and_spent_before(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1427,7 +1588,8 @@ def _golden_record(stage: str) -> dict[str, Any]:
                 },
             ],
             "latency": {
-                "tail_items": 50,
+                "tail_items": min(50, n // 2),
+                "loaded_items": n - min(50, n // 2),
                 "tail": {a: (6.1, 14.2) for a in arms},
                 "all": {a: (6.8, 16.0) for a in arms},
                 "search_modes": {"hybrid": (210.0, 520.0), "lexical": (120.0, 310.0)},

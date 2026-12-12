@@ -96,11 +96,13 @@ def listed_descriptor(op_name: str) -> dict[str, Any]:
 
 
 def op_tool(op_name: str) -> dict[str, Any]:
-    """The Anthropic tool for one op: its listed descriptor without the harness fields."""
+    """The Anthropic tool for one op: its listed descriptor without the harness fields
+    and without the fields the harness forces, which a model's value could not move."""
     d = listed_descriptor(op_name)
     schema = d["inputSchema"]
-    props = {k: v for k, v in schema.get("properties", {}).items() if k not in HARNESS_FIELDS}
-    required = [k for k in schema.get("required", []) if k not in HARNESS_FIELDS]
+    hidden = HARNESS_FIELDS | set(forced_args(op_name, ""))
+    props = {k: v for k, v in schema.get("properties", {}).items() if k not in hidden}
+    required = [k for k in schema.get("required", []) if k not in hidden]
     input_schema: dict[str, Any] = {"type": "object", "properties": props, "required": required}
     if "$defs" in schema:
         input_schema["$defs"] = schema["$defs"]

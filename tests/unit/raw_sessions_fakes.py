@@ -10,6 +10,7 @@ reads what was sent and when.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 from collections import Counter, defaultdict
@@ -34,6 +35,9 @@ CLAIMS = {
 MEMORY_SEARCH = OPERATIONS_BY_NAME["memory.search"].mcp_tool_name
 CONVERSATION_SEARCH = OPERATIONS_BY_NAME["conversation.search"].mcp_tool_name
 JUDGE_MARK = "Answer yes or no only."
+# Latencies in the yielding world.
+MODEL_CALL_S = 0.005
+EXTRACTION_CALL_S = 0.05
 
 
 def jwt(claims: Mapping[str, Any]) -> str:
@@ -137,7 +141,13 @@ Override = Callable[[dict[str, Any]], httpx.Response | None]
 
 
 class FakeWorld:
-    def __init__(self, *, wrong_arms: tuple[str, ...] = (), server_model: str = MODEL) -> None:
+    def __init__(
+        self,
+        *,
+        wrong_arms: tuple[str, ...] = (),
+        server_model: str = MODEL,
+        yields: bool = False,
+    ) -> None:
         self.log: list[tuple[str, dict[str, Any]]] = []
         self.received: defaultdict[str, Counter[str]] = defaultdict(Counter)  # ns -> op -> n
         self.turns: defaultdict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
@@ -146,9 +156,21 @@ class FakeWorld:
         self.overrides: dict[str, Override] = {}
         self.wrong_arms = set(wrong_arms)  # arms whose agent answers MISS
         self.server_model = server_model
+        self.yields = yields  # each request yields to the event loop, as a network call does
 
     def transport(self) -> httpx.MockTransport:
-        return httpx.MockTransport(self.handle)
+        return httpx.MockTransport(self.handle_async if self.yields else self.handle)
+
+    async def handle_async(self, request: httpx.Request) -> httpx.Response:
+        # As on a real run: an extraction takes longest, a model call longer than any
+        # other Loom call, so one item's ingest can run under another's loops.
+        delay = 0.0
+        if request.url.host == "api.anthropic.com":
+            delay = MODEL_CALL_S
+        elif request.url.path.endswith("/memory.set_from_messages"):
+            delay = EXTRACTION_CALL_S
+        await asyncio.sleep(delay)
+        return self.handle(request)
 
     def ops(self, name: str) -> list[dict[str, Any]]:
         return [body for op, body in self.log if op == name]

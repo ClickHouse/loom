@@ -78,7 +78,16 @@ def test_op_tool_hides_mcp_hidden_fields(op: str) -> None:
     listed = listed_descriptor(op)["inputSchema"]["properties"]
     assert "org" not in listed  # the MCP listing never shows it
     props = op_tool(op)["input_schema"]["properties"]
-    assert set(props) == set(listed) - HARNESS_FIELDS
+    assert set(props) == set(listed) - HARNESS_FIELDS - set(forced_args(op, ""))
+
+
+@pytest.mark.parametrize("arm", sorted(ISOLATED_OPS))
+def test_arm_tools_offer_no_forced_field(arm: str) -> None:
+    # A forced value overrides the model's, so offering the field offers a control
+    # that does nothing.
+    for tool in agent_arms.arm_tools(arm):
+        op = tool_ops(arm)[tool["name"]]
+        assert not set(forced_args(op, "2023-05-30")) & set(tool["input_schema"]["properties"])
 
 
 @pytest.mark.parametrize("op", OPS)

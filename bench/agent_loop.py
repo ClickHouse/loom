@@ -608,6 +608,10 @@ class SpendLedger:
             line["interrupted"] = True
         self._write(line)
 
+    def note_namespace(self, namespace: str) -> None:
+        """Journal a namespace that holds no paid work (a probe), so a resume erases it."""
+        self._write({"op": "namespace", "namespace": namespace})
+
     def summary(self) -> dict[str, float]:
         return {
             "cap_usd": self.cap,
@@ -629,16 +633,16 @@ class JournalReplay:
     settled_usd: float  # every settle line, interrupted ones included
     interrupted_usd: float  # settle lines a resume wrote for unsettled reservations
     open: dict[str, tuple[float, str]]  # key -> (reserved usd, namespace) nothing settled
-    namespaces: list[str]  # the namespace of every reserve line that names one, in order
+    namespaces: list[str]  # every namespace a reserve or namespace line names, in order
 
 
 def replay_journal(path: Path) -> JournalReplay:
     """The spend a journal records. Lines in file order: a reserve opens its key, a settle
-    adds its usd and closes it. What follows the last newline (a line a kill cut, or the
-    zeros a host restart left) is dropped and cut from the file, so the resume that appends
-    next starts on a line of its own. A reserve line is written before its work starts, so
-    a cut one paid for nothing; a cut settle line leaves its reservation open, counted at
-    its figure."""
+    adds its usd and closes it, a namespace line names a namespace with no spend. What
+    follows the last newline (a line a kill cut, or the zeros a host restart left) is
+    dropped and cut from the file, so the resume that appends next starts on a line of its
+    own. A reserve line is written before its work starts, so a cut one paid for nothing; a
+    cut settle line leaves its reservation open, counted at its figure."""
     data = path.read_bytes()
     complete = data[: data.rfind(b"\n") + 1]
     if len(complete) < len(data):
@@ -649,6 +653,9 @@ def replay_journal(path: Path) -> JournalReplay:
     namespaces: list[str] = []
     for raw in complete.decode("utf-8").splitlines():
         line = json.loads(raw)
+        if line["op"] == "namespace":
+            namespaces.append(line["namespace"])
+            continue
         if line["op"] == "reserve":
             open_keys[line["key"]] = (line["usd"], line["namespace"])
             if line["namespace"]:

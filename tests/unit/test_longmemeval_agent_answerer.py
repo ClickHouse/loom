@@ -180,6 +180,18 @@ def test_dry_plans_every_item_unless_limited(
     assert len(json.loads(limited.read_text())["items"]) == 3
 
 
+def test_limited_plan_is_a_seeded_sample(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    data = _dataset(tmp_path, 60)
+    ids = [f"q{i}" for i in range(60)]
+    plans = {}
+    for seed in ("1", "2"):
+        plan = _dry(monkeypatch, tmp_path, data, "--limit", "30", "--seed", seed)
+        plans[seed] = json.loads(plan.read_text())["items"]
+        assert plans[seed] == raw_sessions.seeded_order(ids, int(seed))[:30]
+    assert set(plans["1"]) != set(plans["2"])
+    assert plans["1"] != ids[:30]  # not the file's first 30
+
+
 def _paid_argv(data: Path, plan: Path, out: Path, *extra: str) -> list[str]:
     return [
         "--answerer",

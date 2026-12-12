@@ -95,6 +95,7 @@ from bench.raw_sessions import (
     agent_flag_refusals,
     dry_run,
     run_stage,
+    seeded_order,
 )
 from bench.relevance_gate import (
     GATE_SYSTEM,
@@ -2153,7 +2154,8 @@ def _agent_refusals(args: argparse.Namespace) -> list[str]:
 
 
 def _select_dry_items(data: list[dict[str, Any]], args: argparse.Namespace) -> list[dict[str, Any]]:
-    """The items a dry run plans: --question-type, --question-ids, then --limit
+    """The items a dry run plans: --question-type, --question-ids, then --limit, taken
+    from the head of the plan's seeded order so a limited plan is a seeded sample
     (unset plans every item, as a stage needs)."""
     if args.question_type:
         wanted = {t.strip() for t in args.question_type.split(",") if t.strip()}
@@ -2163,7 +2165,10 @@ def _select_dry_items(data: list[dict[str, Any]], args: argparse.Namespace) -> l
         raw = Path(spec[1:]).read_text().split() if spec.startswith("@") else spec.split(",")
         ids = {t.strip() for t in raw if t.strip()}
         data = [d for d in data if str(d.get("question_id", "")) in ids]
-    return data[: args.limit] if (args.limit or 0) > 0 else data
+    if (args.limit or 0) <= 0:
+        return data
+    kept = set(seeded_order((str(d["question_id"]) for d in data), args.seed)[: args.limit])
+    return [d for d in data if str(d["question_id"]) in kept]
 
 
 async def _run_agent(

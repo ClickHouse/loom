@@ -78,6 +78,7 @@ from bench.agent_loop import (
     CALIBRATION_HIGH_USD,
     CALIBRATION_KEY,
     MIN_CACHE_PREFIX,
+    JournalReplay,
     LoopLimits,
     LoopResult,
     SpendCap,
@@ -317,9 +318,14 @@ def free_suffix(path: Path, *others: Path) -> int:
 
 
 def read_jsonl(path: Path) -> list[dict[str, Any]]:
+    """The file's complete lines. A last line with no newline is one a kill cut in the
+    middle of its append, and is left out."""
     if not path.exists():
         return []
-    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    text = path.read_text(encoding="utf-8")
+    if not text.endswith("\n"):
+        text = text.rpartition("\n")[0]
+    return [json.loads(line) for line in text.splitlines() if line.strip()]
 
 
 def append_jsonl(path: Path, rows: Iterable[Mapping[str, Any]]) -> None:
@@ -328,6 +334,14 @@ def append_jsonl(path: Path, rows: Iterable[Mapping[str, Any]]) -> None:
             f.write(json.dumps(row, sort_keys=True, default=str) + "\n")
         f.flush()
         os.fsync(f.fileno())
+
+
+def rewrite_jsonl(path: Path, rows: Iterable[Mapping[str, Any]]) -> None:
+    """Replace the file with `rows`, through a renamed temporary file."""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.unlink(missing_ok=True)
+    append_jsonl(tmp, rows)
+    os.replace(tmp, path)
 
 
 # ---------------------------------------------------------------- plan
@@ -348,6 +362,8 @@ def plural(n: int, word: str) -> str:
 
 def plan_hashes(adapter: Adapter, arms: Sequence[str]) -> dict[str, Any]:
     """What a paid run recomputes from this checkout and compares with the plan."""
+    limits = LoopLimits()
+    tools = {arm: arm_tools(arm) for arm in arms}
     return {
         "system_prompt_sha256": sha256_text(SYSTEM_PROMPT),
         "extraction_body_sha256": adapter.extraction_body_sha256(),
@@ -355,12 +371,11 @@ def plan_hashes(adapter: Adapter, arms: Sequence[str]) -> dict[str, Any]:
             "memory.search": forced_args("memory.search", "<Question.date_iso>"),
             "conversation.search": forced_args("conversation.search", ""),
         },
+        "limits": _limits_dict(limits),
+        "effort": limits.effort,
         "arms": {
-            arm: {
-                "tools": [t["name"] for t in arm_tools(arm)],
-                "tools_sha256": tools_sha256(arm_tools(arm)),
-            }
-            for arm in arms
+            arm: {"tools": [t["name"] for t in offered], "tools_sha256": tools_sha256(offered)}
+            for arm, offered in tools.items()
         },
     }
 
@@ -424,6 +439,8 @@ def build_plan(
     )
     extracting = min(EXTRACTIONS_IN_FLIGHT, args.concurrency * args.ingest_concurrency)
     eta = sessions * EXTRACTION_S / extracting + loops * LOOP_S / args.model_concurrency
+    # At most half the items: the other half runs under ingest load, the comparison.
+    tail = min(int(args.latency_tail), len(ids) // 2)
     return {
         "schema": SCHEMA,
         "harness": adapter.harness,
@@ -431,8 +448,6 @@ def build_plan(
         "org": args.org,
         "git_commit": git_commit(),
         "model": args.model,
-        "effort": LoopLimits().effort,
-        "limits": _limits_dict(LoopLimits()),
         **plan_hashes(adapter, arms),
         "full_context": bool(args.full_context),
         "gate": {
@@ -443,7 +458,7 @@ def build_plan(
         },
         "descriptive": [["both", GATE_A], ["both", GATE_B], [AA_ARM, GATE_B]],
         "latency_tail": int(args.latency_tail),
-        "latency_tail_items": ids[-args.latency_tail :] if args.latency_tail else [],
+        "latency_tail_items": ids[-tail:] if tail else [],
         "items": ids,
         "aa_items": aa_items,
         "seed": int(args.seed),
@@ -465,12 +480,19 @@ def build_plan(
 
 
 def _limits_dict(limits: LoopLimits) -> dict[str, int]:
+    """The loop's budgets as the plan holds them (`effort` is held beside them)."""
     return {
         "tool_calls": limits.tool_calls,
         "tool_search_calls": limits.tool_search_calls,
         "model_turns": limits.model_turns,
         "result_chars": limits.result_chars,
+        "max_tokens": limits.max_tokens,
     }
+
+
+def plan_limits(plan: Mapping[str, Any]) -> LoopLimits:
+    """The loop limits a paid run follows: the plan's."""
+    return LoopLimits(**plan["limits"], effort=str(plan["effort"]))
 
 
 def _embedding_model() -> str:
@@ -543,9 +565,9 @@ def check_plan(
     for name, value in current.items():
         if plan.get(name) != value:
             lines.append(
-                f"plan: {name} at this checkout differs from the plan's; the prompts, tools or "
-                "extraction body changed since the plan was written; write the plan again with "
-                "--dry at this checkout"
+                f"plan: {name} at this checkout differs from the plan's; the prompts, tools, "
+                "loop limits or extraction body changed since the plan was written; write the "
+                "plan again with --dry at this checkout"
             )
     return lines
 
@@ -766,10 +788,14 @@ class Run:
     spend_cap_stop: str = ""  # "", "calibration" or "items"
     withheld: list[str] = field(default_factory=list)
     cap_lowered_on_resume: bool = False
-    guard_ran: bool = False
+    guard: asyncio.Task[None] | None = None  # the observed-model guard every loop waits on
+    probe_namespace: str = ""
     transcripts_written: Counter[str] = field(default_factory=Counter)
     other_ingest_done: asyncio.Event = field(default_factory=asyncio.Event)
     pending_ingest: set[str] = field(default_factory=set)  # non-tail items not yet ingested
+    # Held by a tail item from its ingest to its last loop, so no other tail item's ingest
+    # runs under those loops.
+    tail_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     @property
     def org(self) -> str:
@@ -874,6 +900,7 @@ async def probe(run: Run) -> list[str]:
     org = run.org
     ns = f"{run.adapter.harness}-probe-{uuid.uuid4().hex[:8]}"
     remember_bench_namespace(org, ns)  # before registering: erasure covers a partial one
+    run.probe_namespace = ns  # journalled once the journal opens, so a resume erases it
     if not await register_bench_namespace(
         run.post_path, org=org, namespace=ns, description="raw vs extracted probe", capture=False
     ):
@@ -1306,9 +1333,9 @@ async def observed_model_guard(
 ) -> None:
     """After the first item's ingest: the models the server actually ran. Another LLM
     than the plan's stops the run (exit 3): the env file read at preflight is not the one
-    the server runs with."""
+    the server runs with. So does no LLM row at all: the guard could not check."""
     waited = 0.0
-    while waited <= GUARD_TIMEOUT_S:
+    while True:
         try:
             rows = (await cost_rows(run, ns, ["model", "operation"])).get("rows") or []
         except httpx.HTTPError:
@@ -1327,6 +1354,15 @@ async def observed_model_guard(
                 )
         if llm:
             return
+        if waited >= GUARD_TIMEOUT_S:
+            raise StageStop(
+                3,
+                [
+                    "withheld: model_policy: no server LLM call recorded for the first item "
+                    f"within {GUARD_TIMEOUT_S:.0f} s; the guard could not check the extraction "
+                    "model"
+                ],
+            )
         await sleep(GUARD_POLL_S)
         waited += GUARD_POLL_S
 
@@ -1349,29 +1385,13 @@ async def run_item(run: Run, item: DatasetItem) -> dict[str, Any] | None:
     remember_bench_namespace(run.org, ns)
     state = ItemState()
     if item.item_id in run.plan["latency_tail_items"]:
+        # Its loops run with no ingest in flight: every other item has ingested, and the
+        # lock keeps the next tail item's ingest behind this item's last loop.
         await run.other_ingest_done.wait()
-    run.progress.ingesting += 1
-    try:
-        receipt = await ingest(run, item, ns, state)
-    finally:
-        run.progress.ingesting -= 1
-        run.ingest_finished(item.item_id)
-    unindexed = receipt.pop("unindexed", [])
-    settled: dict[str, Any] = {}
-    broken = str(receipt["broken"])
-    if not broken:
-        settled = await settle(run, ns, receipt, unindexed)
-        broken = settled.pop("broken")
-    rows: list[dict[str, Any]] = []
-    if not broken:
-        if not run.guard_ran:
-            run.guard_ran = True
-            await observed_model_guard(run, ns)
-        rows = await _answer_item(run, item, ns, state)
-        settled["fingerprint_after"] = await fingerprint(run, ns)
-        settled["store_changed"] = settled["fingerprint_after"] != settled["fingerprint_before"]
-        for row in rows:
-            row["store_changed"] = settled["store_changed"]
+        async with run.tail_lock:
+            receipt, settled, broken, rows = await _build_and_answer(run, item, ns, state)
+    else:
+        receipt, settled, broken, rows = await _build_and_answer(run, item, ns, state)
     construction = await charge(run, ns)
     server_usd = construction["total_usd"]
     if not construction["complete"]:
@@ -1406,11 +1426,45 @@ async def run_item(run: Run, item: DatasetItem) -> dict[str, Any] | None:
         "erased": erased,
         "wall_s": round(time.perf_counter() - started, 3),
     }
-    append_jsonl(run.out / "items.jsonl", [record])
+    # The rows first: the items.jsonl line marks the item done, and a resume drops the
+    # rows of an item that has none.
     append_jsonl(run.out / "rows.jsonl", rows)
+    append_jsonl(run.out / "items.jsonl", [record])
     run.progress.items_done += 1
     print(_item_line(run, item, ns, receipt, settled, rows, broken, erased), flush=True)
     return record
+
+
+async def _build_and_answer(
+    run: Run, item: DatasetItem, ns: str, state: ItemState
+) -> tuple[dict[str, Any], dict[str, Any], str, list[dict[str, Any]]]:
+    """Ingest, settle, then (unless the item broke) the loops after the model guard's
+    verdict: (receipt, settle record, broken reason, rows)."""
+    run.progress.ingesting += 1
+    try:
+        receipt = await ingest(run, item, ns, state)
+    finally:
+        run.progress.ingesting -= 1
+        run.ingest_finished(item.item_id)
+    unindexed = receipt.pop("unindexed", [])
+    settled: dict[str, Any] = {}
+    broken = str(receipt["broken"])
+    if not broken:
+        settled = await settle(run, ns, receipt, unindexed)
+        broken = settled.pop("broken")
+    rows: list[dict[str, Any]] = []
+    if broken:
+        return receipt, settled, broken, rows
+    if run.guard is None:  # the first item to get here; no await since the check
+        run.guard = asyncio.create_task(observed_model_guard(run, ns))
+    # Shielded: one item's cancellation must not cancel the verdict the others wait on.
+    await asyncio.shield(run.guard)
+    rows = await _answer_item(run, item, ns, state)
+    settled["fingerprint_after"] = await fingerprint(run, ns)
+    settled["store_changed"] = settled["fingerprint_after"] != settled["fingerprint_before"]
+    for row in rows:
+        row["store_changed"] = settled["store_changed"]
+    return receipt, settled, broken, rows
 
 
 def _item_line(
@@ -1954,7 +2008,8 @@ def arm_summary(
     qpn: int,
 ) -> dict[str, Any]:
     """The arm's row of the table, its decomposition and its cost per question. Cost
-    figures come from items whose charge settled; the rest are counted as incomplete."""
+    figures come from items whose charge settled; the rest are counted as incomplete.
+    The build is kept per namespace too (`_ns`): one build serves `qpn` questions."""
     arm_rows = [r for rs in rows_by_item.values() for r in rs if r["arm"] == arm]
     by_item = labels_by_item(arm_rows, arm)
     abst = {r["item"] for r in arm_rows if r["abstention"]}
@@ -1965,8 +2020,8 @@ def arm_summary(
     build_tok, build_usd, query_tok, query_usd, extraction, on_reads = [], [], [], [], [], 0
     for item_id in complete:
         c = item_by_id[item_id]["construction"]
-        build_tok.append(sum(c[s]["tokens"] + c[s]["embed_tokens"] for s in sides) / qpn)
-        build_usd.append(sum(c[s]["cost_usd"] for s in sides) / qpn)
+        build_tok.append(sum(c[s]["tokens"] + c[s]["embed_tokens"] for s in sides))
+        build_usd.append(sum(c[s]["cost_usd"] for s in sides))
         tok, cost, ops = _attributed_query(arm, rows_by_item[item_id], c["query"])
         query_tok.append(tok)
         query_usd.append(cost)
@@ -1976,7 +2031,8 @@ def arm_summary(
     loop_tok = mean(r["in_tok"] + r["out_tok"] for r in arm_rows) or 0.0
     modelled = mean(r["modelled_usd"] for r in arm_rows) or 0.0
     observed = mean(r["observed_usd"] for r in arm_rows) or 0.0
-    b_tok, b_usd = mean(build_tok) or 0.0, mean(build_usd) or 0.0
+    b_tok_ns, b_usd_ns = mean(build_tok) or 0.0, mean(build_usd) or 0.0
+    b_tok, b_usd = b_tok_ns / qpn, b_usd_ns / qpn
     q_tok, q_usd = mean(query_tok) or 0.0, mean(query_usd) or 0.0
     acc = share(_majority_correct(v) for v in by_item.values())
     kinds = Counter(r["evidence_by_kind"] for r in arm_rows if r["evidence_by_kind"])
@@ -1993,6 +2049,7 @@ def arm_summary(
         "cached": mean(r["cache_read"] for r in arm_rows),
         "out_tok": mean(r["out_tok"] for r in arm_rows),
         "build_tok": b_tok,
+        "build_tok_ns": b_tok_ns,
         "p50s": percentile(walls, 50),
         "p95s": percentile(walls, 95),
         "incomplete_items": len(by_item) - len(complete),
@@ -2010,11 +2067,12 @@ def arm_summary(
         "tokens_per_question": b_tok + loop_tok + q_tok,
         "loop_tok": loop_tok + q_tok,
         "build_usd": b_usd,
+        "build_usd_ns": b_usd_ns,
         "query_usd_modelled": modelled + q_usd,
         "modelled_usd": b_usd + modelled + q_usd,
         "observed_usd": b_usd + observed + q_usd,
-        "utility_q1": _utility(acc, b_usd, modelled + q_usd, 1),
-        "utility_q10": _utility(acc, b_usd, modelled + q_usd, 10),
+        "utility_q1": _utility(acc, b_usd_ns, modelled + q_usd, 1),
+        "utility_q10": _utility(acc, b_usd_ns, modelled + q_usd, 10),
         "server_model_on_reads": on_reads / len(complete) if complete else None,
         "extraction_tokens": [mean(x) or 0.0 for x in zip(*extraction, strict=True)]
         if extraction
@@ -2042,9 +2100,9 @@ def _attributed_query(
     return tok / loops, cost / loops, {o for (a, o) in calls if a == arm}
 
 
-def _utility(acc: float | None, build_usd: float, query_usd: float, q: int) -> float | None:
+def _utility(acc: float | None, build_usd_ns: float, query_usd: float, q: int) -> float | None:
     """Accuracy points per modelled dollar per question, at Q questions per namespace."""
-    per_question = build_usd / q + query_usd
+    per_question = build_usd_ns / q + query_usd
     if acc is None or per_question <= 0:
         return None
     return 100 * acc / per_question
@@ -2075,8 +2133,10 @@ def per_type(rows: Sequence[Mapping[str, Any]], plan: Mapping[str, Any]) -> list
 
 def latency(rows: Sequence[Mapping[str, Any]], plan: Mapping[str, Any]) -> dict[str, Any]:
     tail = set(plan["latency_tail_items"])
+    answered = {r["item"] for r in rows}
     out: dict[str, Any] = {
-        "tail_items": len(tail & {r["item"] for r in rows}),
+        "tail_items": len(tail & answered),
+        "loaded_items": len(answered - tail),
         "tail": {},
         "all": {},
     }
@@ -2102,24 +2162,25 @@ def latency(rows: Sequence[Mapping[str, Any]], plan: Mapping[str, Any]) -> dict[
 
 def break_even(arms: Mapping[str, Mapping[str, Any]], model: str) -> dict[str, str] | None:
     """Questions per namespace at which raw_sessions and extracted cost the same, in
-    tokens and in modelled dollars, and with extraction re-priced at a cheaper model."""
+    tokens and in modelled dollars, and with extraction re-priced at a cheaper model. A
+    namespace's build is paid once; its queries once per question."""
     if GATE_A not in arms or GATE_B not in arms:
         return None
     e, r = arms[GATE_A], arms[GATE_B]
-    tokens = _break_even(e["build_tok"], e["loop_tok"], r["build_tok"], r["loop_tok"])
+    tokens = _break_even(e["build_tok_ns"], e["loop_tok"], r["build_tok_ns"], r["loop_tok"])
     dollars = _break_even(
-        e["build_usd"], e["query_usd_modelled"], r["build_usd"], r["query_usd_modelled"]
+        e["build_usd_ns"], e["query_usd_modelled"], r["build_usd_ns"], r["query_usd_modelled"]
     )
     price_only = ""
     if is_priced(PRICE_ONLY_MODEL):
-        tin, tout, cached = (int(x) for x in e["extraction_tokens"])
+        tin, tout, cached = (int(x) for x in e["extraction_tokens"])  # one item's extraction
         repriced = (
-            e["build_usd"]
+            e["build_usd_ns"]
             - extraction_cost_usd(model, tin, tout, cached)
             + extraction_cost_usd(PRICE_ONLY_MODEL, tin, tout, cached)
         )
         price_only = _break_even(
-            max(0.0, repriced), e["query_usd_modelled"], r["build_usd"], r["query_usd_modelled"]
+            max(0.0, repriced), e["query_usd_modelled"], r["build_usd_ns"], r["query_usd_modelled"]
         )
     return {"tokens": tokens, "dollars": dollars, "price_only": price_only}
 
@@ -2315,13 +2376,18 @@ def _tail_lines(record: Mapping[str, Any]) -> list[str]:
     modes = ", ".join(
         f"{m} {_cell(p[0], '.0f')}/{_cell(p[1], '.0f')} ms" for m, p in lat["search_modes"].items()
     )
+    loaded = "latency (no loaded items to compare)"
+    if lat["loaded_items"]:
+        loaded = (
+            f"latency, all items under ingest load (mean ingest_inflight "
+            f"{_cell(lat['mean_ingest_inflight'], '.1f')}): "
+            + " | ".join(f"{arm} {_seconds(lat['all'][arm])}" for arm in arms)
+        )
     lines = [
         f"latency, {plural(lat['tail_items'], 'tail item')} with no ingest in flight: "
         + " | ".join(f"{arm} {_seconds(lat['tail'][arm])}" for arm in arms)
         + (f" | conversation.search {modes} (p50/p95)" if modes else ""),
-        f"latency, all items under ingest load (mean ingest_inflight "
-        f"{_cell(lat['mean_ingest_inflight'], '.1f')}): "
-        + " | ".join(f"{arm} {_seconds(lat['all'][arm])}" for arm in arms),
+        loaded,
     ]
     be = a["break_even"]
     if be:
@@ -2760,12 +2826,20 @@ def resume_line(
 # ---------------------------------------------------------------- CLI glue
 
 
+def arm_list(text: str) -> list[str]:
+    """--agent-arms as the parser hands it on: the comma list's names."""
+    return [a.strip() for a in text.split(",") if a.strip()]
+
+
 def add_agent_arguments(p: argparse.ArgumentParser, *, stages: Sequence[str]) -> None:
     """The agent answerer's flags. Plan-holding flags default to None, so a paid run
     compares only the ones its command line gives."""
     g = p.add_argument_group("agent answerer (--answerer agent)")
     g.add_argument(
-        "--agent-arms", default=None, help=f"comma list from {', '.join(ARMS)} (default: all three)"
+        "--agent-arms",
+        type=arm_list,
+        default=None,
+        help=f"comma list from {', '.join(ARMS)} (default: all three)",
     )
     g.add_argument(
         "--model",
@@ -2840,15 +2914,13 @@ def agent_flag_refusals(args: argparse.Namespace, role_flags: Mapping[str, str])
     """Flag checks shared by the harnesses; `role_flags` maps a per-role flag to its value."""
     lines = []
     if args.agent_arms is not None:
-        names = [a.strip() for a in args.agent_arms.split(",") if a.strip()]
-        unknown = [a for a in names if a not in ARMS]
+        unknown = [a for a in args.agent_arms if a not in ARMS]
         if unknown:
             lines.append(
                 f"--agent-arms: unknown arm {', '.join(unknown)} (choose from {', '.join(ARMS)})"
             )
-        elif not {GATE_A, GATE_B} <= set(names):
+        elif not {GATE_A, GATE_B} <= set(args.agent_arms):
             lines.append(f"--agent-arms must include {GATE_A} and {GATE_B}: the gate compares them")
-        args.agent_arms = names
     if args.model is not None and not args.model.startswith("claude"):
         lines.append(
             f"--model {args.model}: the agent loop runs on the Anthropic API; pick a claude-* model"
@@ -2994,6 +3066,7 @@ async def run_stage(
             ),
             rejudge=args.rejudge,
             failure_limit=args.gate_failure_limit,
+            limits=plan_limits(plan),
             model_sem=asyncio.Semaphore(max(1, args.model_concurrency)),
             cap_lowered_on_resume=lowered,
         )
@@ -3020,17 +3093,24 @@ async def _run_paid(
         return _refuse(lines)
     out, plan = run.out, run.plan
     command = resume_command(run.adapter, run.base_url, out)
+    resuming = opened.run_json is not None
     run_json = opened.run_json or _start_folder(run, opened.plan_bytes, seeded, commit, command)
     journal_path = out / "spend.jsonl"
-    replay = replay_journal(journal_path) if journal_path.exists() else None
+    # A kill before the first reserve leaves no journal: nothing was in flight.
+    replay = (
+        replay_journal(journal_path) if journal_path.exists() else JournalReplay(0.0, 0.0, {}, [])
+    )
     done = {i["item"]: i["namespace"] for i in read_jsonl(out / "items.jsonl")}
+    if resuming:
+        _drop_unfinished(out, set(done))
     todo = [i for i in plan["items"] if i not in done]
     resumed = read_jsonl(out / "resumes.jsonl")
     with journal_path.open("a", encoding="utf-8") as journal:
         seeded_usd = sum(float(s["own_usd"]) for s in run_json["spent_before"])
-        settled = replay.settled_usd if replay else 0.0
-        run.ledger = SpendLedger(run.cap.usd, seeded_usd + settled, journal)
-        if opened.run_json is not None and replay is not None:
+        run.ledger = SpendLedger(run.cap.usd, seeded_usd + replay.settled_usd, journal)
+        if run.probe_namespace:
+            run.ledger.note_namespace(run.probe_namespace)
+        if resuming:
             # Work the kill cut short was paid for, at least in part: count it at its
             # reserved figure, once (the settle lines make a later resume skip it).
             counted = {key: reserved for key, (reserved, _) in replay.open.items()}
@@ -3047,7 +3127,8 @@ async def _run_paid(
             }
             append_jsonl(out / "resumes.jsonl", [entry])
             resumed.append(entry)
-            orphans = [ns for ns in replay.namespaces if ns not in set(done.values())]
+            finished = set(done.values())
+            orphans = [ns for ns in replay.namespaces if ns not in finished]
             if orphans and not run.keep_namespaces:
                 await erase_bench_namespaces(run.post_path, org=run.org, namespaces=orphans)
         est = plan["estimate_usd"]
@@ -3061,6 +3142,19 @@ async def _run_paid(
         print(f"resume after an interruption: {command}", flush=True)
         code = await _execute(run, args, todo)
     return _finish(run, args, code, resumed)
+
+
+def _drop_unfinished(out: Path, done: set[str]) -> None:
+    """Before a resume appends to the run files: each keeps its complete lines only, and
+    rows.jsonl only the rows of items that items.jsonl marks done, so an item a kill cut
+    between its two appends runs again without leaving a second row set."""
+    for name in ("items.jsonl", "full_context.jsonl", "resumes.jsonl"):
+        path = out / name
+        if path.exists():
+            rewrite_jsonl(path, read_jsonl(path))
+    rows = out / "rows.jsonl"
+    if rows.exists():
+        rewrite_jsonl(rows, [r for r in read_jsonl(rows) if r["item"] in done])
 
 
 def _start_folder(
@@ -3131,13 +3225,16 @@ async def _execute(run: Run, args: argparse.Namespace, todo: Sequence[str]) -> i
         try:
             await asyncio.gather(*tasks)
         except StageStop as stop:
-            for t in tasks:
-                t.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            await _cancel(run, tasks)
             for key, reserved in list(run.ledger.reserved.items()):
                 run.ledger.settle(key, reserved, interrupted=True)
             run.withheld += stop.lines
             return stop.code
+        except BaseException:
+            # No item outlives this block: the exit erasure must not race an item still
+            # writing into a namespace it erases.
+            await _cancel(run, tasks)
+            raise
         if run.spend_cap_stop:
             return 3
         if plan["full_context"]:
@@ -3146,6 +3243,14 @@ async def _execute(run: Run, args: argparse.Namespace, todo: Sequence[str]) -> i
     finally:
         if beat is not None:
             beat.cancel()
+
+
+async def _cancel(run: Run, tasks: Sequence[asyncio.Task[None]]) -> None:
+    """Cancel the item tasks and the model guard, and wait until each has ended."""
+    pending = [*tasks, *([run.guard] if run.guard is not None else [])]
+    for t in pending:
+        t.cancel()
+    await asyncio.gather(*pending, return_exceptions=True)
 
 
 async def _full_context(run: Run, item_sem: asyncio.Semaphore) -> None:

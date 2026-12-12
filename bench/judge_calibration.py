@@ -269,10 +269,12 @@ def summarize(probes: list[dict[str, Any]], judge_model: str) -> dict[str, Any]:
 async def run(args: argparse.Namespace) -> int:
     harness = getattr(args, "harness", "locomo")  # a Namespace built before the flag
     lme = harness == "longmemeval"
-    if not args.judge_model:
+    if not args.judge_model and lme:
         from bench.longmemeval import _DEFAULT_JUDGE_MODEL as _LME_JUDGE_MODEL
 
-        args.judge_model = _LME_JUDGE_MODEL if lme else _DEFAULT_JUDGE_MODEL
+        args.judge_model = _LME_JUDGE_MODEL
+    elif not args.judge_model:
+        args.judge_model = _DEFAULT_JUDGE_MODEL
     api_key = os.environ.get("BENCH_OPENAI_API_KEY") or os.environ.get("OPENAI_API_KEY", "")
     if args.judge_model.startswith("claude"):
         if not os.environ.get("ANTHROPIC_API_KEY"):
