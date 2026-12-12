@@ -2855,27 +2855,40 @@ export interface ConversationSearchInput {
   org: string;
   namespace: string;
   agent: string;
-  query: string;
+  query?: string;
+  phrase?: string | null;
+  search_mode?: "hybrid" | "semantic" | "lexical";
+  order?: "relevance" | "recent" | null;
+  since?: string | null;
+  until?: string | null;
+  mine?: boolean;
   thread_id?: string | null;
   run_id?: string | null;
   role?: "user" | "assistant" | "system" | "tool" | null;
   user_id?: string | null;
   top_k?: number;
   namespace_scope?: "this" | "all_mine";
+  lexical_weight?: number;
 }
 
 export interface ConversationHit {
+  ref: string;
   thread_id: string;
-  msg_id: string;
-  role: "user" | "assistant" | "system" | "tool";
-  content_excerpt: string;
+  msg_id?: string;
+  said: "user" | "assistant";
   ts: string; // date-time
+  title?: string;
+  by?: string;
+  content_excerpt: string;
   namespace?: string;
+  source?: "conversation" | "evidence";
+  match: "lexical" | "semantic" | "both";
 }
 
 export interface ConversationSearchOutput {
   hits: ConversationHit[];
   namespaces_skipped?: string[];
+  lexical_truncated?: boolean;
 }
 
 export interface ConversationSearchSavedMessagesInput {
@@ -10249,7 +10262,7 @@ export interface MemoryProposalDecideInput {
   org: string;
   namespace: string;
   memory_keys: string[];
-  decision: "accept" | "reject";
+  decision: "accept" | "reject" | "reopen";
   approved_sha256?: Record<string, string>;
   reason?: string;
 }
@@ -10298,6 +10311,7 @@ export interface MemoryProposalsInput {
   order?: "newest" | "oldest";
   cursor?: string;
   count_only?: boolean;
+  mine?: boolean;
 }
 
 export interface MemoryProposal {
@@ -10328,6 +10342,7 @@ export interface MemoryProposal {
   source?: ProposalSource | null;
   same_text_keys?: string[];
   same_text_total?: number;
+  kept_tags?: string[];
 }
 
 export interface ProposalAdviceReason {
@@ -11006,6 +11021,7 @@ export interface MemorySetFromMessagesOutput {
   about_other?: number;
   premise_facts?: number;
   learning_candidates?: number;
+  adopted?: number;
   ignored_args?: string[];
   segmenter?: string;
   cached_tokens_in?: number;
@@ -16627,7 +16643,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.owner_report", group: "memory", method: "ownerReport", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true },
   { name: "memory.pin", group: "memory", method: "pin", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
   { name: "memory.promote", group: "memory", method: "promote", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
-  { name: "memory.proposal_decide", group: "memory", method: "proposalDecide", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
+  { name: "memory.proposal_decide", group: "memory", method: "proposalDecide", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "memory.proposals", group: "memory", method: "proposals", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "memory.provenance", group: "memory", method: "provenance", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 100, audit: false, readOnly: true },
   { name: "memory.recall", group: "memory", method: "recall", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true },

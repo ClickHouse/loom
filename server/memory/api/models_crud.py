@@ -459,7 +459,8 @@ class MemorySetInput(_Identity):
     # keeps the row's current reason.
     expire_reason: str = Field(default="", max_length=512)
     # Real-world time the fact became true (distinct from created_at and from
-    # temporal_anchor). NULL = unknown; as-of reads fall through to created_at.
+    # temporal_anchor). NULL = unknown; as-of reads fall through to temporal_anchor,
+    # then created_at, each only when it is before `valid_to`.
     valid_at: datetime | None = None
     # Closing bound of the fact's stated validity ("until 2024"); NULL = open
     # interval. Read paths drop a row past its valid_to the way they drop one

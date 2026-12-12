@@ -21640,27 +21640,54 @@ impl ConversationSavedStatusInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
-pub enum ConversationHitRole {
+pub enum ConversationHitSaid {
     #[serde(rename = "user")]
     User,
     #[serde(rename = "assistant")]
     Assistant,
-    #[serde(rename = "system")]
-    System,
-    #[serde(rename = "tool")]
-    Tool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ConversationHitSource {
+    #[serde(rename = "conversation")]
+    Conversation,
+    #[serde(rename = "evidence")]
+    Evidence,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ConversationHitMatch {
+    #[serde(rename = "lexical")]
+    Lexical,
+    #[serde(rename = "semantic")]
+    Semantic,
+    #[serde(rename = "both")]
+    Both,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ConversationHit {
+    #[serde(rename = "ref")]
+    pub r#ref: String,
     pub thread_id: String,
+    #[serde(default = "default_conversation_hit_msg_id")]
     pub msg_id: String,
-    pub role: ConversationHitRole,
-    pub content_excerpt: String,
+    pub said: ConversationHitSaid,
     pub ts: String,
+    #[serde(default = "default_conversation_hit_title")]
+    pub title: String,
+    #[serde(default = "default_conversation_hit_by")]
+    pub by: String,
+    pub content_excerpt: String,
     #[serde(default = "default_conversation_hit_namespace")]
     pub namespace: String,
+    #[serde(default = "default_conversation_hit_source")]
+    pub source: ConversationHitSource,
+    #[serde(rename = "match")]
+    pub r#match: ConversationHitMatch,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -21669,6 +21696,28 @@ pub struct ConversationSearchOutput {
     pub hits: Vec<ConversationHit>,
     #[serde(default = "default_conversation_search_output_namespaces_skipped")]
     pub namespaces_skipped: Vec<String>,
+    #[serde(default = "default_conversation_search_output_lexical_truncated")]
+    pub lexical_truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ConversationSearchInputSearchMode {
+    #[serde(rename = "hybrid")]
+    Hybrid,
+    #[serde(rename = "semantic")]
+    Semantic,
+    #[serde(rename = "lexical")]
+    Lexical,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ConversationSearchInputOrder {
+    #[serde(rename = "relevance")]
+    Relevance,
+    #[serde(rename = "recent")]
+    Recent,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -21714,7 +21763,48 @@ pub struct ConversationSearchInput {
         deserialize_with = "present_value"
     )]
     pub agent: Option<String>,
-    pub query: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub query: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub phrase: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub search_mode: Option<ConversationSearchInputSearchMode>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub order: Option<Option<ConversationSearchInputOrder>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub since: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub until: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub mine: Option<bool>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -21751,20 +21841,38 @@ pub struct ConversationSearchInput {
         deserialize_with = "present_value"
     )]
     pub namespace_scope: Option<ConversationSearchInputNamespaceScope>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub lexical_weight: Option<f64>,
+}
+impl Default for ConversationSearchInput {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 impl ConversationSearchInput {
-    pub fn new(query: impl Into<String>) -> Self {
+    pub fn new() -> Self {
         Self {
             org: None,
             namespace: None,
             agent: None,
-            query: query.into(),
+            query: None,
+            phrase: None,
+            search_mode: None,
+            order: None,
+            since: None,
+            until: None,
+            mine: None,
             thread_id: None,
             run_id: None,
             role: None,
             user_id: None,
             top_k: None,
             namespace_scope: None,
+            lexical_weight: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -21777,6 +21885,50 @@ impl ConversationSearchInput {
     }
     pub fn agent(mut self, agent: impl Into<String>) -> Self {
         self.agent = Some(agent.into());
+        self
+    }
+    pub fn query(mut self, query: impl Into<String>) -> Self {
+        self.query = Some(query.into());
+        self
+    }
+    pub fn phrase(mut self, phrase: impl Into<String>) -> Self {
+        self.phrase = Some(Some(phrase.into()));
+        self
+    }
+    pub fn phrase_null(mut self) -> Self {
+        self.phrase = Some(None);
+        self
+    }
+    pub fn search_mode(mut self, search_mode: ConversationSearchInputSearchMode) -> Self {
+        self.search_mode = Some(search_mode);
+        self
+    }
+    pub fn order(mut self, order: ConversationSearchInputOrder) -> Self {
+        self.order = Some(Some(order));
+        self
+    }
+    pub fn order_null(mut self) -> Self {
+        self.order = Some(None);
+        self
+    }
+    pub fn since(mut self, since: impl Into<String>) -> Self {
+        self.since = Some(Some(since.into()));
+        self
+    }
+    pub fn since_null(mut self) -> Self {
+        self.since = Some(None);
+        self
+    }
+    pub fn until(mut self, until: impl Into<String>) -> Self {
+        self.until = Some(Some(until.into()));
+        self
+    }
+    pub fn until_null(mut self) -> Self {
+        self.until = Some(None);
+        self
+    }
+    pub fn mine(mut self, mine: bool) -> Self {
+        self.mine = Some(mine);
         self
     }
     pub fn thread_id(mut self, thread_id: impl Into<String>) -> Self {
@@ -21820,6 +21972,10 @@ impl ConversationSearchInput {
         namespace_scope: ConversationSearchInputNamespaceScope,
     ) -> Self {
         self.namespace_scope = Some(namespace_scope);
+        self
+    }
+    pub fn lexical_weight(mut self, lexical_weight: f64) -> Self {
+        self.lexical_weight = Some(lexical_weight);
         self
     }
     pub async fn send(
@@ -53101,6 +53257,8 @@ pub enum MemoryProposalDecideInputDecision {
     Accept,
     #[serde(rename = "reject")]
     Reject,
+    #[serde(rename = "reopen")]
+    Reopen,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -53313,6 +53471,8 @@ pub struct MemoryProposal {
     pub same_text_keys: Vec<String>,
     #[serde(default = "default_memory_proposal_same_text_total")]
     pub same_text_total: Integer,
+    #[serde(default = "default_memory_proposal_kept_tags")]
+    pub kept_tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -53431,6 +53591,12 @@ pub struct MemoryProposalsInput {
         deserialize_with = "present_value"
     )]
     pub count_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub mine: Option<bool>,
 }
 impl Default for MemoryProposalsInput {
     fn default() -> Self {
@@ -53450,6 +53616,7 @@ impl MemoryProposalsInput {
             order: None,
             cursor: None,
             count_only: None,
+            mine: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -53490,6 +53657,10 @@ impl MemoryProposalsInput {
     }
     pub fn count_only(mut self, count_only: bool) -> Self {
         self.count_only = Some(count_only);
+        self
+    }
+    pub fn mine(mut self, mine: bool) -> Self {
+        self.mine = Some(mine);
         self
     }
     pub async fn send(
@@ -56712,6 +56883,8 @@ pub struct MemorySetFromMessagesOutput {
     pub premise_facts: Integer,
     #[serde(default = "default_memory_set_from_messages_output_learning_candidates")]
     pub learning_candidates: Integer,
+    #[serde(default = "default_memory_set_from_messages_output_adopted")]
+    pub adopted: Integer,
     #[serde(default = "default_memory_set_from_messages_output_ignored_args")]
     pub ignored_args: Vec<String>,
     #[serde(default = "default_memory_set_from_messages_output_segmenter")]
@@ -83163,11 +83336,26 @@ fn default_conversation_list_saved_messages_output_next_cursor() -> Option<Strin
 fn default_conversation_save_message_output_reason() -> ConversationSaveMessageOutputReason {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_conversation_hit_msg_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_conversation_hit_title() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_conversation_hit_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_conversation_hit_namespace() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_conversation_hit_source() -> ConversationHitSource {
+    serde_json::from_str("\"conversation\"").expect("schema default")
+}
 fn default_conversation_search_output_namespaces_skipped() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_conversation_search_output_lexical_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_conversation_set_logging_output_set_at() -> Integer {
     serde_json::from_str("0").expect("schema default")
@@ -87880,6 +88068,9 @@ fn default_memory_proposal_same_text_keys() -> Vec<String> {
 fn default_memory_proposal_same_text_total() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_memory_proposal_kept_tags() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_memory_proposals_output_proposals() -> Vec<MemoryProposal> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -88206,6 +88397,9 @@ fn default_memory_set_from_messages_output_premise_facts() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_set_from_messages_output_learning_candidates() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_set_from_messages_output_adopted() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_set_from_messages_output_ignored_args() -> Vec<String> {

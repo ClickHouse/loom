@@ -4582,7 +4582,7 @@ OPS: dict[str, OpSpec] = {
         "MemoryProposalDecideBody",
         "MemoryProposalDecideOutput",
         True,
-        "admin",
+        "writer",
         "experimental",
         800,
         True,
@@ -11100,47 +11100,67 @@ class ConversationSavedStatusOutput(TypedDict, total=False):
 
 
 class ConversationSearchInput(TypedDict, total=False):
-    "Rank conversation messages by embedding similarity to `query`."
+    "Find recorded user and assistant turns by words, phrase or meaning."
 
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
-    query: Required[str]
+    query: NotRequired[str]
+    phrase: NotRequired[Optional[str]]
+    search_mode: NotRequired[Literal["hybrid", "semantic", "lexical"]]
+    order: NotRequired[Optional[Literal["relevance", "recent"]]]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+    mine: NotRequired[bool]
     thread_id: NotRequired[Optional[str]]
     run_id: NotRequired[Optional[str]]
     role: NotRequired[Optional[Literal["user", "assistant", "system", "tool"]]]
     user_id: NotRequired[Optional[str]]
     top_k: NotRequired[int]
     namespace_scope: NotRequired[Literal["this", "all_mine"]]
+    lexical_weight: NotRequired[float]
 
 
 class ConversationSearchBody(TypedDict, total=False):
-    "Rank conversation messages by embedding similarity to `query`."
+    "Find recorded user and assistant turns by words, phrase or meaning."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
-    query: Required[str]
+    query: NotRequired[str]
+    phrase: NotRequired[Optional[str]]
+    search_mode: NotRequired[Literal["hybrid", "semantic", "lexical"]]
+    order: NotRequired[Optional[Literal["relevance", "recent"]]]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+    mine: NotRequired[bool]
     thread_id: NotRequired[Optional[str]]
     run_id: NotRequired[Optional[str]]
     role: NotRequired[Optional[Literal["user", "assistant", "system", "tool"]]]
     user_id: NotRequired[Optional[str]]
     top_k: NotRequired[int]
     namespace_scope: NotRequired[Literal["this", "all_mine"]]
+    lexical_weight: NotRequired[float]
 
 
 class ConversationSearchOutput(TypedDict, total=False):
     hits: Required[list["ConversationHit"]]
     namespaces_skipped: NotRequired[list[str]]
+    lexical_truncated: NotRequired[bool]
 
 
 class ConversationHit(TypedDict, total=False):
+    ref: Required[str]
     thread_id: Required[str]
-    msg_id: Required[str]
-    role: Required[Literal["user", "assistant", "system", "tool"]]
-    content_excerpt: Required[str]
+    msg_id: NotRequired[str]
+    said: Required[Literal["user", "assistant"]]
     ts: Required[str]  # date-time as ISO-8601 text
+    title: NotRequired[str]
+    by: NotRequired[str]
+    content_excerpt: Required[str]
     namespace: NotRequired[str]
+    source: NotRequired[Literal["conversation", "evidence"]]
+    match: Required[Literal["lexical", "semantic", "both"]]
 
 
 class ConversationSearchSavedMessagesInput(TypedDict, total=False):
@@ -21253,7 +21273,7 @@ class MemoryProposalDecideInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     memory_keys: Required[list[str]]
-    decision: Required[Literal["accept", "reject"]]
+    decision: Required[Literal["accept", "reject", "reopen"]]
     approved_sha256: NotRequired[dict[str, str]]
     reason: NotRequired[str]
 
@@ -21262,7 +21282,7 @@ class MemoryProposalDecideBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     memory_keys: Required[list[str]]
-    decision: Required[Literal["accept", "reject"]]
+    decision: Required[Literal["accept", "reject", "reopen"]]
     approved_sha256: NotRequired[dict[str, str]]
     reason: NotRequired[str]
 
@@ -21311,6 +21331,7 @@ class MemoryProposalsInput(TypedDict, total=False):
     order: NotRequired[Literal["newest", "oldest"]]
     cursor: NotRequired[str]
     count_only: NotRequired[bool]
+    mine: NotRequired[bool]
 
 
 class MemoryProposalsBody(TypedDict, total=False):
@@ -21324,6 +21345,7 @@ class MemoryProposalsBody(TypedDict, total=False):
     order: NotRequired[Literal["newest", "oldest"]]
     cursor: NotRequired[str]
     count_only: NotRequired[bool]
+    mine: NotRequired[bool]
 
 
 class MemoryProposalsOutput(TypedDict, total=False):
@@ -21361,6 +21383,7 @@ class MemoryProposal(TypedDict, total=False):
     source: NotRequired[Optional["ProposalSource"]]
     same_text_keys: NotRequired[list[str]]
     same_text_total: NotRequired[int]
+    kept_tags: NotRequired[list[str]]
 
 
 class ProposalAdviceReason(TypedDict, total=False):
@@ -22448,6 +22471,7 @@ class MemorySetFromMessagesOutput(TypedDict, total=False):
     about_other: NotRequired[int]
     premise_facts: NotRequired[int]
     learning_candidates: NotRequired[int]
+    adopted: NotRequired[int]
     ignored_args: NotRequired[list[str]]
     segmenter: NotRequired[str]
     cached_tokens_in: NotRequired[int]

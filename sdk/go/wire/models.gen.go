@@ -3653,12 +3653,17 @@ type ConversationGetOutput struct {
 
 // ConversationHit is a model used by Loom operations.
 type ConversationHit struct {
+	Ref            string  `json:"ref"`
 	ThreadID       string  `json:"thread_id"`
-	MsgID          string  `json:"msg_id"`
-	Role           string  `json:"role"`
-	ContentExcerpt string  `json:"content_excerpt"`
+	MsgID          *string `json:"msg_id,omitempty"`
+	Said           string  `json:"said"`
 	Ts             string  `json:"ts"`
+	Title          *string `json:"title,omitempty"`
+	By             *string `json:"by,omitempty"`
+	ContentExcerpt string  `json:"content_excerpt"`
 	Namespace      *string `json:"namespace,omitempty"`
+	Source         *string `json:"source,omitempty"`
+	Match          string  `json:"match"`
 }
 
 // ConversationImportInput is the request to conversation.import.
@@ -3774,13 +3779,20 @@ type ConversationSearchInput struct {
 	Org            string           `json:"org"`
 	Namespace      string           `json:"namespace"`
 	Agent          string           `json:"agent"`
-	Query          string           `json:"query"`
+	Query          *string          `json:"query,omitempty"`
+	Phrase         Optional[string] `json:"phrase,omitempty"`
+	SearchMode     *string          `json:"search_mode,omitempty"`
+	Order          Optional[string] `json:"order,omitempty"`
+	Since          Optional[string] `json:"since,omitempty"`
+	Until          Optional[string] `json:"until,omitempty"`
+	Mine           *bool            `json:"mine,omitempty"`
 	ThreadID       Optional[string] `json:"thread_id,omitempty"`
 	RunID          Optional[string] `json:"run_id,omitempty"`
 	Role           Optional[string] `json:"role,omitempty"`
 	UserID         Optional[string] `json:"user_id,omitempty"`
 	TopK           *int64           `json:"top_k,omitempty"`
 	NamespaceScope *string          `json:"namespace_scope,omitempty"`
+	LexicalWeight  *float64         `json:"lexical_weight,omitempty"`
 }
 
 // ConversationSearchOutput is the response from conversation.search.
@@ -3791,6 +3803,7 @@ type ConversationSearchOutput struct {
 	Degraded          *[]string          `json:"degraded,omitempty"`
 	Hits              []ConversationHit  `json:"hits"`
 	NamespacesSkipped *[]string          `json:"namespaces_skipped,omitempty"`
+	LexicalTruncated  *bool              `json:"lexical_truncated,omitempty"`
 }
 
 // ConversationSearchSavedMessagesInput is the request to conversation.search_saved_messages.
@@ -10739,6 +10752,7 @@ type MemoryProposal struct {
 	Source         Optional[ProposalSource]        `json:"source,omitempty"`
 	SameTextKeys   *[]string                       `json:"same_text_keys,omitempty"`
 	SameTextTotal  *int64                          `json:"same_text_total,omitempty"`
+	KeptTags       *[]string                       `json:"kept_tags,omitempty"`
 }
 
 // MemoryProposalDecideInput is the request to memory.proposal_decide.
@@ -10784,6 +10798,7 @@ type MemoryProposalsInput struct {
 	Order      *string   `json:"order,omitempty"`
 	Cursor     *string   `json:"cursor,omitempty"`
 	CountOnly  *bool     `json:"count_only,omitempty"`
+	Mine       *bool     `json:"mine,omitempty"`
 }
 
 // MemoryProposalsOutput is the response from memory.proposals.
@@ -11587,6 +11602,7 @@ type MemorySetFromMessagesOutput struct {
 	AboutOther            *int64              `json:"about_other,omitempty"`
 	PremiseFacts          *int64              `json:"premise_facts,omitempty"`
 	LearningCandidates    *int64              `json:"learning_candidates,omitempty"`
+	Adopted               *int64              `json:"adopted,omitempty"`
 	Segmenter             *string             `json:"segmenter,omitempty"`
 	CachedTokensIn        *int64              `json:"cached_tokens_in,omitempty"`
 	OntologyWarnings      *[]string           `json:"ontology_warnings,omitempty"`

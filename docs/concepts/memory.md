@@ -1072,13 +1072,16 @@ number written in its text is edited, and `files` only by the link pass's own re
 
 A read or a search with a time field answers from the version history. `as_of` asks
 what held at T in the world: the versions whose content applied then, by `valid_at`,
-else the event date the row carries, else its first write. `known_as_of` asks what Loom
-had recorded by T: each key's newest version at T
+else the event date the row carries, else its first write, each of those two only when
+it is before the row's `valid_to`. With neither, the row held from an unknown time until
+that end, and reads as one stated to hold from the earliest time. `known_as_of` asks
+what Loom had recorded by T: each key's newest version at T
 ([past-time reads](../features/memory/past-time-reads.md)).
 
 Under `newest_wins`, a templated substitution retires the peer only if the peer's
-`valid_at` is not later than the new row's, so a backfill of old facts does not retire
-current ones. This is valid time plus a retirement stamp, not a bi-temporal model:
+`valid_at` is not later than the new row's (a new row that ended with no start is dated
+a second before its `valid_to`), so a backfill of old facts does not retire current
+ones. This is valid time plus a retirement stamp, not a bi-temporal model:
 supersession, not exclusion by date, decides which of two rows is current. A full
 interval model would need every writer to state when each fact ended, which agents
 rarely know.
