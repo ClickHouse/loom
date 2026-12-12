@@ -15,6 +15,15 @@ from server.knowledge.app.conversation_search import (
 )
 from server.memory.domain.sensitivity import HELD_MARGIN
 from tests.unit._fake_credentials import AWS_KEY_ID, OPENAI_KEY
+from tests.unit.session_reach_fakes import everyone, no_directory_rows
+
+
+@pytest.fixture(autouse=True)
+def _no_namespace_directory(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Session reach reads the namespace directory; these tests have none."""
+    from server.knowledge.store import conversations as conversation_repo
+
+    monkeypatch.setattr(conversation_repo, "session_reach_rows", no_directory_rows)
 
 
 class StubCH:
@@ -36,6 +45,7 @@ def _q(**overrides) -> ConversationVectorQuery:
         "query_vec": [0.1] * 1536,
         "top_k": 10,
         "scope": WHOLE_NAMESPACE,
+        "reach": everyone("ns"),
     }
     base.update(overrides)
     return ConversationVectorQuery(**base)
@@ -196,6 +206,7 @@ async def test_the_substring_fallback_cuts_a_hit_as_the_vector_path_does(monkeyp
         [],
         scope=WHOLE_NAMESPACE,
         saved_only=False,
+        reach=everyone("ns"),
     )
     [hit] = out.hits
     assert hit.content_excerpt == content[:240]
@@ -291,6 +302,7 @@ async def test_the_substring_fallback_holds_back_a_turn_that_reads_as_a_credenti
         [],
         scope=WHOLE_NAMESPACE,
         saved_only=False,
+        reach=everyone("ns"),
     )
     assert [hit.msg_id for hit in out.hits] == ["m2", "m3"]
     assert limits == [2 + HELD_MARGIN]
@@ -375,6 +387,7 @@ async def test_a_live_excerpt_length_reaches_both_cuts(monkeypatch) -> None:
         [],
         scope=WHOLE_NAMESPACE,
         saved_only=False,
+        reach=everyone("ns"),
     )
     assert out.hits[0].content_excerpt == content[:12]
 

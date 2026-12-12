@@ -3685,7 +3685,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      an add succeeds on an N-1 replica and is refused on an N one. N-1 leaves the row
      soft-deleted, so a name taken back on an N-1 replica stays out of `namespace.browse`
      and `namespace.list`, and a restricted one out of every sign-in's claim but its
-     admins' (rule 204), and no pass
+     admins' (rule 206), and no pass
      of either build brings it back later. After the rollout or a rollback its admin
      registers it with `namespace.register` and `active: true`. A restricted name an N-1
      replica took back as standard then keeps a standard entry or source under its
@@ -3932,22 +3932,61 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      once N serves alone; it finds only these rows. No gate holds the rollout
      ([instruction-file refs](memory-architecture.md#instruction-file-refs)).
 
-204. **A soft-deleted namespace reaches only a call that names it** (no migration): N's
+204. **Session writers and the recording switch's change time** (migration
+     `194_session_writers.sql`): nothing is gated. N-1 stores `writer = ''` on the
+     conversation, embedding and evidence rows it writes. Session reach serves such a row
+     only where every session is read, an own namespace or one that records, so in a shared
+     namespace with recording off a turn N-1 wrote is nobody's
+     ([session reach](security.md#session-reach)). A deferred extraction N queued and N-1
+     replays stores `''` too; one N-1 queued and N replays stamps the token that queued it.
+     N-1's `namespace.register` names its columns, so each settings save it serves writes
+     `conversation_logging_set_at = 0`, and its `conversation.set_logging` keeps the stored
+     value. A turn-off N-1 served, like every turn-off made before the migration, can
+     therefore leave the change time at 0. `namespace.get`'s `logging_never_set` also reads
+     `loom.audit_log`: it is true only when no `conversation.set_logging` row and no
+     `namespace.register` row that sent `conversation_logging_enabled` as true or false
+     exists for the namespace. Every build audits both ops, so a turn-off N-1 served counts
+     as set. A failed audit read answers false. A rollback changes no data: N-1 reads
+     neither column.
+
+205. **`said_by`, `stage` and `stage_undecided` derived per read** (no migration): N
+     derives a memory's speaker and stage from its tags, type, pin and attestation on each
+     read and stores them in no row, blob or parked page. N-1 serves neither field and
+     no `kept_tags` on `memory.get`, and its `memory.list` entries carry neither field;
+     `said_by` and `stage` ride every projected list entry of N unnamed, as `sensitivity`
+     does, so a reader that never names them in `fields` gets no 422 from N-1. A
+     `memory.list` with `undecided_only` sent to N-1 names the field in `ignored_args` and
+     lists every row. A past-time `memory.list` cursor binds `undecided_only` into its
+     filter digest only when the request sets it, so a cursor of a request without it
+     reads back on either build, and a cursor of one with it only on the build that issued
+     it: N-1 ignores the field, so the builds digest the request apart and the other
+     answers the cursor with a 422.
+     The use guidance reason `stage_undecided` is derived per read; a client built from a
+     closed enum of reasons reads it once regenerated, and an older Rust client fails to
+     parse a hit that carries it. The startup primer, the memory stack, the profile, a
+     symbol's lessons and code.ask leave undecided rows out on N and keep them on N-1,
+     which is today's behaviour. N's profile sources leave them out too, so the digest of
+     an affected user's sources differs between the builds: while both builds' workers
+     run, each rebuilds a profile the other built, at most once per cooldown per affected
+     user, and the churn ends with the rollout. A line N-1 prints keeps the hedge on a
+     decided row and no label on an undecided one. A rollback changes no data
+     ([stage and speaker](../features/memory/extraction.md#stage-and-speaker)).
+
+206. **A soft-deleted namespace reaches only a call that names it** (no migration): N's
      sign-in (a password, OIDC, the OAuth authorize form or the device grant) also names a
      soft-deleted restricted namespace where the person holds a live direct `admin` grant,
-     which N-1 never names. Both builds
-     honour the claim, and the restricted gate both run still asks for the grant on every
-     call. N's `all_mine` fan-out, and the namespace a call that names none lands in, skip
-     every soft-deleted namespace, standard or restricted, where N-1 reads them. So during
-     the rollout an `all_mine` search an N-1 replica serves still reads a soft-deleted
-     namespace the caller's claim or grants reach, a restricted one an N sign-in names
-     included, and a call that names no namespace may still land in one there; once every
-     replica runs N, neither happens. After a rollback N-1 serves those reads again, and a
-     token N minted keeps the name until it expires, as a token minted before the delete
-     does. A delete reaches N's fan-out at once on the replica that served it and within
-     30 seconds on the others (`namespace_kinds._TTL_S`).
-     `tests/integration/test_soft_deleted_reach.py` checks N's side, and the mixed-version
-     gate does not check this rule.
+     which N-1 never names. Both builds honour the claim, and the restricted gate both run
+     still asks for the grant on every call. N's `all_mine` fan-out, and the namespace a
+     call that names none lands in, skip every soft-deleted namespace, standard or
+     restricted, where N-1 reads them. So during the rollout an `all_mine` search an N-1
+     replica serves still reads a soft-deleted namespace the caller's claim or grants
+     reach, a restricted one an N sign-in names included, and a call that names no
+     namespace may still land in one there; once every replica runs N, neither happens.
+     After a rollback N-1 serves those reads again, and a token N minted keeps the name
+     until it expires, as a token minted before the delete does. A delete reaches N's
+     fan-out at once on the replica that served it and within 30 seconds on the others
+     (`namespace_kinds._TTL_S`). `tests/integration/test_soft_deleted_reach.py` checks N's
+     side, and the mixed-version gate does not check this rule.
 
 ## What checks them
 

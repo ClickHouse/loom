@@ -1493,7 +1493,8 @@ CREATE TABLE IF NOT EXISTS loom.conversation_embeddings
     `run_id` String DEFAULT '-',
     `tombstoned_at` Nullable(DateTime) DEFAULT NULL,
     `is_saved` Bool DEFAULT false,
-    `saved_at` Nullable(DateTime64(3, 'UTC')) DEFAULT if(is_saved, ts, NULL)
+    `saved_at` Nullable(DateTime64(3, 'UTC')) DEFAULT if(is_saved, ts, NULL),
+    `writer` LowCardinality(String) DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(ts)
 PARTITION BY toYYYYMM(ts)
@@ -1541,7 +1542,8 @@ CREATE TABLE IF NOT EXISTS loom.conversations
     `saved_at` Nullable(DateTime64(3, 'UTC')) DEFAULT if(is_saved, ts, NULL),
     `retention_days` UInt16 DEFAULT 0,
     `org_retention_days` UInt16 DEFAULT 0,
-    `warm_days` UInt16 DEFAULT 0
+    `warm_days` UInt16 DEFAULT 0,
+    `writer` LowCardinality(String) DEFAULT ''
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)
@@ -3252,7 +3254,8 @@ CREATE TABLE IF NOT EXISTS loom.memory_evidence
     `observed_at` DateTime DEFAULT now(),
     `created_at` DateTime DEFAULT now(),
     `metadata` String DEFAULT '{}',
-    `tombstoned_at` Nullable(DateTime) DEFAULT NULL
+    `tombstoned_at` Nullable(DateTime) DEFAULT NULL,
+    `writer` LowCardinality(String) DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(created_at)
 PARTITION BY toYYYYMM(created_at)
@@ -4115,7 +4118,8 @@ CREATE TABLE IF NOT EXISTS loom.namespaces
     `retention_lengthened_at` DateTime64(3) DEFAULT 0,
     `captured_conflict_policy` LowCardinality(String) DEFAULT 'manual_review',
     `captured_conflict_confidence` Float64 DEFAULT 0.98,
-    `review_policy` LowCardinality(String) DEFAULT ''
+    `review_policy` LowCardinality(String) DEFAULT '',
+    `conversation_logging_set_at` UInt64 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(updated_at)
 PARTITION BY org

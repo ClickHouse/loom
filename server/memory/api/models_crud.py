@@ -36,6 +36,7 @@ from server.memory.api.models_common import (
     without_past_time_fields,
 )
 from server.memory.api.models_instructions import InstructionRef
+from server.memory.domain import memory_stage
 from server.memory.domain.code_change import CodeState
 from server.memory.domain.delete_marks import caller_trace
 from server.memory.domain.expire_reasons import caller_reason
@@ -46,6 +47,7 @@ from server.memory.domain.graph_quality import (
     canonical_relation,
     fits_entity,
 )
+from server.memory.domain.memory_stage import MemoryStage, SaidBy
 from server.memory.domain.search_text import canonicalize_verb
 from server.memory.domain.sensitivity import Sensitivity
 from server.operations.base import MCP_HIDDEN
@@ -300,6 +302,16 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem):
     # human | process: attested and unchanged since; stale: the content changed
     # after the attestation; none.
     verification: str = "none"
+    # Who said it, from the row's `source_role:user` and `source_role:assistant` tags
+    # (memory_stage.said_by_of); "" for a row with neither.
+    said_by: SaidBy = ""
+    # decided | undecided | "" (memory_stage.stage_of): undecided is an idea put forward and
+    # never decided, which session start leaves out; "" for a row outside coding captures
+    # and decisions.
+    stage: MemoryStage = ""
+    # The tags to write in place of `tags` when a person decides this row, which reads
+    # undecided by its tags (memory_stage.adopted_tags(tags, ("user",))). [] for any other row.
+    kept_tags: list[str] = Field(default_factory=list)
     # Lock in force (memory.lock). '' = unlocked or lapsed.
     lock_mode: str = ""
     # Why the lock was set, as the locker gave it; '' when unlocked.
@@ -934,8 +946,13 @@ class MemoryListInput(_Identity):
     # user's row under the same key is not). The dashboard's Conflicted status reads with
     # it. Hidden from the MCP listing: agents read conflicts with conflicts.list.
     conflicted_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # Only rows that read undecided (memory_stage.UNDECIDED_SQL): an idea put forward and
+    # never decided, or a coding capture's preference, decision or constraint said by the
+    # assistant alone. Hidden from the MCP listing: agents meet undecided rows labelled in
+    # search.
+    undecided_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Whitelist of entry field names; every entry carries only
-    # those plus `memory_key` and `sensitivity`. Empty = every field. See
+    # those plus `memory_key`, `sensitivity`, `said_by` and `stage`. Empty = every field. See
     # MemoryGetInput.fields.
     fields: list[str] = Field(default_factory=list, max_length=64)
     # The `namespace_version` a previous answer
@@ -982,6 +999,10 @@ class _MemoryListEntry(ProjectedRow, PastTimeItem):
     pinned: bool = False
     verified_by: str = ""
     verification: str = "none"  # human | process | stale | none
+    # Who said it and whether anyone decided it, as on memory.get; derived from `tags`,
+    # `memory_type`, `pinned` and `verification`. `stage` rides every projected entry.
+    said_by: SaidBy = ""
+    stage: MemoryStage = ""
     evidence_count: int = 1
     recall_count: int = 0
     last_recalled_at: datetime | None = None
@@ -1010,8 +1031,15 @@ class _MemoryListEntry(ProjectedRow, PastTimeItem):
     valid_to: datetime | None = None
 
     @model_validator(mode="after")
-    def _version_text(self) -> _MemoryListEntry:
+    def _derived(self) -> _MemoryListEntry:
         self.version_text = str(self.version)
+        self.said_by = memory_stage.said_by_of(self.tags)
+        self.stage = memory_stage.stage_of(
+            self.memory_type,
+            self.tags,
+            person_attested=self.verification == "human",
+            pinned=self.pinned,
+        )
         return self
 
 

@@ -397,6 +397,8 @@ type BriefEvidence struct {
 	When        *string `json:"when,omitempty"`
 	SessionID   *string `json:"session_id,omitempty"`
 	Excerpt     *string `json:"excerpt,omitempty"`
+	SaidBy      *string `json:"said_by,omitempty"`
+	Stage       *string `json:"stage,omitempty"`
 }
 
 // BriefFile is a model used by Loom operations.
@@ -3828,6 +3830,7 @@ type ConversationSetLoggingOutput struct {
 	Degraded    *[]string          `json:"degraded,omitempty"`
 	Namespace   string             `json:"namespace"`
 	Enabled     bool               `json:"enabled"`
+	SetAt       *int64             `json:"set_at,omitempty"`
 }
 
 // ConversationThreadSummary is a model used by Loom operations.
@@ -9816,6 +9819,9 @@ type MemoryGetOutput struct {
 	VerifiedBy         *string            `json:"verified_by,omitempty"`
 	VerifiedAt         Optional[string]   `json:"verified_at,omitempty"`
 	Verification       *string            `json:"verification,omitempty"`
+	SaidBy             *string            `json:"said_by,omitempty"`
+	Stage              *string            `json:"stage,omitempty"`
+	KeptTags           *[]string          `json:"kept_tags,omitempty"`
 	LockMode           *string            `json:"lock_mode,omitempty"`
 	LockReason         *string            `json:"lock_reason,omitempty"`
 	LockUntil          Optional[string]   `json:"lock_until,omitempty"`
@@ -10217,6 +10223,8 @@ type MemoryListEntry struct {
 	Pinned          *bool            `json:"pinned,omitempty"`
 	VerifiedBy      *string          `json:"verified_by,omitempty"`
 	Verification    *string          `json:"verification,omitempty"`
+	SaidBy          *string          `json:"said_by,omitempty"`
+	Stage           *string          `json:"stage,omitempty"`
 	EvidenceCount   *int64           `json:"evidence_count,omitempty"`
 	RecallCount     *int64           `json:"recall_count,omitempty"`
 	LastRecalledAt  Optional[string] `json:"last_recalled_at,omitempty"`
@@ -10265,6 +10273,7 @@ type MemoryListInput struct {
 	Contains          Optional[string]           `json:"contains,omitempty"`
 	PinnedOnly        *bool                      `json:"pinned_only,omitempty"`
 	ConflictedOnly    *bool                      `json:"conflicted_only,omitempty"`
+	UndecidedOnly     *bool                      `json:"undecided_only,omitempty"`
 	Fields            *[]string                  `json:"fields,omitempty"`
 	KnownVersion      json.RawMessage            `json:"known_version,omitempty"`
 }
@@ -11070,6 +11079,8 @@ type MemorySearchHit struct {
 	SessionID          *string               `json:"session_id,omitempty"`
 	Speaker            *string               `json:"speaker,omitempty"`
 	AboutOther         *bool                 `json:"about_other,omitempty"`
+	SaidBy             *string               `json:"said_by,omitempty"`
+	Stage              *string               `json:"stage,omitempty"`
 	DerivedFrom        *[]string             `json:"derived_from,omitempty"`
 	ScoreComponents    *map[string]float64   `json:"score_components,omitempty"`
 	ResolvedFrom       Optional[string]      `json:"resolved_from,omitempty"`
@@ -11924,6 +11935,9 @@ type ModelMemoryGetOutput struct {
 	VerifiedBy         *string            `json:"verified_by,omitempty"`
 	VerifiedAt         Optional[string]   `json:"verified_at,omitempty"`
 	Verification       *string            `json:"verification,omitempty"`
+	SaidBy             *string            `json:"said_by,omitempty"`
+	Stage              *string            `json:"stage,omitempty"`
+	KeptTags           *[]string          `json:"kept_tags,omitempty"`
 	LockMode           *string            `json:"lock_mode,omitempty"`
 	LockReason         *string            `json:"lock_reason,omitempty"`
 	LockUntil          Optional[string]   `json:"lock_until,omitempty"`
@@ -12135,6 +12149,10 @@ type NamespaceGetOutput struct {
 	Tags                                Optional[[]string]                     `json:"tags,omitempty"`
 	Active                              Optional[bool]                         `json:"active,omitempty"`
 	ConversationLoggingEnabled          Optional[bool]                         `json:"conversation_logging_enabled,omitempty"`
+	ConversationLoggingSetAt            *int64                                 `json:"conversation_logging_set_at,omitempty"`
+	LoggingNeverSet                     *bool                                  `json:"logging_never_set,omitempty"`
+	Own                                 *bool                                  `json:"own,omitempty"`
+	OwnWithPersonalToken                *bool                                  `json:"own_with_personal_token,omitempty"`
 	CaptureGenerationIo                 Optional[bool]                         `json:"capture_generation_io,omitempty"`
 	CoverageSweep                       Optional[bool]                         `json:"coverage_sweep,omitempty"`
 	ConsolidationEnabled                Optional[bool]                         `json:"consolidation_enabled,omitempty"`
