@@ -1432,7 +1432,8 @@ def test_a_redaction_that_may_have_stopped_before_its_derived_rows_runs_again(
     )
     assert copy.names() == (["redaction"] if status == "issued" else [])
     (read,) = copy.ch.statements("FROM loom.audit_log")
-    assert read.params == {"org": "o", "exported": NOW.replace(tzinfo=None)}
+    pairs = [(entry["memory_id"], 4)]
+    assert read.params == {"org": "o", "pairs": pairs, "exported": NOW.replace(tzinfo=None)}
 
 
 def _clock(monkeypatch: pytest.MonkeyPatch, now: Any) -> None:
@@ -1827,6 +1828,12 @@ def test_the_redactions_read_names_the_head_of_their_key_and_the_call_that_ended
         )
     ]
     setup = [clickhouse_local.ddl("audit_log")] + [_insert("audit_log", r) for r in applied]
-    params = {"org": "o", "exported": datetime(2026, 1, 1, 12)}
+    pairs = [(_N, 10), (_N, 11)]
+    params = {"org": "o", "exported": datetime(2026, 1, 1, 12), "pairs": pairs}
     got = clickhouse_local.run(setup, restore_carry._REDACTED_BY_APPLY, params)
     assert got == [{"mid": _N, "version": 11, "last": "2026-01-02 00:00:01.000"}]
+    # Only the versions a read names.
+    got = clickhouse_local.run(
+        setup, restore_carry._REDACTED_BY_APPLY, params | {"pairs": [(_N, 10)]}
+    )
+    assert got == []

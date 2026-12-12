@@ -154,14 +154,16 @@ _COPY_HEADS = (
     "WHERE org = {{org:String}} AND (memory_id, version) IN "
     "{{pairs:Array(Tuple(UUID, UInt64))}} AND tombstoned_at IS NULL"
 )
-# When an apply's redaction of each version last ended in the copy since the export: it
-# writes the version's audit row once `redact_version` returned, or once it finds the
-# version marked by an earlier entry's call (`_redaction`).
+# When an apply's redaction of each of those versions last ended in the copy since the
+# export: it writes the version's audit row once `redact_version` returned, or once it
+# finds the version marked by an earlier entry's call (`_redaction`).
 _REDACTED_BY_APPLY = (
     "SELECT toString(toUUIDOrNull(JSONExtractString(subject, 'memory_id'))) AS mid, "
     "JSONExtractUInt(subject, 'version') AS version, max(ts) AS last "
     "FROM loom.audit_log WHERE org = {org:String} AND event_type = 'memory.redact' "
     "AND ts >= {exported:DateTime64(3)} AND JSONExtractBool(subject, 'restore_carry') "
+    "AND (toUUIDOrNull(JSONExtractString(subject, 'memory_id')), "
+    "JSONExtractUInt(subject, 'version')) IN {pairs:Array(Tuple(UUID, UInt64))} "
     "GROUP BY mid, version"
 )
 _COPY_PATTERNS = (
@@ -996,6 +998,7 @@ async def _versions(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
     from server.memory.store.sql import SERVED_VALUE
 
     held: dict[tuple[str, str, int], dict[str, Any]] = {}
+    ended: dict[tuple[str, str, int], datetime] = {}
     for org, part in _by_org(entries):
         pairs = sorted({(str(e["memory_id"]), int(e["version"])) for e in part})
         for chunk in chunks(pairs):
@@ -1007,15 +1010,12 @@ async def _versions(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
             for r in await run.ch.query_all(heads, params=params):
                 if (at := (org, str(r["mid"]), int(r["version"]))) in held:
                     held[at] |= {"head": True, "head_value": _value_sha(r["served"])}
-        since_export = {"org": org, "exported": to_naive_utc(run.exported)}
-        ended = {
-            (str(r["mid"]), int(r["version"])): as_aware_utc(r["last"])
-            for r in await run.ch.query_all(_REDACTED_BY_APPLY, params=since_export)
-        }
-        for (of, mid, number), row in held.items():
-            if of == org:
-                last, marked = ended.get((mid, number)), as_aware_utc(row["redacted_at"])
-                row["done"] = last is not None and marked is not None and last >= marked
+            since_export = params | {"exported": to_naive_utc(run.exported)}
+            for r in await run.ch.query_all(_REDACTED_BY_APPLY, params=since_export):
+                ended[(org, str(r["mid"]), int(r["version"]))] = as_aware_utc(r["last"])
+    for at, row in held.items():
+        last, marked = ended.get(at), as_aware_utc(row["redacted_at"])
+        row["done"] = last is not None and marked is not None and last >= marked
     return [held.get((str(e["org"]), str(e["memory_id"]), int(e["version"]))) for e in entries]
 
 
@@ -1075,8 +1075,8 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     )
     if held["head"] and keeps:
         return "skipped: the copy's head, whose text the store's head still serves"
-    run.redactions.add(call)
     if not run.apply:
+        run.redactions.add(call)
         return WOULD
     # Read again: a redaction an earlier entry ran scrubbed its copies on the key too.
     target = await memory_repo.find_history_target(org, memory_id, version, ch=run.ch)
