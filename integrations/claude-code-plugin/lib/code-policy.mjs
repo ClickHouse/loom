@@ -263,12 +263,12 @@ async function readDeclarations(job, rel, span, missKey) {
   return declarations;
 }
 
-/** Read-shaped decision (Read tool or `cat`): classify, price, span. A
- *  ranged read consults the session's cap budget first; a cap denial spends
- *  one of the file's denials. A denial carries the declarations of the lines
- *  asked for; without them, or inside a `compound` command, the read passes.
- *  `fromEnd`: the slice is the file's last `limit` lines (`tail -n N`). */
-async function settleRead(job, opts) {
+/** The verdict on a read-shaped call (Read tool or `cat`): classify, price,
+ *  span. A ranged read consults the session's cap budget first; a cap denial
+ *  spends one of the file's denials. A denial carries the declarations of the
+ *  lines asked for; without them, or inside a `compound` command, the read
+ *  passes. `fromEnd`: the slice is the file's last `limit` lines (`tail -n N`). */
+async function readVerdict(job, opts) {
   const { tool, rel, abs, limit, fromEnd, denyRewrite, compound } = opts;
   const lineCount = countLines(abs);
   const offset = fromEnd ? Math.max(1, lineCount - limit + 1) : opts.offset;
@@ -365,7 +365,7 @@ async function readItem(job, call) {
   const abs = path.resolve(call.cwd, call.read.path);
   const rel = pathUnder(job.repo.root, abs);
   if (rel == null) return null;
-  return settleRead(job, { tool: call.tool, rel, abs, offset: call.read.offset, limit: call.read.limit });
+  return readVerdict(job, { tool: call.tool, rel, abs, offset: call.read.offset, limit: call.read.limit });
 }
 
 /** The Grep tool. A missing search root is not judged: the grep fails itself. */
@@ -428,7 +428,7 @@ async function bulkItem(job, { bulk, cwd, compound }) {
     // length alone, counted back from the file's last line; a whole-file
     // `cat`, `nl`, `tac`, `sed -n p` keeps the whole-file rule.
     const cmdName = bulk.cmd || "cat";
-    return settleRead(job, {
+    return readVerdict(job, {
       tool: `Bash:${cmdName}`,
       rel,
       abs,

@@ -16,7 +16,7 @@ import { judgeTracker } from "../lib/tracker-shunt.mjs";
 import { parseBashBulkSegments, ghIssueSearchInCommand } from "../lib/shell-command.mjs";
 import { tmpStatePath } from "../lib/tmp-state.mjs";
 import { placeCache, seedCache } from "./seeded-cache.mjs";
-import { withEnv } from "./host-env.mjs";
+import { hostEnv, withEnv } from "./host-env.mjs";
 
 const BIG = Array.from({ length: 900 }, (_, i) => `int f${i}() { return ${i}; }`).join("\n") + "\n";
 const OUTLINE = {
@@ -96,7 +96,14 @@ async function inSession(answers, env, fn, entry = {}) {
       .filter((k) => /^(LOOM_|CLAUDE_PLUGIN_OPTION_|CLAUDE_PLUGIN_ROOT$)/.test(k))
       .map((k) => [k, undefined]),
   );
-  const vars = { ...settings, TMPDIR: tmp, LOOM_BASE_URL: url, LOOM_API_KEY: "t", LOOM_SHUNT_REPORT: "off", ...env };
+  const vars = hostEnv({
+    ...settings,
+    TMPDIR: tmp,
+    LOOM_BASE_URL: url,
+    LOOM_API_KEY: "t",
+    LOOM_SHUNT_REPORT: "off",
+    ...env,
+  });
   const log = () => {
     try {
       return fs.readFileSync(tmpStatePath("shunt-log", process.getuid?.() ?? "", { ext: ".log", tmp }), "utf8");

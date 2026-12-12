@@ -142,7 +142,10 @@ The payload is normalized once (`normalizePayload` in `lib/loom-client.mjs`):
 Claude Code's field names are canonical, the other spellings a generic
 client may use (`sessionId`, `transcriptPath`, `toolName`, `toolInput`,
 `tool_result`, `output`, `user_prompt`) fold onto them, and a field of the
-wrong type is dropped.
+wrong type is dropped. The code hook (`loom-code-shunt`) is the exception: it
+reads each client's own field names through that client's adapter
+(`lib/adapters/<client>.mjs`; for Claude Code and Codex, `tool_name`,
+`tool_input`, `session_id` and `cwd`) and maps no other spellings onto them.
 
 ## Events, in firing order
 
