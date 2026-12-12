@@ -201,12 +201,12 @@ def _resolve_personal(
 
 
 def server_timing_header(elapsed_ms: int, handler_ms: int | None = None) -> str:
-    """`Server-Timing` for this request: `app` is its time from the outermost ASGI layer,
-    which its budget counts; `handler` the handler's own part of it; `ch` is the ClickHouse
-    time the work bag summed from every statement's summary, with the statement count and
-    bytes read in its description; `pg` is the time of the statements on pooled Postgres
-    connections, with their count. Absent bag → `app` (and `handler`) alone. Never
-    raises."""
+    """`Server-Timing` for this request: `app` is its time from the outermost ASGI layer;
+    `handler` the handler's own part of it; `provider` its waits on model providers, which
+    its budget leaves out of `app`; `ch` is the ClickHouse time the work bag summed from
+    every statement's summary, with the statement count and bytes read in its description;
+    `pg` is the time of the statements on pooled Postgres connections, with their count.
+    Absent bag → `app` (and `handler`) alone. Never raises."""
     parts = [f"app;dur={int(elapsed_ms)}"]
     if handler_ms is not None:
         parts.append(f"handler;dur={int(handler_ms)}")
@@ -214,6 +214,8 @@ def server_timing_header(elapsed_ms: int, handler_ms: int | None = None) -> str:
         from server.core.request_work import current
 
         bag = current()
+        if bag is not None and bag.provider_wait_ms:
+            parts.append(f"provider;dur={bag.provider_wait_ms:.1f}")
         if bag is not None and bag.ch_statements:
             mb = bag.ch_read_bytes / 1e6
             size = f"{mb:.1f} MB" if mb >= 1 else f"{bag.ch_read_bytes / 1e3:.0f} kB"
