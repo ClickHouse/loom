@@ -175,6 +175,9 @@ CODE_PR_COLS: dict[str, Any] = {
     # The branch the PR merged into (GitHub's base.ref);
     # '' = written before the column or not resolved.
     "target_branch": "",
+    # The branch the PR was opened from (GitHub's head.ref);
+    # '' = written before the column or not resolved.
+    "head_ref": "",
     "tombstoned_at": None,
     "created_at": None,
     "version": 0,
@@ -478,6 +481,7 @@ def pr_history_row(
     linked: list[int] | None = None,
     issue_titles: Iterable[str] = (),
     target_branch: str = "",
+    head_ref: str = "",
 ) -> dict[str, Any]:
     """One full `code_pr_history` row (every persisted column) with lexemes
     and linked_issues derived here. `linked` overrides the numbers parsed
@@ -502,4 +506,5 @@ def pr_history_row(
         lexemes=pr_lexemes(title, body_excerpt, issue_titles),
         linked_issues=[int(n) for n in numbers],
         target_branch=str(target_branch or ""),
+        head_ref=str(head_ref or ""),
     )

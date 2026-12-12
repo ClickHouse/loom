@@ -91,6 +91,9 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         "label",
         "status",
         "decision",
+        # memory.set_from_messages: whether the capture asked to wait for its writer's
+        # review, so the share of held captures is one GROUP BY away.
+        "proposed",
         "outcome",
         "kind",
         "scope",

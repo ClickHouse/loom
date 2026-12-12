@@ -218,9 +218,11 @@ class _World:
         actor: str = ME,
         extra_tags: Sequence[str] = (CODING, "repo:r1"),
         extraction_instructions: str = "",
+        propose: bool = False,
     ) -> WorkflowState:
         """Run the verifier step and the write over `facts` as `actor`."""
         state = WorkflowState(
+            propose=propose,
             org="o",
             namespace="n",
             agent="a",
@@ -450,6 +452,16 @@ async def test_the_review_rule_is_not_read_for_a_session_scoped_capture(
     world = _World(monkeypatch, _answer(1, decides=[(0, 0)]), rows, review_rule=True)
     state = await world.capture(ACCEPT, session_id="s1", actor=REPLAY)
     assert world.review_reads == 0 and state.adopted == 1
+
+
+async def test_a_capture_held_for_review_adopts_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a capture sent with `proposed` revises the stored idea: the revision
+    would serve the decision before its writer kept it. The decision is written, as a
+    waiting fact, and the review rule is not read."""
+    world = _World(monkeypatch, _answer(1, decides=[(0, 0)]))
+    state = await world.capture(ACCEPT, session_id="s1", propose=True)
+    assert world.revisions == [] and state.adopted == 0 and world.review_reads == 0
+    assert world.written_keys() == [ACCEPT["key"]]
 
 
 async def test_the_review_rule_is_not_read_for_a_persons_capture(

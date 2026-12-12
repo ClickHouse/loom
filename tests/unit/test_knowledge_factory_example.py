@@ -105,10 +105,17 @@ def test_every_volatile_name_is_a_field_of_its_cases_expected_result(case: str) 
     # A name is a field of the case's expected result or of what a flag adds to it.
     files = OVERLAYS[case].values()
     added = [json.loads((fixture / name).read_text())["result"] for name in files]
-    text = json.dumps([expected["result"], *added])
+    whole = [expected["result"]]
+    kf = load_example()
+    if case == kf.DEFAULT_CASE:
+        # A run of the loop with an agent command has an expected result of its own:
+        # its checks differ from a default run's, so it is no overlay.
+        name = load_example(kf.AGENT_MODULE).FIXTURE_FILES[1]
+        whole.append(json.loads((fixture / name).read_text())["result"])
+    text = json.dumps([*whole, *added])
     assert {name for name in VOLATILE[case] if f'"{name}": ' in text} == VOLATILE[case]
-    assert comparable(expected["result"], case) == expected["result"]
-    assert expected["result"]["case"] == case
+    for result in whole:
+        assert comparable(result, case) == result and result["case"] == case
     for over in added:
         assert comparable(over, case) == over and "case" not in over
 

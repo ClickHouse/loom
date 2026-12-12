@@ -241,8 +241,16 @@ def _add_backfill_parser(csub: argparse._SubParsersAction[argparse.ArgumentParse
         "php, kotlin, swift): re-reads rows indexed as text before this build parsed "
         "them, then runs the edge second pass over them; leaves the git_head watermark "
         "and cursor untouched. Pass --embed: every re-read chunk is new and needs a "
-        "vector. Not with --paths-file or --limit; exit 2 for any other value or a lane "
-        "this build has no parser for",
+        "vector. Not with --paths-file, --limit or --contract-facets; exit 2 for any "
+        "other value or a lane this build has no parser for",
+    )
+    p_bf.add_argument(
+        "--contract-facets",
+        action="store_true",
+        help="repair mode over the files that carry contract facts (HTTP clients, IDL, "
+        "package manifests and imports), then retires the contract facts of files the "
+        "index no longer holds; leaves the git_head watermark and cursor untouched. Not "
+        "with --paths-file, --limit or --languages",
     )
     p_bf.add_argument(
         "--concurrency",

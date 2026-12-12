@@ -672,7 +672,14 @@ function ScopedSourcesList({
       )}
       {accountsOpen && (
         <Suspense fallback={null}>
-          <WorkerAccountsDialog org={org} namespace={namespace} onClose={() => setAccountsOpen(false)} />
+          <WorkerAccountsDialog
+            org={org}
+            namespace={namespace}
+            // Where this section offers Add a source, a connected account offers it too.
+            canAdd={state.kind === "ready" && canAdd && state.accepts && state.selfService}
+            onAdded={reload}
+            onClose={() => setAccountsOpen(false)}
+          />
         </Suspense>
       )}
       {supports && (

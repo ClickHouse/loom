@@ -63,6 +63,9 @@ class MergedPR:
     # `master`, a release branch (`26.3`), the backport bot's staging branch
     # (`backport/26.3/118740`) or a feature branch. '' = not read.
     target_branch: str = ""
+    # The branch the PR was opened from (GitHub's `head.ref`), which marks a memory
+    # that calls work on that branch unfinished. '' = not read.
+    head_ref: str = ""
 
 
 def _headers(token: str) -> dict[str, str]:
@@ -290,6 +293,7 @@ async def _hydrate_pr(
         assignees=pr_assignees(pr),
         body=str(pr.get("body") or ""),
         target_branch=pr_base_ref(pr),
+        head_ref=pr_head_ref(pr),
     )
 
 
@@ -297,6 +301,12 @@ def pr_base_ref(pr: dict[str, Any]) -> str:
     """`base.ref` of a REST pull-request object, '' when absent."""
     base = pr.get("base") or {}
     return str(base.get("ref") or "")[:200] if isinstance(base, dict) else ""
+
+
+def pr_head_ref(pr: dict[str, Any]) -> str:
+    """`head.ref` of a REST pull-request object, '' when absent."""
+    head = pr.get("head") or {}
+    return str(head.get("ref") or "")[:200] if isinstance(head, dict) else ""
 
 
 async def pr_head_and_base(repo: str, token: str, number: int) -> tuple[str, str]:

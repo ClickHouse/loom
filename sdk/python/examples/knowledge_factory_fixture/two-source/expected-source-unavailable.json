@@ -234,7 +234,7 @@
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "agent_runner"
+        "needs": "--case correction"
       },
       "mcp_path": {
         "kind": "criterion",
@@ -812,7 +812,7 @@
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "agent_runner"
+        "needs": "--case correction"
       },
       "mcp_path": {
         "kind": "criterion",

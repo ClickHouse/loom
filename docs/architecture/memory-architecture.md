@@ -752,6 +752,34 @@ verdict flags the pair for a person instead of retiring.
 - **An undated late row:** it counts from when it was asserted, so it is the later
   statement.
 
+### What decides a served fact
+
+Three statements hold for every read of the graph but a labeled `facts.path`, which reads
+every open triple. The sections that follow are their detail, and
+[what a graph read serves](../features/entity-graph.md#what-a-graph-read-serves) is the
+same rule for a caller.
+
+- **The read decides support, from row links.** A pair or a relation is served only
+  while a row links it (`loom.entity_edge_rows`, `loom.entity_triple_rows`) at the value
+  the row holds now and that row holds facts. Each read joins the links of the facts it
+  reached to the rows they name in `loom.memory`. Nothing stored says that a fact is
+  supported, so no write has to keep such a mark true.
+- **A close records an end. It is not what hides a fact.** The follow of a
+  supersession, a revision and the interval repair close a triple or an edge, so a read
+  at a past time knows when the fact stopped. A fact no close reached is still not
+  served once no live row holds it, and a fact a close ended stays ended while its row
+  is live.
+- **A delete, a rejection, an expiry and an ended validity write nothing to the
+  graph.** They change the row, and the statements they already issue stop the row's
+  facts: a fact another live row states stays, and a restore brings the row's facts
+  back. Such a write schedules one thing beside its response, the settle of the
+  single-valued relations the row links ([one value current](#one-value-current)),
+  which states an older value again and ends nothing.
+
+A read with `as_of` tests a fact's interval at that time and the rows as they are now:
+a link says that a value of a row states a fact, not from when to when
+([storage layout](storage-layout.md#entity-graph)).
+
 ### Following a retirement in the graph
 
 When a write or the conflict resolver retires a stored row, the triple plane closes the loser's triples that the live
@@ -1821,14 +1849,19 @@ before any item is read.
 The refs leg (`server/memory/app/event_refs.py`) runs on every memory `link_memories`
 hands the linker, so it rides the link queue and its backfill. For each head it reads the
 text (`extract` in `server/memory/domain/event_refs.py`): `#4127`, `PR 4127`, `issue#12`,
-and a full PR or issue URL. A ref is cued when the wording around it says the item was
-open when the text was written ("waiting on", "until ... lands", "blocked by", "in
-progress", "draft", "not merged"); "waiting", "blocked" and "until" count only within six
-words of the number with no clause break between, and a ref cited as done ("fixed in #12",
-"#12 was merged", a URL the same way) is not cued. Refs are stored in the repository the
-memory is linked in, or the one a URL names when the org indexes it; a memory of a
-repository not indexed here keeps its plain numbers under its `repo:` tag, which never
-mark and only tell coverage that its memories name a PR or issue. Each row carries the
+a full PR or issue URL, and a branch named as `branch feat/x`, `Branch: feat/x`,
+`` `feat/x` branch ``, `the feat/x branch` or `on feat/x`. A branch name holds a `/`, `-`
+or `_` and a letter, so a plain word, a number or a date is none, and the last two forms
+take only a name with a `/`, so prose such as "on read-only" or "on user_id" names none;
+a name that ends in `/` or a file extension is a path; a release line (`release*`) and
+the trunk's own branch are left out, and a remote's `origin/` is dropped. A ref is cued when the wording around it says the item was open when the text
+was written ("waiting on", "until ... lands", "blocked by", "in progress", "draft", "not
+merged"); "waiting", "blocked" and "until" count only within six words of the ref with no
+clause break between, and a number cited as done ("fixed in #12", "#12 was merged", a URL
+the same way) is not cued. Refs are stored in the repository the memory is linked in, or
+the one a URL names when the org indexes it; a memory of a repository not indexed here
+keeps its plain numbers (not its branches) under its `repo:` tag, which never mark and
+only tell coverage that its memories name a PR or issue. Each row carries the
 memory's identity and key, the cue class, the cue rules' version (`CUE_VERSION`), the hash
 of the inputs the links carry (`memory_inputs`), and `written_at`: when the text was first
 written, from the old refs of the same inputs, else the earliest `loom.memory_versions`
@@ -1849,14 +1882,17 @@ passes consumed while both served (rolling-upgrades rule 208). The ref sweep (cu
 `event_sweep`) pages through the table as the link sweep pages through the links,
 dropping the refs of memories that are gone and the tombstones older than seven days.
 
-No item state is stored. A read asks the mirror for each cued ref's item and marks the
-memory (`marks`) when the ref is cued with a class the build knows, of a repository
-indexed here, made from the memory's current inputs; the item merged or closed (not as a
-duplicate) after `written_at`, and was opened before it; the head is served; and no
-attestation of the current text is dated at or after the event. The mirror is the one
-place an item's state lives, so a ref stored before its item is mirrored needs no retry,
-a reopen unmarks at the next read, and a memory is never written by the mark: a person
-keeps it with `memory.verify` or rewrites it. Every attestation writes a version dated
+No item state is stored. A read asks the mirror for each cued ref's item: a number's PR
+or issue, and for a branch the newest PR merged from it (`code_pr_history.head_ref`,
+filled by the PR-history sync from the forge's `head.ref`). A branch read that fails
+leaves only the branch refs unmarked and notes `event_refs: branch_state_unknown`. It
+marks the memory (`marks`) when the ref is cued with a class the build knows, of a
+repository indexed here, made from the memory's current inputs; the item merged or closed
+(not as a duplicate) after `written_at`, and was opened before it (a branch has no opening
+time); the head is served; and no attestation of the current text is dated at or after
+the event. The mirror is the one place an item's state lives, so a ref stored before its
+item is mirrored needs no retry, a reopen unmarks at the next read, and a memory is never
+written by the mark: a person keeps it with `memory.verify` or rewrites it. Every attestation writes a version dated
 now, a repeat by the same actor too, so a keep after a reopen and a second close clears
 the mark again.
 

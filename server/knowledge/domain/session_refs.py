@@ -15,7 +15,7 @@ from collections import Counter
 from collections.abc import Collection, Hashable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import unquote
 
 from server.core.naming import named
@@ -40,12 +40,20 @@ CONVERSATIONS_HEADER = (
     '"session:ID#N", "window": 3}}. No said= means the session\'s user wrote it; no by= '
     "means the session is yours."
 )
+# The line that closes loom_search's list of past-session turns: the call that reads more of
+# them, by words, an exact phrase or a start date.
+MORE_TURNS = (
+    'More turns: loom_op {"op": "conversation.search", "arguments": {"query": "<words>", '
+    '"phrase": "<exact text>", "since": "YYYY-MM-DD"}}'
+)
 # The empty answers whose cause is the caller's writer list.
 MINE_NOTE = "Only your own sessions are searched in {ns} (its recording is off)."
 TOKEN_NOTE = (
     "Only this token's sessions are searched in {ns}: it writes as itself. "
     'A "My coding agent" token searches all of yours.'
 )
+# What MINE_NOTE and TOKEN_NOTE start with, before the namespace (`reach_note`).
+_REACH_NOTE_STARTS = (MINE_NOTE.split("{ns}")[0], TOKEN_NOTE.split("{ns}")[0])
 # A deployment gap in past-session search, as `ops.health`, `loom doctor --client` and the
 # plugin's session start print it: what is unavailable, why, and who acts.
 GAP_EXTRACTION_OFF = (
@@ -56,8 +64,9 @@ GAP_NO_EMBEDDER = (
     "unavailable: session search by meaning — the server has no embedder; the Loom "
     "operator sets LOOM_EMBEDDING_MODEL"
 )
-# The words of a history cue (the plugin's HISTORY_CUE_RE) of 3 or more bytes: under a cue
-# they say the prompt asks about the past, never what it asks about.
+# The words of a history cue (HISTORY_CUE_RE in the plugin's lib/prompt-pack.mjs, which a
+# unit test reads) of 3 or more bytes: under a cue they say the prompt asks about the past,
+# never what it asks about.
 HISTORY_CUE_WORDS = frozenset(
     {
         "why",
@@ -260,22 +269,60 @@ def cap_per_session(hits: Sequence[SessionHit], limit: int) -> list[SessionHit]:
     return out
 
 
+def reach_note(note: str) -> bool:
+    """Whether an empty answer's `note` says the caller's writer list limited it
+    (`MINE_NOTE` or `TOKEN_NOTE`): loom_search prints such a note even when the call named
+    no phrase, since the agent cannot tell that limit from an empty answer."""
+    return note.startswith(_REACH_NOTE_STARTS)
+
+
 def turn_line(hit: SessionHit, *, home: str) -> str:
     """The prompt line of one hit:
     `- [<ref> <YYYY-MM-DD>[ "<title>"][ said=assistant][ by=<by>][ ns=<namespace>]] <excerpt>`.
     `ns=` only when the hit is not in `home`, the addressed namespace. The line is escaped
     and kept to one item, so recalled text can neither open a tag nor start a line."""
-    label = [hit.ref, hit.ts.strftime("%Y-%m-%d")]
-    if hit.title:
-        title = " ".join(hit.title.split())[:TITLE_CHARS]
-        label.append('"' + title.replace('"', "'").replace("]", ")") + '"')
-    if hit.said == "assistant":
+    return _turn_line(
+        ref=hit.ref,
+        day=hit.ts.strftime("%Y-%m-%d"),
+        title=hit.title,
+        said=hit.said,
+        by=hit.by,
+        namespace=hit.namespace,
+        excerpt=hit.excerpt,
+        home=home,
+    )
+
+
+def turn_line_from_wire(hit: Mapping[str, Any], *, home: str) -> str:
+    """`turn_line` of a hit as `conversation.search` answers it (a dumped
+    `_ConversationHit`), whose `namespace` is '' when it is `home`, the addressed one."""
+    return _turn_line(
+        ref=hit["ref"],
+        day=hit["ts"].strftime("%Y-%m-%d"),
+        title=hit.get("title", ""),
+        said=hit["said"],
+        by=hit.get("by", ""),
+        namespace=hit.get("namespace") or home,
+        excerpt=hit["content_excerpt"],
+        home=home,
+    )
+
+
+def _turn_line(
+    *, ref: str, day: str, title: str, said: str, by: str, namespace: str, excerpt: str, home: str
+) -> str:
+    """The line `turn_line` describes, from the hit's parts."""
+    label = [ref, day]
+    if title:
+        shown = " ".join(title.split())[:TITLE_CHARS]
+        label.append('"' + shown.replace('"', "'").replace("]", ")") + '"')
+    if said == "assistant":
         label.append("said=assistant")
-    if hit.by:
-        label.append(f"by={hit.by}")
-    if hit.namespace != home:
-        label.append(f"ns={label_part(hit.namespace)}")
-    return one_item(escape_data(f"- [{' '.join(label)}] {hit.excerpt}"))
+    if by:
+        label.append(f"by={by}")
+    if namespace != home:
+        label.append(f"ns={label_part(namespace)}")
+    return one_item(escape_data(f"- [{' '.join(label)}] {excerpt}"))
 
 
 def fit_lines(header: str, lines: Sequence[str], char_budget: int) -> tuple[str, int]:

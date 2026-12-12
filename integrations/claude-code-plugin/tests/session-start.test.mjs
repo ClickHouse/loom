@@ -1895,7 +1895,7 @@ test("record_sessions leaves a switch someone set, and a refusal for the next se
   const { home, dir } = checkout(t);
   const off = await startSession(loom.url, dir, home, { env: allTools(loom.url) });
   assert.ok(!loom.ops.includes("conversation.set_logging"));
-  assert.match(off, /conversation recording is off for code-x/);
+  assert.match(off, /full transcripts are not recorded for code-x; turns kept for memories are still searched/);
   // A cached "never set" is asked again before record_sessions acts on it: the dashboard
   // turned it off meanwhile, and that stands.
   own.state.setAt = 1_700_000_000_000;
@@ -1914,7 +1914,7 @@ test("record_sessions leaves a switch someone set, and a refusal for the next se
     const out = await startSession(strict.url, other.dir, other.home, {
       env: allTools(strict.url, { LOOM_RECORD_SESSIONS: "true" }),
     });
-    assert.match(out, /conversation recording is off for code-x/);
+    assert.match(out, /full transcripts are not recorded for code-x; turns kept for memories are still searched/);
   }
   assert.equal(strict.ops.filter((op) => op === "conversation.set_logging").length, 2);
 });

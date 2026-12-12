@@ -24,6 +24,7 @@ import {
   sourceAddBody,
   sourceFormFingerprint,
   sourceFormProblems,
+  sourceNameProblem,
   notImported,
   sourceActions,
   syncBadge,
@@ -353,6 +354,17 @@ describe("the add form", () => {
     expect(sourceFormProblems(ok)).toEqual([]);
     expect(sourceFormProblems({ ...ok, folders: "short" })).toEqual(["Not a folder id: short."]);
     expect(sourceFormProblems({ ...ok, include: [] })).toEqual(["Pick at least one file kind."]);
+  });
+
+  // Fails when a dialog that names a source takes a name the server refuses, or refuses one
+  // the server takes once it is trimmed and lower-cased.
+  it("a source's name follows the server's rule as it is sent", () => {
+    const rule = "Name: 2-32 lower-case letters, digits, - or _, starting with a letter.";
+    for (const name of ["wiki", " Design-Docs ", "a1", `a${"b".repeat(31)}`, "tide_tables"])
+      expect(sourceNameProblem(name)).toBe("");
+    for (const name of ["", "a", "1wiki", "-wiki", "tide tables", "wiki.docs", `a${"b".repeat(32)}`])
+      expect(sourceNameProblem(name)).toBe(rule);
+    expect(sourceFormProblems(emptySourceForm())).toContain(rule);
   });
 
   it("sends the normalised name and the config, and fingerprints what the check read", () => {

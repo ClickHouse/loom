@@ -5,13 +5,17 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import copy
 import functools
 import json
 import re
+import threading
 import uuid
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -1332,7 +1336,10 @@ class ScriptedLoom:
 
     def plan_items(self, namespace: str, plan: list[dict[str, Any]]) -> Any:
         """The items of a submitted plan as a correction serves them, each quote checked
-        in the revision it cites; a refusal for a target that is not the row as read."""
+        in the revision it cites; a refusal for a citation that quotes no words, which
+        the body alone decides, and for a target that is not the row as read."""
+        if any(not cited["quote"] for asked in plan for cited in asked["citations"]):
+            return 422, refusal("VALIDATION_FAILED")
         items = []
         for asked in plan:
             target, citations = asked["target"], []
@@ -1349,7 +1356,12 @@ class ScriptedLoom:
                     found = False
                 verdict = ("found", "") if found else ("not_in_cited_revision", "quote_absent")
                 names = {"namespace": namespace, "key": ref["key"], "version": ref["version"]}
-                citations.append({**names, "verdict": verdict[0], "reason": verdict[1]})
+                # A found citation is served with the document's text around the quote
+                # and the quote's place in it: here the passage is the quote alone.
+                quote = " ".join(cited["quote"].split())
+                shown = {"passage": quote, "quote_spans": [[0, len(quote)]]} if found else {}
+                shown = shown or {"passage": "", "quote_spans": []}
+                citations.append({**names, "verdict": verdict[0], "reason": verdict[1], **shown})
             served = {name: asked[name] for name in ("item", "action", "target")}
             items.append({**served, "proposed": asked["value"], "citations": citations})
         return items
@@ -1601,11 +1613,14 @@ class ScriptedLoom:
         metadata = {"session_run": session_run(who["sub"], call["session"])} if session else {}
         run.update(run_id=run_id, metadata=metadata)
         self.state["runs"][run_id] = {**run, "grade_source": "", "memories_used": []}
+        self.audited("run.begin", who, call)
         return 200, {"run_id": run_id}
 
     def on_run_complete(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         used = body.get("memories_used") or []
         self.state["runs"][body["run_id"]].update(status=body["status"], memories_used=used)
+        if "run.complete leaves no audit row" not in self.wrong:
+            self.audited("run.complete", who, call)
         if body.get("reflection"):
             key = {**body, "memory_key": "reflection:" + body["run_id"]}
             self.write(who, key, body["reflection"], memory_type="reflection")
@@ -1899,6 +1914,50 @@ def scripted_server(
     client = functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(loom))
     monkeypatch.setattr(httpx, "AsyncClient", client)
     return loom
+
+
+@contextlib.contextmanager
+def loopback(loom: ScriptedLoom) -> Iterator[str]:
+    """Serve `loom` on 127.0.0.1 at a free port for the length of a test and yield the
+    address, so a child process reads the same scripted state the example's in-process
+    client does. One request is answered at a time, and a call that arrived here is in
+    `calls` with `front: "loopback"`: the example's own calls carry no such mark."""
+    answering = threading.Lock()
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def answer(self) -> None:
+            body = self.rfile.read(int(self.headers.get("content-length") or 0))
+            url = f"http://{self.headers['host']}{self.path}"
+            request = httpx.Request(self.command, url, headers=dict(self.headers), content=body)
+            with answering:
+                held = len(loom.calls)
+                response = loom(request)
+                for call in loom.calls[held:]:
+                    call["front"] = "loopback"
+            self.send_response(response.status_code)
+            for name in ("content-type", "x-request-id", "retry-after"):
+                if name in response.headers:
+                    self.send_header(name, response.headers[name])
+            self.send_header("Content-Length", str(len(response.content)))
+            self.end_headers()
+            self.wfile.write(response.content)
+
+        do_GET = do_POST = answer
+
+        def log_message(self, format: str, *args: Any) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    serving = threading.Thread(target=server.serve_forever, daemon=True)
+    serving.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}"
+    finally:
+        server.shutdown()
+        server.server_close()
+        serving.join()
 
 
 def recorded_waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:

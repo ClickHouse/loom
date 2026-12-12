@@ -25,6 +25,7 @@ from server.core.datetimes import naive_utc_now
 from server.core.hashing import sha256_value
 from server.memory.api.models_bulk import (
     REFUSED,
+    REJECTED_BEFORE,
     MemoryBulkSetInput,
     _BulkSetEntry,
 )
@@ -580,7 +581,8 @@ async def test_a_key_restored_after_its_delete_is_unchanged(harness) -> None:
 
 
 def test_every_verdict_a_bulk_write_refuses_names_its_check() -> None:
-    assert set(_import_mod._CHECK_OF) == REFUSED
+    # rejected_before refuses only a session capture held for review, which no import is.
+    assert set(_import_mod._CHECK_OF) == REFUSED - {REJECTED_BEFORE}
 
 
 @pytest.mark.asyncio

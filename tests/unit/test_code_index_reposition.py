@@ -42,6 +42,9 @@ class _Repo:
     async def live_edges_for_path(self, *_: Any):
         return []
 
+    async def live_contracts_for_path(self, *_: Any):
+        return []
+
     async def name_candidates(self, *_: Any):
         return {}
 
