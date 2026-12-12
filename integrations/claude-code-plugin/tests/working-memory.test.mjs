@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   BLOCK_CHAR_LIMIT,
+  PRIMER_CHARS,
   BOOKMARK_FRAME,
   blockKeyFor,
   buildSessionState,
@@ -123,15 +124,12 @@ test("buildSessionState renders goal, tree, edits and last text, paths relative 
   assert.match(body, /^# Session state — written by the PreCompact hook at 2026-09-12T08:00:00Z\n/);
   assert.match(body, /\ngoal: Fix the fold-back worker\n/);
   assert.match(body, /\nbranch: main — 1 uncommitted change\n {3}M server\/workers\/usage_fold\.py\n/);
-  assert.match(
-    body,
-    /\nedited this session: server\/workers\/usage_fold\.py, tests\/unit\/test_sql_alias_shadow\.py\n/,
-  );
-  assert.match(body, /\nlast reply \(the previous turn's words, not a fact\): Renamed the alias; tests green\.$/);
+  assert.match(body, /\nedited this session: server\/workers\/usage_fold\.py, tests\/unit\/test_sql_alias_shadow\.py$/);
+  assert.match(body, /\nlast reply \(the previous turn's words, not a fact\): Renamed the alias; tests green\.\n/);
   assert.equal(body.split("\n")[1], BOOKMARK_FRAME, "the frame is the line under the title");
 });
 
-test("buildSessionState names the last check between the files and the last reply", () => {
+test("buildSessionState names the last check after the goal, with the last reply before the files", () => {
   const body = buildSessionState({
     goal: "g",
     files: ["/repo/a.py"],
@@ -145,11 +143,11 @@ test("buildSessionState names the last check between the files and the last repl
     "# Session state — written by the SessionEnd hook at t",
     BOOKMARK_FRAME,
     "goal: g",
-    "edited this session: a.py",
     "last check: pytest -q — 1 failed, 1 passed in 0.24s",
     "last reply (the previous turn's words, not a fact): One test still fails.",
+    "edited this session: a.py",
   ]);
-  assert.match(BOOKMARK_FRAME, /goal, tree, files, last check, last reply/);
+  assert.match(BOOKMARK_FRAME, /goal, last check, last reply, tree, files/);
 });
 
 test("buildSessionState keeps the start and the end of a long last reply", () => {
@@ -212,12 +210,12 @@ test("a note over its limit sheds tree lines and file names, never the check or 
   });
   assert.ok(body.length <= BLOCK_CHAR_LIMIT, String(body.length));
   const lines = body.split("\n");
-  assert.equal(lines.at(-2), `last check: ${check}`);
-  assert.match(lines.at(-1), /Not done: test_feature_ten still fails\.$/);
+  assert.equal(lines[3], `last check: ${check}`);
+  assert.match(lines[4], /Not done: test_feature_ten still fails\.$/);
   // What was shed is counted: every tree line here, and most of the names.
   assert.ok(lines.includes("branch: fix/feature — 12 uncommitted changes"));
   assert.ok(lines.includes("  … 12 more"), body);
-  assert.match(body, /\nedited this session: (src\/[^,]+, )*… \d+ more\n/);
+  assert.match(body, /\nedited this session: (src\/[^,]+, )*… \d+ more$/);
   // A note within the limit lists as before.
   const small = buildSessionState({
     goal: "g",
@@ -405,4 +403,26 @@ test("the session-state note carries no secret from the goal or the last reply",
     assert.ok(!text.includes(secret.slice(4)), text);
     assert.ok(text.includes("[redacted]"), text);
   }
+});
+
+test("the check and the reply of the longest note sit inside what the primer shows", () => {
+  const note = buildSessionState({
+    goal: "g".repeat(400),
+    files: Array.from({ length: 20 }, (_, i) => `/repo/src/package/module_${i}/a_long_file_name_${i}.py`),
+    git: {
+      branch: "feature/a-long-branch-name",
+      changed: Array.from({ length: 20 }, (_, i) => ` M src/package/module_${i}/a_long_file_name_${i}.py`),
+    },
+    check: `${"c".repeat(220)} — ${"s".repeat(160)}`,
+    lastText: "r".repeat(4000),
+    cwd: "/repo",
+    writtenAt: "2026-01-01T00:00:00.000Z",
+    reason: "SessionEnd",
+  });
+  const lines = note.split("\n");
+  const reply = lines.findIndex((l) => l.startsWith("last reply "));
+  const tree = lines.findIndex((l) => l.startsWith("branch: "));
+  assert.ok(lines.some((l) => l.startsWith("last check: ")));
+  assert.ok(reply > 0 && reply < tree, "the reply comes before the tree");
+  assert.ok(lines.slice(0, tree + 1).join("\n").length <= PRIMER_CHARS, "through the branch line");
 });

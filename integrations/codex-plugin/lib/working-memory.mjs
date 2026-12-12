@@ -25,6 +25,9 @@ import { isAbsolute } from "node:path";
 import { REDACT_MARGIN, contentText, pathUnder, redactHead, redactTail, resolveToken } from "./loom-client.mjs";
 
 export const BLOCK_CHAR_LIMIT = 3000;
+/** What the session-start primer shows of a block: its working-memory
+ *  section is 500 tokens, under 2,000 characters with the section's frame. */
+export const PRIMER_CHARS = 1900;
 const GOAL_MAX = 300;
 const LAST_MAX = 500;
 const FILES_MAX = 12;
@@ -165,7 +168,7 @@ function short(p, cwd) {
 
 /** The line under the title: what this note is and is not. */
 export const BOOKMARK_FRAME =
-  "(a bookmark of where the previous session stopped — goal, tree, files, last check, last reply. " +
+  "(a bookmark of where the previous session stopped — goal, last check, last reply, tree, files. " +
   "Not a source of facts: answer what/where/who-do-I questions with loom_search, not from here.)";
 
 /** The first `n` chars of `s`, and the last: a cut never leaves half of a
@@ -221,14 +224,15 @@ export function buildSessionState({ goal, files, git, check, lastText, cwd, writ
     if (fs.length > shown) names.push(`… ${fs.length - shown} more`);
     return [`edited this session: ${names.join(", ")}`];
   };
-  const bottom = [];
   // `check` comes clipped and redacted from lib/session-brief.mjs (lastCheck).
-  if (check) bottom.push(`last check: ${check}`);
+  if (check) top.push(`last check: ${check}`);
   const last = headAndTail(lastText, LAST_MAX, token);
-  if (last) bottom.push(`last reply (the previous turn's words, not a fact): ${last}`);
-  // Over the limit, the two lists give way a line or a name at a time: the
-  // tree can be read again, the check's result and the reply's end cannot.
-  const render = (status, names) => [...top, ...tree(status), ...edited(names), ...bottom].join("\n");
+  if (last) top.push(`last reply (the previous turn's words, not a fact): ${last}`);
+  // The check and the reply come before the two lists: the session-start
+  // primer shows a block's first PRIMER_CHARS and cuts the rest, and the tree
+  // can be read again where the check's result and the reply's end cannot.
+  // Over the block's own limit the lists give way a line or a name at a time.
+  const render = (status, names) => [...top, ...tree(status), ...edited(names)].join("\n");
   let status = Math.min(changed.length, STATUS_MAX);
   let names = Math.min(fs.length, FILES_MAX);
   let out = render(status, names);

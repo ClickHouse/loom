@@ -1553,7 +1553,7 @@ test("a session that ended inside a turn leaves its note at SessionEnd", async (
     const [note] = loom.notes;
     assert.match(note, /^# Session state — written by the SessionEnd hook at /);
     assert.match(note, /\ngoal: fix add_totals, then make safe_divide raise\n/);
-    assert.match(note, /\nedited this session: calc\.py\n/);
+    assert.match(note, /\nedited this session: calc\.py$/);
     assert.match(note, /\nlast check: python -m pytest tests -q — 2 passed in 62\.27s \(0:01:02\)\n/);
     assert.match(
       note,
@@ -1693,7 +1693,7 @@ test("a client with no transcript writes its note at Stop alone, whatever its jo
     appendTurn(id, "user", "bump the lockfile", { dir: box.tmp });
     await runFor("Stop", box, loom.url, id, "", { last_assistant_message: reply });
     assert.ok(await until(() => loom.notes.length === 1));
-    assert.match(loom.notes[0], /Left: the lockfile\.$/);
+    assert.match(loom.notes[0], /Left: the lockfile\.\n/);
     assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
     await runFor("SessionEnd", box, loom.url, id, "");
     await arrived(loom, ["memory.set_from_messages"]);

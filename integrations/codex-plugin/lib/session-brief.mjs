@@ -85,8 +85,8 @@ export function outputPointers(text) {
 
 // Keep only recognizable runner summaries. Full shell output can contain unrelated data.
 // A run of a minute or more ends its time with the clock form: `in 62.27s (0:01:02)`.
-// Each runner's failing line is taken with its passing one, so a later failure
-// is not hidden behind an earlier pass.
+// Each runner's failing line is taken with its passing one: a later run whose
+// line is not recognised would leave an earlier pass as the last check.
 const CHECK_SUMMARY =
   /^(?:(?:Tests\s+)?(?:\d+ (?:passed|failed|skipped|deselected|xfailed|xpassed|warnings?|errors?)(?:(?:,| \|) \d+ (?:passed|failed|skipped|deselected|xfailed|xpassed|warnings?|errors?))*|no tests ran)(?: \(\d+\))?(?: in [\d.]+s(?: \(\d+:\d\d:\d\d\))?)?|All checks passed[.!]?|Found \d+ errors?\.|Success: no issues found in \d+ source files?|Found \d+ errors? in \d+ files? \(checked \d+ source files?\))$/i;
 const VERIFICATION = "verification: ";

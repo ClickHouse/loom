@@ -2352,9 +2352,11 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   follows it; the run and the edits are read from the transcript's last MiB
   alone, which reaches the session's end unbroken) and the last
   assistant text (500 characters: the whole text, or its start and its
-  end), written only when it changed (always at PreCompact). A note over
-  3,000 characters sheds tree lines, then file names, and keeps the check
-  and the reply. At SessionEnd it is written only for a session that ended
+  end), written only when it changed (always at PreCompact). The check and
+  the reply come before the tree and the files: the session-start primer
+  shows about the first 2,000 characters of the block, and the tree can be
+  read again. A note over 3,000 characters sheds tree lines, then file
+  names, and keeps the check and the reply. At SessionEnd it is written only for a session that ended
   inside a turn just then, read from the transcript's last MiB before any
   git call. The row that decides is the last prompt, tool result or reply
   row of the main thread. Passed over are rows of other types, sidechain
