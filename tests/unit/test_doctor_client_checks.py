@@ -568,6 +568,8 @@ def test_the_start_dir_and_the_managed_settings_decide(
     other = {"enabledPlugins": {"other@x": True}}
     remote.write_text(json.dumps({**other, "managedSourcesBehavior": "first-wins"}))
     assert grade() == "WARN"  # only the server-managed settings apply: the project's off
+    remote.write_text(json.dumps(other))
+    assert grade() == "WARN"  # without managedSourcesBehavior, first-wins
     remote.write_text(json.dumps({**other, "managedSourcesBehavior": "merge"}))
     assert grade() == "PASS"  # every admin source applies: the profile turns it on
     remote.write_text(json.dumps({**off, "managedSourcesBehavior": "merge"}))
@@ -583,6 +585,7 @@ def test_the_start_dir_and_the_managed_settings_decide(
     policies = {"HKCU": off}
     assert grade() == "PASS"  # the managed files set a key, so HKCU does not apply
     shutil.rmtree(tmp_path / "managed")
+    (project / ".claude" / "settings.json").write_text(json.dumps(on))
     assert grade() == "WARN"  # no admin source sets a key: HKCU applies
 
 

@@ -274,6 +274,8 @@ test("loom-status Node check applies the settings of the directory Claude Code s
     write(path.join(f.dir, "managed", "managed-settings.d"), "10-path.json", { PATH: "/nowhere" });
     fs.writeFileSync(remote, JSON.stringify({ managedSourcesBehavior: "first-wins", env: { OTHER: "x" } }));
     assert.doesNotMatch(at(project), /Found only/);
+    fs.writeFileSync(remote, JSON.stringify({ env: { OTHER: "x" } }));
+    assert.doesNotMatch(at(project), /Found only/); // without managedSourcesBehavior, first-wins
     fs.writeFileSync(remote, JSON.stringify({ managedSourcesBehavior: "merge", env: { OTHER: "x" } }));
     assert.match(at(project), /Found only.*managed-settings\.d\/10-path\.json/);
     // Merged, a higher source wins per key.

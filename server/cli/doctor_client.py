@@ -229,7 +229,7 @@ def token_shadow_check(token: str, source: str, home: Path, env: dict[str, str])
             "MCP headers, and Claude Code applies settings.json `env` to both — so a "
             "process started with the stale one is rejected while this run passes. Fix: "
             "remove the stale copy (`grep -l LOOM_API_KEY ~/.zshenv ~/.zshrc ~/.bashrc "
-            f"{shlex.quote(settings_label) if 'CLAUDE_CONFIG_DIR' in env else settings_label}`), "
+            f"{shlex.quote(settings_label) if env.get('CLAUDE_CONFIG_DIR') else settings_label}`), "
             "or paste the current token there too.",
         )
     ]

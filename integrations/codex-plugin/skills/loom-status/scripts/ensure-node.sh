@@ -36,7 +36,8 @@ if [ "${1:-}" = '--path-node' ]; then
 fi
 
 LAUNCHER="$(dirname "$0")/../../../bin/loom-node"
-CLAUDE_SETTINGS="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
+CLAUDE_DIR=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+CLAUDE_SETTINGS=$CLAUDE_DIR/settings.json
 SETUP_FILE=''
 trap 'if [ -n "$SETUP_FILE" ]; then rm -f "$SETUP_FILE"; fi' EXIT HUP INT TERM
 
@@ -106,7 +107,7 @@ start_dir() {
     };
     const start = ups.find(named) ?? recorded().find(named);
     if (start !== undefined) console.log(start);' \
-    "$(pwd -P)" "$CLAUDE_CODE_SESSION_ID" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" 2>/dev/null
+    "$(pwd -P)" "$CLAUDE_CODE_SESSION_ID" "$CLAUDE_DIR" 2>/dev/null
 }
 
 gui_check() {
@@ -161,7 +162,7 @@ gui_check() {
       if (/^[A-Za-z_]\w*$/.test(k) && typeof v === "string" && !v.includes("\n"))
         console.log(`${k}=${v}`);' \
     "$CLAUDE_SETTINGS" "$project_settings" "$start/.claude/settings.local.json" \
-    "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "$MDM" "$MANAGED" 2>/dev/null)
+    "$CLAUDE_DIR" "$MDM" "$MANAGED" 2>/dev/null)
   while IFS= read -r kv; do
     case $kv in
       @!*) PATH_FROM=${kv#@!} PATH_MANAGED=1 ;;

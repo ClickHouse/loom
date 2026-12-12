@@ -262,7 +262,8 @@ reproduction with its queries, symbols and file names.
   started from the Dock or a desktop launcher on macOS it is only
   `/usr/bin:/bin:/usr/sbin:/sbin`, which holds no Node from Homebrew, the nodejs.org
   installer or a version manager. Then set `PATH` in the `env` block of
-  `~/.claude/settings.json` to the whole search path with that Node's directory first,
+  `~/.claude/settings.json` (in the folder `CLAUDE_CONFIG_DIR` names, when set) to the
+  whole search path with that Node's directory first,
   such as `"PATH": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"`.
   The `env` block applies to every Claude Code session, terminal ones too, so it needs
   the whole path, not only Node's directory.
@@ -1290,7 +1291,8 @@ The notice is the first of these that is due:
 A server that does not answer `own` shows none of the first three.
 
 **`record_sessions`.** With the option on (or `LOOM_RECORD_SESSIONS=true`, which
-`loom install --client claude-code --record-sessions` writes into `~/.claude/settings.json`),
+`loom install --client claude-code --record-sessions` writes into `~/.claude/settings.json`,
+or the `settings.json` of `CLAUDE_CONFIG_DIR` when set),
 a session start in a namespace that is yours, whose recording switch nobody ever set
 (`namespace.get` answers `logging_never_set: true`), calls `conversation.set_logging` with
 `enabled: true` once. The server then holds a change time, so a turn-off on the
