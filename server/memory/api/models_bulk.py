@@ -181,8 +181,8 @@ class _ChangedFile(BaseModel):
     # When the file was last written, ISO 8601 with its offset.
     modified_at: str = Field(max_length=64)
     # The definitions its changed lines are in, by name (the plugin reads them from
-    # `git diff`), as many and as long as a fix record states. A deployment that turned
-    # the model calls of a session capture off states the record from them.
+    # `git diff`), as many and as long as a fix record states. A capture whose
+    # extractor leaves no fix record, or asks none, states the record from them.
     definitions: list[Annotated[str, Field(max_length=NAME_CHARS)]] = Field(
         default_factory=list, max_length=MAX_NAMES
     )

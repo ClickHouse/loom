@@ -11,6 +11,7 @@ from typing import Any
 
 import server.memory.store as memory_repo
 from server.core.datetimes import to_naive_utc
+from server.core.tag_sql import TagFilter
 from server.identity.app.request_scope import request_scope
 from server.memory.app.pipeline_state import WorkflowState
 from server.memory.domain import fix_record, session_change
@@ -87,20 +88,27 @@ async def activity_of(state: WorkflowState) -> fix_record.Activity | None:
 
 
 async def _recorded(state: WorkflowState) -> bool:
-    """Whether the capture's session already holds a fix record, from an earlier capture
-    of it."""
-    rows = await memory_repo.list_by_namespace(
-        memory_repo.Identity(
-            org=state.org,
-            namespace=state.namespace,
-            agent=state.agent,
-            user_id=state.user_id,
-            session_id=str(state.session_id),
-        ),
-        scope=request_scope(),
-        key_prefix=fix_record.KEY_PREFIX,
-        limit=1,
-    )
+    """Whether the capture's session already holds a fix record from an earlier capture
+    of it, one its writer deleted among them; True when that cannot be read: a session
+    whose records are unread gets no stated record, and the capture goes on."""
+    try:
+        rows = await memory_repo.list_by_namespace(
+            memory_repo.Identity(
+                org=state.org,
+                namespace=state.namespace,
+                agent=state.agent,
+                user_id=state.user_id,
+                session_id=str(state.session_id),
+            ),
+            scope=request_scope(),
+            key_prefix=fix_record.KEY_PREFIX,
+            tag_filter=TagFilter((fix_record.FIX_RECORD_TAG,), "exact_any"),
+            limit=1,
+            include_tombstoned=True,
+        )
+    except Exception as e:  # noqa: BLE001 — an unread session states no record, and the capture goes on
+        log.warning("fix record: the session's records were not read: %s", e)
+        return True
     return bool(rows)
 
 
@@ -116,12 +124,13 @@ async def settle(
     the session's edits are applied, is marked as holding for the code before that
     change when its text names a file the session changed (`session_change.mark`), with the
     commit the capture's `change:<commit>` tag names: the tag is taken off the capture's
-    tags, so that only those facts carry it. When the extractor's reply leaves no record
-    (it wrote none, or none that passed the checks) and the session holds none from an
-    earlier capture, the record is the one stated from what the client named
+    tags, so that only those facts carry it. When the facts hold no record that passed
+    (the extractor wrote none, or no extractor was asked) and the session holds none
+    from an earlier capture, the record is the one stated from what the client named
     (`fix_record.written`): a change whose tests passed is recorded whatever the
-    extractor made of the turns, and a record that states a cause is not revised into
-    one that states none."""
+    extractor made of the turns. A session that holds a record gets none: the stated
+    record has the key of a record that names the same definitions, which may state a
+    cause or be one its writer deleted."""
     session = str(state.session_id)
     kept, dropped = fix_record.settle(state.extracted_facts or [], activity, repository, session)
     if not any(map(fix_record.is_fix_record, kept)):

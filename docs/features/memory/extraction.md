@@ -423,11 +423,15 @@ holds a code fence or a line that starts with `-` or `+` is not kept either.
 
 When the extractor's reply leaves no record (it wrote none, or none that passed the
 checks), the record is the one [stated without a model](#the-record-without-a-model),
-unless the session already holds a record from an earlier capture: that one may state a
-cause, and the stated record would have its key.
+unless the session already holds a fix record from an earlier capture, deleted or not.
+The stated record has the key of a record that names the same definitions in the same
+files, so it would revise one that states a cause and bring back one its writer deleted.
+When the session's records cannot be read, none is stated.
 
 `loom.verify_durable` is not shown the record: its rules drop a report of an edit, and the
-session's tool calls are what vouch for this one. A capture whose only fact is the record
+session's tool calls are what vouch for this one. `loom.drop_recall_echoes` and
+`loom.drop_session_echoes` keep it too: it names every changed definition, and a session
+often asked Loom for one of them before it changed it. A capture whose only fact is the record
 makes no verifier call. A fact tagged `fix-record` in any other capture, such as a
 trajectory replay, is judged like every fact. The record is written through
 `memory.bulk_set` like every extracted fact, with the capture's actor and source class.
