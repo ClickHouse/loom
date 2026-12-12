@@ -1,6 +1,8 @@
 """code.callers / code.callees: one hop over the edge graph from the resolved
-seeds, with dispatch widening, candidate blocks and the coverage notes of the answer.
-`graph_seeds` and `graph_walk` are the walk itself, which code.diagram draws too.
+seeds, with dispatch widening, candidate blocks and the coverage notes of the answer,
+and for code.callers the cross-repository leg (`server/code/app/cross_repo.py`).
+`graph_seeds` and `graph_walk` are the walk itself, which code.diagram draws too, with
+no leg.
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.code.api.models_symbol import CodeCallersInput, CodeCallersOutput, CodeEdgeWire
+from server.code.app import cross_repo
 from server.code.app.candidates import callee_candidates, caller_candidates
 from server.code.app.common import (
     answer_args,
@@ -62,8 +65,12 @@ from server.settings import settings
 
 
 @reads_post_image
-async def handle_code_callers(input: CodeCallersInput) -> CodeCallersOutput:
-    return await _graph_hop(input, direction="callers")
+async def handle_code_callers(
+    input: CodeCallersInput, *, not_searched: bool = True
+) -> CodeCallersOutput:
+    """code.callers. `not_searched=False` (code.symbol's lead block, whose compact entry
+    carries no cause) runs no check for the groups not searched."""
+    return await _graph_hop(input, direction="callers", not_searched=not_searched)
 
 
 async def handle_code_callees(input: CodeCallersInput) -> CodeCallersOutput:
@@ -76,121 +83,136 @@ def _hop_started() -> float:
     return time.monotonic()
 
 
-async def _graph_hop(input: CodeCallersInput, *, direction: str) -> CodeCallersOutput:
+async def _graph_hop(
+    input: CodeCallersInput, *, direction: str, not_searched: bool = True
+) -> CodeCallersOutput:
     require_code_intel()
     started = _hop_started()  # code.callers records its stages too
 
     org, ns = resolve_code_identity(input.org, input.namespace)
-    repo = CodeRepo()
-    route = f"graph_{direction}"
-    query = input.name or input.symbol_id
+    side = await cross_repo.side_for(
+        input.repo_group, org, ns, op=f"code.{direction}", not_searched=not_searched
+    )
+    try:
+        repo = CodeRepo()
+        route = f"graph_{direction}"
+        query = input.name or input.symbol_id
 
-    def _trace(
-        *,
-        ids: list[str],
-        paths: list[str],
-        rows: list[Any],
-        abstain: bool,
-        reason: str = "",
-        args: dict[str, Any] | None = None,
-    ) -> str:
-        trace_run_id = new_trace_run_id()
-        schedule_code_trace(
-            org=org,
-            ns=ns,
-            op=f"code.{direction}",
-            query=query,
+        def _trace(
+            *,
+            ids: list[str],
+            paths: list[str],
+            rows: list[Any],
+            abstain: bool,
+            reason: str = "",
+            args: dict[str, Any] | None = None,
+        ) -> str:
+            trace_run_id = new_trace_run_id()
+            schedule_code_trace(
+                org=org,
+                ns=ns,
+                op=f"code.{direction}",
+                query=query,
+                route=route,
+                returned_ids=ids,
+                returned_paths=paths,
+                returned_scores=[],
+                top_k=input.max_nodes,
+                tokens_returned=0,
+                abstain=abstain,
+                retrieval_risk="abstain" if abstain else risk_for(rows),
+                embedding_model="",
+                started_monotonic=started,
+                trace_run_id=trace_run_id,
+                consumer=input.consumer,
+                agent=input.agent,
+                user_id=input.user_id,
+                reason=reason,
+                args=args,
+                stage_ms=current_stage_ms(),
+            )
+            return trace_run_id
+
+        seeds, overlay = await graph_seeds(repo, org, ns, input, direction=direction)
+        if not seeds:
+            raise NotFoundError(_not_found(input, overlay))
+        if distinct := ambiguous_seeds(seeds):
+            return _ambiguous_refusal(input, route, distinct, _trace)
+        side.start(repo, org, ns, seeds)
+        walk = await graph_walk(
+            repo, org, ns, input, direction=direction, seeds=seeds, overlay=overlay
+        )
+        edges_out, env = walk.edges, walk.env
+        walk_causes = list(env.causes)  # the trace's reason: the walk's, not the leg's
+        cross = await side.merge(env)
+        widen, min_conf = _widening(input)
+        trace_run_id = _trace(
+            ids=_far_ends(edges_out, direction),
+            paths=list(dict.fromkeys(e.path for e in edges_out)),
+            rows=edges_out,
+            abstain=not edges_out,
+            # why the walk is empty, and the knobs it ran under
+            reason=("" if edges_out else (",".join(walk_causes) or "no_edges_from_seeds")),
+            args=answer_args(
+                input,
+                "depth",
+                "max_nodes",
+                "min_confidence",
+                "pr_number",
+                "edge_kinds",
+                "repo_group",
+                include_ambiguous=widen,
+                candidate_min_confidence=min_conf,
+            ),
+        )
+        set_code_span_attributes(
             route=route,
-            returned_ids=ids,
-            returned_paths=paths,
-            returned_scores=[],
-            top_k=input.max_nodes,
-            tokens_returned=0,
-            abstain=abstain,
-            retrieval_risk="abstain" if abstain else risk_for(rows),
-            embedding_model="",
-            started_monotonic=started,
-            trace_run_id=trace_run_id,
+            tier=tier_of(edges_out),
+            results=len(edges_out),
+            edges=len(edges_out),
+            seeds=len(walk.seed_ids),
+            dispatch_seeds=len(walk.dispatch),
+            hops=walk.hops,
+            depth=input.depth,
+            truncated=walk.truncated,
+            abstain=not edges_out,
+            ambiguous=False,
+            retrieval_risk="abstain" if not edges_out else risk_for(edges_out),
             consumer=input.consumer,
-            agent=input.agent,
-            user_id=input.user_id,
-            reason=reason,
-            args=args,
-            stage_ms=current_stage_ms(),
         )
-        return trace_run_id
-
-    seeds, overlay = await graph_seeds(repo, org, ns, input, direction=direction)
-    if not seeds:
-        raise NotFoundError(_not_found(input, overlay))
-    if distinct := ambiguous_seeds(seeds):
-        return _ambiguous_refusal(input, route, distinct, _trace)
-    walk = await graph_walk(repo, org, ns, input, direction=direction, seeds=seeds, overlay=overlay)
-    edges_out, env = walk.edges, walk.env
-    widen, min_conf = _widening(input)
-    trace_run_id = _trace(
-        ids=_far_ends(edges_out, direction),
-        paths=list(dict.fromkeys(e.path for e in edges_out)),
-        rows=edges_out,
-        abstain=not edges_out,
-        # why the walk is empty, and the knobs it ran under
-        reason=("" if edges_out else (",".join(env.causes) or "no_edges_from_seeds")),
-        args=answer_args(
-            input,
-            "depth",
-            "max_nodes",
-            "min_confidence",
-            "pr_number",
-            "edge_kinds",
-            include_ambiguous=widen,
-            candidate_min_confidence=min_conf,
-        ),
-    )
-    set_code_span_attributes(
-        route=route,
-        tier=tier_of(edges_out),
-        results=len(edges_out),
-        edges=len(edges_out),
-        seeds=len(walk.seed_ids),
-        dispatch_seeds=len(walk.dispatch),
-        hops=walk.hops,
-        depth=input.depth,
-        truncated=walk.truncated,
-        abstain=not edges_out,
-        ambiguous=False,
-        retrieval_risk="abstain" if not edges_out else risk_for(edges_out),
-        consumer=input.consumer,
-    )
-    candidate_block = (
-        await _spanned_candidates(
-            repo,
-            org,
-            ns,
-            seeds,
-            edges_out,
-            direction=direction,
-            max_nodes=input.max_nodes,
-            virtual=bool(walk.via_for),
-            min_confidence=min_conf,
+        candidate_block = (
+            await _spanned_candidates(
+                repo,
+                org,
+                ns,
+                seeds,
+                edges_out,
+                direction=direction,
+                max_nodes=input.max_nodes,
+                virtual=bool(walk.via_for),
+                min_confidence=min_conf,
+            )
+            if widen
+            else None
         )
-        if widen
-        else None
-    )
-    return CodeCallersOutput(
-        edges=edges_out,
-        seed_symbols=[str(r["qualified_name"]) for r in seeds],
-        dispatch_seeds=walk.dispatch,
-        note=walk.note,
-        truncated=walk.truncated,
-        candidate_sites=candidate_block,
-        unresolved_calls=walk.unresolved,
-        ambiguous_calls=walk.ambiguous_calls,
-        by_hop_counts=walk.by_hop_counts,
-        resolved_by=resolved_by_of(seeds),
-        **_env_fields(env),
-        **(overlay.disclosure() if overlay is not None else {}),
-        trace_run_id=trace_run_id,
-    )
+        return CodeCallersOutput(
+            edges=edges_out,
+            seed_symbols=[str(r["qualified_name"]) for r in seeds],
+            dispatch_seeds=walk.dispatch,
+            note=walk.note,
+            truncated=walk.truncated,
+            candidate_sites=candidate_block,
+            unresolved_calls=walk.unresolved,
+            ambiguous_calls=walk.ambiguous_calls,
+            by_hop_counts=walk.by_hop_counts,
+            resolved_by=resolved_by_of(seeds),
+            **_env_fields(env),
+            **(overlay.disclosure() if overlay is not None else {}),
+            cross_repo=cross,
+            trace_run_id=trace_run_id,
+        )
+    finally:
+        side.cancel()
 
 
 @dataclass(frozen=True, slots=True)

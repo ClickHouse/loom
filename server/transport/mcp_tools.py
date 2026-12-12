@@ -672,7 +672,9 @@ _CODE_ONLY_GREP_OMITTED_ARGS = _COMPACT_CODING_GREP_OMITTED_ARGS | {
 _PLUGIN_GREP_OMITTED_ARGS = _CODE_ONLY_GREP_OMITTED_ARGS - {"namespace"}
 # The compact listings leave out `repo_group`, which only a read across a repository
 # group's members takes; the call accepts it.
-_REPO_GROUP_TOOLS = frozenset({"code.search", "code.grep", "code.symbol"})
+_REPO_GROUP_TOOLS = frozenset(
+    {"code.search", "code.grep", "code.symbol", "code.callers", "code.impact"}
+)
 
 
 def listing_plane(toolset: str | None, schema_profile: str | None) -> str:

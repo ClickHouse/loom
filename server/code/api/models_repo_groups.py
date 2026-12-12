@@ -4,15 +4,17 @@
 A repository group is a named set of 2 to 16 code namespaces of one org. A maintainer
 (admin) of every member creates, edits and deletes it; anyone who reads a member sees
 it, with the members they cannot read named only when the directory lists them as
-request-only, and the ones they cannot see counted.
+request-only, and the ones they cannot see counted. `CrossRepoBlock` is the
+`cross_repo` block code.callers and code.impact answer with `repo_group`.
 """
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
+from server.code.domain.contracts import Match
 from server.code.domain.repo_groups import (
     GROUP_NAME_RE,
     MAX_DESCRIPTION_CHARS,
@@ -105,3 +107,51 @@ class CodeRepoGroupDeleteOutput(BaseModel):
     deleted: bool
     # The members the group held, in stored order, so it can be set again.
     members: list[str] = Field(default_factory=list)
+
+
+class CrossRepoRow(BaseModel):
+    # The member holding the call site.
+    namespace: str
+    # That member's repository.
+    repo: str
+    # `path:line` of the call site in that member.
+    site: str
+    # The site's line as the index holds it, at most 200 characters; '' when no chunk
+    # covers it.
+    line_text: str
+    # The contract the site matched: an HTTP route, an IDL type or method, or a symbol of
+    # a published package.
+    match: Match
+    # The site's stored contract key: `GET /v1/orders/{}` exact, `^GET /orders/{}` a path
+    # after an unknown base URL, `~GET /orders/{}` an absolute path with its leading
+    # segments dropped, `proto:<package>.<Name>` (also `thrift:` and `graphql:`; `~` for
+    # a package suffix), or `<npm|pypi|go>:<package>#<Name>`.
+    key: str
+    # The code.read call that shows the site.
+    hint: str
+
+
+class CrossRepoBlock(BaseModel):
+    """Callers in the repository group's other members, found through contract facts.
+
+    Always a lower bound: a gateway, a rewrite, a dynamic URL or a client the index does
+    not extract hides a caller."""
+
+    # At most 10 per member and 50 in all, spread over the members.
+    rows: list[CrossRepoRow]
+    # The rows shown per other member, 0 included.
+    per_member: dict[str, int]
+    # A member had more sites than shown, or the 50-row cap cut the list.
+    truncated: bool
+    epistemic: Literal["lower_bound"] = "lower_bound"
+    # contract_match (rows matched), deployment_unknown (gateways and rewrites are not
+    # seen), truncated, calls_not_extracted:<namespace> (a member with no contract fact:
+    # run `loom code backfill --contract-facets` there), deadline (the leg ran past its
+    # 1.5 s), cross_repo_not_searched:<group> (a call without repo_group whose namespace
+    # the group holds).
+    causes: list[str]
+    # The contract keys the targets carry; 0 = the targets serve no route, define no IDL
+    # type or method and are in no published package, so nothing could match.
+    keys: int = 0
+    # What the block means in words, and the next call when one would show more.
+    note: str = ""

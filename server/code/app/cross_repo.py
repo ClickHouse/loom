@@ -1,0 +1,613 @@
+"""The cross-repository leg of code.callers and code.impact, and the contract edges
+between a repository group's members.
+
+Given `repo_group`, the leg finds the callers of the call's targets in the group's other
+members through contract facts: the targets' keys (a route they serve, an IDL type or
+method they define, a published package they are in) are matched against the other
+members' calls, references and imports in one primary-key read, and the line of each
+site shown is read from its chunk. The targets are code.callers' seeds and code.impact's
+touched rows, after the messages, enums and services of the IDL files code.impact's diff or
+files change (`idl_targets`), which its diff shape does not touch. Without `repo_group`, a
+call whose namespace a group holds and whose targets carry a key says the group was not
+searched (`not_searched`).
+
+The leg runs as a task beside the in-repo walk (`Side`), under its own deadline and with
+its statements cut when it is, and never fails the op: past the deadline it answers the
+`deadline` cause, and a failed read `deployment_unknown`. Every answer is a lower bound:
+a gateway, a rewrite, a dynamic URL or a client the index does not extract hides a
+caller.
+
+The caches hold facts of a namespace, never authorization: they are read only for
+members the caller was authorized on, and a re-ingest shows within their TTL, which the
+lower bound already allows.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+import time
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from server.code.api.models_repo_groups import CrossRepoBlock, CrossRepoRow
+from server.code.app import groups
+from server.code.app.spans import set_code_span_attributes
+from server.code.app.symbol.diff import Hunk
+from server.code.domain import contracts
+from server.code.domain.extract.lang_detect import detect_by_extension
+from server.code.domain.index.epistemic import (
+    CAUSE_CALLS_NOT_EXTRACTED,
+    CAUSE_CONTRACT_MATCH,
+    CAUSE_CROSS_REPO_NOT_SEARCHED,
+    CAUSE_DEADLINE,
+    CAUSE_DEPLOYMENT_UNKNOWN,
+    CAUSE_TRUNCATED,
+    Envelope,
+)
+from server.code.domain.index.grep_plan import MIN_LITERAL_BYTES
+from server.code.domain.index.remote import repo_key
+from server.code.domain.spread import round_robin_by_file
+from server.code.domain.symbol_body import retained_source_lines
+from server.code.store.index import CodeRepo
+from server.core.ch import shared_work, statement_timeout, stops_when_cut
+from server.core.errors import BackendTimeoutError, ValidationError
+from server.core.ttl_cache import TtlCache
+from server.embedding.embedder import served_model_label
+from server.observability import degradations
+from server.observability.budget_shape import note_budget_shape
+from server.settings import settings
+
+# not a setting: the `group` shape budgets of code.callers and code.impact price the leg
+CROSS_REPO_DEADLINE_S = 1.5
+# not a setting: the targets one leg keys (a diff's touched rows, a name's seeds)
+MAX_TARGETS = 40
+# The `cross_repo` block's caps beside `contracts.PER_MEMBER`, which the repository groups
+# page states.
+MAX_ROWS = 50  # not a setting: sites in all
+MAX_LINE_CHARS = 200  # not a setting: the characters of a site's line shown
+# not a setting: the members `calls_not_extracted` names
+MAX_NOT_EXTRACTED = 5
+# not a setting: the groups a `cross_repo_not_searched` cause names
+MAX_GROUPS_NAMED = 3
+# not a setting: the handler names one registration lookup reads chunks for
+MAX_REGISTRATION_NAMES = 3
+# The kinds whose handler may be registered as a route away from its definition.
+_HANDLER_KINDS = ("function", "method")
+# The IDL languages, and the kinds an IDL file defines a type or a service as (a
+# message, an enum, a service, a union, a scalar or typedef).
+_IDL_LANGS = frozenset({"proto", "thrift", "graphql"})
+_IDL_KINDS = ("struct", "enum", "interface", "union", "type")
+# A string literal on one line: a route's path is no handler name.
+_QUOTED = re.compile(r"""'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|`(?:[^`\\\n]|\\.)*`""")
+
+CALLEES_REFUSAL = (
+    "code.callees: repo_group is not supported; cross-repository edges are callers "
+    "(code.callers) or impact (code.impact)"
+)
+_NO_OTHER = "no other indexed repository in the group"
+_NO_KEYS = (
+    "the target serves no HTTP route, defines no IDL type or method and is not in a "
+    "published package"
+)
+_PAST_DEADLINE = "the cross-repository leg ran past its deadline"
+_FAILED = "the cross-repository leg failed"
+
+# Each keyed (org, namespace): a namespace's routes and published packages change only
+# when it ingests, and whether a member holds consumer rows only when it is backfilled.
+_EXPORTS: TtlCache[tuple[str, str], tuple[tuple[str, str], ...]] = TtlCache(
+    600.0, name="code.pkg_exports", maxsize=1024
+)
+_ROUTE_SITES: TtlCache[tuple[str, str], tuple[dict[str, Any], ...]] = TtlCache(
+    600.0, name="code.route_sites", maxsize=1024
+)
+_COVERAGE: TtlCache[tuple[str, str], bool] = TtlCache(
+    600.0, name="code.contract_coverage", maxsize=1024
+)
+
+
+class Side:
+    """The cross-repository leg of one call, run as a task beside the in-repo walk:
+    `start` once the targets are known, `merge` once the envelope is final (code.impact
+    resets it for some verdicts), `cancel` on every exit. `members` is the group's when
+    the call named one; an inactive side (code.callees without a group) does nothing."""
+
+    __slots__ = ("_task", "active", "members")
+
+    def __init__(self, members: Sequence[str] = (), *, active: bool = True) -> None:
+        self.members = list(members)
+        self.active = active
+        self._task: asyncio.Future[CrossRepoBlock | None] | None = None
+
+    def start(
+        self,
+        repo: CodeRepo,
+        org: str,
+        ns: str,
+        targets: list[dict[str, Any]],
+        *,
+        hunks: Mapping[str, Sequence[Hunk]] | None = None,
+        files: Sequence[str] = (),
+    ) -> None:
+        """Start the leg on `targets`, and for code.impact's diff (its parsed `hunks` per
+        file) or `files` on the IDL definitions they change too (`idl_targets`). Its
+        statements go out with `readonly = 2` and the leg's deadline, so a cut leg stops
+        them in ClickHouse too. Without a group, targets or a change there is nothing to
+        say, so nothing is read."""
+        if not self.active:
+            return
+        if not (targets or self.members or hunks or files):
+            return
+        with stops_when_cut(), statement_timeout(CROSS_REPO_DEADLINE_S):
+            self._task = asyncio.ensure_future(
+                _leg(repo, org, ns, self.members, targets, hunks or {}, files)
+            )
+
+    async def merge(self, env: Envelope) -> CrossRepoBlock | None:
+        """The leg's block, its causes folded into `env`: `contract_match` when a group's
+        targets carry a key, the not-searched causes otherwise. Either makes the answer
+        a lower bound."""
+        if self._task is None:
+            return None
+        block = await self._task
+        if block is None:
+            return None
+        if self.members:
+            added = [CAUSE_CONTRACT_MATCH] if block.keys else []
+        else:
+            added = block.causes
+        if added:
+            env.epistemic, env.causes = "lower_bound", [*env.causes, *added]
+        return block
+
+    def cancel(self) -> None:
+        if self._task is not None:
+            self._task.cancel()
+
+
+async def side_for(
+    repo_group: str, org: str, ns: str, *, op: str, not_searched: bool = True
+) -> Side:
+    """The side of a code.callers, code.callees or code.impact call. Given `repo_group`,
+    the group's members once the caller reads every one, `ns` among them: authorization
+    runs first, so a caller never learns the members of a group it cannot use. Without
+    it, a side that runs the not-searched check, unless `op` is code.callees or
+    `not_searched` is False (a reader that cannot act on its cause)."""
+    group = repo_group.strip()
+    if not group:
+        return Side(active=not_searched and op != "code.callees")
+    if op == "code.callees":
+        raise ValidationError(CALLEES_REFUSAL)
+    members = await groups.authorize(org, group, op=op)
+    if ns not in members:
+        raise ValidationError(
+            f"{op}: namespace {ns!r} is not a member of repository group {group!r}; "
+            "pass namespace set to a member"
+        )
+    note_budget_shape("group")
+    set_code_span_attributes(group_members=len(members))
+    return Side(members)
+
+
+async def _leg(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    members: list[str],
+    targets: list[dict[str, Any]],
+    hunks: Mapping[str, Sequence[Hunk]],
+    files: Sequence[str],
+) -> CrossRepoBlock | None:
+    started = time.monotonic()
+    block: CrossRepoBlock | None
+    try:
+        block = await asyncio.wait_for(
+            _answer(repo, org, ns, members, targets, hunks, files), CROSS_REPO_DEADLINE_S
+        )
+    except (TimeoutError, BackendTimeoutError):
+        block = _unanswered(members, "cross_repo_deadline", _PAST_DEADLINE, CAUSE_DEADLINE)
+    except Exception as e:  # noqa: BLE001 — the cross-repository leg must not fail the in-repo answer
+        block = _unanswered(members, "cross_repo_failed", _FAILED, error=e)
+    set_code_span_attributes(
+        cross_repo_keys=block.keys if block else 0,
+        cross_repo_rows=len(block.rows) if block else 0,
+        cross_repo_ms=round((time.monotonic() - started) * 1000),
+    )
+    return block
+
+
+async def _answer(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    members: list[str],
+    targets: list[dict[str, Any]],
+    hunks: Mapping[str, Sequence[Hunk]],
+    files: Sequence[str],
+) -> CrossRepoBlock | None:
+    """The group's block, or without a group the not-searched block, on the IDL
+    definitions `hunks` and `files` change and then `targets`: first, so the targets'
+    cap (`MAX_TARGETS`) cuts a diff's touched rows, never the definitions only this leg
+    finds. Without a group the change is placed, and its definitions read, only once a
+    group holds `ns`."""
+    if (hunks or files) and (members or await _holding(org, ns)):
+        if changed := _changed_idl(hunks, files):
+            targets = [*await idl_targets(repo, org, ns, changed), *targets]
+    if members:
+        return await callers_leg(repo, org, ns, members, targets)
+    return await not_searched(repo, org, ns, targets)
+
+
+@dataclass(frozen=True)
+class Changed:
+    """What a change does to one file on the old side, the revision the index holds."""
+
+    removed: tuple[tuple[int, int], ...] = ()  # line ranges it deletes or replaces
+    after: tuple[int, ...] = ()  # the lines runs of added lines follow
+    whole: bool = False  # `files`: the whole file
+
+    def touches(self, start: int, end: int) -> bool:
+        """Whether the change is inside lines `start`..`end`: it replaces one of them,
+        or adds lines between two of them."""
+        return (
+            self.whole
+            or any(a <= end and b >= start for a, b in self.removed)
+            or any(start <= k < end for k in self.after)
+        )
+
+
+def _changed_idl(hunks: Mapping[str, Sequence[Hunk]], files: Sequence[str]) -> dict[str, Changed]:
+    """The IDL files a diff's `hunks` and `files` change, each with what changes in it:
+    a file the diff holds hunks for by its hunks, and one only `files` names whole
+    (code.impact on a pull request sends both, its files and its diff)."""
+    out: dict[str, Changed] = {}
+    for path, file_hunks in hunks.items():
+        if detect_by_extension(path) in _IDL_LANGS:
+            out[path] = Changed(
+                removed=tuple(r for h in file_hunks for r in h.removed),
+                after=tuple(i.after for h in file_hunks for i in h.inserted),
+            )
+    for path in files:
+        if detect_by_extension(path) in _IDL_LANGS:
+            out.setdefault(path, Changed(whole=True))
+    return out
+
+
+async def idl_targets(
+    repo: CodeRepo, org: str, ns: str, changed: Mapping[str, Changed]
+) -> list[dict[str, Any]]:
+    """The messages, enums and services of `changed` IDL files that the change is inside.
+    code.impact's diff shape touches functions and classes, which an IDL type is not, so
+    a change to a message reaches the leg here. One read of the files' rows."""
+    rows = await repo.functions_for_paths(org, ns, sorted(changed)[:MAX_TARGETS], kinds=_IDL_KINDS)
+    return [
+        r
+        for r in rows
+        if (c := changed.get(str(r["path"]))) is not None
+        and c.touches(int(r.get("start_line") or 0), int(r.get("end_line") or 0))
+    ]
+
+
+def _unanswered(
+    members: Sequence[str], effect: str, note: str, *causes: str, error: object = ""
+) -> CrossRepoBlock | None:
+    """The block of a grouped leg that did not answer, the request noting `effect`; None
+    for the not-searched check, which the caller did not ask for."""
+    if not members:
+        return None
+    degradations.partial("code_index", effect, error)
+    return CrossRepoBlock(
+        rows=[],
+        per_member={},
+        truncated=False,
+        causes=[*causes, CAUSE_DEPLOYMENT_UNKNOWN],
+        note=note,
+    )
+
+
+async def _holding(org: str, ns: str) -> list[str]:
+    """The groups holding `ns`. A miss fills the org's group cache, every later call's
+    answer, so it runs as shared work, not as this call's cut read."""
+    with shared_work():
+        return await groups.holding(org, ns)
+
+
+async def _cached[K, V](cache: TtlCache[K, V], key: K, read: Callable[[], Awaitable[V]]) -> V:
+    """`cache`'s value under `key`, read once on a miss. The fill is every later call's
+    answer, so it runs as shared work, not as this call's cut read."""
+    hit = cache.get(key)
+    if hit is None:
+        with shared_work():
+            hit = await read()
+        cache.put(key, hit)
+    return hit
+
+
+async def target_keys(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    targets: list[dict[str, Any]],
+    *,
+    registration: bool,
+) -> dict[str, contracts.Match]:
+    """The consumer keys, each with its match, of at most `MAX_TARGETS` targets
+    (definition rows) in `ns`: the routes served inside their spans, the IDL names
+    defined at their first lines and the keys of the published packages they are in
+    (`contracts.target_keys_at`). With `registration`, a handler whose route is
+    registered elsewhere (an Express `router.get(path, handler)`, a Django `path(...)`)
+    also takes that route's keys when no route is served inside a span."""
+    targets = targets[:MAX_TARGETS]
+    paths = sorted({str(t.get("path") or "") for t in targets} - {""})
+    if not paths:
+        return {}
+    facets, exports = await asyncio.gather(
+        repo.target_facets(org, ns, paths),
+        _cached(_EXPORTS, (org, ns), lambda: _exports(repo, org, ns)),
+    )
+    routes, idl, packages = contracts.target_keys_at(targets, facets, exports)
+    if registration and not routes and any(t.get("kind") in _HANDLER_KINDS for t in targets):
+        routes = await _registered_routes(repo, org, ns, targets)
+    return contracts.capped_keys(routes, idl, packages)
+
+
+async def _exports(repo: CodeRepo, org: str, ns: str) -> tuple[tuple[str, str], ...]:
+    return tuple(await repo.package_exports(org, ns))
+
+
+async def _route_sites(repo: CodeRepo, org: str, ns: str) -> tuple[dict[str, Any], ...]:
+    return tuple(await repo.route_sites(org, ns))
+
+
+def _inside(path: str, line: int, targets: Sequence[dict[str, Any]]) -> bool:
+    return any(
+        str(t.get("path") or "") == path
+        and int(t.get("start_line") or 0) <= line <= int(t.get("end_line") or 0)
+        for t in targets
+    )
+
+
+def _by_file(
+    chunks: Sequence[dict[str, Any]], *key: str
+) -> dict[tuple[str, ...], list[dict[str, Any]]]:
+    """`chunks` grouped by file, the file named by the values of the `key` columns, each
+    file's chunks in read order."""
+    out: dict[tuple[str, ...], list[dict[str, Any]]] = {}
+    for c in chunks:
+        out.setdefault(tuple(str(c[k]) for k in key), []).append(c)
+    return out
+
+
+def _line_at(chunks: Sequence[dict[str, Any]], line: int) -> str:
+    """The text of `line` in the smallest of one file's `chunks` covering it (read
+    smallest first), stripped; '' when none maps it."""
+    for c in chunks:
+        start, end = int(c["start_line"]), int(c["end_line"])
+        if start <= line <= end and (lines := retained_source_lines(c)) is not None:
+            return lines[line - start].strip()
+    return ""
+
+
+async def _registered_routes(
+    repo: CodeRepo, org: str, ns: str, targets: list[dict[str, Any]]
+) -> list[str]:
+    """The keys of the routes whose registration line passes a handler target as an
+    argument: the namespace's route sites outside every target's span, and per name (at
+    most `MAX_REGISTRATION_NAMES`, each long enough for the n-gram index to narrow) one
+    chunk read of the sites' lines that hold it. The name counts as a word outside the
+    line's string literals and not called, so neither the route's path nor its
+    registration call (`router.get(`) is a handler named `orders` or `get`."""
+    names = [
+        n
+        for n in dict.fromkeys(
+            contracts.symbol_and_owner(t)[0] for t in targets if t.get("kind") in _HANDLER_KINDS
+        )
+        if len(n.encode()) >= MIN_LITERAL_BYTES
+    ][:MAX_REGISTRATION_NAMES]
+    if not names:
+        return []
+    sites = [
+        s
+        for s in await _cached(_ROUTE_SITES, (org, ns), lambda: _route_sites(repo, org, ns))
+        if not _inside(str(s["path"]), int(s["line"]), targets)
+    ]
+    if not sites:
+        return []
+    model = served_model_label(settings.embedding_model)
+    at = [(str(s["path"]), int(s["line"])) for s in sites]
+    chunks = await asyncio.gather(*(repo.lines_naming(org, ns, model, at, n) for n in names))
+    keys: list[str] = []
+    for name, rows in zip(names, chunks, strict=True):
+        handler = re.compile(rf"(?<![\w$]){re.escape(name)}(?![\w$]|\s*\()")
+        files = _by_file(rows, "path")
+        for s, (path, line) in zip(sites, at, strict=True):
+            held = files.get((path,))
+            if held and handler.search(_QUOTED.sub("", _line_at(held, line))):
+                keys += contracts.route_query_keys(str(s["name"]))
+    return keys
+
+
+def _repositories(org: str, members: Sequence[str]) -> dict[str, tuple[str, str]]:
+    """Each configured member's (repository, `repo_key`), from one pass over the entries."""
+    from server.code.domain.index.repos import configured_repos, derived_once
+
+    wanted = set(members)
+    with derived_once():
+        return {
+            c.namespace: (c.repo, repo_key(c.repo, c.git_remote))
+            for c in configured_repos()
+            if c.org == org and c.namespace in wanted
+        }
+
+
+def _others(org: str, ns: str, members: Sequence[str]) -> dict[str, str]:
+    """The members other than `ns` that index another repository than `ns`'s, in group
+    order, each with its repository."""
+    entries = _repositories(org, members)
+    own = entries.get(ns, ("", ""))[1]
+    return {m: entries[m][0] for m in members if m != ns and m in entries and entries[m][1] != own}
+
+
+async def _covered(repo: CodeRepo, org: str, members: Sequence[str]) -> set[str]:
+    """The members holding any call, reference or import row, each answer cached."""
+    have = {m: _COVERAGE.get((org, m)) for m in members}
+    unknown = [m for m, v in have.items() if v is None]
+    if unknown:
+        with shared_work():
+            present = await repo.consumer_kinds_present(org, unknown)
+        for m in unknown:
+            have[m] = m in present
+            _COVERAGE.put((org, m), m in present)
+    return {m for m, v in have.items() if v}
+
+
+def _pick(
+    rows: Sequence[dict[str, Any]], others: Sequence[str]
+) -> tuple[list[dict[str, Any]], bool]:
+    """At most `contracts.PER_MEMBER` sites per member, then `MAX_ROWS` in all, taken one
+    member at a time so no member takes every place; truncated when a member had more
+    sites or the total cut some."""
+    by_member: dict[str, list[dict[str, Any]]] = {m: [] for m in others}
+    for r in rows:
+        by_member.setdefault(str(r["namespace"]), []).append(r)
+    truncated = any(len(v) > contracts.PER_MEMBER for v in by_member.values())
+    spread = round_robin_by_file(
+        [r for m in others for r in by_member[m][: contracts.PER_MEMBER]],
+        lambda r: str(r["namespace"]),
+    )
+    return spread[:MAX_ROWS], truncated or len(spread) > MAX_ROWS
+
+
+async def callers_leg(
+    repo: CodeRepo, org: str, ns: str, members: list[str], targets: list[dict[str, Any]]
+) -> CrossRepoBlock:
+    """The sites in the group's other members that call `targets` (in `ns`) through a
+    contract, with each site's line, the rows shown per member and the causes of a lookup
+    that ran: `deployment_unknown`, `contract_match` with rows, `truncated` when a cap cut
+    them, and `calls_not_extracted:<member>` for a member holding no consumer row. With
+    no other repository or no key there is no lookup, and no cause."""
+    others = _others(org, ns, members)
+    if not others:
+        return CrossRepoBlock(rows=[], per_member={}, truncated=False, causes=[], note=_NO_OTHER)
+    keys = await target_keys(repo, org, ns, targets, registration=True)
+    if not keys:
+        return CrossRepoBlock(rows=[], per_member={}, truncated=False, causes=[], note=_NO_KEYS)
+    matched, covered = await asyncio.gather(
+        repo.match_contract_keys(org, list(others), sorted(keys)),
+        _covered(repo, org, list(others)),
+    )
+    picked, truncated = _pick(matched, list(others))
+    model = served_model_label(settings.embedding_model)
+    sites = [(str(r["namespace"]), str(r["path"]), int(r["line"])) for r in picked]
+    files = _by_file(await repo.site_lines(org, model, sites) if sites else [], "namespace", "path")
+    rows = [
+        CrossRepoRow(
+            namespace=m,
+            repo=others[m],
+            site=f"{path}:{line}",
+            line_text=_line_at(files.get((m, path), []), line)[:MAX_LINE_CHARS],
+            match=keys[str(r["name"])],
+            key=str(r["name"]),
+            hint=(
+                f"code.read namespace={m} path={path} "
+                f"start_line={max(1, line - 5)} end_line={line + 20}"
+            ),
+        )
+        for r, (m, path, line) in zip(picked, sites, strict=True)
+    ]
+    per_member = {m: 0 for m in others}
+    for row in rows:
+        per_member[row.namespace] += 1
+    missing = [m for m in others if m not in covered][:MAX_NOT_EXTRACTED]
+    causes = [
+        *([CAUSE_CONTRACT_MATCH] if rows else []),
+        CAUSE_DEPLOYMENT_UNKNOWN,
+        *([CAUSE_TRUNCATED] if truncated else []),
+        *(f"{CAUSE_CALLS_NOT_EXTRACTED}:{m}" for m in missing),
+    ]
+    return CrossRepoBlock(
+        rows=rows,
+        per_member=per_member,
+        truncated=truncated,
+        causes=causes,
+        keys=len(keys),
+        note=_matched_note(rows, len(keys), len(others), missing),
+    )
+
+
+def _matched_note(rows: Sequence[CrossRepoRow], keys: int, others: int, missing: list[str]) -> str:
+    """The block in words: what matched, why it is a lower bound, and the next step."""
+    where = f"the group's {others} other {'repository' if others == 1 else 'repositories'}"
+    if rows:
+        hit = len({r.namespace for r in rows})
+        one = len(rows) == 1
+        head = (
+            f"{len(rows)} {'site' if one else 'sites'} in {hit} of {where} "
+            f"{'matches' if one else 'match'} the target's contracts; read one with its hint"
+        )
+    else:
+        head = (
+            f"no site in {where} matches the target's {keys} "
+            f"{'contract key' if keys == 1 else 'contract keys'}"
+        )
+    head += "; a lower bound: gateways, rewrites and dynamic URLs are not seen"
+    if missing:
+        head += (
+            f"; {', '.join(missing)} {'holds' if len(missing) == 1 else 'hold'} no extracted "
+            "call, reference or import: run `loom code backfill --contract-facets` there"
+        )
+    return head
+
+
+async def not_searched(
+    repo: CodeRepo, org: str, ns: str, targets: list[dict[str, Any]]
+) -> CrossRepoBlock | None:
+    """For a call without `repo_group`: a block with no rows and the
+    `cross_repo_not_searched:<group>` cause of each group holding `ns` (at most
+    `MAX_GROUPS_NAMED`), when the targets carry a contract key; None otherwise. No
+    registration lookup, so no chunk is read: one facet read beside the cached exports.
+    The caller reads `ns` and a group holding it, so naming the group leaks nothing."""
+    held = (await _holding(org, ns))[:MAX_GROUPS_NAMED]
+    if not held:
+        return None
+    keys = await target_keys(repo, org, ns, targets, registration=False)
+    if not keys:
+        return None
+    if len(held) == 1:
+        note = (
+            f"callers in repository group {held[0]!r} were not searched; "
+            f"call again with repo_group={held[0]}"
+        )
+    else:
+        note = (
+            f"callers in repository groups {', '.join(repr(g) for g in held)} were not "
+            "searched; call again with repo_group set to one of them"
+        )
+    return CrossRepoBlock(
+        rows=[],
+        per_member={},
+        truncated=False,
+        causes=[f"{CAUSE_CROSS_REPO_NOT_SEARCHED}:{g}" for g in held],
+        keys=len(keys),
+        note=note,
+    )
+
+
+async def contract_edges(
+    org: str, members: list[str], *, limit: int = 400
+) -> list[contracts.ContractEdge]:
+    """The contract edges between `members`, which the caller has authorized: per
+    (consumer, provider, contract), the consumer's sites, most first, at most `limit`.
+    Pairs within one member or one repository are dropped. The reads are cut with the
+    caller's request."""
+    repo = CodeRepo()
+    with stops_when_cut():
+        provider = await repo.provider_facets(org, members)
+        owners, packages, capped = contracts.edge_owners(provider)
+        asked, cut = contracts.edge_packages(packages)
+        consumer = await repo.consumer_counts(org, members, sorted(owners), asked)
+    if capped or cut:
+        degradations.partial("code_index", "contract_edges_capped")
+    keys = {m: key for m, (_repo, key) in _repositories(org, members).items()}
+    return contracts.fold_edges(consumer, owners, packages, keys, limit=limit)

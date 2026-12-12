@@ -34,6 +34,7 @@ from server.code.api.models_common import (
     _trim_namespaces,
 )
 from server.code.api.models_grep import GrepText
+from server.code.api.models_repo_groups import CrossRepoBlock
 from server.code.domain.units import CodeUnit
 from server.operations.base import MCP_HIDDEN
 
@@ -478,6 +479,10 @@ class CodeCallersInput(_CodeIdentity, _PrPostImage, _ResultLessons):
     # a class or interface seed answers "what implements or extends this" in one call,
     # without the constructor calls and method calls that share the seed.
     edge_kinds: list[str] = Field(default_factory=list)
+    # A repository group (code.repo_group.list): every indexed member, all of which the
+    # caller must read; `namespace` must be a member. code.callers adds `cross_repo`, the
+    # callers in the other members through contracts; code.callees refuses it.
+    repo_group: str = ""
 
 
 class CodeEdgeWire(BaseModel):
@@ -568,10 +573,12 @@ class CodeCallersOutput(_LessonsOut):
     def _drop_unrequested_candidates(
         self, handler: SerializerFunctionWrapHandler
     ) -> dict[str, Any]:
-        # without `include_ambiguous` the candidate_sites key is off the wire
+        # candidate_sites (without include_ambiguous) and cross_repo (no group to report)
+        # are off the wire when unset
         data: dict[str, Any] = handler(self)
-        if data.get("candidate_sites") is None:
-            data.pop("candidate_sites", None)
+        for key in ("candidate_sites", "cross_repo"):
+            if data.get(key) is None:
+                data.pop(key, None)
         return _drop_empty_lessons(_drop_unset_overlay(_drop_unset_resolved_by(data)))
 
     # The call-graph edges found, hop by hop; the far end (`from_*` for callers, `to_*`
@@ -649,7 +656,10 @@ class CodeCallersOutput(_LessonsOut):
     # served from a file changed since that tier last ran, or one it skipped; a seed in
     # such a file; for callees past one hop, a symbol the walk expanded that is defined
     # in such a file; for callers, any file the namespace holds marked skipped),
-    # truncated (the walk stopped short of the graph)}.
+    # truncated (the walk stopped short of the graph), contract_match (`repo_group` was
+    # given and the seed carries a contract: callers in other repositories may exist),
+    # cross_repo_not_searched:<group> (a group holds the namespace and the seed carries a
+    # contract; call again with repo_group)}.
     epistemic: str = "lower_bound"
     # Why `epistemic` is `lower_bound`, from the set above; empty when it is `exact`.
     causes: list[str] = Field(default_factory=list)
@@ -660,6 +670,11 @@ class CodeCallersOutput(_LessonsOut):
     # None (and absent from the wire) otherwise. Never merged into `edges`; its own
     # `epistemic` is always lower_bound while the edges block keeps its own label above.
     candidate_sites: CodeCandidateSitesWire | None = None
+    # With `repo_group`: callers in the group's other members through HTTP routes, IDL and
+    # published packages. Without it, when a group holds the namespace and the seed
+    # carries a contract: no rows, the `cross_repo_not_searched:<group>` cause and the
+    # call that searches it. Off the wire otherwise.
+    cross_repo: CrossRepoBlock | None = None
     # Id of this call's trace row; pass it to `code.outcome`.
     trace_run_id: str = ""
 
@@ -718,12 +733,19 @@ class CodeImpactInput(_CodeIdentity, _PrPostImage, _ResultLessons):
     # on a row both tiers hold `tier_ids`, the ids its callers are read under. The review
     # brief sets it; other callers have no use for them.
     touched_ids: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # A repository group (code.repo_group.list): every indexed member, all of which the
+    # caller must read; `namespace` must be a member. Adds `cross_repo`, the consuming
+    # sites in the other members through contracts.
+    repo_group: str = ""
 
 
 class CodeImpactOutput(_LessonsOut):
     @model_serializer(mode="wrap")
     def _drop_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        return _drop_empty_lessons(_drop_unset_overlay(_drop_unset_resolved_by(handler(self))))
+        data: dict[str, Any] = handler(self)
+        if data.get("cross_repo") is None:
+            data.pop("cross_repo", None)
+        return _drop_empty_lessons(_drop_unset_overlay(_drop_unset_resolved_by(data)))
 
     # Each row {qualified_name, path, hop, tier}; a row whose function is a
     # registration function (`REGISTER_FUNCTION(X)`, `registerStorageFoo`)
@@ -804,10 +826,17 @@ class CodeImpactOutput(_LessonsOut):
     # and not read), new_side_failed (with new_side_sha: a read of it failed, and a later
     # call may read it), placement_pending (with unmapped_changes: a file the request
     # reads was held, as the re-extraction has not healed it or the namespace's state was
-    # not read; a later call may place the lines)}.
+    # not read; a later call may place the lines), contract_match and
+    # cross_repo_not_searched:<group> (as code.callers)}.
     epistemic: str = "lower_bound"
     # Why `epistemic` is `lower_bound`, from the set above; empty when it is `exact`.
     causes: list[str] = Field(default_factory=list)
+    # With `repo_group`: the sites in the group's other members that consume the seeds,
+    # or the IDL messages, enums and services the change is inside, through HTTP routes,
+    # IDL and published packages, as code.callers' `cross_repo`.
+    # Without it, when a group holds the namespace and a seed carries a contract: no rows
+    # and the `cross_repo_not_searched:<group>` cause. Off the wire otherwise.
+    cross_repo: CrossRepoBlock | None = None
     # Distinct symbols reached per hop BEFORE any slicing: {1: n, 2: m}.
     # The true size of the radius when `truncated` says the rows are a page.
     by_hop_counts: dict[int, int] = Field(default_factory=dict)

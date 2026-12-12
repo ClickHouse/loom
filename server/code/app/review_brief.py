@@ -12,6 +12,7 @@ open PR (`open: true`) is by definition outside it and is briefed against it."""
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import time
@@ -66,7 +67,9 @@ class _Served(NamedTuple):
 
 async def call_code_op(op: str, body: dict[str, Any]) -> dict[str, Any]:
     """The brief builder's op seam: a code.* op handler invoked in-process as the consumer
-    `review_brief` (its trace rows are attributable and filterable)."""
+    `review_brief` (its trace rows are attributable and filterable). code.impact runs no
+    check for the repository groups not searched: its cause asks for a call with
+    `repo_group`, which no reader of a stored brief can make."""
     from server.code.app.blame import handle_code_blame_range
     from server.code.app.coverage import handle_code_coverage_claim, handle_code_test_home
     from server.code.app.settings import handle_code_setting_facts
@@ -75,7 +78,7 @@ async def call_code_op(op: str, body: dict[str, Any]) -> dict[str, Any]:
     from server.code.app.symbol_history import handle_code_symbol_history
 
     table: dict[str, tuple[Any, Any]] = {
-        "code.impact": (CodeImpactInput, handle_code_impact),
+        "code.impact": (CodeImpactInput, functools.partial(handle_code_impact, not_searched=False)),
         "code.coverage_claim": (CodeCoverageClaimInput, handle_code_coverage_claim),
         "code.test_home": (CodeTestHomeInput, handle_code_test_home),
         "code.test_gate": (CodeTestGateInput, handle_code_test_gate),

@@ -1,6 +1,6 @@
 # Repository groups
 
-A repository group is a named set of 2 to 16 code namespaces of one org, such as the services that call each other. A maintainer of every member creates, changes and deletes it, on the [Repositories page](repositories.md#repository-groups), with `loom repo-group` or with the `code.repo_group.*` operations, and a reader of every member searches them all in one call. This page covers what a group holds, who sees and edits one, the reads that take one, the commands, the limits and the refusals. How groups are stored and kept consistent is in [repository groups architecture](../../architecture/repository-groups.md).
+A repository group is a named set of 2 to 16 code namespaces of one org, such as the services that call each other. A maintainer of every member creates, changes and deletes it, on the [Repositories page](repositories.md#repository-groups), with `loom repo-group` or with the `code.repo_group.*` operations, and a reader of every member searches them all in one call. This page covers what a group holds, who sees and edits one, the reads that take one, the commands, the limits, the refusals and the callers a group finds in other repositories. How groups are stored and kept consistent is in [repository groups architecture](../../architecture/repository-groups.md).
 
 ## What a group holds
 
@@ -34,7 +34,7 @@ A namespace can be a member of several groups. `code.repos` and `code.index_stat
 
 Each edit is written to the audit log with the group, its members, the members added and removed, and, for a set, the version it wrote; the description is recorded as a digest. The row belongs to no single member, so `audit.list` over the org shows it to a platform admin or an org admin whose token claims `*`, and not to a member's readers. It names to each reader only the members `code.repos` lists to that reader, and counts the others in `hidden_members`. MCP does not serve the edits; a session lists groups with `code.repo_group.list` through `loom_op`.
 
-`code.repo_group.list` shows an edit at once. The `groups` field of `code.repos` and `code.index_status` shows it within 30 seconds.
+`code.repo_group.list` shows an edit at once. The `groups` field of `code.repos` and `code.index_status`, and `code.callers` and `code.impact` given the group, show it within 30 seconds.
 
 ## Reads across a group
 
@@ -111,9 +111,67 @@ The full flags are in the [CLI reference](../../reference/cli.md).
 
 The 403 on an edit names each refused member that `code.repos` lists to you, and every member you typed, and counts the others. A member you typed is named the same way whether it exists or not, so an edit does not tell you which namespaces exist. Group names are unique in the org, so an edit of a group you read no member of still tells you that the name is taken and how many of its members you cannot see. The 403 on a read names only the members you may request, and counts the members you cannot see. A read checks that you read the group before it checks `namespace`, so it never tells you the members of a group you cannot use.
 
+## Callers in other repositories
+
+`code.callers` and `code.impact` given `repo_group` add a `cross_repo` block: the call sites in the group's other repositories that reach the target through a contract. The target is the symbol `code.callers` names, or the definitions a `code.impact` change touches, with the messages, enums and services of the IDL files it changes.
+
+| The target                                                                                        | `match`          | Matched against                                                                                                                 |
+| ------------------------------------------------------------------------------------------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| serves an HTTP route: a route declared inside its span, or a handler registered by name elsewhere | `http_route`     | the HTTP calls of the route's path, path parameters normalised, behind a base URL too                                           |
+| defines a protobuf, Thrift or GraphQL message, enum, service or method                            | `idl`            | the references to it by qualified name in the code that uses it through its generated stubs (the stubs themselves are not read) |
+| is in a published package (`package.json`, `pyproject.toml`, `go.mod`)                            | `package_export` | the imports of the package and the symbol, or of its class for a method                                                         |
+
+```bash
+curl -fsS -X POST "$LOOM_BASE_URL/v1/code.callers" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org":"acme","namespace":"code-orders","name":"get_order","repo_group":"checkout"}'
+```
+
+Each row of `cross_repo.rows` is one call site:
+
+| Field       | Holds                                                                        |
+| ----------- | ---------------------------------------------------------------------------- |
+| `namespace` | the member that holds the site                                               |
+| `repo`      | its repository                                                               |
+| `site`      | `path:line`                                                                  |
+| `line_text` | the site's line, at most 200 characters; empty when no chunk maps it         |
+| `match`     | `http_route`, `idl` or `package_export`                                      |
+| `key`       | the contract key that matched, such as `^GET /v1/orders/{}`                  |
+| `hint`      | the `code.read` call that shows the site, with `namespace` set to the member |
+
+The block also carries `per_member`, the rows shown for each other member, zero included; `keys`, how many contract keys the target has; `note`, the block in words; `truncated`; and `causes`:
+
+| Cause                          | Means                                                                                                                       |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
+| `contract_match`               | rows were found                                                                                                             |
+| `deployment_unknown`           | the lookup ran: a gateway, a rewrite, a dynamic URL or a client the index does not extract hides a caller                   |
+| `truncated`                    | a member had more than 10 sites, or the 50 in all cut some                                                                  |
+| `calls_not_extracted:<member>` | the member holds no extracted call, reference or import: run `loom code backfill --contract-facets` on it (at most 5 named) |
+| `deadline`                     | the lookup ran past 1.5 seconds and answered nothing                                                                        |
+
+The block is always `lower_bound`. When the target has a contract key, the answer's own `epistemic` is `lower_bound` too and its `causes` end with `contract_match`, since callers in other repositories are not in `edges`. A member that indexes the same repository as the call's namespace, another branch of it, is not searched. A lookup that fails answers `deployment_unknown` and lists `code_index: cross_repo_failed` in `degraded`; one past its deadline lists `code_index: cross_repo_deadline`. The rest of the answer is the same either way.
+
+Without `repo_group`, a call whose target has a contract key, in a namespace a group holds, says which groups it did not search: its `causes` end with `cross_repo_not_searched:<group>` (at most 3 groups, in name order), and `cross_repo` holds no rows and a `note` naming the call to make. Such a call reads no line text, and a check that fails or runs past its deadline adds nothing to the answer, `degraded` included. The callers in `code.symbol`'s lead block and the impact read of a review brief make no such check.
+
+- `namespace` must be a member of the group; a call outside it answers 422 "is not a member of repository group". It is checked after you are known to read the group.
+- A group with a member you cannot read is refused with 403, as for the other reads, without the `namespaces=[…]` suggestion.
+- `code.callees` refuses `repo_group` with 422: cross-repository edges are callers.
+- The compact and plugin MCP listings leave `repo_group` out of the schema; the call accepts it.
+
+| Limit                              | Value |
+| ---------------------------------- | ----- |
+| Targets a lookup keys              | 40    |
+| Contract keys a lookup matches     | 400   |
+| Sites shown per member             | 10    |
+| Sites shown in all                 | 50    |
+| Characters of a site's line        | 200   |
+| Groups a not-searched answer names | 3     |
+| The lookup's deadline              | 1.5 s |
+
 ## Related
 
 - [Repository groups architecture](../../architecture/repository-groups.md)
 - [Adding repositories](repositories.md)
 - [Index an org's repositories for its members](../../guides/code-index-for-an-org.md)
+- [Find who calls this across our repositories](../../guides/find-callers-across-repositories.md)
 - [Operations reference: code](../../reference/operations/code.md)

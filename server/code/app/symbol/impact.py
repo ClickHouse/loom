@@ -12,6 +12,7 @@ from collections.abc import Iterable
 from typing import Any, NamedTuple
 
 from server.code.api.models_symbol import CodeImpactInput, CodeImpactOutput
+from server.code.app import cross_repo
 from server.code.app.common import (
     answer_args,
     new_trace_run_id,
@@ -33,6 +34,7 @@ from server.code.app.symbol.coverage import (
 )
 from server.code.app.symbol.diff import (
     DEFINITION_KINDS,
+    Hunk,
     NewSide,
     _parse_unified_diff_full,
     new_side_paths,
@@ -363,16 +365,18 @@ async def _diff_seeds(
     list[str],
     tuple[list[dict[str, Any]], list[dict[str, Any]]],
     list[str],
+    dict[str, list[Hunk]],
 ]:
     """Diff shape: (seed paths, the index's function rows in them, the touched rows, the
     ids the walk seeds, the definitions the diff touches and those of its files as
     code.test_gate reads them: classes included, the index's rows only, none of a test
     file; the causes that say a changed line was not placed, `new_side_unread`,
-    `new_side_failed`, `unmapped_changes` and `placement_pending`). The changed lines
-    narrow whole files to the functions actually edited, which is what makes this sharper
-    than a flat file-level reaching set; the functions an open PR adds are seeds the index
-    lacks, appended as tier `overlay`. A line the diff adds is placed on its new side
-    (`_new_side`), read from an open PR's overlay or at `new_side_sha`."""
+    `new_side_failed`, `unmapped_changes` and `placement_pending`; the diff's hunks per
+    file the index reads, which the cross-repository leg places IDL changes by). The
+    changed lines narrow whole files to the functions actually edited, which is what makes
+    this sharper than a flat file-level reaching set; the functions an open PR adds are
+    seeds the index lacks, appended as tier `overlay`. A line the diff adds is placed on
+    its new side (`_new_side`), read from an open PR's overlay or at `new_side_sha`."""
     with code_span("impact.diff_parse") as sp:
         hunks, _, changes = _parse_unified_diff_full(in_diff) if in_diff else ({}, {}, {})
         span_attrs(sp, results=len(hunks))
@@ -448,7 +452,7 @@ async def _diff_seeds(
         ]
         seed_ids = list(dict.fromkeys([*seed_ids, *(str(r["symbol_id"]) for r in added_rows)]))
         symbol_rows = [*symbol_rows, *(s.row() for s in overlay.symbols)]
-    return seed_paths, symbol_rows, touched_rows, seed_ids, gate_rows, causes
+    return seed_paths, symbol_rows, touched_rows, seed_ids, gate_rows, causes, changes
 
 
 async def _parser_rows(
@@ -605,10 +609,26 @@ async def _test_links(
 
 
 @reads_post_image
-async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
+async def handle_code_impact(
+    input: CodeImpactInput, *, not_searched: bool = True
+) -> CodeImpactOutput:
+    """code.impact. `not_searched=False` (the review brief's in-process read, whose reader
+    cannot call again with `repo_group`) runs no check for the groups not searched."""
     require_code_intel()
     started = time.monotonic()
     org, ns = resolve_code_identity(input.org, input.namespace)
+    side = await cross_repo.side_for(
+        input.repo_group, org, ns, op="code.impact", not_searched=not_searched
+    )
+    try:
+        return await _impact(input, org, ns, side, started)
+    finally:
+        side.cancel()
+
+
+async def _impact(
+    input: CodeImpactInput, org: str, ns: str, side: cross_repo.Side, started: float
+) -> CodeImpactOutput:
     repo = CodeRepo()
 
     overlay, in_files, in_diff = await _impact_inputs(repo, org, ns, input)
@@ -628,10 +648,10 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
     symbol_rows: list[dict[str, Any]] = []
     gate_rows: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None
     unplaced: list[str] = []
+    hunks: dict[str, list[Hunk]] = {}
     if diff_shaped:
-        seed_paths, symbol_rows, touched_rows, seed_ids, gate_rows, unplaced = await _diff_seeds(
-            repo, org, ns, in_files, in_diff, overlay, input.new_side_sha
-        )
+        diffed = await _diff_seeds(repo, org, ns, in_files, in_diff, overlay, input.new_side_sha)
+        seed_paths, symbol_rows, touched_rows, seed_ids, gate_rows, unplaced, hunks = diffed
         seeds = touched_rows
         touched_symbols, touched_source_left_out = _touched_wire(
             touched_rows, ids=input.touched_ids
@@ -640,6 +660,7 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
         seeds, seed_ids, seed_paths, dispatch_rows, dispatch_n = await _symbol_seeds(
             repo, org, ns, input
         )
+    side.start(repo, org, ns, seeds, hunks=hunks, files=in_files)
 
     if diff_shaped:
         known_paths, bare_paths = _graph_paths(list(seed_paths), symbol_rows)
@@ -737,6 +758,8 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
     )
     if verdict_is_exact(verdict, seen_paths):
         env.epistemic, env.causes = "exact", []
+    walk_causes = list(env.causes)  # the trace's reason: the walk's, not the leg's
+    cross = await side.merge(env)  # after the reset, which would drop its causes
     abstain = is_abstain(verdict)
     risk = _impact_risk(impacted_rows, seeds, abstain=abstain)
     trace_run_id = new_trace_run_id()
@@ -763,7 +786,7 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
         agent=input.agent,
         user_id=input.user_id,
         verdict=verdict,
-        reason=impact_reason(verdict, env.causes, seen_paths),
+        reason=impact_reason(verdict, walk_causes, seen_paths),
     )
     set_code_span_attributes(
         route=route,
@@ -796,6 +819,7 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
         resolved_by=resolved_by_of(seeds) if not diff_shaped else "",
         **_env_fields(env),
         **(overlay.disclosure() if overlay is not None else {}),
+        cross_repo=cross,
         trace_run_id=trace_run_id,
     )
     out._paths = list(seed_paths)
@@ -941,6 +965,7 @@ def _impact_args(input: CodeImpactInput) -> dict[str, Any]:
         "offset",
         "pr_number",
         "new_side_sha",
+        "repo_group",
         shape=shape,
         diff_bytes=len(input.diff) or None,
     )

@@ -466,7 +466,9 @@ LEGS: dict[str, tuple[str, Query, Callable[[Any, View | None], dict[str, Any]]]]
 
 
 def _ops() -> dict[str, tuple[Any, Callable[[Any], Awaitable[Any]]]]:
-    """op -> (input model, handler) for the legs."""
+    """op -> (input model, handler) for the legs. code.callers runs no check for the
+    repository groups not searched: the compact entry carries no cause that would name
+    one, and the check's reads would share the legs' claim and wall."""
     from server.code.api.models_history import CodeSymbolHistoryInput
     from server.code.api.models_symbol import CodeCallersInput
     from server.code.api.models_testing import CodeCoverageClaimInput
@@ -475,7 +477,10 @@ def _ops() -> dict[str, tuple[Any, Callable[[Any], Awaitable[Any]]]]:
     from server.code.app.symbol_history import handle_code_symbol_history
 
     return {
-        "code.callers": (CodeCallersInput, handle_code_callers),
+        "code.callers": (
+            CodeCallersInput,
+            functools.partial(handle_code_callers, not_searched=False),
+        ),
         "code.coverage_claim": (CodeCoverageClaimInput, handle_code_coverage_claim),
         "code.symbol_history": (CodeSymbolHistoryInput, handle_code_symbol_history),
     }
