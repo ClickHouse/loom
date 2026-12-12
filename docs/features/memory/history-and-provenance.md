@@ -158,8 +158,8 @@ the reason `memory.proposal_decide` was given, `proposal rejected` when it was g
 none, or `owner policy:` and the policy for a proposal the namespace's
 `proposal_policy` rejected. Whoever can read the key's history can read it. It is null
 on a version that is not rejected, on one `memory.reject` rejected with no reason, and
-on one that `memory.update_by_id` or `memory.update` gave another value: the reason is
-about the value it rejected. A caller's reason can quote that value, and `memory.redact`
+on one `memory.update_by_id` wrote with a `value`, changed or not. A caller's reason can
+quote the value it rejected, and `memory.redact`
 rewrites the value and leaves the stored reason, so the history returns the reason only
 where it returns the version's text: a redacted or anonymized version and one with
 `withheld: "refused"` carry null.
