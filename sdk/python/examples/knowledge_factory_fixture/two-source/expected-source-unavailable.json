@@ -269,7 +269,7 @@
         "kind": "extension",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "required_suite_stage"
+        "needs": "--case correction"
       },
       "audience": {
         "kind": "extension",
@@ -823,7 +823,7 @@
         "kind": "extension",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "required_suite_stage"
+        "needs": "--case correction"
       },
       "audience": {
         "kind": "extension",

@@ -1159,3 +1159,37 @@ async def test_a_walk_and_a_path_over_pairs_test_support_once_the_sweep_has_pass
     assert all("loom.entity_edge_rows" in sql for sql in await graph_reads("n"))
     assert not any("loom.entity_edge_rows" in sql for sql in await graph_reads("q"))
     assert cursor_reads and set(cursor_reads) == {WORKER}
+
+
+@pytest.mark.asyncio
+async def test_a_short_read_is_made_again_with_every_pair_tested_and_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when a windowed hop or frontier that says a parent may have supported pairs
+    # past its window is served as read, when one that says nothing is read twice, or
+    # when the second read is not counted.
+    from server.memory.app import facts as facts_handlers
+    from server.observability import metrics
+
+    counted: list[str] = []
+    monkeypatch.setattr(metrics, "record_graph_support_reread", lambda *, op: counted.append(op))
+
+    class Reads(StubCH):
+        def __init__(self, windowed: list[dict[str, Any]]) -> None:
+            super().__init__()
+            self.answers = {"windowed": windowed, "whole": [{"src": "a", "dst": "c"}]}
+
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None):
+            await super().query_all(sql, params)
+            return self.answers[sql]
+
+    kept = [{"src": "a", "dst": "b", "short": 0}]
+    ch = Reads(kept)
+    rows = await facts_handlers._supported_rows(ch, "facts.traverse", "windowed", "whole", {"k": 1})
+    assert (rows, counted) == (kept, [])
+    assert ch.query_all_calls == [("windowed", {"k": 1})]
+
+    ch = Reads([*kept, {"src": "d", "dst": "e", "short": 1}])
+    rows = await facts_handlers._supported_rows(ch, "facts.path", "windowed", "whole", {"k": 1})
+    assert (rows, counted) == ([{"src": "a", "dst": "c"}], ["facts.path"])
+    assert ch.query_all_calls == [("windowed", {"k": 1}), ("whole", {"k": 1})]

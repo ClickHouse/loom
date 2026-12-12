@@ -267,6 +267,12 @@ CASES: dict[str, Case] = {
                 "publish a skill revision and read the receipt of a session that fetched it",
                 "knowledge_factory_stage_skill.py",
             ),
+            (
+                "required-suite",
+                "show a required suite holding a proposal's acceptance until its exact text"
+                " has passing results",
+                "knowledge_factory_stage_required_suite.py",
+            ),
         ),
     ),
     "two-source": Case(
@@ -323,7 +329,8 @@ def _entry(kind: str, by: str = "", gates: bool = True, needs: str = "") -> dict
 # opens again, so `curation_pass` and `interrupted_pass_retry` are the loop's. The loop
 # edits the source document before an accept and accepts the applied plan a second
 # time, so `stale_source_refusal` and `duplicate_publication_guard` are too. `mcp_path`,
-# `skills` and `stewardship` each name a flag of the default loop that is no case's.
+# `skills`, `stewardship` and `required_suite` each name a flag of the default loop that
+# is no case's.
 COVERAGE: dict[str, dict[str, Any]] = {
     "run_1": _entry("stage", LOOP),
     "report": _entry("stage", LOOP),
@@ -345,7 +352,7 @@ COVERAGE: dict[str, dict[str, Any]] = {
     "skills": _entry("extension", "--stage skill", gates=False),
     "stewardship": _entry("extension", "--stage stewardship", gates=False),
     "source_schema_check": _entry("extension", gates=False, needs="registered_database_source"),
-    "required_suite": _entry("extension", gates=False, needs="required_suite_stage"),
+    "required_suite": _entry("extension", "--stage required-suite", gates=False),
     "audience": _entry("extension", TWO_SOURCE, gates=False),
     "disputes": _entry("extension", DISPUTE, gates=False),
     "use_guidance": _entry("extension", gates=False, needs="use_guidance_stage"),

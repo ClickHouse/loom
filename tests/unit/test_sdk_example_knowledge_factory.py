@@ -247,7 +247,7 @@ EXTENSIONS = {
     "skills": "--stage skill",
     "stewardship": "--stage stewardship",
     "source_schema_check": "registered_database_source",
-    "required_suite": "required_suite_stage",
+    "required_suite": "--stage required-suite",
     "audience": "--case two-source",
     "disputes": "--case dispute",
     "use_guidance": "use_guidance_stage",
