@@ -149,12 +149,15 @@ class _Worker:
         # The registrations the worker serves, and what it answers each one's watch call:
         # the ids the server named (dropped once answered, as the source worker drops
         # them), whether it watches, whether the server said its list changed, and the
-        # refusal it raises instead. `watches` takes what each call asked.
+        # refusal it raises instead, which the worker answered unless `watch_unanswered`
+        # (Loom's deadline passed, or the connection failed). `watches` takes what each
+        # call asked.
         self.sources = {_SOURCE}
         self.changed: dict[UUID, tuple[str, ...]] = {}
         self.watching = True
         self.list_changed = False
         self.watch_refusal = ""
+        self.watch_unanswered = False
         self.watches: list[dict[str, Any]] = []
 
     async def watch(self, account: Any, *, require_current: Any, **asked: Any) -> WorkerWatch:
@@ -164,7 +167,7 @@ class _Worker:
         self.watches.append(asked)
         named = self.changed.pop(asked["source_id"], ()) if self.watching else ()
         if self.watch_refusal:
-            raise WorkerReadRefused(self.watch_refusal)
+            raise WorkerReadRefused(self.watch_refusal, unanswered=self.watch_unanswered)
         return WorkerWatch(
             status="ok",
             request_id=uuid4(),
@@ -2314,7 +2317,7 @@ async def test_two_sources_on_one_connection_each_refresh_their_own_resource(wor
 
 
 @pytest.mark.asyncio
-async def test_a_notice_for_an_unchanged_resource_writes_nothing(world, monkeypatch) -> None:
+async def test_a_notice_for_an_unchanged_resource_writes_nothing(world) -> None:
     """Fails when a hinted read whose digest is the stored one writes the document again
     (which would embed it again): the read happens, and nothing is written."""
     world.src = _refreshed()
@@ -2402,18 +2405,24 @@ async def test_without_a_watch_the_interval_refresh_still_runs(world, silence) -
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("interval", "lease"), [(7200, 3600), (1800, 3600), (60, 120)])
-async def test_an_interval_above_an_hour_sends_an_hour_and_still_refreshes(
+@pytest.mark.parametrize(
+    ("interval", "lease"),
+    [(7200, None), (3600, None), (3599, 3600), (1800, 3600), (60, 120)],
+)
+async def test_an_interval_of_an_hour_or_more_sends_no_watch_and_still_refreshes(
     world, monkeypatch, interval, lease
 ) -> None:
     """Fails when the lease is not twice the pass interval, when it passes the hour the
-    source worker takes at most, or when a pass interval that outlasts every lease stops
-    the interval refresh."""
+    source worker takes at most, when a pass interval of that hour or more sends a watch
+    call (no lease outlasts it, so the worker has forgotten the source by the next pass
+    and the call could answer no notice), or when such an interval stops the interval
+    refresh."""
     monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", interval)
     world.src = _refreshed(interval_seconds=600)
     detail = _fresh(world, age_s=700)
     await world.turn(detail)
-    assert [asked["lease_seconds"] for asked in world.worker.watches] == [lease]
+    sent = [asked["lease_seconds"] for asked in world.worker.watches]
+    assert sent == ([] if lease is None else [lease])
     assert world.worker.calls == [("copy", "doc:one"), ("copy", "doc:two")]
 
 
@@ -2496,12 +2505,13 @@ async def test_a_watch_is_sent_only_under_current_authority(world, ending, lost,
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reason", ["timeout", "unavailable"])
 async def test_a_worker_that_timed_out_is_asked_once_a_pass(world, reason) -> None:
-    """Fails when a worker whose watch call timed out or found no connection is sent
-    another by a later turn of the same pass (a worker that hangs would cost the pass one
-    deadline a source), when the next pass does not ask it again, or when a refusal the
-    worker answered at once stops the pass asking."""
+    """Fails when a worker that gave a watch call no answer (Loom's deadline passed, or
+    the connection failed) is sent another by a later turn of the same pass (a worker
+    that hangs would cost the pass one deadline a source), when the next pass does not
+    ask it again, or when a refusal the worker answered at once stops the pass asking."""
     world.src = _refreshed()
     world.worker.watch_refusal = reason
+    world.worker.watch_unanswered = True
     _, run = await world.turn(_fresh(world))
     assert run.unwatched == {_WORKER}
     await world.turn(_fresh(world), run=run)
@@ -2510,9 +2520,34 @@ async def test_a_worker_that_timed_out_is_asked_once_a_pass(world, reason) -> No
     assert len(world.worker.watches) == 2 and later.unwatched == {_WORKER}
     # `overloaded` is the worker's own answer, at once: every turn of the pass still asks.
     world.worker.watch_refusal = "overloaded"
+    world.worker.watch_unanswered = False
     _, busy = await world.turn(_fresh(world))
     await world.turn(_fresh(world), run=busy)
     assert len(world.worker.watches) == 4 and busy.unwatched == set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["timeout", "unavailable"])
+async def test_one_accounts_unreachable_server_leaves_the_pass_asking_the_worker(
+    world, reason
+) -> None:
+    """Fails when a `timeout` or `unavailable` the worker answered, which names one
+    account's server and not the worker, stops the pass asking that worker for a later
+    source: the other registration's notice would then wait for its interval."""
+    world.src = _refreshed()
+    other = dataclasses.replace(world.src, name="runbook", source_id=str(_OTHER))
+    world.also["runbook"] = other
+    world.worker.sources.add(_OTHER)
+    world.stored = {resource_uri(str(_OTHER), i) for i in _IDS}
+    world.worker.changed[_OTHER] = ("doc:two",)
+    world.worker.watch_refusal = reason
+    result, run = await world.turn(_fresh(world))
+    assert result.status == "ok" and run.unwatched == set()
+    # The other registration's server answers: the same pass asks, and reads its notice.
+    world.worker.watch_refusal = ""
+    await world.turn(_fresh(world), run=run, src=other)
+    assert [asked["source_id"] for asked in world.worker.watches] == [_SOURCE, _OTHER]
+    assert world.worker.calls == [("copy", "doc:two")]
 
 
 @pytest.mark.asyncio

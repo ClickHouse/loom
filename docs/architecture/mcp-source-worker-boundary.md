@@ -682,10 +682,11 @@ channel's deadline. A selection of more than 240 ids, or whose JSON array is pas
 bytes, sends no call.
 
 **The lease.** Twice `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`, at most 3,600
-seconds, so the worker is still watching when the next pass asks. With an interval above
-1,800 seconds the lease is an hour and the worker's session ends between two passes:
-each turn then starts a new watch, hears only what arrives while it is open, and the
-interval refresh still reads every resource.
+seconds, so the worker is still watching when the next pass asks. With an interval of
+3,600 seconds or more no lease outlasts the interval: the worker would forget the
+source, with what it heard, before the next pass asked, and each call would start a new
+watch and answer no notice. Loom then sends no watch call, and every resource is read at
+its interval.
 
 **What a notice does.** A selected id the answer names is due for a read of its text in
 that turn, whatever its interval or its wait, after the resources without a copy and
@@ -697,14 +698,17 @@ copy's confirmation time and never records a listing: only the read's own answer
 what a read's answer does. An id outside the selection is ignored. `list_changed` is
 read for its type and changes nothing, since a registration's selection is fixed. A
 refusal of the call, `watching: false` and an answer that names nothing leave the turn
-to its intervals. After a `timeout` or `unavailable` answer the pass sends that worker
-no other watch call, so a worker that hangs costs a pass one deadline and not one a
-source.
+to its intervals. After a call the worker gave no answer, because the channel's deadline
+passed or the connection failed, the pass sends that worker no other watch call, so a
+worker that hangs costs a pass one deadline and not one a source. A `timeout` or
+`unavailable` the worker answers names one account's server and ends nothing: the pass
+still asks the worker for its other sources, and a server that hangs costs one deadline
+for each source read through it, as each read of it does.
 
-**Replicas of Loom.** Loom keeps nothing of a watch between passes. The set of workers a
-pass found unreachable lives in that pass, in one process. A notice heard by one worker
-replica is answered only by that replica, so a hint can arrive a pass late or be lost
-with a worker restart, and the interval refresh reads the resource either way.
+**Replicas of Loom.** Loom keeps nothing of a watch between passes. The set of workers
+that gave a pass no answer lives in that pass, in one process. A notice heard by one
+worker replica is answered only by that replica, so a hint can arrive a pass late or be
+lost with a worker restart, and the interval refresh reads the resource either way.
 
 **What is shown.** A turn that read at least one named resource records the time it
 asked for the notices as `hinted_at`, in the source's sync state rows of
@@ -1625,11 +1629,11 @@ in `copies`:
 `knowledge.source.list` and `inspect` answer `paused` to every reader of the namespace.
 To the registration's owner and a namespace administrator, in a request that declares
 session protection, the `worker` block also answers the source's `status`,
-`last_synced_at` and `requested_at` (`null` to anyone else, `""` when nothing is
-recorded yet), and `inspect` answers the selected resource ids (`worker.resources`) to
-the owner alone. The state is the registration's own: registering resets the sync state
-row of its name before the row goes active, so nothing a removed source of that name
-recorded is answered for it.
+`last_synced_at`, `requested_at` and `hinted_at` ([change notices](#change-notices))
+(`null` to anyone else, `""` when nothing is recorded yet), and `inspect` answers the
+selected resource ids (`worker.resources`) to the owner alone. The state is the
+registration's own: registering resets the sync state row of its name before the row
+goes active, so nothing a removed source of that name recorded is answered for it.
 
 During a rolling upgrade a replica one release behind honours a stored pause on every
 read path. Asked to pause or resume a worker source of either kind, or to refresh a

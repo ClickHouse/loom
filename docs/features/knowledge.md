@@ -1714,7 +1714,10 @@ early when its server says the resource changed: each sync pass asks the source 
 which selected resources the server named, and reads those in that pass instead of at
 their interval. It needs no setup and none of the settings below, and the notice is a
 hint: it retires no copy and confirms no access
-([change notices](../architecture/mcp-source-worker-boundary.md#change-notices)).
+([change notices](../architecture/mcp-source-worker-boundary.md#change-notices)). With
+`LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` at 3,600 or more nothing is asked, since
+the source worker watches for an hour at most after each call, and every resource is
+read at its interval.
 
 An operator turns notifications on with two switches and a public address:
 

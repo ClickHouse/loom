@@ -495,14 +495,14 @@ class PassResult:
 class Pass:
     """What every turn of one pass shares: the time and document budget, per
     uploaded format whether an extractor serves it (None: its service could not be
-    read this pass), and the source workers a watch call found unreachable."""
+    read this pass), and the source workers that gave a watch call no answer."""
 
     budget: PassBudget
     left: int
     formats: dict[str, bool | None] = field(default_factory=dict)
-    # The source workers whose watch call timed out or found no connection in this
-    # pass: no later turn of the pass sends them one, so a worker that hangs costs the
-    # pass one deadline and not one a source.
+    # The source workers that gave a watch call no answer in this pass, by the channel's
+    # deadline or for a failed connection: no later turn of the pass sends them one, so a
+    # worker that hangs costs the pass one deadline and not one a source.
     unwatched: set[UUID] = field(default_factory=set)
 
     def cut_by(self) -> str:

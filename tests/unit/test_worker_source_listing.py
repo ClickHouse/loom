@@ -295,7 +295,7 @@ def test_the_time_of_an_early_refresh_is_answered_to_the_registrations_operators
     """Fails when list or inspect answers `hinted_at` to a caller who is neither the
     registration's owner with the writer role nor a namespace administrator, when it
     reaches the `sync` block every reader of the namespace is shown, or when a stored
-    value that is no time text is answered as it is."""
+    value that is not a string is answered as it is."""
     caller = dataclasses.replace(caller, grants=[], own=AsyncMock())
     state = {"status": "ok", "last_synced_at": "2026-01-01T00:10:00+00:00", "hinted_at": _HINTED}
     [seen] = _seen(monkeypatch, [_registration()], caller, states={"wiki": state})

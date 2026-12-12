@@ -1326,6 +1326,31 @@ class TestWorkerReadChannel(unittest.IsolatedAsyncioTestCase):
                     await self._watch(channel, ids)
         self.assertEqual(len(seen), 1)
 
+    async def test_only_a_call_the_worker_did_not_answer_is_unanswered(self) -> None:
+        """Fails when a `timeout` or `unavailable` the worker answered (its 504 and 5xx,
+        which name one account's server) reads as the worker giving no answer, or when
+        the channel's deadline or a failed connection reads as an answer."""
+        for status, reason in ((504, "timeout"), (503, "unavailable"), (500, "unavailable")):
+            with self.subTest(status=status):
+                transport = httpx.MockTransport(lambda request, s=status: httpx.Response(s))
+                with self.assertRaisesRegex(WorkerReadRefused, f"^{reason}$") as refused:
+                    await self._watch(self._channel(transport))
+                self.assertFalse(refused.exception.unanswered)
+        silences = (
+            (TimeoutError(), "timeout"),  # the channel's deadline
+            (httpx.ReadTimeout("no reply"), "timeout"),
+            (httpx.ConnectError("no connection"), "unavailable"),
+        )
+        for silence, reason in silences:
+            with self.subTest(silence=type(silence).__name__):
+
+                def silent(request: httpx.Request, error: Exception = silence) -> httpx.Response:
+                    raise error
+
+                with self.assertRaisesRegex(WorkerReadRefused, f"^{reason}$") as refused:
+                    await self._watch(self._channel(httpx.MockTransport(silent)))
+                self.assertTrue(refused.exception.unanswered)
+
     def test_cannot_disable_tls_peer_verification(self) -> None:
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         tls.check_hostname = False

@@ -46,8 +46,11 @@ named resource is due for a read of its text in this turn, ahead of the other st
 copies. The notice is a hint and nothing else: it retires no copy, confirms no access
 and records no listing; only the read's own answer does what a read's answer does. A
 refusal, a worker that does not watch and an answer that names nothing leave the turn
-to its intervals, and a worker whose watch call timed out or found no connection is
-sent no other in the pass (`Pass.unwatched`).
+to its intervals. A worker that gave a watch call no answer, by the channel's deadline
+or for a failed connection, is sent no other in the pass (`Pass.unwatched`); a `timeout`
+or `unavailable` the worker answered names one account's server and stops no other
+source's call. With a pass interval of the worker's longest lease or more no lease
+outlasts the interval, so no call is sent.
 
 A registration's selection changes only through a replacement its owner registered, which
 keeps the source ID and advances the selection generation. The first turn after one
@@ -653,12 +656,18 @@ async def _noticed(
     run: sync.Pass,
 ) -> frozenset[str]:
     """The ids the upstream server named as changed since this registration's last
-    answered watch call; empty for a registration that is not `selected_refresh`, when a
-    check a read needs does not hold (no call is made, and the turn decides what that
-    means where it reads the authority itself), after any refusal, and from a worker that
-    does not watch. The answer says whether the server's resource list changed too: a
-    registration's selection is fixed, so that is read for its type and dropped."""
+    answered watch call; empty for a registration that is not `selected_refresh`, at a
+    pass interval no lease outlasts, when a check a read needs does not hold (no call is
+    made, and the turn decides what that means where it reads the authority itself),
+    after any refusal, and from a worker that does not watch. The answer says whether the
+    server's resource list changed too: a registration's selection is fixed, so that is
+    read for its type and dropped."""
     if config.mode != "selected_refresh" or config.worker_id in run.unwatched:
+        return frozenset()
+    # From a pass interval of the worker's longest lease on, the lease has passed and the
+    # worker has forgotten the source, with what it heard, by the next turn: a call would
+    # start a new watch and answer no notice, so none is sent.
+    if settings.knowledge_source_sync_interval_seconds >= _MAX_WATCH_LEASE_S:
         return frozenset()
     directory = current_directory()
     if directory is None or not await _watchable(src, directory):
@@ -674,9 +683,7 @@ async def _noticed(
             raise WorkerReadRefused("denied")
         return _account(fresh, decode_worker_source(fresh)[0])
 
-    # Twice the pass interval, so the worker is still watching at the next turn. Past the
-    # worker's longest lease its session ends between turns: each turn then opens a new
-    # one and hears only what arrives while it is open.
+    # Twice the pass interval, so the worker is still watching at the next turn.
     lease = min(2 * settings.knowledge_source_sync_interval_seconds, _MAX_WATCH_LEASE_S)
     try:
         answer = await channel.watch(
@@ -688,7 +695,7 @@ async def _noticed(
             require_current=current,
         )
     except WorkerReadRefused as refusal:
-        if refusal.reason in ("timeout", "unavailable"):
+        if refusal.unanswered:
             run.unwatched.add(config.worker_id)
         return frozenset()
     return frozenset(answer.changed)
@@ -697,9 +704,8 @@ async def _noticed(
 async def _watchable(src: KnowledgeSource, directory: LiveSourceDirectory) -> bool:
     """Whether the authority a read of `src` needs holds: the collection's approval and
     the owner's worker account are current, and the owner's standing holds."""
-    return await authority(
-        src, directory
-    ) == "current" and await connected_accounts.worker_owner_standing(src)
+    current = await account_current(src, directory)
+    return current and await connected_accounts.worker_owner_standing(src)
 
 
 async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> sync.TurnResult:

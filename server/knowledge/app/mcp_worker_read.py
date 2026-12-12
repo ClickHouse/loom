@@ -98,12 +98,18 @@ _STATUSES: dict[int, WorkerFailure] = {
 
 
 class WorkerReadRefused(Exception):
-    def __init__(self, reason: WorkerFailure, *, upstream_access: bool = False) -> None:
+    def __init__(
+        self, reason: WorkerFailure, *, upstream_access: bool = False, unanswered: bool = False
+    ) -> None:
         super().__init__(reason)
         self.reason = reason
         # The worker said the upstream refused the account's access to the resource; any
         # other `denied`, the worker's refusal of the grant or Loom's own, says nothing of it.
         self.upstream_access = upstream_access
+        # The worker gave the request no answer: the channel's deadline passed or the
+        # connection failed. A `timeout` or `unavailable` the worker answered (its 504 or
+        # 5xx) names the one account's server instead, and says nothing of the worker.
+        self.unanswered = unanswered
 
 
 class _UpstreamDenial(BaseModel):
@@ -578,9 +584,9 @@ class WorkerReadChannel:
                 async with asyncio.timeout(self._seconds):
                     return await self._post(path, token, maximum=maximum, body=body)
         except (TimeoutError, httpx.TimeoutException):
-            raise WorkerReadRefused("timeout") from None
+            raise WorkerReadRefused("timeout", unanswered=True) from None
         except httpx.HTTPError:
-            raise WorkerReadRefused("unavailable") from None
+            raise WorkerReadRefused("unavailable", unanswered=True) from None
 
     async def request_enrollment(self, worker_id: UUID, token: str) -> bytearray:
         """Send an enrollment grant; its own small pool share keeps live reads unblocked."""
@@ -858,6 +864,6 @@ class WorkerReadChannel:
                         raise WorkerReadRefused("timeout")
                     return reading
         except (TimeoutError, httpx.TimeoutException):
-            raise WorkerReadRefused("timeout") from None
+            raise WorkerReadRefused("timeout", unanswered=True) from None
         except httpx.HTTPError:
-            raise WorkerReadRefused("unavailable") from None
+            raise WorkerReadRefused("unavailable", unanswered=True) from None
