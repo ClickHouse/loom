@@ -4817,6 +4817,10 @@ class NamespaceSettings(BaseModel):
     # Most live documents namespace.tune re-chunks in process to judge the chunk size and
     # stride, picked by a hash of their source_uri; the report states the cap.
     namespace_tune_document_sample: Annotated[int, LIVE] = Field(default=50, ge=1, le=1000)
+    # Seconds namespace.tune waits for the model that drafts entity types
+    # (`draft_entity_types`); past it namespace.tune drafts no entity type and lists the
+    # timeout in `skipped`.
+    namespace_tune_types_timeout_s: Annotated[float, LIVE] = Field(default=20.0, gt=0, le=120)
     # Seconds a namespace's accepted ontology (entity types, verbs and their cardinality)
     # is cached for the extractor, the triple writer and the facts reads' entity types.
     namespace_ontology_cardinality_ttl_s: Annotated[float, LIVE] = Field(default=60.0, gt=0)
@@ -7527,12 +7531,15 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # prefixes), the categories, guide and policy, two reads for the extraction draft
     # (its writers, and which cited rows it wrote), one of the drafted tags' spellings,
     # and three per category draft (`max_category_proposals`, default 5). Then the
-    # document drafts: four document reads (counts, writers, the sample, the per-format
-    # coverage) and the per-source job read, one artifact read per sampled ingested
-    # document (`namespace_tune_document_sample`, default 50), the sample (at most 8 Mi
-    # characters of text and artifact in all) cut in process up to six times, and, when a
-    # format fails, every extractor's capabilities read at once (5 s in all, cached for a
-    # minute).
+    # ontology list, the relation-verb aggregate and its sampled rows' identities, one
+    # read of cited rows per verb draft (`max_ontology_proposals`, default 5) and, when
+    # there is a draft, one of extraction's writers; the `model` shape adds the
+    # entity-type call. Then the document drafts: four document reads (counts, writers,
+    # the sample, the per-format coverage) and the per-source job read, one artifact
+    # read per sampled ingested document (`namespace_tune_document_sample`, default 50),
+    # the sample (at most 8 Mi characters of text and artifact in all) cut in process up
+    # to six times, and, when a format fails, every extractor's capabilities read at once
+    # (5 s in all, cached for a minute).
     "namespace.tune": 8000,
     # Four reads (plain tags, categories, guide, key prefixes), then at most 20 writes,
     # a category write with its embedding call.
@@ -7873,6 +7880,9 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "review_policy": a call that changes the namespace's review rule, which reads the
     # fleet's schema versions and waits for its insert to be committed. Not measured.
     "namespace.register": {"review_policy": 150},
+    # "model": `draft_entity_types` waited for the model, up to
+    # `namespace_tune_types_timeout_s` (default 20 s), on top of the op's 8 s.
+    "namespace.tune": {"model": 28000},
     "session.brief_save": {
         "model": 90000,
     },
@@ -7894,6 +7904,9 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
 LLM_MAX_TOKENS: dict[str, int] = {
     # The private metric definition drafted from eligible gap or query-history evidence.
     "definition_draft": 1600,
+    # namespace.tune's entity types: at most 8, each a name, a sentence and up to 12
+    # members.
+    "namespace_tune_types": 1500,
     # code.ask: the synthesized answer; part of its cached answers' version, so a change
     # marks them stale.
     "code_answer_synth": 900,

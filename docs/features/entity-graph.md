@@ -162,6 +162,9 @@ stores becomes a `loom.entity_type_rows` row, under the entity's name as the row
   256-vote limit keeps one heavily typed entity from carrying its page past that cap; a page of several, in a
   namespace of millions of rows spread over many months, can still pass it.
 - `memory.set` and the `entity_extractor` worker type no entity.
+- `namespace.tune` drafts the verbs a namespace's facts already use and, on an admin's request, entity types a model
+  groups the entities its facts are most about into; nothing is registered until an admin accepts a draft
+  ([ontology drafts](namespaces-and-sharing.md#ontology-drafts)).
 
 ## Operations
 
