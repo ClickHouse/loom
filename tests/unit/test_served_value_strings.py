@@ -14,7 +14,8 @@ from typing import Any
 import pytest
 
 from server.core.ch import JSON_STRINGS_AS_WRITTEN
-from server.memory.store import sql
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.memory.store import past_time, sql
 from server.memory.store.sql import SERVED_VALUE
 from tests.unit import clickhouse_local as local
 
@@ -23,9 +24,13 @@ needs_clickhouse = pytest.mark.skipif(
 )
 
 DATES = {"day": "2024-1-1", "no_such_day": "2025-02-30", "padded": " 2024-01-01 ", "plain": "x"}
+# An object in a writer's own spelling: two spaces, keys out of order, a whole float, a
+# null member and an empty object. The JSON type's rendering keeps none of them.
+AS_SPELLED = '{"whole": 1.0,  "day": "2024-1-1", "b": [1, 2], "a": {"none": null, "empty": {}}}'
 # (the stored text, the text the JSON column was parsed from)
 ROWS: dict[str, tuple[str, str]] = {
     "dates": (json.dumps(DATES), json.dumps(DATES)),
+    "as spelled": (AS_SPELLED, AS_SPELLED),
     "shape": (
         json.dumps({"none": None, "empty": {}, "whole": 1.0, "items": [1, None]}),
         json.dumps({"none": None, "empty": {}, "whole": 1.0, "items": [1, None]}),
@@ -39,19 +44,25 @@ ROWS: dict[str, tuple[str, str]] = {
 }
 
 
-def _run(select: str) -> dict[str, dict[str, Any]]:
-    """The rows `select` returns over `ROWS`, by key."""
+def _stored(table: str, columns: str = "", values: str = "") -> tuple[list[str], dict[str, Any]]:
+    """The statements that store `ROWS` in `loom.<table>` and set the session as the
+    client sets it, and the parameters they bind."""
     inserts = [
-        "INSERT INTO loom.memory (org, namespace, agent, memory_key, value, value_json) "
-        f"VALUES ('o', 'n', 'a', {{k{i}:String}}, {{v{i}:String}}, {{j{i}:String}})"
+        f"INSERT INTO loom.{table} (org, namespace, agent, memory_key, value, value_json{columns}) "
+        f"VALUES ('o', 'n', 'a', {{k{i}:String}}, {{v{i}:String}}, {{j{i}:String}}{values})"
         for i in range(len(ROWS))
     ]
     params: dict[str, Any] = {}
     for i, (key, (value, column)) in enumerate(ROWS.items()):
         params |= {f"k{i}": key, f"v{i}": value, f"j{i}": column}
     as_written = ", ".join(f"{name} = {on}" for name, on in JSON_STRINGS_AS_WRITTEN.items())
-    rows = local.run([local.ddl("memory"), *inserts, f"SET {as_written}"], select, params)
-    return {r["memory_key"]: r for r in rows}
+    return [local.ddl(table), *inserts, f"SET {as_written}"], params
+
+
+def _run(select: str) -> dict[str, dict[str, Any]]:
+    """The rows `select` returns over `ROWS`, by key."""
+    setup, params = _stored("memory")
+    return {r["memory_key"]: r for r in local.run(setup, select, params)}
 
 
 def _read() -> dict[str, dict[str, Any]]:
@@ -105,6 +116,83 @@ def test_the_text_a_carried_version_copies_keeps_the_strings_as_written() -> Non
     assert json.loads(row["value_json"]) != DATES, "the row is not stored with inference on"
     assert json.loads(row["value"]) == DATES
     assert json.loads(row["value_text"]) == DATES
+
+
+@needs_clickhouse
+def test_the_final_projection_hands_a_carried_version_the_stored_bytes() -> None:
+    """Fails when `value_text` of the FINAL projection is the served value: a bare
+    `value` beside the alias `value` reads the alias, and a lock, a verification or a
+    delete would store that rendering (other spacing and key order, `1.0` as `1`, no
+    null member, a string value as the object kept beside it) as the row's text."""
+    rows = _run(
+        "SELECT memory_key, value, value_text "
+        f"FROM ({sql._MEMORY_FINAL_PROJECTION}) ORDER BY memory_key"
+    )
+    assert {key: row["value_text"] for key, row in rows.items()} == {
+        key: text for key, (text, _) in ROWS.items()
+    }
+    # The value served beside it is the rendering, so the two columns differ.
+    assert rows["as spelled"]["value"] == '{"b":[1,2],"day":"2024-1-1","whole":1}'
+    assert rows["string"]["value"] == rows["string"]["value_text"] == json.dumps("2024-1-1")
+
+
+class _History(local.LocalCH):
+    """`ROWS` as version 7 of each key in `loom.memory_versions`."""
+
+    def __init__(self) -> None:
+        setup, self.stored = _stored(
+            "memory_versions", ", user_id, session_id, version", ", '-', '-', 7"
+        )
+        super().__init__(*setup)
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+        return local.run(self.setup, sql, self.stored | (params or {}))
+
+
+@needs_clickhouse
+async def test_a_read_of_the_history_hands_the_stored_bytes() -> None:
+    """Fails when a past-time read of a version (the versions at a bound, the versions
+    a caller names, whole versions by key and version) carries the served value as
+    `value_text`: a version copied from the history would store the rendering as its
+    text. A version the caller did not name carries no text."""
+    ch = _History()
+    ids = [("a", "-", "-", key) for key in ROWS]
+    named = [(key, 7) for key in ids if key[3] != "dates"]
+    reads = {
+        "versions_at": {
+            key: versions[0]
+            for key, versions in (
+                await past_time.versions_at("o", "n", ids, 9, scope=WHOLE_NAMESPACE, ch=ch)
+            ).items()
+        },
+        "versions_naming": {
+            key: versions[0]
+            for key, versions in (
+                await past_time.versions_naming("o", "n", named, 9, scope=WHOLE_NAMESPACE, ch=ch)
+            ).items()
+        },
+        "version_rows": {
+            key: row
+            for (key, _), row in (
+                await past_time.version_rows(
+                    "o", "n", [(key, 7) for key in ids], scope=WHOLE_NAMESPACE, ch=ch
+                )
+            ).items()
+        },
+    }
+    stored = {key: ROWS[key[3]][0] for key in ids}
+    for read, rows in reads.items():
+        asked = named if read == "versions_naming" else [(key, 7) for key in ids]
+        assert {key: row.value_text for key, row in rows.items()} == {
+            key: stored[key] for key, _ in asked
+        }, read
+        assert rows[("a", "-", "-", "as spelled")].value == json.loads(
+            '{"b":[1,2],"day":"2024-1-1","whole":1}'
+        ), read
+    unnamed = await past_time.versions_naming(
+        "o", "n", [(("a", "-", "-", "dates"), 0)], 9, scope=WHOLE_NAMESPACE, ch=ch
+    )
+    assert [row.value_text for row in unnamed[("a", "-", "-", "dates")]] == [""]
 
 
 def test_the_final_projection_serves_the_value_these_cases_read() -> None:
