@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   BLOCK_CHAR_LIMIT,
-  PRIMER_CHARS,
+  noteBranch,
   BOOKMARK_FRAME,
   blockKeyFor,
   buildSessionState,
@@ -123,7 +123,8 @@ test("buildSessionState renders goal, tree, edits and last text, paths relative 
   });
   assert.match(body, /^# Session state — written by the PreCompact hook at 2026-09-12T08:00:00Z\n/);
   assert.match(body, /\ngoal: Fix the fold-back worker\n/);
-  assert.match(body, /\nbranch: main — 1 uncommitted change\n {3}M server\/workers\/usage_fold\.py\n/);
+  assert.match(body, /\ngoal: Fix the fold-back worker\nbranch: main — 1 uncommitted change\n/);
+  assert.match(body, /\nuncommitted:\n {3}M server\/workers\/usage_fold\.py\n/);
   assert.match(body, /\nedited this session: server\/workers\/usage_fold\.py, tests\/unit\/test_sql_alias_shadow\.py$/);
   assert.match(body, /\nlast reply \(the previous turn's words, not a fact\): Renamed the alias; tests green\.\n/);
   assert.equal(body.split("\n")[1], BOOKMARK_FRAME, "the frame is the line under the title");
@@ -147,7 +148,7 @@ test("buildSessionState names the last check after the goal, with the last reply
     "last reply (the previous turn's words, not a fact): One test still fails.",
     "edited this session: a.py",
   ]);
-  assert.match(BOOKMARK_FRAME, /goal, last check, last reply, tree, files/);
+  assert.match(BOOKMARK_FRAME, /goal, branch, last check, last reply, tree, files/);
 });
 
 test("buildSessionState keeps the start and the end of a long last reply", () => {
@@ -210,8 +211,8 @@ test("a note over its limit sheds tree lines and file names, never the check or 
   });
   assert.ok(body.length <= BLOCK_CHAR_LIMIT, String(body.length));
   const lines = body.split("\n");
-  assert.equal(lines[3], `last check: ${check}`);
-  assert.match(lines[4], /Not done: test_feature_ten still fails\.$/);
+  assert.equal(lines[4], `last check: ${check}`);
+  assert.match(lines[5], /Not done: test_feature_ten still fails\.$/);
   // What was shed is counted: every tree line here, and most of the names.
   assert.ok(lines.includes("branch: fix/feature — 12 uncommitted changes"));
   assert.ok(lines.includes("  … 12 more"), body);
@@ -405,7 +406,7 @@ test("the session-state note carries no secret from the goal or the last reply",
   }
 });
 
-test("the check and the reply of the longest note sit inside what the primer shows", () => {
+test("the longest note keeps its branch line under the goal, and its check and reply before the lists", () => {
   const note = buildSessionState({
     goal: "g".repeat(400),
     files: Array.from({ length: 20 }, (_, i) => `/repo/src/package/module_${i}/a_long_file_name_${i}.py`),
@@ -420,9 +421,16 @@ test("the check and the reply of the longest note sit inside what the primer sho
     reason: "SessionEnd",
   });
   const lines = note.split("\n");
-  const reply = lines.findIndex((l) => l.startsWith("last reply "));
-  const tree = lines.findIndex((l) => l.startsWith("branch: "));
-  assert.ok(lines.some((l) => l.startsWith("last check: ")));
-  assert.ok(reply > 0 && reply < tree, "the reply comes before the tree");
-  assert.ok(lines.slice(0, tree + 1).join("\n").length <= PRIMER_CHARS, "through the branch line");
+  // The primer shows the start of the block and cuts it after about 2,000
+  // characters, less when another block is served before this one: the branch
+  // line, which decides whether a session on another branch is handed the
+  // note, sits in its first 700, and the check and the reply before the lists.
+  assert.equal(lines[2].slice(0, 6), "goal: ");
+  assert.equal(lines[3], "branch: feature/a-long-branch-name — 20 uncommitted changes");
+  assert.ok(lines.slice(0, 4).join("\n").length <= 700);
+  assert.equal(noteBranch(note), "feature/a-long-branch-name");
+  assert.match(lines[4], /^last check: /);
+  assert.match(lines[5], /^last reply /);
+  assert.equal(lines[6], "uncommitted:");
+  assert.ok(lines.slice(0, 6).join("\n").length <= 1700);
 });

@@ -1693,7 +1693,7 @@ test("a client with no transcript writes its note at Stop alone, whatever its jo
     appendTurn(id, "user", "bump the lockfile", { dir: box.tmp });
     await runFor("Stop", box, loom.url, id, "", { last_assistant_message: reply });
     assert.ok(await until(() => loom.notes.length === 1));
-    assert.match(loom.notes[0], /Left: the lockfile\.\n/);
+    assert.match(loom.notes[0], /Left: the lockfile\.$/);
     assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
     await runFor("SessionEnd", box, loom.url, id, "");
     await arrived(loom, ["memory.set_from_messages"]);

@@ -60,7 +60,7 @@ const SCRATCHPAD = envSwitch("LOOM_PLUGIN_SCRATCHPAD", false);
 const HEAD_BYTES = 256 * 1024;
 
 function gitStatus(cwd) {
-  return parseGitStatus(git(["status", "--short", "--branch"], cwd, { raw: true }));
+  return parseGitStatus(git(["--no-optional-locks", "status", "--short", "--branch"], cwd, { raw: true }));
 }
 
 async function main() {

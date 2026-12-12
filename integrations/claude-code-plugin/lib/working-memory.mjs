@@ -25,9 +25,6 @@ import { isAbsolute } from "node:path";
 import { REDACT_MARGIN, contentText, pathUnder, redactHead, redactTail, resolveToken } from "./loom-client.mjs";
 
 export const BLOCK_CHAR_LIMIT = 3000;
-/** What the session-start primer shows of a block: its working-memory
- *  section is 500 tokens, under 2,000 characters with the section's frame. */
-export const PRIMER_CHARS = 1900;
 const GOAL_MAX = 300;
 const LAST_MAX = 500;
 const FILES_MAX = 12;
@@ -168,7 +165,7 @@ function short(p, cwd) {
 
 /** The line under the title: what this note is and is not. */
 export const BOOKMARK_FRAME =
-  "(a bookmark of where the previous session stopped — goal, last check, last reply, tree, files. " +
+  "(a bookmark of where the previous session stopped — goal, branch, last check, last reply, tree, files. " +
   "Not a source of facts: answer what/where/who-do-I questions with loom_search, not from here.)";
 
 /** The first `n` chars of `s`, and the last: a cut never leaves half of a
@@ -208,13 +205,19 @@ export function buildSessionState({ goal, files, git, check, lastText, cwd, writ
   if (g) top.push(`goal: ${g.length > GOAL_MAX ? g.slice(0, GOAL_MAX) + "…" : g}`);
   const st = git || { branch: "", changed: [] };
   const changed = st.changed || [];
-  const tree = (shown) => {
-    if (!st.branch && !changed.length) return [];
+  // The tree line stays under the goal: the session-start primer shows the
+  // start of a block and reads the branch from this line, to leave the note
+  // out of a conversation on another branch.
+  if (st.branch || changed.length) {
     const head = st.branch ? `branch: ${st.branch}` : "branch: (unknown)";
     const n = changed.length;
-    const lines = [n ? `${head} — ${n} uncommitted change${n === 1 ? "" : "s"}` : `${head} — clean tree`];
+    top.push(n ? `${head} — ${n} uncommitted change${n === 1 ? "" : "s"}` : `${head} — clean tree`);
+  }
+  const tree = (shown) => {
+    if (!changed.length) return [];
+    const lines = ["uncommitted:"];
     for (const c of changed.slice(0, shown)) lines.push(`  ${c}`);
-    if (n > shown) lines.push(`  … ${n - shown} more`);
+    if (changed.length > shown) lines.push(`  … ${changed.length - shown} more`);
     return lines;
   };
   const fs = (files || []).map((p) => short(p, cwd));
@@ -228,10 +231,10 @@ export function buildSessionState({ goal, files, git, check, lastText, cwd, writ
   if (check) top.push(`last check: ${check}`);
   const last = headAndTail(lastText, LAST_MAX, token);
   if (last) top.push(`last reply (the previous turn's words, not a fact): ${last}`);
-  // The check and the reply come before the two lists: the session-start
-  // primer shows a block's first PRIMER_CHARS and cuts the rest, and the tree
-  // can be read again where the check's result and the reply's end cannot.
-  // Over the block's own limit the lists give way a line or a name at a time.
+  // The check and the reply come before the two lists: the primer cuts a
+  // block after about 2,000 characters, and the tree can be read again where
+  // the check's result and the reply's end cannot. Over the block's own limit
+  // the lists give way a line or a name at a time.
   const render = (status, names) => [...top, ...tree(status), ...edited(names)].join("\n");
   let status = Math.min(changed.length, STATUS_MAX);
   let names = Math.min(fs.length, FILES_MAX);
