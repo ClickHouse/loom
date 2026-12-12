@@ -63,10 +63,10 @@ function seed(root, { asOf = FAR_BEHIND } = {}) {
   return tmp;
 }
 
-function runHook(payload, { tmp, url = "http://127.0.0.1:9", env = {} }) {
+function runHook(payload, { tmp, url = "http://127.0.0.1:9", env = {}, client = [] }) {
   placeCache(tmp, url, "t");
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [HOOK, "PreToolUse"], {
+    const child = spawn(process.execPath, [HOOK, "PreToolUse", ...client], {
       env: hostEnv({
         PATH: process.env.PATH,
         HOME: tmp,
@@ -104,7 +104,7 @@ async function withServer(answers, fn) {
       raw += c;
     });
     req.on("end", () => {
-      seen.push({ url: req.url, body: raw ? JSON.parse(raw) : {} });
+      seen.push({ url: req.url, body: raw ? JSON.parse(raw) : {}, headers: req.headers });
       res.setHeader("content-type", "application/json");
       const answer = answers[req.url];
       res.end(JSON.stringify((typeof answer === "function" ? answer() : answer) || {}));
@@ -479,6 +479,41 @@ test("a Bash command of several parts is never refused: its reads are counted, t
   });
 });
 
+test("under Codex a shell read or symbol grep is judged as under Claude Code, in the directory the command names", async () => {
+  const { dir } = checkout({ "src/a.cpp": BIG, "src/a.h": "bool renameTempPartAndAdd(\n" });
+  const codex = (tool_name, tool_input) => ({ tool_name, tool_input, cwd: dir, session_id: "cx", turn_id: "turn-1" });
+  await withServer({ ...OUTLINE, ...SYMBOL }, async (url, seen) => {
+    // An argv array with its `bash -lc` wrapper, run in `workdir`.
+    const cat = await runHook(codex("shell", { command: ["bash", "-lc", "cat a.cpp"], workdir: "src" }), {
+      tmp: seed(dir),
+      url,
+      client: ["codex"],
+    });
+    assert.match(cat.deny, /^loom-code-shunt: src\/a\.cpp is 900 lines.*The index's outline of it/);
+    assert.match(cat.log, /\thit\tBash:cat\t\d+\t[^\t]*\t\tsrc\/a\.cpp\t/);
+    const outline = seen.find((x) => x.url === "/v1/code.outline");
+    assert.equal(outline.headers["x-loom-prompt-id"], "turn-1", "the turn is the prompt");
+    assert.equal(outline.headers["x-loom-conversation-id"], "cx");
+    const grep = await runHook(codex("exec_command", { cmd: "grep -n renameTempPartAndAdd src/a.h" }), {
+      tmp: seed(dir),
+      url,
+      client: ["codex"],
+    });
+    assert.match(grep.deny, /Index answer: DB::renameTempPartAndAdd is defined at src\/a\.cpp:7327-7344/);
+    // Codex has no Read tool: a payload that names one is not judged.
+    const before = seen.length;
+    const read = await runHook(
+      { ...readOf(dir, "src/a.cpp"), session_id: "cx" },
+      {
+        tmp: seed(dir),
+        url,
+        client: ["codex"],
+      },
+    );
+    assert.deepEqual([read.deny, read.log, seen.length], [null, "", before]);
+  });
+});
+
 test("a ranged read, a grep for a local variable and a grep for test names in one command all run", async () => {
   const { dir } = checkout({
     "src/app/blueprints.py": Array.from({ length: 622 }, (_, i) => `x${i} = ${i}`).join("\n") + "\n",
@@ -756,21 +791,29 @@ test("an issue search is answered by the tracker record where both planes run, a
     session_id: "e2e",
   };
   const answers = { "/v1/tracker.duplicate_check": { verdict: "none", epistemic: "calibrated", items: [] } };
+  // A pass line pending for the checkout's scope: a code refusal would post it.
+  const pendingPass = "1\tpass\tRead\t40\t\tmodified\tsrc/a.cpp\t1\t10\n";
   for (const [mode, redirected] of [
     ["both", true],
     ["memory", false],
     ["code", false],
   ]) {
     await withServer(answers, async (url, seen) => {
-      const r = await runHook(cmd, { tmp: seed(dir), url, env: { LOOM_MODE: mode } });
+      const tmp = seed(dir);
+      fs.writeFileSync(pendingPath(tmp, url), pendingPass, { mode: 0o600 });
+      const r = await runHook(cmd, { tmp, url, env: { LOOM_MODE: mode, LOOM_SHUNT_REPORT: "on" } });
       const asked = seen.some((x) => x.url === "/v1/tracker.duplicate_check");
       assert.equal(asked, redirected, `${mode}: the record asked`);
       assert.equal(r.deny !== null, redirected, `${mode}: the search refused`);
+      // An issue search is no code read or search: it flushes no batch.
+      await settle();
+      assert.deepEqual(outcomes(seen), [], `${mode}: no code.outcome row`);
+      assert.equal(fs.readFileSync(pendingPath(tmp, url), "utf8"), pendingPass, `${mode}: the batch is kept`);
     });
   }
 });
 
-test("an answered tracker search whose budget cannot be written passes as budget_unrecorded", {
+test("an answered tracker search whose budget cannot be written passes, and writes no decision line", {
   skip: !posix,
 }, async () => {
   const { dir } = checkout({ "src/a.cpp": "// x\n" });
@@ -792,7 +835,8 @@ test("an answered tracker search whose budget cannot be written passes as budget
     return out;
   });
   assert.equal(r.deny, null);
-  assert.match(r.log, /\tpass\tBash:gh\t\d+\t\tbudget_unrecorded\t/);
+  // An issue search is no code read or search: the decision log leaves it out.
+  assert.equal(r.log, "");
   assert.equal(fs.readFileSync(victim, "utf8"), "keep");
 });
 

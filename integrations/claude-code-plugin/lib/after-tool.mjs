@@ -8,7 +8,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { commandText, normalizeToolName, planeEnabled } from "./loom-client.mjs";
+import { planeEnabled } from "./loom-client.mjs";
+import { commandText, normalizeToolName } from "./shell-command.mjs";
 
 // A call to loom's own tools is not observed — its input IS a
 // memory (observing loom_memory_set copies the value outside the key the

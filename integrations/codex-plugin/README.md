@@ -27,8 +27,14 @@ What you get once it is installed:
   last window or once two do and it is 30 minutes old, and at the
   session's end (a window with under 40 bytes of user and assistant text
   is not sent). No model call in the hooks.
-- **loom-code-shunt** — in a loom-indexed repository, a `cat` of a whole file
-  or an `rg` over the tree is denied with the `code.*` op to call instead.
+- **loom-code-shunt** — in a loom-indexed repository, by default, a `cat` of
+  a whole file over 800 lines is refused with the file's declarations, and a
+  `grep` or `rg` for a symbol in one file with its definition, once per symbol
+  per session; a search over the tree, a targeted read, a file you modified, a
+  command of several parts and anything the index does not answer in full run.
+  With `LOOM_SHUNT_READ_CAP` set, a `sed -n`, `head`, `tail` or `awk` slice
+  longer than the cap is refused with the declarations in its span, at most
+  twice per file per session.
 - **Blast radius, file context, test gate, working memory, run ledger** — as
   in the Claude Code plugin; the README there documents every knob. The run
   the ledger keeps is not graded and names no memory as relied on; a pipeline
@@ -153,6 +159,6 @@ name (`$loom-memory`) or let the description trigger it.
   the script's third argument (`… PostToolUse codex`).
 - `.mcp.json`, `plugin-defaults.json` — the bundled MCP entry and the hooks'
   default server; host-specific, not generated.
-- `hooks/*.mjs`, `bin/*.mjs`, `lib/*.mjs`, `skills/**`, `assets/` — **generated copies**. Edit the
+- `hooks/*.mjs`, `bin/*.mjs`, `lib/*.mjs`, `lib/adapters/*.mjs`, `skills/**`, `assets/` — **generated copies**. Edit the
   originals under `integrations/claude-code-plugin/` and run
   `python scripts/codegen/agent_plugin_sync.py`.

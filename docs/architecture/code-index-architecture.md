@@ -1245,6 +1245,40 @@ deadline. Both read as unknown, so a slow mirror never turns a link positive and
 costs the memories that were checked at the head. The indexed head is read again after the
 ancestry checks, and a namespace whose head moved meanwhile reads as unknown.
 
+## The code hook
+
+The coding-agent plugins run one code hook, `hooks/loom-code-shunt.mjs`, before a read
+or a search. It refuses a call only with the index's answer: by default, a whole-file read
+of a file over 800 lines with the file's declarations, and a one-file grep for a symbol with
+its definition. With `LOOM_SHUNT_READ_CAP` set, a ranged read longer than the cap is refused
+with the declarations in its span, at most twice per file per session. Every other code read
+or search runs (a one-file grep that asks for lines runs as a content grep); a GitHub issue
+search is answered apart (below).
+
+The hook is one policy and a thin adapter per client:
+
+- The entry reads the client from its arguments (`PreToolUse codex`; with none named,
+  Claude Code), arms its deadline, then imports that client's adapter and hands the
+  policy the adapter's call. Its static imports reach only Node's built-in modules, so a
+  failed import, a throw or a hang in the adapter or the policy prints the client's
+  allow output and exits 0.
+- An adapter (`lib/adapters/<client>.mjs`) knows only its client's shapes. `parse`
+  turns the payload into a call: a read, a grep or a shell command, with the session,
+  the tool call and the directory. `reply` turns the verdict into the client's output.
+  Its allow output comes from `lib/allow-output.mjs`, the one place an allow literal is
+  written.
+- The policy (`lib/code-policy.mjs`) applies the rules of `lib/code-shunt.mjs` and returns
+  a verdict: allow, deny with the refusal text, or rewrite with a new tool input. Each
+  read or search it judged is one event: `answered`, or `ran_locally` with its reason.
+  A GitHub issue search is judged apart (`lib/tracker-shunt.mjs`) and records no event.
+- The ledger (`lib/shunt-ledger.mjs`) logs each event and, on an answer or once 50 lines
+  are pending, flushes the batch as `code.outcome` rows before the hook replies.
+
+The closed sets every verdict and event names (clients, decisions, reasons, tool names)
+are in `lib/code-contract.mjs`. The server keeps the same reasons
+(`server/code/api/models_outcome.py` `SHUNT_PASS_REASONS`), and
+`tests/unit/test_code_observability.py` checks that the two agree.
+
 ## Invariants
 
 - A code namespace is one branch; every `code_*` row is keyed by `(org, namespace)`.

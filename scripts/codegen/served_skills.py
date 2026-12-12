@@ -168,14 +168,20 @@ SERVED: dict[str, dict[str, Served]] = {
             replace=(
                 (
                     "\n> When this plugin is installed, the `loom-code-shunt` PreToolUse hook "
-                    "enforces\n"
-                    "> the substitutions below mechanically: a whole-file `Read` (> 350 lines), a\n"
-                    "> tree-wide `Grep`, or a bulk `cat`/`rg` inside an indexed repo is denied "
-                    "with a\n"
-                    "> reason naming the op to call. Targeted reads (`offset`/`limit`, a single "
-                    "file)\n"
-                    "> and your own modified files always pass. `LOOM_CODE_SHUNT=off` disables "
-                    "it.\n\n",
+                    "answers\n"
+                    "> two calls from the index inside an indexed repo by default: a whole-file "
+                    "read\n"
+                    "> of a file over 800 lines (`Read`, or `cat` in Codex's shell) is refused "
+                    "with\n"
+                    "> the file's declarations, and a one-file grep for a symbol with its "
+                    "definition,\n"
+                    "> once per symbol per session. Targeted reads, tree-wide greps, your own "
+                    "modified\n"
+                    "> files and anything the index does not answer in full run. With\n"
+                    "> `LOOM_SHUNT_READ_CAP` set, a ranged read longer than the cap is refused "
+                    "with the\n"
+                    "> declarations in its span, at most twice per file per session.\n"
+                    "> `LOOM_CODE_SHUNT=off` disables it.\n\n",
                     "",
                 ),
             ),

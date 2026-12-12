@@ -55,11 +55,9 @@
 
 import crypto from "node:crypto";
 import {
-  commandText,
   gateMode,
   git,
   gitToplevel,
-  normalizeToolName,
   planeEnabled,
   postBounded,
   readStdinJson,
@@ -71,7 +69,7 @@ import {
   scheduleExit,
 } from "../lib/loom-client.mjs";
 import { cachedUnindexed, resolveIndexedRepo } from "../lib/repo-scope.mjs";
-import { readsOnly } from "../lib/shell-command.mjs";
+import { commandText, normalizeToolName, readsOnly } from "../lib/shell-command.mjs";
 import { readSessionState, writeSessionState } from "../lib/tmp-state.mjs";
 import { readAllLines } from "../lib/transcript.mjs";
 import {

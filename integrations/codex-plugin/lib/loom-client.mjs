@@ -33,8 +33,10 @@ import { fileURLToPath } from "node:url";
 // than that, and a shorter grace would kill a fire-and-forget post before it
 // left a slow link.
 import { DEFAULT_BOUND_MS, boundMs, rttCachePath } from "./hook-bounds.mjs";
+import { readStdinText } from "./hook-stdin.mjs";
 import { claudeEndpoint, claudeEndpointOrNull, EndpointError, parseEndpoint } from "./mcp-endpoint.mjs";
 import { entrypointHeaders, hookNameHeaders, promptHeaders } from "./prompt-context.mjs";
+import { normalizeToolName } from "./shell-command.mjs";
 import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
 
 let _rttCache;
@@ -837,34 +839,9 @@ export function repoHeader(scope, client = hookClient()) {
   return headers;
 }
 
-// --- tool-name and tool-input shapes across clients --------------------------
-// Claude Code names its tools Read / Grep / Bash / Edit / Write and gives a
-// string `command`. Codex runs everything through a shell tool whose input
-// may be an argv array (`["bash", "-lc", "cat x"]`) and edits files through
-// `apply_patch`, whose input is the patch text. These helpers give the
-// heuristics one shape to reason about.
-const _SHELL_TOOLS = new Set(["shell", "exec_command", "local_shell", "container.exec", "shell_command"]);
-
-/** A client's shell tool name folded onto "Bash"; other names pass through. */
-export function normalizeToolName(name) {
-  const n = String(name || "").trim();
-  return _SHELL_TOOLS.has(n) ? "Bash" : n;
-}
-
-/** The shell command text of a tool input: a string as is; an argv array
- *  joined, with a leading `sh -c` / `bash -lc` wrapper stripped so the
- *  heuristics see the command the agent meant. "" when there is none. */
-export function commandText(toolInput) {
-  const ti = toolInput && typeof toolInput === "object" ? toolInput : {};
-  const c = ti.command !== undefined ? ti.command : ti.cmd;
-  if (typeof c === "string") return c;
-  if (!Array.isArray(c)) return "";
-  const parts = c.map((x) => String(x));
-  if (parts.length >= 3 && /^(ba|z|da|)sh$/.test(basename(parts[0])) && /^-l?c$/.test(parts[1])) {
-    return parts.slice(2).join(" ");
-  }
-  return parts.join(" ");
-}
+// --- tool-input shapes across clients -----------------------------------------
+// Codex edits files through `apply_patch`, whose input is the patch text; the
+// shell tool's name and command are read by lib/shell-command.mjs.
 
 /** File paths named by an apply_patch envelope (`*** Update File: path`,
  *  `*** Add File:`, `*** Delete File:`), in order, bounded. */
@@ -1502,43 +1479,6 @@ export function normalizePayload(raw) {
   return out;
 }
 
-const MAX_STDIN_CHARS = 32 * 1024 * 1024;
-
-/** Stdin read to its end: "" when it is empty, cannot be read or holds more
- *  than MAX_STDIN_CHARS (an oversized payload is dropped, not parsed). Gives
- *  up waiting after a second with what arrived, so a host that never closes
- *  stdin cannot hold a hook open. */
-export function readStdinText() {
-  return new Promise((resolve) => {
-    let raw = "";
-    let settled = false;
-    let timer;
-    const done = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      process.stdin.pause();
-      resolve(raw);
-    };
-    try {
-      process.stdin.setEncoding("utf8");
-      process.stdin.on("data", (c) => {
-        raw += c;
-        if (raw.length > MAX_STDIN_CHARS) {
-          raw = "";
-          done();
-          process.stdin.destroy();
-        }
-      });
-      process.stdin.on("end", done);
-      process.stdin.on("error", done);
-    } catch {
-      done();
-    }
-    timer = setTimeout(done, 1000);
-  });
-}
-
 /** The host's hook payload in `raw` (JSON text), normalized: a plain object,
  *  {} for empty text, malformed JSON and any non-object value. */
 export function parsePayload(raw) {
@@ -1549,7 +1489,11 @@ export function parsePayload(raw) {
   }
 }
 
-function attributeHookPayload(payload) {
+/** Set the attribution headers (conversation, prompt, tool call, hook event)
+ *  that this process's requests carry from here on, from a hook payload's
+ *  `session_id`, `prompt_id` or `turn_id`, `tool_use_id` and
+ *  `hook_event_name`. A value that would be redacted is not sent. */
+export function attributeHook(payload) {
   const candidate = { ..._hookEntryHeaders, ...promptHeaders(payload) };
   _hookPromptHeaders = Object.fromEntries(
     Object.entries(candidate).filter(([, value]) => redactSecrets(value) === value),
@@ -1559,12 +1503,12 @@ function attributeHookPayload(payload) {
 
 /** Read the host's hook payload (JSON on stdin), normalized. Resolves to a
  *  plain object: {} on EOF, on malformed JSON, on any non-object value and
- *  on a payload over MAX_STDIN_CHARS. Scripts that share a process share one
+ *  on a payload readStdinText drops. Scripts that share a process share one
  *  parse: each gets an object of its own whose values are the others' too,
  *  and none changes them. Also sets the attribution headers (conversation,
  *  prompt, tool call, hook event) that this process's requests carry. */
 export function readStdinJson() {
-  if (!shared) return readStdinText().then(parsePayload).then(attributeHookPayload);
+  if (!shared) return readStdinText().then(parsePayload).then(attributeHook);
   shared.payload ??= parsePayload(shared.raw);
-  return Promise.resolve({ ...attributeHookPayload(shared.payload) });
+  return Promise.resolve({ ...attributeHook(shared.payload) });
 }

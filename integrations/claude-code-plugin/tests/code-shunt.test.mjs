@@ -11,10 +11,6 @@ import {
   classifyRead,
   declarationsInSpan,
   denySymbolGrepWithAnswer,
-  denyGhSearchWithAnswer,
-  otherSearchRepo,
-  trackerAnswerText,
-  TRACKER_SEARCH_DENIALS_PER_QUERY,
   localFirstOn,
   localGrepText,
   runLocalGrep,
@@ -24,6 +20,12 @@ import {
   underPrefixes,
   wholeSymbolAnswer,
 } from "../lib/code-shunt.mjs";
+import {
+  denyGhSearchWithAnswer,
+  otherSearchRepo,
+  trackerAnswerText,
+  TRACKER_SEARCH_DENIALS_PER_QUERY,
+} from "../lib/tracker-shunt.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
 import {
   ghIssueSearchInCommand,
@@ -215,7 +217,8 @@ test("splitOutsideQuotes: longest separator first, quotes kept", () => {
 
 // ---- decision accounting (shunt_hit / shunt_pass reporting) ----------------
 
-import { DEFAULT_READ_LIMIT, PASS_REASONS, readSpan } from "../lib/code-shunt.mjs";
+import { DEFAULT_READ_LIMIT, readSpan } from "../lib/code-shunt.mjs";
+import { RAN_LOCALLY_REASONS } from "../lib/code-contract.mjs";
 import {
   SHUNT_CLIENT_SOURCE,
   SHUNT_FLUSH_EVERY,
@@ -347,7 +350,7 @@ test("aggregateShuntLog folds lines into one hit body and one pass body per reas
   assert.equal(aggregateShuntLog("").hit, null);
   assert.deepEqual(aggregateShuntLog("").passes, []);
   // Every pass body's source is in the vocabulary the server groups by (or the client source).
-  for (const b of agg.passes) assert.ok(PASS_REASONS.includes(b.source) || b.source === SHUNT_CLIENT_SOURCE);
+  for (const b of agg.passes) assert.ok(RAN_LOCALLY_REASONS.includes(b.source) || b.source === SHUNT_CLIENT_SOURCE);
 });
 
 // ---- pass reasons, spans, pass tokens -----------------------
@@ -378,7 +381,9 @@ test("classifyRead names the pass reason; decideRead is its deny", () => {
   assert.equal(reasonOf({ ...base, rel: "" }), "not_indexed");
   for (const ctx of [base, { ...base, modified: true }, { ...base, lineCount: 1 }]) {
     const v = classifyRead(ctx);
-    assert.ok(v.reason === "hit" ? typeof v.deny === "string" : PASS_REASONS.includes(v.reason) && v.deny === null);
+    assert.ok(
+      v.reason === "hit" ? typeof v.deny === "string" : RAN_LOCALLY_REASONS.includes(v.reason) && v.deny === null,
+    );
   }
 });
 
@@ -613,7 +618,7 @@ test("read cap: two denials per file per session, then cap_spent", () => {
   assert.equal(capBudgetSpent(counts, over.rel), true);
   const spent = classifyRead({ ...over, capCounts: counts });
   assert.deepEqual(spent, { deny: null, reason: "cap_spent" });
-  assert.ok(PASS_REASONS.includes("cap_spent"));
+  assert.ok(RAN_LOCALLY_REASONS.includes("cap_spent"));
   assert.equal(decideRead({ ...over, capCounts: counts }), null);
   // The budget is per file: another file starts fresh.
   assert.equal(classifyRead({ ...over, rel: "src/Core/Settings.cpp", capCounts: counts }).reason, "hit");

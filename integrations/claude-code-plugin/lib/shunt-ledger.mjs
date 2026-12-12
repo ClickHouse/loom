@@ -1,17 +1,31 @@
-// Decision accounting for the code shunt: pure helpers, the hook does the I/O.
+// Decision accounting for the code hook. lib/code-policy.mjs hands every
+// verdict's events to recordDecisions, whatever the client.
 //
 // Every decision for a bulk-read-shaped call inside an indexed repository,
-// hit (denied) or pass (allowed), is one TSV line in a local pending log.
-// Batches flush to Loom as code.outcome rows (shunt_hit, and one shunt_pass
-// per pass reason), so tokens kept out and let in are a production series.
+// hit (answered) or pass (ran locally), is one TSV line in the user's
+// decision log and in the session's unflushed batch. Batches flush to Loom as
+// code.outcome rows (shunt_hit, and one shunt_pass per pass reason), so tokens
+// kept out and let in are a production series.
+//
+// Side effects, all in $TMPDIR through lib/tmp-state.mjs's private-file
+// helpers: the user's decision log (tmpStatePath "shunt-log") and one batch per
+// reporting scope and session (named by batchKind), flushed as code.outcome
+// rows (300 ms) on a deny or every SHUNT_FLUSH_EVERY lines.
 
-import { createHash } from "node:crypto";
+import crypto, { createHash } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 
-import { PASS_REASONS, readSpan } from "./code-shunt.mjs";
+import { RAN_LOCALLY_REASONS } from "./code-contract.mjs";
+import { readSpan } from "./code-shunt.mjs";
+import { envSwitch, postBoundedResult, resolveServerUrl, resolveToken } from "./loom-client.mjs";
+import { readPrivateFile, removeFile, sessionStatePath, tmpStatePath, writePrivateFile } from "./tmp-state.mjs";
 
 export const SHUNT_FLUSH_EVERY = 50;
 /** `source` of a hit row and of a pass line with no known pass reason. */
 export const SHUNT_CLIENT_SOURCE = "claude-code-shunt";
+/** `consumer` of every request the code hook sends. */
+export const SHUNT_CONSUMER = "claude-code-shunt";
 
 /** The tmp-state kind every pending batch of one reporting scope shares: the
  *  server, the token (hashed) and the repository's org/namespace, so a flush
@@ -66,7 +80,7 @@ export function formatShuntLine({
 }) {
   const d = decision === "hit" ? "hit" : "pass";
   const head = cell(String(reason || "").split(" — ")[0], 200);
-  const pr = d === "pass" && PASS_REASONS.includes(passReason) ? passReason : "";
+  const pr = d === "pass" && RAN_LOCALLY_REASONS.includes(passReason) ? passReason : "";
   const cells = [
     ts || new Date().toISOString(),
     d,
@@ -110,7 +124,7 @@ export function aggregateShuntLog(text) {
     let side;
     if (decision === "hit") side = hit;
     else if (decision === "pass") {
-      const key = PASS_REASONS.includes(passReason) ? passReason : SHUNT_CLIENT_SOURCE;
+      const key = RAN_LOCALLY_REASONS.includes(passReason) ? passReason : SHUNT_CLIENT_SOURCE;
       side = passes.get(key) || passes.set(key, mk()).get(key);
     } else continue;
     side.count += 1;
@@ -134,4 +148,139 @@ export function aggregateShuntLog(text) {
  *  therefore never add network latency by themselves. */
 export function shouldFlushShunt({ denied, pending }) {
   return Boolean(denied) || pending >= SHUNT_FLUSH_EVERY;
+}
+
+// --- the log and its flush ---------------------------------------------------
+
+const FLUSH_TIMEOUT_MS = 300;
+const UID = typeof process.getuid === "function" ? process.getuid() : "";
+
+/** The unflushed batch of `scope` ({org, namespace}) for this session: `kind`
+ *  names the reporting scope (server, token, repository) every batch of it
+ *  shares, `path` this session's batch, a name nobody can create ahead of the
+ *  session. Batches and claimed batches are swept with the other state files.
+ *  A flush also claims the scope's other batches: those ended or crashed
+ *  sessions left, and those of sessions still running. */
+function pendingFor(scope, sessionId) {
+  const kind = batchKind({
+    serverUrl: resolveServerUrl(),
+    token: resolveToken(),
+    org: scope.org || "",
+    namespace: scope.namespace || "",
+  });
+  return { kind, path: sessionStatePath(kind, sessionId, { ext: ".log" }) };
+}
+
+/** Append one decision line to the user's log (one per user) and to the
+ *  batch; returns the number of unflushed lines. Sync appends of one short
+ *  line: microseconds, and never on the network. */
+function logDecision(pending, line) {
+  try {
+    writePrivateFile(tmpStatePath("shunt-log", UID, { ext: ".log" }), line, { append: true });
+  } catch {
+    /* tmp not writable, or a file we do not own: fine */
+  }
+  try {
+    writePrivateFile(pending.path, line, { append: true });
+    return readPrivateFile(pending.path).split("\n").length - 1;
+  } catch {
+    return 0;
+  }
+}
+
+/** The batch files of this reporting scope that this user owns: this
+ *  session's and any other session's. Another user's file, a link or a hard
+ *  link is left alone. */
+function scopeBatches(pending) {
+  const dir = path.dirname(pending.path);
+  const prefix = `loom-${pending.kind}-`;
+  let names = [];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return [];
+  }
+  return names
+    .filter((n) => n.startsWith(prefix) && n.endsWith(".log"))
+    .map((n) => path.join(dir, n))
+    .filter((file) => {
+      try {
+        const st = fs.lstatSync(file);
+        return st.isFile() && st.nlink === 1 && (UID === "" || st.uid === UID);
+      } catch {
+        return false;
+      }
+    });
+}
+
+/** Claim one batch by renaming it to a name of this process, read it with the
+ *  private-file checks, and remove it: of two hooks flushing at once only one
+ *  gets each batch. "" when another hook claimed it first, or it is not ours. */
+function claimBatch(file) {
+  const claimed = tmpStatePath("shunt-claim", `${file}:${process.pid}:${crypto.randomBytes(8).toString("hex")}`, {
+    ext: ".log",
+  });
+  try {
+    fs.renameSync(file, claimed);
+  } catch {
+    return "";
+  }
+  let text = "";
+  try {
+    text = readPrivateFile(claimed);
+  } catch {
+    /* replaced between the check and the rename: not ours to post */
+  }
+  removeFile(claimed);
+  return text;
+}
+
+/** Ship the scope's pending batches as code.outcome rows, each request bounded
+ *  by FLUSH_TIMEOUT_MS; a lost batch costs a few counter ticks. Each batch is
+ *  claimed before it is read, so it is posted at most once. Settles when the
+ *  requests do: the hook exits as soon as it has replied. */
+async function flushPending(scope, pending) {
+  const text = scopeBatches(pending).map(claimBatch).join("");
+  if (!text) return;
+  const agg = aggregateShuntLog(text);
+  const opts = { timeoutMs: FLUSH_TIMEOUT_MS };
+  const fields = { org: scope.org || "", namespace: scope.namespace || "", consumer: SHUNT_CONSUMER };
+  const bodies = [agg.hit, ...agg.passes].filter(Boolean);
+  await Promise.all(bodies.map((body) => postBoundedResult("code.outcome", { ...fields, ...body }, opts)));
+}
+
+/**
+ * Log a verdict's `events` (lib/code-policy.mjs) for `scope` ({org,
+ * namespace}) and session `sessionId`, and flush the scope's batches when one
+ * was answered or the batch is due. `denyText` is the refusal of the answered
+ * event, whose head the log line keeps. LOOM_SHUNT_LOG=off writes no line,
+ * LOOM_SHUNT_REPORT=off posts nothing. Never throws.
+ */
+export async function recordDecisions(scope, sessionId, events, denyText = "") {
+  if (!events.length) return;
+  const pending = pendingFor(scope, sessionId);
+  const denied = events.some((e) => e.decision === "answered");
+  let unflushed = 0;
+  if (envSwitch("LOOM_SHUNT_LOG", true)) {
+    for (const e of events) {
+      const hit = e.decision === "answered";
+      const line = formatShuntLine({
+        decision: hit ? "hit" : "pass",
+        tool: e.tool,
+        tokensSaved: e.tokens,
+        reason: hit ? denyText : "",
+        passReason: hit ? "" : e.reason,
+        path: e.path,
+        startLine: e.start_line,
+        endLine: e.end_line,
+      });
+      unflushed = logDecision(pending, line);
+    }
+  }
+  if (!envSwitch("LOOM_SHUNT_REPORT", true) || !shouldFlushShunt({ denied, pending: unflushed })) return;
+  try {
+    await flushPending(scope, pending);
+  } catch {
+    /* a lost batch costs a few counter ticks */
+  }
 }

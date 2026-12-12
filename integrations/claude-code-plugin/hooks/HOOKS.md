@@ -142,7 +142,10 @@ The payload is normalized once (`normalizePayload` in `lib/loom-client.mjs`):
 Claude Code's field names are canonical, the other spellings a generic
 client may use (`sessionId`, `transcriptPath`, `toolName`, `toolInput`,
 `tool_result`, `output`, `user_prompt`) fold onto them, and a field of the
-wrong type is dropped.
+wrong type is dropped. The code hook (`loom-code-shunt`) is the exception: it
+reads each client's own field names through that client's adapter
+(`lib/adapters/<client>.mjs`; for Claude Code and Codex, `tool_name`,
+`tool_input`, `session_id` and `cwd`) and maps no other spellings onto them.
 
 ## Events, in firing order
 
@@ -794,6 +797,10 @@ in.
   not-indexed. A sed -n 'A,Bp' / head -n N / tail -n +A / awk NR-range slice
   of one indexed file in Bash is a ranged read under the same cap;
   tail -n N is judged as the file's last N lines.
+  One policy judges every client's calls (lib/code-policy.mjs), and one
+  adapter per client (lib/adapters/) reads its payload and writes its
+  output: whatever fails or hangs, the hook prints the client's allow output
+  and exits 0. An issue search writes no decision line.
   LOOM_CODE_SHUNT=off disables.
 - **loom-mentor-hint.** On a loom tool result, lifts the store's one `hint`
   (and `hint_code`) out of the result and hands it back as

@@ -45,9 +45,10 @@ that needs no thought. Catch these:
 - `abstain: true` is an answer — the index says "nothing relevant", and its
   precision on that call is measured. Do not retry with synonyms more than
   once; fall back to grep instead.
-- `as_of` on every response names the branch/commit the index reflects. A
-  "not found" for a symbol you *just wrote* is expected staleness, not a
-  tool failure — the index trails the working tree by up to a few minutes.
+- The index holds merged commits, never uncommitted or unpushed work; `as_of`
+  on every response names the branch/commit it reflects. A "not found" for a
+  symbol you *just wrote* is expected, not a tool failure: read your own
+  changes locally.
 - Caller/impact counts are floors, not totals: dynamic dispatch through
   function pointers is invisible to any static tier.
 - An empty `code.impact` / `code.outline` names why in `verdict` (`code.verify`
