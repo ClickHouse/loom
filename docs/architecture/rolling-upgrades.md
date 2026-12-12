@@ -4212,6 +4212,10 @@ full stop covers it.
      After a rollback, N-1's file delete leaves those rows live at a path that no longer
      exists. A namespace erasure or repository retire that N-1 runs purges the table
      too: `code_index.purge` reads the code tables from `system.columns` at run time.
+     `tests/unit/test_contract_facets_table.py` checks that no contract kind is a
+     `code.tests_for` kind or a closest-test weight, and
+     `tests/unit/test_code_tombstone_file.py` the delete step; the mixed-version gate does
+     not check this rule.
 
 ## What checks them
 

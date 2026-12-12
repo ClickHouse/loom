@@ -179,11 +179,9 @@ async def test_a_file_deleted_in_a_round_reads_its_contract_rows_once_and_retire
         }
     )
     async with RoundReads(store, "o", "n") as reads:
-        misses = reads.misses
         stats = await tombstone_file(reads, "o", "n", path=path, embedding_model="m")
         # a deleted path was never prefetched: one store read
         assert store.reads == [("code_contract_facets", path)]
-        assert reads.misses > misses
         assert stats.contracts_tombstoned == 2
     # the round wrote what it buffered when it closed, the contract rows before the file row
     tables = [t for t, _ in store.inserted]

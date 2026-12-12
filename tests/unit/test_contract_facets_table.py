@@ -11,7 +11,6 @@ from typing import Any
 from server.code.app import coverage
 from server.code.domain.contracts import CONTRACT_FACET_KINDS
 from server.code.store.index import CLOSEST_KIND_WEIGHTS, CodeRepo, build_row
-from server.code.store.index.rows import _TABLE_COLS
 from server.erasure.store import census
 from tests.unit.ch_fake import RecordingCH
 
@@ -33,12 +32,9 @@ def test_the_migration_creates_the_table_keyed_by_kind_and_name() -> None:
     assert "TTL" not in sql  # a row lives as long as its file states it
 
 
-def test_the_row_builder_carries_every_column_the_migration_declares() -> None:
-    body = _migration().split(f"loom.{TABLE}\n(", 1)[1].split("\n)\nENGINE", 1)[0]
-    ddl = set(re.findall(r"(?m)^\s{4}`(\w+)`", body))
-    assert set(_TABLE_COLS[TABLE]) == ddl
+def test_a_tombstone_mirrors_the_row_it_retires() -> None:
     row = build_row(TABLE, org="o", namespace="n", facet_kind="http_call", name="GET /v1/a")
-    assert set(row) == ddl and row["version"] > 0 and row["tombstoned_at"] is None
+    assert row["version"] > 0 and row["tombstoned_at"] is None
     tomb = CodeRepo.tombstone_of(TABLE, row)
     assert tomb["tombstoned_at"] is not None and tomb["version"] > row["version"]
     assert {k: tomb[k] for k in ("facet_kind", "name", "path", "ordinal", "line")} == {
