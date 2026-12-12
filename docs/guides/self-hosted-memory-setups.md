@@ -9,7 +9,9 @@ seo:
 
 Choose memory by what the next coding session needs. Put reviewed rules in a Git-tracked `AGENTS.md`. Use a file-backed MCP memory server when clients on the same host need a shared store of observations. Use ClickHouse Loom when readers need separately issued credentials, warnings tied to indexed source changes, or a SQL audit of who changed a decision. ClickHouse makes ClickHouse Loom.
 
-The [comparison of memory tools](compare-coding-agent-memory.md) covers other projects. This page is the measured fixture for three self-hosted setups on one repository. It does not rank them.
+## Short answer
+
+On this fixture, use ClickHouse Loom when the read has to say the indexed source changed, or name the credential that wrote a correction. Use a Git-tracked `AGENTS.md` when the rule has to travel with every checkout. Use the file-backed MCP server when clients on one host share a file and do not need those two checks. For one developer on one machine, claude-mem fits. For memory inside an application you ship, Mem0 or Supermemory fits. This page is ClickHouse Loom's own documentation. The [comparison hub](compare-coding-agent-memory.md) sources those other tools. This page is the measured fixture for three self-hosted setups on one repository.
 
 Use the [coding-agent memory selector](https://loom.clickhouse.com/agent-memory-selector)
 to choose a setup and copy a checklist for your repository.

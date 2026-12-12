@@ -7,10 +7,11 @@ lineage still see that a version existed, who wrote it and when. What holds
 the text of a version, and what this module scrubs:
 
   loom.memory / loom.memory_versions, the version row itself:
-    `value`, `value_json` (the FINAL projection renders `value` from it when
-    it is populated), `evidence` (a quote of the value), `entities` and
-    `concepts` (terms extracted from it). `value_preview` is MATERIALIZED
-    from `value` and is recomputed by the mutation.
+    `value`, `value_json` (the FINAL projection serves it while it is populated
+    and `value` holds no object), `evidence` (a quote of the value),
+    `rejection_reason` (a reviewer's words about the value, which can quote it; the
+    row stays `rejected`), `entities` and `concepts` (terms extracted from it).
+    `value_preview` is MATERIALIZED from `value` and is recomputed by the mutation.
   loom.memory_embeddings, one row per identity, key, scope and model
     (`content_excerpt`, its lc/stem/lemma forms and its cased/plain word
     columns, `embedding`, `entities`, `concepts`), and loom.memory_chunks,
@@ -101,9 +102,11 @@ from server.memory.store.sql import _SEQUENTIAL
 
 # Each rewrite is spelled out per table, so the mutation inventory test sees it.
 _MEMORY_SCRUB = """ALTER TABLE loom.memory UPDATE
-    value = '"[REDACTED]"', value_json = '{}', evidence = '', entities = [], concepts = []"""
+    value = '"[REDACTED]"', value_json = '{}', evidence = '', rejection_reason = '',
+    entities = [], concepts = []"""
 _VERSIONS_SCRUB = """ALTER TABLE loom.memory_versions UPDATE
-    value = '"[REDACTED]"', value_json = '{}', evidence = '', entities = [], concepts = []"""
+    value = '"[REDACTED]"', value_json = '{}', evidence = '', rejection_reason = '',
+    entities = [], concepts = []"""
 # The derived rows that do not serve the live head are deleted, not rewritten:
 # an UPDATE of memory_embeddings leaves patch parts that switch the fact leg's
 # codes-first read off, and the erasure purges delete these tables the same
@@ -138,16 +141,19 @@ _BUILT_FROM = """namespace = {ns:String} AND agent = '-' AND user_id = {u:String
   AND memory_type = 'profile'
   AND startsWith(source_trace, 'profile.fold:')
   AND has(splitByRegexp('[:,]', source_trace), toString({mid:UUID}))"""
+# A version the scrub has yet to clear: not redacted, or redacted with its rejection
+# reason left, as a build one release behind leaves it.
+_UNSCRUBBED = "(redacted_at IS NULL OR rejection_reason != '')"
 # The named version and the later versions of its key that copy its text (`copies`,
 # `redaction_lineage.later_copies`), by the key; the profile versions built from the
 # memory. The named version takes the latest call's time and reason; a copy or a profile
-# version already redacted keeps its first.
+# version already scrubbed keeps its first.
 _REDACTED_ROWS = (
     "org = {org:String}\n"
     "  AND ((namespace = {ns:String} AND agent = {agent:String} AND user_id = {u:String}"
     " AND session_id = {sid:String} AND memory_key = {key:String} AND memory_id = {mid:UUID}"
-    " AND (version = {v:UInt64} OR (version IN {copies:Array(UInt64)} AND redacted_at IS NULL)))"
-    " OR (redacted_at IS NULL AND " + _BUILT_FROM + "))"
+    " AND (version = {v:UInt64} OR (version IN {copies:Array(UInt64)} AND " + _UNSCRUBBED + ")))"
+    " OR (" + _UNSCRUBBED + " AND " + _BUILT_FROM + "))"
 )
 
 

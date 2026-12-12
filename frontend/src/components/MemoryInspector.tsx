@@ -1827,6 +1827,15 @@ export function MemoryInspector({
                                 </div>
                               )}
                             </button>
+                            {/* A reviewer's own words: text, with its line breaks kept. */}
+                            {h.rejection_reason && (
+                              <p
+                                data-testid="history-rejection-reason"
+                                className="px-2 pb-1.5 text-xs text-text-muted whitespace-pre-wrap [overflow-wrap:anywhere]"
+                              >
+                                Rejected: {h.rejection_reason}
+                              </p>
+                            )}
                             {isOpen && history[0] && (
                               <div className="px-2 pb-2">
                                 <DiffView

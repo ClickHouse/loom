@@ -1090,6 +1090,7 @@
  "namespace_scan_size_ttl_s": 300,
  "namespace_taxonomy_ttl_s": 300.0,
  "namespace_tune_document_sample": 50,
+ "namespace_tune_types_timeout_s": 20.0,
  "namespace_write_marks_flush_interval_s": 5.0,
  "native_command_drain_timeout_s": 15.0,
  "oauth_access_token_ttl_seconds": 3600,

@@ -764,6 +764,8 @@ the gate the fast posture and `context.pack` use; the other listed guards use
   asks for the evidence alone and returns it with its unknowns, no answer.
 - The sampled retrieval-quality judge queues nothing: both transports record a search's quality inside
   the same mark.
+- `namespace.tune` with `draft_entity_types`: no type drafts and no read of their sample; `skipped`
+  names the setting. Its other drafts call no model.
 
 Writes (`memory.set_from_messages` extraction, the conflict judge, `knowledge.synthesize`, session briefs)
 and the background workers still call models.

@@ -9,6 +9,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from server.knowledge.api.models_knowledge import DocumentChecksHeld
 from server.knowledge.domain.assigned_source import (
     DEFAULT_MAX_DOCUMENTS,
     MAX_ASSIGNED_ITEMS,
@@ -169,6 +170,21 @@ class KnowledgeSourceSync(BaseModel):
     # an incomplete listing, an unreadable item, new files held back at the bound);
     # '' when neither.
     error: str = ""
+    checks_held: list[DocumentChecksHeld] = Field(
+        default_factory=list,
+        description="The files whose write a required regression suite holds, by address, "
+        "at most 20: each with the suite, its revision, the state and counts of the "
+        "file's text under it, and the `content_sha256` results are recorded under. A "
+        "held file is not fetched again until the suite passes its text or stops "
+        "covering it, or the file changes; its stored copy stays served. Empty when "
+        "none is held, and for a source whose copies are in a mirror.",
+    )
+    checks_held_total: int = Field(
+        default=0,
+        description="How many files a required regression suite holds, the ones "
+        "`checks_held` does not list included. 0 when none is held, and for a source "
+        "whose copies are in a mirror.",
+    )
     cut_reason: str = Field(
         default="",
         description="Which bound cut the last turn short: documents (the pass's document "

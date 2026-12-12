@@ -53,7 +53,9 @@ _SILENT: tuple[tuple[str, str], ...] = ()
 _CODE_LINKS = (
     ("OTHER", "INSERT"),
     (D, "loom.memory_code_links"),
+    (D, "loom.memory_event_refs"),
     (D, "loom.memory_code_link_queue"),
+    (D, "loom.memory_instruction_refs"),
     (D, "loom._migration_lock"),
 )
 
@@ -85,7 +87,12 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("memory_embeddings.tombstone", ((U, "loom.memory_embeddings"),)),
     (
         "consolidated.tombstone",
-        ((U, "loom.memory_embeddings"), (U, "loom.memory"), (D, "loom.memory_code_links")),
+        (
+            (U, "loom.memory_embeddings"),
+            (U, "loom.memory"),
+            (D, "loom.memory_code_links"),
+            (D, "loom.memory_event_refs"),
+        ),
     ),
     ("code_links.delete", _CODE_LINKS),
     ("working_memory.tombstone", ((U, "loom.working_memory"),)),
@@ -124,6 +131,8 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.entity_triple_rows"),
             (D, "loom.entity_edge_rows"),
             (D, "loom.entity_edge_rows"),
+            (D, "loom.entity_type_rows"),
+            (D, "loom.entity_type_rows"),
             (D, "loom.entity_triple_memories"),
             (D, "loom.entity_edge_memories"),
         ),
@@ -149,6 +158,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (U, "loom.memory_embeddings"),
             (U, "loom.memory"),
             (D, "loom.memory_code_links"),
+            (D, "loom.memory_event_refs"),
             # a shared copy promoted since
             (U, "loom.memory_embeddings"),
             (U, "loom.shared"),
@@ -272,6 +282,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.entity_edge_memories"),
             (D, "loom.entity_triple_rows"),
             (D, "loom.entity_edge_rows"),
+            (D, "loom.entity_type_rows"),
         ),
     ),
     (
@@ -442,6 +453,7 @@ NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.entity_edge_memories"),
             (D, "loom.entity_triple_rows"),
             (D, "loom.entity_edge_rows"),
+            (D, "loom.entity_type_rows"),
         ),
     ),
     (
@@ -601,6 +613,7 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (L, "loom.memory_embeddings"),
             (U, "loom.memory"),
             (D, "loom.memory_code_links"),
+            (D, "loom.memory_event_refs"),
         ),
     ),
     ("code_links.delete", _CODE_LINKS),
@@ -649,6 +662,8 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.entity_triple_rows"),
             (D, "loom.entity_edge_rows"),
             (D, "loom.entity_edge_rows"),
+            (D, "loom.entity_type_rows"),
+            (D, "loom.entity_type_rows"),
             (D, "loom.entity_triple_memories"),
             (D, "loom.entity_edge_memories"),
         ),
@@ -683,6 +698,7 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (L, "loom.memory_embeddings"),
             (U, "loom.memory"),
             (D, "loom.memory_code_links"),
+            (D, "loom.memory_event_refs"),
             (D, "loom.llm_response_cache"),
             (D, "loom.memory_ask_precedents"),
             (L, "loom.code_answers"),
@@ -700,6 +716,8 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.entity_triple_rows"),
             (D, "loom.entity_edge_rows"),
             (D, "loom.entity_edge_rows"),
+            (D, "loom.entity_type_rows"),
+            (D, "loom.entity_type_rows"),
             (D, "loom.entity_triple_memories"),
             (D, "loom.entity_edge_memories"),
             (D, "loom.memory_versions"),

@@ -19,9 +19,12 @@ from __future__ import annotations
 from typing import Any
 
 import httpx
+import pytest
 
 from tests.integration import _vector_index
 from tests.integration._resources import past_rate_limit, unique_org
+
+pytestmark = pytest.mark.oldest_clickhouse
 
 NS = "docs"
 ANIMALS = (

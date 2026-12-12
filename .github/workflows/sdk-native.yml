@@ -37,7 +37,7 @@ jobs:
       - name: Install Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: false
       - name: Build and vet the module
         run: |
@@ -123,7 +123,7 @@ jobs:
           assert not reaches_control(directory / "go-vulnerability-0.3.7.json"), "The fixed control still reports that call"
           PYVULN
           timeout --kill-after=10s 180s "$GOBIN/govulncheck" ./...
-          printf '%s\n' 'Go vulnerability analysis passed for the selected Go 1.27.4 Linux build. The known vulnerable and fixed-call controls passed. This covers known reachable calls under this build, not reflection, all build tags or every supported Go version.' >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' 'Go vulnerability analysis passed for the selected Go 1.27.5 Linux build. The known vulnerable and fixed-call controls passed. This covers known reachable calls under this build, not reflection, all build tags or every supported Go version.' >> "$GITHUB_STEP_SUMMARY"
 
   java:
     name: Java SDK (tests and jar consumer)
@@ -218,6 +218,7 @@ jobs:
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: "10.0.404"
+          skip-lts-prepass: true
       - name: Verify the isolated SDK and runtime
         run: |
           test "$(dotnet --version)" = '10.0.404'

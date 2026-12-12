@@ -343,7 +343,8 @@ def test_only_a_scip_clang_index_claims_constructor_calls(
         for e in f["edges"]
         if e["edge_kind"] == "calls" and e["to_qualified_name"].endswith("Foo::Foo")
     ]
-    assert (delta.get("features") == ["ctor_calls"]) is claims
+    # another scheme's full run speaks for no constructor call either way
+    assert delta.get("features") == (["ctor_calls", "full"] if claims else None)
     assert (delta["stats"]["factory_ctor_edges"] == 1) is claims
     assert bool(factory) is claims
 

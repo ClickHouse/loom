@@ -143,7 +143,7 @@ async def test_the_stewardship_stage_passes_and_its_entry_reads_exercised(
     assert json.loads(printed.out) == result
     said = printed.err.splitlines()
     assert "  stewardship: never_reviewed -> current, next review in 90 days" in said
-    assert said[-1] == "15 of 24 coverage entries exercised; qualified: true"
+    assert said[-1] == "15 of 25 coverage entries exercised; qualified: true"
     assert result["stages_selected"] == [STAGE]
     assert [entry["stage"] for entry in result["stages"]] == [*kf.STAGES, STAGE]
     entry = stage(result, STAGE)
@@ -351,7 +351,12 @@ async def test_an_assign_by_the_curator_that_is_accepted_fails_the_stage(
 
 NO_STAGE = "argument --stage: the case two-source has no opt-in stage"
 REFUSED = [
-    ("", "", "argument --stage: not a stage of the case correction; valid: stewardship"),
+    (
+        "",
+        "",
+        "argument --stage: not a stage of the case correction; valid: stewardship, skill,"
+        " required-suite, review-policy",
+    ),
     ("two-source", "", NO_STAGE),
     # A stage of another case is no stage of this one.
     ("two-source", STAGE, NO_STAGE),
@@ -408,7 +413,7 @@ async def test_help_lists_the_opt_in_stages_of_each_case(
         lines += "".join(f"    --stage {stage}: {text}\n" for stage, text, _ in case.opt_in)
         assert head + lines in listed, name
     assert (
-        listed.count("--stage ") == 1
+        listed.count("--stage ") == len(kf.CASES[kf.DEFAULT_CASE].opt_in)
         and (
             "    --stage stewardship: assign a steward to the corrected definition and record"
             " a dated review of its text\n"
