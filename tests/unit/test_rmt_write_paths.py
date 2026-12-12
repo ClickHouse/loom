@@ -106,6 +106,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "code_caller_guards": ("gap", "code"),
     "code_chunks": ("gap", "code"),
     "code_chunks_prefix": ("gap", "code"),
+    "code_commit_cache": ("builder", "test_repository_column_sets_match_schema.py"),
     "code_context_packs": ("gap", "code"),
     "code_coverage_files": ("builder", "test_repository_column_sets_match_schema.py"),
     "memory_code_links": ("builder", "test_repository_column_sets_match_schema.py"),

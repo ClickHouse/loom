@@ -675,6 +675,7 @@ CODE_INDEX_STEP_ONLY_TABLES: tuple[str, ...] = (
     "loom.code_call_sites_unresolved",
     "loom.code_caller_guards",
     "loom.code_chunks_prefix",
+    "loom.code_commit_cache",
     "loom.code_context_packs",
     "loom.code_coverage_files",
     "loom.code_coverage_watches",

@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
 from server.code.domain.extract.extractor_stamp import STAGES
+from server.code.domain.index.state import NAME_TABLE_KEY
 from server.core.background import gather_or_cancel
 from server.core.errors import caller_text
 from server.llm import customer
@@ -524,10 +525,6 @@ async def heal(
     if started or out.files or out.errors:
         await _record_heal(repo, cfg, head, out, raising=False)
     return out
-
-
-# The state row a repair writes after it rewrites the name table at a fixed commit.
-NAME_TABLE_KEY = "name_table"
 
 
 async def record_name_table(

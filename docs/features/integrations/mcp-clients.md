@@ -230,8 +230,27 @@ codex mcp add loom --url "https://loom.example.com/mcp?toolset=coding" --bearer-
 ```
 
 Codex reads the token from the environment, so export `LOOM_API_KEY` in your shell
-profile. The command also prints the equivalent TOML block, writes `url` and `token` to
-`~/.loom/config.json` for the plugin's hooks, and prints the plugin install commands.
+profile. Codex also cuts each tool's output to the model's default budget, so after
+`codex mcp add` the command appends each of these tables that `config.toml` (under
+`CODEX_HOME`, else `~/.codex`) lacks:
+
+```toml
+[mcp_servers.loom.tools.loom_code_read]
+output_token_limit = 25000
+
+[mcp_servers.loom.tools.loom_code_rename_plan]
+output_token_limit = 25000
+
+[mcp_servers.loom.tools.loom_op]
+output_token_limit = 25000
+```
+
+A table already in the file stays as it is. When the file cannot be parsed, and after a
+`codex mcp add` line it prints instead of running, the command prints the tables to add by
+hand; `--dry-run` lists them. The command also prints the equivalent TOML block with these
+tables, writes `url` and `token` to `~/.loom/config.json` for the plugin's hooks, and prints
+the plugin install commands. The dashboard's token dialog shows the same tables under its
+`codex mcp add` line.
 With the plugin installed, read [codex.md](codex.md#the-server) first: an entry under the
 same name replaces the plugin's. Without the plugin, add the
 [agent instructions](agent-instructions.md) block to `AGENTS.md`; the memory, code and

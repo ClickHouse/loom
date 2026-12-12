@@ -98,8 +98,9 @@ header helper ("returned a reserved header") also needs
 `bearer_token_env_var = "LOOM_API_KEY"`, with `LOOM_API_KEY` exported.
 
 `loom install --client codex --server-url https://loom.example.com --token <JWT>` writes
-such an override with `bearer_token_env_var` and `?toolset=coding`, and writes `url` and
-`token` to `~/.loom/config.json` for the hooks ([mcp-clients.md](mcp-clients.md#codex-without-the-plugin)).
+such an override with `bearer_token_env_var` and `?toolset=coding`, adds the
+`output_token_limit` of the tools whose replies run long, and writes `url` and `token` to
+`~/.loom/config.json` for the hooks ([mcp-clients.md](mcp-clients.md#codex-without-the-plugin)).
 On a terminal it also asks "Keep full session transcripts? [y/N]" and writes the answer as
 `record_sessions`, unless the file already holds one, which a later run keeps without
 asking; `--record-sessions` or `--no-record-sessions` answers it in a script, and with

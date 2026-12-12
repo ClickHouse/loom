@@ -313,6 +313,8 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     tests_flag = c["variant"]
     await repo.get_state(ORG, NS, "k")
     await repo.all_state(ORG, NS)
+    # A per-commit payload's second-level read (CommitCache)
+    await repo.commit_cache_row(ORG, NS, "commit:diagram:v1:k", commit="a" * 40)
     await repo.is_registered_repository(ORG, NS)
     await repo.registered_repository_namespaces(ORG)
     await repo.live_chunks_for_path(ORG, NS, "src/a.py", MODEL, with_embedding=tests_flag)

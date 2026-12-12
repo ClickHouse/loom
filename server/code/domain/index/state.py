@@ -24,6 +24,8 @@ IndexState = dict[str, StateEntry]
 
 # The state key of an entry's bootstrap stage, whose detail is JSON.
 STAGE_KEY = "bootstrap_stage"
+# The state row a repair writes after it rewrites the name table at a fixed commit.
+NAME_TABLE_KEY = "name_table"
 # A file whose compiler-tier document the tier's last delta for it skipped (it failed
 # to parse or convert) keeps the rows of an earlier state: `scip_stale:<tier>:<path>`
 # holds that delta's commit, under the tier that applied it whatever the path's suffix,

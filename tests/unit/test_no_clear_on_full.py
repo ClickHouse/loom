@@ -76,6 +76,7 @@ UNBOUNDED: dict[str, str] = {
     "server/code/app/blame.py::_WIDE_LOCKS": _FOLLOW_UP_KEYED,
     "server/code/app/common.py::_ASK_CACHE_COUNTERS": _CODE_KEYED,
     "server/code/app/common.py::_TRACE_TASKS": _IN_FLIGHT,
+    "server/code/app/commit_cache.py::_RUNNING": _IN_FLIGHT,
     "server/code/app/coverage.py::_control_cache": _FOLLOW_UP_KEYED,
     "server/code/app/index/bootstrap.py::_CHMOD_FAILED": _PER_MIRROR,
     "server/code/app/index/bootstrap.py::_MIRROR_JOBS": _PER_MIRROR,

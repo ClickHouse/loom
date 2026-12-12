@@ -290,7 +290,7 @@ The code plane: ingest, indexes, search, ask, review.
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_CODE_INTEL_ENABLED` | `bool` | `True` |  | Master kill switch, checked at the top of every code.* handler but the retirement (code.repo.remove), which only deletes. |
-| `LOOM_CODE_MAP_RENDER_ATTEMPTS` | `int` | `3` |  | Maximum render attempts for code.map and orientation context packs when the indexed head advances; at least 1. Exhaustion returns a retryable overload. |
+| `LOOM_CODE_MAP_RENDER_ATTEMPTS` | `int` | `3` |  | Attempts of a head-stable build (code.map, orientation context packs) when the indexed head advances during it; at least 1. Exhaustion returns a retryable overload. |
 | `LOOM_CODE_TEST_GATE_RUN_TEMPLATES` | `str` | `''` |  | code.test_gate run recipes (LOOM_CODE_TEST_GATE_RUN_TEMPLATES): JSON list of {"pattern": <regex over the repo-relative test path>, "run": <template>}, tried before the built-ins. Templates may use {path} {dir} {stem} {name} {parent}. A path no recipe matches is reported run_unknown, never guessed. |
 | `LOOM_CODE_TEST_NEIGHBOR_ROWS` | `int` | `200` |  | Maximum neighboring test files examined for links to changed definitions. Between 1 and 4294967295; larger values consider more files before ranking. |
 | `LOOM_CODE_ASK_TOKEN_BUDGET` | `int` | `0` |  | Retrieval context (tokens) code.ask hands to synthesis when the caller passes no token_budget; 0 means unlimited. |
@@ -718,7 +718,7 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_SEARCH_PLACES_QUERY_MAX_WORDS` | `int` | `32` |  | Maximum distinct query words used to select matching lines in search places. |
 | `LOOM_CODE_SEARCH_MEMO_ENABLED` | `bool` | `True` |  | Memoise served code.search responses per (org, namespace, request shape) in loom.code_search_memo and replay within the TTL (route "+memo"); `fresh=true` bypasses it. |
 | `LOOM_CODE_SEARCH_MEMO_TTL_S` | `int` | `1800` |  | Seconds a memoised response, and a cursor's stored pool, stay replayable. |
-| `LOOM_CODE_SEARCH_MEMO_MAX_PAYLOAD_BYTES` | `int` | `200000` |  | Max bytes of a response the memo stores; a larger one is not memoised. 0 = no cap. |
+| `LOOM_CODE_SEARCH_MEMO_MAX_PAYLOAD_BYTES` | `int` | `200000` |  | Max bytes of a response the memo stores, and of a per-commit payload loom.code_commit_cache stores; a larger one is not stored there (a per-commit payload stays in the process cache). 0 = no cap. |
 | `LOOM_CODE_CORPUS_STATS_TTL_S` | `int` | `300` |  | Seconds the BM25 corpus statistics (term df, chunk count, mean length) are cached per process; 0 = no cache. Bounded by `code_corpus_stats_max_terms`, least recently read out. |
 | `LOOM_CODE_CORPUS_STATS_MAX_TERMS` | `int` | `50000` |  | Max terms whose df the per-process cache holds, at least 1; the least recently read goes first. |
 | `LOOM_CODE_SEARCH_CURSOR_ENABLED` | `bool` | `True` |  | A computed code.search / code.grep stores its ranked pool (no bodies) in loom.code_search_memo and issues `next_cursor`; the next page is a point read. The pool size is `code_search_cursor_pool`. |

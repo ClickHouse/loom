@@ -1,0 +1,91 @@
+"""The coding-agent client registry (`server/code/domain/clients.py`): the ids a code call
+is attributed to, the six clients with a code hook, and the docs table built from them."""
+
+from __future__ import annotations
+
+import re
+
+from server.code.domain import clients
+from server.observability import invocation
+
+
+def test_the_client_ids_are_fixed_in_order():
+    assert clients.CLIENT_IDS == (
+        "claude-code",
+        "codex",
+        "cursor",
+        "copilot",
+        "gemini",
+        "opencode",
+        "mcp",
+        "sdk",
+        "dashboard",
+        "unknown",
+    )
+    assert len(set(clients.CLIENT_IDS)) == len(clients.CLIENT_IDS)
+    assert all(re.fullmatch(clients.ID_RE, c) for c in clients.CLIENT_IDS)
+    assert tuple(clients.CLIENT_LABELS) == clients.CLIENT_IDS
+    assert set(clients.REPORT_CLIENTS) == set(clients.CLIENT_IDS) - {"dashboard"}
+
+
+def test_the_hook_clients_are_the_first_six_ids():
+    assert tuple(clients.HOOK_CLIENTS) == clients.CLIENT_IDS[:6]
+    for cid, client in clients.HOOK_CLIENTS.items():
+        assert client.id == cid
+        assert client.label == clients.CLIENT_LABELS[cid]
+        assert client.judged_tools, cid
+        assert client.mcp_attributed in {"session", "client", "none"}
+    assert not clients.HOOK_CLIENTS["claude-code"].experimental
+    assert not clients.HOOK_CLIENTS["codex"].experimental
+    assert all(clients.HOOK_CLIENTS[c].experimental for c in clients.CLIENT_IDS[2:6])
+
+
+def test_only_the_verified_clients_claim_a_refusal_reaches_the_model():
+    verified = {c.id for c in clients.HOOK_CLIENTS.values() if c.refusal_verified}
+    assert verified == {"claude-code", "codex"}
+    followed = {c.id for c in clients.HOOK_CLIENTS.values() if c.tool_follow_verified}
+    assert followed == {"claude-code"}
+
+
+def test_the_checked_versions():
+    assert {c.id: c.checked_versions for c in clients.HOOK_CLIENTS.values()} == {
+        "claude-code": (),
+        "codex": ("0.177.3",),
+        "cursor": ("3.32.10",),
+        "copilot": ("1.0.125",),
+        "gemini": ("0.73.0",),
+        "opencode": ("2.5.1",),
+    }
+
+
+def test_the_id_rule_is_the_declared_value_rule():
+    assert clients.ID_RE == "^" + invocation._ID.pattern + "$"
+
+
+def test_the_plugin_clients_get_their_hook_from_the_plugin():
+    assert clients.PLUGIN_HOOK_CLIENTS == {"claude-code", "codex"}
+    assert "Loom plugin" in clients.HOOK_CLIENTS["codex"].install_hint
+    assert clients.HOOK_CLIENTS["cursor"].install_hint == "loom install --client cursor"
+
+
+def test_the_client_table_has_one_aligned_row_per_hook_client():
+    text = clients.render_client_table()
+    rows = text.splitlines()
+    assert len(rows) == 2 + len(clients.HOOK_CLIENTS)
+    assert rows[0].startswith("| Client ") and "| Versions checked |" in rows[0]
+    assert re.fullmatch(r"\|( -+ \|)+", rows[1])
+    assert len({len(row) for row in rows}) == 1, "every row is padded to the same width"
+    cells = [[c.strip() for c in row.strip("|").split("|")] for row in rows[2:]]
+    assert [c[0] for c in cells] == [c.label for c in clients.HOOK_CLIENTS.values()]
+    by_label = {c[0]: c for c in cells}
+    assert by_label["Claude Code"] == [
+        "Claude Code",
+        "yes",
+        "`Read`, `Grep`, `Bash`",
+        "—",
+        "client and session",
+        "—",
+    ]
+    assert by_label["Cursor (Grok Build)"][1:4] == ["experimental", "`Shell`, `Grep`", "`Read`"]
+    assert by_label["Codex"][5] == "0.177.3"
+    assert text == clients.render_client_table(), "the render is deterministic"
