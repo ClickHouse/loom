@@ -12,6 +12,5 @@
   "inherited_before_ms": 1765000000000,
   "no_recall": { "turn": "", "at_ms": 0 },
   "carried": "",
-  "durable_fail": false,
   "closes": []
 }

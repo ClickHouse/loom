@@ -76,17 +76,21 @@ const AUTO_MEMORY = {
   "claude-code": " Claude Code auto memory is not paused.",
   codex: " Codex memories are not paused.",
 };
+// Whether T-OFF says the agent's Loom tools are held: Claude Code runs the tool
+// hold, Codex only once the person trusts it, and the generic wiring has none.
+const TOOLS_HELD = {
+  "claude-code": " Nothing more from this session is kept, recall is paused and Loom tools are held.",
+  codex:
+    " Nothing more from this session is kept and recall is paused; Loom tools are held once Codex trusts the plugin's loom-tool-hold hook (/hooks).",
+};
+const TOOLS_NOT_HELD =
+  " Nothing more from this session is kept and recall is paused. The agent can still call Loom tools on this host; ask it not to.";
 
 /** T-OFF: what an off switch stops, what it does not, and how to resume. */
 function offText(ctx) {
   const enc = encodeURIComponent;
   const ns = ctx.namespace || "";
-  const parts = [
-    "Loom: off the record from this prompt on.",
-    ctx.holdsMcp
-      ? " Nothing more from this session is kept, recall is paused and Loom tools are held."
-      : " Nothing more from this session is kept and recall is paused. The agent can still call Loom tools on this host; ask it not to.",
-  ];
+  const parts = ["Loom: off the record from this prompt on.", TOOLS_HELD[ctx.client] ?? TOOLS_NOT_HELD];
   if (ctx.priorPrompt && ctx.serverUrl) {
     const runs = `${ctx.serverUrl}/runs?run=${enc(ctx.runId || "")}`;
     parts.push(
@@ -149,8 +153,8 @@ const AGENT_LINES = {
 };
 
 /** The person's line for a switch's `outcome` (a T- id). `ctx`: {client,
- *  holdsMcp, serverUrl, namespace, sessionId, runId, priorPrompt, recording,
- *  shared, durableFail} for T-OFF, `typed` for T-REFUSE, `state` for T-HELP. */
+ *  serverUrl, namespace, sessionId, runId, priorPrompt, recording, shared,
+ *  durableFail} for T-OFF, `typed` for T-REFUSE, `state` for T-HELP. */
 export function confirmationText(outcome, ctx = {}) {
   return TEXTS[outcome]?.(ctx) ?? "";
 }
@@ -526,13 +530,6 @@ export function noRecallNow(payload, view, event) {
   return Boolean(nr) && nr.turn !== "next";
 }
 
-/** Whether the tool hold can deny the agent's Loom tools on `client`'s host:
- *  Claude Code and Codex run a PreToolUse hook for an MCP tool and honour its
- *  deny (tests/e2e/agent-session.mjs --switch); the generic wiring has none. */
-export function holdsMcp(client) {
-  return client === "claude-code" || client === "codex";
-}
-
 /** Whether `client`'s wiring applies a switch: Claude Code's launcher, and the
  *  Codex and generic prompt hook. Cline runs none of them. */
 export function appliesSwitches(client) {
@@ -612,7 +609,6 @@ export function applyPromptSwitch(
       const done = write((rec) => ({
         off: false,
         ever_off: true,
-        durable_fail: false,
         spans,
         closes: keepCloses([...(rec?.closes ?? []), [now, restKey(sw.rest)]], spans),
         no_recall: CLEARED,
@@ -634,7 +630,6 @@ export function applyPromptSwitch(
       : "on the record";
   const ctx = {
     client,
-    holdsMcp: holdsMcp(client),
     durableFail,
     typed: sw.typed,
     state,

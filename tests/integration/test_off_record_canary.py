@@ -27,7 +27,7 @@ from typing import Any
 import httpx
 import pytest
 
-from tests.integration._eventually import wait_until
+from tests.integration._eventually import eventually, wait_until
 from tests.integration._resources import ch_client_from_env, ch_target, unique_org
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -137,9 +137,19 @@ async def leg(request: pytest.FixtureRequest, control_plane_url: str, tmp_path_f
     # has too; then the extraction queue it filled is replayed and empty.
     ch = ch_client_from_env()
     try:
-        wait_until(lambda: _in_conversations(ch, org, on_b), max_wait=60, interval=1)
+        await eventually(
+            lambda: asyncio.to_thread(_in_conversations, ch, org, on_b),
+            max_wait=60,
+            interval=1,
+            description=f"{plugin}: ON_B is recorded",
+        )
         await _replay_queue(org, namespace)
-        wait_until(lambda: _count(ch, _QUEUED, org=org) == 0, max_wait=60, interval=1)
+        await eventually(
+            lambda: asyncio.to_thread(lambda: _count(ch, _QUEUED, org=org) == 0),
+            max_wait=60,
+            interval=1,
+            description=f"{plugin}: the extraction queue is drained",
+        )
     finally:
         ch.close()
     return Leg(plugin, org, namespace, on_a, off, on_b, json.loads(report.read_text()))

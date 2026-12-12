@@ -1823,7 +1823,7 @@ function onlyMarks(loom) {
   }
 }
 
-const offText = confirmationText("T-OFF", { client: "claude-code", holdsMcp: true });
+const offText = confirmationText("T-OFF", { client: "claude-code" });
 
 test("switch-only prompt is blocked with the confirmation; with no record, it writes a readable one and says the tools are held", async () => {
   const box = sandbox();

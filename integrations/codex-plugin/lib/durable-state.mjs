@@ -46,7 +46,7 @@ const isPairs = (v, second) =>
 function isSessionRecord(v) {
   if (!v || typeof v !== "object" || Array.isArray(v) || v.v !== 1) return false;
   const strings = ["session", "lineage", "parent", "client", "transcript", "carried"];
-  const flags = ["off", "ever_off", "durable_fail"];
+  const flags = ["off", "ever_off"];
   return (
     strings.every((k) => typeof v[k] === "string") &&
     flags.every((k) => typeof v[k] === "boolean") &&

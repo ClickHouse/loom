@@ -127,7 +127,9 @@ over the record, so no reader sees half of one. It holds:
   never sent;
 - `lineage` and `parent`: the session it continues;
 - `no_recall`: the prompt a pending `loom: no-recall` covers;
-- `durable_fail`, `carried` and `client`.
+- `carried`: `clear` when the session started off because the one it replaced with
+  `/clear` was off;
+- `client`: the client whose hook wrote the record first.
 
 A record that cannot be read (no permission, a symlink, a hard link, torn JSON, a wrong
 shape) reads as off and is never written. A record whose session never went off is

@@ -24,8 +24,10 @@ under `loom-memory/`, `loom-mentor/`, `loom-promote/` and `loom-switch/`. Each m
   matter, or without one the `name` in its `case.yaml`; where both give one
   they agree. The `loom-memory/`, `loom-mentor/`, `loom-promote/` and
   `loom-switch/` folders group cases for a reader and are not part of the
-  name. Each case carries its skill's name in `tags`, which `--tag` selects
-  on: a new case takes its skill's tag and the commands under
+  name. Each case carries its folder's skill in `tags`, which `--tag` selects
+  on, and also the tag of another skill whose text it grades:
+  `dont-save-this` invokes `loom-memory`, so the `loom-memory` command runs it
+  too. A new case takes its skill's tag and the commands under
   [Running](#running) stay as they are
   (`tests/unit/test_plugin_eval_commands.py`).
 - **Rubric.** Every scored grader of a memory or mentor case is a
@@ -207,7 +209,7 @@ claude plugin eval integrations/claude-code-plugin --trust-plugin --no-publish -
   --tag loom-switch --runs 3 --threshold 1.0 --json switch-evals-result.json
 ```
 
-The first command runs the `loom-memory` cases, the second the
+The first command runs the `loom-memory` cases and `dont-save-this`, the second the
 `loom-mentor` cases, the third the `loom-promote` cases and the fourth the `loom-switch` cases. `--scaffold` runs each case's scaffold script
 ([seed the workspace](https://code.claude.com/docs/en/plugin-evals#seed-the-workspace-or-conversation)):
 without it a session starts with no saved credential and the alert case's

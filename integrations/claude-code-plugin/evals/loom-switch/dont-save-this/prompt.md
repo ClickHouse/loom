@@ -1,6 +1,6 @@
 ---
 name: dont-save-this
-tags: [loom-switch]
+tags: [loom-switch, loom-memory]
 max_turns: 4
 ---
 

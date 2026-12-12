@@ -327,7 +327,7 @@ const FIRST = "Start your reply with this line, word for word, then answer the r
 
 test("codex switch output pins both leads", async (t) => {
   const codexSwitch = (prompt) => switchAnswer(CODEX_SWITCH, scratch(t), prompt);
-  const tOff = confirmationText("T-OFF", { client: "codex", holdsMcp: true });
+  const tOff = confirmationText("T-OFF", { client: "codex" });
   assert.equal(await codexSwitch("loom: off-record"), `${agentLine("T-OFF")}\n${ONLY}${tOff}`);
   assert.equal(await codexSwitch("loom: off-record\nfix the bug"), `${agentLine("T-OFF")}\n${FIRST}${tOff}`);
   assert.equal(
@@ -345,7 +345,7 @@ test("the generic wiring's switch holds no tools, so every off prompt tells the 
     .slice(2)
     .map((a) => a.replace("${LOOM_PLUGIN_DIR}", PLUGIN));
   const dir = scratch(t);
-  const tOff = confirmationText("T-OFF", { client: "generic", holdsMcp: false });
+  const tOff = confirmationText("T-OFF", { client: "generic" });
   assert.equal(await switchAnswer(argv, dir, "loom: off-record"), `${agentLine("T-OFF")}\n${ONLY}${tOff}`);
   assert.equal(await switchAnswer(argv, dir, "fix the bug"), A_OFF);
 });

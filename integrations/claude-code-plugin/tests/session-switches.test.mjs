@@ -15,7 +15,6 @@ import {
   agentLine,
   applyPromptSwitch,
   confirmationText,
-  holdsMcp,
   isSwitchRow,
   keptObjs,
   keptTurns,
@@ -206,24 +205,25 @@ test("off confirmation text", () => {
     " Nothing more from this session is kept and recall is paused. The agent can still call Loom tools on this host; ask it not to.";
   const ctx = { serverUrl: URL0, namespace: "dev", sessionId: "s 1", runId: "r1", priorPrompt: true };
   assert.equal(
-    confirmationText("T-OFF", { client: "claude-code", holdsMcp: true }),
+    confirmationText("T-OFF", { client: "claude-code" }),
     `${head}${held} Claude Code auto memory is not paused.${TAIL}`,
   );
+  // Codex runs the tool hold only once the person trusts it.
   assert.equal(
-    confirmationText("T-OFF", { client: "codex", holdsMcp: true }),
-    `${head}${held} Codex memories are not paused.${TAIL}`,
+    confirmationText("T-OFF", { client: "codex" }),
+    `${head} Nothing more from this session is kept and recall is paused; Loom tools are held once Codex trusts the plugin's loom-tool-hold hook (/hooks). Codex memories are not paused.${TAIL}`,
   );
-  assert.equal(confirmationText("T-OFF", { client: "generic", holdsMcp: false }), `${head}${notHeld}${TAIL}`);
+  assert.equal(confirmationText("T-OFF", { client: "generic" }), `${head}${notHeld}${TAIL}`);
   assert.equal(
-    confirmationText("T-OFF", { client: "claude-code", holdsMcp: true, ...ctx, recording: true }),
+    confirmationText("T-OFF", { client: "claude-code", ...ctx, recording: true }),
     `${head}${held} Earlier turns are already saved: ${URL0}/conversations?namespace=dev&thread=s%201 (memories: ${URL0}/runs?run=r1). Claude Code auto memory is not paused.${TAIL}`,
   );
   assert.equal(
-    confirmationText("T-OFF", { client: "claude-code", holdsMcp: true, ...ctx, recording: false, shared: true }),
+    confirmationText("T-OFF", { client: "claude-code", ...ctx, recording: false, shared: true }),
     `${head}${held} What Loom kept before this prompt: ${URL0}/runs?run=r1. Record conversations is already off in dev; memory capture stops too. Claude Code auto memory is not paused. Other terminals are not affected. Teammates in dev see that this session went off the record. \`loom: on-record\` resumes.`,
   );
   assert.equal(
-    confirmationText("T-OFF", { client: "claude-code", holdsMcp: true, durableFail: true }),
+    confirmationText("T-OFF", { client: "claude-code", durableFail: true }),
     `${head}${held} Claude Code auto memory is not paused. Other terminals are not affected. Loom could not record this durably; it stays off until this session ends or the temp directory is cleared. \`loom: on-record\` resumes.`,
   );
   assert.equal(
@@ -297,8 +297,7 @@ test("off-record writes an open span; a second off keeps one span; on-record clo
 });
 
 test("every prompt of an off session tells the agent, but under Claude Code, whose hold surely runs", (t) => {
-  // Claude Code and Codex run the hold before a Loom tool; the generic wiring has none.
-  assert.deepEqual(["claude-code", "codex", "generic", ""].map(holdsMcp), [true, true, false, false]);
+  // The generic wiring has no tool hold.
   const b = box(t);
   b.apply("loom: off-record", { client: "generic" });
   assert.equal(b.apply("fix it", { client: "generic" }).agent, A_OFF);

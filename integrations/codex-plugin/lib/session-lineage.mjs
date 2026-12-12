@@ -48,7 +48,6 @@ export function newRecord(payload, now, client) {
     inherited_before_ms: 0,
     no_recall: { turn: "", at_ms: 0 },
     carried: "",
-    durable_fail: false,
     closes: [],
   };
 }
@@ -100,8 +99,8 @@ function offholdSpans(file) {
  * What every hook reads of a session; never throws:
  * {session, lineage, off, everOff, spans, inheritedBeforeMs, noRecall,
  *  unreadable, durableFail, carried, closes}. An unreadable record reads
- * off; an offhold file reads off with its spans merged in, whatever the
- * record says, and one torn or emptied holds the whole session off.
+ * off; an offhold file reads off (`durableFail`) with its spans merged in,
+ * whatever the record says, and one torn or emptied holds the whole session off.
  * `noRecall` is null when no `loom: no-recall` is pending.
  */
 export function sessionView(sessionId, { env = process.env, tmp = os.tmpdir() } = {}) {
@@ -118,7 +117,7 @@ export function sessionView(sessionId, { env = process.env, tmp = os.tmpdir() } 
     inheritedBeforeMs: rec?.inherited_before_ms ?? 0,
     noRecall: rec?.no_recall.at_ms ? { ...rec.no_recall } : null,
     unreadable,
-    durableFail: Boolean(rec?.durable_fail),
+    durableFail: false,
     carried: rec?.carried ?? "",
     closes: rec?.closes ?? [],
   };
