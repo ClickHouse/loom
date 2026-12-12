@@ -126,7 +126,7 @@ gui_check() {
           ? require("child_process").execFileSync("/usr/bin/plutil", ["-convert", "json", "-o", "-", file])
           : fs.readFileSync(file, "utf8");
         const doc = JSON.parse(text);
-        return doc && typeof doc === "object" ? doc : {};
+        return doc && typeof doc === "object" && !Array.isArray(doc) ? doc : {};
       } catch {
         return {};
       }

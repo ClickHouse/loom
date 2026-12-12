@@ -18,7 +18,6 @@ plugin's own launcher, the Node each client's hooks get.
 from __future__ import annotations
 
 import argparse
-import getpass
 import itertools
 import json
 import os
@@ -229,7 +228,7 @@ def token_shadow_check(token: str, source: str, home: Path, env: dict[str, str])
             "MCP headers, and Claude Code applies settings.json `env` to both — so a "
             "process started with the stale one is rejected while this run passes. Fix: "
             "remove the stale copy (`grep -l LOOM_API_KEY ~/.zshenv ~/.zshrc ~/.bashrc "
-            "~/.claude/settings.json`), or paste the current token there too.",
+            f"{settings_label}`), or paste the current token there too.",
         )
     ]
 
@@ -958,7 +957,7 @@ _CLAUDE_MDM_DIRS = {"darwin": Path("/Library/Managed Preferences")}
 _CLAUDE_MDM_PROFILE = "com.anthropic.claudecode.plist"
 _CLAUDE_CONTROL_KEYS = {"managedSourcesBehavior", "wslInheritsWindowsSettings"}
 
-Settings = list[tuple[str, dict[str, Any]]]
+AdminSource = list[tuple[str, dict[str, Any]]]
 
 
 def claude_dir(home: Path, env: Mapping[str, str] | None = None) -> Path:
@@ -997,8 +996,8 @@ def _claude_start_dir(home: Path, env: Mapping[str, str]) -> Path:
     here = Path(env.get("PWD") or os.getcwd()).resolve()
     session = env.get("CLAUDE_CODE_SESSION_ID", "")
     if re.fullmatch(r"[\w-]+", session):
-        projects = claude_dir(home, env) / "projects"
-        for transcript in projects.glob(f"*/{session}.jsonl"):
+        transcript = next((claude_dir(home, env) / "projects").glob(f"*/{session}.jsonl"), None)
+        if transcript is not None:
             candidates = itertools.chain((here, *here.parents), _transcript_cwds(transcript))
             folder = transcript.parent.name
             return next((d for d in candidates if _claude_project_folder(d) == folder), here)
@@ -1043,7 +1042,7 @@ def _claude_settings_docs(
     return docs + [(label, doc, True) for label, doc in managed]
 
 
-def _claude_admin_sources(claude: Path) -> list[Settings]:
+def _claude_admin_sources(claude: Path) -> list[AdminSource]:
     """Claude Code's admin sources, highest first, each its documents in the
     order they apply: the server-managed settings it caches in
     remote-settings.json; the machine's then the user's configuration profile
@@ -1055,7 +1054,10 @@ def _claude_admin_sources(claude: Path) -> list[Settings]:
     profiles: list[Path] = []
     mdm = _CLAUDE_MDM_DIRS.get(sys.platform)
     if mdm is not None:
-        profiles = [mdm / _CLAUDE_MDM_PROFILE, mdm / getpass.getuser() / _CLAUDE_MDM_PROFILE]
+        import pwd  # only where configuration profiles exist: macOS
+
+        user = pwd.getpwuid(os.getuid()).pw_name
+        profiles = [mdm / _CLAUDE_MDM_PROFILE, mdm / user / _CLAUDE_MDM_PROFILE]
     hklm = _windows_policy("HKLM")
     files: list[Path] = []
     managed = _CLAUDE_MANAGED_DIRS.get(sys.platform)
@@ -1070,20 +1072,20 @@ def _claude_admin_sources(claude: Path) -> list[Settings]:
     ]
 
 
-def _claude_managed_docs(claude: Path) -> Settings:
+def _claude_managed_docs(claude: Path) -> AdminSource:
     """The managed settings Claude Code applies, lowest first, which override
     every other file and only whoever manages the machine can change. The
     highest admin source that sets any key decides how they combine: by
     default only the highest one that sets a policy key applies; with
     `managedSourcesBehavior: "merge"` every admin source does, a higher one
-    winning per key. The user-writable HKCU policy applies only when no admin
-    source sets a policy key."""
+    winning per key. The HKCU policy applies only when no admin source sets
+    a policy key."""
     sources = [docs for docs in _claude_admin_sources(claude) if any(d for _, d in docs)]
     with_policy = [docs for docs in sources if any(set(d) - _CLAUDE_CONTROL_KEYS for _, d in docs)]
     if not with_policy:
         hkcu = _windows_policy("HKCU")
         return [hkcu] if hkcu else []
-    behavior = [d["managedSourcesBehavior"] for _, d in sources[0] if "managedSourcesBehavior" in d]
+    behavior = [b for _, d in sources[0] if (b := d.get("managedSourcesBehavior")) is not None]
     if behavior and behavior[-1] == "merge":
         return [doc for docs in reversed(with_policy) for doc in docs]
     return with_policy[0]
@@ -1327,6 +1329,8 @@ def _claude_node_check(
     # gets the user's PATH, a Linux desktop session its profile's.
     if not DARWIN:
         return (name, PASS, line)
+    # A PATH in the settings reaches both runs, so this branch means none set
+    # it: the user's settings.json is the place.
     gui_code, _ = _path_node({"HOME": str(home), "PATH": GUI_PATH, **settings})
     if gui_code != 0:
         return (
@@ -1334,8 +1338,9 @@ def _claude_node_check(
             WARN,
             f"{line}, but only with this shell's environment: Claude Code started from "
             "the Dock or a desktop launcher finds no Node.js 18+ as `node`. Fix: set PATH "
-            "in the `env` block of ~/.claude/settings.json to the whole search path with "
-            'that directory first, such as "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin".',
+            f"in the `env` block of {_claude_config_file(home, env, 'settings.json')[1]} to "
+            "the whole search path with that directory first, such as "
+            '"/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin".',
         )
     return (name, PASS, line)
 

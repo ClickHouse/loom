@@ -6,10 +6,10 @@ from __future__ import annotations
 
 import argparse
 import base64
-import getpass
 import json
 import os
 import plistlib
+import pwd
 import re
 import shutil
 import sys
@@ -553,7 +553,9 @@ def test_the_start_dir_and_the_managed_settings_decide(
     assert grade() == "PASS"  # a profile with only control keys is not a source
     mdm.write_bytes(plistlib.dumps(off))
     assert grade() == "WARN"  # the profile outranks the files
-    user_mdm = tmp_path / "mdm" / getpass.getuser() / "com.anthropic.claudecode.plist"
+    user_mdm = (
+        tmp_path / "mdm" / pwd.getpwuid(os.getuid()).pw_name / "com.anthropic.claudecode.plist"
+    )
     user_mdm.parent.mkdir()
     user_mdm.write_bytes(plistlib.dumps(on))
     assert grade() == "PASS"  # the user's profile wins over the machine's

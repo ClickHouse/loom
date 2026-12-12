@@ -22,6 +22,7 @@ def _no_plugin_home(tmp_path_factory, monkeypatch: pytest.MonkeyPatch):
 
     home = tmp_path_factory.mktemp("home")
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     return home
 
 
