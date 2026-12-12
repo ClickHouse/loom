@@ -368,14 +368,14 @@ class ConversationListOutput(BaseModel):
 
 
 class ConversationSearchInput(BaseModel):
-    """Find recorded user and assistant turns by their words (BM25 over the whole turn), by
-    an exact phrase, or by meaning (embedding similarity), each hit with a ref to read
-    around it.
+    """Find recorded user and assistant turns by words, phrase or meaning.
 
-    `hybrid` fuses the words and meaning rankings by reciprocal rank. A turn several agents
-    logged is one hit. No hit returns text that reads as high: the page checks each turn
-    whole. In a namespace that is not the caller's own and does not record conversations,
-    only the caller's own sessions are searched."""
+    Turns rank by their words (BM25 over the whole turn), by an exact phrase, or by meaning
+    (embedding similarity), each hit with a ref to read around it. `hybrid` fuses the words
+    and meaning rankings by reciprocal rank. A turn several agents logged is one hit. No hit
+    returns text that reads as high: the page checks each turn whole. In a namespace that is
+    not the caller's own and does not record conversations, only the caller's own sessions
+    are searched."""
 
     org: str
     namespace: str
@@ -390,9 +390,11 @@ class ConversationSearchInput(BaseModel):
     # relevance (needs a query) or recent (newest first). Unset: relevance with a query,
     # recent without.
     order: Literal["relevance", "recent"] | None = None
-    # ISO date or time, UTC when no offset is given. `since` is inclusive from that instant
-    # (a bare date: its 00:00); `until` is inclusive (a bare date: through that day's end).
+    # Keep turns written at or after this ISO date or time (UTC when no offset is given; a
+    # bare date: its 00:00).
     since: datetime | None = None
+    # Keep turns written at or before this ISO date or time (UTC when no offset is given; a
+    # bare date: through that day's end).
     until: datetime | None = None
     # Only the sessions the caller wrote, in every namespace searched.
     mine: bool = False

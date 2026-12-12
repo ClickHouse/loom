@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
 
 from server.core import bm25
+from server.knowledge.app import bm25 as bm25_app
 from server.knowledge.store import session_lexical as S
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 from tests.unit.session_reach_fakes import everyone
@@ -125,3 +127,83 @@ async def test_turn_numbers_count_deleted_turns_and_serve_live_ones() -> None:
         ("m1", 1, "first"),
         ("m4", 3, "last"),
     ]
+
+
+async def test_turn_numbers_name_the_writers_of_each_turn() -> None:
+    ch = _SqlClient("VALUES ('o','n','a','c','m0','user','first','u',false)")
+    ch.setup.append(
+        "INSERT INTO loom.conversations (org,namespace,agent,thread_id,msg_id,role,content,"
+        "user_id,writer) VALUES ('o','n','a','c','m1','user','text a','u','wa'),"
+        "('o','n','b','c','m1','user','text b','u','wb'),"
+        "('o','n','c','c','m1','user','text b','u','wc')"
+    )
+    rows = await S.conversation_turn_numbers("o", [("n", "c", "m1")], ch=ch)
+    # a msg_id two writers gave different turns returns each turn with its own writers
+    assert sorted((r["n"], r["turn_text"], sorted(r["writers"])) for r in rows) == [
+        (2, "text a", ["wa"]),
+        (3, "text b", ["wb", "wc"]),
+    ]
+
+
+class _Recording:
+    """A client that keeps each statement, its parameters and settings, and returns no
+    rows."""
+
+    def __init__(self) -> None:
+        self.reads: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None, settings: Any = None
+    ) -> list[Any]:
+        self.reads.append((sql, dict(params or {}), dict(settings or {})))
+        return []
+
+
+def _plan(setup: list[str], sql: str, params: dict[str, Any], settings: dict[str, Any]) -> str:
+    """`EXPLAIN indexes = 1` of `sql` over the `setup` rows (an empty table reads nothing,
+    so its plan names no index)."""
+    tail = "".join(f", {k}={v}" for k, v in settings.items())
+    rows = run(setup, f"EXPLAIN indexes = 1 {sql} SETTINGS max_threads=2{tail}", params)
+    return "\n".join(r["explain"] for r in rows)
+
+
+async def test_the_words_ranking_reads_the_text_index() -> None:
+    ch = _Recording()
+    f = S.TurnFilter(
+        org="o",
+        namespaces=["n"],
+        reach=everyone("n"),
+        narrow="any",
+        narrow_tokens=["econnreset"],
+        phrase_tokens=["connection", "reset"],
+        phrase_re=r"\bconnection\s+reset\b",
+    )
+    scoring = S.Scoring(tokens=["econnreset"], idfs=[1.0], avgdl=10.0)
+    await S.rank_conversations(f, scoring, window=10, order="relevance", ch=ch)
+    [(sql, params, settings)] = ch.reads
+    turn = _SqlClient("VALUES ('o','n','a','c','m','user','connection reset: econnreset','u',true)")
+    plan = _plan(turn.setup, sql, params, settings)
+    # the predicates spell the index's expression, so the skip index takes part
+    assert "Name: content_text" in plan, plan
+
+
+async def test_the_statistics_read_narrows_by_the_sort_key_to_the_term() -> None:
+    bm25_app.reset_cache()
+    ch = _Recording()
+    await bm25_app.session_stats(
+        ch,
+        org="o",
+        namespaces=["n"],
+        corpora=("conversation",),
+        floor_months={"n": 202601},
+        tokens=["econnreset"],
+    )
+    [(sql, params, settings)] = ch.reads
+    row = (
+        "INSERT INTO loom.session_term_freq SELECT 'o', 'n', 'conversation', "
+        "cityHash64('econnreset'), 202611, uniqCombined64State(12)(('n', 'c', 'm')), 1, 10"
+    )
+    plan = _plan([ddl("session_term_freq"), row], sql, params, settings)
+    primary = plan.split("PrimaryKey", 1)[1].split("Condition:", 1)[0]
+    keys = re.findall(r"^[\s│]+(\w+)$", primary.split("Keys:", 1)[1], re.M)
+    assert keys[:4] == ["org", "namespace", "corpus", "term_hash"], plan

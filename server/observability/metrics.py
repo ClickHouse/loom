@@ -1026,6 +1026,7 @@ def record_session_hits(counts: Mapping[tuple[str, str], int]) -> None:
         pass
 
 
+@public_only
 def record_enumeration_shaped() -> None:
     """Count one enumeration-shaped memory.search query."""
     if _enumeration_shaped is None:

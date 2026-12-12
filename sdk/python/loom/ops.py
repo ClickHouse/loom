@@ -11086,7 +11086,7 @@ class ConversationSavedStatusOutput(TypedDict, total=False):
 
 
 class ConversationSearchInput(TypedDict, total=False):
-    "Find recorded user and assistant turns by their words (BM25 over the whole turn), by"
+    "Find recorded user and assistant turns by words, phrase or meaning."
 
     org: Required[str]
     namespace: Required[str]
@@ -11108,7 +11108,7 @@ class ConversationSearchInput(TypedDict, total=False):
 
 
 class ConversationSearchBody(TypedDict, total=False):
-    "Find recorded user and assistant turns by their words (BM25 over the whole turn), by"
+    "Find recorded user and assistant turns by words, phrase or meaning."
 
     org: NotRequired[str]
     namespace: NotRequired[str]

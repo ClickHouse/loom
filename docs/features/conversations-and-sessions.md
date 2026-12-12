@@ -201,8 +201,9 @@ never searched. It fans out over the caller's namespaces by default
   ranking answers alone and `degraded` names it.
 - **An exact phrase.** `phrase` (up to 200 characters) keeps only the turns that hold it,
   case-insensitive, its words in order with any whitespace between them, and word-bounded,
-  so `reset` does not match `preset`. It applies in every mode; with `query` the phrase
-  narrows and the query ranks.
+  so `reset` does not match `preset`. It applies in every mode. With `query`, the
+  query's words narrow the turns holding the phrase as above and rank them; in
+  `semantic` mode only the phrase narrows.
 - **A time window.** `since` and `until` take an ISO date or time, UTC when no offset is
   given; a bare `until` date reads through that day's end. With no `query`, the turns
   are listed newest first (`order="recent"`, the default without a query).

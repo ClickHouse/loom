@@ -1118,7 +1118,7 @@ module ClickHouse
         end
 
         # `conversation.search` (viewer, read-only, experimental).
-        # Find recorded user and assistant turns by their words (BM25 over the whole turn), by
+        # Find recorded user and assistant turns by words, phrase or meaning.
         # Required: org, namespace, agent.
         def search(body = nil, request_options: nil, **fields)
           call_op("conversation.search", body, fields, request_options)

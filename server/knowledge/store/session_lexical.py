@@ -203,25 +203,29 @@ async def conversation_turn_numbers(
     org: str, keys: list[tuple[str, str, str]], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """S5: each live turn of `keys` (namespace, thread_id, msg_id), with its place in its
-    session (`n`, from 1), the hash of its text (`h`) and its text (`turn_text`, a name
-    that does not shadow the `content` the hash reads). Every user and
-    assistant turn of those sessions is numbered, in the order said; a deleted turn keeps
-    its number, so deleting one does not renumber the rest. A msg_id two agents gave to
-    different turns returns each."""
+    session (`n`, from 1), the hash of its text (`h`), its text (`turn_text`, a name
+    that does not shadow the `content` the hash reads) and the writers of its live rows
+    (`writers`). Every user and assistant turn of those sessions is numbered, in the order
+    said; a deleted turn keeps its number, so deleting one does not renumber the rest. Only
+    the turns of `keys` carry their text through the numbering. A msg_id two agents gave
+    to different turns returns each."""
     if not keys:
         return []
     ch = ch or _default_client()
     pairs = sorted({(ns, sid) for ns, sid, _ in keys})
     return await ch.query_all(
         """
-        SELECT namespace, thread_id, msg_id, h, n, turn_text
+        SELECT namespace, thread_id, msg_id, h, n, turn_text, writers
         FROM (
-            SELECT namespace, thread_id, msg_id, h, turn_text, live,
+            SELECT namespace, thread_id, msg_id, h, turn_text, writers, live,
                    row_number() OVER (PARTITION BY namespace, thread_id
                                       ORDER BY first_ts, msg_id, h) AS n
             FROM (
+                WITH (namespace, thread_id, msg_id)
+                         IN {keys:Array(Tuple(String, String, String))} AS on_page
                 SELECT namespace, thread_id, msg_id, cityHash64(content) AS h,
-                       min(ts) AS first_ts, any(content) AS turn_text,
+                       min(ts) AS first_ts, anyIf(content, on_page) AS turn_text,
+                       groupUniqArrayIf(writer, on_page AND tombstoned_at IS NULL) AS writers,
                        countIf(tombstoned_at IS NULL) > 0 AS live
                 FROM loom.conversations
                 WHERE org = {org:String}

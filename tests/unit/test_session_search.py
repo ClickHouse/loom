@@ -34,6 +34,9 @@ class World:
     stats: kb.SessionStats | None = None
     partitions: list[tuple[str, int]] = field(default_factory=list)
     semantic: list[tuple[str, str, float]] = field(default_factory=list)  # thread, msg, distance
+    # A turn's writer by its text, and a meaning hit's by its (thread, msg); '' when absent.
+    writer_of: dict[str, str] = field(default_factory=dict)
+    semantic_writer: dict[tuple[str, str], str] = field(default_factory=dict)
     embed_fails: bool = False
     ranked: list[S.TurnFilter] = field(default_factory=list)
     counted: list[S.TurnFilter] = field(default_factory=list)
@@ -55,7 +58,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
             "h": hash(text) & 0xFFFF,
             "said": said,
             "ts": _at(day),
-            "writer": "",
+            "writer": w.writer_of.get(text, ""),
             "content": text,
         }
 
@@ -65,10 +68,18 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def rank(f: S.TurnFilter, scoring: Any, *, window: int, order: str) -> list[dict]:
         w.ranked.append(f)
         words = [*f.narrow_tokens, *f.phrase_tokens]
+        held = {"any": any, "all": all, "none": lambda _: True}[f.narrow]
+
+        def kept(text: str) -> bool:
+            text = text.lower()
+            return all(x in text for x in f.phrase_tokens) and (
+                not f.narrow_tokens or held(x in text for x in f.narrow_tokens)
+            )
+
         rows = [
             {**row(t), "lexical": float(sum(t[5].lower().count(x) for x in words))}
             for t in w.turns
-            if not words or any(x in t[5].lower() for x in words)
+            if kept(t[5])
         ]
         key = (lambda r: (-r["lexical"], -r["ts"].timestamp())) if order == "relevance" else None
         rows.sort(key=key or (lambda r: -r["ts"].timestamp()))
@@ -82,7 +93,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         out = []
         for n, t in enumerate(w.turns, 1):
             if (t[0], t[1], t[2]) in keys:
-                out.append({**row(t), "n": n, "turn_text": t[5]})
+                out.append({**row(t), "n": n, "turn_text": t[5], "writers": [row(t)["writer"]]})
         return out
 
     async def titles(_org: str, pairs: list[tuple[str, str]]) -> dict:
@@ -109,7 +120,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
                 msg_id=msg,
                 role=said[tid, msg][0],
                 ts=_at(said[tid, msg][1]),
-                writer="",
+                writer=w.semantic_writer.get((tid, msg), ""),
                 distance=d,
             )
             for tid, msg, d in w.semantic
@@ -230,7 +241,7 @@ async def test_a_search_inside_one_thread_is_never_cut(
     assert page.lexical_truncated is False and world.counted == []
 
 
-async def test_a_phrase_narrows_alone_and_the_query_ranks(world: World) -> None:
+async def test_a_phrase_and_the_querys_rare_words_both_narrow(world: World) -> None:
     world.turns = [
         ("ns", "t1", "m1", "user", 1, "connection reset by peer"),
         ("ns", "t2", "m1", "user", 2, "reset the connection"),
@@ -239,11 +250,34 @@ async def test_a_phrase_narrows_alone_and_the_query_ranks(world: World) -> None:
     world.semantic = [("t2", "m1", 0.1), ("t1", "m1", 0.2)]
     await ss.search(_q("peer", phrase="connection reset", mode="hybrid"))
     [f] = world.ranked
-    assert f.narrow == "none" and f.phrase_tokens == ["connection", "reset"]
+    assert (f.narrow, f.narrow_tokens) == ("any", ["peer"])
+    assert f.phrase_tokens == ["connection", "reset"]
     assert f.phrase_re == r"\bconnection\s+reset\b"
-    # the meaning leg reads only the turns holding the phrase's words
-    [keys] = world.vector_keys
-    assert sorted(keys) == [("t1", "m1"), ("t2", "m1")]
+    # the meaning leg reads only the turns the words leg found
+    assert world.vector_keys == [[("t1", "m1")]]
+    # in semantic mode only the phrase narrows: the meaning leg finds turns without the words
+    world.ranked.clear()
+    await ss.search(_q("peer", phrase="connection reset", mode="semantic"))
+    assert world.ranked[0].narrow == "none"
+
+
+async def test_a_phrase_of_common_words_is_capped_by_its_rarest_word(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "conversation_search_max_candidates", 1_000)
+    world.stats = _stats(100_000, the=90_000, error=60_000, econnreset=2)
+    world.partitions = [("202612", 800), ("202611", 700)]
+    page = await ss.search(_q(phrase="the error"))
+    assert page.lexical_truncated is True
+    [counted] = world.counted
+    assert counted.phrase_tokens == ["the", "error"]
+    assert world.ranked[0].partition_floor == "202612"
+    # a rare query word bounds the candidates below the cap: nothing is counted or cut
+    world.ranked.clear()
+    world.counted.clear()
+    page = await ss.search(_q("econnreset", phrase="the error"))
+    assert page.lexical_truncated is False and world.counted == []
+    assert world.ranked[0].partition_floor == ""
 
 
 async def test_a_phrase_bounds_the_meaning_leg_to_each_namespaces_own_turns(
@@ -277,6 +311,22 @@ async def test_hybrid_fuses_a_turn_both_legs_found_into_one_hit(world: World) ->
     assert [(h.session_id, h.match) for h in page.hits] == [("t1", "both"), ("t2", "semantic")]
     # the meaning hit takes its turn's number and text from the page read
     assert page.hits[1].turn == 2 and page.hits[1].excerpt == "the network was flaky"
+
+
+async def test_a_meaning_hit_serves_only_its_own_writers_turn(world: World) -> None:
+    # two writers gave different turns of one thread the same msg_id
+    world.turns = [
+        ("ns", "t1", "m1", "user", 1, "writer a private text"),
+        ("ns", "t1", "m1", "user", 2, "writer b own text"),
+    ]
+    world.writer_of = {"writer a private text": "a", "writer b own text": "b"}
+    world.semantic = [("t1", "m1", 0.1)]
+    world.semantic_writer = {("t1", "m1"): "b"}
+    [hit] = (await ss.search(_q("text", mode="semantic"))).hits
+    assert (hit.content, hit.turn, hit.writer) == ("writer b own text", 2, "b")
+    # a meaning hit no live row of its writer backs is dropped
+    world.semantic_writer = {("t1", "m1"): "c"}
+    assert (await ss.search(_q("text", mode="semantic"))).hits == []
 
 
 async def test_recent_orders_the_page_newest_first(world: World) -> None:

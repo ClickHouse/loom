@@ -4116,8 +4116,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      dashboard shows an N-1 hit with no speaker label and no ref, and N-1's dashboard shows
      an N hit with an empty label. N-1 names `phrase`, `search_mode`, `since`, `until`,
      `mine` and `order` in `ignored_args` and answers by meaning, and refuses a call with
-     no `query`, which its model requires. A rollback leaves the indexes, the table and
-     its views in place, and N-1 keeps feeding them.
+     no `query`, which its model requires. On MCP, an N-1 replica keeps
+     `conversation.search` hidden and answers `loom_op conversation.search` with its
+     "call loom_search" redirect, so MCP clients see the op only once every replica runs
+     N. A rollback leaves the indexes, the table and its views in place, and N-1 keeps
+     feeding them.
 
 ## What checks them
 

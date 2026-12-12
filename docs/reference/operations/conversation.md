@@ -258,7 +258,7 @@ Which of a conversation's messages a user has saved, in one call: a chat client 
 
 ## `conversation.search`
 
-Find recorded user and assistant turns by their words (BM25 over the whole turn), by an exact phrase, or by meaning (embedding similarity), each hit with a ref to read around it.
+Find recorded user and assistant turns by words, phrase or meaning.
 
 `POST /v1/conversation.search` · MCP `loom_conversation_search` · role `viewer` · read · not listed under the MCP `all` toolset
 
@@ -271,8 +271,8 @@ Find recorded user and assistant turns by their words (BM25 over the whole turn)
 | `phrase` | `str \| None` | `None` | An exact phrase, case-insensitive and word-bounded: every hit holds it, in every mode. |
 | `search_mode` | `Literal['hybrid', 'semantic', 'lexical']` | `'hybrid'` | hybrid = words and meaning fused; lexical = words (BM25); semantic = meaning only. |
 | `order` | `Literal['relevance', 'recent'] \| None` | `None` | relevance (needs a query) or recent (newest first). |
-| `since` | `datetime \| None` | `None` | ISO date or time, UTC when no offset is given. |
-| `until` | `datetime \| None` | `None` |  |
+| `since` | `datetime \| None` | `None` | Keep turns written at or after this ISO date or time (UTC when no offset is given; a bare date: its 00:00). |
+| `until` | `datetime \| None` | `None` | Keep turns written at or before this ISO date or time (UTC when no offset is given; a bare date: through that day's end). |
 | `mine` | `bool` | `False` | Only the sessions the caller wrote, in every namespace searched. |
 | `thread_id` | `str \| None` | `None` | optional: scope to one thread |
 | `run_id` | `str \| None` | `None` | optional: filter by run_id; None or "-" = every run |

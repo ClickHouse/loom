@@ -4,8 +4,9 @@ meaning (the conversation embeddings) or by both, fused by reciprocal rank.
 
 A search waits on each step in turn:
 1. the caller's reach in the namespaces searched;
-2. the word statistics of the query's tokens, the narrowing, and the per-partition count
-   only when the statistics estimate more candidates than one statement scores;
+2. the word statistics of the query's and the phrase's words, the narrowing, and the
+   per-partition count only when the statistics estimate more candidates than one
+   statement scores;
 3. the words ranking and the meaning leg together; the meaning leg waits for the words
    when a phrase bounds it to the turns holding the phrase;
 4. fusion;
@@ -166,40 +167,40 @@ async def _words(
 ) -> tuple[list[SessionHit], bool]:
     """The words leg: the turns ranked by BM25 over the query's rarest tokens (newest first
     under `recent`, or when no statistics could be read), and whether the candidate cap
-    left older months out. A phrase narrows on its own and the query only ranks; a query
-    whose words are all too short to index matches nothing."""
+    left older months out. The query's words narrow the read (in semantic mode only the
+    phrase does) and a phrase narrows it too. A query whose words are all too short to
+    index matches nothing."""
     tokens = bm25.query_tokens(q.query, min_len=bm25.MIN_TERM_LEN)[: bm25_app.MAX_STAT_TOKENS]
     if q.query.strip() and not tokens and q.phrase is None:
         return [], False
+    # The phrase's indexed words, whose statistics bound the turns holding the phrase.
+    phrase_words = bm25.query_tokens(q.phrase or "", min_len=bm25.MIN_TERM_LEN)
+    stat_tokens = list(dict.fromkeys([*tokens, *phrase_words]))[: bm25_app.MAX_STAT_TOKENS]
     stats = None
-    if tokens:
-        with traced("ch.query.session_term_freq", tokens=len(tokens)):
+    if stat_tokens:
+        with traced("ch.query.session_term_freq", tokens=len(stat_tokens)):
             stats = await bm25_app.session_stats(
                 get_client(),
                 org=q.org,
                 namespaces=q.namespaces,
                 corpora=CORPORA,
                 floor_months=reach.floor_months(),
-                tokens=tokens,
+                tokens=stat_tokens,
             )
     tokens = bm25_app.rarest(tokens, stats)
     scoring = None
-    estimate: int | None = None
     if stats is not None and tokens:
         scoring = Scoring(
             tokens=tokens,
             idfs=[bm25.idf(stats.df[t], stats.n) for t in tokens],
             avgdl=stats.avgdl,
         )
-    if q.phrase is None and tokens:
+    # In semantic mode the words leg only lists the phrase's turns for the meaning leg,
+    # which finds turns by meaning: the query's words do not narrow them.
+    if tokens and q.mode != "semantic":
         rare = [t for t in tokens if stats is None or stats.df[t] <= RARE_SHARE * stats.n]
-        if rare:
-            turns = replace(turns, narrow="any", narrow_tokens=rare)
-            estimate = sum(stats.df[t] for t in rare) if stats is not None else None
-        else:
-            turns = replace(turns, narrow="all", narrow_tokens=tokens)
-            estimate = min(stats.df[t] for t in tokens) if stats is not None else None
-    turns, truncated = await _capped(turns, estimate)
+        turns = replace(turns, narrow="any" if rare else "all", narrow_tokens=rare or tokens)
+    turns, truncated = await _capped(turns, _estimate(turns, stats, phrase_words))
     order = q.order if scoring is not None else "recent"
     with traced("ch.query.session_lexical", stmt="rank_conversations"):
         rows = await session_lexical.rank_conversations(turns, scoring, window=window, order=order)
@@ -221,11 +222,28 @@ async def _words(
     return hits, truncated
 
 
+def _estimate(
+    turns: TurnFilter, stats: bm25_app.SessionStats | None, phrase_words: list[str]
+) -> int | None:
+    """At most how many turns `turns` reads, from the statistics: the summed frequency of
+    the rare words a turn holds any of, the lowest of the words a turn holds all of, and
+    the lowest of the phrase's words read. None without statistics or an indexed word."""
+    if stats is None:
+        return None
+    bounds = []
+    if turns.narrow == "any":
+        bounds.append(sum(stats.df[t] for t in turns.narrow_tokens))
+    elif turns.narrow == "all":
+        bounds.append(min(stats.df[t] for t in turns.narrow_tokens))
+    bounds += [stats.df[t] for t in phrase_words if t in stats.df]
+    return min(bounds) if bounds else None
+
+
 async def _capped(turns: TurnFilter, estimate: int | None) -> tuple[TurnFilter, bool]:
     """`turns`, read from the newest partitions only when more turns match than
     `conversation_search_max_candidates`, and whether it was cut. The statistics' estimate
-    decides whether to count; the count decides the cut. No estimate (no statistics, or a
-    phrase that narrows) and a search inside one thread are never cut."""
+    decides whether to count; the count decides the cut. No estimate (no statistics, or no
+    word long enough to index) and a search inside one thread are never cut."""
     cap = settings.conversation_search_max_candidates
     if estimate is None or estimate <= cap or turns.thread_id:
         return turns, False
@@ -378,21 +396,26 @@ async def _page(q: SessionQuery, reach: Reach, ranked: list[SessionHit]) -> list
 async def _numbered(org: str, hits: list[SessionHit]) -> list[SessionHit]:
     """`hits` with their turn numbers and whole text, in order. A hit whose turn is gone
     (deleted between the reads) is dropped. A meaning hit, keyed by msg_id alone, takes the
-    first turn of its session with that msg_id."""
+    first turn of its session with that msg_id that its own writer logged: another writer
+    may have given a different turn the same msg_id."""
     with traced("ch.query.session_lexical", stmt="turn_numbers"):
         rows = await session_lexical.conversation_turn_numbers(
             org, [(h.namespace, h.session_id, h.msg_id) for h in hits]
         )
     by_hash: dict[tuple[str, str, str, int], dict[str, Any]] = {}
-    first: dict[tuple[str, str, str], dict[str, Any]] = {}
+    first: dict[tuple[str, str, str, str], dict[str, Any]] = {}
     for r in sorted(rows, key=lambda r: int(r["n"])):
         turn = (str(r["namespace"]), str(r["thread_id"]), str(r["msg_id"]))
         by_hash[(*turn, int(r["h"]))] = r
-        first.setdefault(turn, r)
+        for writer in r["writers"]:
+            first.setdefault((*turn, str(writer)), r)
     out = []
     for h in hits:
         turn = (h.namespace, h.session_id, h.msg_id)
-        row = first.get(turn) if h.content_hash is None else by_hash.get((*turn, h.content_hash))
+        if h.content_hash is None:
+            row = first.get((*turn, h.writer))
+        else:
+            row = by_hash.get((*turn, h.content_hash))
         if row is not None:
             out.append(
                 replace(
