@@ -78,7 +78,6 @@ import {
   agentMode,
   envSwitch,
   gateHoldsStop,
-  hookClient,
   parsePayload,
   planeEnabled,
   printHookAnswer,
@@ -90,6 +89,7 @@ import {
   resolveToken,
   runHooksTogether,
 } from "../lib/loom-client.mjs";
+import { hookClient } from "../lib/hook-client.mjs";
 import { readStdinText } from "../lib/hook-stdin.mjs";
 import { keepRunBegin, runLedgerEnabled, switchContext } from "../lib/run-hook.mjs";
 import { applyPromptSwitch, noRecallNow, offView } from "../lib/session-switches.mjs";

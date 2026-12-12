@@ -14,7 +14,8 @@
 //
 // Under Claude Code, hooks/loom-record.mjs applies the switch itself.
 
-import { hookClient, planeEnabled, readStdinJson, runHookMain, scheduleExit } from "../lib/loom-client.mjs";
+import { hookClient } from "../lib/hook-client.mjs";
+import { planeEnabled, readStdinJson, runHookMain, scheduleExit } from "../lib/loom-client.mjs";
 import { switchContext } from "../lib/run-hook.mjs";
 import { applyPromptSwitch } from "../lib/session-switches.mjs";
 

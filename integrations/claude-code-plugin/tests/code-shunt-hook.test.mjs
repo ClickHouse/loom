@@ -12,7 +12,9 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { durablePath, writeDurable } from "../lib/durable-state.mjs";
 import { cachePathFor } from "../lib/repo-scope.mjs";
+import { newRecord } from "../lib/session-lineage.mjs";
 import { placeCache, seedCache } from "./seeded-cache.mjs";
 import { batchKind } from "../lib/shunt-ledger.mjs";
 import { readSessionState, sessionStatePath, tmpStatePath, writeSessionState } from "../lib/tmp-state.mjs";
@@ -209,6 +211,25 @@ test("a checkout far behind the index is still shunted, with the file's declarat
       consumer: "claude-code-shunt",
     });
   });
+});
+
+test("off the record, or for a tool call of a no-recall prompt, the shunt asks nothing and the read runs", async () => {
+  const { dir } = checkout({ "src/a.cpp": BIG });
+  for (const state of [
+    { off: true, ever_off: true, spans: [[1, null]] },
+    { no_recall: { turn: "prompt-1", at_ms: 1 } },
+  ]) {
+    const tmp = seed(dir);
+    writeDurable(durablePath("sessions", "e2e", { env: { HOME: tmp } }), {
+      ...newRecord({ session_id: "e2e" }, 1, "claude-code"),
+      ...state,
+    });
+    await withServer(OUTLINE, async (url, seen) => {
+      const r = await runHook(readOf(dir, "src/a.cpp"), { tmp, url });
+      assert.equal(r.deny, null, JSON.stringify(state));
+      assert.deepEqual(seen, [], JSON.stringify(state));
+    });
+  }
 });
 
 test("a whole-file read the index cannot outline in full runs", async () => {
