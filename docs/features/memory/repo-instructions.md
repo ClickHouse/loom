@@ -17,7 +17,8 @@ without Loom. A memory reaches only the sessions that recall it. Once the defaul
 holds a rule, a request that names the repository and its client (`X-Loom-Repo`,
 `X-Loom-Client`) no longer receives that memory: the session already reads it from the file.
 The Claude Code and Codex plugins do both: [they edit the file and sync the default
-branch](#from-the-claude-code-and-codex-plugins).
+branch](#from-the-claude-code-and-codex-plugins). [A GitHub Actions
+workflow](#from-github-actions) does both for a whole repository, through a rules PR.
 
 ## Which memories become rules
 
@@ -202,6 +203,55 @@ your sessions until a writer's sync records them: the `loom-status` skill's
 `repository rules` line says so, and names a sync that failed. `loom-instructions sync`
 runs the sync on request. A server without the op answers 404, and the session starts as it
 would without the sync.
+
+### The offer at session start
+
+At most once a week per repository, the plugins' session-start primer says how many
+memories could become rules in the file your agent loads, and asks the agent to offer
+the `loom-promote` skill once ([needs attention at session start](../integrations/claude-code.md#needs-attention-at-session-start)).
+The count comes from a plan with `count_only: true` that a background process ran
+earlier, with the files redacted as a plan's are, so the session start waits for no
+plan. The line shows only when 2 or more rules are ready, and never while the
+repository has a `loom/instructions` branch, the CI workflow's open rules PR.
+
+- An offer counts as made only when its line prints. When the section's three lines
+  are taken, it is counted in `Also waiting:` and offered again at the next session
+  start.
+- The offer is a question for you, and Loom asks at most one a session: it gives way
+  to one already asked.
+- After two printed offers with no plan since, Loom stops offering until you run a
+  plan. Say "stop suggesting this" to turn it off for the repository
+  (`loom-instructions offer off`); `offer on` turns it back on.
+- Each plugin plan sends `offer_shown_at`, the time of the last printed offer, which
+  the ledger keeps with `count_only`, so the share of offers followed by a plan within
+  a day is one query on `loom.agent_events`.
+
+The offer and its background plan are memory-plane work: an install in code mode shows
+no offer and sends no request for it.
+
+## From GitHub Actions
+
+`integrations/instructions-ci/loom-instructions.yml` is a workflow template that runs the
+same script with `--ci` in the repository itself:
+
+- **Weekly**, it keeps one pull request open on the `loom/instructions` branch with the
+  rules Loom has for the repository, titled `Rules from Loom for <file>`. A week with
+  nothing new pushes nothing, so reviewers get no new notification. When Loom has nothing
+  left to change, it closes the PR.
+- **A person's commit** on the branch (an edit, a rebase, a merge that resolved a conflict)
+  stops it: it comments once and never rewrites the branch while the PR is open. Every push
+  it makes is leased on the tip it read, so a person's push in between makes its push fail.
+- **Closing the PR** declines every rule it added and keeps every line it proposed to
+  remove, when a person closed it. A close by a bot or another app records nothing. To
+  refuse one rule, delete its line from the PR and merge the rest.
+- **On each push to the default branch** that touches an instruction file, it runs the
+  sync, so merged rules leave everyone's sessions without waiting for a plugin to sync.
+
+The workflow needs a `LOOM_API_KEY` with writer on the namespaces it plans from
+(`LOOM_NAMESPACES`), and a token that may open pull requests: a GitHub App, for which it
+mints a token each run, a fine-grained personal access token, or the default
+`GITHUB_TOKEN`, with which the PR's own checks wait for one approval click. The setup is in
+`integrations/instructions-ci/README.md`.
 
 ## Empty answers
 

@@ -1423,6 +1423,7 @@ Plan the rules from Loom for one instruction file of a repository.
 | `memory_ids` | `list[str]` | *(computed)* | Memories to add even when nobody else said them (full ids or their first 12 hex digits); each one refused is listed in `refused`. |
 | `limit` | `int` | `5` | The most ranked rules to add, best first; every named memory is added on top. |
 | `count_only` | `bool` | `False` | Only count the rules a plan would add (scanned.addable), with no edit. |
+| `offer_shown_at` | `int` | `0` | Epoch seconds of the session-start offer the plugin last printed for this repository; 0 for none, and from CI and MCP clients. |
 | `user_id` | `str` | `'-'` | Identity-tuple convention; a token pinned to one user plans that user's memories. |
 
 | Output field | Type | Meaning |

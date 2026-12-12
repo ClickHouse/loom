@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { recalledDataBlock } from "./prompt-recall.mjs";
 
-// Decision policy and deny text for the loom-code-shunt PreToolUse hook.
-// Pure functions of what the hook hands in (runLocalGrep, the one exception,
-// takes its exec as a parameter), so every rule is unit-testable.
+// The rules and refusal text of the code hook, which lib/code-policy.mjs
+// applies to every client's calls. Pure functions of what the policy hands in
+// (runLocalGrep, the one exception, takes its exec as a parameter), so every
+// rule is unit-testable.
 //
 // An agent spends most of its tokens on reflexive I/O, whole-file reads and
 // tree-wide greps, before it thinks. The index already holds every symbol
@@ -23,7 +23,9 @@ import { recalledDataBlock } from "./prompt-recall.mjs";
 // answer for it (blast radius covers the diff after an edit).
 //
 // Shell parsing lives in shell-command.mjs, accounting in shunt-ledger.mjs,
-// which repository the checkout is in repo-scope.mjs.
+// which repository the checkout is in repo-scope.mjs, the closed sets the
+// verdicts name in code-contract.mjs, the GitHub issue search in
+// tracker-shunt.mjs.
 
 export const DEFAULT_MAX_LINES = 800;
 
@@ -93,33 +95,6 @@ export function looksBinary(rel) {
   return dot >= 0 && BINARY_EXT.has(rel.slice(dot).toLowerCase());
 }
 
-// ---------------------------------------------------------------------------
-// Pass reasons. Every pass names WHY the hook let the call
-// through, from this closed vocabulary — it becomes `source` on the
-// shunt_pass row the server keeps, so `GROUP BY source` answers "what share
-// of pass tokens is the modified-file rule?".
-// LowCardinality-friendly: never a path, never free text. The server keeps
-// the same list (server/code/api/models_outcome.py SHUNT_PASS_REASONS).
-// ---------------------------------------------------------------------------
-
-export const PASS_REASONS = Object.freeze([
-  "modified", // tracked file differs from HEAD: the index cannot describe it
-  "untracked", // file git does not know: never indexed, cannot be shunted
-  "targeted_span", // Read with offset/limit: the model already knows where to look
-  "under_max_lines", // small file: cheaper to read than to redirect
-  "not_indexed", // path outside the indexed prefixes
-  "binary", // no symbols to offer
-  "single_file_grep", // grep inside one file is targeted
-  "file_grep_lines", // one-file grep asking for line numbers or context, run as content
-  "tree_content_grep", // tree-wide grep for matching lines: cheaper than its redirect
-  "file_list_grep", // tree-wide grep that lists files or counts matches: no matching lines to flood
-  "cap_spent", // ranged read over the read-window cap, but this file's denial budget is spent
-  "symbol_grep_spent", // single-file grep for a symbol, but this symbol's denial budget is spent
-  "budget_unrecorded", // a denial whose budget spend could not be written: passed rather than lock the agent out
-  "compound_command", // a Bash command of several parts: a refusal would withhold every part
-  "index_unanswered", // the index did not answer the lookup in full: nothing to refuse with
-]);
-
 // A grep whose pattern names one symbol is a symbol lookup: the index is
 // asked once per symbol per session, and the grep is denied with its answer.
 export const SYMBOL_GREP_DENIALS_PER_SYMBOL = 1;
@@ -183,7 +158,7 @@ function classifyRangedRead(ctx) {
  * `modified` may be a boolean or the git
  * status class ("modified" | "untracked"). Returns {deny, reason}: deny is the
  * denial text (null on a pass), reason is "hit" for a deny and one of
- * PASS_REASONS for a pass; a hit under the read-window cap also carries
+ * RAN_LOCALLY_REASONS (lib/code-contract.mjs) for a pass; a hit under the read-window cap also carries
  * `capped: true`. Rule ORDER is the attribution: a targeted read of a
  * modified file is targeted_span, a whole-file read of one is `modified`;
  * a ranged read over `readCap` lines of an indexed, unmodified file is a hit
@@ -278,13 +253,6 @@ function denyReadText(ctx) {
  * the index's definition (wholeSymbolAnswer), which the hook asks for and
  * without which it lets the grep run.
  */
-/** A Grep call with no output_mode that passes a line-only flag (`-n`,
- *  `-A`, `-B`, `-C`, `context`): the caller wants matching lines. */
-export function wantsLines(input) {
-  if (!input || input.output_mode) return false;
-  return ["-n", "-A", "-B", "-C", "context"].some((k) => input[k] !== undefined && input[k] !== false);
-}
-
 export function classifyGrep(ctx) {
   const { rel, isFile, prefixes } = ctx;
   const pass = (reason) => ({ deny: null, reason });
@@ -400,100 +368,6 @@ export function denySymbolGrepWithAnswer(ctx, answer) {
     `loom-code-shunt: ${JSON.stringify(String(pattern))} names a symbol. ${answer}${answer.includes("\n") ? "\n" : " "}` +
     `For its callers call loom_code_symbol name=${JSON.stringify(String(symbol))}: its lead counts the callers and lists the first three; loom_code_callers for all or more hops.` +
     scopeSentence(ctx)
-  );
-}
-
-// ---------------------------------------------------------------------------
-// A GitHub issue search from an indexed checkout is answered
-// by the tracker record first: asked "is this already reported?", a model
-// otherwise spends several `gh issue list --search` calls (often empty —
-// GitHub's search wants the exact phrase) while tracker.duplicate_check has
-// the calibrated answer in about a second. Pure helpers: the shape of the
-// command, the answer text, the denial text.
-// ---------------------------------------------------------------------------
-
-/** How many times one search query is denied per session before it passes:
- *  the model saw the QA answer once; a repeat is a deliberate GitHub search. */
-export const TRACKER_SEARCH_DENIALS_PER_QUERY = 1;
-
-/** The repository a gh search asks about when it is not the checkout's own:
- *  its slug, else "" (no `--repo`, or the checkout's repository). */
-export function otherSearchRepo(search, checkoutRepo) {
-  const named = String((search && search.repo) || "").toLowerCase();
-  return named && named !== String(checkoutRepo || "").toLowerCase() ? named : "";
-}
-
-/** One line per tracker item: `#123 title (state, 0.71)`; items are the
- *  duplicate-check output's `items[]` (number, title, state, score, url) or
- *  its `nearest[]` (the same, with `confidence` in place of `score`).
- *  Up to `max` lines. */
-function trackerItemLines(items, max = 5) {
-  const out = [];
-  for (const it of (Array.isArray(items) ? items : []).slice(0, max)) {
-    if (!it || typeof it !== "object") continue;
-    const n = it.number;
-    const title = String(it.title || "").trim();
-    if (!n && !title) continue;
-    const state = it.state ? String(it.state) : "";
-    const score = Number(it.score ?? it.confidence);
-    const tail = [state, Number.isFinite(score) ? score.toFixed(2) : ""].filter(Boolean).join(", ");
-    // A check spans every tracker record the caller may read, so
-    // an item names its record — #35677 of the public repo is not #35677 of
-    // the private one.
-    const ns = it.namespace ? `[${it.namespace}] ` : "";
-    out.push(`- ${ns}#${n ?? "?"} ${title}${tail ? ` (${tail})` : ""}${it.url ? ` ${it.url}` : ""}`);
-  }
-  return out;
-}
-
-/** Item lines as recalled data: anyone who can file an issue writes its title. */
-function fencedItems(lines) {
-  return lines.length ? [recalledDataBlock(lines.join("\n"))] : [];
-}
-
-/** The tracker record's answer to an issue search, or "" when the record could
- *  not answer (tracker_unavailable, an error shape, no verdict): then gh runs.
- *  The heads are the plugin's; the item lines go inside recalled-data blocks. */
-export function trackerAnswerText(result, { query = "", namespace = "" } = {}) {
-  if (!result || typeof result !== "object" || result.tracker_unavailable || !result.verdict) return "";
-  const verdict = String(result.verdict);
-  const items = Array.isArray(result.items) ? result.items : [];
-  const lines = trackerItemLines(items);
-  const read = Array.isArray(result.namespaces) && result.namespaces.length > 1 ? result.namespaces.join(" + ") : "";
-  const where = read ? ` (${read})` : namespace ? ` of ${namespace}` : "";
-  const q = JSON.stringify(String(query));
-  let head;
-  // The nearest on-topic issues under the related line —
-  // for the reader to check by eye, never presented as matches.
-  const nearest = trackerItemLines(Array.isArray(result.nearest) ? result.nearest : []);
-  const nearestHead = "nearest reported issues, below the related line (NOT duplicates — check by eye):";
-  if (verdict === "duplicate_of" || verdict === "duplicate") {
-    head = `tracker record${where}: ${q} IS already reported — ${lines.length ? `the same defect (${lines.length}):` : "a duplicate exists."}`;
-  } else if (lines.length) {
-    head = `tracker record${where}: ${q} has no likely duplicate (verdict ${verdict}); the closest reported items (${lines.length}):`;
-  } else if (nearest.length) {
-    return [
-      `tracker record${where}: ${q} has no likely duplicate (verdict ${verdict}, ${result.epistemic || "calibrated"}); ${nearestHead}`,
-      ...fencedItems(nearest),
-    ].join("\n");
-  } else {
-    head = `tracker record${where}: ${q} has no likely duplicate in the tracker index (verdict ${verdict}, ${result.epistemic || "calibrated"}${result.undecided ? ", undecided" : ""}).`;
-  }
-  return [head, ...fencedItems(lines), ...(nearest.length ? [nearestHead, ...fencedItems(nearest)] : [])].join("\n");
-}
-
-/** The gh-search denial when the tracker record answered: the answer, then the
- *  calibrated follow-up, then the way to GitHub for a deliberate search. The
- *  follow-up is a `loom_op` call: a plugin's listing carries no tracker tool. */
-export function denyGhSearchWithAnswer(ctx, answer) {
-  const scope = ctx && ctx.namespace ? `, "namespace": ${JSON.stringify(String(ctx.namespace))}` : "";
-  return (
-    `loom-code-shunt: this GitHub search is answered by Loom's tracker record — the issues and PRs of this ` +
-    `repository, searched by meaning, stack frames and words, not by exact phrase.\n${answer}\n` +
-    `For the calibrated verdict on a draft report call loom_op with {"op": "tracker.duplicate_check", ` +
-    `"arguments": {"title": …, "body": …, "frames": […]${scope}}}; the op tracker.similar ranks more ` +
-    `candidates. Re-run this exact gh command to search GitHub anyway ` +
-    `(it passes on the next try), or set LOOM_TRACKER_SHUNT=off.`
   );
 }
 

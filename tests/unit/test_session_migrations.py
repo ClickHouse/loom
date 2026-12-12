@@ -10,9 +10,14 @@ from typing import Any, cast
 import pytest
 
 from server.core import bm25
+from server.core.errors import BackendUnavailableError
 from server.core.schema import prechecks
 from server.core.schema.migrate import _unnumbered
+from server.erasure.domain.scopes import SESSION_ERASURE_MIGRATION
+from server.erasure.store import ledger as erasure_ledger
+from server.memory.store import refusals
 from server.memory.store.term_freq import _SESSION_CORPORA
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, run
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
 SCHEMA = Path(__file__).resolve().parents[2] / "schemas" / "schema.sql"
@@ -92,3 +97,77 @@ def test_the_views_the_backfill_and_the_rebuild_count_the_same_turns(corpus: str
         assert _plain(f"{key} AS k") in sql and _plain(live) in sql
         # the turn's length and its distinct terms, both of bm25.MIN_TERM_LEN bytes or more
         assert re.findall(r"lengtht >= (\d+)", sql) == [str(bm25.MIN_TERM_LEN)] * 2
+
+
+# ---------------------------------------------------------------- session erasure (205)
+
+
+def test_the_session_erasure_gate_names_its_migration() -> None:
+    [migration] = MIGRATIONS.glob("*_session_erasure.sql")
+    assert int(migration.name.split("_", 1)[0]) == SESSION_ERASURE_MIGRATION
+
+
+needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse not installed")
+_SESSION = '{"namespace": "team", "session_id": "s1"}'
+
+
+def _saga(tmp_path: Path, rows: list[tuple[str, str, str, int]]) -> KeptCH:
+    """The ledger holding (scope_type, scope_value, status, days ago) rows of org `o`."""
+    ch = KeptCH(tmp_path, ddl("erasure_requests"), ddl("memory_refusals"))
+    for scope_type, scope_value, status, days in rows:
+        run(
+            [
+                "INSERT INTO loom.erasure_requests"
+                " (id, org, scope_type, scope_value, requester, status, requested_at,"
+                " last_checkpoint_at)"
+                " VALUES (generateUUIDv4(), 'o', {t:String}, {v:String}, 'r', {s:String},"
+                " now() - toIntervalHour({h:UInt32}), now() - toIntervalHour({h:UInt32}))"
+            ],
+            "SELECT 1",
+            {"t": scope_type, "v": scope_value, "s": status, "h": days * 24 + 1},
+            path=tmp_path,
+        )
+    return ch
+
+
+@needs_clickhouse
+def test_session_ledger_rows_expire(tmp_path: Path) -> None:
+    """The 7-day TTL drops a session saga's rows; every other scope's keep the 90 days."""
+    _saga(tmp_path, [("session", _SESSION, "completed", 8), ("namespace", "team", "completed", 8)])
+    kept = run(
+        ["OPTIMIZE TABLE loom.erasure_requests FINAL"],
+        "SELECT scope_type FROM loom.erasure_requests",
+        path=tmp_path,
+    )
+    assert kept == [{"scope_type": "namespace"}]
+
+
+@needs_clickhouse
+async def test_straggler_session_checkpoint_does_not_fence(tmp_path: Path) -> None:
+    """An `in_progress` checkpoint of a session saga older than 6 days, which the TTL can
+    leave behind its terminal row, is read by neither the intake fence, the dedup read nor
+    the recovery worker."""
+    ch = _saga(tmp_path, [("session", _SESSION, "in_progress", 6)])
+    row = refusals.content_policy_row(
+        {"org": "o", "namespace": "team", "user_id": "u", "session_id": "s1"}, "a turn"
+    )
+    await refusals.check_clickhouse(ch, [row])  # type: ignore[arg-type]
+    assert await erasure_ledger.open_session_sagas("o", "team", "s1", requester="r", ch=ch) == []  # type: ignore[arg-type]
+    stuck = await erasure_ledger.list_stuck_in_progress(
+        stale_threshold_seconds=300,
+        max_attempts=5,
+        batch_size=10,
+        ch=ch,  # type: ignore[arg-type]
+    )
+    assert stuck == []
+    # The same row a day old is read by all three.
+    fresh = _saga(tmp_path / "fresh", [("session", _SESSION, "in_progress", 1)])
+    with pytest.raises(BackendUnavailableError):
+        await refusals.check_clickhouse(fresh, [row])  # type: ignore[arg-type]
+    assert await erasure_ledger.open_session_sagas("o", "team", "s1", requester="r", ch=fresh)  # type: ignore[arg-type]
+    assert await erasure_ledger.list_stuck_in_progress(
+        stale_threshold_seconds=300,
+        max_attempts=5,
+        batch_size=10,
+        ch=fresh,  # type: ignore[arg-type]
+    )

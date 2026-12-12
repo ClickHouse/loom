@@ -7,7 +7,8 @@
 // later prompt in the checkout sends no read, and the session's end knows
 // the value it replaces.
 
-import { hookClient, postBounded } from "./loom-client.mjs";
+import { hookClient } from "./hook-client.mjs";
+import { postBounded } from "./loom-client.mjs";
 import { readSessionState, writeSessionState } from "./tmp-state.mjs";
 
 /**

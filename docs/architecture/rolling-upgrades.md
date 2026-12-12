@@ -4275,6 +4275,22 @@ full stop covers it.
      `tests/unit/test_chunk_terms_writes.py` the order of N's deletes, and the
      mixed-version gate does not check this rule.
 
+219. **Session erasure** (migration `205_session_erasure.sql`: a bloom index on
+     `loom.memory_evidence.session_id` and a 7-day TTL on the ledger's session rows): rule 3.
+     N-1's `ScopeType` refuses `session`, so its `erasure.list` and `erasure.status` would
+     fail on such a row and its recovery worker would count the saga failed. N writes a
+     session scope only once every live replica runs migration 205
+     (`machines.fleet_at(SESSION_ERASURE_MIGRATION)`); until then `erasure.request` with
+     `scope_type: "session"` answers 503 `OVERLOADED` with `retry_after_s` 30. After a
+     rollback below N, N-1 reads an unfinished session row as an unknown scope that may
+     reach every namespace: intake in the whole org waits, and the org's conflict
+     resolution and projection repair pause, until its recovery worker abandons the saga
+     (5 attempts at least 300 s apart). N-1's `loom reconcile` refuses a session row, and
+     its `erasure-re-verify` counts one as a namespace named by its JSON value and finds
+     nothing: run both on N, and repeat a session erasure N-1 abandoned once N serves
+     ([rollback note](../operations/upgrades.md#rollback)). The index and the TTL stay
+     after a rollback. `tests/unit/test_erasure_authz_matrix.py` checks the gate.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
