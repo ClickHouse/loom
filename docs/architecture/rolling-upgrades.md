@@ -4181,6 +4181,22 @@ full stop covers it.
      N. A rollback leaves the indexes, the table and its views in place, and N-1 keeps
      feeding them.
 
+213. **A scoped row is served everywhere by N-1** (no migration): N serves a memory
+     tagged `scope:session`, `scope:branch` or `scope:person` on the automatic surfaces
+     only on its line of work, read from the `X-Loom-Lineage`, `X-Loom-Branch` and
+     `X-Loom-Repo` headers and the session owner. N-1 ignores the headers and serves such
+     a row on every line, as it serves every row, and labels it nowhere. Neither build
+     stamps a scope tag a writer did not send. `memory.apply_everywhere` is N's alone:
+     N-1 answers 404, which the CLI and the dashboard name as an older server. N-1 names
+     `include_scoped` (`search.query`) and `applies` (`memory.list`) in `ignored_args`,
+     and the dashboard then narrows the rows N-1 listed by their tags itself. `fact_scope`,
+     `fact_branch` and `fact_scope_label` come with every list entry and no reader asks
+     for them by name, so no N-1 replica answers 422; an N-1 entry has none and the
+     dashboard reads the scope from its tags. A rollback changes no data.
+     `tests/unit/test_fact_scope_filter.py` and `tests/integration/test_capture_scope.py`
+     check N's side, and the mixed-version gate does not check this rule
+     ([scoped memories](memory-architecture.md#scoped-memories)).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

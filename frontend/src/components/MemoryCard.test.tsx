@@ -268,3 +268,37 @@ describe("valuePairs", () => {
     expect(valuePairs({})).toBeNull();
   });
 });
+
+describe("MemoryCard scope", () => {
+  afterEach(() => cleanup());
+
+  const card = (over: Partial<MemoryListEntry>) => (
+    <MemoryCard identity={identity} entry={{ ...entry, ...over }} onSelect={() => {}} active={false} value="x" />
+  );
+
+  it.each([
+    [{ tags: ["scope:session"], fact_scope: "session" as const }, "session only"],
+    [
+      { tags: ["scope:branch", "branch:feat/x"], fact_scope: "branch" as const, fact_branch: "feat/x" },
+      "branch feat/x only",
+    ],
+    [{ tags: ["scope:person"], fact_scope: "person" as const, fact_scope_label: "(applies to you)" }, "applies to you"],
+    [
+      { tags: ["scope:person"], fact_scope: "person" as const, fact_scope_label: "(applies to dana)" },
+      "applies to dana",
+    ],
+    // A server a release behind sends no scope fields: the card reads the tags.
+    [{ tags: ["scope:branch", "branch:feat/y"] }, "branch feat/y only"],
+    [{ tags: ["scope:person"] }, "applies to one person"],
+  ])("badges a scoped row (%o) and says it in the description", async (over, badge) => {
+    const { container } = render(card(over));
+    expect(screen.getByText(badge)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "prefs/coffee" })).toHaveAccessibleDescription(new RegExp(badge));
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("shows no scope badge on a row that applies everywhere", () => {
+    render(card({}));
+    expect(screen.queryByText(/ only$|^applies to/)).toBeNull();
+  });
+});

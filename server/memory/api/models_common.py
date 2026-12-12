@@ -230,6 +230,23 @@ class PastTimeItem(BaseModel):
 PAST_TIME_ITEM_FIELDS: tuple[str, ...] = tuple(PastTimeItem.model_fields)
 
 
+# A memory's scope fields (`fact_scope`) and the value each is left off the wire at: an
+# unscoped row's payload is unchanged.
+_SCOPE_WIRE_DEFAULTS: dict[str, str] = {
+    "fact_scope": "everywhere",
+    "fact_branch": "",
+    "fact_scope_label": "",
+}
+
+
+def without_unscoped_fields(data: dict[str, Any]) -> dict[str, Any]:
+    """`data` without the scope fields that hold their defaults."""
+    for name, default in _SCOPE_WIRE_DEFAULTS.items():
+        if data.get(name, default) == default:
+            data.pop(name, None)
+    return data
+
+
 def without_past_time_fields(data: dict[str, Any], *extra: str) -> dict[str, Any]:
     """`data` without the fields only an answer for another time carries (and `extra`):
     the wire shape of a read with no time field is the one it had before them."""

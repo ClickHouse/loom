@@ -79,6 +79,14 @@ class SearchInput(BaseModel):
     # sources are not run. Send it on every page call. Not combinable with `bodies: "unit"`
     # or a time field.
     reviewed_only: bool = False
+    include_scoped: bool = Field(
+        default=False,
+        description=(
+            "True also returns memories kept for one session, branch or person, each "
+            "labelled; pass true when the user refers to this task, session or branch; "
+            "default false leaves them out."
+        ),
+    )
     # A `memory.next_page` handle from an earlier answer, to read the memory leg's next page;
     # empty = the first page.
     page: str = Field(default="", max_length=120)

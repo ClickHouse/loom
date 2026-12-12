@@ -121,7 +121,9 @@ def render_reader_block(
         if label_namespace and _get(h, "namespace") == label_namespace:
             mtype = f"{mtype}, {label_namespace}"
         stage = str(_get(h, "stage") or "")
-        lbl = served_label.label(stage, str(_get(h, "said_by") or ""))
+        lbl = served_label.label(
+            stage, str(_get(h, "said_by") or ""), scope=str(_get(h, "fact_scope_label") or "")
+        )
         labels.append(lbl)
         excerpt = served_label.text(
             str(_get(h, "content_excerpt") or ""), stage, raw_type, json_text=True

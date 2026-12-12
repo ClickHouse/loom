@@ -284,6 +284,7 @@ OpName = Literal[
     "memory.amend",
     "memory.append_batch",
     "memory.apply",
+    "memory.apply_everywhere",
     "memory.ask",
     "memory.assign_category",
     "memory.auto_retirements",
@@ -765,6 +766,7 @@ OP_NAMES: tuple[str, ...] = (
     "memory.amend",
     "memory.append_batch",
     "memory.apply",
+    "memory.apply_everywhere",
     "memory.ask",
     "memory.assign_category",
     "memory.auto_retirements",
@@ -3902,6 +3904,18 @@ OPS: dict[str, OpSpec] = {
         "experimental",
         3000,
         True,
+        False,
+    ),
+    "memory.apply_everywhere": OpSpec(
+        "memory.apply_everywhere",
+        "MemoryApplyEverywhereInput",
+        "MemoryApplyEverywhereBody",
+        "MemoryApplyEverywhereOutput",
+        True,
+        "writer",
+        "experimental",
+        250,
+        False,
         False,
     ),
     "memory.ask": OpSpec(
@@ -17980,6 +17994,48 @@ class ApplyRow(TypedDict, total=False):
     has_files: NotRequired[bool]
 
 
+class MemoryApplyEverywhereInput(TypedDict, total=False):
+    "Make a memory kept for one session, branch or person apply everywhere, as a new"
+
+    org: Required[str]
+    memory_id: NotRequired[str]
+    namespace: NotRequired[str]
+    memory_key: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    undo: NotRequired[bool]
+    if_match_sha256: NotRequired[str]
+
+
+class MemoryApplyEverywhereBody(TypedDict, total=False):
+    "Make a memory kept for one session, branch or person apply everywhere, as a new"
+
+    org: NotRequired[str]
+    memory_id: NotRequired[str]
+    namespace: NotRequired[str]
+    memory_key: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    undo: NotRequired[bool]
+    if_match_sha256: NotRequired[str]
+
+
+class MemoryApplyEverywhereOutput(TypedDict, total=False):
+    applied: Required[bool]
+    reason: NotRequired[Literal["", "not_found", "not_scoped", "nothing_to_undo", "history_behind"]]
+    memory_id: NotRequired[str]
+    memory_key: NotRequired[str]
+    namespace: NotRequired[str]
+    scope_before: NotRequired[str]
+    scope_after: NotRequired[str]
+    new_version: NotRequired[Optional[int]]
+    content_sha256: NotRequired[str]
+    conflict_verdict: NotRequired[Optional[str]]
+    duplicate_of: NotRequired[Optional[str]]
+
+
 class MemoryAskInput(TypedDict, total=False):
     "Ask a question and get a grounded answer synthesized from the caller's"
 
@@ -18256,6 +18312,9 @@ class MemorySearchHit(TypedDict, total=False):
     about_other: NotRequired[bool]
     said_by: NotRequired[Literal["", "user", "assistant", "mixed"]]
     stage: NotRequired[Literal["", "decided", "undecided"]]
+    fact_scope: NotRequired[Literal["everywhere", "session", "branch", "person"]]
+    fact_branch: NotRequired[str]
+    fact_scope_label: NotRequired[str]
     derived_from: NotRequired[list[str]]
     score_components: NotRequired[dict[str, float]]
     resolved_from: NotRequired[Optional[str]]
@@ -18568,6 +18627,9 @@ class MemoryGetOutput(TypedDict, total=False):
     said_by: NotRequired[Literal["", "user", "assistant", "mixed"]]
     stage: NotRequired[Literal["", "decided", "undecided"]]
     kept_tags: NotRequired[list[str]]
+    fact_scope: NotRequired[Literal["everywhere", "session", "branch", "person"]]
+    fact_branch: NotRequired[str]
+    fact_scope_label: NotRequired[str]
     lock_mode: NotRequired[str]
     lock_reason: NotRequired[str]
     lock_until: NotRequired[Optional[str]]
@@ -19838,6 +19900,8 @@ class MemoryForFileHit(TypedDict, total=False):
     ]
     use_guidance: NotRequired[Optional["UseGuidance"]]
     code_moved: NotRequired[list["CodeLink"]]
+    fact_scope: NotRequired[Literal["everywhere", "session", "branch", "person"]]
+    fact_branch: NotRequired[str]
 
 
 class MemoryForFilePrintedRow(TypedDict, total=False):
@@ -20764,6 +20828,7 @@ class MemoryListInput(TypedDict, total=False):
     contains: NotRequired[Optional[str]]
     marker: NotRequired[str]
     instruction_state: NotRequired[Literal["", "present", "declined"]]
+    applies: NotRequired[Literal["", "session", "branch", "person"]]
     pinned_only: NotRequired[bool]
     conflicted_only: NotRequired[bool]
     undecided_only: NotRequired[bool]
@@ -20802,6 +20867,7 @@ class MemoryListBody(TypedDict, total=False):
     contains: NotRequired[Optional[str]]
     marker: NotRequired[str]
     instruction_state: NotRequired[Literal["", "present", "declined"]]
+    applies: NotRequired[Literal["", "session", "branch", "person"]]
     pinned_only: NotRequired[bool]
     conflicted_only: NotRequired[bool]
     undecided_only: NotRequired[bool]
@@ -20863,6 +20929,9 @@ class MemoryListEntry(TypedDict, total=False):
     verification: NotRequired[str]
     said_by: NotRequired[Literal["", "user", "assistant", "mixed"]]
     stage: NotRequired[Literal["", "decided", "undecided"]]
+    fact_scope: NotRequired[Literal["everywhere", "session", "branch", "person"]]
+    fact_branch: NotRequired[str]
+    fact_scope_label: NotRequired[str]
     evidence_count: NotRequired[int]
     recall_count: NotRequired[int]
     last_recalled_at: NotRequired[Optional[str]]
@@ -26384,6 +26453,7 @@ class SearchQueryInput(TypedDict, total=False):
     explain: NotRequired[bool]
     live: NotRequired[bool]
     reviewed_only: NotRequired[bool]
+    include_scoped: NotRequired[bool]
     page: NotRequired[str]
 
 
@@ -26407,6 +26477,7 @@ class SearchQueryBody(TypedDict, total=False):
     explain: NotRequired[bool]
     live: NotRequired[bool]
     reviewed_only: NotRequired[bool]
+    include_scoped: NotRequired[bool]
     page: NotRequired[str]
 
 

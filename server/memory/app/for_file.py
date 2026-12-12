@@ -28,8 +28,16 @@ from server.memory.api.models_for_file import (
 from server.memory.app.code_link_reads import guidance_code_states, relocated
 from server.memory.app.instruction_hide import drop_stated_rows, present_refs
 from server.memory.app.read_receipts import note_selected
+from server.memory.app.serve_line import current_serve_line, drop_out_of_line, printed_scope_label
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
-from server.memory.domain import code_change, fix_record, memory_stage, served_label, session_change
+from server.memory.domain import (
+    code_change,
+    fact_scope,
+    fix_record,
+    memory_stage,
+    served_label,
+    session_change,
+)
 from server.memory.domain.decision_schema import (
     CONSTRAINT_TAG,
     DECISION_TAG,
@@ -319,7 +327,8 @@ def _stage_of(hit: dict[str, Any]) -> _Stage:
     """The row's `_Stage`. A served row holds its `verification`, which stands for its
     attestation columns."""
     stage = memory_stage.row_stage(hit)
-    return _Stage(stage, served_label.label(stage, memory_stage.said_by_of(hit.get("tags") or ())))
+    said_by = memory_stage.said_by_of(hit.get("tags") or ())
+    return _Stage(stage, served_label.label(stage, said_by, scope=printed_scope_label(hit)))
 
 
 def _body(hit: dict[str, Any], st: _Stage, *, decision: bool, whole: bool = True) -> str:
@@ -1405,8 +1414,14 @@ async def listing_rows(
         include_source_links=include_source_links,
     )
     # A review brief or a lesson is standing guidance, and its header has no place for a
-    # label legend: an undecided row is left out.
-    rows = [r for r in rows if memory_stage.row_stage(r) != "undecided"]
+    # label legend: an undecided row is left out. It serves several sessions alike, so a
+    # row kept for one session, branch or person is left out too.
+    rows = [
+        r
+        for r in rows
+        if memory_stage.row_stage(r) != "undecided"
+        and not fact_scope.is_scoped(r.get("tags") or ())
+    ]
     await guided_file_rows(input.org, rows)
     return [
         _with_ids(_hit(r, input), r)
@@ -1471,6 +1486,13 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
         stale_dropped += own_dropped
     # A row the caller wrote in a taken-up namespace is answered once, as their own row.
     rows, stale_dropped = rows + _not_answered(team, rows), stale_dropped + team_dropped
+    # Nor a row kept for another session, branch or person than the request's.
+    drop_out_of_line(
+        rows,
+        await current_serve_line(input.org, input.namespace),
+        op="memory.for_file",
+        surface="for_file",
+    )
     # Nor a row the request's repository already carries in an instruction file its
     # client loads: the agent has that line in its context.
     refs = await present_refs(input.org, op="memory.for_file")

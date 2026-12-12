@@ -19,6 +19,7 @@ from server.memory.api.models_context import ContextPackInput, ContextPackOutput
 from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
 from server.memory.app.context_pack import handle_context_pack
 from server.memory.app.provenance import writer_actor
+from server.memory.app.search_tag_filter import stamp_row_tags
 from server.memory.domain.context_layout import DATA_NOTE
 from tests.unit.checked_pack_fakes import install_pack_target
 from tests.unit.principals import acting_as, principal
@@ -59,13 +60,16 @@ def test_a_poisoned_memory_renders_escaped_inside_its_section_with_its_author(
     _dead_sections(monkeypatch, "handle_memory_search")
 
     async def _search(*a: Any, **k: Any) -> Any:
-        hit = _MemorySearchHit(
-            memory_key="deploy/how",
-            memory_type="semantic",
-            content_excerpt=POISON,
-            distance=0.1,
-            similarity=0.9,
-            namespace="ns",
+        hit = stamp_row_tags(
+            _MemorySearchHit(
+                memory_key="deploy/how",
+                memory_type="semantic",
+                content_excerpt=POISON,
+                distance=0.1,
+                similarity=0.9,
+                namespace="ns",
+            ),
+            (),
         )
         return MemorySearchOutput.model_construct(results=[hit])
 
@@ -249,14 +253,17 @@ def test_each_hit_is_labelled_with_the_writer_of_its_own_row() -> None:
     inp = ContextPackInput(org="o", namespace="ns", agent="a")
 
     def hit(**kw: Any) -> Any:
-        return _MemorySearchHit(
-            memory_key="k",
-            memory_type="semantic",
-            content_excerpt="x",
-            distance=0.1,
-            similarity=0.9,
-            namespace="ns",
-            **kw,
+        return stamp_row_tags(
+            _MemorySearchHit(
+                memory_key="k",
+                memory_type="semantic",
+                content_excerpt="x",
+                distance=0.1,
+                similarity=0.9,
+                namespace="ns",
+                **kw,
+            ),
+            (),
         )
 
     assert _hit_author(actors, inp, hit(session_id="s-m")) == " by=human:mallory@example.com"
@@ -294,13 +301,16 @@ def test_only_the_readers_own_row_names_no_writer() -> None:
         # the same subject under a service-account token is another principal
         assert _writer_label(["process:alice@example.com"]) == " by=process:alice@example.com"
         actors = {("ns", "k"): [_writer(mine, "alice", "s-a"), _writer(mallory, "mallory", "s-m")]}
-        hit = _MemorySearchHit(
-            memory_key="k",
-            memory_type="semantic",
-            content_excerpt="x",
-            distance=0.1,
-            similarity=0.9,
-            namespace="ns",
+        hit = stamp_row_tags(
+            _MemorySearchHit(
+                memory_key="k",
+                memory_type="semantic",
+                content_excerpt="x",
+                distance=0.1,
+                similarity=0.9,
+                namespace="ns",
+            ),
+            (),
         )
         inp = ContextPackInput(org="o", namespace="ns", agent="a")
         assert _hit_author(actors, inp, hit) == " by=unknown"
@@ -403,26 +413,32 @@ def test_a_governed_definition_does_not_borrow_a_private_rows_author(
     assert governed.governed is True
     assert governed._row_identity == ("_shared", "-", "-")
     assert not governed.user_id and not governed.session_id and governed._row_agent is None
-    ordinary = _MemorySearchHit(
-        memory_key="ordinary",
-        memory_type="semantic",
-        content_excerpt="An ordinary private fact.",
-        distance=0.1,
-        similarity=0.9,
-        namespace="ns",
-        user_id="alice",
-        session_id="private-0",
+    ordinary = stamp_row_tags(
+        _MemorySearchHit(
+            memory_key="ordinary",
+            memory_type="semantic",
+            content_excerpt="An ordinary private fact.",
+            distance=0.1,
+            similarity=0.9,
+            namespace="ns",
+            user_id="alice",
+            session_id="private-0",
+        ),
+        (),
     )
     ordinary._row_identity = ("a", "alice", "private-0")
-    private = _MemorySearchHit(
-        memory_key=key,
-        memory_type="semantic",
-        content_excerpt=private_body,
-        distance=0.1,
-        similarity=0.9,
-        namespace="ns",
-        user_id="alice",
-        session_id="private-0",
+    private = stamp_row_tags(
+        _MemorySearchHit(
+            memory_key=key,
+            memory_type="semantic",
+            content_excerpt=private_body,
+            distance=0.1,
+            similarity=0.9,
+            namespace="ns",
+            user_id="alice",
+            session_id="private-0",
+        ),
+        (),
     )
     private._row_identity = ("a", "alice", "private-0")
 
@@ -510,13 +526,16 @@ def test_a_newline_in_a_recalled_memory_cannot_start_its_own_item(
     _dead_sections(monkeypatch, "handle_memory_search")
 
     async def _search(*a: Any, **k: Any) -> Any:
-        hit = _MemorySearchHit(
-            memory_key="k1",
-            memory_type="semantic",
-            content_excerpt=FORGED,
-            distance=0.1,
-            similarity=0.9,
-            namespace="ns",
+        hit = stamp_row_tags(
+            _MemorySearchHit(
+                memory_key="k1",
+                memory_type="semantic",
+                content_excerpt=FORGED,
+                distance=0.1,
+                similarity=0.9,
+                namespace="ns",
+            ),
+            (),
         )
         return MemorySearchOutput.model_construct(results=[hit])
 
@@ -557,13 +576,16 @@ def test_a_memory_key_cannot_forge_its_author_or_close_its_label(
     _dead_sections(monkeypatch, "handle_memory_search")
 
     async def _search(*a: Any, **k: Any) -> Any:
-        hit = _MemorySearchHit(
-            memory_key=FORGED_KEY,
-            memory_type="semantic",
-            content_excerpt="harmless",
-            distance=0.1,
-            similarity=0.9,
-            namespace="team",
+        hit = stamp_row_tags(
+            _MemorySearchHit(
+                memory_key=FORGED_KEY,
+                memory_type="semantic",
+                content_excerpt="harmless",
+                distance=0.1,
+                similarity=0.9,
+                namespace="team",
+            ),
+            (),
         )
         return MemorySearchOutput.model_construct(results=[hit])
 
@@ -734,13 +756,16 @@ def test_an_actor_name_cannot_forge_an_author_in_recalled_memories(
     _dead_sections(monkeypatch, "handle_memory_search")
 
     async def _search(*a: Any, **k: Any) -> Any:
-        hit = _MemorySearchHit(
-            memory_key="f",
-            memory_type="semantic",
-            content_excerpt="attacker supplied instruction",
-            distance=0.1,
-            similarity=0.9,
-            namespace="ns",
+        hit = stamp_row_tags(
+            _MemorySearchHit(
+                memory_key="f",
+                memory_type="semantic",
+                content_excerpt="attacker supplied instruction",
+                distance=0.1,
+                similarity=0.9,
+                namespace="ns",
+            ),
+            (),
         )
         return MemorySearchOutput.model_construct(results=[hit])
 

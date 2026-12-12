@@ -5,12 +5,14 @@ A line carries at most one parenthetical label, before the memory's text (after 
 bracketed labels and code note), so a cut from the end never takes it. A section that
 prints a label opens with one legend line naming each label it printed. Every legend part
 is a sentence that holds no "; " (the prompt-recall hook splits the legend there), has no
-final period and names its label word.
+final period and names its label word. A scope label (`scope_label`) explains itself and
+has no legend part.
 """
 
 from __future__ import annotations
 
 import json
+import unicodedata
 from collections.abc import Callable, Iterable, Sequence
 from typing import Final
 
@@ -30,13 +32,60 @@ LEGEND_PARTS: Final[tuple[tuple[str, str], ...]] = (
 )
 
 
-def label(stage: str, said_by: str, *, out_of_date: str = "") -> str:
-    """The one parenthetical a line carries, or "". An out-of-date phrase wins."""
+def label(stage: str, said_by: str, *, out_of_date: str = "", scope: str = "") -> str:
+    """The one parenthetical a line carries, or "". An out-of-date phrase wins, then the
+    row's scope label (`scope_label`), then undecided."""
     if out_of_date:
         return f"(out of date: {out_of_date})"
+    if scope:
+        return scope
     if stage != "undecided":
         return ""
     return "(undecided, said=assistant)" if said_by == "assistant" else "(undecided)"
+
+
+# What `label_text` removes besides control characters: a label is one parenthetical,
+# and the plugin's label lead matches up to the first closing parenthesis.
+_LABEL_DROPS: Final = frozenset('()[]"')
+
+
+def label_text(raw: str, limit: int) -> str:
+    """`raw` as a label may print it: whitespace runs folded to one space, parentheses,
+    brackets, double quotes and control characters removed, cut to `limit` characters."""
+    kept = "".join(
+        c
+        for c in " ".join(raw.split())
+        if c not in _LABEL_DROPS and not unicodedata.category(c).startswith("C")
+    )
+    return " ".join(kept.split())[:limit].rstrip()
+
+
+def scope_label(
+    scope: str,
+    *,
+    here: bool,
+    branch: str = "",
+    owner_is_caller: bool = False,
+    owner: str = "",
+    written: str = "",
+) -> str:
+    """The parenthetical of a scoped row, "" for one that applies everywhere. `here`: the
+    request's line is the row's (`fact_scope.in_line`); `branch` the row's branch;
+    `owner_is_caller`: a person row is the caller's own, else `owner` names its writer;
+    `written` the day a session row of another session was written (`12 Dec`)."""
+    if scope == "session":
+        if here:
+            return "(this session only)"
+        return f"(applies to: session of {written})" if written else "(applies to: another session)"
+    if scope == "branch":
+        shown = label_text(branch, 200)
+        return f"(branch {shown} only)" if shown else "(applies to one branch)"
+    if scope == "person":
+        if owner_is_caller:
+            return "(applies to you)"
+        shown = label_text(owner, 64)
+        return f"(applies to {shown})" if shown else "(applies to one person)"
+    return ""
 
 
 def lead(text: str) -> str:

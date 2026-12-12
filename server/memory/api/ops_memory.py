@@ -33,6 +33,7 @@ from server.memory.api.ops_bulk import (
 from server.memory.api.ops_crud import (
     memory_amend,
     memory_apply,
+    memory_apply_everywhere,
     memory_auto_retirements,
     memory_clear,
     memory_delete,
@@ -152,6 +153,7 @@ OPERATIONS: list[Operation] = [
     memory_get_by_id,
     memory_update,
     memory_update_by_id,
+    memory_apply_everywhere,
     memory_verify,
     memory_redact,
     memory_digests,

@@ -810,6 +810,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "memory.apply_everywhere": (
+        "sdk_method",
+        "dashboard",
+    ),
     "memory.ask": (
         "sdk_method",
         "sdk_example",

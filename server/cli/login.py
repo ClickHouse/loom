@@ -35,8 +35,8 @@ SDK_COMMANDS = {
     "worklist": "Print what waits for a person's decision in a namespace, by kind, and one "
     "kind's rows (`loom worklist --help`).",
     "memory": "Preview one change over a set of memories and apply a plan file; preview the "
-    "merges of an agent's near-duplicates and merge the clusters named by hash "
-    "(`loom memory --help`).",
+    "merges of an agent's near-duplicates and merge the clusters named by hash; make a "
+    "memory kept for one session, branch or person apply everywhere (`loom memory --help`).",
     "namespace": "List the namespaces you reach and whether each is in your sessions "
     "(`loom namespace --help`).",
 }

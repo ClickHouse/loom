@@ -62,6 +62,13 @@ const INSTRUCTION_STATES: Partial<Record<string, "present" | "declined">> = {
   declined_in_review: "declined",
 };
 
+/** The scope statuses, as memory.list's `applies` asks for them. */
+export const APPLIES: Partial<Record<string, "session" | "branch" | "person">> = {
+  session_only: "session",
+  branch_only: "branch",
+  person_only: "person",
+};
+
 /** A tag and agent filter: what a search's keyword half reads with; its ranked half reads the agent. */
 export interface TagAgentFilter {
   tags: string[];
@@ -644,6 +651,7 @@ export function useMemoryListRead({
             conflictedOnly: filter.status === "conflicted" && !showDeleted,
             undecidedOnly: filter.status === "undecided" && !showDeleted,
             instructionState: showDeleted ? undefined : INSTRUCTION_STATES[filter.status],
+            applies: showDeleted ? undefined : APPLIES[filter.status],
             signal,
             known_version: isFirst ? undefined : knownVersion || undefined,
             fields: MEMORIES_LIST_FIELDS,
@@ -661,7 +669,8 @@ export function useMemoryListRead({
               (filter.status === "pinned" && !ignored.includes("pinned_only")) ||
               (filter.status === "conflicted" && !ignored.includes("conflicted_only")) ||
               (filter.status === "undecided" && !ignored.includes("undecided_only")) ||
-              (INSTRUCTION_STATES[filter.status] !== undefined && !ignored.includes("instruction_state"));
+              (INSTRUCTION_STATES[filter.status] !== undefined && !ignored.includes("instruction_state")) ||
+              (APPLIES[filter.status] !== undefined && !ignored.includes("applies"));
             setStatusServed(served);
             const statusExact = filter.status === "live" || served;
             setServerMatches(r.truncated && statusExact && !ignored.includes("tags_every") ? r.total : null);

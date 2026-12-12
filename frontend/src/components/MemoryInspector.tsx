@@ -37,6 +37,7 @@ import type { ReportProblemProps } from "../flows/ReportProblemDialog";
 import { sharedTagVocabulary } from "../lib/sharedReads";
 import { readSession, writeSession } from "../lib/afterPaint";
 import {
+  applyEverywhere,
   getMemory,
   setMemory,
   pinMemory,
@@ -72,6 +73,7 @@ import { SkeletonText } from "./Skeleton";
 import { Alert, Chip, ExternalLink, fieldError, Loading, LoadingSkeleton, Tip, Unavailable } from "./ui";
 import { CopyButton } from "./CopyButton";
 import { inFile, refPath, refRepo } from "../lib/instructionRefs";
+import { factScopeOf, scopeBadge, scopeWords } from "../lib/factScope";
 import { AnchoredPopover } from "./ui/AnchoredPopover";
 import { CHIP_OUTLINE_CLASS } from "./ui/Chip";
 import { confirmAction } from "./ConfirmDialog";
@@ -666,6 +668,7 @@ export function MemoryInspector({
   const setReason = member ? null : why("memory.set");
   const deleteReason = member ? null : why("memory.delete");
   const verifyReason = why("memory.verify");
+  const applyEverywhereReason = why("memory.apply_everywhere");
   // Who a suite's hold tells to record results and offers the suite's page: an administrator
   // of the memory's namespace, when the pages show that namespace.
   const suiteAdmin = !elsewhere && why("knowledge.suites.get") === null;
@@ -923,6 +926,30 @@ export function MemoryInspector({
       toast("Unlocked", "ok");
     } catch (e) {
       toastError("Unlock failed", e);
+      return;
+    }
+    await reread();
+  };
+
+  // A memory kept for one session, branch or person made to apply everywhere, as a new
+  // version; the toast's Undo gives it back the scope it had.
+  const onApplyEverywhere = async (undo = false, row: MemoryDetail | null = detail) => {
+    if (!row?.memory_id || applyEverywhereReason) return;
+    try {
+      const r = await applyEverywhere(identity.org, row.memory_id, {
+        undo,
+        ifMatchSha256: undo ? undefined : (row.content_sha256 ?? undefined),
+      });
+      if (r.applied && undo) toast(`Back to ${scopeWords(r.scope_after, row)}.`, "ok");
+      else if (r.applied) {
+        toast("Applies everywhere now.", "ok", {
+          action: { label: "Undo", run: () => void onApplyEverywhere(true, row) },
+        });
+      } else toast(APPLY_EVERYWHERE_REASONS[r.reason] ?? "This memory is no longer live", "info");
+    } catch (e) {
+      const said = applyEverywhereRefusal(e);
+      if (said) toast(said, "error");
+      else toastError(undo ? "Undo failed" : "Apply everywhere failed", e);
       return;
     }
     await reread();
@@ -1232,6 +1259,12 @@ export function MemoryInspector({
           reason: stewardReason,
           onSelect: handOff(() => setStewardOf({ kind: "memory", key: memoryKey, agent: detail.agent || "-" })),
         },
+        factScopeOf(detail) !== "everywhere" && {
+          label: "Apply everywhere",
+          icon: "globe",
+          reason: applyEverywhereReason,
+          onSelect: () => void onApplyEverywhere(),
+        },
         { label: "Copy to…", icon: "folder-open", reason: copyReason, onSelect: handOff(() => setCopyOpen(true)) },
         detail.lock_mode
           ? { label: "Unlock", icon: "lock", reason: lockReason, onSelect: onUnlock }
@@ -1346,6 +1379,7 @@ export function MemoryInspector({
               </Dialog.Title>
               <LifecycleBadge status={detail?.status} pinned={!!detail?.pinned} />
               {detail?.stage === "undecided" && <UndecidedBadge />}
+              {detail?.found && scopeBadge(detail) && <Badge size="sm" state="neutral" text={scopeBadge(detail)} />}
               {detail?.status === "duplicate" && detail.canonical_key && (
                 <RedirectBadge canonicalKey={detail.canonical_key} onFollow={openMemory} />
               )}
@@ -2904,6 +2938,25 @@ function UndecidedBadge() {
       <IconButton icon="info-in-circle" size="sm" label="About undecided" tooltip={UNDECIDED_TIP} />
     </span>
   );
+}
+
+/** What an apply everywhere that wrote nothing says, by the answer's reason. */
+const APPLY_EVERYWHERE_REASONS: Partial<Record<string, string>> = {
+  not_scoped: "This memory already applies everywhere.",
+  nothing_to_undo: "Nothing to undo: the memory's last change was not an apply everywhere.",
+  history_behind: "The memory's history is not caught up yet; try again in a few seconds.",
+};
+
+/** What a refused apply everywhere says, or null for an error the toast words itself. */
+function applyEverywhereRefusal(e: unknown): string | null {
+  if (!(e instanceof ApiError)) return null;
+  if (e.status === 404) return "Apply everywhere is not on this server yet; try again after the upgrade.";
+  if (e.status !== 409) return null;
+  if (e.code === "PRECONDITION_FAILED") return "This memory changed since it was read; reload it.";
+  if (e.code === "PINNED_CONFLICT")
+    return "A pinned memory says otherwise. Edit or unpin it first, then apply everywhere.";
+  if (e.code === "EXPIRED") return "This memory has expired; nothing was changed.";
+  return `Not changed: ${e.serverMessage || e.message}`;
 }
 
 /** One More-menu item: `reason` is why the caller's role cannot use it, if it cannot. */

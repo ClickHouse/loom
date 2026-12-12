@@ -14,9 +14,10 @@ from pydantic import (
 )
 
 from server.core.past_time import Coverage
-from server.memory.api.models_common import MemoryType, _Identity
+from server.memory.api.models_common import MemoryType, _Identity, without_unscoped_fields
 from server.memory.api.models_crud import CodeLink
 from server.memory.domain.code_change import CodeState, compared
+from server.memory.domain.fact_scope import FactScope
 from server.memory.domain.memory_stage import MemoryStage, SaidBy
 from server.memory.domain.past_time import StartBasis
 from server.memory.domain.rerank_names import RerankName
@@ -580,6 +581,7 @@ class _MemorySearchHit(BaseModel):
         # `author` rides only on a hit of `taken_up_results`.
         if self.author is None:
             data.pop("author", None)
+        without_unscoped_fields(data)
         # `resolved_from` rides only on a hit seated for a
         # hidden duplicate.
         if self.resolved_from is None:
@@ -840,6 +842,13 @@ class _MemorySearchHit(BaseModel):
     # never decided, served but never as a standing rule; "" for a row outside coding
     # captures and decisions.
     stage: MemoryStage = ""
+    # Where the row applies (`fact_scope`): `session`, `branch` or `person` for a row kept
+    # for one session, branch or person, else `everywhere`; with the branch of a branch
+    # row, and the label a printed line carries, such as `(this session only)`. Only on a
+    # scoped hit.
+    fact_scope: FactScope = "everywhere"
+    fact_branch: str = ""
+    fact_scope_label: str = ""
     # For a digest hit (source="summary"): the memory keys it compressed;
     # empty for every other row.
     derived_from: list[str] = Field(default_factory=list)

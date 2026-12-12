@@ -90,7 +90,8 @@
     "page": "",
     "explain": false,
     "repo_namespace": "",
-    "reviewed_only": false
+    "reviewed_only": false,
+    "include_scoped": false
    }
   },
   {
@@ -183,7 +184,8 @@
     "page": "",
     "explain": false,
     "repo_namespace": "",
-    "reviewed_only": false
+    "reviewed_only": false,
+    "include_scoped": false
    }
   }
  ],
@@ -278,7 +280,8 @@
     "page": "",
     "explain": false,
     "repo_namespace": "",
-    "reviewed_only": false
+    "reviewed_only": false,
+    "include_scoped": false
    }
   }
  ],
@@ -375,7 +378,8 @@
     "page": "",
     "explain": true,
     "repo_namespace": "",
-    "reviewed_only": false
+    "reviewed_only": false,
+    "include_scoped": false
    }
   }
  ],
@@ -470,7 +474,8 @@
     "page": "",
     "explain": false,
     "repo_namespace": "",
-    "reviewed_only": false
+    "reviewed_only": false,
+    "include_scoped": false
    }
   }
  ],
@@ -565,7 +570,8 @@
     "page": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
     "explain": false,
     "repo_namespace": "",
-    "reviewed_only": false
+    "reviewed_only": false,
+    "include_scoped": false
    }
   }
  ],
@@ -662,7 +668,8 @@
     "page": "h",
     "explain": false,
     "repo_namespace": "",
-    "reviewed_only": false
+    "reviewed_only": false,
+    "include_scoped": false
    }
   }
  ],
@@ -776,7 +783,8 @@
     "page": "",
     "explain": false,
     "repo_namespace": "",
-    "reviewed_only": false
+    "reviewed_only": false,
+    "include_scoped": false
    }
   }
  ],
@@ -821,7 +829,8 @@
     "page": "",
     "explain": false,
     "repo_namespace": "",
-    "reviewed_only": false
+    "reviewed_only": false,
+    "include_scoped": false
    }
   }
  ],
@@ -897,7 +906,8 @@
     "page": "",
     "explain": false,
     "repo_namespace": "",
-    "reviewed_only": false
+    "reviewed_only": false,
+    "include_scoped": false
    }
   }
  ],
@@ -992,7 +1002,8 @@
     "page": "",
     "explain": false,
     "repo_namespace": "",
-    "reviewed_only": false
+    "reviewed_only": false,
+    "include_scoped": false
    }
   }
  ],
@@ -1100,7 +1111,8 @@
     "page": "",
     "explain": false,
     "repo_namespace": "",
-    "reviewed_only": false
+    "reviewed_only": false,
+    "include_scoped": false
    }
   }
  ],
@@ -1208,7 +1220,8 @@
     "page": "",
     "explain": false,
     "repo_namespace": "",
-    "reviewed_only": false
+    "reviewed_only": false,
+    "include_scoped": false
    }
   }
  ]

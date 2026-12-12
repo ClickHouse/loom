@@ -2309,6 +2309,12 @@ type MemoryAppendBatchInput = wire.MemoryAppendBatchInput
 // MemoryAppendBatchOutput is the response from memory.append_batch.
 type MemoryAppendBatchOutput = wire.MemoryAppendBatchOutput
 
+// MemoryApplyEverywhereInput is the request to memory.apply_everywhere.
+type MemoryApplyEverywhereInput = wire.MemoryApplyEverywhereInput
+
+// MemoryApplyEverywhereOutput is the response from memory.apply_everywhere.
+type MemoryApplyEverywhereOutput = wire.MemoryApplyEverywhereOutput
+
 // MemoryApplyInput is the request to memory.apply.
 type MemoryApplyInput = wire.MemoryApplyInput
 
@@ -8104,6 +8110,22 @@ func (s MemoryService) Apply(ctx context.Context, in MemoryApplyInput) (*MemoryA
 	return callOperation[MemoryApplyOutput](s.client, ctx, "memory.apply", in)
 }
 
+// ApplyEverywhere calls memory.apply_everywhere.
+// Use WithInput to supply additional request fields.
+func (s MemoryService) ApplyEverywhere(ctx context.Context, opts ...Option[MemoryApplyEverywhereInput]) (*MemoryApplyEverywhereOutput, error) {
+	in := applyOptions(opts)
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == nil && s.client.identity.Namespace != "" {
+		in.Namespace = Ptr(s.client.identity.Namespace)
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemoryApplyEverywhereOutput](s.client, ctx, "memory.apply_everywhere", in)
+}
+
 // Ask calls memory.ask.
 // Use WithInput to supply additional request fields.
 func (s MemoryService) Ask(ctx context.Context, query string, opts ...Option[MemoryAskInput]) (*MemoryAskOutput, error) {
@@ -11602,6 +11624,7 @@ var operationPolicies = map[string]operationPolicy{
 	"memory.amend":                           {idempotent: false, readOnly: false},
 	"memory.append_batch":                    {idempotent: true, readOnly: false},
 	"memory.apply":                           {idempotent: true, readOnly: false},
+	"memory.apply_everywhere":                {idempotent: true, readOnly: false},
 	"memory.ask":                             {idempotent: true, readOnly: true},
 	"memory.assign_category":                 {idempotent: true, readOnly: false},
 	"memory.auto_retirements":                {idempotent: true, readOnly: true},

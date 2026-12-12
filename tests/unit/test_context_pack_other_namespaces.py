@@ -50,6 +50,7 @@ def _row(namespace: str, key: str, text: str, *, day: int = 1, **fields: Any) ->
         outside_scope=False,
         actor="human:lee",
         version=1,
+        tags=[],
     )
     row.__dict__.update(fields)
     return row

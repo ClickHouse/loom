@@ -34,6 +34,7 @@ from server.memory.api.models_common import (
     _Identity,
     version_number,
     without_past_time_fields,
+    without_unscoped_fields,
 )
 from server.memory.api.models_instructions import InstructionRef
 from server.memory.domain import memory_stage
@@ -41,6 +42,7 @@ from server.memory.domain.code_change import CodeState
 from server.memory.domain.delete_marks import caller_trace
 from server.memory.domain.event_refs import EventRef
 from server.memory.domain.expire_reasons import caller_reason
+from server.memory.domain.fact_scope import FactScope, wire_of
 from server.memory.domain.graph_quality import (
     MAX_ENTITY_CHARS,
     MAX_TRIPLES_PER_ROW,
@@ -161,6 +163,7 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem):
         # A memory that names no PR or issue, and every bulk_get entry, pays no tokens for it.
         if not self.events:
             data.pop("events", None)
+        without_unscoped_fields(data)
         # The verdict and its item fields only on an answer for another time; the
         # coverage on the answer itself, not on an entry of a bulk read.
         if self.verdict is None:
@@ -320,6 +323,13 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem):
     # The tags to write in place of `tags` when a person decides this row, which reads
     # undecided by its tags (memory_stage.adopted_tags(tags, ("user",))). [] for any other row.
     kept_tags: list[str] = Field(default_factory=list)
+    # Where the row applies, from its tags (`fact_scope`): `session`, `branch` or `person`
+    # for a row kept for one session, branch or person; the branch of a branch row; and,
+    # on a person row, whose it is (`(applies to you)`). Left out on a row that applies
+    # everywhere.
+    fact_scope: FactScope = "everywhere"
+    fact_branch: str = ""
+    fact_scope_label: str = ""
     # Lock in force (memory.lock). '' = unlocked or lapsed.
     lock_mode: str = ""
     # Why the lock was set, as the locker gave it; '' when unlocked.
@@ -959,6 +969,11 @@ class MemoryListInput(_Identity):
     instruction_state: Literal["", "present", "declined"] = Field(
         default="", json_schema_extra=MCP_HIDDEN
     )
+    # Only memories kept for one session, one branch or one person (`fact_scope`). '' = no
+    # filter. Hidden from the MCP listing: the dashboard's Status select sends it.
+    applies: Literal["", "session", "branch", "person"] = Field(
+        default="", json_schema_extra=MCP_HIDDEN
+    )
     # Only pinned rows. The dashboard's Pinned status reads with it so a pinned row older
     # than the rows one read returns is still listed. Hidden from the MCP listing:
     # agents get pinned rows from the session context.
@@ -973,8 +988,8 @@ class MemoryListInput(_Identity):
     # search.
     undecided_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Whitelist of entry field names; every entry carries only those plus `memory_key`,
-    # `sensitivity`, `said_by`, `stage` and `instruction_refs`. Empty = every field. See
-    # MemoryGetInput.fields.
+    # `sensitivity`, `said_by`, `stage`, `instruction_refs` and the scope fields. Empty =
+    # every field. See MemoryGetInput.fields.
     fields: list[str] = Field(default_factory=list, max_length=64)
     # The `namespace_version` a previous answer
     # carried. When the namespace's newest version is still that one the
@@ -1000,6 +1015,7 @@ class _MemoryListEntry(ProjectedRow, PastTimeItem):
         # An org that never synced an instruction file pays no tokens for the field.
         if not self.instruction_refs:
             data.pop("instruction_refs", None)
+        without_unscoped_fields(data)
         return _project_fields(data, self._projection)
 
     memory_key: str
@@ -1027,6 +1043,11 @@ class _MemoryListEntry(ProjectedRow, PastTimeItem):
     # `memory_type`, `pinned` and `verification`. `stage` rides every projected entry.
     said_by: SaidBy = ""
     stage: MemoryStage = ""
+    # Where the row applies, as on memory.get; derived from `tags`, except the person
+    # label, which the list sets. Each rides only when the row is scoped.
+    fact_scope: FactScope = "everywhere"
+    fact_branch: str = ""
+    fact_scope_label: str = ""
     evidence_count: int = 1
     recall_count: int = 0
     last_recalled_at: datetime | None = None
@@ -1068,6 +1089,7 @@ class _MemoryListEntry(ProjectedRow, PastTimeItem):
             person_attested=self.verification == "human",
             pinned=self.pinned,
         )
+        self.fact_scope, self.fact_branch = wire_of(self.tags)
         return self
 
 
@@ -1293,6 +1315,54 @@ class MemoryUpdateByIdOutput(BaseModel):
     # Set when the new value restates or near-duplicates another row: that
     # row's memory_id (mirrors MemorySetOutput.duplicate_of).
     duplicate_of: str = ""
+
+
+class MemoryApplyEverywhereInput(BaseModel):
+    """Make a memory kept for one session, branch or person apply everywhere, as a new
+    version that drops its scope tags; `undo` restores the scope the last one removed.
+    Name the memory by `memory_id`, or by `namespace` and `memory_key`."""
+
+    org: str
+    memory_id: str = Field(
+        default="", description="The memory's id; or name it by namespace and memory_key."
+    )
+    namespace: str = ""
+    memory_key: str = ""
+    agent: str = Field(
+        default="",
+        description="Narrows a key to one writer's agent; '*' or empty matches any writer.",
+    )
+    # Narrow a key live under several writers; '' or '-' matches any.
+    user_id: str = ""
+    session_id: str = ""
+    undo: bool = Field(
+        default=False, description="True restores the scope the last apply-everywhere removed."
+    )
+    if_match_sha256: str = Field(
+        default="", description="The content hash from the read; a changed memory answers 409."
+    )
+
+
+class MemoryApplyEverywhereOutput(BaseModel):
+    # True when a new version was written.
+    applied: bool
+    # Why nothing was written: `not_found` (no live row the caller can write),
+    # `not_scoped` (it applies everywhere already), `nothing_to_undo` (its last change was
+    # not an apply everywhere) or `history_behind` (its history is not caught up: retry).
+    reason: Literal["", "not_found", "not_scoped", "nothing_to_undo", "history_behind"] = ""
+    memory_id: str = ""
+    memory_key: str = ""
+    namespace: str = ""
+    # Where the memory applied before and after (`fact_scope`); '' when not found.
+    scope_before: str = ""
+    scope_after: str = ""
+    # The written version and its content hash; unset when nothing was written.
+    new_version: int | None = None
+    content_sha256: str = ""
+    # The conflict verdict of the written version and the row it duplicates, as
+    # memory.update_by_id answers them; None when nothing was written.
+    conflict_verdict: str | None = None
+    duplicate_of: str | None = None
 
 
 class MemoryUpdateInput(BaseModel):

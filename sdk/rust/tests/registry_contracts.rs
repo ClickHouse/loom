@@ -2513,6 +2513,67 @@ fn memory_update_by_id() {
     );
 }
 #[test]
+fn memory_apply_everywhere() {
+    let value: clickhouse_loom::MemoryApplyEverywhereInput =
+        serde_json::from_str("{\"org\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::MemoryApplyEverywhereOutput =
+        serde_json::from_str("{\"applied\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.apply_everywhere:reason"
+    );
+    assert_eq!(
+        encoded["memory_id"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.apply_everywhere:memory_id"
+    );
+    assert_eq!(
+        encoded["memory_key"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.apply_everywhere:memory_key"
+    );
+    assert_eq!(
+        encoded["namespace"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.apply_everywhere:namespace"
+    );
+    assert_eq!(
+        encoded["scope_before"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.apply_everywhere:scope_before"
+    );
+    assert_eq!(
+        encoded["scope_after"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.apply_everywhere:scope_after"
+    );
+    assert_eq!(
+        encoded["new_version"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.apply_everywhere:new_version"
+    );
+    assert_eq!(
+        encoded["content_sha256"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.apply_everywhere:content_sha256"
+    );
+    assert_eq!(
+        encoded["conflict_verdict"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.apply_everywhere:conflict_verdict"
+    );
+    assert_eq!(
+        encoded["duplicate_of"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.apply_everywhere:duplicate_of"
+    );
+}
+#[test]
 fn memory_verify() {
     let value: clickhouse_loom::MemoryVerifyInput =
         serde_json::from_str("{\"org\":\"sample\"}").unwrap();
