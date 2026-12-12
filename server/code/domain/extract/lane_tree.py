@@ -59,7 +59,7 @@ class LaneWalk:
         self.scope = dotted_scope(pf.path)
         self.symbols: list[Symbol] = []
         self.sites: list[OwnedSite] = []
-        # the include specifiers the walk reads, for the lane's resolve_imports to turn into paths
+        # the include specifiers of a lane whose imports name files (`resolve_imports`)
         self.includes: list[str] = []
         # the node `visit` reads, the named siblings of it or of the wrapper it starts, and
         # its index among them: where `doc_above` reads

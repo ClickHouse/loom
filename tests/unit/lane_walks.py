@@ -240,6 +240,14 @@ def _php_deep_uses(text: str) -> object:
     return resolve_imports(path, parse_php(path, text.encode()).includes, set())
 
 
+def _php_wanted(text: str) -> object:
+    """The probe over a file's `use` names as its parse keeps them, each under
+    `_MAX_USE_CHARS`."""
+    from server.code.domain.extract.lang_php import parse_php, wanted_paths
+
+    return wanted_paths("a/b/c.php", parse_php("a/b/c.php", text.encode()).includes)
+
+
 def _edges(
     path: str, table_size: int = 0, context: dict[str, object] | None = None, own: bool = False
 ) -> Callable[[str], object]:
@@ -347,10 +355,6 @@ def _wanted(lane: str) -> Callable[[str], object]:
             return lang_rust.wanted_paths("src/a/b.rs", specs)
         if lane == "go":
             return lang_go.go_wanted_paths(specs, [("m", "")])
-        if lane == "php":
-            from server.code.domain.extract import lang_php
-
-            return lang_php.wanted_paths("a/b/c.php", specs)
         if lane == "thrift":
             from server.code.domain.extract import lang_thrift
 
@@ -460,7 +464,11 @@ WALKS: list[tuple[str, Callable[[str], object], Callable[[int], str]]] = [
     ("typescript-imports", _wanted("typescript"), _numbered("./m{}\n")),
     ("rust-uses", _wanted("rust"), _numbered("crate::m{}\n")),
     ("rust-long-use", _wanted("rust"), _run("", "a::")),
-    ("php-long-use", _wanted("php"), _run("\\", "A\\")),
+    (
+        "php-long-uses",
+        _php_wanted,
+        lambda n: "<?php\n" + _numbered("use " + "A\\" * 120 + "B{};\n")(n),
+    ),
     (
         "php-long-use-prefix",
         _php_parse,

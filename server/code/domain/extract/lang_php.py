@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import functools
 import posixpath
+from collections.abc import Iterator
+from itertools import chain, islice
 from typing import Any
 
 from server.code.domain.extract import bounded_parse
@@ -89,10 +91,10 @@ _FILE_DIRS = frozenset({"__DIR__", "dirname(__FILE__)"})
 # a group repeats its prefix in every name it holds, so a long prefix is copied once per name
 # not a setting: it bounds what a crafted file costs, and changing it changes the stored rows
 _MAX_USE_CHARS = 256
-# the paths one `use` name tries, nearest first; for a file 7 directories deep that is
-# every path with at most one leading segment dropped
+# the paths one file's specifiers try in all: a real file's names each walk their whole
+# ladder well within it, and a crafted group of names stops here
 # not a setting: for the reason `_MAX_USE_CHARS` gives
-_MAX_CANDIDATES_PER_USE = 32
+_MAX_FILE_CANDIDATES = 50_000
 
 _TYPE_KINDS: dict[str, str] = {
     "class_declaration": KIND_CLASS,
@@ -235,8 +237,6 @@ class _PhpWalk(LaneWalk):
         if group is not None:
             ns = next((c for c in node.named_children if c.type == "namespace_name"), None)
             prefix = f"{self.text(ns)}\\" if ns is not None else ""
-            if len(prefix) >= _MAX_USE_CHARS:
-                return
             clauses = group.named_children
         else:
             clauses = node.named_children
@@ -301,58 +301,61 @@ def reference_sites(pf: ParsedFile) -> list[OwnedSite]:
     return _PhpWalk(pf).run().sites
 
 
-def _candidates(from_path: str, spec: str) -> list[str]:
-    """The repository paths an include specifier may name, nearest first.
+def _candidates(from_path: str, spec: str) -> Iterator[str]:
+    """The repository paths an include specifier may name, in the order they are tried.
 
     A path (`./x.php`, `lib/x.php`, `x.inc`, `helpers`) is joined to the file's directory
     when it starts with `./` or `../`, else tried under the file's directory, each ancestor
-    and the root. A name (`\\App\\Models\\Order`) is PSR-4's file guessed without the
-    autoload map: `App/Models/Order.php`, then with its first directory lower-cased
+    and the root. A name (`\\App\\Models\\Order`; `_use` keeps each under
+    `_MAX_USE_CHARS`) is PSR-4's file guessed without the autoload map:
+    `App/Models/Order.php`, then with its first directory lower-cased
     (`app/Models/Order.php`), then the same with 1, 2 … leading segments dropped
     (`Models/Order.php`, `models/Order.php`, `Order.php`), each under the file's directory,
-    each ancestor and the root. The most segments kept come first: the longer the path
-    that matches, the more of the name it confirms. A name tries the first
-    `_MAX_CANDIDATES_PER_USE` of these."""
+    each ancestor and the root. The most segments kept come first, then the
+    nearest directory: the longer the path that matches, the more of the name it confirms."""
     if not spec.startswith("\\"):
         if spec.startswith(("./", "../")):
             rel = posixpath.normpath(posixpath.join(posixpath.dirname(from_path), spec))
-            return [] if rel.startswith("..") else [rel]
-        return [] if spec.startswith("/") else ancestor_candidates(from_path, spec)
+            if not rel.startswith(".."):
+                yield rel
+        elif not spec.startswith("/"):
+            yield from ancestor_candidates(from_path, spec)
+        return
     parts = [p for p in spec.split("\\") if p]
     bases = (*ancestor_dirs(from_path), "")
-    out: dict[str, None] = {}
     for k in range(len(parts)):
         first, *rest = parts[k:]
         # a directory's case varies (`App\` → `app/`), a class file's matches its class
-        heads = dict.fromkeys((first, first.lower())) if rest else (first,)
-        for head in heads:
+        for head in dict.fromkeys((first, first.lower())) if rest else (first,):
             tail = "/".join((head, *rest)) + ".php"
-            out.update(dict.fromkeys(f"{base}/{tail}" if base else tail for base in bases))
-            if len(out) >= _MAX_CANDIDATES_PER_USE:
-                return list(out)[:_MAX_CANDIDATES_PER_USE]
-    return list(out)
+            for base in bases:
+                yield f"{base}/{tail}" if base else tail
 
 
 def wanted_paths(from_path: str, specs: list[str]) -> list[str]:
-    """Every repository path the specifiers may name, for one membership read."""
-    out: dict[str, None] = {}
-    for spec in specs:
-        out.update(dict.fromkeys(_candidates(from_path, spec)))
-    return list(out)
+    """Every repository path the specifiers may name, for one membership read: the first
+    `_MAX_FILE_CANDIDATES` they try."""
+    tried = chain.from_iterable(_candidates(from_path, spec) for spec in specs)
+    return list(dict.fromkeys(islice(tried, _MAX_FILE_CANDIDATES)))
 
 
 def resolve_imports(from_path: str, specs: list[str], present: set[str]) -> list[str]:
     """One indexed file per specifier: the first candidate `present` holds other than the
     file itself. A class from a package the namespace does not index resolves to nothing,
     unless a file named after the end of its name (`Model.php` for
-    `Illuminate\\Database\\Eloquent\\Model`) is in the file's directory or an ancestor."""
+    `Illuminate\\Database\\Eloquent\\Model`) is in the file's directory or an ancestor.
+    The specifiers try `_MAX_FILE_CANDIDATES` paths in all, in order; the ones left when
+    they run out resolve to nothing."""
     out: dict[str, None] = {}
+    left = _MAX_FILE_CANDIDATES
     for spec in specs:
-        hit = next(
-            (c for c in _candidates(from_path, spec) if c in present and c != from_path), None
-        )
-        if hit:
-            out[hit] = None
+        for path in _candidates(from_path, spec):
+            if not left:
+                return list(out)
+            left -= 1
+            if path in present and path != from_path:
+                out[path] = None
+                break
     return list(out)
 
 

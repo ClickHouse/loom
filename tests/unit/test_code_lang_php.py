@@ -382,20 +382,37 @@ def test_a_use_name_is_kept_while_it_stays_under_256_characters() -> None:
     assert parse_php("a.php", src.encode()).includes == [f"\\{fits}\\Cccc", "\\" + "D" * 255]
 
 
-def test_a_name_tries_its_first_32_paths() -> None:
-    # 16 directories and the root: `App/Models/Order.php` under each, then `app/…` under the
-    # nearest 15
-    path = "a/" * 16 + "C.php"
-    order = ["\\App\\Models\\Order"]
-    assert len(wanted_paths(path, order)) == 32
-    assert resolve_imports(path, order, {"App/Models/Order.php"}) == ["App/Models/Order.php"]
-    assert resolve_imports(path, order, {"a/a/app/Models/Order.php"}) == [
-        "a/a/app/Models/Order.php"
+def test_a_name_walks_its_whole_ladder_from_deep_in_the_tree() -> None:
+    # Composer's `"Vendor\\Package\\": "src/"` from 6 directories down: the name's first two
+    # segments dropped, under an ancestor
+    user = ["\\Vendor\\Package\\Models\\User"]
+    assert resolve_imports("src/A/B/C/D/E/X.php", user, {"src/Models/User.php"}) == [
+        "src/Models/User.php"
     ]
-    assert resolve_imports(path, order, {"a/app/Models/Order.php", "app/Models/Order.php"}) == []
+    # a monorepo package's `src/`, 7 directories down
+    assert resolve_imports(
+        "packages/x/src/A/B/C/D/X.php", user, {"packages/x/src/Models/User.php"}
+    ) == ["packages/x/src/Models/User.php"]
+    # the short name, 5 directories down
+    model = ["\\Illuminate\\Database\\Eloquent\\Model"]
+    assert resolve_imports("app/A/B/C/D/X.php", model, {"app/Model.php"}) == ["app/Model.php"]
     # a name has no segment limit of its own
     deep = "/".join(["A"] * 40) + ".php"
     assert resolve_imports("x.php", ["\\" + "\\".join(["A"] * 40)], {deep}) == [deep]
+
+
+def test_a_file_tries_a_fixed_number_of_paths_in_all(monkeypatch: pytest.MonkeyPatch) -> None:
+    # from `a/C.php` a two-segment name tries 6 paths: `App/Order.php`, `app/Order.php` and
+    # `Order.php`, each under `a/` and the root
+    monkeypatch.setattr(lang_php, "_MAX_FILE_CANDIDATES", 6)
+    names = ["\\App\\Order", "\\App\\Line"]
+    assert len(wanted_paths("a/C.php", names)) == 6
+    # a name stops at its file, and the next one tries the paths left
+    assert resolve_imports("a/C.php", names, {"App/Order.php", "app/Line.php"}) == [
+        "App/Order.php",
+        "app/Line.php",
+    ]
+    assert resolve_imports("a/C.php", names, {"App/Order.php", "Line.php"}) == ["App/Order.php"]
 
 
 def test_require_once_beside_the_file_resolves() -> None:
