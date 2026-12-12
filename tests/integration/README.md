@@ -20,14 +20,18 @@ LOOM_INSTANCE_LABEL=local:integration \
   uvicorn server.main:app --port 7777 --loop asyncio &
 LOOM_BASE_URL=http://localhost:7777 pytest tests/integration -q \
   --ignore=tests/integration/test_mirror_checked_search_http.py \
-  --ignore=tests/integration/test_mirror_checked_list_http.py
+  --ignore=tests/integration/test_mirror_checked_list_http.py \
+  --ignore=tests/integration/test_cross_principal_leakage.py \
+  --ignore=tests/integration/test_read_scope_isolation.py
 ```
 
 The CI job (`.github/workflows/ci.yml`, job `integration`) sets these
 variables. Use it as the reference environment. The signed mirror search and list
 HTTP modules require the authenticated profile and assert that prerequisite. CI runs
 them in its auth-on isolation steps under both storage authorities; the ordinary
-profile above excludes them rather than weakening their permission assertions.
+profile above excludes them rather than weakening their permission assertions. The two
+tenant-isolation files run whole against a server with `LOOM_AUTH_REQUIRED=true`, in
+CI's `tenant-isolation` job, once per storage mode.
 
 ## Dependencies
 
@@ -119,6 +123,9 @@ masked by `_redact.redact`.
   registry as three foreign principals against canary nonces.
   `test_every_read_only_op_is_probed_or_exempt` keeps that set equal to the
   registry.
+- `test_read_scope_isolation.py` sends every operation under a token narrowed to
+  one user; an operation it cannot build a body for fails it. It seeds and reads
+  memory through Loom's store, so under the Postgres authority it checks the heads.
 - `test_restricted_namespace_leakage.py` covers restricted namespaces and
   their audit rows.
 - `test_read_ops_never_5xx.py` covers a purged namespace.

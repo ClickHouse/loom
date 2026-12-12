@@ -19,8 +19,7 @@ nonce (each fact row its own, all starting with V's). A token minted with
 * W re-saving V's saved message is refused as another user's turn, W
   unsaving it finds nothing, and V's message stays saved.
 
-An op the walks cannot build a body for fails the test unless `_UNBUILDABLE`
-names it with the reason.
+Every op is built: an op the walks cannot build a body for fails the test.
 
 A positive control proves U's token finds U's own canary and a
 namespace-scoped token finds V's, so an empty answer cannot pass by accident.
@@ -43,24 +42,17 @@ from typing import Any
 import httpx
 import pytest
 
+from server.identity.api.models import NamespaceSnapshotOutput
 from server.knowledge.api.models_suites import SuiteCaseDraft
+from server.memory.api.models_apply import ApplyTarget
 from server.memory.domain.copy_rules import CopyRuleConditions
 from server.settings import settings
+from tests.integration import _in_process
 from tests.integration._eventually import wait_until
 from tests.integration._resources import past_rate_limit_sync, unique_org
 
 U, V, W = "user-u", "user-v", "user-w"
 _OK = {200, 404}
-
-# Ops no walk can build a body for, with the reason. Any other unbuildable op fails.
-_UNBUILDABLE = {
-    "memory.apply": "its target is a nested selector over many rows",
-    "memory.record.write": "needs a registered record schema",
-    "namespace.restore": "its payload is a whole namespace snapshot",
-    "namespace.rollback": "would rewind the seeded namespace if its refusal regressed",
-    "procedure.revise": "its graph is a nested procedure graph",
-}
-
 
 # Required fields whose name other ops use for another shape: filled only when the
 # required field has one of these types (a schema's fields, a policy's rule, a skill
@@ -68,9 +60,11 @@ _UNBUILDABLE = {
 # its host ids, a copy rule's conditions, a review's content hash, a worker upload's
 # text hash and type, a report's evidence references, a change list's earlier bound,
 # a schema check's declared columns, an amended period's two ends, a consolidation's
-# previewed clusters, a tune's selected drafts, a comparison's two versions).
+# previewed clusters, a tune's selected drafts, a comparison's two versions, an apply's
+# rows, a restore's snapshot, a rollback's point in time, a procedure's graph).
 _SHAPED_HINTS: dict[str, dict[type, Any]] = {
-    "fields": {list: [{"name": "canary"}]},
+    # A schema's fields, or a record's values by field name (memory.record.write).
+    "fields": {list: [{"name": "canary"}], dict: {"canary": {"value": "canary"}}},
     "actions": {list: ["memory.set"]},
     "condition": {dict: {"op": "formerly", "within": "1h", "operation": "memory.set"}},
     "files": {list: [{"path": "SKILL.md", "text": "canary"}]},
@@ -133,6 +127,33 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
             }
         ]
     },
+    # memory.apply: its target names one key, so its model accepts the body and the answer
+    # is the gate's.
+    "target": {ApplyTarget: {"keys": ["canary"]}},
+    # namespace.restore: an empty snapshot, which restores nothing if the refusal regressed;
+    # knowledge.source.worker.put: its text, one string.
+    "payload": {
+        str: "canary",
+        NamespaceSnapshotOutput: {
+            "snapshot_id": "00000000-0000-4000-8000-000000000000",
+            "org": "canary",
+            "source_namespace": "canary",
+            "created_at": "2020-01-01T00:00:00+00:00",
+            "memory_count": 0,
+            "type_count": 0,
+            "grant_count": 0,
+            "audit_tail_count": 0,
+            "include_embeddings": False,
+            "memories": [],
+            "types": [],
+            "grants": [],
+            "audit_tail": [],
+        },
+    },
+    # namespace.rollback: a point after every write, so a regressed refusal rewinds nothing.
+    "as_of": {datetime: "2099-01-01T00:00:00+00:00"},
+    # procedure.revise: an empty graph; the gate refuses it before the graph is read.
+    "graph": {dict: {"nodes": [], "edges": []}},
     # namespace.tune_apply: one draft named as namespace.tune answers it, so its model
     # accepts the body and the answer is the gate's.
     "proposals": {list: [{"target": "namespace.guide", "id": "0123456789abcdef"}]},
@@ -437,6 +458,14 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
             # context.pack names only a wider scope: unset, it reads the deployment's
             # default scope
             continue
+        if name == "agent" and model.__name__ == "MemoryApplyInput":
+            out[name] = "a"  # memory.apply is per agent: it refuses `*`
+            continue
+        if name == "label" and model.__name__ == "MemoryApplyInput":
+            continue  # a structured change, unset here
+        if name == "repo" and model.__name__ == "InstructionsPlanInput":
+            out[name] = "repo:0123456789"  # a repository's tag: any other word is a 422
+            continue
         if name in hints:
             out[name] = hints[name]
         elif f.is_required() and name in _SHAPED_HINTS:
@@ -530,7 +559,7 @@ def test_every_scoped_op_keeps_v_out_of_us_answers(
             leaks[op.name] = r.text[:300]
     assert not leaks, f"V's canary reached U's token: {leaks}"
     assert not bad, f"unexpected statuses: {bad}"
-    assert set(unbuildable) <= set(_UNBUILDABLE), unbuildable
+    assert unbuildable == [], unbuildable
 
 
 def test_the_walk_reaches_vs_rows_without_the_bound(
@@ -674,21 +703,42 @@ def test_ops_that_cannot_bound_their_answer_are_refused(
         if r.status_code != 403:
             served[op.name] = r.status_code
     assert not served, f"not refused for a token bounded to one user: {served}"
-    assert set(unbuildable) <= set(_UNBUILDABLE), unbuildable
+    assert unbuildable == [], unbuildable
+
+
+def _memory_rows(ch: Any, org: str, ns: str) -> list[dict[str, Any]]:
+    """The namespace's live memory rows as its authority holds them, one per identity:
+    under the Postgres authority its heads, else `loom.memory` under FINAL. A write is
+    judged where it is decided, not in a copy that may lag."""
+    from server.core import pg
+    from server.memory.store import pg_memory
+
+    if pg.enabled():
+        return _in_process.run(lambda: pg_memory.live_heads_in(org, ns, limit=10_000))
+    return list(
+        ch.query(
+            """
+            SELECT toString(memory_id) AS memory_id, user_id, session_id, memory_key, value,
+                   toString(status) AS status, lock_mode, lock_reason, lock_until, locked_by,
+                   superseded_by, version
+            FROM loom.memory FINAL
+            WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+            """,
+            parameters={"org": org, "ns": ns},
+        ).named_results()
+    )
 
 
 def _v_rows(ch: Any, seed: _Seed) -> dict[str, tuple[Any, ...]]:
-    """Each of V's memory rows by id: value, lifecycle, lock and version."""
-    rows = ch.query(
-        """
-        SELECT toString(memory_id), memory_key, session_id, value, toString(tombstoned_at),
-               status, lock_mode, lock_reason, toString(lock_until), locked_by, version
-        FROM loom.memory FINAL
-        WHERE org = {org:String} AND namespace = {ns:String} AND user_id = {uid:String}
-        """,
-        parameters={"org": seed.org, "ns": seed.ns, "uid": V},
-    ).result_rows
-    return {str(r[0]): tuple(r[1:]) for r in rows}
+    """Each of V's live memory rows by id: value, lifecycle, lock and version. A row W
+    deleted is missing."""
+    fields = ("memory_key", "session_id", "value", "status", "lock_mode", "lock_reason")
+    fields += ("lock_until", "locked_by", "version")
+    return {
+        str(r["memory_id"]): tuple(r[f] for f in fields)
+        for r in _memory_rows(ch, seed.org, seed.ns)
+        if r["user_id"] == V
+    }
 
 
 def _v_usage(ch: Any, seed: _Seed, ids: list[str]) -> dict[tuple[str, str], int]:
@@ -840,7 +890,7 @@ def test_writes_aimed_at_vs_rows_never_answer_or_change_them(
     assert usage_after == usage_before, f"V's usage moved: {usage_before} -> {usage_after}"
     assert not leaks, f"V's canary or hash reached W's token: {leaks}"
     assert not bad, f"unexpected answers: {bad}"
-    assert set(unbuildable) <= set(_UNBUILDABLE), unbuildable
+    assert unbuildable == [], unbuildable
     assert {
         "session.brief_save",
         "session.brief_delete",
@@ -1207,38 +1257,26 @@ def test_writes_aimed_at_vs_runs_threads_records_and_blobs_leave_them_alone(
 
 
 def _rows_by_user(ch: Any, org: str, ns: str) -> dict[str, list[tuple[Any, ...]]]:
-    rows = ch.query(
-        """
-        SELECT user_id, memory_key, toString(status), superseded_by
-        FROM loom.memory FINAL
-        WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
-        ORDER BY user_id, memory_key
-        """,
-        parameters={"org": org, "ns": ns},
-    ).result_rows
     out: dict[str, list[tuple[Any, ...]]] = {}
-    for r in rows:
-        out.setdefault(str(r[0]), []).append(tuple(r[1:]))
+    for r in sorted(_memory_rows(ch, org, ns), key=lambda r: (r["user_id"], r["memory_key"])):
+        out.setdefault(r["user_id"], []).append((r["memory_key"], r["status"], r["superseded_by"]))
     return out
 
 
-async def _drain_queue(org: str, ns: str) -> None:
+def _drain_queue(org: str, ns: str) -> None:
     """One worker pass over this namespace's queue, in-process (no auth bound, as
     the worker runs); the CI server runs with LOOM_BACKGROUND_WORKERS=off."""
-    from server.core.ch import get_client
     from server.memory.app import extraction_queue as q
 
-    ch = get_client()
-    await ch.connect()  # the in-process client, on this test's event loop
-    try:
+    async def one_pass() -> None:
         rows = await q.claim_batch(
             limit=10, lease_seconds=120, org_filter=org, namespace_filter=ns, exclude_orgs=()
         )
         assert rows, "nothing was queued"
         for row in rows:
             await q.mark_done(row, written=await q.replay_row(row))
-    finally:
-        await ch.disconnect()
+
+    _in_process.run(one_pass)
 
 
 @pytest.fixture
@@ -1260,8 +1298,7 @@ def badge_extractor_key(monkeypatch: pytest.MonkeyPatch) -> str:
     return "quux_badge"
 
 
-@pytest.mark.asyncio
-async def test_a_deferred_extraction_replays_inside_the_writers_scope(
+def test_a_deferred_extraction_replays_inside_the_writers_scope(
     control_plane_url: str, seed: _Seed, ch_client: Any, badge_extractor_key: str
 ) -> None:
     """Deferred same-key writes only supersede rows owned by the write's user.
@@ -1292,20 +1329,16 @@ async def test_a_deferred_extraction_replays_inside_the_writers_scope(
         {**base, "user_id": V, "session_id": "sess-1", "messages": say("1111"), "defer": True},
     )
     assert v_out["deferred"] is True, v_out
-    await _drain_queue(seed.org, ns)
+    _drain_queue(seed.org, ns)
     v_key = badge_extractor_key
     assert _rows_by_user(ch_client, seed.org, ns)[V] == [(v_key, "active", "")]
 
     def x_versions() -> list[tuple[Any, ...]]:
-        return ch_client.query(
-            """
-            SELECT toString(memory_id), value, session_id, toString(status), superseded_by
-            FROM loom.memory FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND user_id = 'user-x' AND memory_key = {key:String} AND tombstoned_at IS NULL
-            """,
-            parameters={"org": seed.org, "ns": ns, "key": v_key},
-        ).result_rows
+        return [
+            (r["memory_id"], r["value"], r["session_id"], r["status"], r["superseded_by"])
+            for r in _memory_rows(ch_client, seed.org, ns)
+            if r["user_id"] == "user-x" and r["memory_key"] == v_key
+        ]
 
     deferred = _write(
         control_plane_url,
@@ -1314,7 +1347,7 @@ async def test_a_deferred_extraction_replays_inside_the_writers_scope(
         {**base, "session_id": "sess-1", "messages": say("2222"), "defer": True},
     )
     assert deferred["deferred"] is True, deferred
-    await _drain_queue(seed.org, ns)
+    _drain_queue(seed.org, ns)
     rows = _rows_by_user(ch_client, seed.org, ns)
     assert any(r[0] == v_key for r in rows.get(W, [])), f"W's replay wrote nothing: {rows}"
     assert rows[V] == [(v_key, "active", "")], f"W's deferred write changed V's row: {rows}"
@@ -1325,7 +1358,7 @@ async def test_a_deferred_extraction_replays_inside_the_writers_scope(
         "memory.set_from_messages",
         {**base, "user_id": "user-x", "messages": say("3333"), "defer": True},
     )
-    await _drain_queue(seed.org, ns)
+    _drain_queue(seed.org, ns)
     rows = _rows_by_user(ch_client, seed.org, ns)
     assert any(r[0] == v_key and r[1] == "active" for r in rows.get("user-x", [])), (
         f"user-x's replay wrote nothing: {rows}"
@@ -1350,7 +1383,7 @@ async def test_a_deferred_extraction_replays_inside_the_writers_scope(
             "defer": True,
         },
     )
-    await _drain_queue(seed.org, ns)
+    _drain_queue(seed.org, ns)
     rows = _rows_by_user(ch_client, seed.org, ns)
     versions = x_versions()
     assert len(versions) == 2, versions
@@ -1407,19 +1440,61 @@ def test_a_pinned_token_reads_only_its_users_deferred_batches(
     assert out["unknown"] == [], out
 
 
-def _mark_duplicate_of(ch: Any, org: str, ns: str, memory_id: str, canonical_id: str) -> None:
-    """A newer loom.memory version of the row as `duplicate` of `canonical_id`.
-    Its memory_embeddings row stays `active`: the divergence older duplicates carry."""
-    ch.command(
-        """
-        INSERT INTO loom.memory
-        SELECT * REPLACE ('duplicate' AS status, {cid:String} AS duplicate_of,
-                          version + 1 AS version)
-        FROM loom.memory FINAL
-        WHERE org = {org:String} AND namespace = {ns:String} AND memory_id = {mid:UUID}
-        """,
-        parameters={"org": org, "ns": ns, "mid": memory_id, "cid": canonical_id},
-    )
+def _revise(
+    org: str,
+    ns: str,
+    user: str,
+    session: str,
+    key: str,
+    *,
+    mirror: bool = False,
+    bump: int = 0,
+    **changes: Any,
+) -> None:
+    """A newer version of the user's row under `key` with `changes`, written as Loom's
+    copy writers write one (`insert_versions_over_heads`): under the Postgres authority a
+    revision over its head, then published; on ClickHouse an insert under the head's
+    fences. `bump` orders two users' versions of one key. With `mirror`, the search
+    mirror's rows of that identity take the new status at the new version."""
+    from server.core import pg
+    from server.memory.store import embeddings
+    from server.memory.store.lifecycle import insert_versions_over_heads
+    from server.memory.store.reads import memory_rows_by_identity_keys
+    from server.memory.store.rows import build_memory_version_row, next_version, version_over
+
+    async def write() -> None:
+        ident = (org, ns, "a", user, session, key)
+        head = (await memory_rows_by_identity_keys([ident], sequential=True))[ident]
+        version = version_over(head, next_version() + bump)
+        row = build_memory_version_row(head, version=version, **changes)
+        await insert_versions_over_heads([row], [head])
+        if pg.enabled():
+            await _published(org, ns, ident[2:])
+        if mirror:
+            rows = await embeddings.embedding_mirror_for_keys(org, ns, [key])
+            mine = [r for r in rows if (r["user_id"], r["session_id"]) == (user, session)]
+            await embeddings.restamp_embedding_rows(
+                mine, status=str(changes["status"]), version=version
+            )
+
+    _in_process.run(write)
+
+
+async def _published(org: str, ns: str, key: tuple[str, str, str, str]) -> None:
+    """The key's revisions are in ClickHouse before the test reads it. A commit whose
+    publication was left pending is the delivery worker's, which CI runs off: it is
+    delivered here once its lease ends, as that worker delivers it."""
+    import asyncio
+
+    from server.memory.app.pg_delivery import deliver_namespace
+    from server.memory.store import pg_memory
+    from tests.integration._publisher_wait import publisher_wait_s
+
+    end = time.monotonic() + publisher_wait_s()
+    while seqs := await pg_memory.owed_seqs(org, ns, 2**63 - 1, pg_memory.MEMORY_ROW, key):
+        assert time.monotonic() < end, f"revisions {seqs} of {key} were never published"
+        await deliver_namespace(org, ns, seqs)
+        await asyncio.sleep(1)
 
 
 @pytest.mark.parametrize(
@@ -1433,7 +1508,6 @@ def _mark_duplicate_of(ch: Any, org: str, ns: str, memory_id: str, canonical_id:
 def test_a_duplicate_never_resolves_to_a_canonical_outside_the_scope(
     control_plane_url: str,
     seed: _Seed,
-    ch_client: Any,
     canon_user: str,
     canon_session: str,
     claims: dict[str, str],
@@ -1459,7 +1533,7 @@ def test_a_duplicate_never_resolves_to_a_canonical_outside_the_scope(
             "value": f"the private canonical text {nonce}",
         },
     )
-    dup = _write(
+    _write(
         control_plane_url,
         ns_tok,
         "memory.set",
@@ -1472,7 +1546,9 @@ def test_a_duplicate_never_resolves_to_a_canonical_outside_the_scope(
         },
     )
     canon_id = str(canon["memory_id"])
-    _mark_duplicate_of(ch_client, seed.org, ns, str(dup["memory_id"]), canon_id)
+    # A newer version of U's row as `duplicate` of the canonical. Its search mirror row
+    # stays `active`: the divergence older duplicates carry.
+    _revise(seed.org, ns, U, dup_session, "u-dup", status="duplicate", duplicate_of=canon_id)
     get = {**base, "memory_key": "u-dup", "user_id": U, "session_id": dup_session}
 
     # Control: a namespace-wide read does resolve the duplicate to the canonical.
@@ -1494,37 +1570,24 @@ def test_a_duplicate_never_resolves_to_a_canonical_outside_the_scope(
             assert secret not in r.text, f"{op} named {secret}: {r.text}"
 
 
-def _mark_superseded(
-    ch: Any, org: str, ns: str, user: str, key: str, successor_id: str, bump: int
-) -> None:
-    """A newer version of the user's row under `key` (both tables) as `superseded`
-    by `successor_id`; `bump` orders two users' versions of one key."""
-    where = (
-        "org = {org:String} AND namespace = {ns:String}"
-        " AND user_id = {uid:String} AND memory_key = {key:String}"
-    )
-    params = {"org": org, "ns": ns, "uid": user, "key": key, "sid": successor_id, "b": bump}
-    ch.command(
-        f"""
-        INSERT INTO loom.memory
-        SELECT * REPLACE ('superseded' AS status, {{sid:String}} AS superseded_by,
-                          version + {{b:UInt64}} AS version)
-        FROM loom.memory FINAL WHERE {where}
-        """,
-        parameters=params,
-    )
-    ch.command(
-        f"""
-        INSERT INTO loom.memory_embeddings
-        SELECT * REPLACE ('superseded' AS status, version + {{b:UInt64}} AS version)
-        FROM loom.memory_embeddings FINAL WHERE {where}
-        """,
-        parameters=params,
+def _mark_superseded(org: str, ns: str, user: str, key: str, successor_id: str, bump: int) -> None:
+    """A newer version of the user's row under `key` (row and search mirror) as
+    `superseded` by `successor_id`; `bump` orders two users' versions of one key."""
+    _revise(
+        org,
+        ns,
+        user,
+        "sess-1",
+        key,
+        mirror=True,
+        bump=bump,
+        status="superseded",
+        superseded_by=successor_id,
     )
 
 
 def test_a_superseded_hit_never_names_a_successor_outside_the_scope(
-    control_plane_url: str, seed: _Seed, ch_client: Any
+    control_plane_url: str, seed: _Seed
 ) -> None:
     """U's row superseded by V's row, and V's row superseded under a key U also
     holds superseded: a search pinned to U that asks for superseded rows names
@@ -1546,9 +1609,9 @@ def test_a_superseded_hit_never_names_a_successor_outside_the_scope(
     put(U, "both", "Quillbeak hides the map in the barn")
     put(V, "both", f"Quillbeak V copy {nonce}")
     # U's row retired by V's; and under "both", V's retirement is the newer one.
-    _mark_superseded(ch_client, seed.org, ns, U, "u-old", v_succ, 1)
-    _mark_superseded(ch_client, seed.org, ns, U, "both", u_succ, 1)
-    _mark_superseded(ch_client, seed.org, ns, V, "both", v_next, 10**12)
+    _mark_superseded(seed.org, ns, U, "u-old", v_succ, 1)
+    _mark_superseded(seed.org, ns, U, "both", u_succ, 1)
+    _mark_superseded(seed.org, ns, V, "both", v_next, 10**12)
 
     search = {**base, "query": "Quillbeak compass map", "top_k": 10, "include_superseded": True}
     # Control: a namespace-wide read names V's successor on U's retired row.
@@ -1645,23 +1708,8 @@ def test_narrowed_token_checks_documents_as_knowledge_get_serves_them(
     assert elsewhere["reason"] == "unreadable"
 
 
-def _record_contradictions(ch: Any, org: str, ns: str, memory_id: str, peers: list[str]) -> None:
-    """A newer loom.memory version of the row naming `peers` in `conflict_with`.
-    `memory.set` judges a write that names its user against that user's rows alone, so
-    the test stores the contradiction with another user's row itself."""
-    ch.command(
-        """
-        INSERT INTO loom.memory
-        SELECT * REPLACE ({peers:Array(UUID)} AS conflict_with, version + 1 AS version)
-        FROM loom.memory FINAL
-        WHERE org = {org:String} AND namespace = {ns:String} AND memory_id = {mid:UUID}
-        """,
-        parameters={"org": org, "ns": ns, "mid": memory_id, "peers": peers},
-    )
-
-
 def test_a_proposal_names_no_contradiction_and_counts_no_graded_run_outside_the_scope(
-    control_plane_url: str, seed: _Seed, ch_client: Any
+    control_plane_url: str, seed: _Seed
 ) -> None:
     """U's proposal recorded a contradiction with U's fact and with V's, and one graded
     run of each user relied on its key: memory.proposals under a token pinned to U names
@@ -1679,7 +1727,9 @@ def test_a_proposal_names_no_contradiction_and_counts_no_graded_run_outside_the_
     trial = put(U, key, "Deploys run on Tuesday mornings before ten", proposed=True)
     u_fact = put(U, "u-fact", "Deploys run on Thursday afternoons")
     v_fact = put(V, "v-fact", "Deploys run on Friday evenings")
-    _record_contradictions(ch_client, seed.org, ns, trial, [u_fact, v_fact])
+    # memory.set judges a write that names its user against that user's rows alone, so the
+    # test stores the contradiction with another user's row itself.
+    _revise(seed.org, ns, U, "-", key, conflict_with=[u_fact, v_fact])
     for user, grade in ((U, "pass"), (V, "fail")):
         begun = _write(
             control_plane_url, ns_tok, "run.begin", {**base, "user_id": user, "goal": "deploy"}

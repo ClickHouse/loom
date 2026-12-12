@@ -254,3 +254,26 @@ def test_the_harness_gives_pytest_no_store_or_settings_source() -> None:
     assert "LOOM_STORAGE_AUTHORITY" not in base
     assert "LOOM_CH_HOST" not in base
     assert not [k for k in base if k.startswith(("LOOM_PG_", "LOOM_ROUTER_PG_"))]
+
+
+def test_auth_makes_the_lite_server_require_a_bearer(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The tenant-isolation job's chdb check runs the harness with --auth: the server then
+    # refuses a call without a bearer, and the test end-user issuer reaches it.
+    from tests.integration import _lite_server
+
+    exported = {"LOOM_JWT_END_USER_ISSUERS_JSON": "{}", "LOOM_TEST_END_USER_KEY": "/k.pem"}
+    assert _lite_server.suite_base(exported)["LOOM_AUTH_REQUIRED"] == "false"
+    base = _lite_server.suite_base(exported, auth=True)
+    assert base["LOOM_AUTH_REQUIRED"] == "true"
+    assert base["LOOM_JWT_END_USER_ISSUERS_JSON"] == "{}"
+    assert base["LOOM_TEST_END_USER_KEY"] == "/k.pem"
+
+    seen: dict[str, Any] = {}
+
+    def run(pytest_args: list[str], **kwargs: Any) -> int:
+        seen.update(args=pytest_args, **kwargs)
+        return 0
+
+    monkeypatch.setattr(_lite_server, "run", run)
+    assert _lite_server.main(["--auth", "-q", "tests/integration/test_x.py"]) == 0
+    assert seen == {"args": ["-q", "tests/integration/test_x.py"], "keep": False, "auth": True}

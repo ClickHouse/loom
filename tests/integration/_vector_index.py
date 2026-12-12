@@ -1,7 +1,8 @@
 """A namespace's document vector index for an integration test: its method row, written
 straight into `loom.chunk_vector_state` for a test that needs an index on a namespace
 below the size `knowledge.vector_search_set` offers one from, and the build's turns for
-that one namespace, run in the test's process against the test's ClickHouse.
+that one namespace, run in the test's process against the test's ClickHouse. Each is
+called inside `tests.integration._in_process`, which connects the client.
 """
 
 from __future__ import annotations
@@ -25,12 +26,7 @@ _SET_METHOD = (
 
 async def set_method(org: str, namespace: str, value: str = vi.HNSW) -> None:
     """Write the namespace's `method` row."""
-    ch = get_client()
-    await ch.connect()
-    try:
-        await ch.execute(_SET_METHOD, {"org": org, "ns": namespace, "value": value})
-    finally:
-        await ch.disconnect()
+    await get_client().execute(_SET_METHOD, {"org": org, "ns": namespace, "value": value})
 
 
 async def build_until_ready(org: str, namespace: str, *, model: str) -> vi.IndexState:
@@ -39,7 +35,6 @@ async def build_until_ready(org: str, namespace: str, *, model: str) -> vi.Index
     catch-up walk. The test is the namespace's only writer and no search holds an
     older state, so neither the drop nor the catch-up waits."""
     ch = get_client()
-    await ch.connect()
     whole_after_ms, engine.whole_after_ms = engine.whole_after_ms, lambda: 0
     unread_after_ms, engine.unread_after_ms = engine.unread_after_ms, lambda: 0
     try:
@@ -60,4 +55,3 @@ async def build_until_ready(org: str, namespace: str, *, model: str) -> vi.Index
     finally:
         engine.whole_after_ms = whole_after_ms
         engine.unread_after_ms = unread_after_ms
-        await ch.disconnect()
