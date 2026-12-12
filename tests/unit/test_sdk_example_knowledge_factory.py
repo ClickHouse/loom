@@ -1294,7 +1294,6 @@ async def test_a_resolve_before_publication_is_refused(
 
 # ---- the person's turn and the personal request ------------------------------------------
 
-TURNS = json.loads((EXAMPLE.parent / "knowledge_factory_fixture/curation.json").read_text())
 WRITER = [REPORTER, f"process:{REPORTER}"]
 PERSON = [REVIEWER, f"human:{REVIEWER}"]
 ONLY_ITS_REFLECTION = "reader_wrote_only_its_reflection_to_the_team"
@@ -1348,7 +1347,7 @@ async def test_the_report_problem_is_the_persons_turn(
     kf: ModuleType, server: ScriptedLoom, tmp_path: Path
 ) -> None:
     code, _ = await run(kf, tmp_path / "result.json")
-    turn = TURNS["problem_turn"]
+    turn = CURATION["problem_turn"]
     # The text a person said is filed unchanged, and Loom holds it as the problem.
     assert code == 0 and [c["body"]["problem"] for c in server.ops(SUBMIT)] == [turn, turn]
     assert report(server)["problem"] == turn
@@ -1364,9 +1363,9 @@ async def test_run_1s_reflection_holds_the_agents_observation_not_the_persons_tu
 ) -> None:
     code, _ = await run(kf, tmp_path / "result.json")
     closed = server.ops("run.complete")[0]
-    said = {"what_failed": [TURNS["observation"]], "evidence": [kf.DEFINITION_KEY]}
+    said = {"what_failed": [CURATION["observation"]], "evidence": [kf.DEFINITION_KEY]}
     assert code == 0 and closed["body"]["reflection"] == said
-    assert TURNS["observation"] != TURNS["problem_turn"]
+    assert CURATION["observation"] != CURATION["problem_turn"]
     # The run closes a stage before the person speaks: no report call precedes it.
     first = next(c for c in server.calls if c["op"].startswith("knowledge.reports."))
     assert server.calls.index(closed) < server.calls.index(first)
@@ -1378,7 +1377,7 @@ async def test_a_fixture_without_one_of_the_two_texts_ends_not_ready_before_any_
 ) -> None:
     fixture = tmp_path / "fixture"
     shutil.copytree(kf.FIXTURE, fixture)
-    kept = {name: value for name, value in TURNS.items() if name != text}
+    kept = {name: value for name, value in CURATION.items() if name != text}
     (fixture / "curation.json").write_text(json.dumps(kept))
     monkeypatch.setattr(kf, "FIXTURE", fixture)
     code, result = await run(kf, tmp_path / "result.json")
@@ -1447,6 +1446,9 @@ async def test_a_memory_write_by_the_reader_in_the_team_namespace_fails_the_stag
     assert failed_checks(result) == {ONLY_ITS_REFLECTION} and filed["not_made"] == []
     wrote = filed["personal_request"]["reader_writes_in_the_team_namespace"]
     assert wrote == [kf.PERSONAL_KEY, "reflection:run_1"]
+    # The detail counts the row of the other key and not the reflection's beside it.
+    failed = next(check for check in result["checks"] if check["name"] == ONLY_ITS_REFLECTION)
+    assert failed["detail"] == "1 row(s) of another key"
     # The key itself is not found there: the audit log alone shows the write.
     assert filed["personal_request"]["found_in_the_team_namespace"] is False
 
@@ -1567,7 +1569,7 @@ async def test_the_readers_reflection_row_is_required_as_the_control(
     assert failed_checks(result) == {ONLY_ITS_REFLECTION}
     assert filed["personal_request"]["reader_writes_in_the_team_namespace"] == []
     failed = next(check for check in result["checks"] if check["name"] == ONLY_ITS_REFLECTION)
-    assert failed["detail"] == "0 row(s) of another key or none"
+    assert failed["detail"] == "no row of the reflection"
 
 
 @pytest.mark.parametrize("read", ["both reads", "the reporter's read"])

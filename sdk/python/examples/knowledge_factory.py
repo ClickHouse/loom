@@ -1742,9 +1742,11 @@ class Factory:
         rows, applied = await self.audit_rows(str(control["ts"]), actors)
         writes = [found for found in map(written, rows) if found]
         keys = [str(found.get("memory_key") or "") for found in writes]
-        only = bool(keys) and set(keys) == {f"reflection:{run_1}"}
+        others = [key for key in keys if key != f"reflection:{run_1}"]
+        only = bool(keys) and not others
         unfiltered = "" if applied else "the server did not apply the actor filter"
-        detail = unfiltered or ("" if only else f"{len(keys)} row(s) of another key or none")
+        absent = f"{len(others)} row(s) of another key" if others else "no row of the reflection"
+        detail = unfiltered or ("" if only else absent)
         self.check("reader_wrote_only_its_reflection_to_the_team", applied and only, detail)
         return sorted({key.replace(run_1, "run_1") for key in keys})
 
