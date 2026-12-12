@@ -110,6 +110,7 @@ from server.knowledge.domain.assigned_source import (
 )
 from server.knowledge.domain.mcp_identity import ResourceIdentity
 from server.knowledge.domain.mcp_worker_source import (
+    HINTED_AT,
     WorkerSourceConfig,
     WorkerSourceRefused,
     decode_worker_source,
@@ -781,10 +782,14 @@ async def _worker_registration(
         return _Registration(shown, config.paused)
     shown.worker_id = config.worker_id
     shown.profile_digest = config.profile_digest
-    sync = domain.sync_shown(src, (state or {}).get("detail", ""))
+    detail = (state or {}).get("detail", "")
+    sync = domain.sync_shown(src, detail)
     shown.status = sync.get("status", "")
     shown.last_synced_at = sync.get("last_synced_at", "")
     shown.requested_at = sync.get("requested_at", "")
+    # Read here and not through the sync block, which every reader of the namespace sees.
+    hinted = domain.json_object(detail).get(HINTED_AT)
+    shown.hinted_at = hinted if isinstance(hinted, str) else ""
     if owner:
         # What a replacement of the selection sends back (`replaces` and the fields that
         # must be the source's own).

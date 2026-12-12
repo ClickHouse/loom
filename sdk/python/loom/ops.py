@@ -16020,6 +16020,7 @@ class KnowledgeSourceWorker(TypedDict, total=False):
     status: NotRequired[Optional[str]]
     last_synced_at: NotRequired[Optional[str]]
     requested_at: NotRequired[Optional[str]]
+    hinted_at: NotRequired[Optional[str]]
     resources: NotRequired[Optional[list[str]]]
     source_id: NotRequired[Optional[str]]
     team_access: NotRequired[Optional[bool]]

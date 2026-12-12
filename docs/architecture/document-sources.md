@@ -243,10 +243,13 @@ counted on scripted upstreams: it measures no store's latency.
 | `recording`, one meeting with one recording                    | 2                        | 150                    | covers the 8 shared and crawl sources a namespace may hold      |
 | `crawl`, one person with one document                          | 15                       | 5                      | below the 8 shared and crawl sources a namespace may hold       |
 | `snapshot`, a registered worker source with two copies         | 2                        | 75                     | covers the 64 connected and worker sources a namespace may hold |
-| `selected_refresh`, a registered worker source with two copies | 2                        | 75                     | covers the 64 connected and worker sources a namespace may hold |
+| `selected_refresh`, a registered worker source with two copies | 3                        | 50                     | below the 64 connected and worker sources a namespace may hold  |
 | `assigned`, one listed document its worker does not upload     | 3, and 5 Loom operations | 8 turns in one run     | covers the 8 sources one claim reads                            |
 
 A crawl source's count holds its directory and delegation calls as well as the store's.
+A `selected_refresh` source's count holds the one call that asks its source worker which
+resources the server named as changed
+([change notices](mcp-source-worker-boundary.md#change-notices)).
 No pass polls an assigned source: its worker subject runs its turns, and one run of the
 worker starts at most 8.
 

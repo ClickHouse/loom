@@ -231,6 +231,12 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
                   refresh requested <ListTime time={turn.requested_at} quiet />
                 </span>
               )}
+              {/* A turn read a resource before its interval because its server said it had changed. */}
+              {turn.hinted_at && (
+                <span className="text-xs text-text-muted">
+                  refreshed early after a change notice <ListTime time={turn.hinted_at} quiet />
+                </span>
+              )}
             </>
           ) : privateSync ? (
             <span className="text-xs text-text-muted">

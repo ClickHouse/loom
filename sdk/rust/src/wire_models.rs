@@ -35506,6 +35506,8 @@ pub struct KnowledgeSourceWorker {
     pub last_synced_at: Option<String>,
     #[serde(default = "default_knowledge_source_worker_requested_at")]
     pub requested_at: Option<String>,
+    #[serde(default = "default_knowledge_source_worker_hinted_at")]
+    pub hinted_at: Option<String>,
     #[serde(default = "default_knowledge_source_worker_resources")]
     pub resources: Option<Vec<String>>,
     #[serde(default = "default_knowledge_source_worker_source_id")]
@@ -85682,6 +85684,9 @@ fn default_knowledge_source_worker_last_synced_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_worker_requested_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_worker_hinted_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_worker_resources() -> Option<Vec<String>> {
