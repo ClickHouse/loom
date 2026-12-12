@@ -1054,15 +1054,17 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "proposals written alone."
     ),
     "memory.proposal_decide": (
-        "Accept (→ active, served by default) or reject one pending proposal "
-        "per key. `approved_sha256` maps each key to the `content_sha256` of "
-        "the text that was read (memory.get_by_id to accept; that or "
-        "memory.proposals to reject); a key without it stays undecided. Only "
-        "a human administrator who did not propose a row accepts it, and a "
-        "required regression suite refuses an accept whose checks are not "
-        "satisfied for that content. Each "
-        "result has a `code` and the `memory_id` judged; each decision is a "
-        "new version with an audit row."
+        "Accept, reject or reopen pending proposals by key, only with a decision the "
+        "user gave in this conversation, never on your own judgement. "
+        "`approved_sha256` maps each key to the `content_sha256` of the text that "
+        "was read (memory.get_by_id to accept; that or memory.proposals to reject; "
+        "the rejected text's to reopen); a key without it stays undecided. In the "
+        "user's own namespace (namespace.get `own`) the user may keep or drop the "
+        "memories captured from their sessions; elsewhere only a human administrator "
+        "who did not propose a row accepts it, and an administrator rejects. A "
+        "required regression suite refuses an accept whose checks are not satisfied "
+        "for that content. Each result has a `code` and the `memory_id` judged; each "
+        "decision is a new version with an audit row."
     ),
     "run.get": (
         "Replay one run: goal, status, final response, the memories it relied "

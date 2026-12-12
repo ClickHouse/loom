@@ -902,6 +902,34 @@ inserted with `wait_for_async_insert`, leaves an audit row `namespace.review_pol
 and moves the organisation's grant watermark and, under the Postgres memory authority,
 its policy generation.
 
+### Who decides a proposal
+
+`memory.proposal_decide` takes a writer. `proposals.decider_for` reads the caller once per
+call, and `proposals._gate` refuses with 403, before any read, a caller who may decide no
+row:
+
+- **(a) An administrator.** A person with admin on the namespace accepts a proposal it is
+  independent of (`reviewers.reviewer_subjects`) and is recorded in `verified_by`; an
+  administrator rejects and reopens any proposal.
+- **(b) The one user** of a server without sign-in, over the HTTP op transport from a
+  loopback peer, decides as an administrator with independence waived
+  ([the one user](#the-one-user)).
+- **(c) The writer, in its own namespace.** Where the namespace is the caller's own
+  ([own](#session-reach)), a writer, a service account included, keeps, drops and reopens
+  the session memories it wrote (`source_class` `extracted` with a `session_id`), and
+  nothing else: any other row answers `not_writer`. Its keep attests nothing:
+  `verified_by` stays empty, so a read that keeps only verified memories leaves the row
+  out, and its audit row says `self_review: true`. Elsewhere a writer that is no
+  administrator decides nothing.
+
+The own read is `capture_review.own` over `namespace_is_own`. A read that fails is not
+own, and only a True is cached (`memory.own_namespace`, for `grant_cache_ttl_seconds`), so
+a failure never grants and a lost claim applies within the cache's life, as a revoked
+grant does. The entry is the credential's (its id and subject): a default
+`loom mint-token` token and a personal token share a subject, and only the second acts as
+the person. A server pass that chose its rows itself, the owner's policy, decides as
+`proposals.INTERNAL`, which rejects and never accepts.
+
 ### History policy
 
 `LOOM_POLICY_MODE` (`off` by default, `shadow`, `enforce`) turns on rules written with

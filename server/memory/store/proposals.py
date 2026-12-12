@@ -22,6 +22,7 @@ from typing import Any, NamedTuple
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and, scope_where
+from server.memory.domain.capture_review import CAPTURE_SQL
 
 
 def _pending(
@@ -32,9 +33,12 @@ def _pending(
     tags: list[str],
     keys: list[str],
     scope: ReadFilters,
+    captures_of: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """The WHERE of the pending proposals inside `scope`, narrowed by prefix, tags and
-    keys, with its parameters."""
+    keys, with its parameters. `captures_of` keeps only captures (session memories
+    waiting for review): '' every capture, an actor the captures that actor wrote; None
+    (the default) every proposal."""
     where = [
         "org = {org:String}",
         "namespace = {ns:String}",
@@ -51,6 +55,11 @@ def _pending(
     if keys:
         where.append("memory_key IN {keys:Array(String)}")
         params["keys"] = list(keys)
+    if captures_of is not None:
+        where.append(CAPTURE_SQL)
+    if captures_of:
+        where.append("actor = {me:String}")
+        params["me"] = captures_of
     where.extend(scope_where(scope, params))
     return " AND ".join(where), params
 
@@ -64,10 +73,13 @@ async def count_pending(
     tags: list[str],
     keys: list[str],
     scope: ReadFilters,
+    captures_of: str | None = None,
 ) -> int:
     """Every pending proposal that matches, past any cap, with no column read beyond the
-    filter's."""
-    where, params = _pending(org, namespace, prefix=prefix, tags=tags, keys=keys, scope=scope)
+    filter's. `captures_of` as `_pending`."""
+    where, params = _pending(
+        org, namespace, prefix=prefix, tags=tags, keys=keys, scope=scope, captures_of=captures_of
+    )
     rows = await ch.query_all(
         f"""
         SELECT count() AS n
@@ -91,6 +103,7 @@ async def locate_pending(
     cap: int,
     oldest_first: bool = False,
     after: tuple[datetime, str] | None = None,
+    captures_of: str | None = None,
 ) -> list[dict[str, Any]]:
     """The newest `cap` pending proposals that match, newest first, or with `oldest_first`
     the oldest `cap`, oldest first; with `after`, the `created_at` and the id of a located
@@ -99,8 +112,11 @@ async def locate_pending(
     when a row is written again, so a row keeps its place between two reads. Each comes
     without its text: the key, the id (`mid`), the version, the stored hash, agent,
     `user_id`, `session_id`, actor, type, sensitivity, tags, `created`, `conflict_with`,
-    the namespace in its lineage (`copied_from`), `source_trace` and `source_class`."""
-    where, params = _pending(org, namespace, prefix=prefix, tags=tags, keys=keys, scope=scope)
+    the namespace in its lineage (`copied_from`), `source_trace` and `source_class`.
+    `captures_of` as `_pending`."""
+    where, params = _pending(
+        org, namespace, prefix=prefix, tags=tags, keys=keys, scope=scope, captures_of=captures_of
+    )
     params["cap"] = int(cap)
     direction, past = ("ASC", ">") if oldest_first else ("DESC", "<")
     if after is not None:

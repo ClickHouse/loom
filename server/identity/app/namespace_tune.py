@@ -84,10 +84,10 @@ MAX_AFFECTED_AGENTS = 20  # not a setting: bounds one response
 # Key prefixes and tags a drafted guide lists, each.
 MAX_GUIDE_ENTRIES = 12  # not a setting: the draft's length, which a person edits anyway
 # Plain-named tags, key prefixes and relation verbs on at least `min_rows` rows, each, read
-# to draft from. Not a setting: it bounds one read. A namespace with more tags or prefixes
-# has no layout to draft, and the verb drafts keep only the most used verbs, which the read
-# returns first (`max_ontology_proposals`).
-MAX_CANDIDATES = 500
+# to draft from. A namespace with more tags or prefixes has no layout to draft, and the verb
+# drafts keep only the most used verbs, which the read returns first
+# (`max_ontology_proposals`).
+MAX_CANDIDATES = 500  # not a setting: it bounds one read
 
 # The extraction rule each writer-side audit finding asks for. Only these findings draft
 # a rule: the deployment's own state (`system_state`) and read patterns are not the

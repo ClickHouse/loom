@@ -2995,6 +2995,12 @@
           "type": "integer",
           "description": "Age window, seconds, of the memories each orphan pass checks, by the hash of their text; older ones are found by the walk over every memory (`repair_slice_rows`), which queues a key with no live embedding row only: a key that holds a vector of other text keeps it until it is written again or `memory.reindex` runs with `force`. A memory is an orphan only once older than `orphan_vector_reconcile_grace_seconds`: keep the window wider, or this read finds nothing. 0 = no windowed read."
         },
+        "entity_communities_behind_interval_seconds": {
+          "default": 60,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds between community passes while a walk of the namespaces is unfinished (a pass stops at three quarters of its deadline), instead of `entity_communities_interval_seconds`."
+        },
         "entity_communities_enabled": {
           "default": false,
           "type": "boolean",
@@ -3018,7 +3024,7 @@
         "entity_communities_interval_seconds": {
           "default": 21600,
           "type": "integer",
-          "description": "Seconds between community partition passes."
+          "description": "Seconds between walks of the namespaces: the wait after the pass that reaches the end."
         },
         "entity_communities_max_edges": {
           "default": 200000,

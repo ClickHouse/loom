@@ -1,4 +1,11 @@
-"""memory.instructions_sync — which memories a repository's instruction files carry.
+"""memory.instructions_plan and memory.instructions_sync — the rules a repository's
+instruction files carry.
+
+`memory.instructions_plan` reads the memories tagged for a repository and the instruction
+files a client sends, and returns the edit that adds the decided rules a person stated to
+the target file (`AGENTS.md` or `CLAUDE.md`), rewrites the lines of memories that changed
+and removes the lines of memories that went away. It writes nothing: the client applies
+the edit to its working tree.
 
 A line Loom adds to `AGENTS.md` or `CLAUDE.md` ends with a marker,
 `<!-- loom:<12 hex>.<8 hex> -->`: the first 12 hex digits of the memory's id and the first
@@ -20,6 +27,215 @@ from pydantic import BaseModel, Field, StringConstraints, model_validator
 from server.memory.domain.instruction_lines import parse_marker
 
 MARKER_PATTERN = r"^loom:[0-9a-f]{12}\.[0-9a-f]{8}$"
+# A file's text in the plan, in UTF-8 bytes.
+MAX_FILE_BYTES = 262_144  # not a setting: the generated wire schema holds it
+
+
+class InstructionFile(BaseModel):
+    # The file's path from the repository's root, with "/" separators: an instruction
+    # file such as AGENTS.md, CLAUDE.md or .claude/CLAUDE.md.
+    path: str = Field(min_length=1, max_length=256)
+    # The file's text, at most 256 KiB in UTF-8. The plugins send it with secrets replaced
+    # by a "[redacted …]" placeholder.
+    text: str = Field(max_length=MAX_FILE_BYTES)
+
+
+class InstructionsPlanInput(BaseModel):
+    """Plan the rules from Loom for one instruction file of a repository."""
+
+    org: str
+    # 1–4 namespaces to read rules from. Empty answers reason "no_namespace".
+    namespaces: list[str] = Field(default_factory=list, max_length=4)
+    # Namespaces read after `namespaces` while fewer than 4 are listed, and skipped when the
+    # token may not read them (the plugin sends the checkout's code namespace here).
+    optional_namespaces: list[str] = Field(default_factory=list, max_length=3)
+    # Also read the memory namespaces the caller took up, after the others, while fewer
+    # than 4 are listed. Never for a token narrowed to one user or session.
+    include_taken_up: bool = True
+    # The repository: its "repo:<10 hex>" tag, or a remote URL the tag is computed from.
+    repo: str = Field(min_length=1, max_length=512)
+    # The repository's instruction files the client loads at session start, the target
+    # among them when it exists.
+    files: list[InstructionFile] = Field(default_factory=list, max_length=8)
+    # The file to edit: one of `files[].path`, or a file that does not exist yet (the plan
+    # creates it). "" chooses: AGENTS.md or CLAUDE.md, as the client loads them.
+    target_path: str = Field(default="", max_length=256)
+    # The client the file is for: "claude-code", "codex" or another; it decides which sent
+    # files count as loaded at session start.
+    client: str = Field(default="", max_length=32)
+    # Memories to add even when nobody else said them (full ids or their first 12 hex
+    # digits); each one refused is listed in `refused`.
+    memory_ids: list[str] = Field(default_factory=list, max_length=20)
+    # The most ranked rules to add, best first; every named memory is added on top.
+    limit: int = Field(default=5, ge=1, le=20)
+    # Only count the rules a plan would add (scanned.addable), with no edit.
+    count_only: bool = False
+    # Identity-tuple convention; a token pinned to one user plans that user's memories.
+    user_id: str = "-"
+
+
+class InstructionLine(BaseModel):
+    # The memory's id.
+    memory_id: str
+    # The marker its line carries: "loom:<12 hex>.<8 hex>".
+    marker: str
+    # The memory's key.
+    key: str
+    # The namespace the memory lives in.
+    namespace: str
+    # True when that namespace is the caller's own (a private one).
+    own_namespace: bool = False
+    # Days the memory was served in the last 14.
+    served_days: int = 0
+    # The rule's text (added, updated, close), or the file line as received (removed,
+    # already_stated).
+    text: str = ""
+    # The file that holds the line; "" for an added one.
+    path: str = ""
+    # The line's 1-based number in `path` before the edit; 0 for an added line, and for a
+    # line Loom knows only from the default branch.
+    line: int = 0
+    # close: the file line the rule is close to; updated: the line it replaces.
+    line_text: str = ""
+    # removed and updated: why, in words ("deleted in Loom").
+    reason: str = ""
+    # False when the line is in a file other than the target, which the plan never edits.
+    applied: bool = True
+    # added: "path:line" of a line that states the rule in a file the client does not load
+    # at session start.
+    also_in: str = ""
+
+
+class InstructionEdit(BaseModel):
+    """One line edit of the target's text as received, in the order to apply: descending
+    `line`, so each applied in turn leaves the later line numbers valid. A replaced or
+    marked line keeps its line end; an inserted line takes the file's (CRLF when most of
+    its lines end so); the file's last line keeps whether it ended with a line end, and an
+    empty file gains one."""
+
+    # insert: put `lines` before `line`; replace: `line` becomes `lines[0]`; remove: drop
+    # `line`; mark: append " <!-- marker -->" to `line`, trailing spaces dropped.
+    op: Literal["insert", "replace", "remove", "mark"]
+    # 1-based; for insert, one past the last line appends.
+    line: int
+    lines: list[str] = Field(default_factory=list)
+    marker: str = ""
+
+
+RefusalReason = Literal[
+    "not_found",
+    "not_tagged_for_repo",
+    "said_by_assistant",
+    "undecided",
+    "not_active",
+    "expired",
+    "declined",
+    "sensitive",
+    "another_user",
+    "procedural",
+    "not_text",
+    "multi_line",
+    "too_long",
+    "has_html_comment",
+    "id_prefix_collision",
+    "ambiguous_prefix",
+    "past_32_kib",
+]
+
+
+class InstructionRefusal(BaseModel):
+    # The id as the request named it.
+    memory_id: str
+    reason: RefusalReason
+    # Words to print in place of the reason's own; for "procedural", the command that
+    # saves the memory as a skill.
+    detail: str = ""
+
+
+class InstructionsScanned(BaseModel):
+    """What the plan looked at. Each memory counted in `repo_tagged` is counted once more,
+    in `eligible` or in one refusal count, unless `truncated`."""
+
+    # The namespaces read, taken-up ones included.
+    namespaces: list[str] = Field(default_factory=list)
+    # Live memories tagged for the repository.
+    repo_tagged: int = 0
+    # Memories that may become rules (named ones included).
+    eligible: int = 0
+    # Eligible, and its marker is already in a sent file the client loads.
+    marked: int = 0
+    # Eligible, and a line of a loaded file already states it.
+    already_stated: int = 0
+    # Declined in review at their current text.
+    declined: int = 0
+    # Said by the assistant, or by nobody known and not named.
+    said_by_assistant: int = 0
+    # Put forward, never decided.
+    undecided: int = 0
+    # Refused for any other reason: conflicted, expired, sensitive, another user's, a
+    # procedure, not one line of text.
+    other: int = 0
+    # Waiting for review.
+    waiting_review: int = 0
+    # count_only: rules a plan would add (close matches not checked).
+    addable: int = 0
+    # Ready, and left out by `limit` alone (at least this many).
+    more_ready: int = 0
+    # Automatic candidates whose current version was read.
+    looked_at: int = 0
+    # A bound cut the scan, so the counts may not add up.
+    truncated: bool = False
+
+
+PlanReason = Literal[
+    "",
+    "no_namespace",
+    "not_readable",
+    "no_repo_tagged_memories",
+    "none_eligible",
+    "no_room",
+    "only_close",
+    "all_stated",
+]
+PlanNote = Literal["over_200_lines", "over_32_kib", "cut_at_32_kib"]
+
+
+class InstructionsPlanOutput(BaseModel):
+    # The repository as "repo:<10 hex>".
+    repo: str
+    # The file the edit is for.
+    target_path: str
+    # sha256 of the target's text as received; "" for a file that does not exist yet. A
+    # client applies `edits` only to a text that still has this hash.
+    base_sha256: str
+    # The edit as line edits of the received text.
+    edits: list[InstructionEdit] = Field(default_factory=list)
+    # The received text with `edits` applied; null when nothing changes (never write it
+    # then). A plugin's redacted text holds placeholders: apply `edits` to the real text.
+    new_text: str | None = None
+    # The same edit as a unified diff `git apply` accepts; "" when nothing changes.
+    diff: str = ""
+    added: list[InstructionLine] = Field(default_factory=list)
+    updated: list[InstructionLine] = Field(default_factory=list)
+    removed: list[InstructionLine] = Field(default_factory=list)
+    # Rules a loaded file already states: marked in place when the line is in the target.
+    already_stated: list[InstructionLine] = Field(default_factory=list)
+    # Rules left out as close to a file line: the same rule reworded, or a conflict.
+    close: list[InstructionLine] = Field(default_factory=list)
+    # Named memories that cannot become rules.
+    refused: list[InstructionRefusal] = Field(default_factory=list)
+    # Why nothing was added: no_namespace, not_readable, no_repo_tagged_memories,
+    # none_eligible, no_room (the 32 KiB Codex reads), only_close, all_stated.
+    reason: PlanReason = ""
+    # With not_readable: the first named namespace the token cannot read.
+    refused_namespace: str = ""
+    scanned: InstructionsScanned = Field(default_factory=InstructionsScanned)
+    # A check the plan could not run or ran in part, as "unavailable: …" or "partial: …".
+    unavailable: list[str] = Field(default_factory=list)
+    # over_200_lines, over_32_kib (an AGENTS file past what Codex reads), cut_at_32_kib.
+    notes: list[PlanNote] = Field(default_factory=list)
+    # The target's line count after the edit.
+    lines_after: int = 0
 
 
 class InstructionMarker(BaseModel):
