@@ -3,6 +3,8 @@ the deployment's migration lock itself (test_migrate_lease.py, test_migrate_keep
 
 from __future__ import annotations
 
+import pytest
+
 from server.boot import run_boot_migrations_if_enabled
 
 
@@ -91,3 +93,80 @@ def test_pending_names_reads_the_ledger_and_fails_open(tmp_path, monkeypatch) ->
 
     monkeypatch.setattr(mig, "client", boom)
     assert mig.pending_names(tmp_path) == []
+
+
+@pytest.mark.asyncio
+async def test_the_boot_refusal_names_the_migration_that_failed(monkeypatch, tmp_path) -> None:
+    """The runner's own line about the failed file can scroll out of a log tail; the
+    refusal the server raises names it too. A later run that fails before any file
+    names none: the name is the failure of this run only."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from server import boot, main
+    from server.auth import jwt
+    from server.core import object_store
+    from server.core.schema import migrate as mig
+    from server.observability import instance
+    from server.settings import settings
+
+    for name in ("031_a.sql", "032_table_settings.sql", "033_c.sql"):
+        (tmp_path / name).write_text("ALTER TABLE loom.x ADD COLUMN IF NOT EXISTS a UInt8;\n")
+    ran: list[str] = []
+
+    def run_file(ch, f, **kw) -> None:
+        if f.name == "032_table_settings.sql":
+            raise RuntimeError("Code: 36. BAD_ARGUMENTS")
+        ran.append(f.name)
+
+    class Held:
+        outcome, held, waited_s, holder = "held", True, 0.0, "me"
+
+        def renew_if_due(self) -> None: ...
+
+        def release(self) -> None: ...
+
+    class TimedOut(Held):
+        outcome, held = "timeout", False
+
+    lease: list[Held] = [Held()]
+    monkeypatch.setattr(mig, "MIGRATIONS_DIR", tmp_path)
+    monkeypatch.setattr(mig, "client", lambda: object())
+    monkeypatch.setattr(mig, "applied_migrations", lambda ch: {})
+    monkeypatch.setattr(mig, "_acquire_lease", lambda ch: lease[0])
+    monkeypatch.setattr(mig, "_nlp_available", lambda ch: True)
+    monkeypatch.setattr(mig, "_codec_settings", lambda ch: mig.NO_CODEC)
+    monkeypatch.setattr(mig, "_sync_settings_accepted", lambda ch: frozenset())
+    monkeypatch.setattr(mig, "_dimensions_setting_known", lambda ch: False)
+    monkeypatch.setattr(mig, "_run_file", run_file)
+    monkeypatch.setattr(mig, "_record", lambda ch, name, cs: None)
+
+    async def unfenced(ch, migrate, *, enabled, pending):
+        # The provider fence has its own tests (test_boot_provider_fence.py).
+        return run_boot_migrations_if_enabled(migrate, enabled=enabled, pending=pending)
+
+    monkeypatch.setattr(instance, "require_instance_label", lambda *args, **kwargs: None)
+    monkeypatch.setattr(jwt, "require_real_signing_secret", lambda **kwargs: None)
+    monkeypatch.setattr(boot, "require_identity_settings", lambda: None)
+    monkeypatch.setattr(boot, "require_safe_bind", lambda **kwargs: None)
+    monkeypatch.setattr(object_store, "require_client", lambda: None)
+    monkeypatch.setattr(main, "get_client", lambda: SimpleNamespace(connect=AsyncMock()))
+    monkeypatch.setattr(boot, "require_clickhouse_ready", AsyncMock())
+    monkeypatch.setattr(boot, "register_readiness_checks", lambda ch: None)
+    monkeypatch.setattr(boot, "run_fenced_boot_migrations", unfenced)
+    monkeypatch.setattr(settings, "boot_migrate", True)
+
+    with pytest.raises(RuntimeError) as failed:
+        async with main.lifespan(main.app):
+            pytest.fail("a failed migration must stop the boot")
+    assert ran == ["031_a.sql"]
+    assert "schema migrations failed on boot at 032_table_settings.sql (exit code 1)" in str(
+        failed.value
+    )
+
+    lease[0] = TimedOut()
+    with pytest.raises(RuntimeError) as failed:
+        async with main.lifespan(main.app):
+            pytest.fail("a lease that times out must stop the boot")
+    assert "schema migrations failed on boot (exit code 1)" in str(failed.value)
+    assert ".sql" not in str(failed.value)

@@ -746,6 +746,9 @@ def _nlp_available(ch: Client) -> bool:
 
 
 LEASE_MIGRATION = "000_migrations.sql"
+# The file the last `main` stopped on, empty when it stopped on none: the boot,
+# which sees only the exit code, names it in its refusal.
+FAILED_MIGRATION = ""
 
 
 def _lease_config() -> LeaseConfig:
@@ -845,6 +848,7 @@ def _apply_pending(
     """Apply `to_apply` in order, recording each; 1 on the first failure. A
     file in `baselined` or `renamed` (its text already ran under an older
     name) is recorded without running."""
+    global FAILED_MIGRATION
     from server.core.schema.vector_codec_ddl import creates_coded_table
 
     # Probe NLP support once: it decides whether the NLP experimental flag is
@@ -898,6 +902,7 @@ def _apply_pending(
                 _record(ch, f.name, _checksum(f.read_text()))
                 print(f"  ✓ {f.name}")
         except Exception as e:  # noqa: BLE001 — report any migration failure and stop
+            FAILED_MIGRATION = f.name
             print(f"  ✗ {f.name}: {type(e).__name__}: {e}", file=sys.stderr)
             return 1
         if lease is not None:
@@ -983,15 +988,8 @@ def _unfenced(apply: Callable[[], int]) -> int:
     return apply()
 
 
-def main(
-    argv: list[str] | None = None,
-    *,
-    check_server: bool = True,
-    fence: Callable[[Callable[[], int]], int] = _unfenced,
-) -> int:
-    """The `loom migrate` command. `check_server=False` for the server's boot,
-    which ran the ClickHouse preflight before its first connect. `fence` runs the
-    apply of pending files (`loom migrate`'s provider fence; a boot fences before)."""
+def _parser() -> argparse.ArgumentParser:
+    """`loom migrate`'s flags."""
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -1021,7 +1019,21 @@ def main(
         default=str(MIGRATIONS_DIR),
         help="Directory containing NNN_*.sql files (default: this checkout's journal)",
     )
-    args = p.parse_args(argv)
+    return p
+
+
+def main(
+    argv: list[str] | None = None,
+    *,
+    check_server: bool = True,
+    fence: Callable[[Callable[[], int]], int] = _unfenced,
+) -> int:
+    """The `loom migrate` command. `check_server=False` for the server's boot,
+    which ran the ClickHouse preflight before its first connect. `fence` runs the
+    apply of pending files (`loom migrate`'s provider fence; a boot fences before)."""
+    global FAILED_MIGRATION
+    FAILED_MIGRATION = ""
+    args = _parser().parse_args(argv)
 
     mig_dir = Path(args.migrations_dir)
     if not mig_dir.is_dir():
