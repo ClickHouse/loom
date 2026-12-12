@@ -275,8 +275,8 @@ settings:
   # vector_search_quantized_fetch_multiplier: 3.0
 
   # Fewest rows a codes-first read rescores when LIMIT × multiplier is fewer; 0 = no
-  # floor. At most 1000, ClickHouse's largest multiplier: a LIMIT 1 read sends the
-  # floor. [live]
+  # floor. At most 1000, ClickHouse's largest multiplier, which a LIMIT 1 read needs.
+  # [live]
   # vector_search_quantized_min_shortlist: 90
 
   # Seconds between re-reads of which vector columns are coded and which coded tables

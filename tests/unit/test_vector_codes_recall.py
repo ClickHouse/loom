@@ -570,14 +570,14 @@ def test_without_an_override_the_catalog_multiplier_is_sent(capsys: Any) -> None
 def test_a_short_limit_is_probed_at_the_shortlist_floor(
     capsys: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """LIMIT 3 at x3 would rescore 9 rows; the server sends x30 for the 90-row floor,
-    and so does the probe, under the floor in force."""
+    """LIMIT 3 at x3 would rescore 9 rows; the server sends 90.5 / 3 for the 90-row
+    floor, and so does the probe, under the floor in force."""
     ch = FakeCH()
     counting(ch)
     rc, out = run(ch, "--read", "derived_date_seed", capsys=capsys)
     seed = lines(out)["derived_date_seed"]
-    assert seed["multiplier"] == 3.0 and seed["sent_multiplier"] == 30.0
-    assert {c[2]["vector_search_index_fetch_multiplier"] for c in ch.probes(1)} == {30.0}
+    assert seed["multiplier"] == 3.0 and seed["sent_multiplier"] == 90.5 / 3
+    assert {c[2]["vector_search_index_fetch_multiplier"] for c in ch.probes(1)} == {90.5 / 3}
     assert rc == 0
 
     settings_overrides.reset()
