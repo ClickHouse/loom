@@ -1273,6 +1273,7 @@ type CodeCoverageOutput struct {
 	Namespace            string                     `json:"namespace"`
 	AsOfCommit           *string                    `json:"as_of_commit,omitempty"`
 	Languages            []CodeLanguageCoverage     `json:"languages"`
+	TextLanguages        *[]CodeTextLanguage        `json:"text_languages,omitempty"`
 	Tiers                []CodeTierCoverage         `json:"tiers"`
 	Gaps                 Optional[CodeCoverageGaps] `json:"gaps,omitempty"`
 	PrHistoryFrom        *string                    `json:"pr_history_from,omitempty"`
@@ -1795,6 +1796,7 @@ type CodeIndexStatusOutput struct {
 // CodeLanguageCoverage is a model used by Loom operations.
 type CodeLanguageCoverage struct {
 	Lang                    string  `json:"lang"`
+	Tier                    *string `json:"tier,omitempty"`
 	Files                   *int64  `json:"files,omitempty"`
 	FilesErrored            *int64  `json:"files_errored,omitempty"`
 	FilesFirstAt            *string `json:"files_first_at,omitempty"`
@@ -2782,6 +2784,15 @@ type CodeTestsForOutput struct {
 	TokensReturned *int64                        `json:"tokens_returned,omitempty"`
 	TookMs         *int64                        `json:"took_ms,omitempty"`
 	TraceRunID     *string                       `json:"trace_run_id,omitempty"`
+}
+
+// CodeTextLanguage is a model used by Loom operations.
+type CodeTextLanguage struct {
+	Name       string   `json:"name"`
+	Extensions []string `json:"extensions"`
+	Files      *int64   `json:"files,omitempty"`
+	Tier       *string  `json:"tier,omitempty"`
+	NextStep   *string  `json:"next_step,omitempty"`
 }
 
 // CodeTierCoverage is a model used by Loom operations.

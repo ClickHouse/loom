@@ -8,9 +8,10 @@ seo:
 
 Loom's code index answers a coding agent's structure questions in the languages a
 repository holds: where a symbol is defined, who calls it, and what a change touches.
-Needs a repository added. Every language gets the fast
+Needs a repository added. Every language with a parser gets the fast
 tier, parsed with tree-sitter grammars or hand-written scanners; C/C++, Python, TypeScript
-and Go can add a compiler tier that resolves names the way the compiler does. The full
+and Go can add a compiler tier that resolves names the way the compiler does. Other source
+languages are indexed as text, found by search and grep with no symbols or callers. The full
 list of extensions and edges is the
 [language support table](../features/code-index/overview.md#language-support), and the
 compiler tiers' setup is in
@@ -18,8 +19,9 @@ compiler tiers' setup is in
 
 An answer names the tier behind it (`tier: "scip"` for the compiler tier, `"treesitter"`
 for the fast tier), and `code.coverage` reports what a namespace holds per language and
-tier. Read it before trusting `code.callers` or `code.impact` answers in a language you
-have not used Loom with.
+tier: each language's `tier` (`compiler`, `fast` or `text_search_only`) and, in
+`text_languages`, the source languages it holds only as text. Read it before trusting
+`code.callers` or `code.impact` answers in a language you have not used Loom with.
 
 ## C and C++
 
