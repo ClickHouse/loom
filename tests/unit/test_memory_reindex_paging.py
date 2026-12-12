@@ -144,9 +144,12 @@ def test_a_refused_text_leaves_only_its_row_out(monkeypatch: Any, kind: str) -> 
     from tests.unit.test_memory_reindex_mirror import _run_with
 
     error = None if kind == "too long here" else _status(int(kind))
+    embedder = _RefusesOneText(error)
     ch = _PagingCH(_refuse(_memories(3), 1))
-    out = _run_with(monkeypatch, ch, _RefusesOneText(error), force=True, limit=3)
+    out = _run_with(monkeypatch, ch, embedder, force=True, limit=3)
     assert out.processed == 2 and out.left_out == 1 and sorted(_keys(ch)) == ["k0", "k2"]
+    # The page, [k2], [k1, k0], [k1], [k0]; a provider's refusal adds one probe a call.
+    assert embedder.calls == (5 if kind == "too long here" else 6)
 
 
 def test_a_refused_text_is_found_by_halves_not_by_a_call_per_row(monkeypatch: Any) -> None:

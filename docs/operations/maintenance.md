@@ -55,8 +55,8 @@ before ClickHouse applies it; watch `system.mutations`.
   `next_cursor` back as `cursor` until it comes back null. A memory whose text the model
   does not take (too long by Loom's own count, or refused by the provider with a 400,
   403, 413 or 422) is left as it was and counted in `left_out`, and the walk goes on past
-  it. Any other failure, or a provider that refuses a random word too, fails the call:
-  run it again with the same `cursor` once the cause is fixed.
+  it. Any other failure, or a provider that refuses a short probe word too, fails the
+  call: run it again with the same `cursor` once the cause is fixed.
 - **A model of another width.** On ClickHouse 26.8 or later a fresh install codes its
   vector columns (`Quantized`) where `enable_quantized_codec` can be on
   ([ClickHouse](../architecture/clickhouse.md#gated-clickhouse-settings)), and a coded
