@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 // loom-code-shunt — PreToolUse: the code hook's entry. Inside a loom-indexed
 // repository it refuses a whole-file read of a file over LOOM_SHUNT_MAX_LINES
-// with the file's declarations, and a one-file grep for a symbol with its
-// definition, and it answers a GitHub issue search from the tracker record.
+// with the file's declarations, a one-file grep for a symbol with its
+// definition and, with LOOM_SHUNT_READ_CAP set, a ranged read longer than the
+// cap with the declarations in its span; it answers a GitHub issue search from
+// the tracker record.
 //
 // One policy for every client (lib/code-policy.mjs, whose rules are
 // lib/code-shunt.mjs, and lib/tracker-shunt.mjs for the issue search), and one

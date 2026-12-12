@@ -12,7 +12,7 @@
 // reporting scope and session (named by batchKind), flushed as code.outcome
 // rows (300 ms) on a deny or every SHUNT_FLUSH_EVERY lines.
 
-import crypto, { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -217,7 +217,7 @@ function scopeBatches(pending) {
  *  private-file checks, and remove it: of two hooks flushing at once only one
  *  gets each batch. "" when another hook claimed it first, or it is not ours. */
 function claimBatch(file) {
-  const claimed = tmpStatePath("shunt-claim", `${file}:${process.pid}:${crypto.randomBytes(8).toString("hex")}`, {
+  const claimed = tmpStatePath("shunt-claim", `${file}:${process.pid}:${randomBytes(8).toString("hex")}`, {
     ext: ".log",
   });
   try {
