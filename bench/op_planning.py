@@ -36,10 +36,14 @@ so a new score can be read against those. Both files
 are hand written; their unit test keeps the ids disjoint.
 
 Usage:
-  # planning (needs ANTHROPIC_API_KEY); toolset = all | core | atomic,
-  # profile = compact | standard | full (standard and full send the model the
-  # same thing: the bench never forwards outputSchema)
+  # planning (needs ANTHROPIC_API_KEY); toolset = all | core | coding | atomic,
+  # profile = compact | standard | full | plugin (standard and full send the model
+  # the same thing: the bench never forwards outputSchema; plugin is the Claude Code
+  # plugin's listing on toolset coding). --with-tool OP appends an op the listing
+  # does not carry; --dry prints the listing and the tasks with no model call.
   python bench/op_planning.py plan --model claude-sonnet-5 --toolset all --runs 1
+  python bench/op_planning.py plan --toolset coding --profile plugin \\
+      --with-tool conversation.search --dry
   # execution against a running loom (LOOM_BASE_URL, LOOM_API_KEY or LOOM_JWT_SECRET)
   python bench/op_planning.py execute --base-url http://localhost:7789
 """
@@ -55,7 +59,7 @@ import sys
 import time
 import uuid
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -90,20 +94,30 @@ FIRST_TURN_DEFAULT = "auto"
 
 
 def load_tools(
-    toolset: str = "all", profile: str = "compact", code_tools: str = "env"
+    toolset: str = "all",
+    profile: str = "compact",
+    code_tools: str = "env",
+    *,
+    with_tools: Sequence[str] = (),
 ) -> list[dict[str, Any]]:
     """The MCP tools/list exactly as the server would emit it, offline.
 
     ``code_tools`` pins LOOM_MCP_CODE_TOOLS for the listing: ``on`` / ``off``,
     or ``env`` to take the loaded settings (the deployment's .env). The
-    ``coding`` toolset lists the code tools regardless."""
+    ``coding`` toolset lists the code tools regardless. ``with_tools`` names ops
+    the listing does not carry, each appended as the listing would describe it
+    (`agent_arms.listed_descriptor`): the listing a change that lists them would
+    serve. Every definition is sent to the model; a client's deferred loading is
+    not emulated, which is what a tool-choice test needs."""
+    from bench.agent_arms import listed_descriptor
     from server.settings import settings
     from server.transport.mcp_tools import _tools_descriptor
 
     settings.mcp_toolset = toolset
     if code_tools in ("on", "off"):
         settings.mcp_code_tools = code_tools == "on"
-    descriptors = asyncio.run(_tools_descriptor(schema_profile=profile))
+    descriptors = asyncio.run(_tools_descriptor(schema_profile=profile, toolset=toolset))
+    descriptors += [listed_descriptor(op) for op in with_tools]
     out = []
     for d in descriptors:
         schema = dict(d.get("inputSchema") or {})
@@ -430,13 +444,15 @@ def run_plan(
     first_turn: str = FIRST_TURN_DEFAULT,
     code_tools: str = "env",
     cohort_toolset: str = "",
+    with_tools: Sequence[str] = (),
 ) -> dict[str, Any]:
-    tools = load_tools(toolset, profile, code_tools)
+    tools = load_tools(toolset, profile, code_tools, with_tools=with_tools)
     if cohort_toolset:
         # the archetype cohort: tasks the named toolset lists every gold tool of
         cohort_names = {t["name"] for t in load_tools(cohort_toolset, profile, code_tools)}
         tasks = archetype_cohort(tasks, cohort_names)
-        tools = load_tools(toolset, profile, code_tools)  # restore the arm's listing
+        # restore the arm's listing
+        tools = load_tools(toolset, profile, code_tools, with_tools=with_tools)
     schemas = {t["name"]: t["input_schema"] for t in tools}
     names = set(schemas)
     gap_ids = set(gaps(tasks, names))
@@ -483,8 +499,40 @@ def run_plan(
         "first_turn": first_turn,
         "code_tools": code_tools,
         "cohort_toolset": cohort_toolset,
+        "with_tools": list(with_tools),
         "task_ids": [t["id"] for t in tasks],
     }
+
+
+def dry_plan(
+    tasks: list[dict[str, Any]],
+    *,
+    toolset: str,
+    profile: str,
+    code_tools: str = "env",
+    with_tools: Sequence[str] = (),
+) -> list[str]:
+    """What `plan` would score, with no model call: the listing and every task, a task
+    whose gold names a tool the listing lacks marked as a gap (never scored)."""
+    tools = load_tools(toolset, profile, code_tools, with_tools=with_tools)
+    names = {t["name"] for t in tools}
+    gap_ids = set(gaps(tasks, names))
+    cohorts = Counter(t.get("cohort", "legacy") for t in tasks)
+    added = f" (with {', '.join(with_tools)})" if with_tools else ""
+    lines = [
+        f"plan (dry, no model call): toolset {toolset}, profile {profile}{added}, "
+        f"{len(tools)} tools, {len(json.dumps(tools, separators=(',', ':'))):,} bytes",
+        f"tasks {len(tasks)} ("
+        + ", ".join(f"{name} {n}" for name, n in sorted(cohorts.items()))
+        + f"); gaps on this listing: {len(gap_ids)}",
+    ]
+    for t in tasks:
+        gold = (
+            " → ".join("|".join([g["tool"], *g.get("alt", [])]) for g in t["gold"]) or "(no call)"
+        )
+        mark = "  gap" if t["id"] in gap_ids else ""
+        lines.append(f"  {t['id']:<32} {gold}{mark}")
+    return lines
 
 
 def summarise_plan(res: dict[str, Any]) -> str:
@@ -514,7 +562,9 @@ def summarise_plan(res: dict[str, Any]) -> str:
         f"mean_in_tok={res['mean_input_tokens']:.0f} gaps={len(res['gaps'])} "
         f"first_turn={res.get('first_turn', 'any')} "
         f"code_tools={res.get('code_tools', 'env')} "
-        f"cohort_toolset={res.get('cohort_toolset') or '-'} tasks={len(res.get('task_ids', []))}",
+        f"cohort_toolset={res.get('cohort_toolset') or '-'} "
+        f"with_tools={','.join(res.get('with_tools') or []) or '-'} "
+        f"tasks={len(res.get('task_ids', []))}",
         f"  all           {agg(rows)}",
     ]
     if errors:
@@ -785,7 +835,20 @@ def main() -> int:
     p.add_argument("--tasks", default=str(FIXTURE))
     p.add_argument("--model", default="claude-sonnet-5")
     p.add_argument("--toolset", default="all", choices=["all", "core", "coding", "atomic"])
-    p.add_argument("--profile", default="compact", choices=["compact", "standard", "full"])
+    p.add_argument(
+        "--profile", default="compact", choices=["compact", "standard", "full", "plugin"]
+    )
+    p.add_argument(
+        "--with-tool",
+        action="append",
+        default=[],
+        metavar="OP",
+        help="append this op's listed descriptor to the listing (repeatable), as a change "
+        "that lists it would serve",
+    )
+    p.add_argument(
+        "--dry", action="store_true", help="print the listing and the tasks; no model call"
+    )
     p.add_argument(
         "--code-tools",
         default="env",
@@ -821,6 +884,16 @@ def main() -> int:
     e.add_argument("--out", default="")
     args = ap.parse_args()
     tasks = load_tasks(Path(args.tasks), args.limit)
+    if args.mode == "plan" and args.dry:
+        for line in dry_plan(
+            tasks,
+            toolset=args.toolset,
+            profile=args.profile,
+            code_tools=args.code_tools,
+            with_tools=args.with_tool,
+        ):
+            print(line)
+        return 0
     if args.mode == "plan":
         key = os.environ.get("ANTHROPIC_API_KEY", "")
         if not key:
@@ -837,6 +910,7 @@ def main() -> int:
             first_turn=args.first_turn,
             code_tools=args.code_tools,
             cohort_toolset=args.cohort_toolset,
+            with_tools=args.with_tool,
         )
         print(summarise_plan(res))
         failed = len(res["errors"])
