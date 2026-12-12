@@ -30,7 +30,6 @@ from server.core import org_registry
 from server.core.datetimes import naive_utc_now
 from server.observability.store.event_reads import MASKED_EVENTS
 from server.workers import pass_context
-from server.workers.registry import pass_deadline_seconds
 
 log = logging.getLogger(__name__)
 
@@ -319,23 +318,26 @@ def rows_for_namespace(
     return rows, comms
 
 
-def _resume_order(
+def _walk_from(
     pairs: list[tuple[str, str]], after: tuple[str, str] | None
 ) -> list[tuple[str, str]]:
-    """Sorted `pairs` from the first one past `after`, the ones before wrapped to the end. A
-    namespace no longer selected still places the start: the next one in order."""
-    if after is None:
-        return pairs
-    i = bisect.bisect_right(pairs, after)
-    return pairs[i:] + pairs[:i]
+    """Sorted `pairs` past `after` to the end, or all of them when none is past it: a new
+    walk. A namespace no longer selected still places the start: the next one in order."""
+    if after is not None:
+        rest = pairs[bisect.bisect_right(pairs, after) :]
+        if rest:
+            return rest
+    return pairs
 
 
 async def run_entity_communities(
-    cfg: EntityCommunitiesConfig | None = None, ch: _CHClient | None = None
+    cfg: EntityCommunitiesConfig | None = None,
+    ch: _CHClient | None = None,
+    seconds: float | None = None,
 ) -> EntityCommunitiesResult:
-    """One pass: for every selected namespace (opted-in + walked),
-    recompute from its strongest edges and write, from after the last namespace the previous
-    pass reached, wrapping at the end."""
+    """One pass: recompute and write the communities of the selected namespaces (opted-in +
+    walked) in (org, namespace) order, from after the last one the previous pass reached to
+    the end, starting none once `seconds` have passed (None: no budget)."""
     cfg = cfg or EntityCommunitiesConfig()
     if ch is None:
         from server.core.ch import get_client
@@ -343,29 +345,33 @@ async def run_entity_communities(
         ch = get_client()
     result = EntityCommunitiesResult()
     now = naive_utc_now()
-    # Past three quarters of its deadline the pass starts no namespace: a long walk ends
-    # each pass cleanly with its cursor, not cut at the deadline, which counts as failed.
-    stop_at = time.monotonic() + 0.75 * pass_deadline_seconds("entity_communities")
+    stop_at = None if seconds is None else time.monotonic() + seconds
     refused = await org_registry.work_refused()
     if refused is None:  # a shut cell gate: nothing may be taken
         return result
     pairs = sorted(await _namespaces_with_edges(ch, cfg))
-    order = _resume_order(pairs, pass_context.resume_pair())
-    for i, (org, ns) in enumerate(order):
+    walk = _walk_from(pairs, pass_context.resume_pair())
+    for i, (org, ns) in enumerate(walk):
         pass_context.check_stop()
-        if time.monotonic() >= stop_at:
+        if stop_at is not None and time.monotonic() >= stop_at:
             log.info(
                 "entity_communities: pass budget reached; %d namespaces left from %s/%s",
-                len(order) - i,
+                len(walk) - i,
                 org,
                 ns,
             )
-            break
+            # The rest of the walk follows after the behind interval, after a failed
+            # namespace too: the cursor is past it.
+            pass_context.mark_behind(despite_failures=True)
+            return result
         # Only an org active on this cell is computed.
         if org_registry.takes_work(org, refused):
             await _compute_namespace(ch, org, ns, cfg, result, now)
         # The cursor passes a failed namespace too: it waits for the next walk.
         pass_context.set_cursor(json.dumps([org, ns]))
+    # The walk is done, so the next one starts at the first namespace. "[]" is a cursor
+    # that names none: an empty one would keep the last pass's.
+    pass_context.set_cursor("[]")
     return result
 
 
