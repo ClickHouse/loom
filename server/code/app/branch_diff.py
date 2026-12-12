@@ -321,6 +321,10 @@ class _Captured(NamedTuple):
     commits: tuple[str, ...]
     paths: tuple[str, ...]
     definitions: dict[str, str]
+    # paths the diff names that this side's definitions were not read for, asked only for a
+    # retired file cohort: a sibling's file row can still match the base while its chunks
+    # are already being retired
+    retirement_only: tuple[str, ...] = ()
 
 
 async def _commits_outside(org: str, ns: str, head: str, commits: tuple[str, ...]) -> set[str]:
@@ -404,7 +408,11 @@ async def _settled(
                 return False
         unfinished = await asyncio.gather(
             *(_commits_outside(org, n, heads[n], held.commits) for n, held in sides),
-            *(repo.has_retired_file_chunks(org, n, held.paths, model) for n, held in sides),
+            *(
+                repo.has_retired_file_chunks(org, n, held.paths + held.retirement_only, model)
+                for n, held in captures.items()
+                if held.paths or held.retirement_only
+            ),
         )
         if any(unfinished):
             return False
@@ -740,7 +748,11 @@ async def _overlap_with(
         paths=set(wanted),
         captures={
             sibling: _Captured(
-                capture[0], capture[1], tuple(differing), definitions_read_digest(symbols, fps)
+                capture[0],
+                capture[1],
+                tuple(differing),
+                definitions_read_digest(symbols, fps),
+                tuple(p for p in wanted if p not in differing),
             )
         },
     )

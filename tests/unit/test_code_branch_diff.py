@@ -64,6 +64,8 @@ class FakeRepo:
         self.state: dict[str, dict[str, str]] = {}
         self.fp_models: set[str] = set()
         self.reads: list[str] = []
+        # paths whose live file row is untouched while every chunk of it is a tombstone
+        self.retired: dict[str, set[str]] = {}
         # a write clock: the version `git_head` was set at, and each row write as
         # (path, indexed commit, version), per namespace
         self.clock = 0
@@ -136,7 +138,7 @@ class FakeRepo:
         )
 
     async def has_retired_file_chunks(self, org, ns, paths, embedding_model):
-        return False
+        return any(path in self.retired.get(ns, ()) for path in paths)
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
         assert key == "git_head"
@@ -1322,6 +1324,22 @@ async def test_a_sibling_paused_across_a_previous_build_write_is_flagged(world) 
     fake.live_symbols_for_paths = paused
     out = await branch_diff.handle_code_branch_diff(call(overlaps=True))
     assert [o.git_head for o in out.overlaps] == [H[OTHER]]
+    assert not out.heads_stable
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sibling", [OTHER, THIRD], ids=["differs-elsewhere", "matches-the-base"])
+async def test_a_sibling_retiring_a_named_file_before_its_row_changes_is_unstable(
+    world, sibling
+) -> None:
+    """`old.py` is a path the diff names. The sibling's file row for it still matches the
+    base while a previous-build worker has already retired its chunks: the change is in
+    progress, whether or not the sibling differs from the base on any other path."""
+    fake, _ = world
+    out = await branch_diff.handle_code_branch_diff(call(overlaps=True))
+    assert out.heads_stable
+    fake.retired[sibling] = {"old.py"}
+    out = await branch_diff.handle_code_branch_diff(call(overlaps=True))
     assert not out.heads_stable
 
 
