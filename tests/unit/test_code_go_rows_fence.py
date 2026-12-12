@@ -151,14 +151,24 @@ _DEADLINE = BackendUnavailableError(
         (OperationalError("Network Error: peer closed"), True),
         (DatabaseError("Code: 252. DB::Exception: Too many parts (300)."), True),
         (DatabaseError("Code: 53. DB::Exception: Type mismatch in column created_at."), False),
+        (OperationalError("HTTP driver received HTTP status 413, server response: "), False),
     ],
-    ids=["fence-deadline", "timeout", "statement-deadline", "network", "merge-backlog", "refused"],
+    ids=[
+        "fence-deadline",
+        "timeout",
+        "statement-deadline",
+        "network",
+        "merge-backlog",
+        "refused",
+        "proxy-status",
+    ],
 )
 async def test_an_admitted_go_row_insert_that_a_later_one_may_land_is_held(
     ch: _CH, error: Exception, held: bool
 ) -> None:
     """The round that sent it does not land, and its caller keeps its cursor; ClickHouse
-    refusing the rows is the rows' error, which a retry would meet again."""
+    refusing the rows is the rows' error, which a retry would meet again, and a proxy's
+    status may be the request's own."""
 
     async def failing(table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
         raise error

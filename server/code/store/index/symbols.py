@@ -721,8 +721,8 @@ class SymbolsMixin(CodeRepoBase):
         (`SCIP_STALE_PREFIX`): its last delta for each skipped the file's document, or the
         Go tier moved past a change to the file's module without building it, and this
         build has not ended the mark since (`_marks_in_force`). With `value`, only the
-        marks that hold it; with `paths`, only theirs under `tier`, whose marks travel in
-        lists that each fit one HTTP form field (`chunks`)."""
+        marks that hold it; with `paths`, only theirs, whose marks travel in lists that each
+        fit one HTTP form field (`chunks`)."""
         prefix = f"{SCIP_STALE_PREFIX}{tier}:" if tier else SCIP_STALE_PREFIX
         keys = "startsWith(state_key, {mark:String})"
         if value:
@@ -730,7 +730,9 @@ class SymbolsMixin(CodeRepoBase):
         groups: list[list[str]] = [[]]
         if paths is not None:
             keys += " AND state_key IN {marks:Array(String)}"
-            groups = list(chunks([f"{prefix}{p}" for p in dict.fromkeys(paths)]))
+            tiers = [tier] if tier else [t.producer for t in TIERS]
+            marks = [f"{SCIP_STALE_PREFIX}{t}:{p}" for p in dict.fromkeys(paths) for t in tiers]
+            groups = list(chunks(marks))
         marked: set[str] = set()
         for group in groups:
             rows = await self._ch.query_all(

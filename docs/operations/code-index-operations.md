@@ -1658,8 +1658,8 @@ the rows stamped since it first took it, which the first read may have missed, a
 writes the watermark before it gives the fence up, holding to two seconds before the
 second it took the fence in. So a row the batch's reads miss reads newer than the
 watermark. This holds while the hosts' clocks agree within a second. ClickHouse still
-scans the namespace's Go file rows for the read in the fence, as `created_at` has no
-index. A batch that cannot take the fence within 30 seconds stays pending, with the
+scans every file row of the namespace for the read in the fence, as no index prunes by
+`created_at` or suffix. A batch that cannot take the fence within 30 seconds stays pending, with the
 namespace's later Go batches, and the next pass applies them again (`batches_held` in
 the pass's outcome). An insert the server did not answer leaves the fence to expire
 (`lease_writes: fences left to expire` in the log): for that lifetime the namespace's Go
@@ -1667,9 +1667,10 @@ batches wait, and the fast tier holds the entry for the pass, as it does for a h
 model call, with its watermark unmoved and no tier failure (`loom code backfill` stops
 at the batch, its cursor kept). So does an insert the fence admitted that fails as a
 later one may not: past the fence's deadline, with no answer from ClickHouse, or on a
-server state that clears by itself. The round's rows are not written, and a bootstrap
-slice keeps its cursor and indexes the slice again. ClickHouse refusing the rows fails
-the files as before. A file an earlier batch of the upload applied, whose row
+server state that clears by itself. The round writes nothing more (the rows of an
+insert ClickHouse did not answer may still land), and a bootstrap slice keeps its cursor
+and indexes the slice again. ClickHouse refusing the rows, or a proxy's own status,
+fails the files as before. A file an earlier batch of the upload applied, whose row
 the fast tier wrote again since (it indexed the upload's commit after that batch, or
 healed the file), is marked as well and reads stale until its module's next batch. So
 is a changed file that its module's batch leaves out, such as one a build constraint now

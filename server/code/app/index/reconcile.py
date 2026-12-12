@@ -482,7 +482,7 @@ async def heal(
     statements (`RoundReads`). `stop_after` (a monotonic instant) is checked before
     every round: past it no further round starts, the in-flight one finishes, and the
     result says how many paths were attempted and that it is partial — the caller's
-    cursor advances by `attempted`. A held model call or Go-rows fence (`INGEST_HOLDS`)
+    cursor advances by `attempted`. A held model call or Go-row write (`INGEST_HOLDS`)
     raises instead, its round's peers cancelled, so the caller's cursor stays.
 
     Once a file's rows may have been written, the heal records `name_table` on its way
@@ -627,7 +627,7 @@ async def _heal_rounds(
                     **scoped,
                 )
             except INGEST_HOLDS:
-                raise  # a held model call or Go-rows fence: the caller keeps its cursor
+                raise  # a held model call or Go-row write: the caller keeps its cursor
             except Exception as e:  # noqa: BLE001 — per-file
                 out.errors += 1
                 logger.warning("reconcile heal: %s failed: %s", path, e)

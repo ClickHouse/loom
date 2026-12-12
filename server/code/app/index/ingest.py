@@ -473,7 +473,7 @@ async def read_capped(
                 denylist=denylist,
             )
         except GoRowsHeld:
-            raise  # the Go-rows fence holds the entry, not one file
+            raise  # a held Go-row write holds the entry, not one file
         except Exception as err:  # noqa: BLE001 — per-file, keep going
             logger.warning("%s: recording oversize %s failed: %s", git_dir, path, err)
             return None, False

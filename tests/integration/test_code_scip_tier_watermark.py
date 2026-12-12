@@ -255,9 +255,9 @@ async def test_the_files_written_after_a_watermark_are_read_a_page_at_a_time(
     """In path order, from past `after`; `since` keeps the rows written at or after it."""
     org, ns = unique_org("scip-written-pages"), "code-written-pages"
     repo = await _repo()
-    old, new = [f"a/{i}.go" for i in (0, 2, 4)], ["a/1.go", "a/3.GO"]
+    old, new, at = [f"a/{i}.go" for i in (0, 2, 4)], ["a/1.go", "a/3.GO"], _ago(10)
     _fast_tier_writes(ch_client, org, ns, old, _ago(180))
-    _fast_tier_writes(ch_client, org, ns, new, _ago(10))
+    _fast_tier_writes(ch_client, org, ns, new, at)
 
     async def page(after: str, since: datetime | None = None) -> list[str]:
         return await repo.paths_written_after(
@@ -269,9 +269,9 @@ async def test_the_files_written_after_a_watermark_are_read_a_page_at_a_time(
         ["a/2.go", "a/3.GO"],
         ["a/4.go"],
     ]
-    assert await page("", since=_ago(10)) == new
-    assert await page("a/1.go", since=_ago(10)) == ["a/3.GO"]
-    assert await page("", since=_ago(9)) == []
+    assert await page("", since=at) == new
+    assert await page("a/1.go", since=at) == ["a/3.GO"]
+    assert await page("", since=at + timedelta(seconds=1)) == []
 
 
 async def _upload(repo: CodeRepo, org: str, ns: str, commit: str, path: str) -> None:
@@ -515,9 +515,9 @@ async def test_a_go_batch_after_a_cleared_watermark_marks_the_other_modules_a_pa
     ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """With the watermark cleared every live Go file reads stale by age: `b`'s batch reads
-    them outside its fence a page at a time and marks the other modules' files, and its
-    read in the fence returns none of them, as none was written since it first took the
-    fence."""
+    them outside its fence a page at a time and marks the other modules' files, except one
+    whose mark is in force, and its read in the fence returns none of them, as none was
+    written since it first took the fence."""
     org, ns = unique_org("scip-go-upload-pages"), "code-go-upload-pages"
     repo = await _repo()
     others = [f"a/{i}.go" for i in range(5)]
@@ -525,6 +525,8 @@ async def test_a_go_batch_after_a_cleared_watermark_marks_the_other_modules_a_pa
     files = [_go_file(p) for p in [*others, GO_B]]
     await apply_delta(repo, org, ns, ScipDelta(commit=C1, files=files), tier="go")
     await _tiers_ran(repo, org, ns, _ago(60), ["scip_commit_go"], monkeypatch, commit="")
+    held = {f"scip_stale:go:{others[3]}": f"unbuilt:{C1}"}  # an earlier run's mark stands
+    await repo.set_states(org, ns, held)
     await _upload(repo, org, ns, C2, GO_B)
     read = CodeRepo.paths_written_after
     reads: list[tuple[bool, list[str]]] = []
@@ -545,5 +547,6 @@ async def test_a_go_batch_after_a_cleared_watermark_marks_the_other_modules_a_pa
         (False, []),
         (True, []),
     ]
-    assert await repo.scip_stale_marks(org, ns, "go", value=C2) == set(others)
+    assert await repo.scip_stale_marks(org, ns, "go", value=C2) == set(others) - {others[3]}
+    assert await repo.scip_stale_marks(org, ns, "go", value=f"unbuilt:{C1}") == {others[3]}
     assert await repo.scip_stale_paths(org, ns, [*others, GO_B]) == set(others)

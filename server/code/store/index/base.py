@@ -20,11 +20,7 @@ from server.code.store.index.rows import (
     _mirror_row,
 )
 from server.core.ch import own_write_reads
-from server.core.ch_errors import (
-    is_connection_failure,
-    is_passing_state,
-    is_transient_network_error,
-)
+from server.core.ch_errors import is_passing_state, is_transient_network_error
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now as _now
 from server.core.errors import BackendTimeoutError, BackendUnavailableError, caller_text
@@ -67,13 +63,13 @@ def _is_live_go(row: dict[str, Any]) -> bool:
 
 def _passes(error: Exception) -> bool:
     """An insert failure the same insert may not meet later: a deadline (the fence's own,
-    `BackendUnavailableError`, or the statement's), no answer from ClickHouse, or a server
-    state that clears by itself."""
+    or the statement's), no answer from ClickHouse (the client's reconnect gave up, or the
+    connection dropped), or a server state that clears by itself. A proxy's own status is
+    not one: the request may be its cause."""
     return (
-        isinstance(error, TimeoutError | BackendTimeoutError)
-        or is_connection_failure(error)
-        or is_passing_state(error)
+        isinstance(error, TimeoutError | BackendTimeoutError | BackendUnavailableError)
         or is_transient_network_error(error)
+        or is_passing_state(error)
     )
 
 
@@ -129,8 +125,8 @@ class CodeRepoBase:
         tier built it. An insert the server has not answered (`claim_writes`: cut off, or
         cancelled) leaves the fence to expire, after the time it could still land; one the
         server answered, or that never left, releases it. An admitted insert that fails as
-        a later one may not (`_passes`: the fence's deadline, no answer, a server state that
-        clears) is held as well, so the round that sent it does not land and a bootstrap
+        a later one may not (`_passes`: a deadline, no answer, a server state that clears)
+        is held as well, so the round that sent it writes nothing more and a bootstrap
         slice keeps its cursor; ClickHouse refusing the rows raises as it is."""
         from server.core import rmt_carry
         from server.core.lease_writes import FenceUnavailableError

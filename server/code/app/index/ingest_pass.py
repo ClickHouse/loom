@@ -264,7 +264,7 @@ async def _run_leg(
             ):
                 await run(plan, result, budget)
         except INGEST_HOLDS:
-            # a hold is no failure: the leg runs once the org or the Go-rows fence is back
+            # a hold is no failure (`INGEST_HOLDS`): the leg runs again on a later pass
             result.held(plan.cfg)
         except Exception as e:
             result.errors.append(f"{plan.cfg.label}: {leg}: {type(e).__name__}: {e}")

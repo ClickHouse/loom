@@ -4191,16 +4191,18 @@ full stop covers it.
      on N until a delta applies it, and a module the base build moves past is not
      marked. N's `code_scip_apply` also marks, at the batch's commit, each changed Go
      file with compiler rows that an uploaded Go batch does not hold, before the batch
-     moves `scip_commit_go`. It reads them again and writes the watermark inside the
-     namespace's Go-rows fence (`code_go_rows:<org>/<namespace>`, a `lease_writes` key,
-     no migration), stamped two seconds before the second it took the fence in, and N's
-     fast tier stamps a live Go file's row and inserts it inside the same fence. N-1's
+     moves `scip_commit_go`. It takes and gives up the namespace's Go-rows fence
+     (`code_go_rows:<org>/<namespace>`, a `lease_writes` key, no migration) before that
+     read, then inside the fence reads the rows stamped since and writes the watermark,
+     stamped two seconds before the second it took the fence in again, and N's fast
+     tier stamps a live Go file's row and inserts it inside the same fence. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
      it, so on N a changed file of a module the producer did not upload while N-1
      applied the batches reads as current until the module's batch applies. N-1's fast
      tier takes no fence and stamps a row when it builds it, so a Go row it built before
-     an N batch first took its fence, and that the batch's first read did not see, reads
-     as current until its module's batch applies. A rollback leaves the marks, which read
+     an N batch's watermark stamp, and that neither of the batch's reads saw (the read
+     in the fence asks only for rows stamped since the batch first took it), reads as
+     current until its module's batch applies. A rollback leaves the marks, which read
      stale as above. `tests/integration/test_code_scip_tier_watermark.py` checks N's
      writes and ends; the mixed-version gate does not check this rule.
 
