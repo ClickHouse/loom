@@ -270,6 +270,7 @@ Caps and pacing for insights.query. The statement caps are pinned as a MAX in th
 | `LOOM_VECTOR_SEARCH_QUANTIZED_CODES` | `bool` | `True` |  | Send `vector_search_use_quantized_codes = 1` on vector-ranked reads whose column has a `Quantized(...)` codec and whose table has no patch parts: a codes-first scan plus full-precision rescore. A replica that rejects the setting (code 115) drops the fragment and retries. |
 | `LOOM_VECTOR_CODEC_REQUIRED` | `bool` | `False` |  | Refuse a `loom migrate` run, and so the boot migration, while new vector tables would be created plain: a plain table is coded only by a rebuild with every writer stopped. Off, they are created plain where the Quantized codec cannot be on. |
 | `LOOM_VECTOR_SEARCH_QUANTIZED_FETCH_MULTIPLIER` | `float` | `3.0` |  | Over-fetch for the codes-first read: stage 1 keeps LIMIT × this by code distance, stage 2 rescores. Only read when the codes setting is sent. |
+| `LOOM_VECTOR_SEARCH_QUANTIZED_MIN_SHORTLIST` | `int` | `90` | live | Fewest rows a codes-first read rescores when LIMIT × multiplier is fewer; 0 = no floor. At most 1000, ClickHouse's largest multiplier, which a LIMIT 1 read needs. |
 | `LOOM_VECTOR_CODES_STATE_PROBE_SECONDS` | `int` | `60` |  | Seconds between re-reads of which vector columns are coded and which coded tables carry patch parts. A write that embeds reads again on its own when the reading is older than a few seconds (codes_state.FRESH_READING_S). |
 
 ### Timeouts, budgets and caches
@@ -1004,14 +1005,14 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_KNOWLEDGE_GAPS_ENABLED` | `bool` | `False` |  | Record searches that found nothing and group them daily into knowledge.gaps.list (docs/architecture/knowledge-gaps.md). Off by default: a miss stores the query text, so it is an operator opt-in, and a miss is recorded only where the namespace's capture level is not `off`. |
-| `LOOM_KNOWLEDGE_GAPS_INTERVAL_SECONDS` | `int` | `86400` |  | Seconds between knowledge_gaps passes (each groups every namespace with misses). At most 3 days, with the pass deadline at most 6 hours, so two of each (a restart can add an interval) fit in a build's 7-day life. |
+| `LOOM_KNOWLEDGE_GAPS_INTERVAL_SECONDS` | `int` | `86400` |  | Seconds between knowledge_gaps passes (each groups up to knowledge_gaps_max_namespaces namespaces). At most 3 days, with the pass deadline at most 6 hours, so two of each (a restart can add an interval) fit in a build's 7-day life. |
 | `LOOM_KNOWLEDGE_GAPS_MAX_PASS_SECONDS` | `int` | `3600` |  | One pass's deadline, at most 6 hours: up to knowledge_gaps_max_namespaces namespaces, each one embed. |
 | `LOOM_KNOWLEDGE_GAPS_MIN_ASKERS` | `int` | `3` | live | Distinct users a query needs, in that form, before a gap shows it: one person's question is never shown as a gap. |
 | `LOOM_KNOWLEDGE_GAPS_MAX_GROUPS` | `int` | `200` | live | Most asked query groups a pass embeds and merges per namespace. |
 | `LOOM_KNOWLEDGE_GAPS_MERGE_SIMILARITY` | `float` | `0.85` | live | Cosine similarity at which two query groups are one gap. |
 | `LOOM_KNOWLEDGE_GAPS_MAX_ASKERS_PER_GROUP` | `int` | `10000` | live | Distinct askers a pass holds per query group, at most, never below knowledge_gaps_min_askers; past it a gap's count reads as the cap. Askers are held in memory for the pass and never stored. |
 | `LOOM_KNOWLEDGE_GAPS_MAX_IN_FLIGHT` | `int` | `256` | live | Miss recordings in flight in one process, at most; past it a miss is dropped and counted, so a burst of abstentions cannot pile up background reads. |
-| `LOOM_KNOWLEDGE_GAPS_MAX_NAMESPACES` | `int` | `500` | live | Namespaces one pass groups, at most; the ones with the most misses first. |
+| `LOOM_KNOWLEDGE_GAPS_MAX_NAMESPACES` | `int` | `500` | live | Namespaces one pass groups, at most: the ones never built first, then the ones whose latest build is oldest, so when more than this qualify, each still gets a turn. Each is rebuilt once every ceil(qualifying / this) passes: keep that many intervals and pass deadlines, plus one of each (a restart can add an interval), within a build's 7-day life (a pass's `waiting` counts the ones it left for later). |
 
 ### Query-history definitions
 
@@ -1193,6 +1194,12 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_MEMORY_FOR_FILE_WHOLE_TOKENS` | `int` | `1500` | live | Tokens (4 characters each) memory.for_file gives its decision and constraint rows, which print whole outside token_budget; a row past it is left out and named. |
+
+### Instruction files
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_MEMORY_INSTRUCTIONS_LOCATE_MAX_ROWS_TO_READ` | `int` | `10000000` | live | Rows of loom.memory one locate statement of memory.instructions_sync may read; past it the ids it looks up stay unmatched and the answer notes locate_too_broad. |
 
 ### Deployment-specific names the fact filters recognise
 

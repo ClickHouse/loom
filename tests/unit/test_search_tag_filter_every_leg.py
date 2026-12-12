@@ -321,15 +321,15 @@ async def test_tiers_pass_the_hard_filter_only_when_set(monkeypatch: pytest.Monk
 
     monkeypatch.setattr(repo, "list_by_namespace", fake_list)
     base = dict(org="o", namespace="ns", agent="*", user_id="-", session_id="-", run_id="", top_k=3)
-    await _prepend_recent([], SimpleNamespace(recent_first=1, **base), {})
+    await _prepend_recent([], SimpleNamespace(recent_first=1, **base), {}, work={})
     assert calls[-1]["tag_filter"] is None
     await _prepend_recent(
-        [], SimpleNamespace(recent_first=1, tags=["x"], tags_soft=False, **base), {}
+        [], SimpleNamespace(recent_first=1, tags=["x"], tags_soft=False, **base), {}, work={}
     )
     # memory.search's exact match, not memory.list's any-case one.
     assert calls[-1]["tag_filter"] == TagFilter(("x",), "exact_any")
     await _prepend_anchor(
-        [], SimpleNamespace(anchor_first=1, tags=["x"], tags_soft=True, **base), {}
+        [], SimpleNamespace(anchor_first=1, tags=["x"], tags_soft=True, **base), {}, work={}
     )
     assert calls[-1]["tag_filter"] is None
 

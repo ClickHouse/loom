@@ -3588,7 +3588,7 @@
           "maximum": 259200,
           "minimum": 3600,
           "type": "integer",
-          "description": "Seconds between knowledge_gaps passes (each groups every namespace with misses). At most 3 days, with the pass deadline at most 6 hours, so two of each (a restart can add an interval) fit in a build's 7-day life."
+          "description": "Seconds between knowledge_gaps passes (each groups up to knowledge_gaps_max_namespaces namespaces). At most 3 days, with the pass deadline at most 6 hours, so two of each (a restart can add an interval) fit in a build's 7-day life."
         },
         "knowledge_gaps_max_askers_per_group": {
           "default": 10000,
@@ -3613,7 +3613,7 @@
           "default": 500,
           "minimum": 1,
           "type": "integer",
-          "description": "Namespaces one pass groups, at most; the ones with the most misses first."
+          "description": "Namespaces one pass groups, at most: the ones never built first, then the ones whose latest build is oldest, so when more than this qualify, each still gets a turn. Each is rebuilt once every ceil(qualifying / this) passes: keep that many intervals and pass deadlines, plus one of each (a restart can add an interval), within a build's 7-day life (a pass's `waiting` counts the ones it left for later)."
         },
         "knowledge_gaps_max_pass_seconds": {
           "default": 3600,
@@ -5319,6 +5319,12 @@
           ],
           "default": null,
           "description": "Recall-equivalents one `harm` event (a relied-on row in a run that ended badly) subtracts. Floored at the write-time base: harm cancels earned reinforcement, never ranks below cosine and never deletes. None = the `used` weight; 0 = counted in memory.health, not charged."
+        },
+        "memory_instructions_locate_max_rows_to_read": {
+          "default": 10000000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Rows of loom.memory one locate statement of memory.instructions_sync may read; past it the ids it looks up stay unmatched and the answer notes locate_too_broad."
         },
         "memory_list_viewer_limit": {
           "default": 100,
@@ -8212,6 +8218,13 @@
           "default": 3.0,
           "type": "number",
           "description": "Over-fetch for the codes-first read: stage 1 keeps LIMIT × this by code distance, stage 2 rescores. Only read when the codes setting is sent."
+        },
+        "vector_search_quantized_min_shortlist": {
+          "default": 90,
+          "maximum": 1000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Fewest rows a codes-first read rescores when LIMIT × multiplier is fewer; 0 = no floor. At most 1000, ClickHouse's largest multiplier, which a LIMIT 1 read needs."
         },
         "vertex_location": {
           "default": "",

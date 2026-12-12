@@ -43,7 +43,6 @@
   "server/memory/domain/query_planner.py": 1,
   "server/memory/domain/question_window.py": 1,
   "server/memory/store/record_query.py": 1,
-  "server/memory/workers/entity_extractor.py": 1,
   "server/observability/metrics.py": 1,
   "server/transport/mcp.py": 1
 }

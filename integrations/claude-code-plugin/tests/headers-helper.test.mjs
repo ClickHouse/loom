@@ -12,21 +12,25 @@ import { fileURLToPath } from "node:url";
 process.env.LOOM_HOOK_NO_MAIN = "1";
 import {
   checkoutScope,
+  connectionHeaders,
   connectionScope,
   headersFor,
   helperProject,
   hookToken,
   loadingHeader,
+  repoDir,
 } from "../bin/loom-mcp-headers.mjs";
 import { instructionBlock } from "../lib/agent-instructions.mjs";
 import { projectReceiptKey, publishProject, sessionProject } from "../lib/mcp-project.mjs";
-import { sessionContextOn } from "../lib/plugin-options.mjs";
-import { resolveServerUrl } from "../lib/loom-client.mjs";
+import { projectContextOn, repoContextOn, sessionContextOn } from "../lib/plugin-options.mjs";
+import { repoIdentity, resolveServerUrl } from "../lib/loom-client.mjs";
 import { cachePathFor, headerCarries, scopeHeader } from "../lib/repo-scope.mjs";
 import { execSync } from "node:child_process";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
 
 const HELPER = fileURLToPath(new URL("../bin/loom-mcp-headers.mjs", import.meta.url));
+// The Codex plugin's copy, whose plugin-defaults.json makes its entry the fixed one.
+const CODEX_HELPER = fileURLToPath(new URL("../../codex-plugin/bin/loom-mcp-headers.mjs", import.meta.url));
 
 // Hermetic: every test gets its own TMPDIR (which holds the repository
 // cache), HOME and working directory, never the machine's or another
@@ -42,8 +46,8 @@ function sandbox() {
 // process queries of up to 1 s each (WMI on Windows) and the 1.5 s context wait.
 const CONTEXT_WAIT_TIMEOUT_MS = 15000;
 
-function run(env, box = sandbox(), { timeout = 5000 } = {}) {
-  const out = execFileSync(process.execPath, [HELPER], {
+function run(env, box = sandbox(), { timeout = 5000, helper = HELPER } = {}) {
+  const out = execFileSync(process.execPath, [helper], {
     encoding: "utf8",
     env: hostEnv({ PATH: process.env.PATH, HOME: box.home, TMPDIR: box.tmp, LOOM_MCP_HOOK_WAIT_MS: "0", ...env }),
     cwd: box.cwd,
@@ -108,6 +112,9 @@ function gitRepo() {
   execSync("git init -q && git remote add origin git@github.com:ClickHouse/example-private.git", { cwd: dir });
   return fs.realpathSync(dir);
 }
+
+// The repository headers for gitRepo()'s checkout.
+const REPO_HEADER = { "X-Loom-Repo": `repo:${repoIdentity("git@github.com:ClickHouse/example-private.git").id}` };
 
 test("headersFor: the scope header rides beside the bearer, only for an indexed entry", () => {
   const entry = { indexed: true, org: "clickhouse", namespace: "code-example-private" };
@@ -194,10 +201,94 @@ test("the helper scopes the session context's checkout, not the plugin checkout 
   assert.deepEqual(scopeHeader(scope), { "X-Loom-Code-Scope": "clickhouse/code-project" });
 });
 
+// ---- the connection names the session's repository ----
+
+/** Claude Code's plugin entry in `mode` ("" for both) as the helper's environment holds it. */
+function pluginEntry(mode = "", extra = {}) {
+  const url = `http://127.0.0.1:9/mcp?toolset=coding&schema_profile=plugin${mode ? `&mode=${mode}` : ""}`;
+  return { LOOM_CLIENT: "claude-code", CLAUDE_PLUGIN_ROOT: "/plugin", CLAUDE_CODE_MCP_SERVER_URL: url, ...extra };
+}
+
+/** The headers the helper builds under `env` for a session whose SessionStart
+ *  published a checkout of gitRepo()'s repository, which the cached lookup
+ *  finds indexed. In process, with the client's identity given (as above). */
+async function sessionHeaders(env) {
+  const repo = gitRepo();
+  const { tmp } = sandbox();
+  const client = { pid: 10, parent: 1, born: "client", name: "claude" };
+  publishProject({ cwd: repo, session_id: "repo" }, { pid: client.pid, identity: () => client, tmp });
+  const project = await sessionProject({ pid: client.pid, identity: () => client, tmp, waitMs: 0 });
+  const indexed = { ts: Date.now(), indexed: true, org: "clickhouse", namespace: "code-example-private" };
+  fs.writeFileSync(
+    cachePathFor(repo, tmp, { serverUrl: resolveServerUrl(), token: "env.tok" }),
+    JSON.stringify(indexed),
+  );
+  return withTmpdir(tmp, () => connectionHeaders("env.tok", project, { fixed: false, env }));
+}
+
+const BEARER = { Authorization: "Bearer env.tok" };
+const CODE_SCOPE = { "X-Loom-Code-Scope": "clickhouse/code-example-private" };
+
+test("memory mode carries X-Loom-Repo and the client, and no code scope", async () => {
+  assert.deepEqual(await sessionHeaders(pluginEntry("memory")), {
+    ...BEARER,
+    ...REPO_HEADER,
+    "X-Loom-Client": "claude-code",
+  });
+});
+
+test("LOOM_MCP_CODE_SCOPE=false keeps X-Loom-Repo", async () => {
+  assert.deepEqual(await sessionHeaders(pluginEntry("", { LOOM_MCP_CODE_SCOPE: "off" })), {
+    ...BEARER,
+    ...REPO_HEADER,
+    "X-Loom-Client": "claude-code",
+  });
+  // Both planes with the scope on: the code scope and the repository.
+  assert.deepEqual(await sessionHeaders(pluginEntry()), {
+    ...BEARER,
+    ...CODE_SCOPE,
+    ...REPO_HEADER,
+    "X-Loom-Client": "claude-code",
+  });
+});
+
+test("code mode sends no X-Loom-Repo: its listing holds no memory tool", async () => {
+  const env = pluginEntry("code");
+  assert.equal(repoDir({ cwd: gitRepo() }, { fixed: false, env }), "");
+  assert.deepEqual(await sessionHeaders(env), { ...BEARER, ...CODE_SCOPE });
+});
+
+test("neither repository header without session context", async () => {
+  for (const env of [pluginEntry("memory"), pluginEntry()]) {
+    assert.equal(repoDir(null, { fixed: false, env }), "");
+    assert.deepEqual(await connectionHeaders("env.tok", null, { fixed: false, env }), BEARER);
+  }
+  // A hand-wired client publishes no context: a project it might find is not its own.
+  assert.equal(repoDir({ cwd: gitRepo() }, { fixed: false, env: { LOOM_CLIENT: "claude-code" } }), "");
+});
+
+test("Codex's fixed entry names its working directory's repository with X-Loom-Client: codex", () => {
+  assert.equal(repoDir(null, { fixed: true }), process.cwd());
+  assert.deepEqual(headersFor("t", null, { id: "0123456789" }, { fixed: true }), {
+    Authorization: "Bearer t",
+    "X-Loom-Repo": "repo:0123456789",
+    "X-Loom-Client": "codex",
+  });
+  const box = { ...sandbox(), cwd: gitRepo() };
+  const { parsed } = run({ LOOM_API_KEY: "env.tok", LOOM_MCP_CODE_SCOPE: "off" }, box, { helper: CODEX_HELPER });
+  assert.deepEqual(parsed, { ...BEARER, ...REPO_HEADER, "X-Loom-Client": "codex" });
+  // Outside a checkout there is no repository to name.
+  assert.deepEqual(
+    run({ LOOM_API_KEY: "env.tok", LOOM_MCP_CODE_SCOPE: "off" }, sandbox(), { helper: CODEX_HELPER }).parsed,
+    BEARER,
+  );
+});
+
 test("the spawned helper sends the bearer and loading header without a scope where none applies", () => {
   const box = { ...sandbox(), cwd: gitRepo() };
   const endpoint = "http://127.0.0.1:9/proxy/mcp?toolset=coding&schema_profile=plugin";
-  const env = { LOOM_API_KEY: "env.tok", LOOM_MODE: "memory" };
+  // No SessionStart publishes a context here: the helper waits for none.
+  const env = { LOOM_API_KEY: "env.tok", LOOM_MODE: "memory", LOOM_MCP_CONTEXT_WAIT_MS: "0" };
   assert.deepEqual(run({ ...env, LOOM_MCP_CODE_SCOPE: "off", CLAUDE_CODE_MCP_SERVER_URL: endpoint }, box).parsed, {
     Authorization: "Bearer env.tok",
     "X-Loom-Tool-Loading": "on-demand",
@@ -228,6 +319,8 @@ test("without a session context the helper names no scope, not even code_repo's"
     { timeout: CONTEXT_WAIT_TIMEOUT_MS },
   );
   assert.equal(parsed["X-Loom-Code-Scope"], undefined);
+  assert.equal(parsed["X-Loom-Repo"], undefined);
+  assert.equal(parsed["X-Loom-Client"], undefined);
   assert.equal(parsed.Authorization, "Bearer env.tok");
 });
 
@@ -246,6 +339,39 @@ test("the helper waits for a session context only where SessionStart publishes o
   );
   // A hand-wired client: no plugin root and no plugin endpoint.
   assert.equal(sessionContextOn({ LOOM_CLIENT: "claude-code" }), false);
+  // The repository header follows the memory plane, whatever the code scope says.
+  const at = (mode) => `${entry.CLAUDE_CODE_MCP_SERVER_URL}&mode=${mode}`;
+  assert.equal(repoContextOn(entry), true);
+  assert.equal(repoContextOn({ ...entry, LOOM_MCP_CODE_SCOPE: "off" }), true);
+  assert.equal(repoContextOn({ ...entry, CLAUDE_CODE_MCP_SERVER_URL: at("memory") }), true);
+  assert.equal(repoContextOn({ ...entry, CLAUDE_CODE_MCP_SERVER_URL: at("code") }), false);
+  assert.equal(repoContextOn({ ...entry, LOOM_CLIENT: "cursor" }), false);
+  assert.equal(repoContextOn({ LOOM_CLIENT: "claude-code" }), false);
+});
+
+test("memory mode publishes the project: SessionStart and the helper's wait follow one predicate", () => {
+  const entry = {
+    LOOM_CLIENT: "claude-code",
+    CLAUDE_PLUGIN_ROOT: "/plugin",
+    CLAUDE_CODE_MCP_SERVER_URL: "http://127.0.0.1:9/mcp?toolset=coding&schema_profile=plugin",
+  };
+  const at = (mode) => `${entry.CLAUDE_CODE_MCP_SERVER_URL}&mode=${mode}`;
+  assert.equal(projectContextOn(entry), true);
+  assert.equal(projectContextOn({ ...entry, CLAUDE_CODE_MCP_SERVER_URL: at("memory") }), true);
+  assert.equal(projectContextOn({ ...entry, LOOM_MCP_CODE_SCOPE: "off" }), true);
+  assert.equal(projectContextOn({ ...entry, CLAUDE_CODE_MCP_SERVER_URL: at("code") }), true);
+  // Code mode with the scope off needs neither header.
+  assert.equal(
+    projectContextOn({ ...entry, CLAUDE_CODE_MCP_SERVER_URL: at("code"), LOOM_MCP_CODE_SCOPE: "off" }),
+    false,
+  );
+  // A hand-wired client runs no SessionStart that publishes one; an invalid endpoint has no plane.
+  assert.equal(projectContextOn({ LOOM_CLIENT: "claude-code" }), false);
+  assert.equal(projectContextOn({ ...entry, CLAUDE_CODE_MCP_SERVER_URL: "http://127.0.0.1:9/invalid" }), false);
+  // The two callers name the one predicate, so they cannot drift apart.
+  const hook = fs.readFileSync(fileURLToPath(new URL("../hooks/loom-session-start.mjs", import.meta.url)), "utf8");
+  assert.match(hook, /const project = projectContextOn\(\) \? publishProject\(payload\) : null;/);
+  assert.match(fs.readFileSync(HELPER, "utf8"), /return projectContextOn\(env\) \? await find\(\{ waitMs \}\) : null;/);
 });
 
 test("the helper waits LOOM_MCP_CONTEXT_WAIT_MS for a session context, and only where one is published", async () => {
@@ -258,7 +384,11 @@ test("the helper waits LOOM_MCP_CONTEXT_WAIT_MS for a session context, and only 
   assert.deepEqual(await helperProject({ env: entry, find }), { waitMs: 1500 });
   assert.deepEqual(await helperProject({ env: { ...entry, LOOM_MCP_CONTEXT_WAIT_MS: "250" }, find }), { waitMs: 250 });
   assert.deepEqual(await helperProject({ env: { ...entry, LOOM_MCP_CONTEXT_WAIT_MS: "-5" }, find }), { waitMs: 0 });
-  assert.equal(await helperProject({ env: { ...entry, LOOM_MCP_CODE_SCOPE: "off" }, find }), null);
+  // With the code scope off the repository header still needs the context.
+  assert.deepEqual(await helperProject({ env: { ...entry, LOOM_MCP_CODE_SCOPE: "off" }, find }), { waitMs: 1500 });
+  const code = `${entry.CLAUDE_CODE_MCP_SERVER_URL}&mode=code`;
+  const codeOff = { ...entry, CLAUDE_CODE_MCP_SERVER_URL: code, LOOM_MCP_CODE_SCOPE: "off" };
+  assert.equal(await helperProject({ env: codeOff, find }), null);
 });
 
 test("loadingHeader defers tools for the code-enabled plugin endpoint without a checkout", () => {
@@ -274,8 +404,13 @@ test("loadingHeader defers tools for the code-enabled plugin endpoint without a 
     assert.deepEqual(at(url), {});
   }
   assert.deepEqual(loadingHeader({}), {});
-  // The loading header alone: no wait for a session context.
-  const env = { LOOM_API_KEY: "env.tok", CLAUDE_CODE_MCP_SERVER_URL: plugin, LOOM_MCP_CODE_SCOPE: "off" };
+  // The loading header alone, with no session context published to wait for.
+  const env = {
+    LOOM_API_KEY: "env.tok",
+    CLAUDE_CODE_MCP_SERVER_URL: plugin,
+    LOOM_MCP_CODE_SCOPE: "off",
+    LOOM_MCP_CONTEXT_WAIT_MS: "0",
+  };
   assert.deepEqual(run(env, sandbox()).parsed, {
     Authorization: "Bearer env.tok",
     ...onDemand,

@@ -28,6 +28,7 @@ const refusal = (detail: Record<string, unknown>, code = "CHECKS_REQUIRED") =>
 
 const HOLD: SuiteHold = {
   memoryKey: "glossary/arr",
+  sourceUri: "",
   suite: "finance-terms",
   revision: 4,
   state: "failed",
@@ -116,5 +117,33 @@ describe("SuiteHoldNotice", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("2 more keys are held");
     view.rerender(<SuiteHoldNotice hold={{ ...HOLD, total: 2 }} admin={false} retry="save" />);
     expect(screen.getByRole("alert")).toHaveTextContent("1 more key is held");
+  });
+
+  it("a document's refusal shows the address and says results are recorded under it", async () => {
+    const { memory_key: _key, ...rest } = entry;
+    const document = { source_uri: "docs/policies/refunds.md", ...rest };
+    const hold = suiteHold(refusal({ held: [document, { ...document, source_uri: "docs/tax.md" }], held_total: 3 }));
+    expect(hold).toEqual({ ...HOLD, memoryKey: "", sourceUri: "docs/policies/refunds.md", total: 3 });
+    const { container, rerender } = render(<SuiteHoldNotice hold={hold!} admin retry="add" />);
+    const notice = screen.getByRole("alert");
+    expect(notice).toHaveTextContent("docs/policies/refunds.md");
+    expect(notice).toHaveTextContent("Suite finance-terms, revision 4");
+    expect(notice).toHaveTextContent("2 failed");
+    expect(notice).toHaveTextContent(`Content hash${SHA}`);
+    expect(screen.getByRole("button", { name: "Copy hash" })).toBeInTheDocument();
+    expect(notice).toHaveTextContent("2 more documents are held");
+    expect(notice).not.toHaveTextContent("more key");
+    expect(notice).toHaveTextContent(
+      "Record passing results for this hash from a runner, under the document's address, then add again.",
+    );
+    expect(screen.getByRole("link", { name: "Open suite finance-terms" })).toBeInTheDocument();
+    expect(await axeViolations(container)).toEqual([]);
+    // Another role reads who records them, and gets no link.
+    rerender(<SuiteHoldNotice hold={{ ...hold!, total: 2 }} admin={false} retry="add" />);
+    expect(screen.getByRole("alert")).toHaveTextContent("1 more document is held");
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "An administrator of the namespace records passing results for this hash. Then add again.",
+    );
+    expect(screen.queryByRole("link")).toBeNull();
   });
 });

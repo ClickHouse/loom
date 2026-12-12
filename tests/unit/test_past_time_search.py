@@ -79,7 +79,7 @@ def _one_key_held(monkeypatch: pytest.MonkeyPatch, embedder: _Embedder) -> list[
         sent.append(measure)
         return [Candidate(KEY, "abc", 0.2 if measure == "value_distance" else 2.0)]
 
-    async def _no_codes() -> str:
+    async def _no_codes(_limit: int) -> str:
         return ""
 
     async def _shares_nothing(*_a: Any) -> reads.SharedSet:

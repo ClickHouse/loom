@@ -617,6 +617,26 @@ async def test_too_many_namespaces(world: World, monkeypatch: pytest.MonkeyPatch
     assert out.reason == "" and len(world.inserts[0]) == 16
 
 
+async def test_a_soft_deleted_namespace_is_never_written_unasked(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The token may write all 17, but `namespace.delete` soft-deleted `n0`: a call that
+    names none neither counts it toward the limit nor writes it."""
+    world.writable = {f"n{i}" for i in range(17)}
+
+    async def mine(org: str) -> list[str]:
+        return sorted(world.writable)
+
+    async def deleted(org: str) -> frozenset[str]:
+        return frozenset({"n0"})
+
+    monkeypatch.setattr("server.auth.context.resolve_my_namespaces", mine)
+    monkeypatch.setattr("server.identity.app.namespace_kinds.deleted", deleted)
+    out = await sync(namespaces=[], commit=C1, committed_at=T1)
+    assert out.reason == "" and len(world.inserts[0]) == 16
+    assert "n0" not in {r.namespace for r in world.inserts[0]}
+
+
 async def test_taken_up_namespaces_written_when_writable(world: World) -> None:
     world.writable = {"P", "T"}
     world.taken_up = ["T"]

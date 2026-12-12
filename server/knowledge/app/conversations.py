@@ -20,7 +20,10 @@ from server.core.naming import SENTINEL, named
 from server.core.past_time import CLOCK_MARGIN_S
 from server.embedding import get_embedder
 from server.embedding.documents import document_vector
-from server.identity.app.conversation_logging import set_conversation_logging
+from server.identity.app.conversation_logging import (
+    check_may_set_logging,
+    set_conversation_logging,
+)
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.api.models_conversations import (
@@ -951,7 +954,9 @@ async def handle_conversation_set_logging(
 ) -> ConversationSetLoggingOutput:
     """Set the namespace's `conversation_logging_enabled`, which the Record conversations
     switch on the dashboard's Conversations page shows; conversation.append enforces it
-    (no-op when off). It lives on the namespace directory row."""
+    (no-op when off). It lives on the namespace directory row. An admin of the namespace
+    sets it, and so does a writer in their own namespace (`check_may_set_logging`)."""
+    await check_may_set_logging(input.org, input.namespace)
     set_at = await set_conversation_logging(input.org, input.namespace, input.enabled)
     return ConversationSetLoggingOutput(
         namespace=input.namespace, enabled=input.enabled, set_at=set_at

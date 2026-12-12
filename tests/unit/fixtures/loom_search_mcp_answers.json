@@ -786,7 +786,7 @@
     "content": [
      {
       "type": "text",
-      "text": "loom_search 'q': 0 memory, 0 profile, 0 knowledge, 0 conversation hits."
+      "text": "loom_search 'q': 0 memory, 0 profile, 0 knowledge, 0 conversation hits.\nRequest id: 5f0c2a1e-7b3d-4e9a-8c61-0d2f4a6b8c1e"
      }
     ],
     "isError": false,
@@ -803,7 +803,8 @@
      "conversations": {
       "results": []
      },
-     "namespaces_skipped": []
+     "namespaces_skipped": [],
+     "request_id": "5f0c2a1e-7b3d-4e9a-8c61-0d2f4a6b8c1e"
     }
    },
    "asked": {

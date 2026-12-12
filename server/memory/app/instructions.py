@@ -38,7 +38,7 @@ from server.memory.api.models_instructions import (
 from server.memory.app import instruction_hide
 from server.memory.domain.instruction_lines import NIL_ID, id12, loaded_path, uuid_prefix
 from server.memory.store import instructions as store
-from server.memory.store.instructions import LocateTooBroad, RefRow
+from server.memory.store.instructions import LocateTooBroad, MemoryRef, RefRow
 from server.memory.store.reads import guidance_heads
 from server.observability import degradations
 from server.operations.base import Role
@@ -46,13 +46,16 @@ from server.operations.base import Role
 _SYNC = "memory.instructions_sync"
 # Optional and taken-up namespaces are added while fewer than this many are listed.
 TAKEN_UP_FILL = 4
-# How long the taken-up read may take; it only adds to the named namespaces.
-_TAKEN_UP_SECONDS = 0.5
+# How long the taken-up read may take.
+_TAKEN_UP_SECONDS = 0.5  # not a setting: the bound of an additive read
 # The namespaces the token writes that a sync naming none records in.
+# not a setting: the wire promises at most 16 when `namespaces` is empty
 MAX_DEFAULT_NAMESPACES = 16
+# not a setting: `unwritable_namespaces` holds at most 4 on the wire
 MAX_UNWRITABLE = 4
 # A commit time further ahead of the server's clock is refused: a wrong clock would
 # otherwise stop every later sync of the repository.
+# not a setting: the wire model's `committed_at` promises a day
 FUTURE_SLACK_S = 86_400
 
 _REPO_TAG = re.compile(r"^repo:[0-9a-f]{10}$")
@@ -144,8 +147,8 @@ async def _sync_namespaces(
     input: InstructionsSyncInput,
 ) -> tuple[list[str] | None, list[str], list[str]]:
     """(written, refused, skipped): the named namespaces as `resolve_namespaces` reaches them
-    at WRITER; without names, those the token writes, or None past
-    `MAX_DEFAULT_NAMESPACES`."""
+    at WRITER; without names, those the token writes but the soft-deleted ones (a call that
+    names none never lands in one), or None past `MAX_DEFAULT_NAMESPACES`."""
     if input.namespaces:
         return await resolve_namespaces(
             input.org,
@@ -156,10 +159,12 @@ async def _sync_namespaces(
             op=_SYNC,
         )
     from server.auth.context import resolve_my_namespaces
+    from server.identity.app import namespace_kinds
 
+    deleted = await namespace_kinds.deleted(input.org)
     written: list[str] = []
     for ns in await resolve_my_namespaces(input.org):
-        if await _reaches(input.org, ns, Role.WRITER):
+        if ns not in deleted and await _reaches(input.org, ns, Role.WRITER):
             written.append(ns)
             if len(written) > MAX_DEFAULT_NAMESPACES:
                 return None, [], []
@@ -579,25 +584,41 @@ async def _unwritable(
 async def instruction_refs_of(
     org: str, namespace: str, memory_id: str, sha256: str, *, op: str
 ) -> list[InstructionRef]:
-    """A memory's refs as memory.get and memory.get_by_id show them. Empty for an org that
-    never synced, and empty, noted, when the read fails."""
+    """A memory's refs as memory.get and memory.get_by_id show them (`instruction_refs_by_id`
+    for one memory)."""
+    refs = await instruction_refs_by_id(org, namespace, {memory_id: sha256}, op=op)
+    return refs.get(memory_id, [])
+
+
+async def instruction_refs_by_id(
+    org: str, namespace: str, sha256_by_id: dict[str, str], *, op: str
+) -> dict[str, list[InstructionRef]]:
+    """The refs of the namespace's memories, keyed by memory id; `sha256_by_id` holds each
+    memory's current content hash, which tells whether a ref is at it. Empty for an org that
+    never synced, and empty, noted, when the read fails: the refs are detail on a read."""
+    if not sha256_by_id:
+        return {}
     try:
         if not await instruction_hide.org_has_refs_cached(org):
-            return []
-        found = await store.refs_for_memories(org, namespace, [memory_id])
+            return {}
+        found = await store.refs_for_memories(org, namespace, list(sha256_by_id))
     except Exception as e:  # noqa: BLE001 — the refs are optional detail on a memory read
         degradations.partial(op, "instruction_refs_unread", e)
-        return []
-    sha8 = sha256[:8]
-    return [
-        InstructionRef(
-            repo=f"repo:{r.repo_id}",
-            repo_name=r.repo_name,
-            path=r.path,
-            commit=r.commit,
-            state=r.state,  # type: ignore[arg-type]  # present | kept | declined
-            current=bool(sha8) and r.content_sha8 == sha8,
-            rewrite_declined=(bool(sha8) and r.state != "declined" and r.declined_sha8 == sha8),
-        )
-        for r in found.get(memory_id, [])
-    ]
+        return {}
+    return {
+        memory_id: [_instruction_ref(r, sha256_by_id.get(memory_id, "")[:8]) for r in refs]
+        for memory_id, refs in found.items()
+    }
+
+
+def _instruction_ref(r: MemoryRef, sha8: str) -> InstructionRef:
+    """One ref as a read shows it; `sha8` is the memory's current hash prefix ('' unknown)."""
+    return InstructionRef(
+        repo=f"repo:{r.repo_id}",
+        repo_name=r.repo_name,
+        path=r.path,
+        commit=r.commit,
+        state=r.state,  # type: ignore[arg-type]  # present | kept | declined
+        current=bool(sha8) and r.content_sha8 == sha8,
+        rewrite_declined=(bool(sha8) and r.state != "declined" and r.declined_sha8 == sha8),
+    )

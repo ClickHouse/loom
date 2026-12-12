@@ -649,11 +649,23 @@ caller's own. It is own when the person behind the credential is its `owner_emai
 namespace is a personal one (`personal-`, `u-`, `col-me-`) or is named after its owner (self
 sign-up and single sign-on accounts, a claimed agent sign-up). An agent sign-up's own service
 account owns its namespace. With sign-in off every namespace is own. A registry that cannot be
-read is not own. `namespace.get` answers `own`, and `own_with_personal_token` when the
-namespace is not own but the person who made this token, or whom a default `loom mint-token`
-token names, owns it: a "My coding agent" token would be own there. It grants nothing.
+read is not own, and neither is a soft-deleted namespace. `namespace.get` answers `own`, and
+`own_with_personal_token` when the namespace is not own but the person who made this token, or
+whom a default `loom mint-token` token names, owns it: a "My coding agent" token would be own
+there. It grants nothing.
 `server.identity.app.namespace.namespace_is_own` reads the directory row for a caller that
 holds only the name.
+
+**The recording switch.** `conversation.set_logging` needs writer at the gate; its handler
+(`check_may_set_logging`, `server/identity/app/conversation_logging.py`) admits an admin of
+the namespace, or a caller for whom it is own (`caller_owns`), so a person turns recording
+on or off in their own namespace with a "My coding agent" token. A soft-deleted or
+unregistered namespace is nobody's own. Everyone else gets a 403: a token whose maker owns
+the namespace but which is not that person (`creator_owns`) is told it needs a "My coding
+agent" token, and anyone else that only an admin of the namespace can. A `loom mint-token
+--subject <person>` token holds that person's grants, so where she is an admin it passes as
+one. In a shared namespace the switch stays its admins', since turning it on lets every
+member read every session.
 
 **Why not the `creator` claim.** Every delegated token carries `creator`, including an org
 admin's shared CI token and a narrow token a person hands to a tool. Reading as the creator
@@ -754,6 +766,30 @@ exist:
 A token whose claim covers every name (`*`), or names the namespace, is admitted to a name
 that does not exist, so for it the refusal itself sets a restricted namespace apart, and
 so can the note above.
+
+A person's sign-in names, besides their own namespaces, each restricted namespace they hold
+a live direct grant on (`login.widen_with_restricted_grants`), so its maintainers and
+approved readers need no second token. A soft-deleted one is named only where the grant is
+`admin`: its admins decide whether it comes back, and a sign-in after the delete names it
+to none of its readers and writers. Every op that brings a soft-deleted namespace back (`namespace.register` with
+`active: true`, `code.repo.add`, `code.repo.add_branch`, `tracker.source.add`) asks this
+gate at admin, so of those sign-ins an org admin's or platform admin's can; a `writer`
+sign-in's own role stays below admin there, as on a live restricted namespace, and a
+delegated token never holds a grant above `writer` on one
+(`token_grants.restricted_grant_role`). The name follows the grant alone, never the role:
+an OAuth refresh or a dashboard sign-in re-reads the role after the claim was resolved, and
+a role change alone never changes the names. The name serves calls that address it: no `all_mine`
+fan-out or `tracker.duplicate_check` sweep reads a soft-deleted namespace, no call that
+names none lands in one (the default namespace, `memory.instructions_sync` without
+namespaces), and `namespace.list_mine` does not list one, so once that list answers the
+dashboard neither offers it nor lands on it unless a link names it. Its admin can review it and bring it back
+without its memories reaching an agent's recall. These read the namespace-kind directory
+(`namespace_kinds.deleted`), which fails open: while it cannot be read and no snapshot is
+cached, nothing counts as deleted. A delete or a claim release reaches the server process
+that served it at once and every other process within 30 seconds, as a namespace brought
+back does.
+`code.search`'s tie-break still reads the file paths of the caller's recent memories in
+every namespace they may read.
 
 The org-admin routes that change who administers a namespace (`/v1/admin/namespace.adopt`,
 `/v1/admin/claim_release`) follow the same rule. On a restricted namespace where the
