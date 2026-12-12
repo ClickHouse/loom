@@ -233,6 +233,14 @@ def _add_backfill_parser(csub: argparse._SubParsersAction[argparse.ArgumentParse
         "the branch tip; leaves the git_head watermark and cursor untouched",
     )
     p_bf.add_argument(
+        "--contract-facets",
+        action="store_true",
+        help="repair mode over the files that carry contract facts (HTTP clients, IDL, "
+        "package manifests and imports), then retires the contract facts of files the "
+        "index no longer holds; leaves the git_head watermark and cursor untouched. Not "
+        "with --paths-file or --limit",
+    )
+    p_bf.add_argument(
         "--concurrency",
         type=int,
         default=4,

@@ -402,7 +402,7 @@ async def _index_phase(
     failed), "" once all are written. A batch written beside that one is counted and
     the cursor stays, so the next run resumes there."""
     held = ""
-    paths_file = bool(getattr(run.args, "paths_file", ""))
+    repair = _is_repair(run.args)
     async with contextlib.aclosing(_index_batches(run, batches, workers)) as done:
         async for b_start, chunk_paths, part, why in done:
             add_counters(counters, part)
@@ -412,7 +412,7 @@ async def _index_phase(
                 held = why
                 print(f"backfill stopped at {b_start}/{len(paths)}: {held}", file=sys.stderr)
                 continue
-            if not paths_file:
+            if not repair:
                 await run.repo.set_state(
                     run.org, run.ns, cursor_key, str(b_start + len(chunk_paths))
                 )
@@ -435,8 +435,17 @@ async def _backfill(args: argparse.Namespace) -> int:
 
 async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitStack) -> int:
     from server.code.store.index import CodeRepo
-    from server.core.ch import get_client
+    from server.core.ch import get_client, set_query_tag
 
+    if getattr(args, "contract_facets", False):
+        if getattr(args, "paths_file", "") or args.limit:
+            print(
+                "--contract-facets re-reads every file that can state a contract fact: "
+                "drop --paths-file and --limit",
+                file=sys.stderr,
+            )
+            return 2
+        set_query_tag("code.contract_facets.backfill")
     if args.phase == "embed":
         if (args.workers or 1) > 1:
             print("--workers applies to --phase index", file=sys.stderr)
@@ -458,8 +467,8 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
 
     head = await _backfill_head(git_dir, cfg, args)
     prefixes = cfg.path_prefixes
-    paths_file = getattr(args, "paths_file", "")
-    paths, tree = await _backfill_paths(cfg, args, head, paths_file)
+    repair = _is_repair(args)
+    paths, tree = await _backfill_paths(cfg, args, head, getattr(args, "paths_file", ""))
     print(
         f"backfill: {cfg.org}/{cfg.namespace} branch={cfg.git_branch} "
         f"{len(paths)} files at {head[:12]} (prefixes {prefixes}"
@@ -496,9 +505,9 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     suffix = str(getattr(args, "embedding_model_suffix", "") or "")
     cursor_key = f"backfill_cursor:index{suffix}"
     owed_key = f"backfill_edges_owed:index{suffix}"
-    mode = "repair" if paths_file else "twin" if suffix else "backfill"
-    done_upto = "" if paths_file else await repo.get_state(org, ns, cursor_key)
-    recorded = "" if paths_file else await repo.get_state(org, ns, owed_key)
+    mode = "repair" if repair else "twin" if suffix else "backfill"
+    done_upto = "" if repair else await repo.get_state(org, ns, cursor_key)
+    recorded = "" if repair else await repo.get_state(org, ns, owed_key)
     owed_in_one_process = _edge_pass(args, done_upto, recorded, side_by_side=False)
     # A chunk with a live row under the run's label is not embedded again.
     indexed = not suffix and await repo.get_state(org, ns, "git_head")
@@ -518,7 +527,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     batches = _cursor_batches(paths, start_idx, size=size)
     side_by_side = args.workers > 1 and code_backfill_workers.side_by_side(batches)
     owed = _edge_pass(args, done_upto, recorded, side_by_side=side_by_side)
-    if not paths_file and owed != recorded:
+    if not repair and owed != recorded:
         # Before the first batch: a run interrupted from here on leaves the pass owed.
         await repo.set_state(org, ns, owed_key, owed)
     started = time.monotonic()
@@ -535,6 +544,8 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         # Before the edge pass, so that it binds against this commit's files only: a
         # call to a function that moved out of a gone file otherwise keeps no edge.
         await _retire_gone(run, tree, counters)
+    if getattr(args, "contract_facets", False) and not held:
+        await _retire_orphan_contracts(run, counters)
     if owed and not held:
         if recorded:
             print(f"edge second pass owed by an earlier run of this backfill ({recorded})")
@@ -558,7 +569,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         await _close_index(repo, counters, org, ns, model_name, started, head, mode)
         _say_unwritten(head, lost)
         return 1
-    if second is not None and not paths_file:
+    if second is not None and not repair:
         # The pass ran to its end and every write landed. A file that failed in it is
         # counted and named, and does not keep the pass owed, whatever raised (its own
         # content, or a read that timed out) and whatever the exit code: a file that
@@ -571,7 +582,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     # A targeted repair proves nothing about the rest of the tree, and a twin label
     # nothing about the live label's coverage: the per-merge watermark keeps walking
     # every commit it has not seen, from where the live backfill left it.
-    if not paths_file and not suffix:
+    if not repair and not suffix:
         await repo.set_state(org, ns, "git_head", head, detail="backfill")
         from server.code.app.index import history_bound
         from server.code.app.index.bootstrap import record_backfill_stamps
@@ -581,10 +592,10 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         # commit is not ranked or linked by changes merged after it.
         await history_bound.publish(cfg, repo)
     await _close_index(repo, counters, org, ns, model_name, started, head, mode)
-    if not paths_file:
+    if not repair:
         # Cleared once the phase has published: an interrupted run resumes at the end.
         await repo.set_state(org, ns, cursor_key, "")
-    if paths_file:
+    if repair:
         print(f"repair complete at {head[:12]} (watermark untouched): {counters}")
         return backfill_index_exit_code(counters["files"], counters["errors"])
     if suffix:
@@ -666,12 +677,45 @@ async def _retire_gone(run: _Run, tree: list[str], counters: dict[str, int]) -> 
         )
 
 
+async def _retire_orphan_contracts(run: _Run, counters: dict[str, int]) -> None:
+    """The orphan sweep of `--contract-facets`: tombstone the live contract facts of the
+    paths the index no longer holds, 100 paths at a time, each path counted in
+    `contracts_retired`. Those are the rows of files deleted or renamed while a build
+    that did not retire them served, which the re-read of the tip cannot see. A path's
+    rows younger than two ingest passes are kept (`orphan_contract_paths`): the sweep
+    holds no ingest lease, and a file being ingested writes them before its file row."""
+    from server.code.store.index import CodeRepo
+    from server.settings import settings
+
+    grace_s = 2 * int(settings.code_ingest_max_pass_seconds)
+    orphans = await run.repo.orphan_contract_paths(run.org, run.ns, grace_s)
+    retired = 0
+    for start in range(0, len(orphans), 100):
+        live = await run.repo.live_contracts_for_paths(
+            run.org, run.ns, orphans[start : start + 100]
+        )
+        rows = [
+            CodeRepo.tombstone_of("code_contract_facets", r) for rs in live.values() for r in rs
+        ]
+        if rows:
+            await run.repo.insert_rows("code_contract_facets", rows)
+        retired += sum(1 for rs in live.values() if rs)
+    counters["contracts_retired"] = retired
+    print(f"retired the contract facts of {retired} files the index no longer holds")
+
+
+def _is_repair(args: argparse.Namespace) -> bool:
+    """Whether the run re-reads chosen files (`--paths-file`, `--contract-facets`) and
+    leaves the watermark, the cursor and the rest of the tree alone."""
+    return bool(getattr(args, "paths_file", "") or getattr(args, "contract_facets", False))
+
+
 async def _backfill_paths(
     cfg: Any, args: argparse.Namespace, head: str, paths_file: str
 ) -> tuple[list[str], list[str] | None]:
     """The paths the run indexes, headers first, and the commit's whole listing when
-    the run walks all of it: None for a `--paths-file` repair and a `--limit` sample,
-    which say nothing about the files they leave out."""
+    the run walks all of it: None for a `--paths-file` or `--contract-facets` repair
+    and a `--limit` sample, which say nothing about the files they leave out."""
     from server.code.app.index.ingest_headers import headers_first
 
     tree = None
@@ -681,6 +725,16 @@ async def _backfill_paths(
         wanted = [ln.strip() for ln in listed.splitlines() if ln.strip()]
         paths = [p for p in wanted if p.startswith(prefixes)]
         print(f"repair mode: {len(paths)} of {len(wanted)} listed paths are inside {prefixes}")
+    elif getattr(args, "contract_facets", False):
+        from server.code.domain.contracts import is_contract_path
+        from server.code.domain.extract.lang_detect import detect_by_extension
+        from server.code.domain.extract.treesitter import lang_for_path
+
+        indexed, _ = await _tree_paths_with_coverage(cfg.git_dir, head, prefixes)
+        paths = [
+            p for p in indexed if is_contract_path(p, lang_for_path(p) or detect_by_extension(p))
+        ]
+        print(f"repair mode: {len(paths)} files that can state a contract fact at the tip")
     else:
         paths, tree = await _tree_paths_with_coverage(cfg.git_dir, head, prefixes)
     if args.limit:
@@ -692,11 +746,11 @@ def _edge_pass(
     args: argparse.Namespace, done_upto: str, recorded: str, *, side_by_side: bool
 ) -> str:
     """Why this run of `args` owes the edge pass (`edge_pass_owed`), given why an earlier
-    run recorded it owed; a `--paths-file` repair reads and records nothing."""
+    run recorded it owed; a repair reads and records nothing."""
     return edge_pass_owed(
         explicit=bool(getattr(args, "edges_second_pass", False)),
         declined=bool(getattr(args, "no_edges_second_pass", False)),
-        paths_file=bool(getattr(args, "paths_file", "")),
+        repair=_is_repair(args),
         done_upto=done_upto,
         recorded=recorded,
         side_by_side=side_by_side,
@@ -707,7 +761,7 @@ def edge_pass_owed(
     *,
     explicit: bool,
     declined: bool,
-    paths_file: bool,
+    repair: bool,
     done_upto: str,
     recorded: str,
     side_by_side: bool,
@@ -721,12 +775,12 @@ def edge_pass_owed(
     declines it. A cursor run records the reason before its first batch and
     clears it once the pass is done (`recorded`), so a resumed run, or a rerun
     after an interrupted pass, still runs it. A resumed run with nothing
-    recorded, and a `--paths-file` repair, imply nothing.
+    recorded, and a repair (`--paths-file`, `--contract-facets`), imply nothing.
 
     A run whose workers wrote batches side by side (`side_by_side`) owes it
     whatever the flags say: a file there resolved against a name table the other
     workers were still filling, where one process would have bound it, so a
-    `--paths-file` repair runs it too and `--no-edges-second-pass` does not
+    repair runs it too and `--no-edges-second-pass` does not
     decline it. A run sized from the host starts no worker unless it owes the pass
     in one process (`_worker_count`), so a run that declines the pass writes side by
     side only under a count the operator set. The pass such a run recorded
@@ -737,7 +791,7 @@ def edge_pass_owed(
         return "workers"
     if explicit:
         return "requested"
-    if declined or paths_file:
+    if declined or repair:
         return ""
     if recorded:
         return recorded

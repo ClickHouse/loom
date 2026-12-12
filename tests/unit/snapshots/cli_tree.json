@@ -236,6 +236,7 @@
             "limit",
             "commit",
             "paths_file",
+            "contract_facets",
             "concurrency",
             "workers",
             "edges_second_pass",
@@ -416,6 +417,21 @@
            "type": null,
            "required": false,
            "help": "repair mode: re-ingest ONLY these repo-relative paths (one per line) at the branch tip; leaves the git_head watermark and cursor untouched",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--contract-facets"
+           ],
+           "dest": "contract_facets",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "repair mode over the files that carry contract facts (HTTP clients, IDL, package manifests and imports), then retires the contract facts of files the index no longer holds; leaves the git_head watermark and cursor untouched. Not with --paths-file or --limit",
            "metavar": null
           },
           {

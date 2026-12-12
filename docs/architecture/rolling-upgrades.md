@@ -4207,10 +4207,15 @@ full stop covers it.
      `202_code_contract_facets.sql`): N-1 neither reads nor writes the table (rule 1),
      and N writes no contract kind into `loom.code_test_facets`, so no reader of N-1
      sees one. The release carries a migration, so an N replica takes the worker lease
-     (rule 6) and only N's ingest changes the rows. N tombstones a file's contract rows
-     when it deletes the file, the old path of a rename included, before the file row.
-     After a rollback, N-1's file delete leaves those rows live at a path that no longer
-     exists. A namespace erasure or repository retire that N-1 runs does not know the
+     (rule 6) and only N's ingest changes the rows. N tombstones a contract row when it
+     re-indexes a file that no longer states it, and every contract row of a file when
+     it deletes the file, the old path of a rename included, before the file row. After
+     a rollback, N-1's ingest leaves the rows of the files it re-indexes as N wrote them,
+     and N-1's file delete leaves the rows of the files it deletes or renames live at a
+     path that no longer exists: such a row names a call that is gone. Run
+     `loom code backfill --contract-facets` once N serves again: it re-ingests the
+     contract files at the tip and retires the live rows whose path has no live
+     `code_files` row. A namespace erasure or repository retire that N-1 runs does not know the
      table (rule 14) and leaves its rows, index-derived names and paths with no memory
      content; run the erasure again once N serves
      ([rollback note](../operations/upgrades.md#rollback)).

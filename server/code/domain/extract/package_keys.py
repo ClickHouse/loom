@@ -1,0 +1,315 @@
+"""Published packages and package imports as contract facets.
+
+- `manifest_export`: a `package.json` with a `name` and no `"private": true` publishes
+  `npm:<name>`, a `pyproject.toml` `[project] name` publishes `pypi:<name>` (lower case,
+  `-` and `.` as `_`), a `go.mod` `module` line publishes `go:<module>`; one `pkg_export`
+  row at the line that names it. A symbol's own key is composed from its path at query
+  time (`contracts.package_keys`), so a rename of the package moves one row.
+- `ts_imports`, `py_imports`, `go_imports`: one `pkg_import` row
+  `<eco>:<package>#<Name>` per imported name at its import, or per `alias.Name` at its
+  first use for a namespace or module alias. Relative imports, Node builtins, the Python
+  standard library and the Go standard library are skipped.
+
+The import scanners (`ts_import_bindings`, `py_import_bindings`, `go_import_bindings`)
+and `member_uses` are shared with `idl_keys.py` and `http_calls.py`, which read the same
+imports; `contract_facets.py` runs each scanner once per file.
+
+Pure: regexes over the text.
+"""
+
+from __future__ import annotations
+
+import json
+import posixpath
+import re
+import sys
+import tomllib
+from collections.abc import Iterable
+from dataclasses import dataclass
+
+from server.code.domain.contracts import PKG_EXPORT, PKG_IMPORT
+from server.code.domain.extract.lang_sql_model import Facet
+from server.code.domain.extract.text_lines import line_at, newline_offsets
+from server.code.domain.extract.ts_workspace import package_name_of
+
+_IMPORT_CONF = 0.9
+
+# Node's built-in modules (`module.builtinModules` without the internal ones): a
+# specifier naming one is never a published package.
+NODE_BUILTINS: frozenset[str] = frozenset(
+    {
+        "assert",
+        "async_hooks",
+        "buffer",
+        "child_process",
+        "cluster",
+        "console",
+        "constants",
+        "crypto",
+        "dgram",
+        "diagnostics_channel",
+        "dns",
+        "domain",
+        "events",
+        "fs",
+        "http",
+        "http2",
+        "https",
+        "inspector",
+        "module",
+        "net",
+        "os",
+        "path",
+        "perf_hooks",
+        "process",
+        "punycode",
+        "querystring",
+        "readline",
+        "repl",
+        "stream",
+        "string_decoder",
+        "sys",
+        "timers",
+        "tls",
+        "trace_events",
+        "tty",
+        "url",
+        "util",
+        "v8",
+        "vm",
+        "wasi",
+        "worker_threads",
+        "zlib",
+    }
+)
+
+_TS_ID = r"[A-Za-z_$][\w$]*"
+# One whitespace run between two tokens is matched by one quantifier, so a run of spaces
+# after `import` costs linear time.
+_TS_IMPORT_RE = re.compile(
+    rf"\bimport\s+(?:type\s+)?(?:(?P<default>{_TS_ID})"
+    rf"(?:\s*,\s*(?:\{{(?P<named>[^{{}}]*)\}}|\*\s*as\s+(?P<ns>{_TS_ID})))?"
+    rf"|\{{(?P<only_named>[^{{}}]*)\}}|\*\s*as\s+(?P<only_ns>{_TS_ID}))"
+    r"""\s*from\s*['"](?P<spec>[^'"\n]+)['"]"""
+    rf"|\b(?:const|let|var)\s+(?:\{{(?P<req_named>[^{{}}]*)\}}|(?P<req_ns>{_TS_ID}))"
+    r"""\s*=\s*require\(\s*['"](?P<req_spec>[^'"\n]+)['"]\s*\)"""
+)
+# `A`, `B as C`, `type D` in an import list; `A`, `B: C` in a destructured require
+_TS_NAMED_RE = re.compile(rf"(?:\btype\s+)?({_TS_ID})(?:\s*(?:\bas\b|:)\s*({_TS_ID}))?")
+
+_PY_FROM_RE = re.compile(
+    r"^[^\S\n]*from[^\S\n]+([\w.]+)[^\S\n]+import[^\S\n]+(\([^()]*\)|[^\n#;]+)", re.M
+)
+_PY_IMPORT_RE = re.compile(r"^[^\S\n]*import[^\S\n]+([^\n#;]+)", re.M)
+_PY_NAME_RE = re.compile(r"([\w.*]+)(?:\s+as\s+(\w+))?")
+
+_GO_IMPORT_RE = re.compile(r'^import[^\S\n]*(?:\(([^)]*)\)|((?:[\w.]+[^\S\n]+)?"[^"\n]+"))', re.M)
+_GO_SPEC_RE = re.compile(r'(?:(?<![\w.])([\w.]+)[^\S\n]+)?"([^"\n]+)"')
+
+_JSON_NAME = r'"name"\s*:\s*'
+_TOML_PROJECT_RE = re.compile(r"^\[project\][^\S\n]*$", re.M)
+_TOML_NAME_RE = re.compile(r"^name\s*=", re.M)
+_GO_MODULE_RE = re.compile(r"^module\s+\"?([^\s\"]+)", re.M)
+
+
+@dataclass(frozen=True)
+class TsImport:
+    """One TypeScript / JavaScript import or destructured `require`."""
+
+    spec: str
+    line: int
+    span: tuple[int, int]  # the statement's offsets: a name there is not a use
+    named: tuple[tuple[str, str, int], ...]  # (imported, local, line)
+    default: str  # the default import's local name, ''
+    namespace: str  # `* as ns`, ''
+
+
+@dataclass(frozen=True)
+class PyImports:
+    """A Python file's imports: `from m import n as l` as (m, n, l, line), and
+    `import m as l` as (m, l, line), `l` being `m` itself without an alias."""
+
+    froms: tuple[tuple[str, str, str, int], ...]
+    modules: tuple[tuple[str, str, int], ...]
+
+
+def ts_import_bindings(text: str) -> list[TsImport]:
+    newlines = newline_offsets(text)
+    out: list[TsImport] = []
+    for m in _TS_IMPORT_RE.finditer(text):
+        body_group = next(
+            (g for g in ("named", "only_named", "req_named") if m.group(g) is not None), ""
+        )
+        body, body_at = (m.group(body_group), m.start(body_group)) if body_group else ("", 0)
+        named = tuple(
+            (n.group(1), n.group(2) or n.group(1), line_at(newlines, body_at + n.start()))
+            for n in _TS_NAMED_RE.finditer(body)
+        )
+        out.append(
+            TsImport(
+                spec=m.group("spec") or m.group("req_spec"),
+                line=line_at(newlines, m.start()),
+                span=(m.start(), m.end()),
+                named=named,
+                default=m.group("default") or "",
+                # a whole-module `require` is used as a namespace: `x.Name`
+                namespace=m.group("ns") or m.group("only_ns") or m.group("req_ns") or "",
+            )
+        )
+    return out
+
+
+def py_import_bindings(text: str) -> PyImports:
+    newlines = newline_offsets(text)
+    froms: list[tuple[str, str, str, int]] = []
+    for m in _PY_FROM_RE.finditer(text):
+        for n in _PY_NAME_RE.finditer(m.group(2)):
+            line = line_at(newlines, m.start(2) + n.start())
+            froms.append((m.group(1), n.group(1), n.group(2) or n.group(1), line))
+    modules = [
+        (n.group(1), n.group(2) or n.group(1), line_at(newlines, m.start()))
+        for m in _PY_IMPORT_RE.finditer(text)
+        for n in _PY_NAME_RE.finditer(m.group(1))
+    ]
+    return PyImports(froms=tuple(froms), modules=tuple(modules))
+
+
+def go_import_bindings(text: str) -> list[tuple[str, str, int]]:
+    """(import path, the name it is used by, line) of each Go import; a blank or dot
+    import is left out, since nothing names it."""
+    newlines = newline_offsets(text)
+    out: list[tuple[str, str, int]] = []
+    for m in _GO_IMPORT_RE.finditer(text):
+        group = 1 if m.group(1) is not None else 2
+        for s in _GO_SPEC_RE.finditer(m.group(group)):
+            alias, path = s.group(1) or posixpath.basename(s.group(2)), s.group(2)
+            if alias not in ("_", "."):
+                out.append((path, alias, line_at(newlines, m.start(group) + s.start())))
+    return out
+
+
+def member_uses(text: str, aliases: Iterable[str], *, calls: bool = False) -> list[re.Match[str]]:
+    """Each `alias.member` in the text (`alias.member(` with `calls`), in source order:
+    group 1 the alias, group 2 the member. An alias inside a longer dotted name is not
+    one."""
+    names = sorted(set(aliases), key=len, reverse=True)
+    if not names:
+        return []
+    rx = re.compile(
+        r"(?<![\w$.])("
+        + "|".join(map(re.escape, names))
+        + r")\s*\.\s*([A-Za-z_$][\w$]*)"
+        + (r"\s*\(" if calls else "")
+    )
+    return list(rx.finditer(text))
+
+
+def _row(name: str, line: int) -> Facet:
+    return Facet(kind=PKG_IMPORT, name=name, ordinal=0, line=line, confidence=_IMPORT_CONF)
+
+
+def _first_uses(
+    text: str, packages: dict[str, str], *, exported_only: bool = False
+) -> list[tuple[str, str, int]]:
+    """(package, member, line) of each alias's first use of each member."""
+    newlines = newline_offsets(text)
+    seen: set[tuple[str, str]] = set()
+    out: list[tuple[str, str, int]] = []
+    for m in member_uses(text, packages):
+        alias, member = m.group(1), m.group(2)
+        if (alias, member) in seen or (exported_only and not member[:1].isupper()):
+            continue
+        seen.add((alias, member))
+        out.append((packages[alias], member, line_at(newlines, m.start())))
+    return out
+
+
+def npm_package(spec: str) -> str:
+    """The published package a specifier imports from, '' for a relative or alias
+    specifier and for a Node builtin."""
+    if spec.startswith("node:"):
+        return ""
+    package = package_name_of(spec)
+    return "" if package in NODE_BUILTINS else package
+
+
+def ts_imports(text: str, imports: list[TsImport]) -> list[Facet]:
+    out: list[Facet] = []
+    namespaces: dict[str, str] = {}
+    for imp in imports:
+        package = npm_package(imp.spec)
+        if not package:
+            continue
+        out += [_row(f"npm:{package}#{imported}", line) for imported, _, line in imp.named]
+        if imp.default:
+            out.append(_row(f"npm:{package}#default", imp.line))
+        if imp.namespace:
+            namespaces[imp.namespace] = package
+    out += [_row(f"npm:{p}#{m}", line) for p, m, line in _first_uses(text, namespaces)]
+    return out
+
+
+def _py_package(module: str) -> bool:
+    """Whether a module can come from an installed distribution: not relative and not
+    in the standard library."""
+    return (
+        bool(module)
+        and not module.startswith(".")
+        and (module.split(".", 1)[0] not in sys.stdlib_module_names)
+    )
+
+
+def py_imports(text: str, imports: PyImports) -> list[Facet]:
+    out = [
+        _row(f"pypi:{module}#{name}", line)
+        for module, name, _local, line in imports.froms
+        if name != "*" and _py_package(module)
+    ]
+    aliases = {
+        local: module
+        for module, local, _ in imports.modules
+        if local != module and _py_package(module)
+    }
+    out += [_row(f"pypi:{p}#{m}", line) for p, m, line in _first_uses(text, aliases)]
+    return out
+
+
+def go_imports(text: str, imports: list[tuple[str, str, int]]) -> list[Facet]:
+    # the standard library's paths have no dot in their first segment
+    aliases = {alias: path for path, alias, _ in imports if "." in path.split("/", 1)[0]}
+    return [
+        _row(f"go:{p}#{m}", line) for p, m, line in _first_uses(text, aliases, exported_only=True)
+    ]
+
+
+def _line_of(text: str, rx: re.Pattern[str], start: int = 0) -> int:
+    m = rx.search(text, start)
+    return text.count("\n", 0, m.start()) + 1 if m else 1
+
+
+def manifest_export(path: str, text: str) -> list[Facet]:
+    """The package a manifest publishes, at the line that names it."""
+    base = posixpath.basename(path)
+    name, line = "", 1
+    if base == "package.json":
+        try:
+            data = json.loads(text)
+        except (ValueError, RecursionError):
+            return []
+        raw = data.get("name") if isinstance(data, dict) else None
+        if isinstance(raw, str) and raw and data.get("private") is not True:
+            name = f"npm:{raw}"
+            line = _line_of(text, re.compile(_JSON_NAME + re.escape(json.dumps(raw))))
+    elif base == "pyproject.toml":
+        try:
+            project = tomllib.loads(text).get("project")
+        except tomllib.TOMLDecodeError:
+            return []
+        raw = project.get("name") if isinstance(project, dict) else None
+        if isinstance(raw, str) and raw:
+            name = "pypi:" + re.sub(r"[-.]", "_", raw.lower())
+            section = _TOML_PROJECT_RE.search(text)
+            line = _line_of(text, _TOML_NAME_RE, section.end() if section else 0)
+    elif base == "go.mod" and (m := _GO_MODULE_RE.search(text)):
+        name, line = f"go:{m.group(1)}", _line_of(text, _GO_MODULE_RE)
+    return [Facet(kind=PKG_EXPORT, name=name, ordinal=0, line=line, confidence=1.0)] if name else []

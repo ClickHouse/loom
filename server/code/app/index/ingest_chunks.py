@@ -401,6 +401,32 @@ def _chunks_for(
     return chunks, {}, []
 
 
+def chunks_and_facets(
+    pf: ParsedFile,
+    path: str,
+    source: bytes,
+    max_chunk_chars: int,
+    py_layout: Any = None,
+    parse_error: str = "",
+) -> tuple[list[Chunk], dict[int, str], list[Facet], list[Facet]]:
+    """`_chunks_for` plus the file's contract facts, returned apart because they go to
+    `loom.code_contract_facets`."""
+    chunks, prefixes, facets = _chunks_for(
+        pf, path, source, max_chunk_chars, py_layout, parse_error
+    )
+    return chunks, prefixes, facets, _contract_facets(pf, path)
+
+
+def _contract_facets(pf: ParsedFile, path: str) -> list[Facet]:
+    from server.code.domain.extract.contract_facets import contract_facets
+
+    try:
+        return contract_facets(pf, path)
+    except Exception as e:  # noqa: BLE001 — contract facts must not fail the file's ingest
+        logger.debug("code ingest: contract facets failed for %s: %s", path, e)
+        return []
+
+
 def _is_py_manifest(path: str) -> bool:
     from server.code.domain.extract.py_layouts import is_manifest_path
 

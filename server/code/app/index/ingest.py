@@ -24,9 +24,9 @@ from server.code.app.index.denylist import GENERATED_REFUSAL, Denylist, default_
 from server.code.app.index.describe import _describe_new_chunks
 from server.code.app.index.ingest_chunks import (
     _callee_outline,
-    _chunks_for,
     chunk_context_texts,
     chunk_row,
+    chunks_and_facets,
     diff_chunks,
     rewritten_chunks,
 )
@@ -49,6 +49,7 @@ from server.code.app.index.ingest_stats import (
     FileIngestStats,
     error_text,
 )
+from server.code.domain.contracts import is_contract_path
 from server.code.domain.extract.chunker import Chunk
 from server.code.domain.extract.context_text import module_of
 from server.code.domain.extract.edges_treesitter import Edge
@@ -59,7 +60,7 @@ from server.code.domain.extract.lang_reference import (
     UNEMBEDDED_EMBED_EXCLUDE,
     reference_head,
 )
-from server.code.domain.extract.lang_sql_model import SQL_LANG
+from server.code.domain.extract.lang_sql_model import SQL_LANG, Facet
 from server.code.domain.extract.treesitter import ParsedFile, lang_for_path
 from server.code.store.index import CodeRepo, build_row
 from server.llm import customer
@@ -243,11 +244,11 @@ async def ingest_file(
             present = await _live_paths(repo, org, ns, pf)
             if present is not None:
                 layout = await _py_layout(repo, org, ns, present)
-        chunks, structural_prefixes, facets = (
-            ([], {}, [])
+        chunks, structural_prefixes, facets, contracts = (
+            ([], {}, [], [])
             if declared_only
             else await asyncio.to_thread(
-                _chunks_for, pf, path, source, max_chunk_chars, layout, stats.error
+                chunks_and_facets, pf, path, source, max_chunk_chars, layout, stats.error
             )
         )
     except Exception as chunk_exc:  # noqa: BLE001 — one bad file must not sink the commit
@@ -309,11 +310,9 @@ async def ingest_file(
         run_edge=run_edge,
         run_guard=run_guard,
     )
-    if run_symbol and _facets_ride_symbols(pf, path, is_sql, facets):
-        # Facets ride the symbol stage — same inputs (the parse), same heal scope,
-        # key-diffed like the symbols
-        wrote_symbols |= await _reconcile_facets(
-            repo, org, ns, path, facets, commit_sha, table="code_test_facets"
+    if run_symbol:
+        wrote_symbols |= await _facet_stage(
+            repo, org, ns, pf, path, commit_sha, facets, contracts, is_sql=is_sql
         )
 
     # ---- file row ----------------------------------------------------------
@@ -641,6 +640,36 @@ async def _chunk_stage(
 
 
 _STAGES: tuple[str, ...] = STAGES
+
+
+async def _facet_stage(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    pf: ParsedFile,
+    path: str,
+    commit_sha: str,
+    facets: list[Facet],
+    contracts: list[Facet],
+    *,
+    is_sql: bool,
+) -> bool:
+    """Key-diff the file's test facets and contract facts; whether a row was written.
+
+    Test facets ride the symbol stage when `_facets_ride_symbols` says so: same inputs
+    (the parse), same heal scope, key-diffed like the symbols. Contract facts are
+    outside the extractor stamp and that rule: every file that can state one is
+    key-diffed, so a call the file no longer makes is tombstoned."""
+    wrote = False
+    if _facets_ride_symbols(pf, path, is_sql, facets):
+        wrote = await _reconcile_facets(
+            repo, org, ns, path, facets, commit_sha, table="code_test_facets"
+        )
+    if is_contract_path(path, pf.lang):
+        wrote |= await _reconcile_facets(
+            repo, org, ns, path, contracts, commit_sha, table="code_contract_facets"
+        )
+    return wrote
 
 
 async def _run_edge_and_guard_stages(

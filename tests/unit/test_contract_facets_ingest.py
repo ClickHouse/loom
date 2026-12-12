@@ -1,10 +1,14 @@
 """A file's contract facts follow it in loom.code_contract_facets: the per-file key-diff
 (`_reconcile_facets(table="code_contract_facets")`) keeps, rewrites, adds and tombstones
 rows in that table only, a round serves a path's live rows it holds and reads any other
-path from the store, and a file deleted inside a round takes its rows with it."""
+path from the store, and a file deleted inside a round takes its rows with it. Every
+file that can state a contract fact is key-diffed on ingest whatever the facet ride
+rule says, a round prefetches those files' rows only, and the `--contract-facets`
+orphan sweep retires the rows of paths the index no longer holds."""
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -12,6 +16,7 @@ import pytest
 from server.code.app.index.ingest import tombstone_file
 from server.code.app.index.ingest_reconcile import _reconcile_facets
 from server.code.app.index.round_reads import RoundReads
+from server.code.domain.contracts import CONTRACT_FACET_KINDS, CONTRACT_LANGS, is_contract_path
 from server.code.domain.extract import lang_sql_dialect as ld
 from server.code.domain.extract.lang_sql_model import Facet
 
@@ -188,3 +193,255 @@ async def test_a_file_deleted_in_a_round_reads_its_contract_rows_once_and_retire
     assert tables.index("code_contract_facets") < tables.index("code_files")
     (rows,) = [r for t, r in store.inserted if t == "code_contract_facets"]
     assert len(rows) == 2 and all(r["tombstoned_at"] is not None for r in rows)
+
+
+# ---------------------------------------------------------------- extraction wired in
+
+
+class _IngestStore(_Store):
+    """`_Store` with the remaining reads a whole `ingest_file` makes."""
+
+    async def live_chunk_index_for_path(self, *_: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def chunks_full_by_ids(self, *_: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def name_candidates(self, *_: Any) -> dict[str, Any]:
+        return {}
+
+    async def paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
+        return set()
+
+    def written(self, table: str) -> list[dict[str, Any]]:
+        return [r for t, rows in self.inserted if t == table for r in rows]
+
+
+async def _ingest_one(store: _IngestStore, path: str, source: str) -> None:
+    from server.code.app.index.ingest import ingest_file
+
+    stats = await ingest_file(
+        store, "o", "n", path=path, source=source.encode(), commit_sha=SHA, embedding_model="m"
+    )
+    assert not stats.error and not stats.skipped
+
+
+@pytest.mark.parametrize(
+    ("path", "lang"),
+    [
+        ("src/a.ts", ""),
+        ("src/a.tsx", ""),
+        ("src/a.mjs", ""),
+        ("app/a.py", ""),
+        ("cmd/a.go", ""),
+        ("api/a.proto", ""),
+        ("api/a.thrift", ""),
+        ("api/schema.graphql", ""),
+        ("package.json", ""),
+        ("svc/pyproject.toml", ""),
+        ("go.mod", ""),
+    ],
+)
+def test_every_contract_language_and_manifest_is_a_contract_path(path: str, lang: str) -> None:
+    from server.code.app.index.ingest_parse import detect_lang
+
+    assert is_contract_path(path, lang or detect_lang(path, b""))
+
+
+@pytest.mark.parametrize("path", ["src/a.rs", "src/A.java", "README.md", "q.sql", "conf/x.json"])
+def test_other_files_are_not_contract_paths(path: str) -> None:
+    from server.code.app.index.ingest_parse import detect_lang
+
+    assert not is_contract_path(path, detect_lang(path, b""))
+
+
+def test_the_contract_languages_hold_the_typescript_pair() -> None:
+    from server.code.app.index.ingest_parse import TS_LANGS
+
+    assert TS_LANGS <= CONTRACT_LANGS
+
+
+def test_chunks_and_facets_returns_the_contract_facts_apart(monkeypatch: Any) -> None:
+    from server.code.app.index import ingest_chunks
+    from server.code.app.index.ingest_parse import parse_for_ingest
+    from server.code.domain.extract import contract_facets as cf
+
+    source = b'export const get = (id) => fetch("/v1/orders/" + id);\n'
+    pf, err = parse_for_ingest("src/orders.ts", source)
+    assert pf is not None
+    calls: list[str] = []
+    real = cf.contract_facets
+    monkeypatch.setattr(cf, "contract_facets", lambda p, path: calls.append(path) or real(p, path))
+
+    ingest_chunks._chunks_for(pf, "src/orders.ts", source, 6000, None, err)
+    assert calls == []  # the chunk stage alone (a round's model prefetch) computes none
+    *_, facets, contracts = ingest_chunks.chunks_and_facets(
+        pf, "src/orders.ts", source, 6000, None, err
+    )
+    assert calls == ["src/orders.ts"]
+    assert {f.kind for f in contracts} == {"http_call"}
+    assert not {f.kind for f in facets} & CONTRACT_FACET_KINDS
+
+
+def test_a_failing_extraction_costs_the_file_only_its_contract_facts(monkeypatch: Any) -> None:
+    from server.code.app.index import ingest_chunks
+    from server.code.app.index.ingest_parse import parse_for_ingest
+    from server.code.domain.extract import contract_facets as cf
+
+    def boom(*_: Any) -> list[Facet]:
+        raise RecursionError("deep")
+
+    monkeypatch.setattr(cf, "contract_facets", boom)
+    source = b'export function list() {\n  return fetch("/v1/orders");\n}\n'
+    pf, _ = parse_for_ingest("src/a.ts", source)
+    assert pf is not None
+    chunks, _, _, contracts = ingest_chunks.chunks_and_facets(pf, "src/a.ts", source, 6000)
+    assert chunks and contracts == []
+
+
+async def test_a_proto_file_reconciles_its_contracts_outside_the_facet_ride_rule() -> None:
+    from server.code.app.index.ingest_parse import _facets_ride_symbols, parse_for_ingest
+
+    path = "acme/orders/v1/orders.proto"
+    source = 'syntax = "proto3";\npackage acme.orders.v1;\nmessage OrderRequest {\n}\n'
+    pf, _ = parse_for_ingest(path, source.encode())
+    assert pf is not None and not _facets_ride_symbols(pf, path, False, [])
+    store = _IngestStore()
+    await _ingest_one(store, path, source)
+    assert ("code_contract_facets", path) in store.reads
+    assert ("code_test_facets", path) not in store.reads
+    assert sorted(r["name"] for r in store.written("code_contract_facets")) == [
+        "proto:acme.orders.v1.OrderRequest",
+        "~proto:acme.orders.v1.OrderRequest",
+    ]
+    assert all(
+        r["line"] == 3 and r["tombstoned_at"] is None for r in store.written("code_contract_facets")
+    )
+
+
+async def test_a_file_that_loses_its_last_call_tombstones_its_row() -> None:
+    path = "src/orders.ts"
+    store = _IngestStore(contracts={path: [_live(path, "http_call", "GET /v1/orders", line=1)]})
+    await _ingest_one(store, path, "export const list = () => [];\n")
+    (row,) = store.written("code_contract_facets")
+    assert (row["name"], row["line"]) == ("GET /v1/orders", 1)
+    assert row["tombstoned_at"] is not None
+    # the contract rows go before the file row, which the ingest writes last
+    tables = [t for t, _ in store.inserted]
+    assert tables.index("code_contract_facets") < tables.index("code_files")
+
+
+async def test_a_file_that_states_nothing_and_held_nothing_writes_no_contract_row() -> None:
+    store = _IngestStore()
+    await _ingest_one(store, "src/plain.ts", "export const a = 1;\n")
+    assert ("code_contract_facets", "src/plain.ts") in store.reads
+    assert store.written("code_contract_facets") == []
+
+
+class _RoundRepo:
+    """Answers every round-wide read with no rows and records the paths each one asked."""
+
+    def __init__(self) -> None:
+        self.asked: dict[str, list[list[str]]] = {}
+
+    def __getattr__(self, method: str) -> Any:
+        async def read(org: str, ns: str, paths: list[str], *_: Any) -> dict[str, Any]:
+            self.asked.setdefault(method, []).append(sorted(paths))
+            return {p: [] for p in paths}
+
+        return read
+
+    async def name_candidate_views(self, *_: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+        return {}, {}
+
+
+async def test_a_round_prefetches_the_contract_rows_of_contract_paths_only() -> None:
+    repo = _RoundRepo()
+    reads = RoundReads(repo, "o", "n")
+    await reads.prefetch(
+        {
+            "src/a.ts": b"export const a = 1;\n",
+            "api/o.proto": b'syntax = "proto3";\nmessage A {}\n',
+            "package.json": b'{"name": "x"}',
+            "src/lib.rs": b"fn main() {}\n",
+            "README.md": b"# x\n",
+        }
+    )
+    assert repo.asked["live_contracts_for_paths"] == [["api/o.proto", "package.json", "src/a.ts"]]
+    assert len(repo.asked["live_facets_for_paths"][0]) == 5
+    assert reads._contracts == {p: [] for p in ("api/o.proto", "package.json", "src/a.ts")}
+
+
+async def test_a_round_with_no_contract_path_reads_no_contract_row() -> None:
+    repo = _RoundRepo()
+    reads = RoundReads(repo, "o", "n")
+    await reads.prefetch({"src/lib.rs": b"fn main() {}\n", "README.md": b"# x\n"})
+    assert "live_contracts_for_paths" not in repo.asked
+    assert "live_facets_for_paths" in repo.asked
+
+
+# ---------------------------------------------------------------- the orphan sweep
+
+
+class _Orphans(_Store):
+    def __init__(self, orphans: list[str]) -> None:
+        super().__init__(contracts={p: [_live(p, "http_call", f"GET /v1/{p}")] for p in orphans})
+        self.orphans = orphans
+        self.graces: list[int] = []
+        self.batches: list[int] = []
+
+    async def orphan_contract_paths(self, org: str, ns: str, grace_s: int) -> list[str]:
+        self.graces.append(grace_s)
+        return list(self.orphans)
+
+    async def live_contracts_for_paths(
+        self, org: str, ns: str, paths: list[str]
+    ) -> dict[str, list[dict[str, Any]]]:
+        self.batches.append(len(paths))
+        return {p: list(self.contracts.get(p, [])) for p in paths}
+
+
+async def test_the_orphan_sweep_retires_the_rows_of_paths_the_index_no_longer_holds(
+    capsys: Any,
+) -> None:
+    from server.cli.code_backfill import _retire_orphan_contracts
+    from server.settings import settings
+
+    store = _Orphans([f"src/gone{i:03}.ts" for i in range(250)])
+    counters: dict[str, int] = {}
+    await _retire_orphan_contracts(SimpleNamespace(repo=store, org="o", ns="n"), counters)
+
+    assert store.graces == [2 * int(settings.code_ingest_max_pass_seconds)]
+    assert store.batches == [100, 100, 50]
+    rows = [r for t, batch in store.inserted if t == "code_contract_facets" for r in batch]
+    assert len(rows) == 250 and all(r["tombstoned_at"] is not None for r in rows)
+    assert {r["path"] for r in rows} == set(store.orphans)
+    assert counters["contracts_retired"] == 250
+    assert (
+        "retired the contract facts of 250 files the index no longer holds"
+        in capsys.readouterr().out
+    )
+
+
+async def test_the_orphan_read_keeps_live_files_and_young_rows(monkeypatch: Any) -> None:
+    from server.cli.code_backfill import _retire_orphan_contracts
+    from server.code.store.index import CodeRepo
+    from server.settings import settings
+    from tests.unit.ch_fake import RecordingCH
+
+    monkeypatch.setattr(settings, "code_ingest_max_pass_seconds", 600)
+    ch = RecordingCH().on("SELECT path", [{"path": "src/gone.ts"}]).on("path IN", [])
+    await _retire_orphan_contracts(
+        SimpleNamespace(repo=CodeRepo(ch), org="o", ns="n"), counters := {}
+    )
+    (orphans,) = ch.statements("GROUP BY path")
+    sql = " ".join(orphans.sql.split())
+    assert orphans.params == {"org": "o", "ns": "n", "grace_s": 1200}
+    assert "FROM loom.code_contract_facets FINAL" in sql
+    assert (
+        "path NOT IN ( SELECT path FROM loom.code_files FINAL WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND tombstoned_at IS NULL )"
+    ) in sql
+    assert "HAVING max(created_at) < now() - toIntervalSecond({grace_s:UInt32})" in sql
+    # a path whose rows went meanwhile is not counted
+    assert counters["contracts_retired"] == 0 and ch.inserted("code_contract_facets") == []

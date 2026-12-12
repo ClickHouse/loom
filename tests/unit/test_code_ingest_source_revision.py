@@ -163,6 +163,7 @@ def test_first_python_file_keeps_its_revision_entrypoint(
         "code_call_sites_unresolved",
         "code_caller_guards",
         "code_test_facets",
+        "code_contract_facets",
     ]:
         ch.on(f"FROM loom.{table}", [])
     repo: Any = CodeRepo(ch)

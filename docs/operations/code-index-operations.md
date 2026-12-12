@@ -334,8 +334,8 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   the embed phase's queue. The embed phase copies vectors from `embed_reuse_from` as an
   inline embed does, and reports them as `reused`. `--commit <sha>` pins
   the tree (and implies `--no-fetch`); `--concurrency N` parallelises files; `--limit N`
-  indexes a sample. A run of the whole tree (no `--paths-file`, `--limit` or
-  `--embedding-model-suffix`) also tombstones the rows of indexed files that its commit
+  indexes a sample. A run of the whole tree (no `--paths-file`, `--contract-facets`,
+  `--limit` or `--embedding-model-suffix`) also tombstones the rows of indexed files that its commit
   does not have, once its index phase has ended and before the edge pass and the
   watermark, and keeps a file outside the entry's `path_prefixes` that the commit has.
 - With a local embedding model, `--embed` embeds one text per inference, each inference
@@ -395,7 +395,8 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   its own provider calls, and nothing bounds them across processes. It also stays at one
   for a run that would not run the edge pass in one process, because batches written
   side by side owe that pass: a run with `--no-edges-second-pass`, a `--paths-file`
-  repair without `--edges-second-pass`, and a resumed run with no pass recorded. For
+  or `--contract-facets` repair without `--edges-second-pass`, and a resumed run with
+  no pass recorded. For
   those, `--workers N` or the setting starts the workers and the run then owes the
   pass. A pass recorded by an earlier side-by-side run, whether that run's count was
   sized or set, is owed until a run finishes it: a later run runs it even with
@@ -1521,6 +1522,28 @@ docker exec loom-workers loom code backfill --namespace "$NS" --commit "$HEAD" -
 watermark alone. Files whose content is unchanged keep their chunks and embeddings;
 symbols, facets and edges are re-derived. Add `--edges-second-pass` when many files gained
 symbols at once.
+
+**Contract facts.** The [contract facts](../architecture/code-index-architecture.md#contract-facets)
+that tie a call in one repository to what another defines or publishes (HTTP client
+calls, IDL definitions and references, package manifests and imports) are outside the
+stamp too: a file gets them when it is next ingested. Once every replica runs a build
+that extracts them, run this once per namespace:
+
+```bash
+docker exec loom-workers loom code backfill --namespace "$NS" --commit "$HEAD" --no-fetch \
+  --contract-facets
+```
+
+`--contract-facets` is repair mode over every file at the commit that can state a
+contract fact (TypeScript, JavaScript, Python, Go, protobuf, Thrift and GraphQL files,
+`package.json`, `pyproject.toml` and `go.mod`). It then retires the contract facts of the
+files the index no longer holds, and prints how many. Those are rows left at a path
+that no longer exists by a build that does not maintain the table, which deletes or
+renames a file without them. The step skips a path whose newest row is younger than
+twice `LOOM_CODE_INGEST_MAX_PASS_SECONDS`: a file the worker is ingesting meanwhile
+writes its contract facts before its file row. The run leaves the watermark and the
+cursor alone, and refuses `--paths-file` and `--limit` (exit 2). After a rollback, run it
+again once the newer build serves.
 
 The optional lanes are switched by settings; after turning one on, run the repair over
 the matching paths:

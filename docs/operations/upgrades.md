@@ -1252,7 +1252,10 @@ runs once session word search exists leaves the namespace's rows of
 newer build serves (rule 212). A namespace erasure or repository retire the previous
 build runs once contract facets exist leaves the namespace's rows of
 `loom.code_contract_facets`, index-derived names and paths; run the erasure again once
-the newer build serves (rule 214). A namespace erasure the previous build runs leaves the
+the newer build serves (rule 214). The previous build also leaves the contract facts of
+the files it re-indexes, deletes or renames as they were; run
+`loom code backfill --contract-facets` per namespace once the newer build serves
+(rule 214). A namespace erasure the previous build runs leaves the
 namespace's promoted rows live; step 14 of the upgrade procedure lists them once the newer build serves again (rule 45).
 After a rollback to a build without bot token maximums, every bot's tokens last an hour,
 and a bot that build saves keeps 3600 as its maximum; reapply a shorter or longer one

@@ -454,11 +454,53 @@ from it: `code.tests_for` and the closest-test scoring read that table, as a bui
 release behind does, and none of them sees a contract kind
 ([rolling upgrades](rolling-upgrades.md), rule 214).
 
+Extraction is `contract_facets(pf, path)` in `code/domain/extract/contract_facets.py`,
+regexes over the source with the import bindings read once per file:
+
+- `http_calls.py`: client calls in TypeScript and JavaScript (`fetch`, axios, a known or
+  factory-made client, openapi-fetch's upper-case methods), Python (`requests`, `httpx`
+  and the sessions a file opens) and Go (`net/http`). `contracts.call_names` gives a
+  call's rows: `M /path` (1.0), each placeholder written `{}`, and up to three
+  `~M /tail` suffixes (0.6) that meet a server mounted under a prefix; or `^M /path`
+  (0.8) alone when the URL starts with a variable base. A receiver that is a client
+  only by its name and the file's imports takes 0.9 of each.
+- `idl_keys.py`: protobuf, Thrift and GraphQL definitions as `idl_def`
+  (`proto:<package>.<Name>`, `thrift:<namespace>.<Name>`, `graphql:<Type>` and
+  `graphql:<root>.<field>`), and references to them as `idl_ref`: generated-stub
+  imports and their messages and clients in TypeScript, Python and Go, gRPC method
+  paths written as strings, and GraphQL operations in `.graphql` files and `gql`
+  literals. `contracts.idl_names` adds the `~` suffix spellings at 0.7 that let a
+  reference whose package is not fully known match.
+- `package_keys.py`: a `package.json`, `pyproject.toml` or `go.mod` gives one
+  `pkg_export` (`npm:<name>`, `pypi:<normalised name>`, `go:<module>`); an import
+  from a third-party package gives one `pkg_import` per name used
+  (`<ecosystem>:<package>#<Name>`, 0.9), at the first use.
+
+A file yields at most 200 rows, of which at most 100 `pkg_import`, numbered 1..n per
+kind in source order; a name over 200 characters is dropped. Files over 512 KiB,
+generated stubs and files under `node_modules`, `vendor` or `dist` yield none. These
+limits are constants, not settings: changing one renames or drops stored rows.
+`contracts.route_query_keys` and `contracts.package_keys` give the keys a route
+handler or an exported symbol is matched under; a stored key never matches a key
+derived from another stored key, so a match is always one hop.
+
+The modules are outside the extractor stamp (`NON_EXTRACTOR_MODULES` in
+`tests/unit/test_code_extractor_stamp.py`): a stamp heal re-derives only the stages
+whose stamp moved and cannot give rows to files that never carried them, so a change to
+them reaches stored files through `loom code backfill --contract-facets`.
+`chunks_and_facets` in `code/app/index/ingest_chunks.py` returns them apart from the
+chunk stage's test facets, and a failure there costs the file only its contract facts.
+A round's model prefetch calls the chunk stage alone and computes none.
+
 The per-file key-diff of the test facets, `_reconcile_facets` in
 `code/app/index/ingest_reconcile.py`, takes the table it writes. Given a file's contract
 facets it keeps a `(kind, name, ordinal)` key on the same line, rewrites a moved one,
 writes a new one and tombstones one the parse no longer yields; the folder-inherited
-dialect row it keeps among the test facets has no contract counterpart. A file that is
+dialect row it keeps among the test facets has no contract counterpart. `ingest_file`
+runs that step for every file `is_contract_path` admits, outside the rule that lets the
+test facets ride the symbol stage: a file whose last call is removed has the row
+tombstoned. A round reads the live contract rows of those files only, one statement per
+100 paths (`RoundReads`). A file that is
 not parsed again goes through `tombstone_file` in `code/app/index/ingest.py`: one deleted
 at the head, the old path of a rename (git reports a rename as a delete and an add), and
 one the denylist now refuses. It tombstones every live contract row of the path before
@@ -472,6 +514,16 @@ paths a statement) ride the `path` bloom filter under FINAL with exact mode off:
 is a sort-key column, so every version of a key carries it and a granule the filter
 skips holds no version of a key the read returns. `code_index.purge` deletes the rows
 with the namespace.
+
+`loom code backfill --contract-facets` re-ingests every contract file at the commit in
+repair mode, then runs an orphan sweep (`_retire_orphan_contracts` in
+`server/cli/code_backfill.py`). The sweep reads the paths with live contract rows and
+no live `code_files` row (`orphan_contract_paths`, one `GROUP BY path` statement with a
+`NOT IN` set of live paths) and tombstones their rows, 100 paths a statement. Those
+are the rows of files that a build that does not maintain the table deleted or renamed
+([rolling upgrades](rolling-upgrades.md), rule 214). The read skips a path whose newest
+row is younger than twice `code_ingest_max_pass_seconds`: the sweep holds no ingest
+lease, and a file being ingested writes its contract rows before its file row.
 
 ### Embeddings and vector tables
 
