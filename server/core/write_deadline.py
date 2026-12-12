@@ -2,14 +2,15 @@
 
 The check that admits a call for an org draws it (`server.auth.tenancy.acted_for_and_held`,
 which the op gate, the tenancy middleware and the routes outside the op registry run): this
-process's monotonic clock plus `request_write_deadline_s`. It lives in a context variable,
-so every task the handler spawns carries it. Each attempt of a ClickHouse insert, a
-Postgres statement that adds rows, a Postgres commit and the post-handler rows check it
-before they start; past it they raise 504 REQUEST_DEADLINE, and a write that started in
-time lands within the insert bound. Nothing else is cut: the handler and its reads, a
-stream's included, run as long as they like. So once an org is stopped, the last write of
-a call admitted before lands within the stale bound, the deadline and the insert bound
-(docs/architecture/failure-and-recovery.md).
+process's monotonic clock plus `DEADLINE_S`. It lives in a context variable, so every task
+the handler spawns carries it. Each attempt of a ClickHouse insert, a Postgres statement
+that adds rows, a Postgres commit and the post-handler rows check it before they start;
+past it they raise 504 REQUEST_DEADLINE, and a write that started in time lands within the
+insert bound. Nothing else is cut: the handler and its reads, a stream's included, run as
+long as they like. An erasure a call runs stops before the deadline and is left to the
+recovery worker (`server.erasure.app.saga.run_saga`). So once an org is stopped,
+the last write of a call admitted before lands within the stale bound, the deadline and
+the insert bound (docs/architecture/failure-and-recovery.md).
 
 A worker pass, the boot and a CLI command draw no deadline: their own bounds apply. A
 task started with `background.detached_task` belongs to no request and carries none.
@@ -23,17 +24,19 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 
 from server.core.errors import RequestDeadlineError
-from server.settings import settings
+
+# An org's deletion waits this long for the calls a process admitted before the stop, so no
+# process may give its calls longer.
+DEADLINE_S = 600.0  # not a setting: a wait in another process relies on it
 
 _deadline: ContextVar[float | None] = ContextVar("loom_write_deadline", default=None)
 
 
 def start() -> None:
-    """Draw the deadline of the call being admitted: now plus `request_write_deadline_s`.
-    A call that already has one keeps it, so a second check in its handler never moves
-    it later."""
+    """Draw the deadline of the call being admitted: now plus `DEADLINE_S`. A call that
+    already has one keeps it, so a second check in its handler never moves it later."""
     if _deadline.get() is None:
-        _deadline.set(time.monotonic() + settings.request_write_deadline_s)
+        _deadline.set(time.monotonic() + DEADLINE_S)
 
 
 def clear() -> None:
@@ -43,9 +46,9 @@ def clear() -> None:
 
 @contextmanager
 def lifted() -> Iterator[None]:
-    """No deadline inside the block, for the writes that record or undo what calls do
-    rather than add to it: an erasure's saga, a marked call's ledger row and this
-    process's carry acknowledgement."""
+    """No deadline inside the block, for the few writes that must not be refused: the
+    registration of a purge its call has committed to, a marked call's ledger row and
+    this process's carry acknowledgement."""
     token = _deadline.set(None)
     try:
         yield
@@ -53,9 +56,15 @@ def lifted() -> Iterator[None]:
         _deadline.reset(token)
 
 
-def passed() -> bool:
+def left_s() -> float | None:
+    """Seconds until the deadline (negative once past it), or None without one."""
     deadline = _deadline.get()
-    return deadline is not None and time.monotonic() >= deadline
+    return None if deadline is None else deadline - time.monotonic()
+
+
+def passed() -> bool:
+    left = left_s()
+    return left is not None and left <= 0
 
 
 def refusal(what: str) -> RequestDeadlineError:

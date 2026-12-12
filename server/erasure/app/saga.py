@@ -100,17 +100,12 @@ def _gives_back_attempt(e: BaseException) -> bool:
 async def saga_session() -> AsyncIterator[None]:
     """The long Postgres session a saga's steps run on (`pg.reserve_long`), for the
     block: taken before the saga records anything, so a busy process answers 503
-    OVERLOADED and leaves no erasure behind. Nothing under the ClickHouse authority.
-
-    The block is not held to a request's write deadline (`write_deadline`): a saga
-    deletes, and records what it deleted, so a call that runs one goes on to the end, as
-    an erasure a worker resumes runs for a suspended org."""
-    with write_deadline.lifted():
-        if not pg.enabled():
-            yield
-            return
-        async with pg.reserve_long():
-            yield
+    OVERLOADED and leaves no erasure behind. Nothing under the ClickHouse authority."""
+    if not pg.enabled():
+        yield
+        return
+    async with pg.reserve_long():
+        yield
 
 
 async def run_on_saga_session(run: Callable[[], Awaitable[object]], *, busy_log: str) -> bool:
@@ -340,8 +335,10 @@ async def run_erasure_detached(input: ErasureRequestInput) -> str:
     waits for Postgres as background work does, up to the statement timeout, and only
     then answers 503 OVERLOADED. A saga that finds no long session free within that
     wait leaves its recorded row to erasure_recovery, which resumes it once the row is
-    stale."""
-    with pg.background_waits():
+    stale. Nor is the registration refused past the call's write deadline
+    (`write_deadline`): a retry would find no repository to purge. The saga is held to
+    it (`run_saga`)."""
+    with pg.background_waits(), write_deadline.lifted():
         input, row, erasure_id, now = await begin_erasure(input)
 
     run = run_on_saga_session(
@@ -416,6 +413,11 @@ async def _mark_mirrored(row: RequestRow, scope: str | Sequence[str], completed:
         raise MirrorMarkUnavailable from e
 
 
+# The time a call keeps after its erasure stops, for the writes that follow it
+# (collection.delete's removal of the collection, the op's audit and replay rows).
+HANDOFF_BEFORE_DEADLINE_S = 60.0  # not a setting: a share of the fixed write deadline
+
+
 async def run_saga(
     *,
     input: ErasureRequestInput,
@@ -433,7 +435,54 @@ async def run_saga(
     census is evidence of what it left. Without this, a purge saga whose tombstone steps
     were checkpointed before it switched to purging would fail `verify.residue` on every
     resume.
+
+    A saga a call runs, in its handler or in a task it spawned, is stopped
+    `HANDOFF_BEFORE_DEADLINE_S` before the call's write deadline (`write_deadline`), as a
+    recovery pass is at its own deadline, and answers `in_progress`: erasure_recovery
+    resumes its row from the last checkpoint once the row is stale. So its writes end
+    with the call's. A worker pass and a CLI command have no such deadline.
     """
+    run = _run_saga(
+        input=input,
+        row=row,
+        erasure_id=erasure_id,
+        requested_at=requested_at,
+        previously_completed=previously_completed,
+        residue=residue,
+    )
+    left = write_deadline.left_s()
+    if left is None:
+        return await run
+    stop = asyncio.timeout(left - HANDOFF_BEFORE_DEADLINE_S)
+    try:
+        async with stop:
+            return await run
+    except TimeoutError:
+        if not stop.expired():
+            raise  # the saga's own, not the hand-off
+    log.warning(
+        "erasure %s: stopped before its call's write deadline; left to recovery", erasure_id
+    )
+    return ErasureRequestOutput(
+        erasure_id=erasure_id,
+        status="in_progress",
+        steps=[],
+        requested_at=requested_at,
+        purge=applied_purge(input.scope_type, input.scope_value, bool(input.purge)),
+        steps_completed=sorted(previously_completed),
+    )
+
+
+async def _run_saga(
+    *,
+    input: ErasureRequestInput,
+    row: RequestRow,
+    erasure_id: str,
+    requested_at: datetime,
+    previously_completed: set[str],
+    residue: Mapping[str, Any] | str | None,
+) -> ErasureRequestOutput:
+    """`run_saga`'s steps, census and terminal row."""
     await pg.verify_deployment()  # a resumed saga too: refused before any step writes
     if pg.enabled():
         # A saga a process of the previous build registered has no Postgres ledger row,

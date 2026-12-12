@@ -1496,10 +1496,10 @@ suspended is refused ([with no router](#with-no-router)).
   an erasure its writer asked for runs for a suspended org too. Workers that walk a cursor
   step past a refused org's rows rather than hold the cursor for it, and hold the cursor
   when their gate is shut.
-- **Calls too.** A call admitted before a stop may still run. Its writes start only
-  before its write deadline, `LOOM_REQUEST_WRITE_DEADLINE_S` after the check that admitted
-  it, and land within the insert bound; its reads, and an erasure it runs, go on ([the
-  write deadline](failure-and-recovery.md#the-write-deadline)).
+- **Calls too.** A call admitted before a stop may still run. Its writes start only before
+  its write deadline, 600 s after the check that admitted it, and land within the insert
+  bound; its reads go on, and an erasure it runs stops before the deadline and is left to
+  the recovery worker ([the write deadline](failure-and-recovery.md#the-write-deadline)).
 
 A build ships the gate one release before anything writes a state other than `active` to
 `loom.orgs`: an active row and a missing row admit the same calls on a build with no gate,

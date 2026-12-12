@@ -1,7 +1,8 @@
-"""A request's writes start before its admission time plus `request_write_deadline_s`; a
+"""A request's writes start before its admission time plus `write_deadline.DEADLINE_S`; a
 later ClickHouse insert attempt, Postgres insert or commit, or post-handler row answers 504
-REQUEST_DEADLINE, while its handler, its reads and streams, its deletes, its erasure saga
-and its ledger rows run on (server/core/write_deadline.py)."""
+REQUEST_DEADLINE, while its handler, its reads and streams, its deletes and its ledger rows
+run on, and an erasure it runs stops before the deadline for the recovery worker to resume
+(server/core/write_deadline.py)."""
 
 from __future__ import annotations
 
@@ -22,9 +23,9 @@ from server.auth import tenancy
 from server.core import background, idempotency, pg, request_tail, write_deadline
 from server.core.diagnostics import private_work
 from server.core.errors import RequestDeadlineError
-from server.erasure.app import saga
+from server.erasure.api.erasure import ErasureRequestInput, ErasureRequestOutput
+from server.erasure.app import handlers, saga
 from server.observability import events
-from server.settings import settings
 from server.transport import gates, post_rows
 from server.transport._common import begin_request
 from tests.unit.clock_fake import ManualClock
@@ -39,7 +40,7 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
     """The deadline's monotonic clock, moved by the test."""
     manual = ManualClock(t=1000.0)
     monkeypatch.setattr(write_deadline, "time", SimpleNamespace(monotonic=manual.monotonic))
-    monkeypatch.setattr(settings, "request_write_deadline_s", R)
+    monkeypatch.setattr(write_deadline, "DEADLINE_S", R)
     return manual
 
 
@@ -364,21 +365,32 @@ _DRAW_NONE = {
 }
 
 
+def _draws_first(fn: ast.AST, name: str) -> bool | None:
+    """Whether `fn` calls `write_deadline.start()` on a line before its first call of
+    `name`; None when it does not call `name`."""
+    checks, starts = [], []
+    for node in ast.walk(fn):
+        if not isinstance(node, ast.Call):
+            continue
+        if ast.unparse(node.func) == "write_deadline.start":
+            starts.append(node.lineno)
+        elif ast.unparse(node.func).split(".")[-1] == name:
+            checks.append(node.lineno)
+    if not checks:
+        return None
+    return bool(starts) and min(starts) < min(checks)
+
+
 def _calls(name: str) -> list[tuple[str, str, bool]]:
-    """(file, function, draws) for each function in server/ that calls `name`."""
+    """(file, function, draws first) for each function in server/ that calls `name`."""
     found = []
     for path in sorted((ROOT / "server").rglob("*.py")):
         tree = ast.parse(path.read_text())
         for fn in ast.walk(tree):
             if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
                 continue
-            called = {
-                n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", "")
-                for n in ast.walk(fn)
-                if isinstance(n, ast.Call)
-            }
-            if name in called:
-                draws = "write_deadline.start()" in ast.unparse(fn)
+            draws = _draws_first(fn, name)
+            if draws is not None:
                 found.append((str(path.relative_to(ROOT)), fn.name, draws))
     return found
 
@@ -391,6 +403,21 @@ def test_every_request_route_that_checks_an_org_draws_the_deadline_first() -> No
         if not draws and fn not in ("ensure_held", "check_registry")
     }
     assert undrawn == set(_DRAW_NONE)
+
+
+def test_a_route_that_draws_after_its_check_is_found() -> None:
+    late = ast.parse(
+        "async def route(org):\n"
+        "    await tenancy.ensure_held(org, None)\n"
+        "    write_deadline.start()\n"
+    )
+    first = ast.parse(
+        "async def route(org):\n"
+        "    write_deadline.start()\n"
+        "    await tenancy.ensure_held(org, None)\n"
+    )
+    assert _draws_first(late, "ensure_held") is False
+    assert _draws_first(first, "ensure_held") is True
 
 
 def test_every_insert_past_the_client_checks_the_deadline() -> None:
@@ -409,16 +436,99 @@ def test_every_insert_past_the_client_checks_the_deadline() -> None:
     assert unchecked == []
 
 
-async def test_an_erasure_saga_runs_to_its_end_past_the_deadline(
-    clock: ManualClock, driver: tuple[ch_mod.CHClient, _Driver]
+@pytest.fixture
+def erasures(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
+    """The erasure ledger's checkpoints, refused past the deadline as CHClient refuses an
+    insert, and the runs of the saga's steps, each of which takes two seconds unless it is
+    stopped."""
+    seen: dict[str, list[Any]] = {"checkpoints": [], "steps": []}
+
+    async def checkpoint(row: Any) -> None:
+        write_deadline.check("a checkpoint insert")
+        seen["checkpoints"].append(row["status"])
+
+    async def audit(**kwargs: Any) -> None:
+        return None
+
+    async def steps(**kwargs: Any) -> Any:
+        seen["steps"].append("started")
+        try:
+            await asyncio.sleep(2)
+        except asyncio.CancelledError:
+            seen["steps"].append("stopped")
+            raise
+        seen["steps"].append("ran to its end")
+        return ErasureRequestOutput(
+            erasure_id=kwargs["erasure_id"],
+            status="completed",
+            steps=[],
+            requested_at=kwargs["requested_at"],
+        )
+
+    monkeypatch.setattr(saga.erasure_ledger, "insert_request_checkpoint", checkpoint)
+    monkeypatch.setattr(saga.audit, "emit", audit)
+    monkeypatch.setattr(saga, "_run_saga", steps)
+    return seen
+
+
+def _erasure() -> ErasureRequestInput:
+    return ErasureRequestInput(
+        org="o",
+        scope_type="namespace_list",
+        scope_value='{"namespaces": ["n"], "purge": true}',
+        requester="u",
+        purge=True,
+    )
+
+
+async def test_an_erasure_a_call_runs_stops_before_the_deadline_for_the_recovery_worker(
+    clock: ManualClock, erasures: dict[str, list[Any]]
 ) -> None:
-    client, fake = driver
+    """It answers `in_progress` and leaves its registered row to erasure_recovery, with
+    time left for the call's audit and replay rows."""
+    from server.auth.context import set_current_auth
+
+    set_current_auth(None)
+    write_deadline.start()
+    clock.advance(R - saga.HANDOFF_BEFORE_DEADLINE_S - 0.01)
+    out = await handlers.handle_erasure_request(_erasure())
+    assert out.status == "in_progress" and out.purge
+    assert erasures == {"checkpoints": ["in_progress"], "steps": ["started", "stopped"]}
+    left = write_deadline.left_s()
+    assert left is not None and left > saga.HANDOFF_BEFORE_DEADLINE_S
+
+
+async def test_a_timeout_inside_the_saga_is_not_taken_for_the_hand_off(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def steps(**kwargs: Any) -> Any:
+        raise TimeoutError("a statement")
+
+    monkeypatch.setattr(saga, "_run_saga", steps)
+    write_deadline.start()
+    with pytest.raises(TimeoutError, match="a statement"):
+        await saga.run_saga(
+            input=_erasure(),
+            row={},  # type: ignore[typeddict-item]
+            erasure_id="e",
+            requested_at=datetime.now(UTC),
+            previously_completed=set(),
+        )
+
+
+async def test_a_purge_registered_after_retiring_a_repository_survives_the_deadline(
+    clock: ManualClock, erasures: dict[str, list[Any]]
+) -> None:
+    """code.repo.remove has retired the repository, so a retry could not start the purge:
+    the registration is not refused. The saga it spawns is held to the deadline and left to
+    the recovery worker at once."""
     _past(clock)
-    async with saga.saga_session():
-        await client.execute("INSERT INTO loom.erasure_requests SELECT 1")
-    with pytest.raises(RequestDeadlineError):  # the call's own writes after it are not
-        await client.execute("INSERT INTO loom.memory SELECT 1")
-    assert fake.sent == ["INSERT INTO loom.erasure_requests SELECT 1"]
+    erasure_id = await saga.run_erasure_detached(_erasure())
+    (task,) = [t for t in saga._DETACHED if t.get_name() == f"erasure-{erasure_id[:8]}"]
+    assert await task is True
+    assert erasures == {"checkpoints": ["in_progress"], "steps": ["started", "stopped"]}
+    with pytest.raises(RequestDeadlineError):  # the lift ends with the registration
+        write_deadline.check("a write")
 
 
 async def test_a_marked_calls_ledger_row_is_written_past_the_deadline(

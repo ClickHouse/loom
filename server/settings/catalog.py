@@ -198,12 +198,6 @@ def _mail_server(raw: str) -> str:
     return raw
 
 
-# The most `request_write_deadline_s` may be. Each call keeps the value of the process that
-# admitted it, so a wait for every admitted call's writes (an org's deletion) waits for
-# this, never for a value it reads now.
-REQUEST_WRITE_DEADLINE_MAX_S = 600.0  # not a setting: the ceiling those waits rely on
-
-
 class AuthSettings(BaseModel):
     """Authentication, tokens and identity providers."""
 
@@ -783,16 +777,6 @@ class AuthSettings(BaseModel):
     max_in_flight_upload_bytes: Annotated[int, LIVE] = Field(default=0, ge=0)
     # knowledge.upload calls reading or storing their body at once; 0 = no limit.
     max_in_flight_uploads: Annotated[int, LIVE] = Field(default=4, ge=0)
-    # Seconds after the check that admits a call for an org that its ClickHouse inserts and
-    # Postgres inserts and commits may start; a later one answers 504 REQUEST_DEADLINE.
-    # Reads and streams run on. At most 600, the value an org's deletion waits for whatever
-    # a process holds.
-    request_write_deadline_s: Annotated[float, LIVE] = Field(
-        default=REQUEST_WRITE_DEADLINE_MAX_S,
-        gt=0,
-        le=REQUEST_WRITE_DEADLINE_MAX_S,
-        allow_inf_nan=False,
-    )
     # Strict-Transport-Security max-age, seconds; browsers ignore it over plain HTTP.
     # 0 sends no header.
     hsts_max_age_seconds: int = Field(default=31_536_000, ge=0)

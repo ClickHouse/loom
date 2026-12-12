@@ -1895,9 +1895,11 @@ class CHClient:
         `external_data` instead of oversized HTTP parameter fields. Each attempt of an
         INSERT starts only before the request's write deadline (`write_deadline`)."""
         cls = statement_class(sql)
-        inserts = cls == "write" and _leading_keyword(sql) == "INSERT"
+        inserts = _leading_keyword(sql) == "INSERT"
         extra: dict[str, Any] | None = dict(settings) if settings else None
         if inserts:
+            # Refused before the schema guard and the pool slot; each attempt checks again.
+            write_deadline.check("a ClickHouse insert")
             token = insert_dedup_token(
                 "sql", [sql], [{sql: sorted((params or {}).items())}], uuid.uuid4().hex
             )

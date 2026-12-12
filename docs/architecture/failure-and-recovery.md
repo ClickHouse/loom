@@ -12,7 +12,7 @@ are in [troubleshooting](../operations/troubleshooting.md).
 | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | ClickHouse client    | A transient network failure of an idempotent statement is retried once on a fresh connection. A replica-bound server error (codes 10, 242, 999) is retried on up to two new connections. Anything else raises.                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | Statement deadlines  | Past its class deadline (`LOOM_CH_TIMEOUT_READ_S`, `_WRITE_S`, `_DDL_S`) a request fails with 504 `BACKEND_TIMEOUT`, not retried.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| Write deadline       | An admitted call's writes start within `LOOM_REQUEST_WRITE_DEADLINE_S` (600 s) of its admission; a later one fails with 504 `REQUEST_DEADLINE` ([the write deadline](#the-write-deadline)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Write deadline       | An admitted call's writes start within 600 s of its admission; a later one fails with 504 `REQUEST_DEADLINE` ([the write deadline](#the-write-deadline)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | Pool admission       | No free slot within `LOOM_CH_POOL_WAIT_MS`: 503 `OVERLOADED` with `Retry-After: 1`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | Inserts              | A retried INSERT carries the same `insert_deduplication_token`, so a committed batch is not written twice. Without the token, an insert is not retried. The `loom.memory` insert pins `deduplicate_blocks_in_dependent_materialized_views = 1`, so its retry is also deduplicated in the tables its views fill and completes a view write that failed ([the mirror](clickhouse.md#the-memory_versions-mirror)). A batched insert shares ClickHouse's flush with concurrent inserts into the same table, a flush that fails as a whole fails each of them, and each retry lands once under its own token ([batched inserts](clickhouse.md#batched-inserts)). |
 | Unsupported settings | A replica that rejects the quantized-codes read setting makes the client drop it for the process and retry.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
@@ -42,13 +42,13 @@ it.
 ### The write deadline
 
 A call's write deadline is drawn as a check admits the call for an org, just before that
-check reads the org: the process's monotonic clock plus `LOOM_REQUEST_WRITE_DEADLINE_S`
-(600 s). Every such check of a request draws one: the op gate's on both transports and those
-of the routes outside the op registry (`tenancy.acted_for_and_held`, or the route itself
-where it checks an org with no principal). A call keeps the first one drawn, and an MCP
-batch draws one per call (`server/core/write_deadline.py`). It lives in a context variable,
-so every task the handler spawns carries it. These check it before they start, on a
-ClickHouse server, on chDB and under the Postgres authority alike:
+check reads the org: the process's monotonic clock plus 600 s. Every such check of a request
+draws one: the op gate's on both transports and those of the routes outside the op registry
+(`tenancy.acted_for_and_held`, or the route itself where it checks an org with no
+principal). A call keeps the first one drawn, and an MCP batch draws one per call
+(`server/core/write_deadline.py`). It lives in a context variable, so every task the handler
+spawns carries it. These check it before they start, on a ClickHouse server, on chDB and
+under the Postgres authority alike:
 
 - each attempt of a ClickHouse insert, a retry's included;
 - a Postgres statement that adds rows (`pg.execute`, `pg.fetch`), and a Postgres commit
@@ -58,22 +58,34 @@ ClickHouse server, on chDB and under the Postgres authority alike:
 Past the deadline the write fails with 504 `REQUEST_DEADLINE` and a transaction is rolled
 back; a write that started in time lands within the insert bound. A statement that deletes
 or updates adds no row an erasure would miss, so outside a transaction it runs in either
-mode. Nothing else is cut: the handler and its reads, a stream's included, run on, and so do
-the writes that only record or undo what a call did. An erasure's saga runs to its end
-(`saga.saga_session`), as an erasure a worker resumes runs for a suspended org. A call's
-ledger rows, read receipts and exposures go out through per-process batches outside the
-deadline, and so does a marked call's own ledger row, which its answer waits for. The check
-reads a clock and sends no statement.
+mode, and a call answered 504 still gives up its idempotency claim. Nothing else is cut: the
+handler and its reads, a stream's included, run on. The check reads a clock and sends no
+statement.
+
+An erasure a call runs, in its handler or in a task it spawned, stops a minute before the
+deadline, as a recovery pass stops at its own deadline (`saga.run_saga`). The call answers
+`in_progress` and the recovery worker resumes the erasure from its last checkpoint. The
+minute left is for what the call writes after it: `collection.delete`'s removal of the
+collection, and the audit and replay rows.
+
+Three writes are not held to the deadline (`write_deadline.lifted`):
+
+- the registration of the purge `code.repo.remove` starts after retiring the repository,
+  since a retry would find no repository to purge; it writes the erasure's ledger rows and
+  audit row, which outlive an erasure;
+- a marked call's own ledger row, which its answer waits for;
+- the process's carry acknowledgement, a row of the process rather than of the call.
+
+A call's other ledger rows, read receipts and exposures go out through per-process batches
+outside the deadline.
 
 The deadline gives an erasure or an org deletion a bound to wait for. A process refuses a
 stopped org's calls once its view of the org catches up, within the stale bound ([the org
-registry](cells.md#the-org-registry)), so the last write of a call admitted before the stop
-lands within that bound plus the deadline plus the insert bound. A call keeps the deadline
-its process drew, so such a wait uses the setting's ceiling, 600 s, never the value it reads
-now: a lowered value would shorten it while calls admitted under the old one still write. A
-worker pass, the boot and a CLI command draw none: a pass is bounded by its own pass
-deadline. A task started with `background.detached_task` belongs to no request and carries
-none.
+registry](cells.md#the-org-registry)), so the last write of a call admitted before the stop,
+but for the three above, lands within that bound plus the deadline plus the insert bound.
+Such a wait relies on every process keeping to 600 s, so it is not a setting. A worker pass,
+the boot and a CLI command draw none: a pass is bounded by its own pass deadline. A task
+started with `background.detached_task` belongs to no request and carries none.
 
 ## Consistency boundaries
 

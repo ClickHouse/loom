@@ -1095,12 +1095,6 @@ settings:
   # knowledge.upload calls reading or storing their body at once; 0 = no limit. [live]
   # max_in_flight_uploads: 4
 
-  # Seconds after the check that admits a call for an org that its ClickHouse inserts
-  # and Postgres inserts and commits may start; a later one answers 504
-  # REQUEST_DEADLINE. Reads and streams run on. At most 600, the value an org's deletion
-  # waits for whatever a process holds. [live]
-  # request_write_deadline_s: 600.0
-
   # Strict-Transport-Security max-age, seconds; browsers ignore it over plain HTTP. 0
   # sends no header. [restart]
   # hsts_max_age_seconds: 31536000
