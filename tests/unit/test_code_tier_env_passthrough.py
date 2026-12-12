@@ -155,7 +155,9 @@ class _StateRepo:
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return self.state.get(key, "")
 
-    async def set_state(self, org: str, ns: str, key: str, value: str, *, detail: str = "") -> None:
+    async def set_state(
+        self, org: str, ns: str, key: str, value: str, *, detail: str = "", updated_at: Any = None
+    ) -> None:
         self.state[key] = value
 
 
