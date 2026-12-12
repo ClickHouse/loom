@@ -203,6 +203,31 @@ your sessions until a writer's sync records them: the `loom-status` skill's
 runs the sync on request. A server without the op answers 404, and the session starts as it
 would without the sync.
 
+### The offer at session start
+
+At most once a week per repository, the plugins' session-start primer says how many
+memories could become rules in the file your agent loads, and asks the agent to offer
+the `loom-promote` skill once ([needs attention at session start](../integrations/claude-code.md#needs-attention-at-session-start)).
+The count comes from a plan with `count_only: true` that a background process ran
+earlier, with the files redacted as a plan's are, so the session start waits for no
+plan. The line shows only when 2 or more rules are ready, and never while the
+repository has a `loom/instructions` branch, the CI workflow's open rules PR.
+
+- An offer counts as made only when its line prints. When the section's three lines
+  are taken, it is counted in `Also waiting:` and offered again at the next session
+  start.
+- The offer is a question for you, and Loom asks at most one a session: it gives way
+  to one already asked.
+- After two printed offers with no plan since, Loom stops offering until you run a
+  plan. Say "stop suggesting this" to turn it off for the repository
+  (`loom-instructions offer off`); `offer on` turns it back on.
+- Each plugin plan sends `offer_shown_at`, the time of the last printed offer, which
+  the ledger keeps with `count_only`, so the share of offers followed by a plan within
+  a day is one query on `loom.agent_events`.
+
+The offer and its background plan are memory-plane work: an install in code mode shows
+no offer and sends no request for it.
+
 ## Empty answers
 
 An answer that adds nothing says why in `reason`:

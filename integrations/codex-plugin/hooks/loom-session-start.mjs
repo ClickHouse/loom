@@ -105,13 +105,20 @@ import { briefPrimerEnabled, primerLine } from "../lib/session-brief.mjs";
 import { startFlags } from "../lib/command-flags.mjs";
 import { startReport } from "../lib/test-report.mjs";
 import { readJsonFile, sweepStaleStateFiles, tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
-import { syncFromDefaultBranch } from "../lib/instructions.mjs";
+import {
+  instructionsOfferProvider,
+  noteOfferPrinted,
+  offerYields,
+  syncFromDefaultBranch,
+} from "../lib/instructions.mjs";
 
 /** Where another plane adds items to the "needs attention" section: each
- *  provider is `async ({ scope, token, serverUrl }) => AttentionItem[]`
- *  (lib/attention.mjs), checks its own plane, reads through postBounded, and
- *  runs beside the primer's other reads; a failure counts as no item. */
-const attentionProviders = [];
+ *  provider is `async ({ scope, token, serverUrl, root, client }) =>
+ *  AttentionItem[]` (lib/attention.mjs), checks its own plane, reads through
+ *  postBounded or local state, and runs beside the primer's other reads; a
+ *  failure counts as no item. `root` is the checkout's root ("" outside one,
+ *  without a remote or with the memory plane off), `client` the coding agent. */
+const attentionProviders = [instructionsOfferProvider];
 
 async function main() {
   const payload = await readStdinJson();
@@ -191,14 +198,14 @@ async function main() {
   const endpoint = claudeEntryInUse() ? claudeEndpoint() : null;
   const memory = planeEnabled("memory");
   const code = planeEnabled("code");
+  const client = hookClient();
+  // The checkout's root, for the repository rules: their sync and their offer.
+  const root = memory && scope.repo ? gitToplevel(checkoutDir(payload)) : "";
   // The Loom markers of the default branch, recorded before the pack asks, so
   // the primer leaves out what the merged instruction file already says. Sent
   // only when the branch moved since the last sync (lib/instructions.mjs);
   // one that fails is retried at the next session.
-  const synced =
-    memory && scope.repo
-      ? syncFromDefaultBranch(scope, gitToplevel(checkoutDir(payload)), { token, serverUrl }).catch(() => null)
-      : null;
+  const synced = root ? syncFromDefaultBranch(scope, root, { token, serverUrl }).catch(() => null) : null;
   // The model must not log turns itself: the Stop hook does when the owner's
   // Record conversations switch is on. The plugin's own entry says it only
   // where its toolset lists the tools that would: `all`, or a toolset the URL
@@ -235,13 +242,12 @@ async function main() {
     memory ? namespaceState(scope, token, serverUrl).then((state) => recordOnce(scope, token, serverUrl, state)) : null,
     memory && envSwitch("LOOM_COLLECTIONS_LINE", true) ? collectionsLine(scope, token, endpoint) : "",
     memory ? conflictCount(scope, token, serverUrl) : null,
-    Promise.all(attentionProviders.map((provide) => provide({ scope, token, serverUrl }).catch(() => []))).then(
-      (lists) => lists.flat(),
-    ),
+    Promise.all(
+      attentionProviders.map((provide) => provide({ scope, token, serverUrl, root, client }).catch(() => [])),
+    ).then((lists) => lists.flat()),
   ]);
 
   // A user-scope MCP entry duplicating this plugin's mount.
-  const client = hookClient();
   const dup = client === "claude-code" ? duplicateNotice({ serverUrl }) : "";
   // A checkout whose instruction file lacks the block that makes the agent
   // call the code index (LOOM_SETUP_LINE=false drops the line). Only where
@@ -270,7 +276,13 @@ async function main() {
     nsState,
     conflictTotal,
     providedItems,
+    sessionId: payload.session_id,
   });
+  // An offer of the repository's rules counts once printed as its own line:
+  // it takes the session's question and starts a count-only refresh.
+  if (memory && scope.repo) {
+    noteOfferPrinted(scope.repo.id, attention.printed, { root, client }, { sessionId: payload.session_id });
+  }
   const primer = renderPrimer({
     notices: [firstSessionNotice, versionLine, dup, optionNotice, modeNotice, setup],
     project: scope.project,
@@ -300,14 +312,16 @@ async function main() {
  *  the conflicts line and review notice, the server's operator gaps, the
  *  namespace's notices and what the providers found. Only Claude Code's
  *  plugin shows the person a systemMessage; under Codex or a hand-wired
- *  client the notice is the section's first line. */
-function attentionFor(scope, serverUrl, { memory, healthBody, nsState, conflictTotal, providedItems }) {
+ *  client the notice is the section's first line. The rules offer gives way
+ *  to the session's one question when it is taken (`offerYields`). */
+function attentionFor(scope, serverUrl, { memory, healthBody, nsState, conflictTotal, providedItems, sessionId }) {
   const scopeKey = `${serverUrl}|${scope.org}|${scope.namespace}`;
   const conflicts = conflictsAttention({ count: conflictTotal, serverUrl, namespace: scope.namespace });
   // Conflicts that come back after the queue was cleared are told at once.
   if (conflictTotal === 0) resetShown(scopeKey, "conflicts");
+  const items = [...conflicts.items, ...(memory ? serverGaps(healthBody) : []), ...providedItems];
   return compose({
-    items: [...conflicts.items, ...(memory ? serverGaps(healthBody) : []), ...providedItems],
+    items: offerYields(items, sessionId),
     notices: [
       ...namespaceNotices(nsState, { namespace: scope.namespace, recordSessions: recordSessions() }),
       ...conflicts.notices,

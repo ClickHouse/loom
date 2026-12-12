@@ -15,6 +15,7 @@
 //   loom-instructions foreign-commits <default-ref> <tip>   a person's commits, one per line
 //   loom-instructions sync [--ref <ref>] [--ci]
 //   loom-instructions offer on|off
+//   loom-instructions offer-refresh <job file>       internal: SessionStart's detached offer plan
 //
 // Exit codes: 0 done (nothing to change included); 2 configuration or a wrong
 // request; 3 the target changed meanwhile or cannot be edited safely; 1
@@ -36,8 +37,10 @@ import {
   lineWithMarker,
   markersAt,
   markersIn,
+  maybeRefreshOffer,
   newLineOf,
   noteTargetEdited,
+  offerShownAt,
   readFileText,
   readSavedPlan,
   redactedRootFiles,
@@ -54,6 +57,7 @@ import {
 import { gitToplevel, postBoundedResult, redactSecrets, resolveScope, resolveToken } from "../lib/loom-client.mjs";
 import { EndpointError } from "../lib/mcp-endpoint.mjs";
 import { entryIsFixed, useHooksServer } from "../lib/plugin-options.mjs";
+import { readJsonFile, removeFile } from "../lib/tmp-state.mjs";
 
 const PLAN_TIMEOUT_MS = 20_000;
 const CALL_TIMEOUT_MS = 15_000;
@@ -524,6 +528,9 @@ async function planBody(root, scope, target, args) {
     client: pickClient(args),
     memory_ids: namedMemories(args, readSavedPlan(scope.repo.id, root), target),
     ...(limit ? { limit } : {}),
+    // When this repository's session-start offer last printed, so the ledger
+    // can tell a plan that followed it. CI is never offered anything.
+    offer_shown_at: args.ci ? 0 : offerShownAt(scope.repo.id),
   };
 }
 
@@ -897,6 +904,19 @@ function offer(args) {
   );
 }
 
+/** SessionStart's detached offer plan: the job file holds {root, client};
+ *  it is read and removed first, then the count-only plan runs
+ *  (lib/instructions.mjs maybeRefreshOffer). Nothing is printed: no one reads
+ *  a detached process's output. */
+async function offerRefresh(args) {
+  const file = args.args[0];
+  if (!file) throw stop(2, "Loom: name the offer job file.");
+  const job = readJsonFile(file, null);
+  removeFile(file);
+  if (!job || typeof job.root !== "string") throw stop(2, `Loom: ${file} holds no offer job.`);
+  await maybeRefreshOffer({ root: job.root, client: String(job.client || "claude-code") });
+}
+
 // --- main -------------------------------------------------------------------------------------
 
 /** Run one command; resolves to its exit status. */
@@ -913,6 +933,7 @@ export async function run(argv) {
       "foreign-commits": foreignCommits,
       sync,
       offer,
+      "offer-refresh": offerRefresh,
     };
     const command = commands[args.cmd];
     if (!command)

@@ -1261,11 +1261,15 @@ would go over loses whole lines from the end of the memory primer, and nothing e
 cut. A primer already over the budget without the section, as when `context.pack`
 serves the other namespaces' section on top of it, loses only the section's size.
 
-| Line                                                                                                              | When                                                            | How often                                |
-| ----------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- | ---------------------------------------- |
-| `<n> memories in <namespace> conflict; if a recalled memory looks contradictory, tell the user and link <queue>.` | `conflicts.list` counts conflicted memory rows in the namespace | once a week, sooner when the count rises |
-| `unavailable: session search over extracted turns — …; the Loom operator sets LOOM_EXTRACTION_QUEUE_ENABLED=true` | the server's `/v1/health` says its extraction worker is off     | once a week                              |
-| `unavailable: session search by meaning — …; the Loom operator sets LOOM_EMBEDDING_MODEL`                         | the server's `/v1/health` says it runs the fake embedder        | once a week                              |
+| Line                                                                                                                     | When                                                            | How often                                |
+| ------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------- | ---------------------------------------- |
+| `<n> memories in <namespace> conflict; if a recalled memory looks contradictory, tell the user and link <queue>.`        | `conflicts.list` counts conflicted memory rows in the namespace | once a week, sooner when the count rises |
+| `unavailable: session search over extracted turns — …; the Loom operator sets LOOM_EXTRACTION_QUEUE_ENABLED=true`        | the server's `/v1/health` says its extraction worker is off     | once a week                              |
+| `unavailable: session search by meaning — …; the Loom operator sets LOOM_EMBEDDING_MODEL`                                | the server's `/v1/health` says it runs the fake embedder        | once a week                              |
+| `<n> memories for <repo> could become rules in <file>. At a natural break, offer once to add them (loom-promote skill).` | a background plan counted 2 or more rules for the repository    | once a week at most, per repository      |
+
+The rules line is the [offer at session start](../memory/repo-instructions.md#the-offer-at-session-start)
+of the repository's rules.
 
 The notice is the first of these that is due:
 

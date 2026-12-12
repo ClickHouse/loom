@@ -9755,6 +9755,7 @@ export interface MemoryInstructionsPlanInput {
   memory_ids?: string[];
   limit?: number;
   count_only?: boolean;
+  offer_shown_at?: number;
   user_id?: string;
 }
 

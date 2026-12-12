@@ -208,7 +208,7 @@ What a hook sends belongs to one of three planes. **memory** is what the
 session's memory is made of or read from: tool observations, the
 conversation, briefs, the working-memory note, the session hand-off the
 server extracts facts from, recall, a file's memories and the repository
-rules sync. **code** is the
+rules sync and offer. **code** is the
 code index: the shunt, the prompt's code pointers, the blast radius, the test
 gate and the outcome of a code lookup. **ledger** is the session's own
 record: the run and its usage counters.
@@ -514,6 +514,27 @@ in.
   `loom-promote` skill) runs the same sync on request; under `--ci` it takes
   its namespaces from `LOOM_NAMESPACES` and its target file from
   `LOOM_TARGET`.
+- **loom-session-start, repository rules offer.** At most once a week per
+  repository, slot 4 of the needs-attention section says how many memories
+  could become rules in the file the agent loads, and asks the agent to offer
+  the `loom-promote` skill once. The count is the one a detached background
+  plan saved earlier (`count_only: true`, files sent through
+  `redactSecrets`), so the primer waits for no plan and the provider sends no
+  request. The offer state lives in `~/.loom/config.json` under
+  `instructions_offer`, per repository: an offer is made only with 2 or more
+  rules counted within the last week, never within a week of the last printed
+  offer, not after two printed offers with no plan since, and not after
+  `loom-instructions offer off`. The background plan runs at most once a day
+  while there is no fresh count, skips a repository whose remote has a
+  `loom/instructions` branch (`git ls-remote`, which never asks for a
+  credential, else the last fetch), and starts at once after a printed offer.
+  An offer folded into `Also waiting` counts as not made and changes nothing.
+  The offer is a question for the person: it gives way when the session's one
+  question is taken, and a printed offer takes it. Every plugin plan of the
+  repository sends `offer_shown_at`, the epoch second of the last printed
+  offer (0 for none, and from `--ci`), so the ledger counts the plans that
+  followed an offer. The offer and its refresh are memory-plane work: a
+  code-mode install shows no offer and sends no instructions request.
 - **loom-session-start, the plugin's own MCP entry.** Claude Code runs its
   plugin's hooks with `CLAUDE_PLUGIN_ROOT`, and that plugin mounts its own MCP
   entry. Its helper binds `loom_code_*` calls to the checkout's repository when
