@@ -35,7 +35,7 @@ from server.code.app.index.pass_budget import (
     rotate_to,
 )
 from server.code.app.index.pass_fetch import _publish_clone_head, fetch_entry, prefetch_mirrors
-from server.code.app.index.pass_stream import clear_landed_slice, ingest_round_robin
+from server.code.app.index.pass_stream import clear_slice, ingest_round_robin
 from server.code.domain.index.repo_documents import STATE_KEY as REPO_DOCUMENTS_KEY
 from server.core import org_registry
 from server.core.errors import caller_text
@@ -481,8 +481,8 @@ async def _run_repo(
         result.note = "no git_head watermark — run `loom code backfill` first"
         return None
     if watermark == head:
-        # A pass stopped between landing the head and clearing its cursor
-        await clear_landed_slice(repo, org, ns, head)
+        # No commit is in flight: a cursor left here names one that landed or one a rewind dropped
+        await clear_slice(repo, org, ns)
         # A head another writer moved (a bootstrap, a backfill, a reset, an older build)
         await publish_tree(repo, cfg, head, only_if_missing=True)
         return plan  # nothing new; the walk is still owed
@@ -500,6 +500,7 @@ async def _run_repo(
             head[:12],
         )
         await repo.set_state(org, ns, "git_head", head, detail="watermark reset")
+        await clear_slice(repo, org, ns)  # the cursor named a commit of the old line
         result.note = "watermark reset (non-ancestor)"
         return plan
     plan.pending = commits  # Ingested round-robin across entries

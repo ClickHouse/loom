@@ -42,12 +42,10 @@ async def _slice_done(repo: Any, org: str, ns: str, slice_key: str) -> int:
     return int(n) if key == slice_key and n.isdigit() else 0
 
 
-async def clear_landed_slice(repo: Any, org: str, ns: str, head: str) -> None:
-    """Clear a cursor that names `head`, the commit `git_head` already names. A pass stopped
-    between the two writes leaves it, and a reader takes a named cursor as a commit still
-    landing."""
-    key = str(await repo.get_state(org, ns, SLICE_KEY) or "").rpartition(":")[0]
-    if head and key.partition("..")[2] == head:
+async def clear_slice(repo: Any, org: str, ns: str) -> None:
+    """Clear the cursor of an entry whose watermark is at the branch head. No commit is in
+    flight then, so a set cursor names one that landed or one the branch dropped."""
+    if await repo.get_state(org, ns, SLICE_KEY):
         await repo.set_state(org, ns, SLICE_KEY, "")
 
 
