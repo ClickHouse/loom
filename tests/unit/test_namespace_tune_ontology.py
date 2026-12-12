@@ -605,7 +605,8 @@ async def test_a_verb_counts_stated_triples_of_live_revisions_only() -> None:
 async def test_the_sample_ranks_the_entities_counted_rows_state_facts_about() -> None:
     def typed(entity: str, entity_type: str, n: int, sha: str = "a") -> str:
         return (
-            "INSERT INTO loom.entity_type_rows VALUES "
+            "INSERT INTO loom.entity_type_rows (org, namespace, entity, entity_type, memory_id, "
+            "user_id, content_sha256, agent, session_id, memory_key) VALUES "
             f"('o', 'ns', '{entity}', '{entity_type}', '{_id(n)}', '-', '{sha * 64}', 'bot', '-', "
             f"'k/{n}')"
         )
