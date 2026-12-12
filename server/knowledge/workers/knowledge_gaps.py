@@ -70,11 +70,14 @@ async def run_pass() -> KnowledgeGapsResult:
         refused = await org_registry.work_refused()
         pairs: list[tuple[str, str]] = []
         if refused is not None:  # None: a shut cell gate, nothing may be taken
-            # An org with model calls off would keep its last build and so its place at
-            # the front on every pass: its namespaces wait, as an inactive org's do.
-            left_out = sorted(set(refused) | await customer.switched_off_orgs())
+            # An org with model calls off keeps its last build wherever there are groups to
+            # embed, so it would hold a front slot on every pass: it comes last. The pass
+            # still reaches it under the cap, for the steps that call no model.
             pairs, total = await gaps_store.namespaces_to_build(
-                gaps_store.MISS_DAYS, settings.knowledge_gaps_max_namespaces, refused=left_out
+                gaps_store.MISS_DAYS,
+                settings.knowledge_gaps_max_namespaces,
+                refused=refused,
+                last=sorted(await customer.switched_off_orgs()),
             )
             result.waiting = total - len(pairs)
         for org, namespace in pairs:

@@ -45,16 +45,24 @@ async def delete_miss(
 
 
 async def namespaces_to_build(
-    days: int, limit: int, *, refused: Sequence[str], ch: _CHClient | None = None
+    days: int,
+    limit: int,
+    *,
+    refused: Sequence[str],
+    last: Sequence[str] = (),
+    ch: _CHClient | None = None,
 ) -> tuple[list[tuple[str, str]], int]:
     """The (org, namespace) pairs with a miss in the last `days` days or whose latest
-    finished build still holds a gap, at most `limit`, and how many qualify in all. The
-    ones never built come first, those with the most misses first, then the ones whose
-    latest build is oldest, so when more than `limit` qualify, each still gets a turn. A
-    namespace whose misses left the window gets passes until an empty build replaces its
-    gaps, and then drops out. The `refused` orgs' namespaces wait and take no slot."""
+    finished build still holds a gap, at most `limit`, and how many qualify in all. The ones
+    never built come first, the most asked of them first, then the ones whose latest build
+    is oldest, so when more than `limit` qualify, each still gets a turn. A namespace whose
+    misses left the window gets passes until an empty build replaces its gaps, and then
+    drops out. The `refused` orgs' namespaces wait and take no slot; the `last` orgs' come
+    after every other namespace."""
     params: dict[str, Any] = {"days": days, "lim": limit}
     left_out = org_registry.ch_refused_sql("org", refused, params)
+    # 1 for an org not in `last`, so DESC puts those first.
+    not_last = "1" + org_registry.ch_refused_sql("candidates.org", last, params, "last")
     # ifNull: with join_use_nulls a namespace never built reads NULL, which sorts last.
     rows = await (ch or _default_client()).query_all(
         f"""
@@ -79,7 +87,7 @@ async def namespaces_to_build(
         ) AS candidates
         LEFT JOIN latest
             ON candidates.org = latest.org AND candidates.namespace = latest.namespace
-        ORDER BY ifNull(latest.last_build, 0), candidates.misses DESC,
+        ORDER BY ({not_last}) DESC, ifNull(latest.last_build, 0), candidates.misses DESC,
                  candidates.org, candidates.namespace
         LIMIT {{lim:UInt32}}
         """,
