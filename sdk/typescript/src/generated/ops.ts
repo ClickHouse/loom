@@ -3637,6 +3637,8 @@ export interface FactRow {
   object: string;
   co_occur: number;
   last_seen: string; // date-time
+  subject_type?: string;
+  object_type?: string;
   provenance?: string;
   source_keys?: string[];
   sources?: SourceRef[];
@@ -3747,6 +3749,7 @@ export interface RelatedEntity {
 
 export interface FactsRelatedOutput {
   entity: string;
+  entity_type?: string;
   related: RelatedEntity[];
   coverage?: Coverage | null;
 }
@@ -12060,11 +12063,13 @@ export interface NamespaceTuneInput {
   sample_limit?: number;
   min_rows?: number;
   max_category_proposals?: number;
+  max_ontology_proposals?: number;
+  draft_entity_types?: boolean;
 }
 
 export interface TuneProposal {
   id: string;
-  target: "extraction_instructions.request" | "namespace.category" | "namespace.guide" | "settings.knowledge_chunking" | "settings.document_extractors_json";
+  target: "extraction_instructions.request" | "namespace.category" | "namespace.guide" | "namespace.ontology" | "settings.knowledge_chunking" | "settings.document_extractors_json";
   scope: string;
   title: string;
   rationale: string;
@@ -12078,6 +12083,7 @@ export interface TuneProposal {
   historical: string;
   apply: TuneApply;
   apply_also?: TuneApply[];
+  reject?: TuneApply | null;
   preview?: ChunkingPreview | null;
   limits?: string;
   refs?: string[];
@@ -12136,7 +12142,7 @@ export interface NamespaceTuneOutput {
 }
 
 export interface TuneApplyProposal {
-  target: "extraction_instructions.request" | "namespace.category" | "namespace.guide" | "settings.knowledge_chunking" | "settings.document_extractors_json";
+  target: "extraction_instructions.request" | "namespace.category" | "namespace.guide" | "namespace.ontology" | "settings.knowledge_chunking" | "settings.document_extractors_json";
   id: string;
   current_revision?: number | null;
 }
@@ -12151,7 +12157,7 @@ export interface NamespaceTuneApplyInput {
 
 export interface TuneApplyResult {
   id: string;
-  target: "extraction_instructions.request" | "namespace.category" | "namespace.guide" | "settings.knowledge_chunking" | "settings.document_extractors_json";
+  target: "extraction_instructions.request" | "namespace.category" | "namespace.guide" | "namespace.ontology" | "settings.knowledge_chunking" | "settings.document_extractors_json";
   status: "applied" | "noop" | "refused" | "not_proposed" | "not_applicable" | "failed";
   code?: string;
   detail?: string;

@@ -567,8 +567,9 @@ settings:
 
   # Seconds a background job leaves the work of an identity the gateway refused (an
   # answer listed under "refused") before it calls for it again; 0 calls again at once.
-  # The memory embedding worker leaves a writer's memories as long when the embedding
-  # provider refuses the key (401), with no embedding attempt spent. [restart]
+  # The memory embedding worker leaves an identity's memories as long when the embedding
+  # provider refuses the key (a 401 outside the bearer mode, or Gemini's 400
+  # API_KEY_INVALID), with no embedding attempt spent. [restart]
   # inference_refusal_cooldown_seconds: 600.0
 
   # Seconds between each process's reads of the orgs whose model calls are switched off
@@ -1965,8 +1966,8 @@ settings:
 
   # The pending scan reads above a version watermark; once per this many seconds it
   # scans from version 0 to catch late rows. 0 = always from 0. Also the longest an org
-  # whose key the provider refused (401) waits before it is asked again (its default
-  # when this is 0). [restart]
+  # whose key the provider refused (401, Gemini's 400 API_KEY_INVALID) waits before it
+  # is asked again (its default when this is 0). [restart]
   # code_embed_recovery_full_scan_seconds: 1800
 
   # Embed attempts per stub before it is poisoned (`embed_failed_at` set) and skipped.
@@ -3153,9 +3154,10 @@ settings:
   # capture level is not `off`. [restart]
   # knowledge_gaps_enabled: false
 
-  # Seconds between knowledge_gaps passes (each groups every namespace with misses). At
-  # most 3 days, with the pass deadline at most 6 hours, so two of each (a restart can
-  # add an interval) fit in a build's 7-day life. [restart]
+  # Seconds between knowledge_gaps passes (each groups up to
+  # knowledge_gaps_max_namespaces namespaces). At most 3 days, with the pass deadline at
+  # most 6 hours, so two of each (a restart can add an interval) fit in a build's 7-day
+  # life. [restart]
   # knowledge_gaps_interval_seconds: 86400
 
   # One pass's deadline, at most 6 hours: up to knowledge_gaps_max_namespaces
@@ -3181,7 +3183,11 @@ settings:
   # counted, so a burst of abstentions cannot pile up background reads. [live]
   # knowledge_gaps_max_in_flight: 256
 
-  # Namespaces one pass groups, at most; the ones with the most misses first. [live]
+  # Namespaces one pass groups, at most: the ones never built first, then the ones whose
+  # latest build is oldest, so when more than this qualify, each still gets a turn. Each
+  # is rebuilt once every ceil(qualifying / this) passes: keep that many intervals and
+  # pass deadlines, plus one of each (a restart can add an interval), within a build's
+  # 7-day life (a pass's `waiting` counts the ones it left for later). [live]
   # knowledge_gaps_max_namespaces: 500
 
   # --- query-history definitions ---
@@ -5455,8 +5461,14 @@ settings:
   # stride, picked by a hash of their source_uri; the report states the cap. [live]
   # namespace_tune_document_sample: 50
 
-  # Seconds a namespace's relation cardinalities (one or many) are cached for the triple
-  # writer. [live]
+  # Seconds namespace.tune waits for the model that drafts entity types
+  # (`draft_entity_types`); past it namespace.tune drafts no entity type and lists the
+  # timeout in `skipped`. [live]
+  # namespace_tune_types_timeout_s: 20.0
+
+  # Seconds a namespace's accepted ontology (entity types, verbs and their cardinality)
+  # is cached for the extractor, the triple writer and the facts reads' entity types.
+  # [live]
   # namespace_ontology_cardinality_ttl_s: 60.0
 
   # Seconds a namespace's taxonomy is reused: one is four FINAL scans of the namespace
@@ -5752,8 +5764,9 @@ settings:
   # ratelimit_subject_fraction: 1.0
 
   # Share rate buckets across one server's web workers via a memory-mapped file, so a
-  # keep-alive client pinned to one worker sees the full cap. auto = when web_workers >
-  # 1; on = always; off = per-process buckets divided by replicas × workers. [restart]
+  # keep-alive client pinned to one worker sees the full rate. auto = when web_workers >
+  # 1; on = always; off = per-process buckets whose rate is divided by replicas ×
+  # workers. [restart]
   # ratelimit_shared: "auto"
 
   # Bucket file; "" = one per server in the runtime dir (server/core/runtime_files.py).
@@ -5825,10 +5838,11 @@ settings:
   # call. [restart]
   # reads_llm_free: false
 
-  # The rate limiter divides every cap by the deployment's replica count so the
-  # replicas' sum matches the target (approximate, not cluster-strict). The count is the
-  # hosts with a live serving loom.instances row; this is its floor, and the count while
-  # those rows cannot be read. [restart]
+  # The rate limiter divides every bucket's rate by the deployment's replica count so
+  # the replicas' sum matches the target (approximate, not cluster-strict); each replica
+  # keeps the whole capacity, except skill.delete's, which is divided too. The count is
+  # the hosts with a live serving loom.instances row; this is its floor, and the count
+  # while those rows cannot be read. [restart]
   # replica_count: 1
 
   # False for a process no load balancer routes to (a workers-only container): its

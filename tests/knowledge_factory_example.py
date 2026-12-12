@@ -78,6 +78,7 @@ OVERLAYS: dict[str, dict[str, str]] = {
         "--stage stewardship": "stage-stewardship/expected.json",
         "--stage skill": "stage-skill/expected.json",
         "--stage required-suite": "stage-required-suite/expected.json",
+        "--stage review-policy": "stage-review-policy/expected.json",
     },
     "two-source": {},
     "dispute": {},

@@ -357,7 +357,8 @@ async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
             log.warning("memory.search: the rows of the taken-up hits were not read: %r", e)
             degradations.partial("memory.search", "taken_up_rows_unread", e)
     output.taken_up_results = _answered(hits, output.results, rows)
-    output.namespaces_searched = [*output.namespaces_searched, *searched]
+    # Each namespace once, in the order read.
+    output.namespaces_searched = list(dict.fromkeys([*output.namespaces_searched, *searched]))
     output.namespaces_skipped = [*output.namespaces_skipped, *read.skipped]
     # A new dict: the trace row was built from the home pass's counters.
     work = output.retrieval_work
