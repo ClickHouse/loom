@@ -539,6 +539,24 @@ async def test_a_post_to_the_mcp_endpoint_a_rate_limit_refused_is_sent_again(
     assert again["envelope"] == refused["envelope"] and len(staged(server, BEGIN)) == 1
 
 
+async def test_a_429_of_the_post_that_outlasts_the_sdks_waits_is_the_tool_calls_answer(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails for a session that waits out a 429 the SDK already waited out: the waits of
+    # the one call run past the bound, and a second request carries the tool call.
+    for post in range(2, 80):
+        server.script[(STAGE, MCP_PATH, post)] = rate_limited()
+    waits = recorded_waits(monkeypatch)
+    code, result = await run_mcp(kf, tmp_path / "result.json")
+    entry = stage(result, STAGE)
+    assert code == 1 and entry["status"] == "failed"
+    assert entry["detail"] == f"{BEGIN} over MCP as reporter: 429 RATE_LIMITED"
+    assert waits == [1.0] * int(Transport.DEFAULT_RATELIMIT_MAX_WAIT_S)
+    posts = [post for post in server.posts if post["stage"] == STAGE][1:]
+    assert len(posts) == len(waits) + 1
+    assert all(post["envelope"] == posts[0]["envelope"] for post in posts)
+
+
 async def test_a_rate_limit_that_outlasts_the_waits_fails_the_mcp_stage_with_the_refusal(
     kf: ModuleType, server: ScriptedLoom, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

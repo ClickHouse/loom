@@ -182,14 +182,15 @@ class Session:
 
     async def tool(self, op: str, name: str, arguments: dict[str, Any]) -> Any:
         """One call of the tool `name` for `op`, recorded in the result's `reach` as it
-        ended. A call the rate limiter refused is sent again after its wait
-        (`rate_wait`). The session keeps the text of its result until the next call."""
+        ended. A call whose result is the rate limiter's refusal is sent again after its
+        wait (`rate_wait`). A 429 of the request itself is the call's answer: the SDK
+        has waited it out. The session keeps the text of its result until the next call."""
         params = {"name": name, "arguments": arguments}
         waited = 0.0
         while True:
             result = await self.request("tools/call", params)
             answer = tool_answer(self.run, result)
-            wait = rate_wait(answer, waited)
+            wait = rate_wait(answer, waited) if result.status == 200 else 0.0
             if not wait:
                 break
             self.run.say(f"{self.sent_as(op)}: rate limited, sent again after {wait:g} s")
