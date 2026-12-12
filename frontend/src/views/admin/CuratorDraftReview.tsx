@@ -205,7 +205,8 @@ function Part({ label, children }: { label: string; children: ReactNode }) {
  * While the report read is open or taken, a tick, on at first, offers to resolve it with the
  * accepted fact: Accept then passes the report's id and the version read to `onDecide`.
  * Neither decision is available from a press until `onDecide` has settled, nor after a
- * decision that was written, until the list is read again.
+ * decision that was written, until the list is read again. An acceptance that passed a report
+ * reads it again, so a draft the list still holds gets no tick for a report now resolved.
  */
 export function CuratorDraftPanel({
   entry,
@@ -278,7 +279,11 @@ export function CuratorDraftPanel({
     try {
       const withReport = decision === "promote" && resolve && waiting !== null;
       const written = await onDecide(decision, withReport ? { reportId, version: waiting } : undefined);
-      if (written && mounted.current) setDecided(entry);
+      if (written && mounted.current) {
+        setDecided(entry);
+        // The report may be resolved now: a draft still listed is reviewed beside it as it is.
+        if (withReport) setRetry((n) => n + 1);
+      }
     } finally {
       inFlight.current = false;
       if (mounted.current) setBusy(false);
@@ -436,8 +441,10 @@ export function useFactResolves(org: string, namespace: string) {
     if (!mounted.current) return;
     setHeld((now) => {
       if (now.scope !== scope) return now;
+      // A notice that changes keeps its place among the others.
+      if (next) return { scope, reports: { ...now.reports, [reportId]: next } };
       const { [reportId]: _, ...rest } = now.reports;
-      return { scope, reports: next ? { ...rest, [reportId]: next } : rest };
+      return { scope, reports: rest };
     });
   };
   const resolveWith = (reportId: string, version: number, key: string, agent: string) =>
@@ -461,7 +468,7 @@ export function useFactResolves(org: string, namespace: string) {
     }
   };
 
-  const tryAgain = async (reportId: string) => {
+  const tryAgain = async (reportId: string, pressed: Element) => {
     const report = reports[reportId];
     if (!report || trying.current.has(reportId)) return;
     trying.current.add(reportId);
@@ -479,6 +486,8 @@ export function useFactResolves(org: string, namespace: string) {
       outcome = unresolved(e);
     }
     trying.current.delete(reportId);
+    // The button pressed leaves with an outcome that offers no further try.
+    if (!(outcome.at === "open" && outcome.retry) && document.activeElement === pressed) focusViewHeading();
     put(reportId, { ...report, outcome, busy: false });
   };
 
@@ -518,7 +527,11 @@ export function useFactResolves(org: string, namespace: string) {
             <ReportLink reportId={reportId} />
             {outcome.at === "open" && outcome.retry && (
               <Unavailable reason={busy ? WRITING : null}>
-                <Button type="secondary" htmlType="button" onClick={() => void tryAgain(reportId)}>
+                <Button
+                  type="secondary"
+                  htmlType="button"
+                  onClick={(e: MouseEvent) => void tryAgain(reportId, e.currentTarget)}
+                >
                   Try again
                 </Button>
               </Unavailable>

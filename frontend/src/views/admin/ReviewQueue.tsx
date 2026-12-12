@@ -216,6 +216,10 @@ export function ReviewQueue() {
   // rewrites the address in place, which draws nothing: the count draws the page again.
   const term = useUrlParam("term");
   const [, setTermCleared] = useState(0);
+  // The resolve an acceptance sends for the report its draft answers, and the notices of
+  // the reports one did not close. Held here, so a notice outlives the Learnings tab, which
+  // its own link to the report leaves.
+  const resolves = useFactResolves(identity.org, identity.namespace);
   // The address carries the open tab (`?tab=`), so a link, a reload and Back reopen it.
   const [asked] = useState(readTab);
   const [tab, setTab] = useState<QueueTab>(asked ?? "conflicts");
@@ -475,6 +479,7 @@ export function ReviewQueue() {
             <LearningsPanel
               initialPending={seedsUsed.learnings ? null : probedLearnings}
               onSeedUsed={() => setSeedsUsed((u) => ({ ...u, learnings: true }))}
+              resolves={resolves}
             />
           </Tabs.Content>
         )}
@@ -1527,9 +1532,12 @@ function DefinitionDraftValue({ value }: { value: unknown }) {
 function LearningsPanel({
   initialPending,
   onSeedUsed,
+  resolves,
 }: {
   initialPending?: LearningEntry[] | null;
   onSeedUsed: () => void;
+  /** The page's resolves: `send` for an accepted draft's report, and the notices drawn here. */
+  resolves: ReturnType<typeof useFactResolves>;
 }) {
   const identity = useIdentity();
   const reviewReason = useOpReason("learnings.review", identity.namespace);
@@ -1553,9 +1561,6 @@ function LearningsPanel({
   const isPerson =
     whoami?.authenticated === false ? isSingleUser() : !!whoami?.subject && whoami.is_service_account === false;
   const personReason = isPerson ? null : DRAFT_NEEDS_PERSON;
-  // The resolve an acceptance sends for the report its draft answers, and the notices of
-  // the reports one did not close.
-  const resolves = useFactResolves(identity.org, identity.namespace);
   // A reload after a decision keeps the list on screen, marked busy; another namespace or
   // status is another list, so it starts from the skeleton.
   const [refreshing, setRefreshing] = useState(false);
