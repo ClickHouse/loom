@@ -231,7 +231,7 @@ class Store:
         write can be refused as contended by another's (503 `ADMISSION_CONTENDED`). It is
         then sent again (`past_admission_contention`): a set is idempotent, and a refused
         amend stored nothing, being one insert of both its rows. `post`, `ok` and
-        `refused` send a call once."""
+        `refused` do not send a contended call again."""
         r = await past_admission_contention(lambda: self.post(op, body))
         assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:400]}"
         return dict(r.json())

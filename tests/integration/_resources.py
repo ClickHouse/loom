@@ -12,8 +12,8 @@ registry rows a test wrote for a source worker, which the restore drills cannot 
 beside, and `worker_history_orgs` names the orgs that hold one. `past_rate_limit`
 sends a call again after a rate limit refuses it, the namespace's, the org's or the
 credential's, and `past_rate_limit_sync` does so for a blocking client.
-`past_admission_contention` sends a write again after the Postgres authority refuses it
-as contended. `as_person` runs an in-process handler call as a person's token.
+`past_admission_contention` sends a write again after a 503 `ADMISSION_CONTENDED`
+refuses it as contended. `as_person` runs an in-process handler call as a person's token.
 """
 
 from __future__ import annotations
@@ -69,14 +69,14 @@ def past_rate_limit_sync(send: Callable[[], httpx.Response]) -> httpx.Response:
 async def past_admission_contention(
     send: Callable[[], Awaitable[httpx.Response]],
 ) -> httpx.Response:
-    """The answer to `send()`. A write the Postgres authority refuses because a commit or
-    a policy change landed in its scope while it was checked (503 `ADMISSION_CONTENDED`)
-    waits the time the refusal names and is sent again, ten sends in all: for a test
-    about something other than the contention of its writes, on a write that is safe to
-    send again after that refusal. The status and the code decide, not the answer's
-    `retryable`, which is false on an op that is not idempotent. Any other answer,
-    another 5xx, another code under 503 and a tenth refusal included, is returned as it
-    came."""
+    """The answer to `send()`. A write refused because a commit or a policy change landed
+    in its scope while it was checked (503 `ADMISSION_CONTENDED`, under either storage
+    authority) waits the time the refusal names and is sent again, ten sends in all: for
+    a test about something other than the contention of its writes, on a write that is
+    safe to send again after that refusal. The status and the code decide, not the
+    answer's `retryable`, which is false on an op that is not idempotent. Any other
+    answer, another 5xx, another code under 503 and a tenth refusal included, is returned
+    as it came."""
     for _ in range(9):
         r = await send()
         try:
