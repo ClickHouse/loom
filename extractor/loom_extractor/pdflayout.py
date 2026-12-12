@@ -26,7 +26,9 @@ one table, its repeated header row read once.
 Positions are the page as shown: its `/Rotate` applied, y growing downward.
 A run's width comes from its font's widths (a font's `/Widths` or `/W` through
 its ToUnicode map, or the standard fonts' metrics); a font with none is read at
-half an em a character.
+half an em a character. Each run records whether it was drawn in the text
+render mode that neither fills nor strokes (`3 Tr`), the graphics state's, so
+`q`/`Q` and a form's own drawing restore it.
 
 Pure and I/O-free; bounded by the page's operators and the rules it draws.
 """
@@ -103,6 +105,9 @@ _PAGE_NUMBER = re.compile(
 _WORD = re.compile(r"\w+")
 # A lone surrogate, which a font's broken character map can give and no UTF-8 reader takes.
 _SURROGATE = re.compile("[\ud800-\udfff]")
+_INVISIBLE = 3  # the text render mode that neither fills nor strokes (PDF 32000-1, 9.3.6)
+_FORM = -1  # where a form XObject's own drawing starts among the saved render modes
+_SHOWS = {b"Tj", b"TJ", b"'", b'"'}  # the operators that show text
 
 
 # ---- fonts
@@ -275,6 +280,28 @@ class Span:
     # has decided (None until then).
     space: bool | None = None
     ocr: bool = False  # read from an image
+    invisible: bool = False  # drawn in render mode 3: neither filled nor stroked
+    # Where its middle lies in the page's own frame, for text read in another
+    # direction (its x and y are that direction's); None when they are the page's.
+    centre: tuple[float, float] | None = None
+
+    @property
+    def at(self) -> tuple[float, float]:
+        """Its middle on its baseline, in the page's own frame."""
+        return self.centre or ((self.x0 + self.x1) / 2, self.y)
+
+
+def _render_mode(value: Any) -> int:
+    """A `Tr` operand: a whole number 0 to 7, else 0 (fill)."""
+    ok = isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 7
+    return int(value) if ok else 0
+
+
+def _blank(operands: list[Any]) -> bool:
+    """Whether a text operator shows only spacing, as some writers draw invisibly
+    between visible words: that hides nothing."""
+    shows = operands[0] if operands and isinstance(operands[0], list) else operands[-1:]
+    return all(not v.strip() for v in shows if isinstance(v, (str, bytes)))
 
 
 def _mul(m: list[float], n: list[float]) -> list[float]:
@@ -332,8 +359,36 @@ def spans(
     raw: list[list[Any]] = []
     last: list[Any] = [None]  # the matrices of the call before
     pad: list[Any] = [None]  # spaces an operator showed before its next piece: (matrices, width)
+    mode = [0]  # the text render mode in force
+    saved: list[int] = []  # the modes `q` and a form saved, _FORM where a form's drawing starts
+    # For each operator that showed text since pypdf last handed text over, whether
+    # it drew invisibly (spaces aside). pypdf hands a line's text over in one piece
+    # across `Tr`, so a piece any of whose operators drew invisibly is invisible:
+    # hidden text never reads as visible.
+    shown: list[bool] = []
+
+    def before(op: bytes, operands: list[Any], cm: Any, tm: Any) -> None:
+        if op == b"q":
+            saved.append(mode[0])
+        elif op == b"Q" and saved and saved[-1] != _FORM:
+            mode[0] = saved.pop()
+        elif op == b"Do":  # a form draws in its own state, restored after it
+            saved.extend((mode[0], _FORM))
+        elif op == b"Tr" and operands:
+            mode[0] = _render_mode(operands[0])
+        elif op in _SHOWS:
+            shown.append(mode[0] == _INVISIBLE and not _blank(operands))
+
+    def after(op: bytes, operands: list[Any], cm: Any, tm: Any) -> None:
+        if op == b"Do":
+            while saved and saved.pop() != _FORM:
+                pass  # a `q` the form left open
+            if saved:
+                mode[0] = saved.pop()
 
     def visit(text: str, cm: list[float], tm: list[float], font: Any, size: float) -> None:
+        invisible = any(shown)
+        shown.clear()
         key = id(font)
         if key not in fonts:
             fonts[key] = _Widths(font)
@@ -351,15 +406,26 @@ def spans(
         last[0] = here
         if same and raw and raw[-1][5] == here:
             run = raw[-1]
-            if body.strip() and run[3] is fw and run[4].strip() == body.strip():
+            twice = run[3] is fw and run[4].strip() == body.strip() and run[6] == invisible
+            if body.strip() and twice:
                 # the same text, in the same font, at the same place again: drawn
                 # twice (a faked bold, a shadow), read once
                 if dropped is not None:
                     dropped.append(Span(0, 0, 0, fsize, fw.bold, fw.mono, body.strip()))
                 return
             adv = fw.of(body) / 1000 * fsize * sx
-            run[1] = (run[1][0] + ux * adv, run[1][1] + uy * adv)
-            run[4] += body
+            end = (run[1][0] + ux * adv, run[1][1] + uy * adv)
+            if run[6] == invisible:
+                run[1] = end
+                run[4] += body
+                return
+            # drawn in the other mode: a run of its own, from where the last one ends
+            lead = len(body) - len(body.lstrip())
+            skip = fw.of(body[:lead]) / 1000 * fsize * sx
+            origin = (run[1][0] + ux * skip, run[1][1] + uy * skip)
+            raw.append(
+                [origin, end, fsize * math.hypot(m[2], m[3]), fw, body[lead:], here, invisible]
+            )
             return
         if not body.strip():  # spaces open no run: they push the next piece of their operator on
             pad[0] = (
@@ -383,44 +449,70 @@ def spans(
                 fw,
                 body[lead:],
                 here,
+                invisible,
             ]
         )
 
-    page.extract_text(visitor_text=visit)
+    page.extract_text(
+        visitor_text=visit, visitor_operand_before=before, visitor_operand_after=after
+    )
     runs = []
-    for a, b, size, fw, text, _ in raw:
+    for a, b, size, fw, text, _, invisible in raw:
         stripped = text.rstrip()
         if not stripped:
             continue
         cut = fw.of(text[len(stripped) :]) / 1000 * size  # the trailing spaces' width
         length = math.hypot(b[0] - a[0], b[1] - a[1]) or 1.0
         end = (b[0] - (b[0] - a[0]) / length * cut, b[1] - (b[1] - a[1]) / length * cut)
-        runs.append((to(*a), to(*end), size, fw, stripped))
+        runs.append((to(*a), to(*end), size, fw, stripped, invisible))
 
     def direction(a: tuple[float, float], b: tuple[float, float]) -> int:
         return round(math.degrees(math.atan2(b[1] - a[1], b[0] - a[0])) / 90) % 4 * 90
 
     weight: Counter[int] = Counter()
-    for a, b, _, _, text in runs:
+    for a, b, _, _, text, _ in runs:
         weight[direction(a, b)] += len(text)
     angle = weight.most_common(1)[0][0] if weight else 0
     turn = _TURNS[angle](width, height)
     if angle in (90, 270):
         width, height = height, width
     out: list[Span] = []
-    others: dict[int, list[Span]] = defaultdict(list)  # text in another direction, by direction
-    for a, b, size, fw, text in runs:
+    # text in another direction, by direction and whether it is invisible
+    others: dict[tuple[int, bool], list[Span]] = defaultdict(list)
+    shown_size = _shown_size(width, height, angle)
+    for a, b, size, fw, text, invisible in runs:
         d = direction(a, b)
-        own = turn if d == angle else _TURNS[d](*_shown_size(width, height, angle))
+        own = turn if d == angle else _TURNS[d](*shown_size)
         (x0, y0), (x1, _) = own(*a), own(*b)
-        (out if d == angle else others[d]).append(Span(x0, x1, y0, size, fw.bold, fw.mono, text))
+        span = Span(x0, x1, y0, size, fw.bold, fw.mono, text, invisible=invisible)
+        if d == angle:
+            out.append(span)
+        else:
+            span.centre = turn((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+            others[d, invisible].append(span)
     # each other direction's runs as its lines, read in that direction
     other = [
-        Span(ln.x0, ln.x1, ln.y, ln.size, ln.bold, ln.mono, ln.text)
-        for d in sorted(others)
-        for ln in lines_of(others[d], dropped=dropped)
+        Span(
+            ln.x0,
+            ln.x1,
+            ln.y,
+            ln.size,
+            ln.bold,
+            ln.mono,
+            ln.text,
+            invisible=k[1],
+            centre=_middle(ln),
+        )
+        for k in sorted(others)
+        for ln in lines_of(others[k], dropped=dropped)
     ]
     return out, other, width, height, turn
+
+
+def _middle(line: Line) -> tuple[float, float]:
+    """The mean of a line's runs' middles in the page's own frame."""
+    xs, ys = zip(*(s.at for s in line.spans), strict=True)
+    return sum(xs) / len(xs), sum(ys) / len(ys)
 
 
 def _shown_size(width: float, height: float, angle: int) -> tuple[float, float]:
@@ -444,15 +536,47 @@ class _Rule:
 class Picture:
     """An image the page draws: its XObject (None for one drawn inline, which OCR
     does not read), the matrix it is drawn with (its unit square to user
-    space), and its box as shown and turned."""
+    space), its box as shown and turned, and its width and height in pixels
+    ((0, 0) when it does not say)."""
 
     image: Any
     ctm: list[float]
     box: tuple[float, float, float, float]
+    pixels: tuple[int, int] = (0, 0)
 
     @property
     def area(self) -> float:
         return (self.box[2] - self.box[0]) * (self.box[3] - self.box[1])
+
+    @property
+    def ppi(self) -> float:
+        """Its pixels per inch as drawn, the lower of its width's and its height's;
+        0 for one under a point on either side."""
+        wide, high = math.hypot(self.ctm[0], self.ctm[1]), math.hypot(self.ctm[2], self.ctm[3])
+        if wide < 1 or high < 1:
+            return 0.0
+        return min(self.pixels[0] / (wide / 72), self.pixels[1] / (high / 72))
+
+    def holds(self, span: Span) -> bool:
+        """Whether `span`'s middle lies inside it."""
+        x, y = span.at
+        x0, y0, x1, y1 = self.box
+        return x0 <= x <= x1 and y0 <= y <= y1
+
+
+def _dimension(d: Any, *keys: str) -> int:
+    """The first of `keys` an image's dictionary holds as a positive whole number;
+    else 0."""
+    for key in keys:
+        v = d.get(key)
+        if isinstance(v, int) and not isinstance(v, bool) and v > 0:
+            return int(v)
+    return 0
+
+
+def _pixels(d: Any) -> tuple[int, int]:
+    """An image's width and height in pixels, by its XObject's or its inline names."""
+    return _dimension(d, "/Width", "/W"), _dimension(d, "/Height", "/H")
 
 
 @dataclass
@@ -550,9 +674,8 @@ def drawing(page: pypdf.PageObject, reader: pypdf.PdfReader, turn: Turn) -> Draw
             elif op == b"INLINE IMAGE":  # its box, though OCR reads no inline image
                 corners = [to(*tp(u, v)) for u, v in ((0, 0), (1, 0), (1, 1), (0, 1))]
                 xs, ys = [c[0] for c in corners], [c[1] for c in corners]
-                largest_inline.append(
-                    Picture(None, list(ctm), (min(xs), min(ys), max(xs), max(ys)))
-                )
+                box = (min(xs), min(ys), max(xs), max(ys))
+                largest_inline.append(Picture(None, list(ctm), box, _pixels(operands["settings"])))
                 if len(largest_inline) > _MAX_INLINE:  # the smallest goes: only size matters
                     largest_inline.remove(min(largest_inline, key=lambda p: p.area))
             elif op == b"Do" and operands and resources is not None:
@@ -575,9 +698,8 @@ def drawing(page: pypdf.PageObject, reader: pypdf.PdfReader, turn: Turn) -> Draw
                         cut[0] = True
                     elif key not in collected:
                         collected.add(key)
-                        pictures.append(
-                            Picture(form, list(ctm), (min(xs), min(ys), max(xs), max(ys)))
-                        )
+                        box = (min(xs), min(ys), max(xs), max(ys))
+                        pictures.append(Picture(form, list(ctm), box, _pixels(form)))
                     continue
                 if form.get("/Subtype") != "/Form":
                     continue

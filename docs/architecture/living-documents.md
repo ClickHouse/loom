@@ -11,7 +11,9 @@ A knowledge document is written by people, agents, document sources, ingests and
 own workers, often at once. [Concurrent writes](#concurrent-writes) describes how those
 writes are kept in order, how a write stores only over the revision its writer read, and
 how each one says what it did. [Browsing documents](#browsing-documents) describes how a
-reader lists documents as folders and reads a range of a document's lines.
+reader lists documents as folders and reads a range of a document's lines. A document's
+original can also hide text from its reader; [hidden text](#hidden-text) describes how
+the extractor marks it.
 
 | Term     | Meaning                                                                                                                               |
 | -------- | ------------------------------------------------------------------------------------------------------------------------------------- |
@@ -333,6 +335,43 @@ paragraph separators. A range is cut from the whole text after one split, about 
 for 1 MiB of 60-character lines (4.4 ms with carriage returns to strip), and `revision`
 and `content_sha256` stay the whole document's.
 
+## Hidden text
+
+An original can carry text its reader never sees: a Word run set vanished, white text on a white page, an element
+styled `display:none`, PDF text drawn invisibly. The extracted text holds it like any other text, so it is a way to put
+instructions in front of an agent that no person who read the document saw. Only the extractor still knows the
+original's formatting, so detection happens there, and the artifact carries what it found.
+
+### Detection
+
+- **Marks on blocks.** The extractor lifts hidden text out of the block that holds it into a `paragraph` block of its
+  own, right after it, marked `attrs.hidden_text` with a `reason` and a `place`
+  ([contract](../reference/extractor-contract.md)). The block it came from keeps the text the file shows, and a block
+  of hidden text is never a heading, so hidden text never reaches the section path of the blocks after it. One block
+  per run of one reason keeps each passage whole: what is hidden and what is shown never share a block.
+- **Labels apart from hiding.** A PPTX hidden slide and an XLSX hidden sheet are labelled, not hidden text: their blocks
+  are read and marked with the boolean `attrs.hidden`, in the shape stored artifacts and other extractors write it.
+  `hidden_text` is a key of its own.
+- **Checked, per artifact.** `attrs.hidden_checked` says whether the parser checked the whole file: false when a DOCX's
+  styles cannot be read, an HTML page nests past what its styles are followed for, or a PDF page's drawing cannot be read
+  whole. An extractor that does not mark hidden text sets nothing, so its artifacts read as not checked. The capability
+  `hidden_text: true` says a service sets the flag on every DOCX, HTML and PDF artifact.
+- **Same bytes, same marks.** The rules read the file alone, with thresholds fixed in the extractor (contrast under
+  1.2:1, a size of 2 points or less, a scan at 50 pixels per inch or more): a setting would make the marks depend on the
+  deployment.
+- **Scans stay readable.** OCR's text layer is invisible PDF text over the page's image. Invisible text counts as a
+  scan's text layer only over an image of at least 50 pixels per inch under which any visible text holds under a tenth
+  of the invisible text's characters: a stamp or a page number added to a scan leaves it a scan, while the page's own
+  text over a blank image does not make the hidden text beside it readable.
+- **Unsure reads as hidden.** Where the reader keeps an HTML element open that a browser might close (an end tag that
+  matches nothing open, a table after an open `p`), text keeps the enclosing styles; past the depth followed, deeper
+  text keeps them too, and the artifact says it was not checked. PDF text pypdf hands over while an invisible operator
+  runs is hidden with it. Text the reader cannot judge (a colour over an unknown background or a shading pattern, text
+  in a DOCX text box) is not marked.
+
+The rules for each format are in [document extraction](document-extraction.md#hidden-text). Nothing judges what hidden
+text says, and no model reads it.
+
 ## Invariants
 
 - The engine imports only the code plane and `server.core`; the memory plane imports the
@@ -367,9 +406,12 @@ and `content_sha256` stay the whole document's.
 - `server/operations/applied_fields.py`: `APPLIED_FIELDS`, checked against the registry
   by `scripts/codegen/common.py::applied_fields`; `sdk/python/loom/_not_applied.py` and
   `sdk/typescript/src/not-applied.ts` raise on an answer that did not apply a field.
+- `extractor/loom_extractor/hidden.py`: `REASONS`, the thresholds, `Passages`; each format's
+  rules in its parser module.
 
 ## Related
 
-- [Memory architecture](memory-architecture.md), [code index architecture](code-index-architecture.md).
+- [Memory architecture](memory-architecture.md), [code index architecture](code-index-architecture.md),
+  [document extraction](document-extraction.md#hidden-text).
 - [Memories linked to code](../concepts/memory.md#memories-linked-to-code).
 - [Concurrent edits of knowledge documents](../features/knowledge.md#concurrent-edits), [storage authority](storage-authority.md#knowledge-documents).

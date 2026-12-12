@@ -295,6 +295,13 @@ Without it, the new pods stop at their preflight:
   no background loop runs (erasure recovery, retention, embeddings, code indexing) until
   an admin grants it.
 
+## The document extractor
+
+The extractor holds no state, and a server reads only the capabilities and artifact fields it knows. When a release
+adds an extractor capability, such as hidden-text detection (`hidden_text`), upgrade the Loom servers first and the
+extractor after them, so every server that reads what the extractor writes knows it. The Helm chart rolls both images
+in one upgrade: pin `extractor.image.tag` to the running version for the server rollout, then raise it.
+
 ## Upgrade procedure
 
 Upgrading to the first release after 1.4 does not roll: it is

@@ -147,9 +147,10 @@ def laid_out_pdf(
     792 high, and `/Rotate 90` on the pages `rotate` lists. `image` is an image
     XObject's dictionary entries and stream (`/Width 1 ... >>\nstream\n...`),
     drawn as /Im1, or a list of them, drawn as /Im1, /Im2 and on. `forms` are
-    form XObjects' content streams, drawn as /Fm1, /Fm2 and on. `chain` is form
-    content streams each holding the next in its own resources (/Ch1 holds /Ch2,
-    the last holds /Im1), as a real file nests them; the page holds /Ch1."""
+    form XObjects' content streams, drawn as /Fm1, /Fm2 and on, with the page's
+    fonts. `chain` is form content streams each holding the next in its own
+    resources (/Ch1 holds /Ch2, the last holds /Im1), as a real file nests them;
+    the page holds /Ch1."""
     objs: list[bytes] = []
 
     def add(body: bytes) -> int:
@@ -175,8 +176,8 @@ def laid_out_pdf(
         % (
             n,
             add(
-                b"<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Length %d >>\nstream\n%s\nendstream"
-                % (len(one), one)
+                b"<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /Font << %s >> >>"
+                b" /Length %d >>\nstream\n%s\nendstream" % (fonts, len(one), one)
             ),
         )
         for n, one in enumerate(forms, start=1)
@@ -256,9 +257,11 @@ def wp(text: str, style: str = "", extra: str = "") -> str:
     return f"<w:p>{ppr}<w:r><w:t>{text}</w:t></w:r></w:p>"
 
 
-def docx(body: str, *, footnotes: str = "") -> bytes:
-    """A DOCX whose document part holds `body`, with heading and title styles."""
-    styles = (
+def docx(body: str, *, footnotes: str = "", styles: str = "", background: str = "") -> bytes:
+    """A DOCX whose document part holds `body`, with heading and title styles and
+    `styles` (more style elements, the document defaults), on a page of
+    `background` colour when one is given."""
+    style_part = (
         f"<w:styles {WORD_NS}>"
         '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/></w:style>'
         '<w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/></w:style>'
@@ -267,11 +270,14 @@ def docx(body: str, *, footnotes: str = "") -> bytes:
         '<w:basedOn w:val="Chapter"/></w:style>'
         '<w:style w:type="paragraph" w:styleId="Chapter"><w:name w:val="Chapter"/>'
         '<w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>'
-        "</w:styles>"
+        f"{styles}</w:styles>"
     )
+    page = f'<w:background w:color="{background}"/>' if background else ""
     parts = {
-        "word/document.xml": f"<w:document {WORD_NS} {MC_NS}><w:body>{body}</w:body></w:document>",
-        "word/styles.xml": styles,
+        "word/document.xml": (
+            f"<w:document {WORD_NS} {MC_NS}>{page}<w:body>{body}</w:body></w:document>"
+        ),
+        "word/styles.xml": style_part,
     }
     if footnotes:
         parts["word/footnotes.xml"] = f"<w:footnotes {WORD_NS}>{footnotes}</w:footnotes>"

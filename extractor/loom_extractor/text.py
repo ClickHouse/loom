@@ -10,6 +10,17 @@ page (a heading, list, `pre`, table or a second paragraph in a cell) is the
 blocks its cells hold; script, style and other invisible elements are dropped.
 Plain text is paragraphs: a `#` line in a log is not a heading.
 
+HTML's hidden text is lifted out of its block into a paragraph block of its own
+right after it (`attrs.hidden_text`, its reason and its line): an element with a
+`hidden` attribute (not `until-found`), or an inline style of `display:none`,
+`visibility:hidden`, `font-size:0`, `opacity:0` or a text colour under 1.2:1
+against the nearest background its element or an ancestor sets inline (white
+when the page holds no stylesheet, else unknown, and then not judged). An element
+whose `role` is `tabpanel` keeps its own `hidden`, `display` and `visibility`
+from hiding it (an inactive tab). Styles follow the elements as HTML nests them,
+the end tags it lets a writer leave out included; where the nesting is unsure,
+text is read as hidden rather than shown.
+
 Pure and I/O-free.
 """
 
@@ -32,6 +43,17 @@ from loom_extractor.artifact import (
     Locator,
     on_python,
 )
+from loom_extractor.hidden import (
+    WHITE,
+    Passages,
+    Rgb,
+    css_color,
+    hex_rgb,
+    inline_style,
+    low_contrast,
+    mark,
+    number,
+)
 from loom_extractor.markdown import (
     LIST_ITEM,
     SETEXT_UNDERLINE,
@@ -46,7 +68,7 @@ from loom_extractor.markdown import (
 
 # Bumped whenever these parsers' output changes, including through the heading,
 # fence and title rules in `markdown`, so a changed artifact is a new one.
-PARSER_VERSION = "2"
+PARSER_VERSION = "3"  # HTML marks hidden text
 
 # A list item that may interrupt a paragraph (CommonMark): a bullet, or an ordered
 # item numbered 1, with text. A wrapped line that starts "2019. The" stays prose.
@@ -280,11 +302,18 @@ _CONTAINERS = {
 }
 
 
+def _lines(data: str, line: int) -> tuple[int, int]:
+    """The lines `data`'s text starts and ends on, `data` starting on `line`."""
+    lead = data[: len(data) - len(data.lstrip())].count("\n")
+    return line + lead, line + data.rstrip().count("\n")
+
+
 @dataclass
 class _Open:
     tag: str
     line: int
     parts: list[str] = field(default_factory=list)
+    passages: Passages = field(default_factory=Passages)  # its hidden text, lifted out
     first_line: int = 0  # the line its first text starts on
     last_line: int = 0  # the line its last text ends on
     containers: int = 0  # containers opened inside it and not closed yet
@@ -297,13 +326,16 @@ class _Open:
         """Its text, each run of spacing one space."""
         return " ".join("".join(self.parts).split())
 
-    def take(self, data: str, line: int) -> None:
-        """Append `data`, which starts on `line`."""
+    def take(self, data: str, line: int, hidden: str = "") -> None:
+        """Append `data`, which starts on `line`, to its text, or with a `hidden`
+        reason to its hidden passages."""
+        first, last = _lines(data, line)
+        if self.passages.add(data, hidden, first, last):
+            return
         self.parts.append(data)
         if data.strip():
-            lead = data[: len(data) - len(data.lstrip())].count("\n")
-            self.first_line = self.first_line or line + lead
-            self.last_line = line + data.rstrip().count("\n")
+            self.first_line = self.first_line or first
+            self.last_line = last
 
     def span(self) -> Locator:
         first = self.first_line or self.line
@@ -479,6 +511,169 @@ class _Table:
             self.text_target(line).take("\n", line)
 
 
+# Elements that hold no text, so push no style.
+_VOID = frozenset("area base br col embed hr img input link meta source track wbr".split())
+# The start tags that end an element HTML lets a writer leave open: for each, the
+# names it ends, and the names an open element of which, above that one, stops it.
+_ENDS_P = frozenset(
+    "address article aside blockquote details div dl fieldset figcaption figure footer form"
+    " h1 h2 h3 h4 h5 h6 header hgroup hr main menu nav ol p pre section table ul".split()
+)
+_GROUPS = frozenset({"thead", "tbody", "tfoot"})
+_IMPLIED: dict[str, tuple[frozenset[str], frozenset[str]]] = {
+    **dict.fromkeys(_ENDS_P, (frozenset({"p"}), frozenset({"table", "td", "th"}))),
+    "li": (frozenset({"li"}), frozenset({"ul", "ol"})),
+    **dict.fromkeys(("dd", "dt"), (frozenset({"dd", "dt"}), frozenset({"dl"}))),
+    **dict.fromkeys(("td", "th"), (frozenset({"td", "th"}), frozenset({"tr"}))),
+    "tr": (frozenset({"tr"}), frozenset({"table"})),
+    **dict.fromkeys(_GROUPS, (_GROUPS, frozenset({"table"}))),
+    "option": (frozenset({"option"}), frozenset()),
+}
+# What an end tag does not close across, as HTML parses: a table part's end tag stops
+# at a table, another block's at a table, a cell or a caption (its scope), and an
+# inline element's at any block (HTML's special elements), so a stray end tag never
+# ends a hidden element early.
+_TABLE_PARTS = frozenset({"table", "caption", "tr", "td", "th", *_GROUPS})
+_TABLE_SCOPE = frozenset({"html", "table", "template"})
+_SCOPE = frozenset({"applet", "caption", "html", "table", "td", "th", "marquee", "object"})
+_SPECIAL = (
+    _ENDS_P
+    | _TABLE_PARTS
+    | _SCOPE
+    | frozenset(
+        "body button center colgroup dd dir dt frameset iframe li listing noembed noframes"
+        " plaintext search select summary template textarea xmp".split()
+    )
+)
+# The attributes that can change whether an element's text shows.
+_STYLED = frozenset({"style", "hidden", "bgcolor", "color", "role"})
+MAX_STYLE_DEPTH = 1024  # not a setting: the open elements whose styles are followed
+_DEPTH_WARNING = "nested past 1024 elements: hidden text was not checked below that depth"
+_ZERO_SIZE = re.compile(r"[+-]?(?:0+\.?0*|\.0+)(?:[a-z]+|%)?")
+# A size that does not scale its parent's (so lifts a zero one); `em`, `%` and the
+# other relative sizes of a zero size are zero.
+_ABSOLUTE_SIZE = re.compile(
+    r"(?:\d+\.?\d*|\.\d+)(?:px|pt|pc|mm|cm|in|q|rem|vw|vh|vmin|vmax)"
+    r"|(?:xx?x?-)?(?:small|large)|medium"
+)
+_TOKEN = re.compile(r"[^\s(]+\([^)]*\)?|\S+")
+# A `background` or `background-image` that shows what is behind it.
+_NO_IMAGE = frozenset({"none", "transparent", "inherit", "initial", "unset"})
+_STYLE_TAG = re.compile(r"<style\b", re.I)
+_LINK_TAG = re.compile(r"<link\b", re.I)
+_STYLESHEET = re.compile(r"\bstylesheet\b", re.I)
+
+
+def _has_stylesheet(text: str) -> bool:
+    """Whether the page holds a stylesheet, a `<style>` element or a stylesheet
+    `<link>`, whose rules may set any element's colours. One pass: each link is
+    read to its own `>`."""
+    if _STYLE_TAG.search(text):
+        return True
+    at = 0
+    while (m := _LINK_TAG.search(text, at)) is not None:
+        end = text.find(">", m.end())
+        if _STYLESHEET.search(text, m.end(), end if end >= 0 else len(text)):
+            return True
+        if end < 0:
+            return False
+        at = end
+    return False
+
+
+def _color_of(value: str, legacy: bool) -> Rgb | str | None:
+    """A colour as `css_color` reads it; a legacy attribute (`bgcolor`, a font's
+    `color`) may also spell hex without its `#`."""
+    color = css_color(value)
+    return hex_rgb(value) if color is None and legacy else color
+
+
+@dataclass(frozen=True)
+class _Css:
+    """What the inline styles and attributes of an element and its ancestors say
+    about whether its text shows."""
+
+    absolute: str = ""  # hidden_attribute | display_none | opacity_zero, for the whole subtree
+    invisible: bool = False  # visibility:hidden in force (a child's visibility:visible lifts it)
+    zero_size: bool = False  # font-size:0 in force (a child's own absolute size lifts it)
+    color: Rgb | str | None = None  # the text colour, `transparent`, or None when unknown
+    background: Rgb | None = None  # the nearest known background; None when unknown
+
+    def reason(self) -> str:
+        """Why text under these styles is hidden, '' when it shows."""
+        if self.absolute:
+            return self.absolute
+        if self.invisible:
+            return "visibility_hidden"
+        if self.zero_size:
+            return "font_size_zero"
+        if self.color == "transparent" or (
+            isinstance(self.color, tuple)
+            and self.background is not None
+            and low_contrast(self.color, self.background)
+        ):
+            return "color_matches_background"
+        return ""
+
+    def child(self, tag: str, attrs: dict[str, str]) -> _Css:
+        """The styles of a child element `tag` with `attrs`, under these."""
+        style = inline_style(attrs.get("style", ""))
+        panel = "tabpanel" in attrs.get("role", "").lower().split()
+        own = ""
+        if "hidden" in attrs and attrs["hidden"].strip().lower() != "until-found" and not panel:
+            own = "hidden_attribute"
+        elif style.get("display") == "none" and not panel:
+            own = "display_none"
+        elif (opacity := number(style.get("opacity", "1"))) is not None and opacity <= 0:
+            own = "opacity_zero"
+        visibility = style.get("visibility")
+        invisible = self.invisible
+        if visibility in ("hidden", "collapse") and not panel:
+            invisible = True
+        elif visibility == "visible":
+            invisible = False
+        size = style.get("font-size")
+        zero_size = self.zero_size
+        if size is not None and _ZERO_SIZE.fullmatch(size):
+            zero_size = True
+        elif size is not None and _ABSOLUTE_SIZE.fullmatch(size):
+            zero_size = False
+        return _Css(
+            self.absolute or own,
+            invisible,
+            zero_size,
+            self._color(style, attrs.get("color") if tag == "font" else None),
+            self._background(style, attrs.get("bgcolor")),
+        )
+
+    def _color(self, style: dict[str, str], font: str | None) -> Rgb | str | None:
+        value, legacy = (style["color"], False) if "color" in style else (font, True)
+        if value is None:
+            return self.color
+        color = _color_of(value, legacy)
+        return self.color if color == "inherit" else color
+
+    def _background(self, style: dict[str, str], bgcolor: str | None) -> Rgb | None:
+        """The background-color, the first colour of `background`, or `bgcolor`. An
+        image, a gradient or a value not read (a `background` with no colour, any
+        `background-image`) leaves it unknown."""
+        shorthand = _TOKEN.findall(style.get("background", ""))
+        colour = next((t for t in shorthand if css_color(t) not in (None, "inherit")), None)
+        image = style.get("background-image", "none") not in _NO_IMAGE
+        if image or (colour is None and shorthand and " ".join(shorthand) not in _NO_IMAGE):
+            return None
+        for value in (style.get("background-color"), colour):
+            if value is not None:
+                return self._layer(css_color(value))
+        return self._layer(_color_of(bgcolor, True)) if bgcolor is not None else self.background
+
+    def _layer(self, color: Rgb | str | None) -> Rgb | None:
+        """A background colour over this one: transparent shows this one through."""
+        if color in ("transparent", "inherit"):
+            return self.background
+        return color if isinstance(color, tuple) else None
+
+
 class _HTMLBlocks(HTMLParser):
     """Block elements into blocks. A block closes at its own end tag, at the
     start of the next block, at the end of its container, or at the end of the
@@ -487,9 +682,15 @@ class _HTMLBlocks(HTMLParser):
     visible character outside hidden elements lands in a block; `seen` counts
     them for the coverage record."""
 
-    def __init__(self) -> None:
+    def __init__(self, stylesheet: bool) -> None:
         super().__init__(convert_charrefs=True)
         self.acc = Blocks()
+        # The open elements' styles, and what text outside any reads under: a white
+        # page unless a stylesheet may set its background.
+        self._styles: list[tuple[str, _Css]] = []
+        self._root = _Css(background=None if stylesheet else WHITE)
+        self._unpushed = 0  # elements opened past MAX_STYLE_DEPTH, so not followed
+        self.overflow = False  # whether any was: its hidden text was not checked
         # Hidden elements open, by tag: counts, not a stack, so nesting costs
         # nothing per tag (an end tag closes the latest of its kind).
         self._hidden: dict[str, int] = {}
@@ -506,7 +707,56 @@ class _HTMLBlocks(HTMLParser):
             text = self._loose.text()
             if text:
                 self.acc.add("paragraph", text, self._loose.span())
+            self._lift(self._loose)
             self._loose = None
+
+    def _lift(self, o: _Open) -> None:
+        """The hidden passages read in `o`, each a paragraph block after it."""
+        for p in o.passages.read():
+            loc = Locator(line_start=p.first, line_end=max(p.first, p.last))
+            self.acc.add("paragraph", p.text, loc, hidden_text=mark(p.reason, f"line {p.first}"))
+
+    def _css(self) -> _Css:
+        return self._styles[-1][1] if self._styles else self._root
+
+    def _push(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """A start tag: the elements it ends leave the stack, and it goes on with
+        its styles."""
+        if tag in _VOID:
+            return
+        if len(self._styles) >= MAX_STYLE_DEPTH:
+            self._unpushed += 1
+            self.overflow = True
+            return
+        implied = _IMPLIED.get(tag)
+        if implied is not None:
+            self._pop(*implied)
+        # the first of a repeated attribute, as HTML keeps it
+        named = {k: v or "" for k, v in reversed(attrs)}
+        css = self._css().child(tag, named) if named.keys() & _STYLED else self._css()
+        self._styles.append((tag, css))
+
+    def _pop(self, names: frozenset[str], stops: frozenset[str]) -> None:
+        """Close the nearest open element of `names`, and those inside it, unless an
+        open element of `stops` lies above it."""
+        for i in range(len(self._styles) - 1, -1, -1):
+            tag = self._styles[i][0]
+            if tag in names:
+                del self._styles[i:]
+                return
+            if tag in stops:
+                return
+
+    def _end(self, tag: str) -> None:
+        """An end tag closes its element as HTML would, or nothing. The page's own
+        end tags close nothing: text after them still sits in what is open."""
+        if tag in ("body", "html"):
+            return
+        if self._unpushed:
+            self._unpushed -= 1  # it ends an element opened past the depth followed
+            return
+        stops = _TABLE_SCOPE if tag in _TABLE_PARTS else _SCOPE if tag in _SPECIAL else _SPECIAL
+        self._pop(frozenset({tag}), stops)
 
     def close(self) -> None:
         """The end of the document closes whatever is still open."""
@@ -517,11 +767,19 @@ class _HTMLBlocks(HTMLParser):
 
     def _close_table(self) -> None:
         """The table as one block, a row per line and its cells joined by a pipe; its
-        captions and text in no cell are paragraphs before it, in order."""
+        captions and text in no cell are paragraphs before it, in order, and its
+        cells' hidden passages paragraphs after it."""
         t, self._table = self._table, None
         if t is None:
             return
         self._emit_runs(t, cells=False)
+        self._table_block(t)
+        for row in t.rows:
+            for cell in row:
+                self._lift(cell)
+
+    def _table_block(self, t: _Table) -> None:
+        """The table's visible cells as its one block."""
         cells = [c for row in t.rows for c in row if c.first_line]
         texts = [[c.text() for c in row] for row in t.rows]
         if not any(any(r) for r in texts):
@@ -572,6 +830,11 @@ class _HTMLBlocks(HTMLParser):
         o, self._open = self._open, None
         if o is None:
             return
+        self._add_open(o)
+        self._lift(o)
+
+    def _add_open(self, o: _Open) -> None:
+        """A closed block's visible text as its block."""
         raw = "".join(o.parts)
         loc = o.span()
         if o.tag == "pre":
@@ -609,6 +872,7 @@ class _HTMLBlocks(HTMLParser):
             return
         if self._hidden:
             return
+        self._push(tag, attrs)
         if self._table is not None and self._table_start(self._table, tag, attrs):
             return
         if tag == "table":
@@ -701,6 +965,7 @@ class _HTMLBlocks(HTMLParser):
             return
         if self._hidden:
             return
+        self._end(tag)
         if self._table is not None:
             self._table_end(self._table, tag)
             return
@@ -728,27 +993,30 @@ class _HTMLBlocks(HTMLParser):
             return
         self.seen += _visible(data)
         line = self.getpos()[0]
+        hidden = self._css().reason() if data.strip() else ""  # spacing alone hides nothing
         if self._table is not None:
             t = self._table
             # Spacing between cells or rows starts no run of text; within one it parts words.
             if data.strip() or t.cell is not None or t.caption is not None or t.loose is not None:
-                t.text_target(line).take(data, line)
+                t.text_target(line).take(data, line, hidden)
         elif self._open is not None:
-            self._open.take(data, line)
+            self._open.take(data, line, hidden)
         elif data.strip():
             if self._loose is None:
                 self._loose = _Open("", line)
-            self._loose.take(data, line)
+            self._loose.take(data, line, hidden)
 
 
 def _html(text: str) -> tuple[list[Block], Coverage, dict[str, object]]:
     """The page's blocks, their coverage, and its attrs (`title`, the text of its
-    `<title>`, which is no block: a page's name, not its body)."""
-    p = _HTMLBlocks()
+    `<title>`, which is no block: a page's name, not its body; `hidden_checked`,
+    false when it nests past the elements whose styles are followed)."""
+    p = _HTMLBlocks(stylesheet=_has_stylesheet(text))
     p.feed(text)
     p.close()
     title = " ".join(p.title.split())
     attrs: dict[str, object] = {"title": title} if title else {}
+    attrs["hidden_checked"] = not p.overflow
     # The visible characters the blocks hold, of those outside hidden elements: a
     # guard against a parser change that loses text, not a measure of loss within
     # a block.
@@ -790,5 +1058,6 @@ def extract_text(text: str, fmt: str) -> Artifact:
         parser_version=on_python(PARSER_VERSION) if fmt == "html" else PARSER_VERSION,
         blocks=tuple(blocks),
         coverage=coverage,
+        warnings=() if attrs.get("hidden_checked", True) else (_DEPTH_WARNING,),
         attrs=attrs,
     )

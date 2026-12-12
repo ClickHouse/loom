@@ -4676,6 +4676,18 @@ full stop covers it.
      rollback the guards are ignored again; nothing is stored that N-1 cannot read.
      `scripts/gates/mixed_version.py` checks both builds' answers.
 
+239. **Hidden-text marks from the extractor** (no migration): the reference extractor
+     declares `hidden_text` in its capabilities, lifts the text a DOCX, HTML or PDF
+     hides into blocks marked `attrs.hidden_text`, says in `attrs.hidden_checked`
+     whether it checked the file, and marks a hidden sheet's row blocks `attrs.hidden`.
+     The contract version stays 1: N-1 drops the capability key and every server build
+     reads the marked blocks as the text blocks they are, so N-1 and N store an
+     artifact of either extractor alike. An older or third-party extractor sets none of
+     them, so its artifacts are not checked. The extractor is upgraded after the
+     servers ([upgrades](../operations/upgrades.md#the-document-extractor)).
+     `tests/unit/test_hidden_reasons_contract.py` checks the capability and the reasons;
+     the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

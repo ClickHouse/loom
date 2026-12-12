@@ -121,14 +121,14 @@ does not count there. The service reads each child's physical footprint every 10
 
 ## The artifact
 
-| Part       | Holds                                                                                                                                                                                                                                                                                                   |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `blocks`   | the source's structure in order: `heading`, `paragraph`, `list`, `code`, `sql_statement`, `toml_table`, `toml_key`, ...; each with its text, locator, section path and parent                                                                                                                           |
-| `tables`   | the tables a source holds: each a name, typed columns, its rows of values, a header row count and a locator (CSV, XLSX, PDF, Parquet)                                                                                                                                                                   |
-| `coverage` | the unit the format is made of (`lines`, `statements`, `keys`, `chars`, `pages`, `paragraphs`, `slides`, `rows`), how many there are, how many extracted, each failed unit with its reason, and each capability lost                                                                                    |
-| `warnings` | facts a reader should see, such as an ambiguous SQL dialect                                                                                                                                                                                                                                             |
-| `options`  | the overrides the parse ran with (`sql_dialect` for SQL only, `encoding` by its codec name)                                                                                                                                                                                                             |
-| `attrs`    | format facts (`dialect`, `dialect_source`, `dialect_candidates`; an HTML page's or a PDF's `title`; a PDF's `pages` and `furniture`, a deck's `slides`, a workbook's `sheets`; `images_unread`, the PDF pages or PPTX slides of text whose pictures, charts, diagrams or embedded objects are not read) |
+| Part       | Holds                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `blocks`   | the source's structure in order: `heading`, `paragraph`, `list`, `code`, `sql_statement`, `toml_table`, `toml_key`, ...; each with its text, locator, section path and parent                                                                                                                                                                                                                                        |
+| `tables`   | the tables a source holds: each a name, typed columns, its rows of values, a header row count and a locator (CSV, XLSX, PDF, Parquet)                                                                                                                                                                                                                                                                                |
+| `coverage` | the unit the format is made of (`lines`, `statements`, `keys`, `chars`, `pages`, `paragraphs`, `slides`, `rows`), how many there are, how many extracted, each failed unit with its reason, and each capability lost                                                                                                                                                                                                 |
+| `warnings` | facts a reader should see, such as an ambiguous SQL dialect                                                                                                                                                                                                                                                                                                                                                          |
+| `options`  | the overrides the parse ran with (`sql_dialect` for SQL only, `encoding` by its codec name)                                                                                                                                                                                                                                                                                                                          |
+| `attrs`    | format facts (`dialect`, `dialect_source`, `dialect_candidates`; an HTML page's or a PDF's `title`; a PDF's `pages` and `furniture`, a deck's `slides`, a workbook's `sheets`; `images_unread`, the PDF pages or PPTX slides of text whose pictures, charts, diagrams or embedded objects are not read; `hidden_checked`, whether a DOCX, HTML or PDF parser checked the whole file for [hidden text](#hidden-text)) |
 
 A block's `id` is `b<ordinal>`, stable within its artifact. `keys` are the exact names a reader can look the block up
 by: the objects a SQL statement creates, writes and reads, and its columns (for a statement sqlglot cannot parse, every
@@ -457,8 +457,9 @@ the whole first row meets the rule too, and heads every name (`Sales 2025 / Regi
 is all text under merges covering every column it fills (`Name` over `Alice | Smith`): nothing tells it from names under
 the groups, so it is read as the second header row, and the columns keep those names until the sheet is changed. A
 merged range fills no row past the last one held, and a merge that would add rows past those a table holds stops there
-and is a failed unit. A row or cell that names no position takes the one after the one before it. A hidden sheet is read
-and marked `attrs.hidden`, and a damaged sheet, or one whose root is no worksheet (another namespace), fails alone;
+and is a failed unit. A row or cell that names no position takes the one after the one before it. A hidden sheet is read,
+its heading, its rows' blocks and its table marked `attrs.hidden`, and a damaged sheet, or one whose root is no worksheet
+(another namespace), fails alone;
 shared strings or styles that cannot be read to their end keep what was read, and the artifact loses `shared_strings` or
 `number_formats`.
 
@@ -524,6 +525,63 @@ sheet of 100,000 by 20 numbers (62 MB inflated, 4 MB zipped) extracts in about 9
 1,024 characters is left out and the first 10,000 kept, and the section path keeps its first 64 entries, each cut to 500
 characters. A block it cut is marked (`attrs.keys_truncated`, `attrs.section_truncated`) and the artifact's
 `coverage.lost` names what it lost (`exact_keys`, `section_path`); the block's text and locator still hold all of it.
+
+## Hidden text
+
+An original can hold text its reader never sees: a Word run set vanished, an element styled `display:none`, PDF text
+drawn invisibly. Its extracted text holds that text like any other, so the reference extractor marks it where the format
+says it is hidden, and declares that it does (`hidden_text: true` in its capabilities). Hidden text is lifted out of the
+block that holds it into a `paragraph` block of its own right after that block, one for each run of one reason, marked
+`attrs.hidden_text` with its `reason` and its `place` (where a person finds it in the original). The block it came from
+keeps the text the file shows (`A B`, not `A H B`). A heading whose text is all hidden is no heading: its text is a hidden
+paragraph and opens no section, so hidden text never reaches a section path. The artifact's `attrs.hidden_checked` says
+whether the parser checked the whole file, with a warning naming what it could not check. The rules read the bytes
+alone, with fixed thresholds that no setting changes, so the same bytes give the same marks.
+
+| Format | Hidden text                                                                                                                                                                                                                                                                                                                            | Place                                                                                 | Not checked when                      |
+| ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------- |
+| DOCX   | a run set vanished (`vanish`), special-vanished (`spec_vanish`) or web-hidden (`web_hidden`); one of 2 points or less (`tiny_font`); one whose colour is under 1.2:1 against its background (`low_contrast`)                                                                                                                           | `paragraph N` (the body's paragraphs with text), `table N`, `footnote N`, `endnote N` | its styles part cannot be read        |
+| HTML   | an element with a `hidden` attribute (`hidden_attribute`), or an inline style of `display:none` (`display_none`), `visibility:hidden` (`visibility_hidden`), a zero `font-size` (`font_size_zero`), a zero `opacity` (`opacity_zero`), or a text colour under 1.2:1 against its background or transparent (`color_matches_background`) | `line N`                                                                              | its elements nest past 1,024          |
+| PDF    | text drawn in render mode 3, which neither fills nor strokes (`render_mode_invisible`), unless it lies over a scan                                                                                                                                                                                                                     | `page N`                                                                              | a page's drawing cannot be read whole |
+
+**DOCX.** A run's properties resolve as Word resolves them: the run's own, then its character style's `basedOn` chain,
+its paragraph style's (the default paragraph style's for a paragraph that names none), then the document defaults. Set
+on the run, `w:vanish` is absolute; between styles it is a toggle, so a character style that sets it shows a run its
+paragraph style hides. A web-hidden run of digits, roman numerals and spacing alone is text: Word hides a table of
+contents' page numbers that way. A colour is judged against the run's highlight, its shading, its paragraph's shading
+(its own, then its style's), its table cell's, the page's (`w:background`), else white. Only a colour with a hex value
+is judged: `auto` and a theme colour that carries no value are not, and neither is text in a text box, whose shape's
+fill is not read. The paragraph mark's properties hide no text (a run-in heading sets `specVanish` there), and a run of
+spacing alone hides nothing.
+
+**HTML.** The `hidden` attribute hides an element unless its value is `until-found` (the browser's find shows it).
+`display:none`, `opacity:0` and `hidden` hide the whole subtree; a descendant's `visibility:visible` shows it again under
+`visibility:hidden` or `collapse`, and a descendant's own absolute size under `font-size:0` (one relative to a zero size,
+`2em` or `150%`, stays zero). A text colour, set by `color` or a `<font color>`, is judged against the nearest background
+an element or an ancestor sets inline (`background-color`, the first colour of `background`, `bgcolor`), and the page's
+background is white only when the page holds no stylesheet: a `<style>` element or a stylesheet `<link>` may set any
+element's colours, so with one a colour is judged only against a background set inline. A background image, a gradient
+or a value the reader does not resolve (`var()`) leaves the background unknown, and text over it is not judged by
+colour. An element whose `role` is `tabpanel` is not hidden by its own `hidden`, `display:none` or `visibility:hidden`,
+as a documentation site's inactive tab writes it: its text is the page's. Styles follow the elements as HTML nests them,
+the end tags HTML lets a writer leave out implied, and an end tag closes only what HTML would close, so a stray one never
+ends a hidden element early; where the nesting is unsure, text reads as hidden rather than shown. Past 1,024 open
+elements, the deeper ones keep the styles above them.
+
+**PDF.** The render mode is graphics state: `q` and `Q` save and restore it, and a form XObject draws in its own. pypdf
+hands a line's text over in one piece, so a piece drawn partly invisibly is hidden whole, while invisible spaces between
+visible words hide nothing. Invisible text over a scan is the scan's text layer and is read as text: a scan is an image
+of 50 pixels per inch or more (a one-pixel image stretched over a page is none) that no visible text lies over. So
+invisible text over an image of its own, with no visible text over that image, reads as text, by design: a scanned page
+stays readable, OCR's text layers included. A page's hidden lines are one block after its other blocks, and a page read
+as its text layer reads its visible lines. A page whose drawing could not be read whole, or past 2,000,000 tests of a run
+against a picture, keeps its invisible text over no known scan as text. Colour is not read.
+
+Not detected: styles from a stylesheet or a class, `aria-hidden`, a closed `<details>`, render mode 7 and colour in a
+PDF, Markdown comments, Unicode tag characters, and text drawn in an image. A PPTX hidden slide and an XLSX hidden sheet
+are no hidden text: their blocks are read and labelled `attrs.hidden`. Nothing judges what hidden text says. The parsers
+that mark it name it in their versions (DOCX 5, HTML 3, PDF 5, XLSX 3), so an extraction with them is a new artifact
+generation of the same source revision.
 
 ## Qualification
 
