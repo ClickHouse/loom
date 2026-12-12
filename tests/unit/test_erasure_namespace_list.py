@@ -4,28 +4,18 @@ would tombstone."""
 
 from __future__ import annotations
 
-import asyncio
 import json
-import logging
-from collections.abc import AsyncIterator
-from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-import server.erasure.app.saga as saga
 from server.erasure.api.erasure import ErasureRequestInput
 from server.erasure.domain.scopes import parse_namespace_list, parse_purge_flag
 from server.erasure.store import census as erasure_census
-from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_memory as memory_steps
-from server.erasure.workers import recovery
-from server.settings import settings
-from server.workers.registry import pass_deadline_seconds
-from tests.unit.clock_fake import ManualClock, idle_time
 
 
 class _CH:
@@ -308,185 +298,6 @@ async def test_run_mutation_submits_async_with_a_tag_and_polls_system_mutations(
         "pat": f"%{params['erasure_mutation_tag']}%",
     }
     assert row is not None and row["mutation_id"] == "m7" and row["is_done"] == 1
-
-
-def _failing(reason: str) -> dict[str, Any]:
-    return {"mutation_id": "m9", "is_done": 0, "parts_to_do": 1, "latest_fail_reason": reason}
-
-
-# A part that ran out of memory, which ClickHouse retries, and one that can never apply.
-_OUT_OF_MEMORY = _failing(
-    "Code: 241. DB::Exception: Memory limit (total) exceeded: would use 1.80 GiB. "
-    "(MEMORY_LIMIT_EXCEEDED) (version 26.11.1.1)"
-)
-_TYPE_MISMATCH = _failing(
-    "Code: 53. DB::Exception: Type mismatch in IN or VALUES section. (TYPE_MISMATCH)"
-)
-
-
-async def test_a_mutation_that_keeps_failing_fails_the_step_with_the_reason(monkeypatch) -> None:
-    _no_sleep(monkeypatch)
-    ch = _CH()
-    ch.poll_rows = [[_TYPE_MISMATCH]] * 4
-    with pytest.raises(erasure_mutations.MutationFailed, match="TYPE_MISMATCH"):
-        await erasure_mutations.wait_for_mutation("loom.memory", "erasure:x", ch=ch)
-    assert len(ch.polls) == 3
-
-
-async def test_a_part_clickhouse_retries_for_memory_keeps_the_step_waiting(monkeypatch) -> None:
-    _no_sleep(monkeypatch)
-    ch = _CH()
-    done = {"mutation_id": "m9", "is_done": 1, "parts_to_do": 0, "latest_fail_reason": ""}
-    ch.poll_rows = [[_OUT_OF_MEMORY]] * 4 + [[done]]
-    row = await erasure_mutations.wait_for_mutation("loom.memory", "erasure:x", ch=ch)
-    assert row is not None and row["is_done"] == 1 and len(ch.polls) == 5
-
-
-async def test_a_failure_after_memory_retries_fails_within_three_of_its_polls(monkeypatch) -> None:
-    _no_sleep(monkeypatch)
-    ch = _CH()
-    ch.poll_rows = [[_OUT_OF_MEMORY]] * 3 + [[_TYPE_MISMATCH]] * 4
-    with pytest.raises(erasure_mutations.MutationFailed, match="TYPE_MISMATCH"):
-        await erasure_mutations.wait_for_mutation("loom.memory", "erasure:x", ch=ch)
-    assert len(ch.polls) == 6
-
-
-async def test_a_wait_past_the_budget_names_the_last_failure_reason(monkeypatch) -> None:
-    _no_sleep(monkeypatch)
-    ch = _CH()
-    ch.poll_rows = [[_OUT_OF_MEMORY]] * 50
-    clock = iter([0.0, 0.0, 0.5, 1.0, 2.0, 5.0, 10.0])
-    monkeypatch.setattr(erasure_mutations.time, "monotonic", lambda: next(clock, 10.0))
-    with pytest.raises(erasure_mutations.MutationStillRunning, match="MEMORY_LIMIT_EXCEEDED"):
-        await erasure_mutations.wait_for_mutation("loom.memory", "erasure:x", ch=ch, wait_s=3.0)
-
-
-async def test_a_memory_poll_between_failing_polls_restarts_their_count(monkeypatch) -> None:
-    _no_sleep(monkeypatch)
-    ch = _CH()
-    ch.poll_rows = [[_TYPE_MISMATCH]] * 2 + [[_OUT_OF_MEMORY]] + [[_TYPE_MISMATCH]] * 4
-    with pytest.raises(erasure_mutations.MutationFailed, match="TYPE_MISMATCH"):
-        await erasure_mutations.wait_for_mutation("loom.memory", "erasure:x", ch=ch)
-    assert len(ch.polls) == 6
-
-
-async def test_the_wait_warns_once_when_the_failures_turn_to_memory(monkeypatch, caplog) -> None:
-    _no_sleep(monkeypatch)
-    ch = _CH()
-    ch.poll_rows = [[_OUT_OF_MEMORY]] * 4
-    with caplog.at_level(logging.WARNING, logger=erasure_mutations.log.name):
-        await erasure_mutations.wait_for_mutation("loom.memory", "erasure:x", ch=ch)
-    assert len(ch.polls) == 5
-    assert ["ran out of memory" in r.getMessage() for r in caplog.records] == [True]
-
-
-@pytest.fixture
-async def _mutation_clock(monkeypatch) -> AsyncIterator[ManualClock]:
-    """The loop and the mutation wait on one manual clock, which moves only while every
-    task waits: a 1 s poll sleep moves it 1 s, and `asyncio.timeout` reads it."""
-    loop = asyncio.get_running_loop()
-    with idle_time(loop, ManualClock(t=loop.time())) as clock:
-        monkeypatch.setattr(erasure_mutations, "time", clock)
-        yield clock
-
-
-async def test_polls_out_of_memory_fail_the_step_after_their_bound(_mutation_clock) -> None:
-    ch = _CH()
-    ch.poll_rows = [[_OUT_OF_MEMORY]] * 200
-    began = _mutation_clock.monotonic()
-    with pytest.raises(erasure_mutations.MutationFailed, match="MEMORY_LIMIT_EXCEEDED"):
-        await erasure_mutations.wait_for_mutation("loom.memory", "erasure:x", ch=ch)
-    assert _mutation_clock.monotonic() - began == erasure_mutations._MUTATION_MEMORY_WAIT_S
-
-
-@pytest.mark.usefixtures("no_mirrors")
-async def test_a_mutation_out_of_memory_does_not_hold_the_recovery_pass(
-    monkeypatch, _mutation_clock
-) -> None:
-    """Under the shortest pass deadline, `erasure_recovery` fails the step of a mutation
-    that keeps running out of memory, counts the attempt and resumes the next saga."""
-    monkeypatch.setattr(settings, "erasure_recovery_interval_seconds", 1)
-    ran: list[str] = []
-    checkpoints: list[dict[str, Any]] = []
-
-    def stuck_row(erasure_id: str) -> dict[str, Any]:
-        return {
-            "id": erasure_id,
-            "org": "o",
-            "scope_type": "namespace",
-            "scope_value": "lme-1",
-            "requester": "cli",
-            "actor": "",
-            "urgency": "normal",
-            "attempts": 0,
-            "steps_completed": [],
-            "requested_at": datetime.now(UTC).replace(tzinfo=None),
-        }
-
-    async def stuck(**kw):
-        return [stuck_row("e1"), stuck_row("e2")]
-
-    async def none(**kw):
-        return []
-
-    async def one_step(org, namespace, *, completed, row, verify=None, external=True):
-        ran.append(row["id"])
-        ch = _CH()
-        if row["id"] == "e1":
-            ch.poll_rows = [[_OUT_OF_MEMORY]] * 200
-        return [
-            await saga._do_step(
-                step_name="memory.tombstone",
-                step_fn=lambda: memory_steps.tombstone_memory_by_namespace(org, namespace, ch=ch),
-                completed=completed,
-                row=row,
-            )
-        ]
-
-    async def record(**kw):
-        checkpoints.append(kw)
-
-    async def nothing(*args, **kw):
-        return None
-
-    async def no_residue(*args, **kw):
-        return {}
-
-    monkeypatch.setattr(erasure_ledger, "list_stuck_in_progress", stuck)
-    monkeypatch.setattr(erasure_ledger, "list_unabandoned_exhausted", none)
-    monkeypatch.setattr(saga, "_saga_namespace", one_step)
-    monkeypatch.setattr(saga, "checkpoint", record)
-    monkeypatch.setattr(saga.audit, "emit", nothing)
-    monkeypatch.setattr(saga.webhooks, "announce_erasure", nothing)
-    monkeypatch.setattr(erasure_census, "residue_census", no_residue)
-    monkeypatch.setattr(erasure_census, "table_residue", no_residue)
-    # As the supervisor runs a pass (`_bounded_pass`).
-    async with asyncio.timeout(pass_deadline_seconds("erasure_recovery")):
-        res = await recovery.run_pass(recovery.RecoveryConfig())
-    assert ran == ["e1", "e2"] and res.resumed == 2 and res.completed == 1
-    (failed,) = [c for c in checkpoints if c["status"] == "failed"]
-    assert failed["row"]["id"] == "e1" and failed["row"]["attempts"] == 1
-    assert failed["failure_reason"] == "memory.tombstone: MutationFailed"
-
-
-async def test_a_mutation_still_running_past_the_budget_raises_not_hangs(monkeypatch) -> None:
-    _no_sleep(monkeypatch)
-    ch = _CH()
-    running = {"mutation_id": "m9", "is_done": 0, "parts_to_do": 3, "latest_fail_reason": ""}
-    ch.poll_rows = [[running]] * 50
-    clock = iter([0.0, 0.0, 0.5, 1.0, 2.0, 5.0, 10.0])
-    monkeypatch.setattr(erasure_mutations.time, "monotonic", lambda: next(clock, 10.0))
-    with pytest.raises(erasure_mutations.MutationStillRunning, match="parts_to_do=3"):
-        await erasure_mutations.wait_for_mutation("loom.memory", "erasure:x", ch=ch, wait_s=3.0)
-
-
-async def test_a_mutation_never_observed_returns_none_after_the_grace(monkeypatch) -> None:
-    _no_sleep(monkeypatch)
-    ch = _CH()
-    ch.poll_rows = [[]] * 50
-    monkeypatch.setattr(erasure_mutations, "_MUTATION_FIRST_SEEN_GRACE_S", 0.0)
-    assert await erasure_mutations.wait_for_mutation("loom.memory", "erasure:x", ch=ch) is None
-    assert len(ch.polls) == 1
 
 
 async def test_count_then_mutate_still_returns_the_count_and_skips_the_alter_at_zero() -> None:

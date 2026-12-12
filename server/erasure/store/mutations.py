@@ -55,8 +55,9 @@ _MUTATION_FIRST_SEEN_GRACE_S = 15.0
 _MUTATION_FAIL_POLLS = 3
 # A part that ran out of memory is one ClickHouse retries once the server has room, so a
 # poll that reports it does not count toward `_MUTATION_FAIL_POLLS`. Polls that report
-# it this long in a row fail the step, under the 60 s floor of a worker's pass deadline:
-# `erasure_recovery` counts the attempt and resumes the next saga in the same pass.
+# any failure this long in a row fail the step. That is under the 60 s floor of a
+# worker's pass deadline, so `erasure_recovery` counts the attempt and resumes the next
+# saga in the same pass.
 # not a setting: past the recovery pass deadline, one such mutation stalls every resume
 _MUTATION_MEMORY_WAIT_S = 45.0
 
@@ -370,9 +371,10 @@ async def wait_for_mutation(
     budget = float(settings.erasure_mutation_wait_s if wait_s is None else wait_s)
     started = time.monotonic()
     seen = False
+    # The polls in a row that report a failure: when the first came, and how many of them
+    # named a reason other than running out of memory.
+    failing_since: float | None = None
     failing = 0
-    # When the polls began to report that the mutation ran out of memory; None while not.
-    out_of_memory_since: float | None = None
     last_reason = ""
     while True:
         rows = await ch.query_all(
@@ -396,30 +398,32 @@ async def wait_for_mutation(
             if int(row.get("is_done") or 0):
                 return cast("MutationRow", dict(row))
             reason = str(row.get("latest_fail_reason") or "")
-            out_of_memory = error_code(reason) == MEMORY_LIMIT_EXCEEDED_CODE
-            if not out_of_memory:
-                out_of_memory_since = None
-            elif out_of_memory_since is None:
-                out_of_memory_since = elapsed
-                # Logged when the failures turn to memory, not at every poll.
-                log.warning(
-                    "erasure: mutation %s on %s ran out of memory on a part; "
-                    "ClickHouse retries it and the step keeps waiting: %s",
-                    row.get("mutation_id"),
-                    table,
-                    reason,
-                )
-            elif elapsed - out_of_memory_since >= _MUTATION_MEMORY_WAIT_S:
-                raise MutationFailed(
-                    f"mutation {row.get('mutation_id')} on {table} ran out of memory for "
-                    f"{elapsed - out_of_memory_since:.0f}s: {reason}"
-                )
-            last_reason = reason or last_reason
-            failing = failing + 1 if reason and not out_of_memory else 0
-            if failing >= _MUTATION_FAIL_POLLS:
-                raise MutationFailed(
-                    f"mutation {row.get('mutation_id')} on {table} keeps failing: {reason}"
-                )
+            if not reason:
+                failing_since = None
+                failing = 0
+            else:
+                last_reason = reason
+                if failing_since is None:
+                    failing_since = elapsed
+                    # Logged when the polls begin to report a failure, not at every poll.
+                    log.warning(
+                        "erasure: mutation %s on %s failed on a part; the step waits "
+                        "while ClickHouse retries it: %s",
+                        row.get("mutation_id"),
+                        table,
+                        reason,
+                    )
+                if error_code(reason) != MEMORY_LIMIT_EXCEEDED_CODE:
+                    failing += 1
+                if failing >= _MUTATION_FAIL_POLLS:
+                    raise MutationFailed(
+                        f"mutation {row.get('mutation_id')} on {table} keeps failing: {reason}"
+                    )
+                if elapsed - failing_since >= _MUTATION_MEMORY_WAIT_S:
+                    raise MutationFailed(
+                        f"mutation {row.get('mutation_id')} on {table} has failed for "
+                        f"{elapsed - failing_since:.0f}s: {reason}"
+                    )
         if elapsed >= budget:
             last_failure = f"; last failure: {last_reason}" if last_reason else ""
             raise MutationStillRunning(

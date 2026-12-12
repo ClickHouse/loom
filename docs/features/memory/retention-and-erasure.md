@@ -709,18 +709,18 @@ their census and the rows of the history of shared copies stamped before it
 
 ClickHouse retries a mutation that fails and keeps it queued. The step waiting on it
 fails with `MutationFailed` in the saga's `failure_reason` after three polls in a row
-report a failure, and the server log names the mutation and its reason. A part that ran
-out of memory (code 241, `MEMORY_LIMIT_EXCEEDED`) does not count toward the three:
-ClickHouse retries it once the server has room, so the step keeps waiting, and fails
-with `MutationFailed` only when its polls report that failure for 45 seconds in a row.
-That is under any `erasure_recovery` pass deadline, so the worker counts the attempt and
-goes on to the next saga. A step still waiting at `LOOM_ERASURE_MUTATION_WAIT_S` fails
-with `MutationStillRunning`, and the server log names the last failure reason. Each
-rerun of the saga finds a failing mutation still queued, waits on it and fails again.
-While one on `loom.memory_usage_events` is queued, every
-[credit retraction](../runs.md#taking-back-a-runs-credit) that is not a dry run answers
-`503 BACKEND_UNAVAILABLE`, in every namespace. This read names the mutation and its
-cause (`loom` is your `LOOM_CH_DATABASE`):
+report a failure, and the server log names the mutation and its reason. A poll that
+reports a part out of memory (code 241, `MEMORY_LIMIT_EXCEEDED`) is left out of the
+three: ClickHouse retries such a part once the server has room, so the step keeps
+waiting. Polls that report any failure for 45 seconds in a row fail the step with
+`MutationFailed` too. That is under any `erasure_recovery` pass deadline, so the worker
+counts the attempt and goes on to the next saga. A step still waiting at
+`LOOM_ERASURE_MUTATION_WAIT_S` fails with `MutationStillRunning`, and the server log
+names the last failure reason. Each rerun of the saga finds a failing mutation still
+queued, waits on it and fails again. While one on `loom.memory_usage_events` is queued,
+every [credit retraction](../runs.md#taking-back-a-runs-credit) that is not a dry run
+answers `503 BACKEND_UNAVAILABLE`, in every namespace. This read names the mutation and
+its cause (`loom` is your `LOOM_CH_DATABASE`):
 
 ```sql
 SELECT table, mutation_id, latest_fail_reason FROM system.mutations

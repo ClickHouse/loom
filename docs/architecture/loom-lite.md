@@ -213,8 +213,8 @@ above 1, naming the full server.
   admits the `loom_` custom settings that carry [statement ids](#one-code-path).
 - **Background pools.** The same file sets `background_pool_size` and
   `background_schedule_pool_size` to 16; chDB alone runs 2 of each. The first sizes the
-  merge pool, which rewrites every part of each table an erasure's mutations change, at
-  a ClickHouse server's 16 from 4 GiB of memory up. The second runs periodic tasks,
+  merge pool, which rewrites every part of each table an erasure's mutations change; a
+  ClickHouse server runs 16 from 4 GiB of memory up. The second runs periodic tasks,
   among them each table's task that hands its next merge or mutation to the merge pool.
   One mutation over 52 parts took 7-9 s with both pools at 2 and under 1 s at 16. More
   merge threads hold more parts in memory at once, so Lite needs a machine with at least
