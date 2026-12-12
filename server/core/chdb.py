@@ -52,9 +52,12 @@ MIN_CHDB_CORE = "26.11.2"
 # The system logs Loom reads (system.query_log, system.part_log), kept as long as the
 # server keeps them (deploy/clickhouse-config/system_logs.xml). chDB enables none
 # without a configuration file. `loom_` custom settings carry the statement id
-# (`QUERY_ID`).
+# (`QUERY_ID`). The merge and schedule pools are a server's from 4 GiB of memory up:
+# chDB runs 2 of each, and an erasure's mutations rewrite every part through them.
 _CONFIG = """<clickhouse>
     <custom_settings_prefixes>loom_</custom_settings_prefixes>
+    <background_pool_size>16</background_pool_size>
+    <background_schedule_pool_size>16</background_schedule_pool_size>
     <query_log>
         <database>system</database>
         <table>query_log</table>

@@ -211,6 +211,15 @@ above 1, naming the full server.
   memory unless `metadata/system.sql` exists, so a fresh directory gets that file with
   an `Atomic` engine, and the logs persist across restarts like a server's. It also
   admits the `loom_` custom settings that carry [statement ids](#one-code-path).
+- **Background pools.** The same file sets `background_pool_size` and
+  `background_schedule_pool_size` to 16, a ClickHouse server's pools from 4 GiB of
+  memory up; chDB alone runs 2 of each. An erasure's mutations rewrite every part of
+  each table they change through the merge pool: one mutation over 52 parts took 7-9 s
+  with 2 threads and under 1 s with 16. More threads hold more parts in memory at once,
+  so Lite needs a machine with at least 4 GiB, as a ClickHouse-only server does
+  ([ClickHouse requirements](../operations/deployment.md#clickhouse-requirements)).
+  `prepare` rewrites a `loom-lite.xml` that differs, so a directory made by an earlier
+  release takes the pools at its next start.
 - **Temporary files.** clickhouse-connect's chDB client writes each insert to a
   temporary file that the engine reads (`INSERT ... FROM INFILE`). They go in `tmp`
   under the directory (`0700`), which is the process's temporary directory, so what a

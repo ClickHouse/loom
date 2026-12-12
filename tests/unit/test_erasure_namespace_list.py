@@ -300,18 +300,55 @@ async def test_run_mutation_submits_async_with_a_tag_and_polls_system_mutations(
     assert row is not None and row["mutation_id"] == "m7" and row["is_done"] == 1
 
 
+def _failing(reason: str) -> dict[str, Any]:
+    return {"mutation_id": "m9", "is_done": 0, "parts_to_do": 1, "latest_fail_reason": reason}
+
+
+# A part that ran out of memory, which ClickHouse retries, and one that can never apply.
+_OUT_OF_MEMORY = _failing(
+    "Code: 241. DB::Exception: Memory limit (total) exceeded: would use 1.80 GiB. "
+    "(MEMORY_LIMIT_EXCEEDED) (version 26.11.1.1)"
+)
+_TYPE_MISMATCH = _failing(
+    "Code: 53. DB::Exception: Type mismatch in IN or VALUES section. (TYPE_MISMATCH)"
+)
+
+
 async def test_a_mutation_that_keeps_failing_fails_the_step_with_the_reason(monkeypatch) -> None:
     _no_sleep(monkeypatch)
     ch = _CH()
-    bad = {
-        "mutation_id": "m9",
-        "is_done": 0,
-        "parts_to_do": 1,
-        "latest_fail_reason": "Code: 241 MEMORY_LIMIT_EXCEEDED",
-    }
-    ch.poll_rows = [[bad], [bad], [bad], [bad]]
-    with pytest.raises(erasure_mutations.MutationFailed, match="MEMORY_LIMIT_EXCEEDED"):
+    ch.poll_rows = [[_TYPE_MISMATCH]] * 4
+    with pytest.raises(erasure_mutations.MutationFailed, match="TYPE_MISMATCH"):
         await erasure_mutations.wait_for_mutation("loom.memory", "erasure:x", ch=ch)
+    assert len(ch.polls) == 3
+
+
+async def test_a_part_clickhouse_retries_for_memory_keeps_the_step_waiting(monkeypatch) -> None:
+    _no_sleep(monkeypatch)
+    ch = _CH()
+    done = {"mutation_id": "m9", "is_done": 1, "parts_to_do": 0, "latest_fail_reason": ""}
+    ch.poll_rows = [[_OUT_OF_MEMORY]] * 4 + [[done]]
+    row = await erasure_mutations.wait_for_mutation("loom.memory", "erasure:x", ch=ch)
+    assert row is not None and row["is_done"] == 1 and len(ch.polls) == 5
+
+
+async def test_a_failure_after_memory_retries_fails_within_three_of_its_polls(monkeypatch) -> None:
+    _no_sleep(monkeypatch)
+    ch = _CH()
+    ch.poll_rows = [[_OUT_OF_MEMORY]] * 3 + [[_TYPE_MISMATCH]] * 4
+    with pytest.raises(erasure_mutations.MutationFailed, match="TYPE_MISMATCH"):
+        await erasure_mutations.wait_for_mutation("loom.memory", "erasure:x", ch=ch)
+    assert len(ch.polls) == 6
+
+
+async def test_a_wait_past_the_budget_names_the_last_failure_reason(monkeypatch) -> None:
+    _no_sleep(monkeypatch)
+    ch = _CH()
+    ch.poll_rows = [[_OUT_OF_MEMORY]] * 50
+    clock = iter([0.0, 0.0, 0.5, 1.0, 2.0, 5.0, 10.0])
+    monkeypatch.setattr(erasure_mutations.time, "monotonic", lambda: next(clock, 10.0))
+    with pytest.raises(erasure_mutations.MutationStillRunning, match="MEMORY_LIMIT_EXCEEDED"):
+        await erasure_mutations.wait_for_mutation("loom.memory", "erasure:x", ch=ch, wait_s=3.0)
 
 
 async def test_a_mutation_still_running_past_the_budget_raises_not_hangs(monkeypatch) -> None:

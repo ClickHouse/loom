@@ -402,6 +402,12 @@ user with SQL.
 | `Quantized` codec (26.8+) | codes-first vector search: a fresh install creates its vector columns coded when `LOOM_EMBEDDING_DIM` is a multiple of 8                                                                                                                                                   | with `enable_quantized_codec` on ([recommended settings](#recommended-clickhouse-settings)) | nothing to configure; an older server gets plain vectors and full-precision scans                                                                                                                       |
 | `aiEmbed` (26.7+)         | only `loom reembed --in-database`                                                                                                                                                                                                                                          | where the service version has it                                                            | needs a named collection (`named_collections.xml.template`)                                                                                                                                             |
 
+- **Memory.** A ClickHouse-only deployment needs at least 4 GiB of memory for
+  ClickHouse. A smaller server runs fewer merge threads (2 at 2 GiB, 3 at 3 GiB, 16 from
+  4 GiB), and an erasure's mutations rewrite every part of each table they change through
+  them, so below 4 GiB an erasure takes several times as long.
+  [Loom Lite](../architecture/loom-lite.md#the-engine-directory) sets its engine's pools
+  to a server's 16 and needs a machine with 4 GiB as well.
 - **Newer servers.** Features past the floor are probed where they are used: the
   `Quantized` codec, `aiEmbed`, lightweight `UPDATE` (Loom falls back to a mutation where
   it is off). Before 26.8 a vector read can leave wrong entries in the query condition

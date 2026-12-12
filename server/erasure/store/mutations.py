@@ -20,6 +20,7 @@ from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
 from typing import Any, cast
 
+from server.core.ch_errors import error_code
 from server.core.ch_names import split_table
 from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.repo_base import _CHClient, _default_client
@@ -52,6 +53,10 @@ _MUTATION_POLL_SLOW_AFTER_S = 30.0
 # arbiter, as it is for every other step.
 _MUTATION_FIRST_SEEN_GRACE_S = 15.0
 _MUTATION_FAIL_POLLS = 3
+# A part that ran out of memory is one ClickHouse retries and finishes once the server
+# has room, so a poll that reports it does not count toward `_MUTATION_FAIL_POLLS`:
+# the step waits for it up to its budget.
+_MEMORY_LIMIT_EXCEEDED = 241
 
 
 class MutationFailed(RuntimeError):
@@ -364,6 +369,7 @@ async def wait_for_mutation(
     started = time.monotonic()
     seen = False
     failing = 0
+    last_reason = ""
     while True:
         rows = await ch.query_all(
             _mutation_sql(pending_only=False), params=_mutation_params(table, tag)
@@ -386,15 +392,27 @@ async def wait_for_mutation(
             if int(row.get("is_done") or 0):
                 return cast("MutationRow", dict(row))
             reason = str(row.get("latest_fail_reason") or "")
-            failing = failing + 1 if reason else 0
+            retried = error_code(reason) == _MEMORY_LIMIT_EXCEEDED
+            # Logged when the failures turn to memory, not at every poll of an hour's wait.
+            if retried and error_code(last_reason) != _MEMORY_LIMIT_EXCEEDED:
+                log.warning(
+                    "erasure: mutation %s on %s ran out of memory on a part; "
+                    "ClickHouse retries it and the step keeps waiting: %s",
+                    row.get("mutation_id"),
+                    table,
+                    reason,
+                )
+            last_reason = reason or last_reason
+            failing = failing + 1 if reason and not retried else 0
             if failing >= _MUTATION_FAIL_POLLS:
                 raise MutationFailed(
                     f"mutation {row.get('mutation_id')} on {table} keeps failing: {reason}"
                 )
         if elapsed >= budget:
+            last_failure = f"; last failure: {last_reason}" if last_reason else ""
             raise MutationStillRunning(
                 f"mutation {tag} on {table} still running after {elapsed:.0f}s "
-                f"(parts_to_do={row.get('parts_to_do') if row else '?'})"
+                f"(parts_to_do={row.get('parts_to_do') if row else '?'}{last_failure})"
             )
         await asyncio.sleep(
             _MUTATION_POLL_S if elapsed < _MUTATION_POLL_SLOW_AFTER_S else _MUTATION_POLL_SLOW_S
