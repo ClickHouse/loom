@@ -10837,6 +10837,7 @@ type MemoryReindexOutput struct {
 	Mirrored              *bool              `json:"mirrored,omitempty"`
 	Degraded              *[]string          `json:"degraded,omitempty"`
 	Processed             int64              `json:"processed"`
+	LeftOut               *int64             `json:"left_out,omitempty"`
 	NextCursor            Optional[string]   `json:"next_cursor,omitempty"`
 	SkippedAlreadyCurrent int64              `json:"skipped_already_current"`
 	TargetModel           string             `json:"target_model"`

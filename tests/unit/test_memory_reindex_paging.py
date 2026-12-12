@@ -130,15 +130,28 @@ def test_a_text_the_provider_refuses_leaves_only_its_row_out(monkeypatch: Any) -
     rows[1] = {**rows[1], "content_excerpt": "refused " + rows[1]["content_excerpt"]}
     ch = _PagingCH(rows)
     out = _run_with(monkeypatch, ch, _RefusesOneText(), force=True, limit=3)
-    assert out.processed == 2 and sorted(_keys(ch)) == ["k0", "k2"]
+    assert out.processed == 2 and out.left_out == 1 and sorted(_keys(ch)) == ["k0", "k2"]
 
 
-def test_a_refused_key_fails_the_call(monkeypatch: Any) -> None:
+@pytest.mark.parametrize("kind", ["refused key", "outage", "timeout", "hold"])
+def test_a_failure_of_every_row_fails_the_call(monkeypatch: Any, kind: str) -> None:
+    """A refused key, a held call or a retryable failure fails the call, so the caller
+    runs the same cursor again instead of walking past rows nothing embedded."""
     import httpx
 
+    from server.llm import customer
     from tests.unit.test_code_embed_credentials import _status
     from tests.unit.test_memory_reindex_mirror import _run_with
 
-    rows = [{**r, "content_excerpt": "refused"} for r in _memories(2)]
-    with pytest.raises(httpx.HTTPStatusError):
-        _run_with(monkeypatch, _PagingCH(rows), _RefusesOneText(_status(401)), force=True)
+    error = {
+        "refused key": _status(401),
+        "outage": _status(503),
+        "timeout": httpx.ReadTimeout("slow"),
+        "hold": customer.ModelCallsDisabled("held"),
+    }[kind]
+    rows = _memories(2)
+    rows[1] = {**rows[1], "content_excerpt": "refused " + rows[1]["content_excerpt"]}
+    ch = _PagingCH(rows)
+    with pytest.raises(type(error)):
+        _run_with(monkeypatch, ch, _RefusesOneText(error), force=True)
+    assert _keys(ch) == []

@@ -10393,6 +10393,7 @@ export interface MemoryReindexInput {
 
 export interface MemoryReindexOutput {
   processed: number;
+  left_out?: number;
   next_cursor?: string | null;
   skipped_already_current: number;
   target_model: string;

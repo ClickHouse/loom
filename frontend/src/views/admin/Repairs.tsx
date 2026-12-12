@@ -88,10 +88,11 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
       });
       if (!ok) return;
       const r = await reembedMemories(identity);
-      // A next_cursor means the run stopped at its limit; a row whose embed failed is not counted.
-      const rest = r.next_cursor ? "; run it again for the rest" : "";
-      if (r.processed === 0 && !rest) return toast(`No memory here needs re-embedding with ${r.target_model}.`, "info");
-      toast(`Re-embedded ${r.processed} with ${r.target_model}${rest}`, "ok");
+      // A run starts at the newest memory again, so only an embedded row makes room for the rest.
+      const rest = r.next_cursor && r.processed ? "; run it again for the rest" : "";
+      const refused = r.left_out ? `; the provider refused ${r.left_out}` : "";
+      if (!r.processed && !r.left_out) return toast(`No memory here needs re-embedding with ${r.target_model}.`, "info");
+      toast(`Re-embedded ${r.processed} with ${r.target_model}${refused}${rest}`, r.left_out ? "info" : "ok");
     });
 
   const expire = () =>

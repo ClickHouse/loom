@@ -104,7 +104,7 @@ export async function sweepExpired(id: Scope, dryRun: boolean): Promise<ExpirySw
 export const REEMBED_LIMIT = 200;
 
 /** POST /v1/memory.reindex: re-embed up to REEMBED_LIMIT memories with no vector of the current model. */
-export async function reembedMemories(id: Scope): Promise<{ processed: number; target_model: string; next_cursor: string | null }> {
+export async function reembedMemories(id: Scope): Promise<{ processed: number; left_out: number; target_model: string; next_cursor: string | null }> {
   return post("/v1/memory.reindex", { org: id.org, namespace: id.namespace, limit: REEMBED_LIMIT });
 }
 

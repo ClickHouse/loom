@@ -342,6 +342,8 @@ class MemoryReindexInput(BaseModel):
 class MemoryReindexOutput(BaseModel):
     # Rows re-embedded in this call.
     processed: int
+    # Rows read but left as they were: the provider refused their text.
+    left_out: int = 0
     # Pass as cursor to go on; null once the namespace was read to its oldest memory.
     next_cursor: str | None = None
     # Always 0: rows with a vector of the current model are not read unless `force`.

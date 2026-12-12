@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 import logging
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from server.core import usage_counters
 from server.core.datetimes import naive_utc_now
@@ -40,14 +40,11 @@ from server.memory.api.models_temporal import (
 )
 from server.memory.app.provenance import label_actor
 from server.memory.domain.lock import refuses_retirement
-from server.memory.store import categories
+from server.memory.store import ReindexPosition, categories
 from server.memory.store.lifecycle import reject_by_identity
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.rows import identity_key
 from server.observability.run_context import current_ledger_run, ledger_run_for
-
-if TYPE_CHECKING:
-    from server.memory.store import ReindexPosition
 
 log = logging.getLogger(__name__)
 
@@ -341,7 +338,6 @@ def _reindex_cursor(p: ReindexPosition, scope: tuple[str, ...]) -> str:
 def _reindex_position(cursor: str, scope: tuple[str, ...]) -> ReindexPosition:
     """The position a reindex cursor names; one this op did not issue for the org and
     namespace is the caller's error (422)."""
-    import server.memory.store as memory_repo
     from server.core.cursors import decode_bound_cursor, not_issued
     from server.core.secrets_at_rest import open_sealed
 
@@ -352,7 +348,7 @@ def _reindex_position(cursor: str, scope: tuple[str, ...]) -> ReindexPosition:
         )
     except (ValueError, TypeError):
         raise not_issued() from None
-    return memory_repo.ReindexPosition(int(at.timestamp()), agent, user, session, key)
+    return ReindexPosition(int(at.timestamp()), agent, user, session, key)
 
 
 async def _page_vectors(
@@ -362,9 +358,11 @@ async def _page_vectors(
     `_reindex_texts`: one batch of the value texts, then the key texts that exist
     (memory.set embeds both), strictly paired back. On a failed batch, one call per row,
     so a text the provider refuses leaves only its row out (None): a memory the
-    embedding worker marked failed may be refused again. A refused key or a held call is
-    every row's and propagates."""
+    embedding worker marked failed may be refused again. A refused key, a held call or a
+    retryable failure (5xx, 429, timeout) is every row's and propagates: the caller runs
+    the same cursor again instead of walking past rows an outage left unembedded."""
     from server.clients._http_errors import refused_key
+    from server.clients._retry import is_retryable
     from server.core.error_summary import error_summary
     from server.llm import customer
 
@@ -377,7 +375,7 @@ async def _page_vectors(
     except customer.HOLDS:
         raise
     except Exception as e:  # one refused text must not fail the page
-        if refused_key(e):
+        if refused_key(e) or is_retryable(e):
             raise
         log.warning("memory.reindex: the page's batch failed (%s); per row", error_summary(e))
     out: list[tuple[list[float], list[float]] | None] = []
@@ -388,7 +386,7 @@ async def _page_vectors(
         except customer.HOLDS:
             raise
         except Exception as e:  # the row stays as it is; the walk goes on
-            if refused_key(e):
+            if refused_key(e) or is_retryable(e):
                 raise
             log.warning("memory.reindex: a row was not embedded (%s)", error_summary(e))
             out.append(None)
@@ -469,6 +467,7 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
 
     return MemoryReindexOutput(
         processed=len(admitted),
+        left_out=len(texts) - len(rows),
         next_cursor=next_cursor,
         skipped_already_current=0,
         target_model=target_model,

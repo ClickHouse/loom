@@ -21,7 +21,7 @@ vi.mock("../../api/maintenance", async (importOriginal) => {
       locked_skipped: 1,
       failures: [] as string[],
     })),
-    reembedMemories: vi.fn(async () => ({ processed: 4, target_model: "m", next_cursor: null })),
+    reembedMemories: vi.fn(async () => ({ processed: 4, left_out: 0, target_model: "m", next_cursor: null })),
     expireAdapterFacts: vi.fn(async () => ({ expired_triples: 5, expired_triple_memories: 2 })),
     rollbackNamespace: vi.fn(async () => ({ reinstate: 3, remove: 1, truncated: false })),
     snapshotNamespace: vi.fn(async () => ({ snapshot_id: "s1" })),
@@ -126,18 +126,24 @@ describe("RepairsPanel", () => {
     expect(api.sweepExpired).toHaveBeenCalledTimes(3);
   });
 
-  it("re-embeds, and says when none needs it or more remain", async () => {
+  it("re-embeds, and says when none needs it, more remain or the provider refused some", async () => {
     vi.mocked(api.reembedMemories)
-      .mockResolvedValueOnce({ processed: 0, target_model: "m", next_cursor: null })
-      .mockResolvedValueOnce({ processed: api.REEMBED_LIMIT - 1, target_model: "m", next_cursor: "c" });
+      .mockResolvedValueOnce({ processed: 0, left_out: 0, target_model: "m", next_cursor: null })
+      .mockResolvedValueOnce({ processed: api.REEMBED_LIMIT - 1, left_out: 1, target_model: "m", next_cursor: "c" })
+      .mockResolvedValueOnce({ processed: 0, left_out: 3, target_model: "m", next_cursor: null });
     render(<RepairsPanel />);
     const reembed = screen.getByRole("button", { name: "Re-embed stale vectors" });
     await userEvent.click(reembed);
     await waitFor(() => expect(toast).toHaveBeenCalledWith("No memory here needs re-embedding with m.", "info"));
     await userEvent.click(reembed);
     await waitFor(() =>
-      expect(toast).toHaveBeenCalledWith(`Re-embedded ${api.REEMBED_LIMIT - 1} with m; run it again for the rest`, "ok"),
+      expect(toast).toHaveBeenCalledWith(
+        `Re-embedded ${api.REEMBED_LIMIT - 1} with m; the provider refused 1; run it again for the rest`,
+        "info",
+      ),
     );
+    await userEvent.click(reembed);
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Re-embedded 0 with m; the provider refused 3", "info"));
   });
 
   it("removes one extractor's facts once it is named", async () => {

@@ -54018,6 +54018,8 @@ impl MemoryRedactInput {
 #[non_exhaustive]
 pub struct MemoryReindexOutput {
     pub processed: Integer,
+    #[serde(default = "default_memory_reindex_output_left_out")]
+    pub left_out: Integer,
     #[serde(default = "default_memory_reindex_output_next_cursor")]
     pub next_cursor: Option<String>,
     pub skipped_already_current: Integer,
@@ -87111,6 +87113,9 @@ fn default_memory_redact_output_precedent_rows_deleted() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_redact_output_records_deleted() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_reindex_output_left_out() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_reindex_output_next_cursor() -> Option<String> {
