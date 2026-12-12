@@ -5,11 +5,12 @@ and the serializer helpers that keep a disclosure off the wire until it fired.
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Self
 
 from pydantic import (
     BaseModel,
     Field,
+    PrivateAttr,
     SerializerFunctionWrapHandler,
     model_serializer,
     model_validator,
@@ -36,6 +37,25 @@ class _CodeIdentity(BaseModel):
     user_id: str = "-"
     # trace attribution: which integration is calling (clickgap|claude-code|…)
     consumer: str = ""
+
+
+class _NamedNamespace(BaseModel):
+    """Keeps `namespace` as the request named it. The transport fills an absent
+    `namespace` with the code plane's default only after validation
+    (`gates.with_target`), so a read given `repo_group` leads with the member the caller
+    named (`groups.scope_of`), never with that default."""
+
+    _named_namespace: str = PrivateAttr(default="")
+
+    @model_validator(mode="after")
+    def _keep_named_namespace(self) -> Self:
+        self._named_namespace = present(getattr(self, "namespace", "")) or ""
+        return self
+
+    @property
+    def named_namespace(self) -> str:
+        """The namespace the request named, '' when it named none."""
+        return self._named_namespace
 
 
 class _ResultLessons(BaseModel):

@@ -586,7 +586,7 @@ def test_roster_sizes_derive_from_the_registry():
 # code.diagram count inside the 600.
 CODING_CEILING_END = 10_400
 COMPACT_CEILING_END = 3_900
-CODING_CEILING = 9_881
+CODING_CEILING = 9_932
 COMPACT_CEILING = 3_700
 
 
@@ -609,7 +609,9 @@ def test_listing_budget_chars_over_four():
     # how an agent reaches the memories kept for its own session or branch.
     # The first sentence of `loom_code_callers` names code.diagram (18 tokens), here and
     # on the coding listing: no curated listing carries the diagram op.
-    assert _tok({"tools": _listing("core", True)}) <= 10_133
+    # `repo_group` on code.search, code.grep and code.symbol, with the code.search
+    # sentence that names it (30 tokens).
+    assert _tok({"tools": _listing("core", True)}) <= 10_163
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
     # The update tool's `entities` field (13 tokens) is on every listing that has the tool.
@@ -619,6 +621,8 @@ def test_listing_budget_chars_over_four():
     # The coding listing carries the sentence of `loom_search` that says how to cite a
     # knowledge hit (19 tokens): its agents get the document's link on the hit's line
     # and need the rule that goes with it.
+    # `repo_group` on code.search, code.grep and code.symbol, with the clause in each
+    # coding text that says which mode takes it (51 tokens).
     assert _tok({"tools": _listing("coding", False)}) <= CODING_CEILING
     assert _tok({"tools": _listing("atomic", False)}) <= 5_103
     # every listed tool on every listing: a text's length depends on the listing,

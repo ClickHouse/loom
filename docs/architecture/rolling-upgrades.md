@@ -4408,16 +4408,19 @@ full stop covers it.
      unknown-op error, so a group edit routed to N-1 fails until the rollout ends. N-1's
      `code.repos` and `code.index_status` rows carry no `groups` field, which a client
      reads as `[]`; N returns `groups` on a `code.repos` row whatever `fields` names, so
-     a client never names it, which N-1 would refuse with a 422. A group N writes is read
-     by N alone: `code.repo_group.list` from the table, the other readers from a
-     30-second cache per org, so another N replica shows an edit there within 30 s. N
-     files an edit's audit row under namespace `-`, which only a caller that reads the
-     org whole reads; N answers it with only the members `code.repos` lists to the
-     caller named, and N-1, which has no such rule, answers it as stored, so on N-1 such
-     a caller also reads the name of a restricted member it holds no grant on. The table
-     holds no memory content and no user identifier, so an erasure N-1 runs misses
-     nothing (rule 14). A rollback leaves the table and the audit rows in place; N reads
-     the table again once it serves.
+     a client never names it, which N-1 would refuse with a 422. N-1 takes `repo_group`
+     on `code.search`, `code.grep` and `code.symbol` as a field it does not know (rule
+     12): it names it in `ignored_args` and answers for the request's `namespace` alone,
+     the default one when unset. A group N writes is read by N alone:
+     `code.repo_group.list` from the table, the other readers from a 30-second cache per
+     org, so another N replica shows an edit there within 30 s. N files an edit's audit
+     row under namespace `-`, which only a caller that reads the org whole reads; N
+     answers it with only the members `code.repos` lists to the caller named, and N-1,
+     which has no such rule, answers it as stored, so on N-1 such a caller also reads the
+     name of a restricted member it holds no grant on. The table holds no memory content
+     and no user identifier, so an erasure N-1 runs misses nothing (rule 14). A rollback
+     leaves the table and the audit rows in place; N reads the table again once it
+     serves.
      `tests/unit/test_repo_groups_table.py` checks that the table has no namespace column,
      that `code_tables_keyed_by_namespace` leaves it out and that it holds no memory
      content, and the mixed-version gate does not check this rule.

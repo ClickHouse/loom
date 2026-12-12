@@ -13059,6 +13059,12 @@ pub struct CodeGrepInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub repo_group: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub neighbours: Option<Option<bool>>,
@@ -13116,6 +13122,7 @@ impl CodeGrepInput {
             exclude_globs: None,
             langs: None,
             namespaces: None,
+            repo_group: None,
             neighbours: None,
             neighbour_k: None,
             deadline_ms: None,
@@ -13234,6 +13241,10 @@ impl CodeGrepInput {
     }
     pub fn namespaces(mut self, namespaces: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.namespaces = Some(namespaces.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn repo_group(mut self, repo_group: impl Into<String>) -> Self {
+        self.repo_group = Some(repo_group.into());
         self
     }
     pub fn neighbours(mut self, neighbours: bool) -> Self {
@@ -17741,6 +17752,12 @@ pub struct CodeSearchInput {
         deserialize_with = "present_value"
     )]
     pub namespaces: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub repo_group: Option<String>,
 }
 impl CodeSearchInput {
     pub fn new(query: impl Into<String>) -> Self {
@@ -17782,6 +17799,7 @@ impl CodeSearchInput {
             llm_legs: None,
             deadline_ms: None,
             namespaces: None,
+            repo_group: None,
         }
     }
     pub fn include_lessons(mut self, include_lessons: bool) -> Self {
@@ -17967,6 +17985,10 @@ impl CodeSearchInput {
     }
     pub fn namespaces(mut self, namespaces: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.namespaces = Some(namespaces.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn repo_group(mut self, repo_group: impl Into<String>) -> Self {
+        self.repo_group = Some(repo_group.into());
         self
     }
     pub async fn send(
@@ -18243,6 +18265,12 @@ pub struct CodeSymbolInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub repo_group: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub presence: Option<bool>,
     #[serde(
         default,
@@ -18300,6 +18328,7 @@ impl CodeSymbolInput {
             near_paths: None,
             pr_number: None,
             namespaces: None,
+            repo_group: None,
             presence: None,
             neighbours: None,
             neighbour_k: None,
@@ -18404,6 +18433,10 @@ impl CodeSymbolInput {
     }
     pub fn namespaces(mut self, namespaces: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.namespaces = Some(namespaces.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn repo_group(mut self, repo_group: impl Into<String>) -> Self {
+        self.repo_group = Some(repo_group.into());
         self
     }
     pub fn presence(mut self, presence: bool) -> Self {

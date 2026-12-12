@@ -24,6 +24,7 @@ from server.code.api.models_common import (
     _lead_first,
     _lead_namespaces,
     _LessonsOut,
+    _NamedNamespace,
     _ResultLessons,
     _trim_namespaces,
 )
@@ -38,7 +39,7 @@ GrepText = Annotated[str, Field(min_length=2, max_length=1000)]
 RELATED_GREP_CONTEXT_LINES = 6
 
 
-class CodeGrepInput(_CodeIdentity, _ResultLessons):
+class CodeGrepInput(_CodeIdentity, _ResultLessons, _NamedNamespace):
     """Literal or regex search of indexed source with enclosing symbols and coverage.
 
     Literal by default; regex=True switches to RE2.
@@ -154,6 +155,10 @@ class CodeGrepInput(_CodeIdentity, _ResultLessons):
     # `namespace`, when set and absent, leads the list. Every entry is authorized at
     # VIEWER before anything runs.
     namespaces: list[str] = Field(default_factory=list, max_length=8)
+    # A repository group (code.repo_group.list), mode="presence" only: every indexed
+    # member, all of which the caller must read, up to 16 members. Exclusive with
+    # `namespaces`; `namespace`, when set, must be a member.
+    repo_group: str = ""
     # The neighbours graph block in the SAME call, matches mode only: the
     # hits' enclosing functions become anchors (at most 20, first
     # appearance) and each carries up to `neighbour_k` callers, callees and

@@ -21,6 +21,7 @@ from server.code.api.models_common import (
     _drop_empty_lessons,
     _lead_namespaces,
     _LessonsOut,
+    _NamedNamespace,
     _ResultLessons,
     _trim_namespaces,
 )
@@ -37,7 +38,7 @@ from server.operations.base import MCP_HIDDEN
 QUERY_MAX_CHARS = 20000
 
 
-class CodeSearchInput(_CodeIdentity, _ResultLessons):
+class CodeSearchInput(_CodeIdentity, _ResultLessons, _NamedNamespace):
     # The question, identifier or phrase to search for; a symbol-shaped query tries the
     # symbol table first (`route` says which path answered). A long one (a pasted issue
     # body) is clipped to QUERY_MAX_CHARS, never refused: the search keeps its rarest
@@ -214,6 +215,10 @@ class CodeSearchInput(_CodeIdentity, _ResultLessons):
     # `namespace`, when set and absent here, leads the list. Unset = one namespace and
     # no fan-out keys on the wire.
     namespaces: list[str] = Field(default_factory=list, max_length=8)
+    # A repository group (code.repo_group.list): every indexed member, all of which the
+    # caller must read, searched as `namespaces` is, up to 16 members. Exclusive with
+    # `namespaces`; `namespace`, when set, must be a member.
+    repo_group: str = ""
 
     @field_validator("namespaces")
     @classmethod
@@ -344,8 +349,9 @@ class CodeSearchOutput(_LessonsOut):
     # lexical_floor, vector_ceiling}. Empty unless the request set track_path.
     tracked: dict[str, Any] = Field(default_factory=dict)
     # Fan-out disclosure: {namespaces, interleave: "rank", timeout_ms, per_namespace:
-    # {ns: {ms, results, abstain, route, commit, trace_run_id}}, dropped: [ns...]}.
-    # Empty (and off the wire) unless the request named several namespaces.
+    # {ns: {ms, results, abstain, route, commit, trace_run_id}}, dropped: [ns...]}, and
+    # `repo_group` when the request named one. Empty (and off the wire) unless the
+    # request named several namespaces or a repository group of several members.
     fanout: dict[str, Any] = Field(default_factory=dict)
     # Caller-facing warning when retrieval is unavailable or vector indexing is
     # incomplete; empty when neither limitation applies.

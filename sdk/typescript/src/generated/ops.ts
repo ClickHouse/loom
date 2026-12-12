@@ -1171,6 +1171,7 @@ export interface CodeGrepInput {
   exclude_globs?: string[];
   langs?: string[];
   namespaces?: string[];
+  repo_group?: string;
   neighbours?: boolean | null;
   neighbour_k?: number;
   deadline_ms?: number | null;
@@ -2050,6 +2051,7 @@ export interface CodeSearchInput {
   llm_legs?: "auto" | "none" | null;
   deadline_ms?: number | null;
   namespaces?: string[];
+  repo_group?: string;
 }
 
 export interface CodeSearchOutput {
@@ -2138,6 +2140,7 @@ export interface CodeSymbolInput {
   near_paths?: string[];
   pr_number?: number;
   namespaces?: string[];
+  repo_group?: string;
   presence?: boolean;
   neighbours?: boolean | null;
   neighbour_k?: number;

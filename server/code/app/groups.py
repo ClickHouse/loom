@@ -1,6 +1,6 @@
 """Repository groups for the code ops: an org's group list, the groups holding a
-namespace, the authorization every op given `repo_group` runs before any work, and the
-members an edit's audit row names to its reader.
+namespace, the authorization every op given `repo_group` runs before any work, the
+members such a read runs on, and the members an edit's audit row names to its reader.
 
 These read the list from a 30-second process cache that an edit on this replica drops.
 `code.repo_group.list` reads the table instead, since an edit sends back the version it
@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Iterable
+from typing import Any
 
 from server.auth.authz import scope_refusal
 from server.auth.context import current_auth
@@ -108,6 +109,26 @@ async def authorize(org: str, group: str, *, op: str) -> list[str]:
         err.extra.update(repo_group=rec.repo_group, request_access=named, hidden_members=hidden)
         raise err
     return configured
+
+
+async def scope_of(inp: Any, *, op: str) -> tuple[str, list[str]]:
+    """(org, members) of a read given `repo_group`: the group's indexed members once the
+    caller reads every one (`authorize`), led by the namespace the request named, which
+    must be a member. Authorization runs before the membership check, so a caller never
+    learns the members of a group it cannot use."""
+    if inp.namespaces:
+        raise ValidationError(f"{op}: repo_group and namespaces are exclusive; pass one")
+    org = org_of(inp.org)
+    members = await authorize(org, inp.repo_group, op=op)
+    lead = inp.named_namespace
+    if not lead:
+        return org, members
+    if lead not in members:
+        raise ValidationError(
+            f"{op}: namespace {lead!r} is not a member of repository group "
+            f"{inp.repo_group.strip()!r}; pass a member or leave namespace empty"
+        )
+    return org, [lead, *(m for m in members if m != lead)]
 
 
 async def listed_members(org: str, rows: Iterable[tuple[str, str]]) -> frozenset[str]:

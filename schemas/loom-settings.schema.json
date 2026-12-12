@@ -2196,12 +2196,12 @@
         "code_search_fanout_max_namespaces": {
           "default": 8,
           "type": "integer",
-          "description": "Max namespaces one request fans out to; can only lower the wire cap of 8."
+          "description": "Max namespaces a `namespaces` list may name, and how many namespaces one request reads at once (a repository group's up to 16 members take turns); can only lower the wire cap of 8."
         },
         "code_search_fanout_timeout_ms": {
           "default": 3000,
           "type": "integer",
-          "description": "Wall deadline (ms) per namespace in a multi-namespace search; a late namespace is dropped and named in `fanout.dropped`."
+          "description": "Wall deadline (ms) of a search or presence check over several namespaces, the wait for a turn included; a late namespace is dropped and named in `fanout.dropped`."
         },
         "code_search_file_saturation": {
           "default": 0.5,
