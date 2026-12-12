@@ -33,6 +33,9 @@ import { NamespaceVectorSearchControl } from "./NamespaceVectorSearchControl";
 
 // What a turn-on of the review rule is told while a rollout is under way.
 const ROLLOUT_UNFINISHED = "Not every replica enforces the policy yet. Try again when the rollout is done.";
+// The server's words for a turn-on refused until every replica enforces the rule
+// (server/identity/app/namespace.py).
+const ROLLOUT_REFUSAL = "not every replica enforces the review policy";
 
 const REPO_JOIN_RULES = [
   ["open", "Open", "Anyone in the org joins instantly as a reader."],
@@ -171,8 +174,10 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
       await reregisterNamespace({ org, namespace }, ns, { review_policy: value });
       toast("Settings saved", "ok");
     } catch (e) {
-      // The server answers 503 to a turn-on until every replica enforces the rule.
-      if (e instanceof ApiError && e.status === 503 && value === "independent") refused = ROLLOUT_UNFINISHED;
+      // A 503 has other causes too (a store that did not answer, a busy pool): only the
+      // rollout refusal is worded here.
+      if (e instanceof ApiError && e.status === 503 && e.serverMessage.startsWith(ROLLOUT_REFUSAL))
+        refused = ROLLOUT_UNFINISHED;
       else refused = e instanceof ApiError && e.serverMessage ? asSentence(e.serverMessage) : humanizeError(e);
     }
     // A read that fails leaves the row as it was, with the rule the server took.

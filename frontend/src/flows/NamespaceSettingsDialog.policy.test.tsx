@@ -9,6 +9,7 @@ import { NamespaceSettingsDialog } from "./NamespaceSettingsDialog";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { toast, toastError } from "../components/Toast";
+import { repositoryText } from "../test/opNames";
 import type { MyNamespaceEntry, NamespaceInfo, ProposalPolicy, WhoAmI } from "../api";
 
 vi.mock("../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), ToastViewport: () => null }));
@@ -410,6 +411,26 @@ describe("NamespaceSettingsDialog independent review", () => {
     // The words stay until the next pick.
     await pick(REVIEW, "On");
     expect(refusalShown()).toBeNull();
+  });
+
+  // A 503 has other causes than a rollout: a store that did not answer, a busy pool.
+  it("shows another 503 in the server's words", async () => {
+    await openAs();
+    refusal = "ClickHouse did not answer";
+    refusalStatus = 503;
+    await pick(REVIEW, "On");
+    await pressSave();
+    expect(refusalShown()).toHaveTextContent("ClickHouse did not answer.");
+    expect(refusalShown()).not.toHaveTextContent(ROLLOUT);
+    expect(review()).toHaveTextContent("Off");
+  });
+
+  // Fails when the server words its rollout refusal another way: the dialog would then
+  // show the server's words in place of its own.
+  it("tells the rollout refusal by the server's own words", async () => {
+    const handlers = await repositoryText("server", "identity/app/namespace.py");
+    if (handlers === null) return; // a frontend-only checkout has no server tree
+    expect(handlers).toContain(`"${ROLLOUT_REFUSAL}"`);
   });
 
   it.each<[string, WhoAmI, MyNamespaceEntry["role"], string]>([
