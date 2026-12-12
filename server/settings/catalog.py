@@ -7334,6 +7334,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.source.worker_accounts": 400,
     # A few reads, then up to 5 s once for the namespace's lease and one insert.
     "knowledge.source.worker_assign": 1000,
+    # The assignment's reads, with no lease and no insert.
+    "knowledge.source.worker_assign_preview": 400,
     "knowledge.source.worker_approve": 400,
     # One worker call under the live deadline.
     "knowledge.source.worker_capabilities": 8000,
@@ -7465,6 +7467,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # The refs of one repository (a key-prefix read under FINAL), at most one locate of
     # the markers no ref knows and one head read, then one insert.
     "memory.instructions_sync": 500,
+    # One locate of the repository's keys, the refs, one served-days read and one head
+    # read, then one embedding call of up to 430 short texts (3 s timeout).
+    "memory.instructions_plan": 4000,
     # Bounded by namespace size.
     "memory.keys": 2000,
     # Bounded queries: shared point-lookup, audit by request_id, learnings_queue

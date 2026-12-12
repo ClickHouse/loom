@@ -221,6 +221,7 @@ module ClickHouse
         "knowledge.source.worker_accounts" => OpSpec.new("knowledge.source.worker_accounts", "knowledge", "source_worker_accounts", true, true, "viewer", "experimental", %w[org namespace limit after].freeze, %w[org namespace].freeze),
         "knowledge.source.worker_approve" => OpSpec.new("knowledge.source.worker_approve", "knowledge", "source_worker_approve", false, false, "admin", "experimental", %w[org namespace worker_id profile_digest modes team_access expected_generation].freeze, %w[org namespace worker_id profile_digest modes expected_generation].freeze),
         "knowledge.source.worker_assign" => OpSpec.new("knowledge.source.worker_assign", "knowledge", "source_worker_assign", false, false, "admin", "experimental", %w[org namespace name worker_subject reader ref generation profile_digest selection changed_since items max_documents paused].freeze, %w[org namespace name worker_subject reader ref generation profile_digest selection items].freeze),
+        "knowledge.source.worker_assign_preview" => OpSpec.new("knowledge.source.worker_assign_preview", "knowledge", "source_worker_assign_preview", false, false, "admin", "experimental", %w[org namespace name worker_subject reader ref generation profile_digest selection changed_since items max_documents paused].freeze, %w[org namespace name worker_subject reader ref generation profile_digest selection items].freeze),
         "knowledge.source.worker_capabilities" => OpSpec.new("knowledge.source.worker_capabilities", "knowledge", "source_worker_capabilities", true, true, "viewer", "experimental", %w[org namespace worker_id profile_digest connection_id].freeze, %w[org namespace worker_id profile_digest connection_id].freeze),
         "knowledge.source.worker_disconnect" => OpSpec.new("knowledge.source.worker_disconnect", "knowledge", "source_worker_disconnect", true, false, "viewer", "experimental", %w[org namespace worker_id profile_digest].freeze, %w[org namespace worker_id profile_digest].freeze),
         "knowledge.source.worker_enroll" => OpSpec.new("knowledge.source.worker_enroll", "knowledge", "source_worker_enroll", false, false, "viewer", "experimental", %w[org namespace worker_id profile_digest connection_id connection_generation].freeze, %w[org namespace worker_id profile_digest connection_id connection_generation].freeze),
@@ -292,6 +293,7 @@ module ClickHouse
         "memory.import_curated" => OpSpec.new("memory.import_curated", "memory", "import_curated", false, false, "writer", "experimental", %w[org namespace content source_uri heading_level extra_tags].freeze, %w[org namespace content].freeze),
         "memory.import_evidence" => OpSpec.new("memory.import_evidence", "memory", "import_evidence", false, false, "writer", "stable", %w[org namespace agent user_id chunks digests source_trace].freeze, %w[org namespace agent].freeze),
         "memory.inspect" => OpSpec.new("memory.inspect", "memory", "inspect_", true, true, "viewer", "experimental", %w[org namespace subject id sample_limit window_seconds].freeze, %w[org namespace subject id].freeze),
+        "memory.instructions_plan" => OpSpec.new("memory.instructions_plan", "memory", "instructions_plan", true, true, "viewer", "experimental", %w[org namespaces optional_namespaces include_taken_up repo files target_path client memory_ids limit count_only user_id].freeze, %w[org repo].freeze),
         "memory.instructions_sync" => OpSpec.new("memory.instructions_sync", "memory", "instructions_sync", true, false, "viewer", "experimental", %w[org repo repo_name commit committed_at markers declined kept undeclined namespaces optional_namespaces include_taken_up].freeze, %w[org repo].freeze),
         "memory.keys" => OpSpec.new("memory.keys", "memory", "keys", true, true, "viewer", "experimental", %w[org namespace limit].freeze, %w[org namespace].freeze),
         "memory.lineage" => OpSpec.new("memory.lineage", "memory", "lineage", true, true, "viewer", "experimental", %w[org namespace agent user_id session_id run_id memory_key scope candidate_match_window_s].freeze, %w[org namespace agent memory_key].freeze),
@@ -1962,6 +1964,13 @@ module ClickHouse
           call_op("knowledge.source.worker_assign", body, fields, request_options)
         end
 
+        # `knowledge.source.worker_assign_preview` (admin, writes, experimental).
+        # Preview an assignment of a document source to a worker subject and write nothing.
+        # Required: org, namespace, name, worker_subject, reader, ref, generation, profile_digest, selection, items.
+        def source_worker_assign_preview(body = nil, request_options: nil, **fields)
+          call_op("knowledge.source.worker_assign_preview", body, fields, request_options)
+        end
+
         # `knowledge.source.worker_capabilities` (viewer, read-only, experimental).
         # Read what the server behind the caller's own worker account supports; nothing is stored.
         # Required: org, namespace, worker_id, profile_digest, connection_id.
@@ -2447,6 +2456,13 @@ module ClickHouse
         # Required: org, namespace, subject, id.
         def inspect_(body = nil, request_options: nil, **fields)
           call_op("memory.inspect", body, fields, request_options)
+        end
+
+        # `memory.instructions_plan` (viewer, read-only, experimental).
+        # Plan the rules from Loom for one instruction file of a repository.
+        # Required: org, repo.
+        def instructions_plan(body = nil, request_options: nil, **fields)
+          call_op("memory.instructions_plan", body, fields, request_options)
         end
 
         # `memory.instructions_sync` (viewer, writes, Idempotency-Key, experimental).

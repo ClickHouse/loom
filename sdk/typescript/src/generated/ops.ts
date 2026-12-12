@@ -3341,6 +3341,8 @@ export interface CuratorStatusOutput {
   next_due_at?: string | null;
   last_pass?: CuratorLastPass | null;
   setup?: CuratorSetup[];
+  mirrored_source?: boolean;
+  mirrored_source_note?: string;
   proposals?: CuratorProposals | null;
   flagged?: CuratorFlagged | null;
   stale?: CuratorFindings | null;
@@ -6968,6 +6970,46 @@ export interface KnowledgeSourceWorkerAssignOutput {
   changed?: boolean;
 }
 
+export interface KnowledgeSourceWorkerAssignPreviewInput {
+  /** The org. */
+  org: string;
+  /** The namespace the copies live in: the agent's own, or a shared one for a subject that is no agent's. */
+  namespace: string;
+  /** The source name, unique in the namespace. */
+  name: string;
+  /** The subject whose token syncs the source: an agent's (sa:<trust>:<agent>), or a service account's that is no agent's. */
+  worker_subject: string;
+  /** The reader the worker runs: a lower-case letter, then letters, digits or _. */
+  reader: string;
+  /** The host's id of the connection: lower-case letters, digits and -. */
+  ref: string;
+  /** The connection's generation at the host, from 1. */
+  generation: number;
+  /** The approved reader profile's SHA-256, 64 hex digits. */
+  profile_digest: string;
+  /** `selected`: the items are the documents; `listed`: the one item is a container the worker lists on each pass. */
+  selection: string;
+  /** Ask the container only for what changed since the last pass. */
+  changed_since?: boolean;
+  /** 1-1000 distinct ids of at most 2048 bytes for `selected`, or one container id for `listed`; every reader of the namespace is shown them, so never a secret. */
+  items: KnowledgeSourceAssignedItem[];
+  /** The documents the source keeps, at most; from 1 to the deployment's LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS. */
+  max_documents?: number;
+  /** Keep the assignment and stop its sync. */
+  paused?: boolean;
+}
+
+export interface KnowledgeSourceWorkerAssignPreviewOutput {
+  name: string;
+  source_id?: string;
+  created: boolean;
+  changed: boolean;
+  access_rule: KnowledgeSourceAccessRule;
+  stores_copy: boolean;
+  includes_later_matches: boolean;
+  item_count: number;
+}
+
 export interface KnowledgeSourceWorkerCapabilitiesInput {
   /** Organization that owns the collection. */
   org: string;
@@ -9592,6 +9634,93 @@ export interface MemoryInspectOutput {
   activity: InspectActivity;
   settings: InspectSettings;
   skipped?: string[];
+}
+
+export interface InstructionFile {
+  path: string;
+  text: string;
+}
+
+export interface MemoryInstructionsPlanInput {
+  org: string;
+  namespaces?: string[];
+  optional_namespaces?: string[];
+  include_taken_up?: boolean;
+  repo: string;
+  files?: InstructionFile[];
+  target_path?: string;
+  client?: string;
+  memory_ids?: string[];
+  limit?: number;
+  count_only?: boolean;
+  user_id?: string;
+}
+
+export interface InstructionEdit {
+  op: "insert" | "replace" | "remove" | "mark";
+  line: number;
+  lines?: string[];
+  marker?: string;
+}
+
+export interface InstructionLine {
+  memory_id: string;
+  marker: string;
+  key: string;
+  namespace: string;
+  own_namespace?: boolean;
+  served_days?: number;
+  text?: string;
+  path?: string;
+  line?: number;
+  line_text?: string;
+  reason?: string;
+  applied?: boolean;
+  also_in?: string;
+}
+
+export interface InstructionRefusal {
+  memory_id: string;
+  reason: "not_found" | "not_tagged_for_repo" | "said_by_assistant" | "undecided" | "not_active" | "expired" | "declined" | "sensitive" | "another_user" | "procedural" | "not_text" | "multi_line" | "too_long" | "has_html_comment" | "id_prefix_collision" | "ambiguous_prefix" | "past_32_kib";
+  detail?: string;
+}
+
+export interface InstructionsScanned {
+  namespaces?: string[];
+  repo_tagged?: number;
+  eligible?: number;
+  marked?: number;
+  already_stated?: number;
+  declined?: number;
+  said_by_assistant?: number;
+  undecided?: number;
+  other?: number;
+  waiting_review?: number;
+  addable?: number;
+  more_ready?: number;
+  looked_at?: number;
+  truncated?: boolean;
+}
+
+export interface MemoryInstructionsPlanOutput {
+  repo: string;
+  target_path: string;
+  base_sha256: string;
+  edits?: InstructionEdit[];
+  new_text?: string | null;
+  diff?: string;
+  added?: InstructionLine[];
+  updated?: InstructionLine[];
+  removed?: InstructionLine[];
+  already_stated?: InstructionLine[];
+  close?: InstructionLine[];
+  refused?: InstructionRefusal[];
+  reason?: "" | "no_namespace" | "not_readable" | "no_repo_tagged_memories" | "none_eligible" | "no_room" | "only_close" | "all_stated";
+  refused_namespace?: string;
+  scanned?: InstructionsScanned;
+  unavailable?: string[];
+  notes?: Array<"over_200_lines" | "over_32_kib" | "cut_at_32_kib">;
+  lines_after?: number;
 }
 
 export interface InstructionMarker {
@@ -15423,6 +15552,7 @@ export type OpName =
   | "knowledge.source.worker_accounts"
   | "knowledge.source.worker_approve"
   | "knowledge.source.worker_assign"
+  | "knowledge.source.worker_assign_preview"
   | "knowledge.source.worker_capabilities"
   | "knowledge.source.worker_disconnect"
   | "knowledge.source.worker_enroll"
@@ -15494,6 +15624,7 @@ export type OpName =
   | "memory.import_curated"
   | "memory.import_evidence"
   | "memory.inspect"
+  | "memory.instructions_plan"
   | "memory.instructions_sync"
   | "memory.keys"
   | "memory.lineage"
@@ -15902,6 +16033,7 @@ export interface OpMap {
   "knowledge.source.worker_accounts": { input: KnowledgeSourceWorkerAccountsInput; output: KnowledgeSourceWorkerAccountsOutput };
   "knowledge.source.worker_approve": { input: KnowledgeSourceWorkerApproveInput; output: KnowledgeSourceWorkerApproveOutput };
   "knowledge.source.worker_assign": { input: KnowledgeSourceWorkerAssignInput; output: KnowledgeSourceWorkerAssignOutput };
+  "knowledge.source.worker_assign_preview": { input: KnowledgeSourceWorkerAssignPreviewInput; output: KnowledgeSourceWorkerAssignPreviewOutput };
   "knowledge.source.worker_capabilities": { input: KnowledgeSourceWorkerCapabilitiesInput; output: KnowledgeSourceWorkerCapabilitiesOutput };
   "knowledge.source.worker_disconnect": { input: KnowledgeSourceWorkerDisconnectInput; output: KnowledgeSourceWorkerDisconnectOutput };
   "knowledge.source.worker_enroll": { input: KnowledgeSourceWorkerEnrollInput; output: KnowledgeSourceWorkerEnrollOutput };
@@ -15973,6 +16105,7 @@ export interface OpMap {
   "memory.import_curated": { input: MemoryImportCuratedInput; output: MemoryImportCuratedOutput };
   "memory.import_evidence": { input: MemoryImportEvidenceInput; output: MemoryImportEvidenceOutput };
   "memory.inspect": { input: MemoryInspectInput; output: MemoryInspectOutput };
+  "memory.instructions_plan": { input: MemoryInstructionsPlanInput; output: MemoryInstructionsPlanOutput };
   "memory.instructions_sync": { input: MemoryInstructionsSyncInput; output: MemoryInstructionsSyncOutput };
   "memory.keys": { input: MemoryKeysInput; output: MemoryKeysOutput };
   "memory.lineage": { input: MemoryLineageInput; output: MemoryLineageOutput };
@@ -16381,6 +16514,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.worker_accounts", group: "knowledge", method: "sourceWorkerAccounts", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "knowledge.source.worker_approve", group: "knowledge", method: "sourceWorkerApprove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "knowledge.source.worker_assign", group: "knowledge", method: "sourceWorkerAssign", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
+  { name: "knowledge.source.worker_assign_preview", group: "knowledge", method: "sourceWorkerAssignPreview", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.source.worker_capabilities", group: "knowledge", method: "sourceWorkerCapabilities", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true },
   { name: "knowledge.source.worker_disconnect", group: "knowledge", method: "sourceWorkerDisconnect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.worker_enroll", group: "knowledge", method: "sourceWorkerEnroll", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
@@ -16452,6 +16586,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.import_curated", group: "memory", method: "importCurated", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "memory.import_evidence", group: "memory", method: "importEvidence", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "memory.inspect", group: "memory", method: "inspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: true },
+  { name: "memory.instructions_plan", group: "memory", method: "instructionsPlan", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 4000, audit: false, readOnly: true },
   { name: "memory.instructions_sync", group: "memory", method: "instructionsSync", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
   { name: "memory.keys", group: "memory", method: "keys", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true },
   { name: "memory.lineage", group: "memory", method: "lineage", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true },

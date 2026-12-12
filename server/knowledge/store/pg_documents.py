@@ -324,13 +324,21 @@ async def heads(
             "(SELECT jsonb_object_agg(k, h.row->k) FROM unnest($4::text[]) AS f(k) WHERE h.row ? k)"
         )
         args.append(list(columns))
+    # The delivery of a head's version is one row by its primary key, and `settled` is
+    # read from it, never a condition of its scan: the owed queue's partial index cannot
+    # serve it. The organization is bound through a scalar subquery (`_owed_heads`), which
+    # prices it as the average organization. Each address is looked up on its own, so the
+    # length of the list never enters that price: read as one scan, a list longer than
+    # the average organization costs less through `knowledge_heads_by_user`, which reads
+    # every head of the caller's organization.
     got = await pg.fetch(
         f"SELECT h.source_uri, {projection} AS row, "
-        "EXISTS (SELECT 1 FROM loom.knowledge_deliveries d "
+        "COALESCE((SELECT NOT d.settled FROM loom.knowledge_deliveries d "
         "WHERE (d.org, d.namespace, d.source_uri, d.version) = "
-        "(h.org, h.namespace, h.source_uri, h.version) AND NOT d.settled) AS owed "
-        "FROM loom.knowledge_heads h "
-        "WHERE h.org = $1 AND h.namespace = $2 AND h.source_uri = ANY($3::text[])",
+        "(h.org, h.namespace, h.source_uri, h.version)), false) AS owed "
+        "FROM unnest($3::text[]) AS a(source_uri) CROSS JOIN LATERAL "
+        "(SELECT * FROM loom.knowledge_heads h WHERE h.org = (SELECT $1::text) "
+        "AND h.namespace = $2 AND h.source_uri = a.source_uri LIMIT 1) h",
         *args,
     )
     return {str(r["source_uri"]): Head(decode_row(r["row"]), bool(r["owed"])) for r in got}
@@ -466,12 +474,14 @@ async def drop_unbacked(org: str, namespace: str, source_uri: str, version: int)
     whose published row ClickHouse no longer holds was erased by a build that keeps no
     heads, and must neither serve nor hold back the source's next write."""
     async with pg.transaction() as conn:
+        # `settled` is read from the source's deliveries, never a condition of their scan,
+        # and the organization is bound through a scalar subquery, as in `heads`.
         live = await conn.fetchval(
-            "DELETE FROM loom.knowledge_heads h WHERE h.org = $1 AND h.namespace = $2 "
-            "AND h.source_uri = $3 AND h.version = $4 AND NOT EXISTS "
-            "(SELECT 1 FROM loom.knowledge_deliveries d "
-            "WHERE (d.org, d.namespace, d.source_uri) = (h.org, h.namespace, h.source_uri) "
-            "AND NOT d.settled) RETURNING NOT h.deleted",
+            "DELETE FROM loom.knowledge_heads h WHERE h.org = (SELECT $1::text) "
+            "AND h.namespace = $2 AND h.source_uri = $3 AND h.version = $4 AND NOT COALESCE("
+            "(SELECT bool_or(NOT d.settled) FROM loom.knowledge_deliveries d "
+            "WHERE (d.org, d.namespace, d.source_uri) = (h.org, h.namespace, h.source_uri)), "
+            "false) RETURNING NOT h.deleted",
             org,
             namespace,
             source_uri,
@@ -638,12 +648,29 @@ async def owed_ending(org: str, namespace: str, suffix: str) -> Literal["parked"
 # The newest commits `actor` ($3) wrote whose own delivery is owed or parked. The head
 # decides, so an older delivery under a newer head is not named. Each match reads its
 # head's whole row for the actor, so a caller's bound also bounds the text read.
-_OWED_HEADS = (
-    "SELECT d.source_uri FROM loom.knowledge_deliveries d "
-    "JOIN loom.knowledge_heads h ON h.org = d.org AND h.namespace = d.namespace "
-    "AND h.source_uri = d.source_uri AND h.version = d.version "
-    "WHERE d.org = $1 AND d.namespace = $2 AND NOT d.settled AND h.row->>'actor' = $3 "
-)
+#
+# The statement's shape, not the planner's row estimates, sets the order of the read and
+# keeps it off the owed queue's index: the deliveries of one range of addresses (`span`),
+# then the head at each one's address. Which index that leads with `org` serves each scan
+# is still priced.
+# - The head is a LATERAL subquery that its LIMIT keeps apart from the join, so no plan
+#   walks the namespace's heads and looks for a delivery of each.
+# - `settled` is tested in that subquery and never on the delivery scan, so the owed
+#   queue's partial index cannot serve the scan: it holds every tenant's owed deliveries,
+#   and statistics taken while nothing was owed price it as empty.
+# - The organization is bound through a scalar subquery, so the planner prices it as the
+#   average organization. Priced as one its statistics never saw, every index of the
+#   table costs one row, and `knowledge_deliveries_by_user` reads the organization's
+#   deliveries.
+def _owed_heads(span: str, *, tombstones: bool) -> str:
+    live = "" if tombstones else "AND NOT h.deleted "
+    return (
+        "SELECT d.source_uri FROM loom.knowledge_deliveries d CROSS JOIN LATERAL "
+        f"(SELECT FROM loom.knowledge_heads h WHERE NOT d.settled {live}"
+        "AND h.org = d.org AND h.namespace = d.namespace AND h.source_uri = d.source_uri "
+        "AND h.version = d.version AND h.row->>'actor' = $3 LIMIT 1) h "
+        f"WHERE d.org = (SELECT $1::text) AND d.namespace = $2 AND {span} ORDER BY d.source_uri"
+    )
 
 
 async def owed_heads(
@@ -658,16 +685,16 @@ async def owed_heads(
 ) -> list[str]:
     """The addresses under `prefix` and past `after`, in order and at most `limit`, whose
     head `actor` wrote and whose head's own delivery is owed or parked: live heads only,
-    or tombstones too. One range of the deliveries' primary key."""
+    or tombstones too. Reads the deliveries of that range of addresses, in order until
+    the limit, and for each the head at its address (`_owed_heads`)."""
     if pg.unstorable([org, namespace, prefix, after]):
         return []  # no delivery holds what Postgres cannot store
     # The columns compare bytewise (COLLATE "C"), so the prefix's range ends where its
     # last character, always ':', is raised by one.
     end = prefix[:-1] + chr(ord(prefix[-1]) + 1)
-    live = "" if tombstones else "AND NOT h.deleted "
+    span = "d.source_uri >= $4 AND d.source_uri < $5 AND d.source_uri > $6"
     rows = await pg.fetch(
-        f"{_OWED_HEADS}AND d.source_uri >= $4 AND d.source_uri < $5 AND d.source_uri > $6 "
-        f"{live}ORDER BY d.source_uri LIMIT $7",
+        f"{_owed_heads(span, tombstones=tombstones)} LIMIT $7",
         org,
         namespace,
         actor,
@@ -681,19 +708,24 @@ async def owed_heads(
 
 async def owed_heads_at(org: str, namespace: str, uris: list[str], actor: str) -> list[str]:
     """Which of `uris`, in address order, have a live head `actor` wrote whose own
-    delivery is owed or parked (`owed_heads`). One primary-key lookup per address."""
+    delivery is owed or parked (`owed_heads`). Reads deliveries from the first of the
+    addresses to the last at most, and for each the head at its address."""
     if pg.unstorable([org, namespace]):
         return []
-    # No delivery holds an address Postgres cannot store.
+    # No delivery holds an address Postgres cannot store. Python orders text by code
+    # point, which is the columns' bytewise order, so the list's ends bound the scan.
     uris = sorted({uri for uri in uris if not pg.unstorable(uri)})
     if not uris:
         return []
+    span = "d.source_uri = ANY($4::text[]) AND d.source_uri >= $5 AND d.source_uri <= $6"
     rows = await pg.fetch(
-        f"{_OWED_HEADS}AND d.source_uri = ANY($4::text[]) AND NOT h.deleted ORDER BY d.source_uri",
+        _owed_heads(span, tombstones=False),
         org,
         namespace,
         actor,
         uris,
+        uris[0],
+        uris[-1],
     )
     return [str(r["source_uri"]) for r in rows]
 

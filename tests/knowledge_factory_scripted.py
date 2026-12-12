@@ -1024,6 +1024,12 @@ class ScriptedLoom:
         self.state["grants"].setdefault(body["namespace"], {})[body["subject"]] = body["role"]
         return 200, {name: body[name] for name in ("org", "namespace", "subject", "role")}
 
+    def on_grants_revoke(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        """The subject's grant on the namespace goes; `revoked` says whether it held one."""
+        held = self.state["grants"].get(body["namespace"], {}).pop(body["subject"], None)
+        at = "2000-01-01T00:00:00Z" if held else None
+        return 200, {"revoked": held is not None, "revoked_at": at}
+
     # ---- reports -----------------------------------------------------------------------
 
     def cited(self, namespace: str, ref: str) -> bool:

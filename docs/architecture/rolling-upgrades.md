@@ -781,7 +781,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     exited and neither `system.processes` nor `system.asynchronous_inserts` shows an
     insert into either table ([knowledge gaps](knowledge-gaps.md#rolling-upgrades)).
     `tests/unit/test_knowledge_gaps.py` checks the refusals; the mixed-version gate does
-    not.
+    not. A miss N-1 records carries no rule mark (`recorded_rule` reads 0): in a
+    namespace with a mirrored source the curator does not count it, so drafts there wait
+    until such misses leave the 7-day count
+    ([the curator](curator.md#questions-in-a-mirrored-namespace)).
 49. **A document source's items** (`loom.knowledge_sources.source_kind`, `items_json`,
     `secret_enc`, migration `096_knowledge_source_items.sql`): N writes a source whose
     items the id-list `config` can hold (only non-recursive folders, at most 20 of
@@ -3894,10 +3897,18 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `value_json` field of `namespace.snapshot` and a read of a row whose text is no
      object (an import keeps an object beside a string value) read the column under
      either build: they render such a string of a row N-1 stored in ClickHouse's
-     spelling. Such a row holds no embedding row under either build, since the embeddings
-     insert admits a row only when the hash it stored is the hash of the object in its
-     column: `memory.search` and `context.pack` return it once a `memory.set` of its key
-     on N stores it again. A rollback changes no data: N-1 serves as written the rows
+     spelling. Such a row holds no embedding row from N-1, whose embeddings insert admits
+     a row only when the hash it stored is the hash of the object in its column. N reads
+     a version written without a new value as it serves the row, the column's object
+     with each string as the row's text holds it, in the embeddings insert, the commit
+     checks and the refusal check: `memory.search` and `context.pack` return the row
+     once N writes its embedding row, as a `memory.set` of its key on N does. A refusal
+     record of a deleted object is the digest of the object. N-1 takes it of the column's
+     object and checks a row by its column. N records the digest of each reading, the
+     column's object and the object with each string as the row's text holds it, and its
+     check inspects both, so a record of either build refuses a restored or carried
+     version of the row on a replica of either build. A rollback
+     changes no data: N-1 serves as written the rows
      whose value N stored and renders its own as before.
      `tests/integration/test_structured_value_strings.py` checks N's reading,
      `tests/integration/test_carried_version_stored_text.py` the text a version of N
