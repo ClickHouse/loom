@@ -115,6 +115,7 @@ class RoundReads:
         self._misses: dict[str, list[dict[str, Any]]] = {}
         self._guards: dict[str, list[dict[str, Any]]] = {}
         self._facets: dict[str, list[dict[str, Any]]] = {}
+        self._contracts: dict[str, list[dict[str, Any]]] = {}
         self._files: dict[str, list[dict[str, Any]]] = {}
         # The reuse namespace's vectors per path, and the (namespace, model) they are of.
         self._reuse: dict[str, list[dict[str, Any]]] = {}
@@ -465,6 +466,9 @@ class RoundReads:
 
     async def live_facets_for_path(self, org: str, ns: str, path: str) -> list[dict[str, Any]]:
         return await self._per_path(self._facets, "live_facets_for_path", org, ns, path)
+
+    async def live_contracts_for_path(self, org: str, ns: str, path: str) -> list[dict[str, Any]]:
+        return await self._per_path(self._contracts, "live_contracts_for_path", org, ns, path)
 
     async def live_files_for_path(self, org: str, ns: str, path: str) -> list[dict[str, Any]]:
         return await self._per_path(self._files, "live_files_for_path", org, ns, path)

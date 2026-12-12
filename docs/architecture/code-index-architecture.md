@@ -441,6 +441,38 @@ record already there. The step reads the change from the rows against that recor
 drops the files it ran over from it; a worker that dies between the writes and the step,
 or a step that fails, leaves them for the next reconciliation.
 
+### Contract facets
+
+`loom.code_contract_facets` holds the contract facts of a namespace's files: the keys
+that tie a call in one repository to what another one defines or publishes. Its kinds
+are `CONTRACT_FACET_KINDS` in `code/domain/contracts.py`: `http_call` (an HTTP client
+call), `idl_def` and `idl_ref` (an IDL definition and a reference to it), and
+`pkg_export` and `pkg_import` (a published package and an import from one). The server
+side of an HTTP contract is the `http_route` test facet, which stays in
+`code_test_facets`. The table has the columns of `code_test_facets` and is kept apart
+from it: `code.tests_for` and the closest-test scoring read that table, as a build one
+release behind does, and none of them sees a contract kind
+([rolling upgrades](rolling-upgrades.md), rule 214).
+
+The per-file key-diff of the test facets, `_reconcile_facets` in
+`code/app/index/ingest_reconcile.py`, takes the table it writes. Given a file's contract
+facets it keeps a `(kind, name, ordinal)` key on the same line, rewrites a moved one,
+writes a new one and tombstones one the parse no longer yields; the folder-inherited
+dialect row it keeps among the test facets has no contract counterpart. A file that is
+not parsed again goes through `tombstone_file` in `code/app/index/ingest.py`: one deleted
+at the head, the old path of a rename (git reports a rename as a delete and an add), and
+one the denylist now refuses. It tombstones every live contract row of the path before
+the file row. Unlike the caller-guard and declined-site steps, that step is not best
+effort: a row left live names a caller at a path that no longer exists, so a failed read
+or insert fails the delete, and the next pass deletes the file again.
+
+The table is sorted `(org, namespace, facet_kind, name, path, ordinal)`, so a match by
+key is a primary-key range. The reads by path (`code/store/index/contracts.py`, 100
+paths a statement) ride the `path` bloom filter under FINAL with exact mode off: `path`
+is a sort-key column, so every version of a key carries it and a granule the filter
+skips holds no version of a key the read returns. `code_index.purge` deletes the rows
+with the namespace.
+
 ### Embeddings and vector tables
 
 `code_ingest` embeds new chunks inline, memoized by content hash (`embed_reuse.py`),
@@ -720,6 +752,7 @@ after one on N. Other processes keep the rows they read for up to
 | `code_symbol_names`, `code_symbol_ids`                         | RMT, filled by `code_symbol_names_mv` / `code_symbol_ids_mv`                                  | The symbols re-keyed by short name and by id.                                                 |
 | `code_edges`                                                   | RMT(`version`), `(org, namespace, tier, to_symbol_id, edge_kind, from_symbol_id, path, line)` | Callers are a key range; projections `by_from` (callees) and `by_path`.                       |
 | `code_call_sites_unresolved`, `code_caller_guards`             | RMT(`version`)                                                                                | Declined call sites by callee name; guards around each caller's call sites.                   |
+| `code_contract_facets`                                         | RMT(`version`), `(org, namespace, facet_kind, name, path, ordinal)`                           | [Contract facts](#contract-facets) per file; a bloom filter on `path`.                        |
 | `code_term_freq`, `code_doc_stats`                             | AMT, RMT; filled by `code_term_freq_mv`, `code_doc_stats_mv`                                  | BM25 statistics for the lexical leg.                                                          |
 | `code_term_df`                                                 | MT, `(org, namespace, term)`; replaced whole by `code_term_df_refresh`                        | The same statistics as plain numbers; rebuilt within an hour of a change to those tables.     |
 | `code_unit_signal`                                             | `SummingMergeTree((positive, negative))`                                                      | Outcome counters per unit from `code.outcome`.                                                |
