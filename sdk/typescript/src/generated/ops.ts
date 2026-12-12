@@ -101,6 +101,8 @@ export interface AuditListInput {
   org: string;
   namespace?: string | null;
   event_type?: string | null;
+  /** Only rows whose actor is exactly one of these (a subject, or `human:<subject>` or `process:<subject>` on a memory write's row), at most 20; unset: every actor. */
+  actor?: string[] | null;
   since?: string | null;
   limit?: number;
   cursor?: string | null;
@@ -480,7 +482,7 @@ export interface CodeLesson {
 
 export interface UseGuidance {
   next_step: "inspect_only" | "clarify_dispute" | "recheck_source" | "obtain_review" | "validate_lead" | "follow_if_applicable";
-  reasons: Array<"diagnostic_only" | "dispute_unresolved" | "source_recheck_needed" | "code_recheck_needed" | "review_pending" | "review_hash_mismatch" | "required_evidence_unknown" | "procedure_candidate" | "human_review_current" | "process_review_current" | "no_attestation" | "review_unknown" | "source_asserted" | "source_unchanged" | "code_unchanged" | "freshness_unknown" | "dispute_unknown" | "stage_undecided">;
+  reasons: Array<"diagnostic_only" | "dispute_unresolved" | "source_recheck_needed" | "code_recheck_needed" | "event_recheck_needed" | "review_pending" | "review_hash_mismatch" | "required_evidence_unknown" | "procedure_candidate" | "human_review_current" | "process_review_current" | "no_attestation" | "review_unknown" | "source_asserted" | "source_unchanged" | "code_unchanged" | "freshness_unknown" | "dispute_unknown" | "stage_undecided">;
   source_class: "asserted" | "extracted" | "observed" | "derived" | "imported" | "external" | "unknown";
   lifecycle: GuidanceLifecycle;
   review: "human" | "process" | "stale" | "none" | "unknown";
@@ -498,6 +500,7 @@ export interface GuidanceLifecycle {
 export interface GuidanceFreshness {
   source: "unchanged" | "changed" | "missing" | "not_syncing" | "not_applicable" | "unknown";
   code: "fresh" | "moved" | "changed" | "unresolved" | "missing" | "not_applicable" | "unknown";
+  event?: "closed" | "not_applicable";
 }
 
 export interface DefinitionDisputeDetail {
@@ -683,6 +686,7 @@ export interface CodeCoverageInput {
 
 export interface CodeLanguageCoverage {
   lang: string;
+  tier?: string;
   files?: number;
   files_errored?: number;
   files_first_at?: string;
@@ -695,6 +699,14 @@ export interface CodeLanguageCoverage {
   symbols_treesitter_last_at?: string;
   symbols_scip?: number;
   symbols_scip_last_at?: string;
+}
+
+export interface CodeTextLanguage {
+  name: string;
+  extensions: string[];
+  files?: number;
+  tier?: string;
+  next_step?: string;
 }
 
 export interface CodeTierCoverage {
@@ -720,6 +732,7 @@ export interface CodeCoverageOutput {
   namespace: string;
   as_of_commit?: string;
   languages: CodeLanguageCoverage[];
+  text_languages?: CodeTextLanguage[];
   tiers: CodeTierCoverage[];
   gaps?: CodeCoverageGaps | null;
   pr_history_from?: string;
@@ -2256,7 +2269,7 @@ export interface CollectionDeleteOutput {
   deleted: boolean;
   /** The erasure of what the collection held; `erasure.status` follows it. */
   erasure_id?: string;
-  /** That erasure's outcome: `completed`, `failed` while the recovery worker retries it, or `in_progress` while another run of it is still at work. */
+  /** That erasure's outcome: `completed`, `failed` while the recovery worker retries it, or `in_progress` while another run of it is still at work or when the call s */
   erasure_status?: string;
 }
 
@@ -2598,6 +2611,7 @@ export interface ContextPackInput {
   mode?: "startup" | "task" | "debug" | "handoff";
   include_knowledge?: boolean;
   include_conversations?: boolean;
+  history_cue?: boolean;
   include_runs?: boolean;
   runs_limit?: number;
   include_chunks?: boolean;
@@ -2728,7 +2742,10 @@ export interface ConversationGetInput {
   org: string;
   namespace: string;
   agent: string;
-  thread_id: string;
+  thread_id?: string | null;
+  ref?: string | null;
+  window?: number;
+  max_chars?: number;
   include_messages?: boolean;
   limit?: number;
   offset?: number;
@@ -2748,6 +2765,15 @@ export interface ConversationEntry {
   ts: string; // date-time
 }
 
+export interface SessionTurn {
+  ref: string;
+  said: "user" | "assistant";
+  ts: string; // date-time
+  by?: string;
+  content: string;
+  truncated?: boolean;
+}
+
 export interface ConversationGetOutput {
   found: boolean;
   thread_id: string;
@@ -2761,6 +2787,9 @@ export interface ConversationGetOutput {
   msg_count?: number;
   messages?: ConversationEntry[];
   next_cursor?: string | null;
+  source?: "conversation" | "evidence" | "";
+  namespace?: string;
+  turns?: SessionTurn[];
 }
 
 export interface ConversationImportInput {
@@ -2861,6 +2890,7 @@ export interface ConversationSearchInput {
   order?: "relevance" | "recent" | null;
   since?: string | null;
   until?: string | null;
+  repo?: string | null;
   mine?: boolean;
   thread_id?: string | null;
   run_id?: string | null;
@@ -2889,6 +2919,7 @@ export interface ConversationSearchOutput {
   hits: ConversationHit[];
   namespaces_skipped?: string[];
   lexical_truncated?: boolean;
+  empty_note?: string;
 }
 
 export interface ConversationSearchSavedMessagesInput {
@@ -3332,6 +3363,7 @@ export interface CuratorDraft {
   content_sha256: string;
   question?: string | null;
   question_state: string;
+  report_id?: string;
   source_uri?: string;
   revision?: number;
   source_actor?: string;
@@ -3532,7 +3564,7 @@ export interface ErasureListOutput {
 
 export interface ErasureRequestInput {
   org: string;
-  scope_type: "user_id" | "namespace" | "namespace_list";
+  scope_type: "user_id" | "namespace" | "namespace_list" | "session";
   scope_value: string;
   /** email or service account that requested the erasure */
   requester: string;
@@ -5805,6 +5837,10 @@ export interface KnowledgeReportsListInput {
   assigned_to_me?: boolean;
   /** Only reports the person behind your token filed; not accepted beside `reporter`. */
   filed_by_me?: boolean;
+  /** Only reports about this version or revision of `target_key`, which it is sent with; a decimal string keeps a memory version exact in JavaScript. Default: every  */
+  target_version?: number | string | null;
+  /** ["target"] answers `targets`, one row for each reported revision with its counts, in place of `reports`. Default: the reports. */
+  group_by?: "target"[];
   limit?: number;
 }
 
@@ -5823,9 +5859,30 @@ export interface KnowledgeReport {
   updated_at: string; // date-time
 }
 
+export interface KnowledgeReportTarget {
+  target_kind: "memory" | "document";
+  /** The memory key, or the document's source URI; empty for a document you may not know of. */
+  target_key?: string;
+  target_version?: number;
+  target_version_text?: string;
+  /** The agent of the memory row the reports are about, as they store it; empty for a document. */
+  target_agent?: string;
+  /** The user_id of that memory row; empty as target_agent is. */
+  target_user_id?: string;
+  /** The session_id of that memory row; empty as target_agent is. */
+  target_session_id?: string;
+  report_count: number;
+  reporter_count: number;
+  /** The distinct runs the reports name; a report that names none adds none. */
+  run_count: number;
+  last_reported_at: string; // date-time
+}
+
 export interface KnowledgeReportsListOutput {
   reports?: KnowledgeReport[];
-  /** True when more reports match than `limit`; narrow the filters to see the rest. */
+  /** With `group_by` target: the reported revisions, the one reported last first; `reports` is then empty. */
+  targets?: KnowledgeReportTarget[];
+  /** True when more reports, or with `group_by` more reported revisions, match than `limit`; narrow the filters to see the rest. */
   truncated?: boolean;
 }
 
@@ -6382,6 +6439,7 @@ export interface KnowledgeSourceWorker {
   status?: string | null;
   last_synced_at?: string | null;
   requested_at?: string | null;
+  hinted_at?: string | null;
   resources?: string[] | null;
   source_id?: string | null;
   team_access?: boolean | null;
@@ -7690,6 +7748,8 @@ export interface LearningEntry {
   decided_at?: string | null;
   decided_by?: string;
   decision_reason?: string;
+  decision?: "" | "promoted" | "rejected" | "rewritten";
+  memory_id?: string;
 }
 
 export interface LearningsListOutput {
@@ -7718,8 +7778,9 @@ export interface LearningsReviewInput {
   org: string;
   namespace: string;
   candidate_id: string;
-  decision: "promote" | "reject";
+  decision: "promote" | "reject" | "rewrite";
   reason?: string;
+  value?: string;
   destination?: "memory" | "knowledge" | "both" | null;
   approver?: string;
   approved_sha256?: string;
@@ -7728,10 +7789,14 @@ export interface LearningsReviewInput {
 export interface LearningsReviewOutput {
   candidate_id: string;
   new_status: "pending" | "promoted" | "rejected";
+  decision?: "" | "promoted" | "rejected" | "rewritten";
+  memory_id?: string;
   promoted_to_shared?: boolean;
   promoted_to_knowledge?: boolean;
   knowledge_source_uri?: string;
   decided_at: string; // date-time
+  /** For an accepted or rewritten `curator_draft` whose source is a problem report: the report's id. Resolve the report with `knowledge.reports.update`, `action` `re */
+  report_id?: string;
 }
 
 export interface MemoryAgentsListInput {
@@ -7970,6 +8035,41 @@ export interface MemoryApplyOutput {
   rows?: ApplyRow[];
 }
 
+export interface MemoryApplyEverywhereInput {
+  org: string;
+  /** The memory's id; or name it by namespace and memory_key. */
+  memory_id?: string;
+  /** The namespace that holds memory_key; read only with a key. */
+  namespace?: string;
+  /** The memory's key, with namespace; or name it by memory_id. */
+  memory_key?: string;
+  /** Narrows a key to one writer's agent; '*' or empty matches any writer. */
+  agent?: string;
+  /** Narrows a key to this user's rows; '' or '-' matches any. */
+  user_id?: string;
+  /** Narrows a key to this session's rows; '' or '-' matches any. */
+  session_id?: string;
+  /** True restores the scope the last apply-everywhere removed. */
+  undo?: boolean;
+  /** The content hash from the read; a changed memory answers 409. */
+  if_match_sha256?: string;
+}
+
+export interface MemoryApplyEverywhereOutput {
+  applied: boolean;
+  reason?: "" | "not_found" | "not_scoped" | "nothing_to_undo" | "history_behind";
+  memory_id?: string;
+  memory_key?: string;
+  namespace?: string;
+  scope_before?: string;
+  scope_after?: string;
+  fact_branch?: string;
+  new_version?: number | null;
+  content_sha256?: string;
+  conflict_verdict?: string | null;
+  duplicate_of?: string | null;
+}
+
 export interface RecentMessage {
   role?: string;
   content: string;
@@ -8088,12 +8188,16 @@ export interface MemorySearchHit {
   source_class?: string;
   verified?: boolean;
   use_guidance?: UseGuidance | null;
+  event?: EventFlag | null;
   explanation?: string;
   session_id?: string;
   speaker?: string;
   about_other?: boolean;
   said_by?: "" | "user" | "assistant" | "mixed";
   stage?: "" | "decided" | "undecided";
+  fact_scope?: "everywhere" | "session" | "branch" | "person";
+  fact_branch?: string;
+  fact_scope_label?: string;
   derived_from?: string[];
   score_components?: Record<string, number>;
   resolved_from?: string | null;
@@ -8112,6 +8216,18 @@ export interface CodeLink {
   was_symbol?: string;
 }
 
+export interface EventFlag {
+  ref: string;
+  kind: "pr" | "issue" | "branch";
+  state: "merged" | "closed";
+  state_reason?: string;
+  at: string; // date-time
+  title?: string;
+  cue: string;
+  pr?: number;
+  writer?: string;
+}
+
 export interface MemoryAskOutput {
   answer?: string;
   coverage?: Coverage | null;
@@ -8119,6 +8235,7 @@ export interface MemoryAskOutput {
   abstain?: boolean;
   abstain_reason?: string;
   memory_keys?: string[];
+  memory_key_versions?: string[];
   results?: MemorySearchHit[];
   cited_sessions?: string[];
   next?: string;
@@ -8383,6 +8500,9 @@ export interface MemoryGetOutput {
   said_by?: "" | "user" | "assistant" | "mixed";
   stage?: "" | "decided" | "undecided";
   kept_tags?: string[];
+  fact_scope?: "everywhere" | "session" | "branch" | "person";
+  fact_branch?: string;
+  fact_scope_label?: string;
   lock_mode?: string;
   lock_reason?: string;
   lock_until?: string | null;
@@ -8399,6 +8519,7 @@ export interface EventRef {
   at?: string | null;
   cue?: string;
   marks?: boolean;
+  pr?: number;
 }
 
 export interface InstructionRef {
@@ -9269,6 +9390,9 @@ export interface MemoryForFileHit {
   code_state?: "fresh" | "moved" | "changed" | "unresolved" | "missing" | "";
   use_guidance?: UseGuidance | null;
   code_moved?: CodeLink[];
+  event?: EventFlag | null;
+  fact_scope?: "everywhere" | "session" | "branch" | "person";
+  fact_branch?: string;
 }
 
 export interface MemoryForFilePrintedRow {
@@ -9695,6 +9819,7 @@ export interface MemoryInstructionsPlanInput {
   memory_ids?: string[];
   limit?: number;
   count_only?: boolean;
+  offer_shown_at?: number;
   user_id?: string;
 }
 
@@ -9723,7 +9848,7 @@ export interface InstructionLine {
 
 export interface InstructionRefusal {
   memory_id: string;
-  reason: "not_found" | "not_tagged_for_repo" | "said_by_assistant" | "undecided" | "not_active" | "expired" | "declined" | "sensitive" | "another_user" | "procedural" | "not_text" | "multi_line" | "too_long" | "has_html_comment" | "id_prefix_collision" | "ambiguous_prefix" | "past_32_kib";
+  reason: "not_found" | "not_tagged_for_repo" | "said_by_assistant" | "undecided" | "not_active" | "expired" | "out_of_date" | "declined" | "sensitive" | "another_user" | "procedural" | "not_text" | "multi_line" | "too_long" | "has_html_comment" | "id_prefix_collision" | "ambiguous_prefix" | "past_32_kib";
   detail?: string;
 }
 
@@ -9761,7 +9886,7 @@ export interface MemoryInstructionsPlanOutput {
   refused_namespace?: string;
   scanned?: InstructionsScanned;
   unavailable?: string[];
-  notes?: Array<"over_200_lines" | "over_32_kib" | "cut_at_32_kib">;
+  notes?: Array<"over_200_lines" | "over_32_kib" | "cut_at_32_kib" | "out_of_date_unread">;
   lines_after?: number;
 }
 
@@ -9925,6 +10050,7 @@ export interface MemoryListInput {
   contains?: string | null;
   marker?: string;
   instruction_state?: "" | "present" | "declined";
+  applies?: "" | "session" | "branch" | "person";
   pinned_only?: boolean;
   conflicted_only?: boolean;
   undecided_only?: boolean;
@@ -9960,6 +10086,9 @@ export interface MemoryListEntry {
   verification?: string;
   said_by?: "" | "user" | "assistant" | "mixed";
   stage?: "" | "decided" | "undecided";
+  fact_scope?: "everywhere" | "session" | "branch" | "person";
+  fact_branch?: string;
+  fact_scope_label?: string;
   evidence_count?: number;
   recall_count?: number;
   last_recalled_at?: string | null;
@@ -10331,6 +10460,7 @@ export interface MemoryProposal {
   graded_set_aside?: number;
   used_count?: number;
   harm_count?: number;
+  seen_count?: number;
   ready?: "" | "accept" | "reject";
   conflict_with?: string[];
   advice?: "" | "accept" | "reject";
@@ -10599,10 +10729,13 @@ export interface MemoryReindexInput {
   namespace: string;
   limit?: number;
   force?: boolean;
+  cursor?: string | null;
 }
 
 export interface MemoryReindexOutput {
   processed: number;
+  left_out?: number;
+  next_cursor?: string | null;
   skipped_already_current: number;
   target_model: string;
   target_dim: number;
@@ -10995,6 +11128,7 @@ export interface MemorySetFromMessagesInput {
   extraction_instructions?: string;
   coverage_sweep?: boolean | null;
   agent_learnings?: boolean | null;
+  proposed?: boolean;
   pipeline_steps?: Array<Record<string, unknown>>;
   valid_at?: string | null;
   defer?: boolean;
@@ -11071,6 +11205,7 @@ export interface StackEntry {
   last_recalled_at?: string | null;
   actor?: string;
   namespace?: string;
+  event?: EventFlag | null;
 }
 
 export interface MemoryStackOutput {
@@ -13491,6 +13626,7 @@ export interface RunCompleteInput {
   final_response?: string;
   confidence?: number;
   memories_used?: string[];
+  used_versions?: Array<number | string>;
   memories_delivered?: string[] | null;
   recalled_keys?: string[];
   outcome?: "" | "positive" | "negative" | "none";
@@ -13549,6 +13685,7 @@ export interface RunRow {
   grade_ref?: string;
   graded_at?: string;
   memories_used?: string[];
+  used_versions?: string[];
   memories_written?: string[];
   metadata?: Record<string, unknown>;
   budget_usd?: number;
@@ -13636,6 +13773,7 @@ export interface RunRelianceItem {
   state: "returned" | "reported" | "reported_and_served" | "not_recorded";
   revisions?: RunRelianceRevision[];
   last_served_at?: string;
+  reported_version?: string;
   now?: RunRelianceNow | null;
 }
 
@@ -13792,6 +13930,7 @@ export interface SearchQueryInput {
   namespace: string;
   agent?: string;
   query: string;
+  phrase?: string | null;
   top_k?: number;
   tags?: string[];
   kinds_first?: string[];
@@ -13803,6 +13942,8 @@ export interface SearchQueryInput {
   explain?: boolean;
   live?: boolean;
   reviewed_only?: boolean;
+  /** True also returns memories kept for one session, branch or person, each labelled; pass true when the user refers to this task, session or branch; default false  */
+  include_scoped?: boolean;
   page?: string;
 }
 
@@ -15625,6 +15766,7 @@ export type OpName =
   | "memory.amend"
   | "memory.append_batch"
   | "memory.apply"
+  | "memory.apply_everywhere"
   | "memory.ask"
   | "memory.assign_category"
   | "memory.auto_retirements"
@@ -16106,6 +16248,7 @@ export interface OpMap {
   "memory.amend": { input: MemoryAmendInput; output: MemoryAmendOutput };
   "memory.append_batch": { input: MemoryAppendBatchInput; output: MemoryBulkSetOutput };
   "memory.apply": { input: MemoryApplyInput; output: MemoryApplyOutput };
+  "memory.apply_everywhere": { input: MemoryApplyEverywhereInput; output: MemoryApplyEverywhereOutput };
   "memory.ask": { input: MemoryAskInput; output: MemoryAskOutput };
   "memory.assign_category": { input: MemoryAssignCategoryInput; output: MemoryAssignCategoryOutput };
   "memory.auto_retirements": { input: MemoryAutoRetirementsInput; output: MemoryAutoRetirementsOutput };
@@ -16587,6 +16730,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.amend", group: "memory", method: "amend", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 170, audit: true, readOnly: false },
   { name: "memory.append_batch", group: "memory", method: "appendBatch", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "memory.apply", group: "memory", method: "apply", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
+  { name: "memory.apply_everywhere", group: "memory", method: "applyEverywhere", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: false },
   { name: "memory.ask", group: "memory", method: "ask", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 8000, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage" },
   { name: "memory.assign_category", group: "memory", method: "assignCategory", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: true, readOnly: false },
   { name: "memory.auto_retirements", group: "memory", method: "autoRetirements", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },

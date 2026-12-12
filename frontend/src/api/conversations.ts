@@ -20,6 +20,9 @@ export interface ConversationHit {
   ref?: string; // session:<id>#<n>
   title?: string;
   by?: string; // who said it, when not the caller
+  // "evidence": a turn kept for memories from a session that was not recorded, so it has
+  // no thread to open. Absent from a previous build's answer during a rolling upgrade.
+  source?: "conversation" | "evidence";
 }
 
 export type SearchScope = "this" | "all_mine";
@@ -159,7 +162,9 @@ export async function listConversationThreads(
 // ===== Learnings =====
 
 export type LearningStatus = "pending" | "promoted" | "rejected";
-export type ReviewDecision = "promote" | "reject";
+export type ReviewDecision = "promote" | "reject" | "rewrite";
+/** What a review decided. A rewritten curator draft is listed under the status `rejected`. */
+export type ReviewOutcome = "promoted" | "rejected" | "rewritten";
 
 export interface LearningEntry {
   candidate_id: string;
@@ -179,7 +184,11 @@ export interface LearningEntry {
   rationale: string;
   // Which producer filed it; `assistant_turn` is a rule a bot stated about itself.
   source_kind?: string;
-  // The agent an `assistant_turn` rule is for; "" otherwise.
+  // What the candidate rests on, by its producer; for a `curator_draft` that answers a
+  // missing-knowledge report, `report:` and the report's id.
+  source_resource_id?: string;
+  // The agent an `assistant_turn` rule is for, and the agent the fact of an accepted
+  // `curator_draft` is stored under; "" otherwise.
   agent?: string;
   // `curator_draft` rows: the server's hash of `proposed_value`, echoed as `approvedSha256`
   // to accept the draft; "" otherwise.
@@ -189,6 +198,11 @@ export interface LearningEntry {
   decided_at: string | null;
   decided_by: string;
   decision_reason: string;
+  // What was decided, "" while pending: `rewritten` for a curator draft whose reviewer
+  // wrote the fact in their own text. Absent from a server a release behind.
+  decision?: "" | ReviewOutcome;
+  // The fact a rewritten curator draft left; "" otherwise.
+  memory_id?: string;
 }
 
 export async function listLearnings(
@@ -214,13 +228,22 @@ export async function reviewLearning(
   candidate_id: string,
   decision: ReviewDecision,
   reason: string = "",
-  // To accept a curator draft: the `content_sha256` its list row served.
+  // To accept or rewrite a curator draft: the `content_sha256` its list row served.
   approvedSha256?: string,
+  // To rewrite a curator draft: the reviewer's own text of the fact.
+  value?: string,
 ): Promise<{
   candidate_id: string;
   new_status: LearningStatus;
   promoted_to_shared: boolean;
   decided_at: string;
+  /** What was decided, and after a rewrite the fact written. A server one release behind
+   *  sends neither. */
+  decision?: ReviewOutcome;
+  memory_id?: string;
+  /** For an accepted curator draft that answers a problem report: the report's id. A server
+   *  one release behind sends none. */
+  report_id?: string;
 }> {
   return post("/v1/learnings.review", {
     org: id.org,
@@ -229,6 +252,7 @@ export async function reviewLearning(
     decision,
     reason,
     ...(approvedSha256 ? { approved_sha256: approvedSha256 } : {}),
+    ...(value ? { value } : {}),
   });
 }
 

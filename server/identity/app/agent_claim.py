@@ -31,6 +31,7 @@ from server.auth.self_signup import (
     AGENT_DESCRIPTION,
     AGENT_DESCRIPTION_UNCLAIMED,
 )
+from server.core import write_deadline
 from server.core.background import TaskSet
 from server.core.ch import get_client, own_write_reads
 from server.core.errors import (
@@ -147,6 +148,7 @@ async def agent_claim(request: Request) -> Response:
     from server.auth import tenancy
     from server.core.errors import ORG_REFUSED, OrgSuspendedError, WrongCellError
 
+    write_deadline.start()  # before the check that admits the org
     try:
         await tenancy.ensure_held(org, None)
     except WrongCellError:

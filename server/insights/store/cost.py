@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
+from server.core import write_deadline
 from server.core.errors import BackendUnavailableError
 from server.core.event_source import ALL_EVENTS
 from server.core.repo_base import _CHClient, _default_client
@@ -340,6 +341,8 @@ async def insert_turn_usage(rows: list[list[Any]], *, ch: Any = None) -> None:
     """Append priced turns to the ledger (ReplacingMergeTree on session + message),
     columns in `TURN_USAGE_COLUMNS` order; async, not awaited server-side."""
     ch = ch or _default_client()
+    # The driver's insert skips CHClient's deadline check, so it is made here.
+    write_deadline.check("a turn usage insert")
     await ch.client.insert(
         "loom.agent_turn_usage",
         rows,

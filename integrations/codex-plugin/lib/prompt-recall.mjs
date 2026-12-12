@@ -33,6 +33,12 @@
 // sentence on what a memory with no `by=` is where one is shown. Pull
 // (the agent calling memory.search itself) stays the correctness lever; this
 // is the cost lever.
+//
+// A prompt that asks about past sessions (a history cue, lib/prompt-pack.mjs)
+// also asks for the past-session turns that hold its words (`conversations`).
+// They are matched by words, not scored like memories, so they have their own
+// gate (acceptedSections), and they follow the memories inside the same block,
+// whole lines only, in the room the memories leave.
 
 import { createHmac, randomBytes } from "node:crypto";
 import fs from "node:fs";
@@ -43,7 +49,11 @@ import { redactHead } from "./loom-client.mjs";
 import { sessionRunId } from "./run-hook.mjs";
 import { gitBeside } from "./session-memory.mjs";
 import { readPrivateFile, removeFile, writePrivateFile } from "./tmp-state.mjs";
-export const RECALL_SECTIONS = ["memories", "decisions", "procedures"];
+// The memory planes a prompt's recall reads.
+export const MEMORY_SECTIONS = ["memories", "decisions", "procedures"];
+// Every section a recall can ask for: the memory planes and, for a prompt with a
+// history cue, the past-session turns.
+export const RECALL_SECTIONS = [...MEMORY_SECTIONS, "conversations"];
 export const SEEN_CAP = 60;
 // Room for one whole record of the size a session capture writes, in its block.
 export const DEFAULT_MAX_CHARS = 1600;
@@ -51,7 +61,7 @@ export const DEFAULT_MAX_CHARS = 1600;
 // recall back by it (server/memory/domain/loom_output.py), so it stays as written.
 const RECALL_HEADER = "Loom recall for this prompt:";
 
-const RECALLED_TAG = "loom-recalled-data";
+export const RECALLED_TAG = "loom-recalled-data";
 // The tag name's letters alone: what neutraliseTagName looks for.
 const TAG_SKELETON = RECALLED_TAG.replace(/[^a-z]/g, "");
 const TAG_REMOVED = "[loom tag removed]";
@@ -291,15 +301,23 @@ export function recalledDataBlock(text, { shared = true } = {}) {
   return `<${RECALLED_TAG} id="${id}">\n${recalledNote(shared)}\n${body}\n</${RECALLED_TAG} id="${id}">`;
 }
 
-/** Gate on memory's own verdict: abstain or low confidence → silence. */
-export function acceptPack(res, minConfidence = 0.5) {
-  if (!res || !Array.isArray(res.blocks) || !res.blocks.length) return false;
-  const meta = (res.section_meta && res.section_meta.memories) || null;
-  if (meta) {
-    if (meta.abstain) return false;
-    if (Number(meta.retrieval_confidence ?? 0) < minConfidence) return false;
+/** The sections of a pack the prompt gets, each with text. The memory planes follow
+ *  memory's own verdict: none when it abstains or its retrieval_confidence is under
+ *  `minConfidence`. Past-session turns are matched by words and carry no confidence:
+ *  they come when the pack counts a turn that matched (`lexical_hits`), which an older
+ *  server does not send. */
+export function acceptedSections(res, minConfidence = 0.5) {
+  const accepted = new Set();
+  if (!res || !Array.isArray(res.blocks)) return accepted;
+  const memory = res.section_meta?.memories;
+  const memoryTrusted = !memory || (!memory.abstain && Number(memory.retrieval_confidence ?? 0) >= minConfidence);
+  const turnsMatched = Number(res.section_meta?.conversations?.lexical_hits) > 0;
+  for (const b of res.blocks) {
+    if (!String(b.rendered || "").trim()) continue;
+    if (memoryTrusted && MEMORY_SECTIONS.includes(b.section)) accepted.add(b.section);
+    if (turnsMatched && b.section === "conversations") accepted.add(b.section);
   }
-  return res.blocks.some((b) => RECALL_SECTIONS.includes(b.section) && String(b.rendered || "").trim());
+  return accepted;
 }
 
 const COMMIT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
@@ -431,15 +449,16 @@ const EXPLAINED = {
   unlinked: /code_state=unlinked\b/,
   code_state: /code_state=(?!unlinked\b)/,
   changed_in: /changed_in=/,
-  // The served label (`(undecided, said=assistant)`) is no bracket label: it opens
-  // the record's text, so a part of the legend is kept while a kept line carries it
-  // anywhere.
+  // The served label (`(undecided, said=assistant)`, `(out of date: …)`) is no bracket
+  // label: it opens the record's text, so a part of the legend is kept while a kept
+  // line carries it anywhere.
   undecided: /\(undecided\b/,
   "said=assistant": /\bsaid=assistant\)/,
+  "out of date": /\(out of date:/,
 };
 // The words above whose label is looked for in the whole line, not in its brackets.
-const WHOLE_LINE_WORDS = new Set(["undecided", "said=assistant"]);
-const EXPLAINED_WORDS = /\b(?:unlinked|changed_in|code_state|undecided|said=assistant)\b/g;
+const WHOLE_LINE_WORDS = new Set(["undecided", "said=assistant", "out of date"]);
+const EXPLAINED_WORDS = /\b(?:unlinked|changed_in|code_state|undecided|said=assistant|out of date)\b/g;
 // A line's labels: its brackets and, on a decision, the day and the code state
 // after them (`- [ns/key by=x] 2026-01-02 (code_state=changed rev=…)`). The
 // server escapes `=` and brackets in a key or a name, so the record's own text
@@ -572,6 +591,26 @@ function givenToEnd({ text, cite }) {
   }
 }
 
+/** The past-session turns of the pack's `conversations` block as one part of the
+ *  recall: the block's header line, then its turn lines in the pack's order, each
+ *  whole, while `fits(part)` holds. A turn whose ref the session has seen is left
+ *  out. null when no turn line fits; otherwise the part and the refs it shows. */
+function turnsPart(block, seen, fits) {
+  const { lead, items } = blockItems(block);
+  // The header is the part's first line, not its lead, so it prints as the server wrote it.
+  const part = { tag: block.label || block.section, memories: false, lead: [], lines: [...lead], own: false };
+  const refs = [];
+  let turnLines = 0;
+  for (const item of items) {
+    if (item.cut || seen.has(item.cite)) continue;
+    if (!fits({ ...part, lines: [...part.lines, item.text] })) break;
+    part.lines.push(item.text);
+    turnLines += 1;
+    if (item.cite) refs.push(item.cite);
+  }
+  return turnLines ? { part, refs } : null;
+}
+
 /**
  * Render the recall records the session has not seen, in pack order, inside the
  * recalled-data block under one header line: at most `cap` planes, each under
@@ -589,6 +628,9 @@ function givenToEnd({ text, cite }) {
  * and the file (filePointer), and counts as shown. A decision, a procedure, a
  * fix record stated in one line (promptRecord) and a record no longer than
  * that line are never left.
+ * `cap` counts the memory planes only. `accepted` names the sections to render
+ * (acceptedSections). The past-session turns follow the memory planes in the
+ * room they leave (turnsPart).
  * Returns {text, seen, whole}; "" when no record is new, or the room is too
  * small for the first one's labels. `whole` are the citations of the records
  * added with all of their text (givenToEnd): not one that is cut, left to the
@@ -598,7 +640,13 @@ function givenToEnd({ text, cite }) {
 export function renderRecall(
   res,
   seen,
-  { cap = 3, maxChars = DEFAULT_MAX_CHARS, holds = () => false, defer = () => "" } = {},
+  {
+    cap = 3,
+    maxChars = DEFAULT_MAX_CHARS,
+    holds = () => false,
+    defer = () => "",
+    accepted = new Set(RECALL_SECTIONS),
+  } = {},
 ) {
   const seenSet = new Set(Array.isArray(seen) ? seen : []);
   const next = [...seenSet];
@@ -617,7 +665,7 @@ export function renderRecall(
   const parts = [];
   let first = null; // the first record a prompt would get, for when none fits
   for (const b of res.blocks || []) {
-    if (!RECALL_SECTIONS.includes(b.section)) continue;
+    if (!MEMORY_SECTIONS.includes(b.section) || !accepted.has(b.section)) continue;
     const { lead, cites, items } = blockItems(b);
     const seenBlock = cites.length && cites.every((c) => seenSet.has(c));
     const memories = b.section === "memories";
@@ -661,6 +709,12 @@ export function renderRecall(
       shown(cites);
     }
   }
+  const turnsBlock = accepted.has("conversations") && (res.blocks || []).find((b) => b.section === "conversations");
+  const turns = turnsBlock && turnsPart(turnsBlock, seenSet, (part) => partText([...parts, part]).length <= room);
+  if (turns) {
+    parts.push(turns.part);
+    shown(turns.refs);
+  }
   while (next.length > SEEN_CAP) next.shift();
   if (!parts.length) return { text: "", seen: next, whole };
   return { text: `${RECALL_HEADER}\n${recalledDataBlock(partText(parts))}`, seen: next, whole };
@@ -669,20 +723,40 @@ export function renderRecall(
 /** Body for the per-prompt context.pack. Carries the session id and the
  * run id the run hook uses (sessionRunId) so the pack's exposure row and
  * its out_procedure_keys can be joined to the session's judged outcome;
- * without them no pack names its session. */
-export function recallBody(scope, payload, prompt, { budget = 600, topK = 3, deadlineMs = 0, excludeKeys = [] } = {}) {
+ * without them no pack names its session.
+ * `sections` are the planes asked for. `query` is the search text, the prompt
+ * unless the caller gives another (the hook drops a history cue's phrases).
+ * With `historyCue` the server needs one rare word of it in a turn instead of two. */
+export function recallBody(
+  scope,
+  payload,
+  prompt,
+  {
+    budget = 600,
+    topK = 3,
+    deadlineMs = 0,
+    excludeKeys = [],
+    sections = MEMORY_SECTIONS,
+    historyCue = false,
+    query = prompt,
+  } = {},
+) {
   const sessionId = String(payload?.session_id || payload?.sessionId || "").trim();
   const body = {
     org: scope.org,
     namespace: scope.namespace,
     agent: scope.agent,
     // Redacted like every text the plugin sends (search_trace_log may keep it).
-    query: redactHead(prompt || "", 2000).slice(0, 2000),
+    query: redactHead(query || "", 2000).slice(0, 2000),
     mode: "task",
     token_budget: budget,
     top_k: topK,
-    only_sections: RECALL_SECTIONS,
+    only_sections: sections,
   };
+  if (sections.includes("conversations")) {
+    body.include_conversations = true;
+    body.history_cue = historyCue;
+  }
   if (sessionId) {
     body.session_id = sessionId;
     body.run_id = sessionRunId(sessionId);

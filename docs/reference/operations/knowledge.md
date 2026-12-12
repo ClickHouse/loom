@@ -790,12 +790,15 @@ The namespace's report queue, newest change first: every report for an admin, th
 | `reporter` | `str` | `''` |  |
 | `assigned_to_me` | `bool` | `False` | Only reports whose assignee is the person behind your token; not accepted beside `assignee`. |
 | `filed_by_me` | `bool` | `False` | Only reports the person behind your token filed; not accepted beside `reporter`. |
+| `target_version` | `int \| str \| None` | `None` | Only reports about this version or revision of `target_key`, which it is sent with; a decimal string keeps a memory version exact in JavaScript. |
+| `group_by` | `list[Literal['target']]` | *(computed)* | ["target"] answers `targets`, one row for each reported revision with its counts, in place of `reports`. |
 | `limit` | `int` | `50` |  |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `reports` | `list[KnowledgeReport]` |  |
-| `truncated` | `bool` | True when more reports match than `limit`; narrow the filters to see the rest. |
+| `targets` | `list[KnowledgeReportTarget]` | With `group_by` target: the reported revisions, the one reported last first; `reports` is then empty. |
+| `truncated` | `bool` | True when more reports, or with `group_by` more reported revisions, match than `limit`; narrow the filters to see the rest. |
 
 ## `knowledge.reports.submit`
 

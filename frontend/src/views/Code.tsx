@@ -28,7 +28,8 @@ import { restrictedReason } from "../lib/namespaceUpdate";
 import { useGrantRows } from "../lib/useGrantRows";
 import { setViewParam, urlParam, useStore, useIdentity } from "../lib/state";
 import { hasPlatformAdminClaim, holdsAdminGrant } from "../lib/role";
-import { fmtInt, relativeTime, listTime, parseChTime } from "../lib/format";
+import { fmtInt, relativeTime, listTime } from "../lib/format";
+import { parseChTime } from "../lib/chTime";
 import { refreshDetail } from "../lib/refreshDetail";
 import { humanizeError, errorLine } from "../lib/errorWords";
 import { useAbortableEffect, useVisiblePoll } from "../lib/hooks";
@@ -92,7 +93,7 @@ import {
   type CodeWorkerStatus,
   isAuthDisabled,
 } from "../api";
-import { joinMembership, leaveMembership, withdrawRequest } from "../lib/waitingRequests";
+import { joinMembership, leaveMembership, withdrawRequest } from "../lib/membership";
 import { invalidateShared, sharedHealth, sharedIndexStatus } from "../lib/sharedReads";
 import { NamespaceSettingsDialog } from "../flows/NamespaceSettingsDialog";
 import { CodeReindexDialog } from "../flows/CodeReindexDialog";

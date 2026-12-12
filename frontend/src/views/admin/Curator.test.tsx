@@ -1027,6 +1027,23 @@ describe("CuratorPanel's scheduled pass", () => {
     expect(passCard().queryByText("Not met yet:")).toBeNull();
   });
 
+  // Fails when `needed_for: "repeated_questions"` is shown as the code: an admin would read
+  // that gap recording is needed for "repeated_questions", not what it keeps them from.
+  it("says a repeated-question prerequisite in words", async () => {
+    const setup = [
+      need("gaps_on", "repeated_questions", "operator", false),
+      need("capture_on", "repeated_questions", "namespace_admin", false),
+      need("shared_documents", "drafts", "namespace_admin", false),
+    ];
+    await show({ ...FULL, mode: "assist", state: "ok", next_due_at: at(22.5), setup });
+    expect(unmet()).toEqual([
+      "Title of gaps_on. Needed for a draft from a repeated question. An operator of this deployment can change this.",
+      "Title of capture_on. Needed for a draft from a repeated question. A namespace admin can change this.",
+      "Title of shared_documents. Needed for a draftable question. A namespace admin can change this.",
+    ]);
+    expect(passCard().queryByText(/repeated_questions/)).toBeNull();
+  });
+
   // Fails when an assist pass does not say how its model work ended, its calls or its
   // cost, when the spend is not set against the curator's share, or when a pass that calls
   // no model gets the line.

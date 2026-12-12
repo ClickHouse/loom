@@ -6,6 +6,7 @@ import {
   claudeMcpAddCommand,
   claudePluginEndpoint,
   codexMcpAddCommand,
+  codexToolTables,
   configPreviewText,
   formatMcpConfig,
   isClientId,
@@ -109,18 +110,38 @@ describe("formatMcpConfig — Codex", () => {
     expect(codexMcpAddCommand({ mcpUrl: URL, name: "mem" })).toContain("codex mcp add mem ");
   });
 
-  it("the block is the [mcp_servers.loom] table and the preview is its TOML", () => {
+  it("the block is the [mcp_servers.loom] table with the long-reply tools' output limits, and the preview is its TOML", () => {
     expect(cfg.configKey).toBe("mcp_servers");
+    const limit = { output_token_limit: 25000 };
     expect(cfg.block).toEqual({
-      mcp_servers: { loom: { url: `${URL}?toolset=coding`, bearer_token_env_var: "LOOM_API_KEY" } },
+      mcp_servers: {
+        loom: {
+          url: `${URL}?toolset=coding`,
+          bearer_token_env_var: "LOOM_API_KEY",
+          tools: { loom_code_read: limit, loom_code_rename_plan: limit, loom_op: limit },
+        },
+      },
     });
     expect(cfg.fileText).toBe(
-      `[mcp_servers.loom]\nurl = "${URL}?toolset=coding"\nbearer_token_env_var = "LOOM_API_KEY"\n`,
+      `[mcp_servers.loom]\nurl = "${URL}?toolset=coding"\nbearer_token_env_var = "LOOM_API_KEY"\n` +
+        "\n[mcp_servers.loom.tools.loom_code_read]\noutput_token_limit = 25000\n" +
+        "\n[mcp_servers.loom.tools.loom_code_rename_plan]\noutput_token_limit = 25000\n" +
+        "\n[mcp_servers.loom.tools.loom_op]\noutput_token_limit = 25000\n",
     );
     expect(configPreviewText(cfg)).toBe(cfg.fileText);
     // the token never appears in the file Codex keeps; it rides the env line
     expect(cfg.fileText).not.toContain(T);
     expect(cfg.envLines).toBe(`export LOOM_API_KEY="${T}"`);
+  });
+
+  it("the tables to append after codex mcp add are the output limits the TOML ends with", () => {
+    expect(codexToolTables()).toBe(
+      "\n[mcp_servers.loom.tools.loom_code_read]\noutput_token_limit = 25000\n" +
+        "\n[mcp_servers.loom.tools.loom_code_rename_plan]\noutput_token_limit = 25000\n" +
+        "\n[mcp_servers.loom.tools.loom_op]\noutput_token_limit = 25000\n",
+    );
+    expect(cfg.fileText?.endsWith(codexToolTables())).toBe(true);
+    expect(codexToolTables("mem")).toContain("[mcp_servers.mem.tools.loom_op]\n");
   });
 
   it("JSON clients preview as JSON", () => {

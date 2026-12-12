@@ -120,7 +120,8 @@ def _wire(monkeypatch: pytest.MonkeyPatch, row: MemoryRow | None) -> _CH:
     ch = _CH()
 
     async def head_versions(*args: Any, **kw: Any) -> list[dict[str, Any]]:
-        if "PREWHERE" not in args[0]:
+        # The head read is the one PREWHERE read that is not the refusal policy read.
+        if "PREWHERE" not in args[0] or "loom.memory_refusals" in args[0]:
             return []
         return [] if row is None else [memory_repo.build_memory_version_row(row)]
 

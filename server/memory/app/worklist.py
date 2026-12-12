@@ -291,13 +291,13 @@ async def _rows(
     # After the limit: a row whose head the Postgres authority no longer serves at this
     # version leaves the list and stays in its kind's count.
     kept = await served_rows([r for r in ranked if r["kind"] in listed])
-    totals_by_id = await usage.used_harm_totals(org, namespace, [str(r["id"]) for r in kept])
+    totals_by_id = await usage.usage_totals(org, namespace, [str(r["id"]) for r in kept])
     # Every served read of the window, of any key: what a row's served count is a share
     # of, and what tells an unserved list from a namespace that records nothing.
     served_total = await served.served_sum(org, namespace, since)
     items: list[Listed] = []
     for r in kept:
-        used, harm = totals_by_id.get(str(r["id"]), (0, 0))
+        used, harm, _ = totals_by_id.get(str(r["id"]), (0, 0, 0))
         items.append(
             Listed(
                 kind=str(r["kind"]),

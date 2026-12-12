@@ -975,13 +975,14 @@
         },
         "code_corpus_stats_max_terms": {
           "default": 50000,
+          "minimum": 1,
           "type": "integer",
-          "description": "Max terms whose df the per-process cache holds; the oldest goes first."
+          "description": "Max terms whose df the per-process cache holds, at least 1; the least recently read goes first."
         },
         "code_corpus_stats_ttl_s": {
           "default": 300,
           "type": "integer",
-          "description": "Seconds the BM25 corpus statistics (term df, chunk count, mean length) are cached per process; 0 = no cache. Bounded by `code_corpus_stats_max_terms`, oldest out."
+          "description": "Seconds the BM25 corpus statistics (term df, chunk count, mean length) are cached per process; 0 = no cache. Bounded by `code_corpus_stats_max_terms`, least recently read out."
         },
         "code_coverage_check_pattern": {
           "default": "%per_test_coverage%",
@@ -1546,7 +1547,7 @@
           "default": 3,
           "minimum": 1,
           "type": "integer",
-          "description": "Maximum render attempts for code.map and orientation context packs when the indexed head advances; at least 1. Exhaustion returns a retryable overload."
+          "description": "Attempts of a head-stable build (code.map, orientation context packs) when the indexed head advances during it; at least 1. Exhaustion returns a retryable overload."
         },
         "code_merge_shas_log_timeout_s": {
           "default": 8.0,
@@ -2303,7 +2304,7 @@
         "code_search_memo_max_payload_bytes": {
           "default": 200000,
           "type": "integer",
-          "description": "Max bytes of a response the memo stores; a larger one is not memoised. 0 = no cap."
+          "description": "Max bytes of a response the memo stores, and of a per-commit payload loom.code_commit_cache stores; a larger one is not stored there (a per-commit payload stays in the process cache). 0 = no cap."
         },
         "code_search_memo_ttl_s": {
           "default": 1800,
@@ -3041,6 +3042,18 @@
           "type": "integer",
           "description": "A pass covers the namespaces with consolidation_enabled plus those whose graph was walked (facts.traverse / related / path, namespace.taxonomy) within this many days; 0 = the opted-in set only."
         },
+        "entity_extract_call_concurrency": {
+          "default": 1,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Entity extraction model calls one pass has in flight at once."
+        },
+        "entity_extract_call_rows": {
+          "default": 20,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Values one entity extraction model call carries at most, all of one namespace, user and session."
+        },
         "entity_extract_enabled": {
           "default": true,
           "type": "boolean",
@@ -3055,6 +3068,18 @@
           "default": 60,
           "type": "integer",
           "description": "Seconds between entity extraction passes that found work."
+        },
+        "entity_extract_max_pass_seconds": {
+          "default": 0.0,
+          "minimum": 0,
+          "type": "number",
+          "description": "Seconds an entity extraction pass may run before the supervisor cancels it; it sends no new group of values to the model in the second half and cuts the calls still running at three quarters. 0 = four intervals, kept between 60 and 900 s."
+        },
+        "entity_extract_pass_rows": {
+          "default": 40,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Rows one entity extraction pass works on: the recent rows first, then backlog keys."
         },
         "entity_extract_recent_seconds": {
           "default": 7200,
@@ -3626,7 +3651,7 @@
           "default": 500,
           "minimum": 1,
           "type": "integer",
-          "description": "Namespaces one pass groups, at most: the ones never built first, then the ones whose latest build is oldest, so when more than this qualify, each still gets a turn. Each is rebuilt once every ceil(qualifying / this) passes: keep that many intervals and pass deadlines, plus one of each (a restart can add an interval), within a build's 7-day life (a pass's `waiting` counts the ones it left for later)."
+          "description": "Namespaces one pass groups, at most. The ones that qualify (at least knowledge_gaps_min_askers distinct askers in the window, or a live gap) come first, in the order of their last turn, so when more than this qualify, each still gets a turn. Each is rebuilt once every ceil(qualifying / this) passes: keep that many intervals and pass deadlines, plus one of each (a restart can add an interval), within a build's 7-day life (a pass's `waiting` counts the ones it left for later)."
         },
         "knowledge_gaps_max_pass_seconds": {
           "default": 3600,
@@ -3755,7 +3780,7 @@
           "maximum": 100000,
           "minimum": 1,
           "type": "integer",
-          "description": "Query-history circuit states kept per process, at most; older sources are evicted first."
+          "description": "Query-history circuit states kept per process, at most; the source read least recently goes first."
         },
         "knowledge_query_history_max_drafts": {
           "default": 20,
@@ -6250,7 +6275,7 @@
           "default": 4096,
           "exclusiveMinimum": 0,
           "type": "integer",
-          "description": "Namespaces whose vector row count each process keeps for the `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound; past it the oldest count goes."
+          "description": "Namespaces whose vector row count each process keeps for the `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound; past it the count read least recently goes."
         },
         "namespace_scan_size_ttl_s": {
           "default": 300,
@@ -6669,9 +6694,9 @@
         },
         "pg_admission_recent_vectors": {
           "default": 4096,
-          "minimum": 0,
+          "minimum": 1,
           "type": "integer",
-          "description": "Vectors of this process's recent writes kept to rule out a commit landing in another write's check without reading ClickHouse."
+          "description": "Vectors of this process's recent writes kept to rule out a commit landing in another write's check without reading ClickHouse; at least 1."
         },
         "pg_admission_rounds": {
           "default": 3,
@@ -6880,7 +6905,7 @@
         "process_cache_entries": {
           "default": "",
           "type": "string",
-          "description": "JSON map {cache name: entries}, each replacing the cap of the process cache it names (the `cache` attribute of loom.cache.evictions); \"\" keeps every default."
+          "description": "JSON map {cache name: entries}, each replacing the cap of the process cache it names (the `cache` attribute of loom.cache.evictions); \"\" keeps every default. A value that is not a positive integer stops startup. A name no cache has, or that of a cache sized by its own setting, is logged and ignored."
         },
         "profile_consolidation_cooldown_seconds": {
           "default": 86400,

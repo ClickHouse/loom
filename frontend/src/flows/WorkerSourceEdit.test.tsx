@@ -23,6 +23,7 @@ const NS = { org: "acme", namespace: "docs" };
 const INSPECT = "/v1/knowledge.source.inspect";
 const PREVIEW = "/v1/knowledge.source.worker_preview";
 const REGISTER = "/v1/knowledge.source.worker_register";
+const RESOURCES = "/v1/knowledge.source.worker_resources";
 
 const SOURCE_ID = "0b9d7c1e-5a55-4a0e-9a53-6f0f4d1f3c11";
 const WORKER_ID = "5f0c2f0a-3d0e-4b57-8a37-2b6f0d1c9e42";
@@ -100,12 +101,13 @@ const previewed = (over: Record<string, unknown> = {}) => ({
 
 type Handler = (body: Record<string, unknown>, signal?: AbortSignal) => unknown;
 
-/** Answer each of the dialog's three calls; a call with no handler fails the test. */
-function serve(handlers: { inspect?: Handler; preview?: Handler; register?: Handler }) {
+/** Answer each of the dialog's calls; a call with no handler fails the test. */
+function serve(handlers: { inspect?: Handler; preview?: Handler; register?: Handler; resources?: Handler }) {
   const byPath: Record<string, Handler | undefined> = {
     [INSPECT]: handlers.inspect ?? (() => DETAIL),
     [PREVIEW]: handlers.preview,
     [REGISTER]: handlers.register,
+    [RESOURCES]: handlers.resources,
   };
   vi.mocked(post).mockImplementation(async (path, body, signal) => {
     const handler = byPath[path];
@@ -507,5 +509,72 @@ describe("WorkerSourceEditDialog", () => {
     await preview();
     expect(screen.getByRole("alert")).toHaveTextContent("the store did not answer");
     expect(button("Save")).toBeDisabled();
+  });
+
+  /** The account's list as the picker reads it: two resources the source does not hold. */
+  const listed = () => ({
+    status: "ok",
+    items: [
+      { id: "page/c", title: "Charts" },
+      { id: "page/a", title: "Almanac" },
+    ],
+    next_cursor: null,
+    complete: true,
+  });
+
+  // Fails when the picker lists another account than the source's, keeps a selection of
+  // its own, or when the preview sends anything but the lines and the ticks together.
+  it("picked ids are the ids the preview sends", async () => {
+    serve({ preview: () => previewed(), resources: listed });
+    open();
+    await field();
+    expect(sent(RESOURCES)).toEqual([]);
+    fireEvent.click(button("Pick from a list"));
+    // A stored id is ticked, in whatever order the account lists it.
+    expect(await screen.findByRole("checkbox", { name: "Almanac" })).toBeChecked();
+    expect(sent(RESOURCES)).toEqual([
+      { ...NS, worker_id: WORKER_ID, profile_digest: DIGEST, connection_id: CONNECTION_ID, query: "" },
+    ]);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Charts" }));
+    expect((await field()).value).toBe("page/b\npage/a\npage/c");
+    fireEvent.click(button("Preview"));
+    await waitFor(() => expect(sent(PREVIEW)).toHaveLength(1));
+    expect((sent(PREVIEW)[0] as { selection: unknown }).selection).toEqual([
+      { type: "resource", id: "page/b" },
+      { type: "resource", id: "page/a" },
+      { type: "resource", id: "page/c" },
+    ]);
+    await waitFor(() => expect(button("Save")).not.toBeDisabled());
+    expect(await axeViolations(document.body)).toEqual([]);
+    // Unticking back to the stored selection is no change to preview.
+    fireEvent.click(screen.getByRole("checkbox", { name: "Charts" }));
+    expect(screen.getByText("Nothing changed")).toBeInTheDocument();
+    expect(button("Preview")).toBeDisabled();
+  });
+
+  // Fails when a save could send a preview of another selection than the ticks show, or
+  // when a tick lands while the selection is being checked.
+  it("a pick after a preview clears the preview", async () => {
+    let answer!: (out: unknown) => void;
+    const check = vi
+      .fn<Handler>()
+      .mockImplementationOnce(() => previewed())
+      .mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    serve({ preview: check, register: () => ({ status: "ok", name: "wiki", copies: "kept" }), resources: listed });
+    open();
+    await preview();
+    expect(screen.getByText("Adds 1, removes 1, keeps 1.")).toBeInTheDocument();
+    fireEvent.click(button("Pick from a list"));
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Charts" }));
+    expect(screen.queryByText("Adds 1, removes 1, keeps 1.")).toBeNull();
+    expect(button("Save")).toBeDisabled();
+    expect((await field()).value).toBe("page/a");
+    // While the selection is checked its ticks hold, as its lines do.
+    fireEvent.click(button("Preview"));
+    await waitFor(() => expect(sent(PREVIEW)).toHaveLength(2));
+    expect(screen.getByRole("checkbox", { name: "Almanac" })).toBeDisabled();
+    await act(async () => answer(previewed()));
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: "Almanac" })).not.toBeDisabled());
+    expect(sent(REGISTER)).toEqual([]);
   });
 });

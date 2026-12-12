@@ -443,7 +443,9 @@ recorded by then) from the version history, with what the answer covers
   `tag_registry`. `namespace.taxonomy` lists the namespace's top tags and entities.
 - `entities` are stored lowercased, so `entity_filter`, the entity graph and
   `memory.timeline` find the row at once. Without them the `entity_extractor` worker
-  fills them later.
+  fills them later. A `memory.set` that sends none and repeats the value the row holds
+  keeps the row's entities, so the worker reads only changed text; the one case that
+  keeps none is in [entities on a revision](../entity-graph.md#entities-on-a-revision).
 - `files` names up to 32 repository files the fact is about; `memory.for_file` serves it
   before an edit. Unset, files are detected from the value. The coding plugins' file block
   asks the session's namespace for rows that carry one of the checkout's `repo:<id>` tags
@@ -748,7 +750,8 @@ the `source_trace` a write carried and does not verify that the text came from i
 `not_recorded` is a row with no trace. `none` is a kind with nothing Loom can look up
 (`extracted`, `observed`, `consolidated`, `app`, `other`), or a trace that names no id.
 `readable` means the caller can read every id of `refs`: a conversation with a live
-message, a review candidate, a run, both sessions of a contrast, or a document of the
+message in the caller's [session reach](../../architecture/security.md#session-reach), a
+review candidate, a run, both sessions of a contrast, or a document of the
 namespace. `unavailable` means at least one cannot be read. A source that does not
 exist and one the caller may not read are that one state, and it serves no id, so the
 answer confirms neither. A private review candidate is `unavailable` to everyone but the
@@ -838,7 +841,10 @@ answer (`curator_draft`, [drafted answers](../../architecture/curator.md#drafted
 A drafted answer is not a proposal: `memory.proposals` does not list it and no read
 serves it. A person who administers the namespace accepts it with `learnings.review`
 and `approved_sha256`, the `content_sha256` `learnings.list` served for it, and it
-becomes a fact with that reviewer as its `actor`.
+becomes a fact with that reviewer as its `actor`. With `decision: "rewrite"` and
+`value` the same person stores their own text in place of the draft's: the fact is
+`asserted` by the reviewer, cites the draft's document, and the draft is closed
+without its text being served ([the review](../../architecture/curator.md#the-review)).
 
 ### Have your coding agent ask before it saves
 
@@ -1011,6 +1017,15 @@ sign-in, every session memory there. Each proposal of a `mine` page carries
 `kept_tags`, the tags a keep writes, so a script that edits a memory instead of keeping
 it as it is sends them with its `memory.set`. A cursor of a `mine` listing pages only
 for the caller that asked for it.
+
+A session memory waits for its own writer's review. In a namespace that is not the
+caller's own, the listing, its `count_only` total, its `same_text_keys` and the
+**Review queue** badge leave out the session memories another writer's token wrote; a
+caller to whom the namespace is its own sees every one, as an agent sign-up's claiming
+person sees its agent's. Each listed proposal carries `seen_count`: 1, plus each time a
+later extraction by the same identity found its exact text again, which is folded into
+it ([held for the writer's review](./extraction.md#held-for-the-writers-review)); 0
+when the usage counts could not be read.
 
 ```console
 $ loom call memory.proposals memory_keys:='["deploy_window"]'
@@ -1423,8 +1438,9 @@ administrator of the deployment checks. A namespace holds one open request at a 
 In this mode the curator sends content of this namespace to the deployment's model
 provider: the namespace's guide, the text of each pending proposal of its shared scope
 that is not marked `high`, cut to 2,000 characters, the questions people keep asking
-that no search answered, and the passages of its shared documents that answer them. A
-namespace with no guide gets no opinion.
+that no search answered, the text of open missing-knowledge reports, cut to 600
+characters, and the passages of its shared documents that answer them. A namespace with
+no guide gets no opinion.
 
 An opinion is for the person who reviews the proposal. It accepts and rejects nothing,
 and the `advice` of `memory.proposals` does not read it.
@@ -1462,6 +1478,15 @@ memories serves it. It waits in the
 candidate of `source_kind` `curator_draft`, which only the namespace's administrators
 read, until a person accepts it by its hash or rejects it
 ([drafted answers](../../architecture/curator.md#drafted-answers)).
+
+The pass drafts an answer to an open
+[missing-knowledge report](../../architecture/knowledge-reports.md) the same way, from a
+shared document of the namespace the report was filed in, and one person's report is
+enough: it needs no repeated question, no recorded miss and no kept query text. The draft
+names the report and holds none of its words, and its review shows the report beside the
+answer. A pass reads at most 10 open reports, another 10 the next day when the namespace
+holds more ([a report as a question](../../architecture/curator.md#a-report-as-a-question)).
+File a missing-knowledge report in the namespace that should hold the knowledge.
 
 A pass makes at most 5 drafting calls, and none while 20 drafts wait for review in the
 namespace. `curator.status` says how each question ended in the `questions` of its

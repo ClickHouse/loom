@@ -705,6 +705,80 @@ one. A caller in a declared session sends the same fields to
 `knowledge.source.worker_resources`; who may call it and what it keeps are in
 [listing and search](../architecture/mcp-source-worker-boundary.md#listing-and-search).
 
+In the dashboard, **Pick from a list** sits under the resource ids wherever a worker
+source's selection is entered: when a source is registered
+([registering a worker source](#registering-a-worker-source)) and in **Edit selection**
+([changing a source worker's selection](#changing-a-source-workers-selection)). Nothing
+is read until it is pressed. It then lists the account's resources, one checkbox each,
+with the title and the id under it; a resource without a title is named by its id. A
+search is sent on Enter, and emptying the box lists again. A tick adds the id to the
+selection and an untick removes it: the ticks and the typed lines are one list, and an
+id that no row shows stays in it. **Show more** reads the next page. "This list may not
+be everything." under the rows means what it means on the command line: the server
+offers no further page and may have left resources out, so an id the list does not show
+can still be typed. At 240 ids, the most a source reads, an unticked row cannot be
+ticked. A server that does not list its resources reads "This server does not list its
+resources. Search for them, or type the ids.", and one that cannot be searched "This
+server cannot be searched. Clear the box to see its list, or type the ids." Any other
+answer than `ok` shows one sentence and no row, with **Try again** after `overloaded` or
+`timeout`; a busy worker on a later page keeps the rows already read. A server that does
+not serve the operation shows no **Pick from a list**. The ids and titles stay in the
+dialog: the dashboard writes them to neither browser store nor the address.
+
+### Registering a worker source
+
+A writer of the collection registers a worker source on their own connected account,
+from the dashboard or the command line. Both preview first: the preview checks through
+the account that it reads every selected resource, writes nothing, and says who will
+read the source and whether Loom keeps a copy. A registration sends that preview's
+proof, so nothing is registered that was not previewed.
+
+On the dashboard, the row of a connected account in the **Worker accounts** dialog
+offers **Add a source** wherever the Sources section offers it. The account is the
+row's, so the dialog asks for:
+
+- a name: 2 to 32 lower-case letters, digits, `-` or `_`, starting with a letter;
+- a mode, among those the collection approves on the profile, with **Live** first:
+  **Live** reads a resource when someone asks and keeps no copy, **Snapshot** keeps a
+  copy of each resource, read once, and **Scheduled refresh** keeps a copy of each
+  resource and reads it again on a schedule. A profile with one approved mode shows that
+  mode and no choice;
+- for a scheduled refresh, **Refresh every**, 5 to 1,440 minutes;
+- for a live source on a profile that approves team reads, **Other members can read it
+  through their own accounts**;
+- the resource ids, one a line or picked from the account's list
+  ([listing a worker account's resources](#listing-a-worker-accounts-resources)), 1 to
+  240 of them.
+
+**Preview** shows who reads through the source ("Only you, through your own account." or
+"Members of the collection, each through their own linked account."), whether Loom
+stores a copy of each resource, the server's sentence on what the mode reads and keeps,
+how many resources are selected and the time the preview holds until. **Add source**
+registers the previewed source, and the Sources list is read again. It stays off for a
+preview that does not say who reads the source or whether a copy is kept, or that says
+either in a word the dashboard has no sentence for. A change to any field discards the
+preview, and so does its expiry or a `stale` answer: "The preview no longer holds:
+preview again." `name_taken` reads "A source already has this name: choose another."
+`overloaded` is repeated by the person, never by the dialog: it reads "The source worker
+is busy: try again." at the preview and "Loom was busy and changed nothing: try again."
+at the registration, which keeps the preview. When the registration's answer is lost,
+the dialog says the source may have been added and the Sources list is read again, which
+shows whether it was. A deployment that keeps no worker copies answers `unavailable` for
+the two copying modes. A server that does not serve the preview closes the dialog and
+offers **Add a source** no more.
+
+From a terminal, the preview and the registration are two commands that take the same
+fields ([command line](../architecture/mcp-source-worker-boundary.md#command-line)):
+
+```bash
+loom knowledge source worker-preview --namespace handbook --name wiki \
+  --worker-id <worker> --profile-digest <digest> --connection-id <account> \
+  --mode live --resource doc:4f2a --resource doc:91c0 --save preview.json
+loom knowledge source worker-register --namespace handbook --name wiki \
+  --worker-id <worker> --profile-digest <digest> --connection-id <account> \
+  --mode live --resource doc:4f2a --resource doc:91c0 --preview-file preview.json
+```
+
 ### Seeing what a worker account's server supports
 
 Anyone who reads the collection can ask what the server behind their own account
@@ -737,6 +811,19 @@ document, and `complete_enumeration` reads `unknown` for a server that lists its
 resources, which may still leave some out. A caller in a declared session sends the same
 fields to `knowledge.source.worker_capabilities`; the rule for each word is in
 [what a server supports](../architecture/mcp-source-worker-boundary.md#what-a-server-supports).
+
+In the dashboard, **What this server supports** opens the same answer in two places: on
+a connected account in the **Worker accounts** dialog, which is where to read it before
+choosing how a source is read, and in the row menu of a source worker's registration,
+for its owner alone. A source assigned to a worker subject has no such item. The panel
+lists the eight keys, each with one sentence and one of three words: **Yes** for
+`supported`, **No** for `unsupported` and **Not known** for `unknown`, and for any word
+the dashboard does not know. It asks each time it opens and keeps no answer. An answer
+other than `ok` shows one sentence and no key: "Not available for this account" for
+`denied`, "This server's answer could not be read." for `unsupported`, and the worker's
+status for the rest, with **Try again** after `overloaded`, `timeout` or a failed
+request. A server that does not serve the operation reads "This server does not report
+what it supports." The panel only reports: it hides no mode and no control.
 
 ### Changing a source worker's selection
 
@@ -792,7 +879,10 @@ and their checks are in
 On the dashboard, the owner opens **Edit selection** in the source's row menu
 ([document sources](#document-sources)). The dialog reads the source, says how it reads
 and whether Loom keeps a copy, and lists the selected resource ids one a line, in their
-stored order. Only the list is edited: the worker, profile, account, mode, interval and
+stored order. **Pick from a list** under them shows the account's resources with a
+checkbox each, and a tick or an untick changes the same list
+([listing a worker account's resources](#listing-a-worker-accounts-resources)). Only the
+list is edited: the worker, profile, account, mode, interval and
 team access go back as the server answered them. **Preview** cannot be used while the
 list is empty, repeats an id, holds more than 240 ids or equals the stored selection.
 The preview can take a few minutes for a large selection, and **Cancel** stops it. Its
@@ -991,6 +1081,18 @@ as `source_worker_subject`. An imported document is never mined into memories. `
 answers `stored`, `unchanged`, `too_large` (a text over 4,000,000 bytes), `over_cap`
 or `over_budget`, and 409 `SOURCE_ADDRESS_TAKEN` when a document the source does not
 own is at the document's address.
+
+A `put` of new text under an address a
+[required regression suite](regression-suites.md#a-document) covers answers 409
+`CHECKS_REQUIRED` and stores nothing. The worker counts the document `failed` and goes
+on, and `knowledge.source.list` and `inspect` list it in `sync.checks_held`, with the
+copy's address, the suite and the `content_sha256` to record results for, and count it
+in `sync.checks_held_total`, as for [a source Loom syncs](#syncing-a-source). The entry
+shows what the suite said at the document's last held upload. An administrator of the
+namespace records passing results for the hash, and the next listing that names the
+document stores it and removes it from the list: the source's next full listing, or at
+once after `knowledge.source.sync_now` with `full: true`. A document that leaves the
+source leaves the list when the next full listing completes.
 
 A commit's `observations` report documents the host no longer serves: `gone`, `denied`
 or `absent`. Loom retires those copies before it records the commit, and the answer's
@@ -1683,6 +1785,16 @@ the bounds below describe, waits for the hold's end instead. A notification is a
 it asks for the source's turn, writes no content, and chooses nothing the turn reads.
 The pass every sync interval stays behind every source and serves a notification that
 was missed ([design](../architecture/source-push.md)).
+
+A source read through a source worker in `selected_refresh` mode refreshes a resource
+early when its server says the resource changed: each sync pass asks the source worker
+which selected resources the server named, and reads those in that pass instead of at
+their interval. It needs no setup and none of the settings below, and the notice is a
+hint: it retires no copy and confirms no access
+([change notices](../architecture/mcp-source-worker-boundary.md#change-notices)). With
+`LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` at 3,600 or more nothing is asked, since
+the source worker watches for an hour at most after each call, and every resource is
+read at its interval.
 
 An operator turns notifications on with two switches and a public address:
 
@@ -3984,6 +4096,13 @@ missing knowledge, is resolved by naming the memory or document that now holds i
 server stores the revision it read there. A reporter lists the reports they
 filed with the same `knowledge.reports.list`, which serves anyone below admin their own
 reports alone, and adds evidence to their own report with `knowledge.reports.evidence`.
+
+`knowledge.reports.list` with `group_by: ["target"]` answers the revisions the reports
+are about in place of the reports: one row for each revision of a memory row or a
+document copy, with how many reports, distinct reporters and distinct runs name it and
+when it was last reported, the one reported last first. The filters of the list apply,
+and `target_version` beside `target_key` keeps the reports about one revision
+([reading reports](../architecture/knowledge-reports.md#reading-reports)).
 
 A report with no target can also name the search that found nothing usable, in `search`:
 the `X-Request-Id` of the search's response, its op, the verdict the answer carried

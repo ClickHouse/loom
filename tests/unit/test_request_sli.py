@@ -1300,6 +1300,8 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # again: an unverified verdict marks.
         ("server/memory/app/id_namespace.py", "namespace_for_id", cond),
         ("server/memory/app/handlers.py", "_history_namespace_of_id", cond),
+        # The namespace an apply everywhere names with a key: an unverified verdict marks.
+        ("server/memory/app/apply_everywhere.py", "_resolve", cond),
         ("server/identity/app/registration.py", "refused_as_in_use", cond),
         ("server/identity/app/registration.py", "namespace_claimable", cond),
         # A namespace a sync records in or names as unwritable: an unverified verdict marks.

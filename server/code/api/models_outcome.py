@@ -21,12 +21,12 @@ from server.code.api.models_common import _CodeIdentity
 SHUNT_OUTCOME_ACTIONS: frozenset[str] = frozenset({"shunt_hit", "shunt_pass"})
 
 
-# Why the loom-code-shunt hook let a call through. A shunt_pass row carries
+# Why the code hook let a call through. A shunt_pass row carries
 # one of these in `source`, one row per reason per batch, so `GROUP BY source`
 # answers: what share of pass decisions — and of the tokens they let into the context — is the
 # modified-file rule the working-tree overlay would address. Closed set,
 # LowCardinality-friendly; the plugin holds the same list
-# (integrations/claude-code-plugin/lib/code-shunt.mjs PASS_REASONS), and
+# (integrations/claude-code-plugin/lib/code-contract.mjs RAN_LOCALLY_REASONS), and
 # tests/unit/test_code_observability.py asserts the two agree.
 SHUNT_PASS_REASONS: frozenset[str] = frozenset(
     {

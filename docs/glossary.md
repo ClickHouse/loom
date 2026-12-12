@@ -116,6 +116,11 @@ See [knowledge documents](features/knowledge.md).
 layer; a conversation-seeded fact, promoted to a namespace memory row; or a rule a bot stated
 about itself, promoted to the namespace's knowledge.
 
+**Line of work** — the session line, repository branch and person a request works for,
+named by its `X-Loom-Lineage`, `X-Loom-Branch` and `X-Loom-Repo` headers and its session
+owner. The automatic surfaces serve a scoped memory only on its line. See
+[scoped memories](architecture/memory-architecture.md#scoped-memories).
+
 **`log_comment`** — the ClickHouse query setting Loom fills with the calling op, worker
 or CLI command, so `system.query_log` attributes every statement.
 
@@ -185,6 +190,11 @@ privilege. Each op declares the minimum it needs.
 
 **Run** — one agent execution, bracketed by `run.begin` and `run.complete`, recording what
 it recalled and wrote. See [runs](features/runs.md).
+
+**Scope** — where a memory applies: everywhere, or one session (`scope:session`), one
+branch of one repository (`scope:branch`) or one person (`scope:person`), from its tags.
+`memory.apply_everywhere` makes a scoped memory apply everywhere. Scope decides relevance;
+read scope decides what a read can reach.
 
 **Session** — a conversation or working period, the fifth element of the identity tuple;
 a **session brief** (`session.brief_*`) is its saved summary for resuming later.

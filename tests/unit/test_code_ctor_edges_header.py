@@ -594,7 +594,7 @@ async def test_reingesting_a_header_forgets_its_cached_text() -> None:
         hstats,
     )
     assert ("o", "n", "src/Processors/Holder.h") not in ingest_headers._header_cache
-    ingest_headers._header_cache[("o", "n", "x.h")] = "t"
+    ingest_headers._header_cache.put(("o", "n", "x.h"), "t")
     ingest_headers.forget_header("o", "n", "x.h")
     assert ("o", "n", "x.h") not in ingest_headers._header_cache
 

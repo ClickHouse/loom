@@ -16,7 +16,15 @@ from contextlib import contextmanager
 from typing import Any, get_args
 
 from server.code.domain.scope import current_code_scope
+from server.code.domain.units import LARGE_REPLY_TOOLS, RESULT_SIZE_HINT_CHARS
 from server.core.datetimes import utc_now as _now
+from server.core.ttl_cache import RECENT_USE_S, TtlCache
+from server.knowledge.domain.session_refs import (
+    CONVERSATIONS_HEADER,
+    MORE_TURNS,
+    reach_note,
+    turn_line_from_wire,
+)
 from server.knowledge.domain.synced_from import document_part, imported_line
 from server.memory.api.models_loom_search import SearchInput, SearchOutput
 from server.memory.api.models_search import MemorySearchInput
@@ -25,6 +33,7 @@ from server.memory.app.loom_search.tracker_leg import tracker_text_lines
 from server.memory.domain import code_change, served_label
 from server.memory.domain.context_layout import (
     DISPUTE_UNSHOWN,
+    author_label,
     dispute_item_line,
     place_dispute_items,
     unshown_note,
@@ -172,18 +181,16 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                 "scope, also the repository's docs and decisions. This is THE "
                 "search tool: call "
                 "it before answering any 'what do I / what did we decide / "
-                "have we discussed X' question.\n\n"
+                "why did we / have we discussed X' question.\n\n"
                 "**One call per question.** If the answer is in the response, "
                 "use it; if it is empty, fall through to native memory rather "
                 "than declaring 'nothing in Loom'. Re-call on a NEW question, "
                 "never on the same question in the same turn. Cite a knowledge "
                 "hit by its link when it has one, else by its `source_uri`.\n\n"
-                "**Paging.** `memory.candidates_total` is how many memories "
-                "matched; `memory.results` is the top of that list. When "
-                "`memory.next_page` is set AND the answer is not in hand (a "
-                "list, a count), call again with "
-                "`page` = `memory.next_page` to read the next slice. Stop when "
-                "next_page is empty or the answer is complete.\n\n"
+                "**Paging.** When `memory.next_page` is set AND the answer is "
+                "not in hand (a list, a count), call again with "
+                "`page` = `memory.next_page`; stop when it is empty or the "
+                "answer is complete.\n\n"
                 "Memory namespaces and readable trackers are selected server-side; "
                 "no namespace argument. Under a code scope, defect reports also "
                 "receive a duplicate verdict. Do NOT call for general "
@@ -198,6 +205,12 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                 "type": "object",
                 "properties": {
                     "query": {"type": "string"},
+                    "phrase": {
+                        "type": "string",
+                        "description": (
+                            "Exact phrase past-session turns must hold (an error string, a flag)."
+                        ),
+                    },
                     "top_k": {
                         "anyOf": [{"type": "integer"}, {"type": "string"}],
                         "default": 5,
@@ -249,6 +262,13 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                     "reviewed_only": {
                         "type": "boolean",
                         "description": "Only memory another person verified.",
+                    },
+                    "include_scoped": {
+                        "type": "boolean",
+                        "description": (
+                            "Also memories kept for one session, branch or person; true "
+                            "when the user means this task, session or branch."
+                        ),
                     },
                     "known_as_of": {
                         "type": "string",
@@ -613,6 +633,20 @@ def _with_loading_hints(descriptors: list[dict[str, Any]], requested: set[str]) 
             descriptor.setdefault("_meta", {})["anthropic/alwaysLoad"] = True
 
 
+def _with_result_size_hints(descriptors: list[dict[str, Any]]) -> None:
+    """Let a large reply reach the model inline instead of as a saved file.
+
+    Claude Code saves an MCP text result over 50,000 characters to a file unless
+    the tool's entry raises that limit; a capped reply plus its transport note
+    can pass 50,000.
+    """
+    for descriptor in descriptors:
+        if descriptor["name"] in LARGE_REPLY_TOOLS:
+            descriptor.setdefault("_meta", {})["anthropic/maxResultSizeChars"] = (
+                RESULT_SIZE_HINT_CHARS
+            )
+
+
 _COMPACT_CODING_GREP_OMITTED_ARGS = {
     "prioritize_patterns",
     "related_on_miss",
@@ -792,6 +826,7 @@ async def _tools_descriptor(
     _with_loading_hints(
         descriptors, _upfront_tools(settings.mcp_always_load_tools, toolset, profile)
     )
+    _with_result_size_hints(descriptors)
     # only the full profile sends output schemas
     schemas = ("inputSchema", "outputSchema") if profile == "full" else ("inputSchema",)
     for d in descriptors:
@@ -896,28 +931,21 @@ READER_RULE_POINTER = (
     "\nReading rule: as given at this session's first search — the fact row or CURRENT FACTS "
     "line beats a digest, trust the most recent, cite each claim with its [memory_key]."
 )
-_INSTRUCTED_TTL_S = 12 * 3600
-_INSTRUCTED_CAP = 5000
-_INSTRUCTED: dict[str, float] = {}
+# The MCP sessions that received the reading rule in the last 12 hours.
+_INSTRUCTED: TtlCache[str, bool] = TtlCache(
+    12 * 3600.0, name="transport.mcp_instructed", maxsize=5000, fresh_s=RECENT_USE_S
+)
 
 
-def _instructions_due(session_id: str, *, now: float | None = None) -> bool:
+def _instructions_due(session_id: str) -> bool:
     """True when this MCP session has not yet received the reading rule (or
-    the client has no session id).
-    Marks the session on a True answer; entries expire after 12 h."""
+    the client has no session id). Marks the session on a True answer."""
     sid = str(session_id or "").strip()
     if not sid:
         return True
-    import time as _t
-
-    t = _t.monotonic() if now is None else now
-    seen = _INSTRUCTED.get(sid)
-    if seen is not None and t - seen < _INSTRUCTED_TTL_S:
+    if sid in _INSTRUCTED:
         return False
-    if len(_INSTRUCTED) >= _INSTRUCTED_CAP:
-        for k in sorted(_INSTRUCTED, key=lambda sid: _INSTRUCTED[sid])[: _INSTRUCTED_CAP // 10]:
-            _INSTRUCTED.pop(k, None)
-    _INSTRUCTED[sid] = t
+    _INSTRUCTED.put(sid, True)
     return True
 
 
@@ -950,9 +978,11 @@ def _memory_section_lines(
     reading rule rides once, ahead of the block. Without a block (a later
     page) the agent reads the plain hit lines, which carry the block line's
     note for a hit that names code (`code_change.hit_note`), under the block's
-    sentence on what was compared. An undecided hit's line carries its label
-    (`served_label.label`) before its served text and no `[use: …]`, under the legend
-    of the labels printed (`served_label.legend`).
+    sentence on what was compared. An undecided or out-of-date hit's line carries its
+    label (`served_label.line_label`) before its served text and no `[use: …]`, under
+    the legend of the labels printed (`served_label.legend`). An out-of-date line prints
+    no code note, and names the writer of a row the caller did not write (`by=`, from
+    its event's `writer`, set only on a server with sign-in).
 
     The block prints the other claims of a disputed definition under its paragraph
     (`render_reader_block`). The plain lines print them too: under the hit's line, one
@@ -994,8 +1024,18 @@ def _memory_section_lines(
     if compared := code_change.compared(h.get("code_state") or "" for h in mem_hits[:top_k]):
         out.append(compared)
     shown = mem_hits[:top_k]
-    labels = [served_label.label(h.get("stage") or "", h.get("said_by") or "") for h in shown]
-    if legend := served_label.legend(labels):
+    events = [h.get("event") or {} for h in shown]
+    labels = [
+        served_label.line_label(
+            h.get("stage") or "",
+            h.get("said_by") or "",
+            event,
+            scope=h.get("fact_scope_label") or "",
+        )
+        for h, event in zip(shown, events, strict=True)
+    ]
+    writers = [str(event.get("writer") or "") for event in events]
+    if legend := served_label.legend(labels, writer_shown=any(writers)):
         out.append(legend)
     disputes = [
         (
@@ -1008,8 +1048,8 @@ def _memory_section_lines(
     ]
     leads, under = place_dispute_items(disputes)
     read_named = False
-    for h, lbl, lead, claims, noted in zip(
-        shown, labels, leads, under, unshown_notes(disputes), strict=True
+    for h, event, writer, lbl, lead, claims, noted in zip(
+        shown, events, writers, labels, leads, under, unshown_notes(disputes), strict=True
     ):
         served = served_label.text(
             h.get("content_excerpt") or "",
@@ -1019,7 +1059,9 @@ def _memory_section_lines(
         )
         excerpt = served.replace("\n", " ").strip()
         ns_label = h.get("namespace") or "-"
-        code = code_change.hit_note(h)
+        # An event's label is the line's one parenthetical: no code note beside it.
+        code = "" if event else code_change.hit_note(h)
+        by = author_label([writer]) if writer else ""
         why = why_note(h) if explain else (h.get("explanation") or "").replace("\n", " ").strip()
         rest = rest_mark(h)
         said = served_label.lead(lbl) + (f"{lead} " if lead else "")
@@ -1028,7 +1070,8 @@ def _memory_section_lines(
             # No item is printed under the hit: the note ends its own text.
             note, read_named = unshown_note(read=not read_named), True
         out.append(
-            f"  - [{h.get('memory_key')}] (ns={ns_label}){code} {said}{excerpt[:200]}{rest}{note}"
+            f"  - [{h.get('memory_key')}] (ns={ns_label}){code}{by} {said}"
+            f"{excerpt[:200]}{rest}{note}"
             # A step beside the label would be a second instruction on one line.
             + (f" [use: {step}]" if (step := _next_step(h)) and not lbl else "")
             + ((f" [why: {why}]" if explain else f" ({why})") if why else "")
@@ -1096,6 +1139,27 @@ def _count_lines(
     ]
 
 
+def _conversation_lines(
+    section: dict[str, Any], hits: list[dict[str, Any]], arguments: dict[str, Any], home: str
+) -> list[str]:
+    """The past-session turns of the text: one line per hit under the header every surface
+    shows, then the call that reads more. With no hit, the section's `empty_note` when the
+    call asked for exact text (a `phrase` or the `verbatim` recipe), or when the note says
+    the caller's writer list limited the search: the agent could not tell either from an
+    empty answer. Otherwise nothing."""
+    if hits:
+        return [
+            "\n" + CONVERSATIONS_HEADER,
+            *("  " + turn_line_from_wire(h, home=home) for h in hits),
+            "  " + MORE_TURNS,
+        ]
+    note = str(section.get("empty_note") or "")
+    asked_exact = bool(arguments.get("phrase")) or arguments.get("recipe") == "verbatim"
+    if note and (asked_exact or reach_note(note)):
+        return [f"\nPast-session turns: {note}"]
+    return []
+
+
 def search_answer(
     payload: dict[str, Any], arguments: dict[str, Any], namespace: str, mcp_session_id: str
 ) -> dict[str, Any]:
@@ -1157,14 +1221,7 @@ def search_answer(
                 # An imported copy (an assigned source's upload or an MCP worker copy):
                 # how old its text may be, and the id that reads the current document.
                 lines.append(f"    {imported_line(synced, _now())}")
-    if conv_hits:
-        lines.append("\nConversation hits:")
-        for h in conv_hits[:top_k]:
-            raw = h.get("content") or h.get("content_excerpt") or ""
-            excerpt = raw.replace("\n", " ").strip()
-            thread = h.get("thread_id") or "-"
-            ts = h.get("ts") or h.get("created_at") or ""
-            lines.append(f"  - [thread={thread} {ts}] {excerpt[:200]}")
+    lines.extend(_conversation_lines(conv, conv_hits[:top_k], arguments, namespace))
     live_hits = (payload.get("live") or {}).get("results") or []
     if live_hits:
         lines.append("\nLive source hits:")

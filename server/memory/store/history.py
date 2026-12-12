@@ -419,10 +419,12 @@ async def fetch_version_rows(
     ch = ch or _default_client()
     settings = _SEQUENTIAL if sequential and read_your_writes_enabled() else ""
     # Bound a slice at a time: one parameter holds as many pairs as a form field does.
+    # `value_json` as JSON text, the form the insert of a re-emitted row parses: the
+    # client decodes the bare JSON column into a dict.
     rows = await query_all_sliced(
         ch,
         f"""
-        SELECT * FROM loom.memory_versions FINAL
+        SELECT * REPLACE (toString(value_json) AS value_json) FROM loom.memory_versions FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND (memory_key, version) IN {{pairs:Array(Tuple(String, UInt64))}}
         {settings}

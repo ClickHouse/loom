@@ -21,7 +21,8 @@ from server.core.errors import BackendUnavailableError, ChecksRequiredError, Val
 from server.core.hashing import hash_text, served_row_value, sha256_value
 from server.core.repo_base import _CHClient
 from server.core.vectors.index import state as index_state
-from server.erasure.domain.scopes import may_cover
+from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
+from server.erasure.domain.scopes import may_cover_intake
 from server.memory.domain import refusals
 from server.memory.domain.vector_index import MEMORY_INDEX
 
@@ -29,7 +30,8 @@ from server.memory.domain.vector_index import MEMORY_INDEX
 # organization's too); a publisher one stripe of each of its scopes.
 _STRIPES = 32
 # The most unfinished erasures one policy read lists, erasures of other single namespaces
-# left out; a full page holds back intake (`_wait_for_erasures`).
+# and other namespaces' sessions left out; a full page holds back intake
+# (`_wait_for_erasures`).
 # not a setting: it bounds one read, past which the check fails closed.
 _ERASURE_ROWS = 100
 _writer: Callable[[], str] | None = None
@@ -363,21 +365,43 @@ def _recording_policy(rows: Sequence[Mapping[str, Any]], **scope: Any) -> list[d
     return policy
 
 
-def _live_groups(rows: Sequence[Mapping[str, Any]]) -> dict[tuple[str, str, str], list[Any]]:
-    groups: dict[tuple[str, str, str], list[Any]] = {}
+_Key = tuple[str, str, str]
+
+
+def _group_key(row: Mapping[str, Any]) -> _Key:
+    return (str(row["org"]), str(row["namespace"]), str(row.get("user_id") or "-"))
+
+
+def _live_groups(rows: Sequence[Mapping[str, Any]]) -> dict[_Key, list[Any]]:
+    groups: dict[_Key, list[Any]] = {}
     for row in rows:
         if row.get("tombstoned_at") is None:
-            key = (str(row["org"]), str(row["namespace"]), str(row.get("user_id") or "-"))
-            groups.setdefault(key, []).extend(refusals.inspect(v) for v in _readings(row))
+            groups.setdefault(_group_key(row), []).extend(
+                refusals.inspect(v) for v in _readings(row)
+            )
     return groups
 
 
-def _wait_for_erasures(rows: Sequence[Mapping[str, Any]], namespace: str) -> None:
+def _live_sessions(rows: Sequence[Mapping[str, Any]]) -> dict[_Key, frozenset[str]]:
+    """The session ids of each group's live rows: a session erasure holds back intake of
+    its own session's rows only (`scopes.may_cover_intake`)."""
+    found: dict[_Key, set[str]] = {}
+    for row in rows:
+        if row.get("tombstoned_at") is None:
+            found.setdefault(_group_key(row), set()).add(str(row.get("session_id") or "-"))
+    return {key: frozenset(ids) for key, ids in found.items()}
+
+
+def _wait_for_erasures(
+    rows: Sequence[Mapping[str, Any]], namespace: str, sessions: frozenset[str]
+) -> None:
     """Refuse intake while the policy read lists (units -1) an unfinished erasure that may
-    reach `namespace` (`scopes.may_cover`), or a full page of them."""
+    reach rows of `namespace` whose session ids are `sessions` (`scopes.may_cover_intake`),
+    or a full page of them."""
     erasures = [r for r in rows if int(r["units"]) < 0]
     if len(erasures) >= _ERASURE_ROWS or any(
-        may_cover(str(r["erasure_type"]), str(r["erasure_value"]), namespace) for r in erasures
+        may_cover_intake(str(r["erasure_type"]), str(r["erasure_value"]), namespace, sessions)
+        for r in erasures
     ):
         raise BackendUnavailableError(
             "Memory intake waits for an unfinished erasure that may reach it"
@@ -417,10 +441,14 @@ def _refused() -> ValidationError:
 
 def _check_groups(
     rows: Sequence[Mapping[str, Any]],
-) -> Iterator[tuple[tuple[str, str, str], list[Any], bool]]:
-    yield from ((key, values, False) for key, values in _live_groups(rows).items())
+) -> Iterator[tuple[_Key, list[Any], bool, frozenset[str]]]:
+    """Each (org, namespace, user_id) group's inspected values, whether the group is of
+    retired rows, and its session ids: the live rows' groups, then the retired rows'."""
     dead = [{**r, "tombstoned_at": None} for r in rows if r.get("tombstoned_at") is not None]
-    yield from ((key, values, True) for key, values in _live_groups(dead).items())
+    for retired, part in ((False, rows), (True, dead)):
+        sessions = _live_sessions(part)
+        for key, values in _live_groups(part).items():
+            yield key, values, retired, sessions[key]
 
 
 def _in_scope(scope: str) -> str:
@@ -457,26 +485,43 @@ def _size_legs(in_scope: str) -> str:
     )
 
 
+# The unfinished erasures a policy read lists: every one but those of other single
+# namespaces and other namespaces' sessions, and a session's for 6 days only (a checkpoint
+# its ledger TTL leaves behind never fences again). Every write runs it, and the ledger is
+# sorted by id: the org and scope filters go in PREWHERE, so FINAL collapses the org's rows
+# only and the other orgs' rows cost their `org` column. Every version of an id carries
+# the same org and scope, so filtering them before FINAL keeps each id's newest version.
+_CH_OPEN_ERASURES = (
+    "SELECT toInt64(-1) AS units, scope_type, scope_value FROM loom.erasure_requests FINAL "
+    "PREWHERE org={org:String} AND (scope_type NOT IN ('namespace', 'session') "
+    "OR (scope_type = 'namespace' AND scope_value = {ns:String}) "
+    "OR (scope_type = 'session' AND JSONExtractString(scope_value, 'namespace') = {ns:String})) "
+    "WHERE status IN ('queued', 'in_progress', 'failed') "
+    "AND NOT startsWith(failure_reason, 'max_attempts (') "
+    f"AND {LIVE_SESSION_ROWS} LIMIT {{erasures:UInt32}}"
+)
+
+
 async def _matches_clickhouse(
     ch: _CHClient,
-    key: tuple[str, str, str],
+    key: _Key,
     inspected: list[Any],
     *,
     erasure_only: bool = False,
     wait: bool = True,
+    sessions: frozenset[str] = frozenset(),
 ) -> bool:
+    """Whether the policy of `key` refuses any of `inspected`. With `wait`, refuses first
+    while an unfinished erasure may reach the group's rows, whose session ids are
+    `sessions` (none: a session erasure holds back none of them)."""
     params = _probe_params(key, inspected)
     in_scope = _in_scope(_CH_ERASURE_SCOPE if erasure_only else _CH_SCOPE)
     lengths = await ch.query_all(
-        _size_legs(in_scope) + "UNION ALL SELECT toInt64(-1) AS units, scope_type, scope_value "
-        "FROM loom.erasure_requests FINAL "
-        "WHERE org={org:String} AND status IN ('queued', 'in_progress', 'failed') "
-        "AND NOT startsWith(failure_reason, 'max_attempts (') "
-        "AND (scope_type != 'namespace' OR scope_value = {ns:String}) LIMIT {erasures:UInt32}",
+        _size_legs(in_scope) + "UNION ALL " + _CH_OPEN_ERASURES,
         params={**params, "erasures": _ERASURE_ROWS},
     )
     if wait:
-        _wait_for_erasures(lengths, key[1])
+        _wait_for_erasures(lengths, key[1], sessions)
     return await _matches_sizes(ch, in_scope, params, inspected, _sizes(lengths))
 
 
@@ -516,8 +561,10 @@ async def _found_clickhouse(
 
 async def check_clickhouse(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> None:
     with sequential_reads():
-        for key, inspected, erasure_only in _check_groups(rows):
-            if await _matches_clickhouse(ch, key, inspected, erasure_only=erasure_only):
+        for key, inspected, erasure_only, sessions in _check_groups(rows):
+            if await _matches_clickhouse(
+                ch, key, inspected, erasure_only=erasure_only, sessions=sessions
+            ):
                 raise _refused()
 
 
@@ -531,13 +578,14 @@ async def refused_rows(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> list
     halves inside a refusing group, which costs about `2 * k * log2(n)` probes for `k`
     refused rows of `n`. The answer only says which rows to leave out: the insert's own
     fence still decides what is written."""
-    groups: dict[tuple[tuple[str, str, str], bool], list[_Member]] = {}
+    groups: dict[tuple[_Key, bool], list[_Member]] = {}
+    sessions: dict[tuple[_Key, bool], set[str]] = {}
     for at, row in enumerate(rows):
-        key = (str(row["org"]), str(row["namespace"]), str(row.get("user_id") or "-"))
-        retired = row.get("tombstoned_at") is not None
-        groups.setdefault((key, retired), []).extend(
+        group = (_group_key(row), row.get("tombstoned_at") is not None)
+        groups.setdefault(group, []).extend(
             (at, refusals.inspect(value)) for value in _readings(row)
         )
+        sessions.setdefault(group, set()).add(str(row.get("session_id") or "-"))
     refused: list[int] = []
     async with AsyncExitStack() as stack:
         conn = None
@@ -547,13 +595,14 @@ async def refused_rows(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> list
         else:
             stack.enter_context(sequential_reads())
 
-        async def refuses(
-            key: tuple[str, str, str], retired: bool, part: Sequence[_Member]
-        ) -> bool:
+        async def refuses(key: _Key, retired: bool, part: Sequence[_Member]) -> bool:
             inspected = [value for _, value in part]
+            ids = frozenset(sessions[(key, retired)])
             if conn is not None:
-                return await _matches_postgres(conn, key, inspected, erasure_only=retired)
-            return await _matches_clickhouse(ch, key, inspected, erasure_only=retired)
+                return await _matches_postgres(
+                    conn, key, inspected, erasure_only=retired, sessions=ids
+                )
+            return await _matches_clickhouse(ch, key, inspected, erasure_only=retired, sessions=ids)
 
         for group, members in groups.items():
             if await refuses(*group, members):
@@ -657,12 +706,14 @@ async def _try_shared_lock(conn: Any, name: str) -> bool:
 
 async def _matches_postgres(
     conn: Any,
-    key: tuple[str, str, str],
+    key: _Key,
     inspected: list[Any],
     *,
     erasure_only: bool = False,
     wait: bool = True,
+    sessions: frozenset[str] = frozenset(),
 ) -> bool:
+    """`_matches_clickhouse` on Postgres's policy and ledger."""
     scope = _PG_ERASURE_SCOPE if erasure_only else _PG_SCOPE
     longest = _max_units(inspected)
     # A literal too long to look for everywhere is found through its anchor once it
@@ -679,14 +730,16 @@ async def _matches_postgres(
         "AND units<=$4) "
         "UNION ALL (SELECT -1::bigint, scope_type, scope_value FROM loom.erasure_ledger "
         "WHERE org=$1 AND completed_at IS NULL AND abandoned_at IS NULL "
-        "AND (scope_type <> 'namespace' OR scope_value = $2) LIMIT $6)",
+        # A CASE: Postgres orders no AND/OR operands, and only a session's value is JSON.
+        "AND CASE scope_type WHEN 'namespace' THEN scope_value = $2 "
+        "WHEN 'session' THEN scope_value::jsonb->>'namespace' = $2 ELSE true END LIMIT $6)",
         *key,
         longest,
         refusals.ANCHOR,
         _ERASURE_ROWS,
     )
     if wait:
-        _wait_for_erasures(lengths, key[1])
+        _wait_for_erasures(lengths, key[1], sessions)
     scans = _scans(inspected, _sizes(lengths))
     if await _found_postgres(conn, key, scope, _candidates(scans)):
         return True
@@ -727,8 +780,10 @@ async def _found_postgres(
 async def check_postgres(
     conn: Any, rows: Sequence[Mapping[str, Any]], *, erasure_only: bool = False
 ) -> None:
-    for key, inspected, retired in _check_groups(rows):
-        if await _matches_postgres(conn, key, inspected, erasure_only=erasure_only or retired):
+    for key, inspected, retired, sessions in _check_groups(rows):
+        if await _matches_postgres(
+            conn, key, inspected, erasure_only=erasure_only or retired, sessions=sessions
+        ):
             raise _refused()
 
 
@@ -1098,6 +1153,19 @@ async def insert_content_rows(ch: _CHClient, table: str, rows: Sequence[Mapping[
                 )
 
 
+def _holds(head: Mapping[str, Any], digest: str) -> bool:
+    """Whether `digest` is the hash of the value `head` holds: as a read serves it (a
+    verification, a restore) or as its text holds it (every write), which differ where
+    the JSON column does not render the object as written. Never the head's stored hash:
+    a redaction keeps it. A text nested past what the parser reads has one form."""
+    if digest == sha256_value(served_row_value(head)):
+        return True
+    try:
+        return digest == sha256_value(served_row_value({"value": head.get("value")}))
+    except RecursionError:
+        return False
+
+
 async def _embedding_sources(
     ch: _CHClient, rows: Sequence[Mapping[str, Any]]
 ) -> tuple[list[Mapping[str, Any]], list[Mapping[str, Any]]]:
@@ -1126,10 +1194,11 @@ async def _embedding_sources(
             if head is not None:
                 sources.append(head)
             continue
+        digest = hash_text(row.get("content_sha256"))
         if (
             head is not None
             and head.get("tombstoned_at") is None
-            and hash_text(row.get("content_sha256")) == sha256_value(served_row_value(head))
+            and _holds(head, digest)
             and row.get("status", "active") == head.get("status", "active")
         ):
             accepted.append(row)

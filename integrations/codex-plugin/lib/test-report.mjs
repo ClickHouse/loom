@@ -14,11 +14,11 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import { hookClient } from "./hook-client.mjs";
 import {
   agentMode,
   envSwitch,
   gitToplevel,
-  hookClient,
   pathUnder,
   planeEnabled,
   promptContextOn,

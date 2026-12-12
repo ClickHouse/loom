@@ -626,6 +626,7 @@ async def test_startup_recall_gives_a_stated_memory_s_place_to_the_next_row(
             valid_at=None,
             created_at=datetime(2026, 1, 1),
             status="active",
+            tags=[],
         )
 
     async def listed(ident: Any, *, pinned_only: bool = False, **kw: Any) -> list[Any]:

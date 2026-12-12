@@ -24,13 +24,13 @@ from server.auth.grant_claims import account_change
 from server.auth.sharing import is_personal
 from server.core.errors import GrantBusyError
 from server.core.naming import is_sso_namespace_name, slugify
-from server.core.ttl_cache import RECENT_USE_S, TtlCache
+from server.core.ttl_cache import TtlCache
 
 log = logging.getLogger(__name__)
 
 # (org, subject) pairs this process resolved. A pair the cap drops reads again.
 _seen: Final[TtlCache[tuple[str, str], bool]] = TtlCache(
-    math.inf, name="auth.personal_namespace", maxsize=100_000, fresh_s=RECENT_USE_S
+    math.inf, name="auth.personal_namespace", maxsize=100_000
 )
 # The claim outlives the read and the two inserts; a dead holder's is taken over.
 CLAIM_TTL_S = 30

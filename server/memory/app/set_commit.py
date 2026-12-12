@@ -755,9 +755,7 @@ async def _set_conflict_verdict(
             new_embedding=embedding,
             new_run_id=input.run_id,
             new_user_id=input.user_id,
-            new_valid_at=conflict_date(
-                getattr(input, "valid_at", None), getattr(input, "valid_to", None)
-            ),
+            new_valid_at=conflict_date(input.valid_at, input.valid_to),
             **check_kwargs,
         )
     # An undecided write disputes nothing: its conflict lands clear, owing no judgement.

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   accessRuleWords,
+  CAPABILITY_ROWS,
+  capabilityWord,
   copiesWords,
   copiesWithheld,
   outsideBound,
@@ -22,6 +24,7 @@ import {
   sourceAddBody,
   sourceFormFingerprint,
   sourceFormProblems,
+  sourceNameProblem,
   notImported,
   sourceActions,
   syncBadge,
@@ -351,6 +354,17 @@ describe("the add form", () => {
     expect(sourceFormProblems(ok)).toEqual([]);
     expect(sourceFormProblems({ ...ok, folders: "short" })).toEqual(["Not a folder id: short."]);
     expect(sourceFormProblems({ ...ok, include: [] })).toEqual(["Pick at least one file kind."]);
+  });
+
+  // Fails when a dialog that names a source takes a name the server refuses, or refuses one
+  // the server takes once it is trimmed and lower-cased.
+  it("a source's name follows the server's rule as it is sent", () => {
+    const rule = "Name: 2-32 lower-case letters, digits, - or _, starting with a letter.";
+    for (const name of ["wiki", " Design-Docs ", "a1", `a${"b".repeat(31)}`, "tide_tables"])
+      expect(sourceNameProblem(name)).toBe("");
+    for (const name of ["", "a", "1wiki", "-wiki", "tide tables", "wiki.docs", `a${"b".repeat(32)}`])
+      expect(sourceNameProblem(name)).toBe(rule);
+    expect(sourceFormProblems(emptySourceForm())).toContain(rule);
   });
 
   it("sends the normalised name and the config, and fingerprints what the check read", () => {
@@ -1064,5 +1078,32 @@ describe("syncRequestWords", () => {
     expect(syncRequestWords({ ...out, enabled: false })).toBe(
       "Requested. Sync is off on this deployment: nothing runs until it is on.",
     );
+  });
+});
+
+describe("capabilityWord", () => {
+  // Fails when a word reads as another, when a value the dashboard cannot place (a later
+  // server's word, an absent key, a word that names an object member) reads as support, or
+  // when the panel's rows change their order.
+  it("each capability word has its text and an unknown one reads Not known", () => {
+    expect(capabilityWord("supported")).toEqual({ text: "Yes", tone: "ok" });
+    expect(capabilityWord("unsupported")).toEqual({ text: "No", tone: "muted" });
+    expect(capabilityWord("unknown")).toEqual({ text: "Not known", tone: "muted" });
+    for (const value of ["partial", "Supported", "toString", "", null, undefined, true, 1])
+      expect(capabilityWord(value)).toEqual({ text: "Not known", tone: "muted" });
+    expect(CAPABILITY_ROWS.map((row) => row.key)).toEqual([
+      "listing",
+      "search",
+      "revisions",
+      "subscriptions",
+      "list_changes",
+      "complete_enumeration",
+      "removal_evidence",
+      "document_permissions",
+    ]);
+    for (const row of CAPABILITY_ROWS) {
+      expect(row.label).not.toBe("");
+      expect(row.sentence.endsWith(".")).toBe(true);
+    }
   });
 });

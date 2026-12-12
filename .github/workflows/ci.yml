@@ -782,7 +782,7 @@ jobs:
       - name: node --test (Cline hooks)
         run: node --test integrations/cline/tests/*.test.mjs
       - name: every hook, helper, shim and adapter script parses
-        run: for f in integrations/{claude-code-plugin,codex-plugin}/{hooks,lib,bin}/*.mjs integrations/cline/*.mjs integrations/grep-shim/bin/* integrations/grep-shim/lib/*.mjs; do node --check "$f"; done
+        run: for f in integrations/{claude-code-plugin,codex-plugin}/{hooks,lib,lib/adapters,bin}/*.mjs integrations/cline/*.mjs integrations/grep-shim/bin/* integrations/grep-shim/lib/*.mjs; do node --check "$f"; done
       - name: the Node launcher and the Cline hooks parse
         run: for f in integrations/{claude-code-plugin,codex-plugin}/bin/loom-node integrations/cline/hooks/*; do sh -n "$f"; done
       # The shim is installed by putting grep-shim/bin on PATH, and Cline runs
@@ -1683,6 +1683,8 @@ jobs:
           tests/integration/test_past_time_scenarios.py
           tests/integration/test_past_time_questions.py
           tests/integration/test_past_time_faults.py::test_a_delivery_that_has_not_cleared_refuses_the_read
+          tests/integration/test_graph_single_valued_settle.py::test_a_delete_under_postgres_is_settled_by_the_process_that_publishes_it
+          tests/integration/test_graph_single_valued_settle.py::test_a_row_that_holds_again_under_postgres_is_settled_once_it_is_published
       # Also after a failure: the part's seconds per test file. The shard-weights job
       # merges the Postgres 18 parts'.
       - name: Upload this part's test times

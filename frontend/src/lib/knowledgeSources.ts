@@ -5,7 +5,8 @@
  */
 
 import { PROVIDER_LABELS } from "./connections";
-import { listTimeTitle, parseChTime } from "./format";
+import { listTimeTitle } from "./format";
+import { parseChTime } from "./chTime";
 import { wieldedRoles } from "./role";
 import type { AppState } from "./state";
 
@@ -161,6 +162,9 @@ export interface KnowledgeSource {
     status?: string | null;
     last_synced_at?: string | null;
     requested_at?: string | null;
+    /** When a turn last read a resource early because its server said it had changed:
+     *  answered as the state above is, "" when no turn did; absent from an older server. */
+    hinted_at?: string | null;
     /** The registration's id, which a replacement of its selection names, and whether
      *  other members read it through their own accounts: answered to its owner with the
      *  writer role alone, by a server that replaces selections. */
@@ -1098,11 +1102,19 @@ function configProblems(f: SourceForm): string[] {
   }
 }
 
+/** What is wrong with a source's name as typed; "" when the server takes it as
+ *  `normalisedName` sends it. */
+export function sourceNameProblem(name: string): string {
+  return NAME_RE.test(normalisedName(name))
+    ? ""
+    : "Name: 2-32 lower-case letters, digits, - or _, starting with a letter.";
+}
+
 /** What keeps the form from being checked, one line each; [] when it can be. */
 export function sourceFormProblems(f: SourceForm): string[] {
   const problems: string[] = [];
-  if (!NAME_RE.test(normalisedName(f.name)))
-    problems.push("Name: 2-32 lower-case letters, digits, - or _, starting with a letter.");
+  const name = sourceNameProblem(f.name);
+  if (name) problems.push(name);
   problems.push(...configProblems(f));
   if (f.credentialMode === "shared" && !f.credential.trim()) problems.push(KIND_FORM[f.kind].noCredential);
   return problems;
@@ -1320,6 +1332,71 @@ export function copiesWords(out: SourceCopies, action?: SourceAction["action"]):
   }
   const words = COPIES_WORDS.get(word) ?? word;
   return word === "kept" && action === "pause" ? `${words} They are not served while it is paused.` : words;
+}
+
+/** What the server behind a worker account supports, as its panel shows it: the keys of
+ *  the answer in the panel's order, each with its label and one sentence. A key that is
+ *  not listed here has no row. */
+export const CAPABILITY_ROWS = [
+  {
+    key: "listing",
+    label: "Lists its resources",
+    sentence: "Loom can show what this account can read, so you can pick from a list.",
+  },
+  { key: "search", label: "Search", sentence: "Loom can search this server for resources by words." },
+  {
+    key: "revisions",
+    label: "Revisions",
+    sentence: "A read names a revision. Without one, Loom tells a change by comparing content.",
+  },
+  {
+    key: "subscriptions",
+    label: "Change notices for a resource",
+    sentence: "The server can tell Loom that a resource changed, so a refresh comes sooner.",
+  },
+  {
+    key: "list_changes",
+    label: "Change notices for the list",
+    sentence: "The server can tell Loom that its list of resources changed.",
+  },
+  {
+    key: "complete_enumeration",
+    label: "A complete list",
+    sentence: "Nothing in a list promises to be everything this account can read.",
+  },
+  {
+    key: "removal_evidence",
+    label: "Proof that a resource was removed",
+    sentence:
+      "The server gives no proof that a resource is gone. A stored copy is removed only when the server denies the read.",
+  },
+  {
+    key: "document_permissions",
+    label: "Per-document permissions",
+    sentence: "Loom cannot read who may see a document on this server, so copies stay with their owner.",
+  },
+] as const;
+
+export type CapabilityKey = (typeof CAPABILITY_ROWS)[number]["key"];
+
+export interface CapabilityWord {
+  text: string;
+  tone: Extract<SyncTone, "ok" | "muted">;
+}
+
+// A map, so a word that happens to name an object member reads as not known.
+const CAPABILITY_WORDS = new Map<unknown, CapabilityWord>([
+  ["supported", { text: "Yes", tone: "ok" }],
+  ["unsupported", { text: "No", tone: "muted" }],
+]);
+
+const NOT_KNOWN: CapabilityWord = { text: "Not known", tone: "muted" };
+
+/** One capability's word and its tone. Whatever this dashboard cannot place (`unknown`, a
+ *  later server's word, an absent key) reads "Not known", so nothing but `supported` is
+ *  ever shown as support. */
+export function capabilityWord(value: unknown): CapabilityWord {
+  return CAPABILITY_WORDS.get(value) ?? NOT_KNOWN;
 }
 
 /** What a pause, a resume or a refresh of a worker source says when the server that

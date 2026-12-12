@@ -21,9 +21,10 @@ from server.identity.domain.read_scope import (
     scope_and,
     scope_where,
 )
-from server.memory.domain import memory_stage
+from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain.delete_marks import DELETE_VERSION_TRACE
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON, SWEEP_REASON_PREFIX
+from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.identity_columns import IdentityColumn
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
 from server.memory.domain.temporal_sql import served_status_sql, served_statuses
@@ -1348,7 +1349,8 @@ async def find_related_by_entities(
         overlap_count, shared_entities} for matches. Self is excluded.
 
     If source_entities is empty, related_rows is also empty (no query).
-    Both statements stay inside `scope`.
+    Both statements stay inside `scope`. The scan and the excerpt fetch are not one
+    snapshot: a match whose scanned version is gone before the fetch is left out.
     """
     ch = ch or _default_client()
     source_params: dict[str, Any] = {
@@ -1439,13 +1441,14 @@ async def find_related_by_entities(
         },
     )
     by_pair = {(str(e["memory_id"]), int(e["version"])): e["content_excerpt"] for e in excerpts}
-    return (
-        source_entities,
-        [
-            {**r, "content_excerpt": by_pair.get((str(r["memory_id"]), int(r["version"])), "")}
-            for r in rows
-        ],
-    )
+    # A hit whose version the fetch did not return was merged away under a newer version
+    # of its key, or erased, after the scan: it is left out, and the rest keep their order.
+    hits: list[dict[str, Any]] = []
+    for r in rows:
+        pair = (str(r["memory_id"]), int(r["version"]))
+        if pair in by_pair:
+            hits.append({**r, "content_excerpt": by_pair[pair]})
+    return (source_entities, hits)
 
 
 # OFFSET pages need a total order: created_at is whole-second (a bulk write
@@ -1476,17 +1479,21 @@ def memory_id_where(
     *,
     ref_states: Sequence[str] | None = None,
     id_prefix: str = "",
+    applies: str = "",
 ) -> None:
     """memory.list's id filters: only memories whose newest instruction-file ref is in one of
     `ref_states` (None = no such filter), read in ClickHouse (`REF_STATE_IDS_SQL`, which takes
-    the statement's `org` and `ns`), and only ids whose text starts with `id_prefix` ('' = no
-    filter)."""
+    the statement's `org` and `ns`), only ids whose text starts with `id_prefix` ('' = no
+    filter), and only memories kept for the scope `applies` names ('' = any,
+    `fact_scope.applies_sql`)."""
     if ref_states is not None:
         where.append(f"memory_id IN ({REF_STATE_IDS_SQL})")
         params["ref_states"] = list(ref_states)
     if id_prefix:
         where.append("startsWith(toString(memory_id), {id_prefix:String})")
         params["id_prefix"] = id_prefix
+    if applies:
+        where.append(fact_scope.applies_sql(applies))
 
 
 def _identity_where(identity: Identity, where: list[str], params: dict[str, Any]) -> None:
@@ -1554,6 +1561,7 @@ async def list_by_namespace(
     contains: str | None = None,
     ref_states: Sequence[str] | None = None,
     id_prefix: str = "",
+    applies: str = "",
     order_by: str = "created_at_desc",
     limit: int = 200,
     offset: int = 0,
@@ -1568,6 +1576,7 @@ async def list_by_namespace(
     exclude_transcripts: bool = False,
     exclude_memory_types: Sequence[str] = (),
     exclude_undecided: bool = False,
+    line: ServeLine | None = None,
 ) -> list[MemoryRow]:
     """List active memories under (org, namespace, agent, user, session).
 
@@ -1582,13 +1591,15 @@ async def list_by_namespace(
       - contains:    case-insensitive substring of the value or the key — the
                      keyword filter a browse page's search box applies; a
                      'high' row matches by its key only
-      - ref_states, id_prefix: memory.list's id filters (`memory_id_where`)
+      - ref_states, id_prefix, applies: memory.list's id filters (`memory_id_where`)
       - include_lapsed: False leaves out a row past its `expires_at` or its
                      `valid_to`, and the shell an `anonymize` expiry left, none of
                      which search serves
       - exclude_transcripts: no trajectory transcript rows (`TRANSCRIPT_ROW_SQL`)
       - exclude_memory_types: none of these types
       - exclude_undecided: no row that reads undecided, as session start lists
+      - line: only rows an automatic surface serves on that line of work
+                     (`fact_scope.in_line_sql`); None = every row
 
     Ordering:
       - "created_at_desc" (default) — recent-first feed shape
@@ -1635,6 +1646,9 @@ async def list_by_namespace(
         params["anonymized"] = ANONYMIZED_REASON
     if exclude_undecided:
         where.append("NOT " + memory_stage.UNDECIDED_SQL)
+    if line is not None:
+        where.append(fact_scope.in_line_sql())
+        params.update(fact_scope.in_line_params(line))
     _identity_where(identity, where, params)
     where.extend(scope_where(scope, params))
     _content_where(
@@ -1649,7 +1663,7 @@ async def list_by_namespace(
         tag_filter=tag_filter,
         contains=contains,
     )
-    memory_id_where(where, params, ref_states=ref_states, id_prefix=id_prefix)
+    memory_id_where(where, params, ref_states=ref_states, id_prefix=id_prefix, applies=applies)
     if exclude_transcripts:
         where.append("NOT " + TRANSCRIPT_ROW_SQL)
     if exclude_memory_types:
@@ -1680,7 +1694,7 @@ async def list_by_namespace(
             memory_key, memory_type, value, 0 AS value_truncated, confidence, version, pinned,
             char_limit,
             created_at, updated_at, expires_at, valid_at, tombstoned_at, redacted_at,
-            status, requires_review, run_id, source_trace, tags, entities,
+            status, requires_review, run_id, source_trace, tags, entities, files,
             evidence_count, recall_count, last_recalled_at, sensitivity,
             content_sha256, verified_by, verified_at, verified_sha256, actor, source_class
         FROM loom.memory FINAL
@@ -1706,7 +1720,12 @@ async def _locate_then_preview(
     before it keeps a page — and `value_preview` would be most of what it
     reads (3.8 MB of 4.7 MB, 2,962 rows for 101). The key and card columns
     locate the page (0.7 MB); the previews come by (memory_id, version)
-    pairs without FINAL, from the page's own granules."""
+    pairs without FINAL, from the page's own granules.
+
+    The two statements are not one snapshot. Every located row is returned, so a
+    caller that pages by the rows read stays on the located page; a row whose version
+    the fetch did not return (merged away under a newer version of its key, or erased,
+    after the locate) carries no value and `value_unread`."""
     located = await ch.query_all(
         f"""
         SELECT
@@ -1742,9 +1761,8 @@ async def _locate_then_preview(
     by_pair = {(str(p["memory_id"]), int(p["version"])): p["value_preview"] for p in previews}
     out: list[MemoryRow] = []
     for r in located:
-        row = dict(r)
-        row["value"] = by_pair.get((str(r["memory_id"]), int(r["version"])))
-        out.append(_hydrate(row))
+        pair = (str(r["memory_id"]), int(r["version"]))
+        out.append(_hydrate({**r, "value": by_pair.get(pair), "value_unread": pair not in by_pair}))
     return out
 
 
@@ -1870,6 +1888,7 @@ async def count_by_namespace(
     contains: str | None = None,
     ref_states: Sequence[str] | None = None,
     id_prefix: str = "",
+    applies: str = "",
     include_tombstoned: bool = False,
     created_since: datetime | None = None,
     ch: _CHClient | None = None,
@@ -1914,7 +1933,7 @@ async def count_by_namespace(
         tag_filter=tag_filter,
         contains=contains,
     )
-    memory_id_where(where, params, ref_states=ref_states, id_prefix=id_prefix)
+    memory_id_where(where, params, ref_states=ref_states, id_prefix=id_prefix, applies=applies)
     if created_since is not None:
         where.append("created_at >= {since:DateTime}")
         params["since"] = created_since

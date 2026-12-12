@@ -371,8 +371,11 @@ on every row from the token and the operation. The `source_class` values are in
 - `source_trace` and a `source_kind` derived from it, with a `source_label` in words;
 - the `source_resource_id` the writer cited;
 - the conversation `thread_id` and `thread_exists` (false when the namespace does not
-  record transcripts, when the transcript is gone, and when the caller's read scope does
-  not read it: a token narrowed to one user or one session reads none);
+  record transcripts, when the transcript is gone, when the caller's read scope does not
+  read it (a token narrowed to one user or one session reads none), when none of its
+  turns is in the caller's [session reach](../../architecture/security.md#session-reach),
+  and when the namespace directory or the thread could not be read, which `degraded` names
+  as `thread_unread`);
 - the authored links (`memory.link`) touching the row.
 
 The first rule that matches the trace names the kind. The `source` of a listed

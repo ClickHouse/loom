@@ -1,4 +1,4 @@
-import { startTransition, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { startTransition, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Select } from "@clickhouse/click-ui/Select";
 import { Switch } from "@clickhouse/click-ui/Switch";
@@ -43,11 +43,18 @@ const THREADS_PAGE = 30;
  *  says the same). */
 const RECORDS_EVERYONE =
   "records everyone's coding sessions (prompts and text replies, secrets removed), and its members can search them.";
+/** What recording keeps, off and on: with it off, Loom still keeps and searches the turns it
+ *  learns memories from. */
+const RECORDING_OFF_ON =
+  "Off: Loom keeps only the prompts and replies it learns memories from, searchable by words. On: every turn, with titles, searchable by meaning.";
 
 // The fields the Sessions list reads of a thread.
 const THREADS_FIELDS = ["thread_id", "agent", "msg_count", "title", "last_role", "last_seen", "last_content_excerpt"];
 // The hit lines a thread's search row shows; its match count says how many it has.
 const HIT_LINES = 3;
+/** Under a search hit's session that was not recorded: its turns were kept for memories only,
+ *  so there is no thread to replay. */
+const KEPT_ONLY = "Kept for memories; this session was not recorded.";
 
 /** A listed thread's name: its title, else the user's message the list carries (its last
  *  turn, when that is the user's), else "" ("Untitled thread"). The list has no first
@@ -295,7 +302,9 @@ export function Conversations() {
       const firstUser = [...items].sort((a, b) => a.ts.localeCompare(b.ts)).find((h) => h.said === "user");
       const title = (known && listedTitle(known)) || threadTitle("", firstUser?.content_excerpt);
       const newest = items.reduce((a, b) => (b.ts > a.ts ? b : a)).ts;
-      return { key, thread_id, namespace, agent: known?.agent, title, newest, hits: items };
+      // Evidence hits only: kept for memories, never recorded, so there is no thread to open.
+      const recorded = items.some((h) => h.source !== "evidence");
+      return { key, thread_id, namespace, agent: known?.agent, title, newest, recorded, hits: items };
     });
   }, [hits, threads, identity.namespace]);
 
@@ -359,7 +368,7 @@ export function Conversations() {
     setLoggingEnabled(next); // optimistic
     try {
       await setConversationLogging(identity, next);
-      toast(next ? "Conversation recording on" : "Recording off — new turns won't be stored", "ok");
+      toast(next ? "Conversation recording on" : "Recording off: new turns are kept only for memories", "ok");
     } catch (e) {
       if (gen === scopeGen.current) setLoggingEnabled(!next); // revert
       toastError("Couldn't update", e);
@@ -518,11 +527,7 @@ export function Conversations() {
         icon="info-in-circle"
         size="xs"
         label="About recording"
-        tooltip={[
-          loggingReason,
-          "When off, new conversation turns are not stored for this namespace.",
-          ownNamespace ? "" : `When on, it ${RECORDS_EVERYONE}`,
-        ]
+        tooltip={[loggingReason, RECORDING_OFF_ON, ownNamespace ? "" : `When on, it ${RECORDS_EVERYONE}`]
           .filter(Boolean)
           .join(" ")}
       />
@@ -628,17 +633,17 @@ export function Conversations() {
           <ListState
             kind="empty"
             icon="chat"
-            title="No conversations yet in this namespace"
-            // Recording off: no agent can fill the page until it is on, so the next step is the
-            // switch in the header (shown to every role, unavailable to one that cannot set it),
-            // not a connect.
+            // Recording off: the turns Loom keeps for memories are still searchable, so the
+            // page says so; the switch in the header keeps every turn, for a role that can set it.
             {...(loggingEnabled === false
               ? {
-                  description: canSetLogging
-                    ? "Conversations appear here when an agent saves its chat turns while Record conversations is on. It is off here: turn on Record conversations above, then connect an agent."
-                    : "Conversations appear here when an agent saves its chat turns while Record conversations is on. It is off here; an admin of this namespace can turn it on.",
+                  title: "No recorded conversations",
+                  description: `Turns kept for memories can still be searched above.${
+                    canSetLogging ? " To keep every turn, turn on Record conversations." : ""
+                  }`,
                 }
               : {
+                  title: "No conversations yet in this namespace",
                   // A viewer's agent saves nothing here; a read that failed leaves whether
                   // recording is on unknown. Either way, no connect.
                   description: canWrite(roleHere)
@@ -672,66 +677,96 @@ export function Conversations() {
       )}
 
       {/* One row per thread: its name, then up to three of its matching turns, each of which
-          opens the replay at that turn. */}
+          opens the replay at that turn. A session kept only for memories has no thread to
+          open: its row names that and shows its turns' text in place. */}
       {!busy && groupedHits !== null && groupedHits.length > 0 && (
         <div ref={hitsNav} className="space-y-2">
-          {groupedHits.map((g) => (
-            <ListRow key={g.key} data-thread-row="" data-focus-key={`hit:${g.key}`}>
-              <button
-                type="button"
-                data-row-open=""
-                onClick={() =>
-                  openThreadDialog(g.thread_id, {
-                    namespace: g.namespace,
-                    knownTitle: g.title || UNTITLED_THREAD,
-                  })
-                }
-                className="list-row-open block w-full"
-              >
-                <span className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                  <span
-                    data-untitled={g.title ? undefined : ""}
-                    className="min-w-0 flex-1 truncate text-sm font-semibold text-text data-[untitled]:text-text-muted"
-                  >
-                    {g.title || UNTITLED_THREAD}
-                  </span>
-                  {g.namespace !== identity.namespace && (
-                    <span className="min-w-0 truncate font-mono text-xs text-text-muted">{g.namespace}</span>
-                  )}
-                  <span className="shrink-0 text-xs text-text-muted tabular">
-                    {g.hits.length} match{g.hits.length === 1 ? "" : "es"} · <ListTime time={g.newest} quiet />
-                  </span>
+          {groupedHits.map((g) => {
+            const head = (
+              <span className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                <span
+                  data-untitled={g.title ? undefined : ""}
+                  className="min-w-0 flex-1 truncate text-sm font-semibold text-text data-[untitled]:text-text-muted"
+                >
+                  {g.title || UNTITLED_THREAD}
                 </span>
-              </button>
-              <div className="mt-1 space-y-0.5">
-                {g.hits.slice(0, HIT_LINES).map((h, i) => (
+                {g.namespace !== identity.namespace && (
+                  <span className="min-w-0 truncate font-mono text-xs text-text-muted">{g.namespace}</span>
+                )}
+                <span className="shrink-0 text-xs text-text-muted tabular">
+                  {g.hits.length} match{g.hits.length === 1 ? "" : "es"} · <ListTime time={g.newest} quiet />
+                </span>
+              </span>
+            );
+            const line = (h: ConversationHit, excerpt: ReactNode) => (
+              <>
+                {h.said && (
+                  <span className="inline-flex shrink-0">
+                    <Badge text={sentenceCase(h.said)} state="neutral" size="sm" />
+                  </span>
+                )}
+                {/* A space for the line's name ("user Are refunds…"); the flex gap draws it. */} {excerpt}
+              </>
+            );
+            return (
+              <ListRow key={g.key} data-thread-row="" data-focus-key={`hit:${g.key}`}>
+                {g.recorded ? (
                   <button
                     type="button"
-                    key={`${h.msg_id}-${i}`}
+                    data-row-open=""
                     onClick={() =>
                       openThreadDialog(g.thread_id, {
                         namespace: g.namespace,
-                        hit: h,
                         knownTitle: g.title || UNTITLED_THREAD,
                       })
                     }
-                    // The row's own hover is this tint already: a matching turn takes the full text colour.
-                    className="list-row-control -mx-1 flex w-[calc(100%+0.5rem)] min-w-0 items-center gap-2 rounded px-1 py-0.5 text-left text-xs text-text-muted hover:text-text"
+                    className="list-row-open block w-full"
                   >
-                    {h.said && (
-                      <span className="inline-flex shrink-0">
-                        <Badge text={sentenceCase(h.said)} state="neutral" size="sm" />
-                      </span>
-                    )}
-                    {/* A space for the line's name ("user Are refunds…"); the flex gap draws it. */}{" "}
-                    <span className="min-w-0 flex-1 truncate">
-                      {emphasize(truncate(h.content_excerpt || "", 280), hitsFor)}
-                    </span>
+                    {head}
                   </button>
-                ))}
-              </div>
-            </ListRow>
-          ))}
+                ) : (
+                  <div>
+                    {head}
+                    <p className="text-xs text-text-muted">{KEPT_ONLY}</p>
+                  </div>
+                )}
+                <div className="mt-1 space-y-0.5">
+                  {g.hits.slice(0, HIT_LINES).map((h, i) =>
+                    g.recorded ? (
+                      <button
+                        type="button"
+                        key={`${h.msg_id}-${i}`}
+                        onClick={() =>
+                          openThreadDialog(g.thread_id, {
+                            namespace: g.namespace,
+                            hit: h,
+                            knownTitle: g.title || UNTITLED_THREAD,
+                          })
+                        }
+                        // The row's own hover is this tint already: a matching turn takes the full text colour.
+                        className="list-row-control -mx-1 flex w-[calc(100%+0.5rem)] min-w-0 items-center gap-2 rounded px-1 py-0.5 text-left text-xs text-text-muted hover:text-text"
+                      >
+                        {line(
+                          h,
+                          <span className="min-w-0 flex-1 truncate">
+                            {emphasize(truncate(h.content_excerpt || "", 280), hitsFor)}
+                          </span>,
+                        )}
+                      </button>
+                    ) : (
+                      // Nothing to open: the whole excerpt, wrapped.
+                      <div
+                        key={`${h.ref ?? h.msg_id}-${i}`}
+                        className="flex min-w-0 items-start gap-2 py-0.5 text-xs text-text"
+                      >
+                        {line(h, <span className="min-w-0 flex-1">{emphasize(h.content_excerpt || "", hitsFor)}</span>)}
+                      </div>
+                    ),
+                  )}
+                </div>
+              </ListRow>
+            );
+          })}
         </div>
       )}
 

@@ -30,6 +30,7 @@ from server.knowledge.api.models_reports import (  # noqa: E402
     KnowledgeReportSearch,
     KnowledgeReportsEvidenceInput,
     KnowledgeReportsGetInput,
+    KnowledgeReportsListInput,
     KnowledgeReportsSubmitInput,
     KnowledgeReportsUpdateInput,
 )
@@ -1069,3 +1070,82 @@ async def test_many_reports_with_hits_each_make_one_bounded_match(
         i = int(stored["request_id"].rsplit("-", 1)[1])
         assert [h["key"] for h in stored["hits"]] == keys(i)
         assert [h["key"] for h in stored["hits"] if h["recorded"]] == [keys(i)[0]]
+
+
+REPORTS, REVISIONS, PAGE = 5000, 600, 200
+
+
+async def test_a_fold_over_many_reports_is_one_bounded_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Five thousand reports about six hundred revisions, folded with the largest limit.
+    The fold is one statement on the reports table, answers `limit` rows, the revisions
+    reported last, each with the counts of its own reports, and says it was cut: a
+    second statement, a row over the limit, a count made of a cut list or a silent cut
+    fails."""
+    org = unique_org("reportsf")
+
+    def report(i: int) -> dict[str, Any]:
+        revision = i % REVISIONS
+        return _row(
+            org,
+            f"r-{i:04d}",
+            target_kind="memory",
+            target_key=f"plan/{revision % 200:03d}",
+            target_version=1 + revision // 200,
+            target_copy="",
+            reporter=f"person-{i % 7}",
+            run_id="" if i % 2 else f"run-{i % 5}",
+            created_at=T0 + timedelta(seconds=i),
+            updated_at=T0 + timedelta(seconds=i),
+        )
+
+    await get_client().insert(reports_store.TABLE, [report(i) for i in range(REPORTS)])
+    sent: list[str] = []
+    send = CHClient._query_fail_open
+
+    async def counted(self: Any, op_name: str, sql: str, params: Any, *a: Any, **kw: Any) -> Any:
+        if f"FROM {reports_store.TABLE}" in sql and params.get("org") == org:
+            sent.append(sql)
+        return await send(self, op_name, sql, params, *a, **kw)
+
+    monkeypatch.setattr(CHClient, "_query_fail_open", counted)
+    out = await reports_app.handle_knowledge_reports_list(
+        KnowledgeReportsListInput(org=org, namespace=NS, group_by=["target"], limit=PAGE)
+    )
+    monkeypatch.setattr(CHClient, "_query_fail_open", send)
+
+    assert len(sent) == 1, sent
+    assert " GROUP BY " in sent[0] and " LIMIT {n:UInt32}" in sent[0]
+    assert (out.reports, out.truncated, len(out.targets)) == ([], True, PAGE)
+    # Report i is about revision i % 600 and filed i seconds in, so the revisions reported
+    # last are those of the last 200 reports, newest first, each named by nine reports.
+    last = range(REPORTS - 1, REPORTS - 1 - PAGE, -1)
+    assert [(t.target_key, t.target_version) for t in out.targets] == [
+        (f"plan/{(i % REVISIONS) % 200:03d}", 1 + (i % REVISIONS) // 200) for i in last
+    ]
+    assert [t.last_reported_at for t in out.targets] == [T0 + timedelta(seconds=i) for i in last]
+    for i, row in zip(last, out.targets, strict=True):
+        named = [n for n in range(REPORTS) if n % REVISIONS == i % REVISIONS]
+        assert row.report_count == len(named) == 9
+        assert row.reporter_count == len({n % 7 for n in named}) == 7
+        assert row.run_count == len({n % 5 for n in named if n % 2 == 0})
+        assert (row.target_agent, row.target_user_id, row.target_session_id) == (
+            "claude-code",
+            "bob",
+            "s1",
+        )
+    # Every report is in exactly one row of the whole fold.
+    whole = await reports_store.fold_by_target(
+        org,
+        NS,
+        states=[],
+        kinds=[],
+        target_kind="",
+        target_key="",
+        assignee="",
+        reporter="",
+        limit=REVISIONS + 1,
+    )
+    assert len(whole) == REVISIONS
+    assert sum(int(r["report_count"]) for r in whole) == REPORTS
