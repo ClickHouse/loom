@@ -217,7 +217,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("session_briefs.delete", ((D, "loom.session_briefs"), (D, "loom.session_brief_revisions"))),
     ("memory_exposures.delete", ((D, "loom.memory_exposures"),)),
     ("read_receipts.delete", ((L, "loom.read_receipts"),)),
-    ("code_search_trace.delete", ((D, "loom.code_search_trace"),)),
+    ("code_search_trace.delete", ((D, "loom.code_search_trace"), (D, "loom.code_search_outcome"))),
     ("search_misses.delete", ((D, "loom.knowledge_gaps"), (D, "loom.search_misses"))),
     (
         "knowledge_reports.delete",
@@ -797,7 +797,7 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ),
     ("memory_exposures.delete", ((D, "loom.memory_exposures"),)),
     ("read_receipts.delete", ((L, "loom.read_receipts"),)),
-    ("code_search_trace.delete", ((D, "loom.code_search_trace"),)),
+    ("code_search_trace.delete", ((D, "loom.code_search_trace"), (D, "loom.code_search_outcome"))),
     ("search_misses.delete", ((D, "loom.knowledge_gaps"), (D, "loom.search_misses"))),
     (
         "knowledge_reports.delete",

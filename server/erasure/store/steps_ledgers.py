@@ -29,6 +29,7 @@ from server.erasure.store.mutations import (
     tombstone_scoped,
 )
 from server.erasure.store.predicates import (
+    CODE_CALLER,
     COPY_RULE_NS_EQ,
     CORRECTION_DECIDED,
     CORRECTION_IDS,
@@ -473,12 +474,12 @@ async def delete_code_search_trace_by_namespace(
 
 
 async def delete_code_search_trace_by_user(
-    org: str, user_id: str, *, ch: _CHClient | None = None
+    org: str, user_id: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    # code_search_outcome has no user axis; the trace row does.
-    return await delete_scoped(
-        "loom.code_search_trace", org=org, scope_where=UID, params={"uid": user_id}, ch=ch
-    )
+    """The user's code traces and outcome rows: those filed under the user id and those
+    made with a token of any of the user's spellings (`CODE_CALLER`)."""
+    params = {"uid": user_id, "label_actors": label_actors(spellings)}
+    return await _delete_many(_CODE_TRACE_TABLES_NS, org, CODE_CALLER, params, ch)
 
 
 # Knowledge gaps: a miss keeps the asker and the normalised query; a gap keeps counts.

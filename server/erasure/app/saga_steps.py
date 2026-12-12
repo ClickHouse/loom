@@ -149,6 +149,13 @@ async def _step_delete_search_misses_by_user(org: str, user_id: str) -> int:
     return n + await ledger_steps.delete_search_misses_by_user(org, spellings)
 
 
+async def _step_delete_code_search_trace_by_user(org: str, user_id: str) -> int:
+    """The user's code traces and outcome rows, under the user id or any of its spellings."""
+    return await ledger_steps.delete_code_search_trace_by_user(
+        org, user_id, await folded_spellings(org, user_id)
+    )
+
+
 async def _step_delete_knowledge_reports_by_user(org: str, user_id: str) -> int:
     """The reports the user filed, and the user's name on the reports they took."""
     return await ledger_steps.delete_knowledge_reports_by_user(
@@ -558,7 +565,7 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("session_briefs.delete", ledger_steps.delete_session_briefs_by_user),
     ("memory_exposures.delete", ledger_steps.delete_memory_exposures_by_user),
     ("read_receipts.delete", _step_delete_read_receipts_by_user),
-    ("code_search_trace.delete", ledger_steps.delete_code_search_trace_by_user),
+    ("code_search_trace.delete", _step_delete_code_search_trace_by_user),
     ("search_misses.delete", _step_delete_search_misses_by_user),
     ("knowledge_reports.delete", _step_delete_knowledge_reports_by_user),
     ("corrections.delete", _step_delete_corrections_by_user),

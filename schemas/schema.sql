@@ -1112,7 +1112,12 @@ CREATE TABLE IF NOT EXISTS loom.code_search_outcome
     `targets` Array(String) DEFAULT [],
     `source` LowCardinality(String) DEFAULT '',
     `tokens_saved` UInt32 DEFAULT 0,
-    `spans` Array(String) DEFAULT []
+    `spans` Array(String) DEFAULT [],
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `client` LowCardinality(String) DEFAULT '',
+    `actor` LowCardinality(String) DEFAULT ''
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)
@@ -1158,7 +1163,13 @@ CREATE TABLE IF NOT EXISTS loom.code_search_trace
     `reason` LowCardinality(String) DEFAULT '',
     `args_json` String DEFAULT '',
     `error_code` LowCardinality(String) DEFAULT '',
-    `error_text` String DEFAULT ''
+    `error_text` String DEFAULT '',
+    `session_id` String DEFAULT '-',
+    `client` LowCardinality(String) DEFAULT '',
+    `actor` LowCardinality(String) DEFAULT '',
+    `origin` LowCardinality(String) DEFAULT '',
+    INDEX session_bloom_idx session_id TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX actor_bloom_idx actor TYPE bloom_filter(0.01) GRANULARITY 1
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)

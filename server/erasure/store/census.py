@@ -29,6 +29,7 @@ from server.erasure.store.mutations import (
 )
 from server.erasure.store.predicates import (
     ANSWER_NS_EQ,
+    CODE_CALLER,
     CORRECTION_PERSON,
     LABEL_ACTOR,
     LIVE,
@@ -448,14 +449,22 @@ _CENSUS: tuple[Substrate, ...] = (
         ns_pred="1",
         sequential=True,  # a transfer indexed after the step's read must fail the census
     ),
+    # A code call's trace and outcome rows: a user's are those filed under the user id or
+    # made with the user's token (`CODE_CALLER`).
     Substrate(
         "loom.code_search_trace",
         "1",
-        UID,
+        CODE_CALLER,
         "code_search_trace.delete",
         "code_search_trace.delete",
     ),
-    Substrate("loom.code_search_outcome", "1", None, "code_search_trace.delete", None),
+    Substrate(
+        "loom.code_search_outcome",
+        "1",
+        CODE_CALLER,
+        "code_search_trace.delete",
+        "code_search_trace.delete",
+    ),
     Substrate("loom.events", "1", UID, "events.delete", "events.delete"),
     Substrate("loom.memory_drops", "1", None, "memory_drops.delete", None),
     # memory.delete_version's owed checks: a row's identity and key, 30-day TTL.

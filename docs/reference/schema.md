@@ -198,7 +198,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `code_scip_parts` | `MergeTree` | `(org, namespace, batch_id, seq)` | `toYYYYMM(created_at)` | `created_at + toIntervalDay(7)` |  |
 | `code_search_memo` | `ReplacingMergeTree(created_at)` | `(org, namespace, key)` |  | `created_at + toIntervalMinute(60)` |  |
 | `code_search_outcome` | `MergeTree` | `(org, namespace, trace_run_id, ts)` | `toYYYYMM(ts)` | `ts + toIntervalDay(180)` |  |
-| `code_search_trace` | `MergeTree` | `(org, namespace, ts)` | `toYYYYMM(ts)` | `ts + toIntervalDay(180)` |  |
+| `code_search_trace` | `MergeTree` | `(org, namespace, ts)` | `toYYYYMM(ts)` | `ts + toIntervalDay(180)` | 2 skip index (bloom_filter) |
 | `code_summaries` | `ReplacingMergeTree(version)` | `(org, namespace, embedding_model, scope_type, scope_path)` |  |  |  |
 | `code_symbol_ids` | `ReplacingMergeTree` | `(org, namespace, symbol_id, tier, qualified_name)` |  |  |  |
 | `code_symbol_names` | `ReplacingMergeTree` | `(org, namespace, name, tier, qualified_name, symbol_id)` |  |  |  |

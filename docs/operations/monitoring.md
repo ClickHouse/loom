@@ -805,7 +805,10 @@ that passes the endpoint's checks records one span with
 | `loom.benchmark.run_id`, `.case_id`, `.variant`        | Supplied evaluator correlation                                                         |
 
 Origin and the supplied IDs are caller-declared. They grant no permissions and
-never change the stored session, tenant identity or capture consent. A caller
+never change the stored session, tenant identity or capture consent. A code
+call's trace row records the declared conversation, client and origin as
+telemetry, in its `session_id`, `client` and `origin` columns
+([agent-use telemetry](../architecture/agent-use-telemetry.md)). A caller
 cannot declare `worker`; the server sets it on its own worker passes, which
 are not received calls. Use opaque IDs, never credentials or prompt text:
 accepted IDs are exported as supplied. Over HTTP they are recorded before the

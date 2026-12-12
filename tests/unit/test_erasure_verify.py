@@ -223,9 +223,12 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
         "loom.instance_transfer_orgs",
         # the reminder tasks whose brief names the user
         "loom.tasks",
+        # the code calls made with the user's token, which name no user id
+        "loom.code_search_trace",
+        "loom.code_search_outcome",
     } <= set(out)
     assert "loom.memory_answers" not in out
-    assert len(out) == 69
+    assert len(out) == 70
     assert "loom.blob_uploads" in out  # who uploaded what: the user's go
     # the user's supporter rows, and any bot-rule candidate left with no supporter
     assert {"loom.learnings_queue", "loom.learnings_supporters"} <= set(out)

@@ -249,6 +249,7 @@ def test_the_journal_files() -> None:
         "200_session_term_backfill.sql",
         "201_drop_dead_claim_tables.sql",
         "202_code_commit_cache.sql",
+        "203_code_trace_identity.sql",
     ]
 
 

@@ -13,6 +13,7 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, TypedDict
 
+from server.code.app.call_identity import code_call_identity
 from server.code.app.spans import (
     current_otel_ids,
     set_code_span_attributes,
@@ -538,11 +539,15 @@ def schedule_code_trace(
 
     The row carries the OTel trace/span ids of the request it describes and the span
     carries `loom.code.trace_run_id`, so a HyperDX waterfall and a code_search_trace row
-    resolve to each other from either side."""
+    resolve to each other from either side.
+
+    The session, client, actor and origin are the request's (`code_call_identity`), read
+    here, on the request path, before the deferred write."""
     otel_trace_id, otel_span_id = current_otel_ids()
     set_code_span_attributes(trace_run_id=trace_run_id)
     if not settings.code_trace_log_enabled:
         return
+    ident = code_call_identity()
 
     # A read of a restricted namespace stores the query's digest and no returned paths /
     # scope; ids, scores and counts stay so the ledger still measures the plane.
@@ -593,6 +598,7 @@ def schedule_code_trace(
         "args_json": bounded_args_json(args, redacted=bool(redacted)),
         "error_code": str(error_code or "")[:32],
         "error_text": bounded_error_text(error_text),
+        **{c: getattr(ident, c) for c in _TRACE_IDENTITY_COLS},
     }
     if as_of is not None:
         row.update(as_of_columns(as_of))
@@ -672,6 +678,8 @@ _TRACE_DECIDABLE_COLS = [
     "error_code",
     "error_text",
 ]
+# Who made the call: the `CallIdentity` fields, stamped from the request.
+_TRACE_IDENTITY_COLS = ["session_id", "client", "actor", "origin"]
 # Every column the insert sends, in order.
 TRACE_COLUMNS: list[str] = (
     _TRACE_COLS
@@ -681,6 +689,7 @@ TRACE_COLUMNS: list[str] = (
     + _TRACE_RESTRICTED_COLS
     + _TRACE_STAGE_COLS
     + _TRACE_DECIDABLE_COLS
+    + _TRACE_IDENTITY_COLS
 )
 
 

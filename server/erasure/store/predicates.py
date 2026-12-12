@@ -272,6 +272,9 @@ RECEIPT_NS_BEFORE = f"({NS_EQ} AND ts < {{verified_at:DateTime}})"
 # A usage label the user posted: its principal (`actor`, stamped case-folded) is one of
 # `label_actors(spellings)`. An exact match, so `actor_bloom_idx` serves it.
 LABEL_ACTOR = "actor IN {label_actors:Array(String)}"
+# A code call the user made: its row is filed under the user id the request named, or
+# stamped with the principal of the token that made it (`actor`, as a usage label's is).
+CODE_CALLER = f"({UID} OR {LABEL_ACTOR})"
 # A stewardship row that names the user: as the steward (an account's subject, stored
 # lower-cased, as `spellings` are bound) or as the principal that assigned or reviewed
 # (`actor`, stamped as a usage label's is). No `user:` arm: an end user is never a steward.

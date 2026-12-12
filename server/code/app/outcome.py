@@ -12,6 +12,7 @@ from server.code.api.models_outcome import (
     CodeOutcomeInput,
     CodeOutcomeOutput,
 )
+from server.code.app.call_identity import code_call_identity
 from server.code.app.common import (
     record_code_outcome,
     record_code_shunt,
@@ -57,6 +58,7 @@ async def handle_code_outcome(input: CodeOutcomeInput) -> CodeOutcomeOutput:
 
     targets = input.targets[:50]
     spans = (input.spans + [""] * len(targets))[: len(targets)]  # aligned, padded
+    ident = code_call_identity()
     row: dict[str, Any] = {
         "org": org,
         "namespace": ns,
@@ -68,6 +70,13 @@ async def handle_code_outcome(input: CodeOutcomeInput) -> CodeOutcomeOutput:
         "source": input.stored_source,
         "tokens_saved": input.tokens_saved,
         "spans": spans,
+        # The identity tuple as the request named it, and who made the call, from the
+        # request (`code_call_identity`), as a trace row carries them.
+        "agent": input.agent or "-",
+        "user_id": input.user_id or "-",
+        "session_id": ident.session_id,
+        "client": ident.client,
+        "actor": ident.actor,
     }
     from server.core.ch import get_client
 

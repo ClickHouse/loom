@@ -1418,13 +1418,14 @@ index, so the switches act as follows:
 - **A searched prompt is kept for 180 days.** Where a prompt is searched, the server stores
   its search text (at most 2,000 characters, after the plugin's redaction)
   as the `query` of a row in `loom.code_search_trace`, under the repository's code
-  namespace, with the ids and paths of the results. The plugin's search names no user,
-  so the row's `user_id` is `-`, unless the token is narrowed to one user: the server
-  then writes that user's id. For a restricted repository the row holds a digest of the
-  text and no path. The row is deleted after 180 days or when the namespace is erased; a
-  `user_id` erasure deletes the rows written under that user id, so it reaches the
-  plugin's only for such a token. A server with `LOOM_CODE_TRACE_LOG_ENABLED=false` stores no code
-  search trace ([retention and erasure](../memory/retention-and-erasure.md)).
+  namespace, with the ids and paths of the results, the session, the client and the
+  token's principal. The plugin's search names no user, so the row's `user_id` is `-`,
+  unless the token is narrowed to one user: the server then writes that user's id. For a
+  restricted repository the row holds a digest of the text and no path. The row is
+  deleted after 180 days or when the namespace is erased; a `user_id` erasure deletes the
+  rows written under that user id or made with that user's token. A server with
+  `LOOM_CODE_TRACE_LOG_ENABLED=false` stores no code search trace
+  ([retention and erasure](../memory/retention-and-erasure.md)).
 - **An install that sets nothing is at `auto`.** To keep the pointers off, export
   `LOOM_PROMPT_PACK=off` (the `env` block of `~/.claude/settings.json` works too), or
   install with `--config prompt_pack=off`. An install that set `prompt_pack` to `true`
