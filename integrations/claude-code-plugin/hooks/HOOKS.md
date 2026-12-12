@@ -2354,8 +2354,9 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   working_memory.set per project (block session:<project>) with the goal,
   `git status --short --branch`, the files edited this session, the last
   check (`last check: <command> — <summary>`: the last shell command whose
-  output ended in a test runner's or checker's summary line, passed or
-  failed, the command cut at 220 characters and the summary at 160, with
+  output holds a test runner's or checker's summary line in its last 4,000
+  characters, passed or failed, every such line when a command ran several
+  checks, the command cut at 220 characters and the summary at 160, with
   `(files were edited after it)` when an edit tool call of the main thread
   follows it; the run and the edits are read from the transcript's last MiB
   alone, which reaches the session's end unbroken) and the last

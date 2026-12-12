@@ -93,11 +93,14 @@ const VERIFICATION = "verification: ";
 
 function recordVerification(call, text, ts, ref, out) {
   if (!call.command) return;
+  // Every summary line of the output's end, in order: a command that runs
+  // two checks must not report the second's pass over the first's failure.
   const summary = text
     .slice(-4000)
     .split(/\r?\n/)
     .map((line) => line.trim().replace(/^=+\s*|\s*=+$/g, ""))
-    .findLast((line) => CHECK_SUMMARY.test(line));
+    .filter((line) => CHECK_SUMMARY.test(line))
+    .join("; ");
   if (summary) {
     const verification = `${VERIFICATION}${clip(call.command, 220)} — ${clip(summary, 160)}`;
     out.push({ kind: "note", text: verification, ts, ref });
