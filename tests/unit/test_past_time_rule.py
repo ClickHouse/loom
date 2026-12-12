@@ -229,11 +229,10 @@ def test_unknown_dates_use_first_write_and_say_so() -> None:
 
 
 def test_a_fact_that_ended_with_no_start_holds_until_its_end() -> None:
-    """A fact said to have ended on a date, with no start given, holds at every world
-    time before that end and has ended at it. Its anchor is the date of the change and
-    its first write is later still, so neither is its start: the answer reports no
-    start, and still names where the rule would have taken one. Fails when the anchor
-    or the first write is taken as the start, which no world time is inside."""
+    """A fact said to have ended on a date, with no start given, anchors to that date
+    and is first written after it: neither is its start, so it holds at every world time
+    before its end and has ended at it, with no start and the basis it would have taken.
+    Fails when such a stand-in is taken as the start, which no world time is inside."""
     ended = Row(k(20), "A", created_at=day(20), temporal_anchor=day(15), valid_to=day(15))
     got = ask([ended], k(21), day(1))
     assert (got.verdict, got.valid_from, got.valid_basis) == ("value", None, "anchor")
@@ -242,13 +241,56 @@ def test_a_fact_that_ended_with_no_start_holds_until_its_end() -> None:
     unanchored = replace(ended, temporal_anchor=None)
     assert ask([unanchored], k(21), day(1)).valid_basis == "first_write"
     assert text(ask([unanchored], k(21), day(14))) == "A"
-    # A start stated on the end day is no start either.
-    stated = replace(ended, temporal_anchor=None, valid_at=day(15))
-    assert text(ask([stated], k(21), day(1))) == "A"
-    # The rule does not move a start that is before the end.
+    # An anchor before the end is the start, as before.
     bounded = replace(ended, temporal_anchor=day(5))
     assert text(ask([bounded], k(21), day(4))) == "no_recorded_assertion"
     assert ask([bounded], k(21), day(6)).valid_from == world_start(bounded)[0]
+    # A stated start is kept, even on the end day: it never holds, as before.
+    stated = replace(ended, temporal_anchor=None, valid_at=day(15))
+    assert text(ask([stated], k(21), day(1))) == "no_recorded_assertion"
+
+
+def test_an_ended_revision_reaches_back_only_to_the_keys_first_write() -> None:
+    """A revision that ended with no start, of a key first written before that end,
+    holds from the key's first write: it does not answer for dates before anything Loom
+    knew of the key, nor before an older version's stated start. Fails when an anchor on
+    or after the end makes the revision hold from an unknown time."""
+    older = Row(k(10), "A", created_at=day(10), valid_at=day(5))
+    ended = Row(k(20), "B", created_at=day(10), temporal_anchor=day(15), valid_to=day(15))
+    assert world_start(ended) == (
+        world_start(replace(ended, temporal_anchor=None))[0],
+        "first_write",
+    )
+    assert [text(ask([older, ended], k(21), day(d))) for d in (2, 7, 12, 15)] == [
+        "no_recorded_assertion",
+        "A",
+        "B",
+        "ended",
+    ]
+
+
+def test_a_correction_of_an_ended_head_answers_inside_its_span() -> None:
+    """`memory.amend` re-emits the head above a correction, with a stated start at the
+    span's end when the span ends after the head's start or the head held from an
+    unknown time. Fails when the copy's start on its own end is dropped, so the copy
+    hides the correction at every date before its end."""
+    head = Row(k(10), "A", valid_at=day(1), valid_to=day(15))
+    fix = Row(k(20), "B", valid_at=day(5), valid_to=day(15), source_trace="amend:1")
+    copy = Row(k(20) + 40, "A", valid_at=day(15), valid_to=day(15))
+    assert [text(ask([head, fix, copy], k(21), day(d))) for d in (3, 7, 15)] == [
+        "A",
+        "B",
+        "ended",
+    ]
+    unknown = Row(k(10), "A", created_at=day(20), temporal_anchor=day(15), valid_to=day(15))
+    fix = Row(k(20), "B", valid_at=day(5), valid_to=day(10), source_trace="amend:1")
+    copy = replace(unknown, version=k(20) + 40, valid_at=day(10))
+    assert [text(ask([unknown, fix, copy], k(21), day(d))) for d in (3, 7, 12, 15)] == [
+        "A",
+        "B",
+        "A",
+        "ended",
+    ]
 
 
 def test_record_basis_serves_any_status_when_served_is_none() -> None:

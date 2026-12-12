@@ -1119,8 +1119,8 @@ WHAT: Fetch one memory by exact `memory_key`.
 | --- | --- | --- |
 | `verdict` | `Literal['value', 'no_recorded_assertion', 'not_retained', 'withdrawn', 'ended', 'redacted', 'pending'] \| None` | What the key answers at the instants asked: `value` (the version's fields are served), `redacted` (a version was held and its content has been removed), `no_recorded_assertion` (nothing was held), `not_retained` (history of that time is no… |
 | `recorded_at` | `datetime \| None` | When the version served was committed. |
-| `valid_from` | `datetime \| None` | When the version's content starts to hold. |
-| `valid_basis` | `Literal['stated', 'anchor', 'first_write'] \| None` | Where `valid_from` came from: `stated` by the writer, the time the text is `anchor`ed to, or the key's `first_write`. |
+| `valid_from` | `datetime \| None` | When the version's content starts to hold; null when it held from an unknown time until its `valid_to` (no stated start, and its anchor and first write not before that end). |
+| `valid_basis` | `Literal['stated', 'anchor', 'first_write'] \| None` | Where `valid_from` came from: `stated` by the writer, the time the text is `anchor`ed to, or the key's `first_write`; with a null `valid_from`, where it would have come from. |
 | `since` | `Literal['current', 'changed', 'deleted'] \| None` | What happened to the key after the version served: `current` (its content and status are still the key's), `changed`, or `deleted`. |
 | `superseded_at` | `datetime \| None` | When the next version of the key was committed; None when there is none. |
 | `status_dated` | `bool \| None` | False when the time the version's status took effect is not recorded. |
@@ -1201,8 +1201,8 @@ Fetch a memory by its UUID (not memory_key).
 | --- | --- | --- |
 | `verdict` | `Literal['value', 'no_recorded_assertion', 'not_retained', 'withdrawn', 'ended', 'redacted', 'pending'] \| None` | What the key answers at the instants asked: `value` (the version's fields are served), `redacted` (a version was held and its content has been removed), `no_recorded_assertion` (nothing was held), `not_retained` (history of that time is no… |
 | `recorded_at` | `datetime \| None` | When the version served was committed. |
-| `valid_from` | `datetime \| None` | When the version's content starts to hold. |
-| `valid_basis` | `Literal['stated', 'anchor', 'first_write'] \| None` | Where `valid_from` came from: `stated` by the writer, the time the text is `anchor`ed to, or the key's `first_write`. |
+| `valid_from` | `datetime \| None` | When the version's content starts to hold; null when it held from an unknown time until its `valid_to` (no stated start, and its anchor and first write not before that end). |
+| `valid_basis` | `Literal['stated', 'anchor', 'first_write'] \| None` | Where `valid_from` came from: `stated` by the writer, the time the text is `anchor`ed to, or the key's `first_write`; with a null `valid_from`, where it would have come from. |
 | `since` | `Literal['current', 'changed', 'deleted'] \| None` | What happened to the key after the version served: `current` (its content and status are still the key's), `changed`, or `deleted`. |
 | `superseded_at` | `datetime \| None` | When the next version of the key was committed; None when there is none. |
 | `status_dated` | `bool \| None` | False when the time the version's status took effect is not recorded. |

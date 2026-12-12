@@ -189,10 +189,8 @@ async def write_entity_edges(
             continue
         # Edge validity window from the memory's valid_at / valid_to (extractor
         # populates valid_to on closed-window state changes). NULL = still valid.
+        entry_valid_from = parse_iso_dt(getattr(entry, "valid_at", "") or "")
         entry_valid_to = parse_iso_dt(getattr(entry, "valid_to", "") or "")
-        entry_valid_from = start_before_end(
-            parse_iso_dt(getattr(entry, "valid_at", "") or ""), entry_valid_to
-        )
         # Enumerate pairs by OFFSET, not by first index. Both orders visit the
         # same C(N,2) pairs, but the cap truncates, and `ents` is sorted — so
         # i-major order would spend the whole budget on the alphabetically-first
@@ -539,13 +537,11 @@ async def write_entity_triples(
         # Triple validity from the parent's valid_at/valid_to, falling back to
         # temporal_anchor (an event triple is valid from the date it's ABOUT,
         # and non-pipeline writers often carry only the anchor). NULL = always,
-        # and NULL when that start is not before the end: an ended fact's anchor
-        # is the date it ended.
+        # and NULL for an anchor that is not before the end: a fact said to have
+        # ended on a date anchors to that date.
         _entry_valid_to = parse_iso_dt(getattr(entry, "valid_to", "") or "")
-        _entry_valid_from = start_before_end(
-            parse_iso_dt(getattr(entry, "valid_at", "") or "")
-            or parse_iso_dt(getattr(entry, "temporal_anchor", "") or ""),
-            _entry_valid_to,
+        _entry_valid_from = parse_iso_dt(getattr(entry, "valid_at", "") or "") or start_before_end(
+            parse_iso_dt(getattr(entry, "temporal_anchor", "") or ""), _entry_valid_to
         )
         kept = 0
 

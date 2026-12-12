@@ -1141,6 +1141,11 @@ async def _step_bulk_write(
                     anchor_dt if anchor_dt is not None and anchor_dt <= obs_dt else obs_dt
                 )
         fact_valid_to = parse_iso_dt(fact.get("valid_to"))
+        # A fact the text says ended keeps no start on or after that end. The cited
+        # turn's time, the call's default, the anchor of the change and the observation
+        # date all fall there for a fact that ended before it was said. A foresight end,
+        # set below, is not tested: "until tonight" ends at midnight of the day it was said.
+        fact_valid_at = start_before_end(fact_valid_at, fact_valid_to)
         # Type the fact from its extracted tags so the memory_type axis is
         # informative (preference boosting, decision recall, per-type quotas)
         # instead of collapsing to "semantic". Both "preference" and "decision"
@@ -1198,9 +1203,7 @@ async def _step_bulk_write(
                 derived=derived,
                 temporal_anchor=fact.get("temporal_anchor"),
                 temporal_confidence=float(fact.get("temporal_confidence") or 0.0),
-                # A fact that ended before it was said keeps no start: every fallback
-                # above falls on or after its end.
-                valid_at=start_before_end(fact_valid_at, fact_valid_to),
+                valid_at=fact_valid_at,
                 valid_to=fact_valid_to,
                 files=[str(p) for p in (fact.get("files") or []) if str(p).strip()],
                 concepts=[str(c) for c in (fact.get("concepts") or []) if str(c).strip()],

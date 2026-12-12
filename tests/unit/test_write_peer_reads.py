@@ -395,3 +395,44 @@ async def test_a_value_update_row_whose_peer_read_fails_counts_one_error_and_the
     )
     assert rep.errors == 1 and [ln.newer_id for ln in rep.links] == ["n2"]
     assert writes == [["p1"]]
+
+
+@pytest.mark.asyncio
+async def test_a_bulk_fact_that_ended_with_no_start_is_dated_by_its_end(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The conflict check orders a new fact against its peers by date, and keeps a peer
+    dated after it. A fact that ended with no start is dated by its end, so a fact said to
+    have ended does not retire a peer that started after that end. Fails when it reaches
+    the check undated, which falls back to arrival order."""
+    from datetime import datetime
+
+    from server.memory.app import bulk_set
+
+    seen: list[Any] = []
+
+    async def check(**kw: Any) -> Any:
+        seen.append(kw["new_valid_at"])
+        return SimpleNamespace(verdict="clear", peers=[])
+
+    async def no_floor(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(conflicts, "check_on_commit", check)
+    monkeypatch.setattr(bulk_set, "_type_floor", no_floor)
+    put = SimpleNamespace(
+        org="o", namespace="n", agent="bot", user_id="-", run_id="-", valid_at=None
+    )
+    entry = SimpleNamespace(
+        memory_type="semantic", memory_key="k0", valid_at=None, valid_to=datetime(2026, 3, 1)
+    )
+    await bulk_set._bulk_conflict_verdicts(
+        put,
+        [{}],
+        [(entry, "Checkout used Adyen until March 2026", None, None, None)],
+        [(0, None, None, None)],
+        [[0.1, 0.2]],
+        floors={},
+        ns_row=None,
+    )
+    assert seen == [datetime(2026, 3, 1)]

@@ -228,7 +228,8 @@ class _MemoryHistoryRow(BaseModel):
     withheld: Literal["refused"] | None = None
     # When the revision's content starts to hold in the world, and where that time
     # came from: the stated start, else the time its text anchors to, else the key's
-    # first write.
+    # first write, each stand-in only when it is before the revision's end. Null when
+    # none is: it held from an unknown time until its end.
     valid_from: datetime | None = None
     valid_basis: StartBasis | None = None
     # When the content stops holding, when the revision states it.

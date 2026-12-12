@@ -1917,8 +1917,12 @@ async def _bulk_conflict_verdicts(
                     new_embedding=vec,
                     new_run_id=str(getattr(input, "run_id", "") or "-"),
                     new_user_id=input.user_id,
+                    # A fact that ended with no start is dated by its end: a peer
+                    # dated after it is later, and a backfill never retires it.
                     new_valid_at=(
-                        getattr(entry, "valid_at", None) or getattr(input, "valid_at", None)
+                        getattr(entry, "valid_at", None)
+                        or getattr(entry, "valid_to", None)
+                        or getattr(input, "valid_at", None)
                     ),
                 )
             except customer.HOLDS:

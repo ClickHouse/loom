@@ -82,46 +82,19 @@ async def test_triple_valid_from_null_when_undated() -> None:
 async def test_triple_of_a_fact_that_ended_keeps_no_start() -> None:
     """The anchor of a fact said to have ended on a date is that date: the triple keeps
     no start rather than a window from the end to the end, which no world time is
-    inside. A start before the end is kept."""
+    inside. An anchor before the end and a stated start are kept."""
     ended = await _written_triples(
         _bulk_input(temporal_anchor="2026-03-01", valid_to=datetime(2026, 3, 1))
     )
     assert (ended[0]["valid_from"], ended[0]["valid_to"]) == (None, datetime(2026, 3, 1))
-    stated = await _written_triples(
-        _bulk_input(valid_at=datetime(2026, 3, 1), valid_to=datetime(2026, 3, 1))
-    )
-    assert stated[0]["valid_from"] is None
     bounded = await _written_triples(
         _bulk_input(temporal_anchor="2026-01-01", valid_to=datetime(2026, 3, 1))
     )
     assert bounded[0]["valid_from"] == datetime(2026, 1, 1)
-
-
-@pytest.mark.asyncio
-async def test_edge_of_a_fact_that_ended_keeps_no_start() -> None:
-    """An edge takes its row's window, less a start that is not before the end."""
-    from server.memory.app.projections import write_entity_edges
-
-    ch = _StubCH()
-    inp = MemoryBulkSetInput(
-        org="dev",
-        namespace="ns",
-        agent="a",
-        entries=[
-            _BulkSetEntry(
-                memory_key="k1",
-                value="v",
-                entities=["payments-api", "ledger-db"],
-                valid_at=datetime(2026, 3, 1),
-                valid_to=datetime(2026, 3, 1),
-            )
-        ],
+    stated = await _written_triples(
+        _bulk_input(valid_at=datetime(2026, 3, 1), valid_to=datetime(2026, 3, 1))
     )
-    await write_entity_edges(
-        inp, [_BulkSetResult(memory_key="k1", version=0)], ch=ch, entity_map={}
-    )
-    edges = {t: rows for t, rows, _ in ch.inserts}["loom.entity_edges"]
-    assert (edges[0]["valid_from"], edges[0]["valid_to"]) == (None, datetime(2026, 3, 1))
+    assert stated[0]["valid_from"] == datetime(2026, 3, 1)
 
 
 @pytest.mark.asyncio
@@ -131,7 +104,8 @@ async def test_extracted_fact_that_ended_before_it_was_said_keeps_no_start(
     """The extractor leaves `valid_at` empty when the text gives no start, and the
     fallbacks (the anchor of the change, the observation date) fall on or after the
     end of a fact that ended before it was said: the row keeps no start. A fact that
-    ends after its fallback start keeps it."""
+    ends after its fallback start keeps it, and so does a foresight row, whose end is
+    not one the text stated."""
     from server.memory.app import bulk_set as bulk_set_mod
     from server.memory.app.pipeline import _step_bulk_write
     from server.memory.app.pipeline_state import WorkflowState
@@ -171,6 +145,11 @@ async def test_extracted_fact_that_ended_before_it_was_said_keeps_no_start(
                 "temporal_anchor": "2026-12-01T00:00:00",
                 "valid_to": "2027-01-31",
             },
+            {
+                "key": "k4",
+                "value": "Staging is being rebuilt until tonight.",
+                "foresight": {"until": "2026-12-12", "duration_days": None},
+            },
         ],
     )
     await _step_bulk_write(state, {})
@@ -178,6 +157,8 @@ async def test_extracted_fact_that_ended_before_it_was_said_keeps_no_start(
     assert windows["k1"] == (None, datetime(2026, 3, 1))
     assert windows["k2"] == (None, datetime(2026, 3, 1))
     assert windows["k3"] == (datetime(2026, 12, 1), datetime(2027, 1, 31))
+    # A foresight end is not a stated end: the row keeps its start, as before.
+    assert windows["k4"] == (datetime(2026, 12, 12), datetime(2026, 12, 12))
 
 
 # ----------------------------------------------------------------------

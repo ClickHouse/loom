@@ -1065,7 +1065,9 @@ number written in its text is edited, and `files` only by the link pass's own re
 
 A read or a search with a time field answers from the version history. `as_of` asks
 what held at T in the world: the versions whose content applied then, by `valid_at`,
-else the event date the row carries, else its first write. `known_as_of` asks what Loom
+else the event date the row carries, else its first write, each only when it is before
+the row's `valid_to`; with neither, the row held from an unknown time until that end.
+`known_as_of` asks what Loom
 had recorded by T: each key's newest version at T
 ([past-time reads](../features/memory/past-time-reads.md)).
 
