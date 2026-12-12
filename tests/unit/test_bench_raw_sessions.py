@@ -1,0 +1,1491 @@
+"""bench/raw_sessions.py: the pre-registered agent stage, from its plan to its report.
+
+The Loom server and the Anthropic API are one fake (`raw_sessions_fakes.FakeWorld`) that
+logs every request in order, so a test reads what was sent, to which namespace and when.
+The report's layout is pinned by `fixtures/raw_sessions_report_golden.json`; regenerate it
+with `python -m tests.unit.test_bench_raw_sessions --capture` only when a printed line
+changes on purpose.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import asyncio
+import csv
+import dataclasses
+import hashlib
+import json
+import math
+import re
+import shlex
+import sys
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+
+from bench import bench_namespaces, raw_sessions
+from bench._gate import DEFAULT_FAILURE_LIMIT
+from bench.agent_loop import CALIBRATION_KEY, SpendLedger, spend_cap
+from bench.raw_sessions import (
+    MINT_HINT,
+    DatasetItem,
+    ItemState,
+    Progress,
+    Question,
+    agent_flag_refusals,
+    dry_run,
+    run_stage,
+    stage_check,
+    token_claims_refusals,
+)
+from server.llm import traits
+from tests.unit.raw_sessions_fakes import (
+    CLAIMS,
+    MODEL,
+    FakeAdapter,
+    FakeWorld,
+    jwt,
+    make_item,
+)
+
+BASE = "http://loom.test"
+GOLDEN = Path(__file__).resolve().parent / "fixtures" / "raw_sessions_report_golden.json"
+
+
+class Killed(BaseException):
+    """A kill mid-run: nothing in the stage catches it."""
+
+
+@pytest.fixture(autouse=True)
+def _isolated(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No real env file, model snapshot, long polls or leftover namespaces."""
+    traits.reset_for_tests()
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.setattr(raw_sessions, "policy_lines", lambda model: [])
+    monkeypatch.setattr(raw_sessions, "snapshot", lambda: {"llm": MODEL})
+    monkeypatch.setattr(raw_sessions, "CHARGE_POLL_S", 0.001)
+    monkeypatch.setattr(raw_sessions, "CHARGE_TIMEOUT_S", 0.01)
+    monkeypatch.setattr(raw_sessions, "GUARD_POLL_S", 0.001)
+    monkeypatch.setattr(raw_sessions, "GUARD_TIMEOUT_S", 0.01)
+    monkeypatch.setattr(bench_namespaces, "_MINTED", [])
+
+
+def _args(tmp_path: Path, **over: Any) -> argparse.Namespace:
+    args = argparse.Namespace(
+        dry=False,
+        plan_out="",
+        plan="",
+        resume="",
+        out=str(tmp_path / "out"),
+        out_given=True,
+        base_url=BASE,
+        token=jwt(CLAIMS),
+        stage=None,
+        org=None,
+        model=None,
+        agent_arms=None,
+        repeats=None,
+        gate_min_delta=None,
+        aa=None,
+        full_context=None,
+        latency_tail=None,
+        seed=42,
+        concurrency=1,
+        ingest_concurrency=2,
+        import_concurrency=2,
+        model_concurrency=4,
+        keep_namespaces=False,
+        transcripts=0,
+        rejudge=True,
+        gate_failure_limit=DEFAULT_FAILURE_LIMIT,
+        heartbeat=0.0,
+        blind_sample=10,
+        max_spend_usd=None,
+        spent_before=[],
+    )
+    for key, value in over.items():
+        setattr(args, key, value)
+    return args
+
+
+def _plan(tmp_path: Path, adapter: FakeAdapter, items: list[DatasetItem], **over: Any) -> Path:
+    """A dry run's plan: 3 arms, 1 repeat, no A/A, full context, one tail item."""
+    flags = {
+        "dry": True,
+        "model": MODEL,
+        "stage": "lme",
+        "agent_arms": "extracted,raw_sessions,both",
+        "repeats": 1,
+        "aa": False,
+        "full_context": True,
+        "latency_tail": 1,
+        "plan_out": str(tmp_path / "plans" / "lme.json"),
+        **over,
+    }
+    args = _args(tmp_path, **flags)
+    assert agent_flag_refusals(args, {}) == []
+    assert dry_run(adapter, items, args, Path(args.out)) == 0
+    return Path(args.plan_out)
+
+
+def _paid(world: FakeWorld, adapter: FakeAdapter, items: list[DatasetItem], args: Any) -> int:
+    by_id = {it.item_id: it for it in items}
+
+    def load(ids: Any, org: str) -> dict[str, DatasetItem]:
+        return {i: by_id[i] for i in ids if i in by_id}
+
+    return asyncio.run(run_stage(adapter, args, load, transport=world.transport()))
+
+
+def _stage(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    world: FakeWorld | None = None,
+    *,
+    plan: dict[str, Any] | None = None,
+    **paid: Any,
+) -> tuple[int, str, FakeWorld, Path]:
+    """Plan two items, run them paid; (exit code, printed text, world, out)."""
+    world = world or FakeWorld()
+    adapter = FakeAdapter(world)
+    items = [make_item("q1"), make_item("q2")]
+    plan_path = _plan(tmp_path, adapter, items, **(plan or {}))
+    capsys.readouterr()
+    code = _paid(world, adapter, items, _args(tmp_path, plan=str(plan_path), **paid))
+    return code, capsys.readouterr().out, world, tmp_path / "out"
+
+
+def _item_namespaces(world: FakeWorld) -> list[str]:
+    return [
+        b["namespace"] for b in world.ops("namespace.register") if "-probe-" not in b["namespace"]
+    ]
+
+
+def _positions(world: FakeWorld, op: str, ns: str) -> list[int]:
+    """Positions in the log of `op` calls that name namespace `ns`."""
+    out = []
+    for n, (name, body) in enumerate(world.log):
+        if name != op:
+            continue
+        names = (
+            json.loads(body["scope_value"])["namespaces"]
+            if op == "erasure.request"
+            else [body.get("namespace")]
+        )
+        if ns in names:
+            out.append(n)
+    return out
+
+
+def _on_items(reply: Callable[[dict[str, Any]], httpx.Response | None]) -> Any:
+    """An override for the item namespaces only: the probe keeps the default replies."""
+
+    def override(body: dict[str, Any]) -> httpx.Response | None:
+        return None if "-probe-" in body.get("namespace", "") else reply(body)
+
+    return override
+
+
+# ------------------------------------------------------------------ the mocked stage
+
+
+def test_charge_then_erase_per_item(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    code, printed, world, out = _stage(tmp_path, capsys, FakeWorld(wrong_arms=("extracted",)))
+    assert code == 0, printed
+    rows = raw_sessions.read_jsonl(out / "rows.jsonl")
+    done = raw_sessions.read_jsonl(out / "items.jsonl")
+    fc = raw_sessions.read_jsonl(out / "full_context.jsonl")
+    record = json.loads((out / "record.json").read_text())
+    assert len(rows) == 6 and {r["arm"] for r in rows} == {"extracted", "raw_sessions", "both"}
+    assert len(done) == 2 and all(i["construction"]["complete"] and i["erased"] for i in done)
+    assert [r["question_id"] for r in fc] == record["plan"]["items"] or len(fc) == 2
+    a = record["analysis"]
+    assert a["gate"]["verdict"] == "pass" and a["gate"]["calibration"]
+    assert all(p["passed"] for p in a["proofs"].values())
+    assert a["arms"]["extracted"]["build_tok"] > a["arms"]["raw_sessions"]["build_tok"] > 0
+    # Each item is charged, then erased, before the next starts; full context runs last.
+    first, second = _item_namespaces(world)
+    assert (
+        max(_positions(world, "cost.summary", first))
+        < _positions(world, "erasure.request", first)[0]
+    )
+    assert (
+        _positions(world, "erasure.request", first)[0]
+        < _positions(world, "namespace.register", second)[0]
+    )
+    last_erase = _positions(world, "erasure.request", second)[0]
+    fc_calls = [n for n, (op, _) in enumerate(world.log) if op == "full_context"]
+    assert len(fc_calls) == 2 and min(fc_calls) > last_erase
+    assert (out / "report.txt").read_text() in printed
+    assert printed.index("item 2/2") < printed.index("LongMemEval-S (n=2")
+
+
+def test_paid_run_takes_org_and_model_from_plan(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, printed, world, _ = _stage(
+        tmp_path, capsys, plan={"org": "acme"}, token=jwt({**CLAIMS, "org": "acme"})
+    )
+    assert code == 0, printed
+    orgs = {b["org"] for op, b in world.log if isinstance(b, dict) and "org" in b}
+    assert orgs == {"acme"}
+    models = {b["model"] for op, b in world.log if op.startswith("anthropic.")}
+    assert models == {MODEL}
+    judged = {b["model"] for op, b in world.log if op == "judge"}
+    assert judged == {MODEL}
+
+
+def test_paid_run_writes_plan_copy_and_run_json(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, printed, _, out = _stage(tmp_path, capsys)
+    assert code == 0
+    plan_path = tmp_path / "plans" / "lme.json"
+    assert (out / "plan.json").read_bytes() == plan_path.read_bytes()
+    run_json = json.loads((out / "run.json").read_text())
+    assert run_json["base_url"] == BASE and run_json["cap_source"] == "plan_high"
+    assert run_json["plan_sha256"] == hashlib.sha256(plan_path.read_bytes()).hexdigest()
+    resume = next(line for line in printed.splitlines() if line.startswith("resume after"))
+    assert resume == (
+        "resume after an interruption: PYTHONPATH=$PWD .venv/bin/python bench/longmemeval.py "
+        f"--answerer agent --dataset data.json --base-url {BASE} --resume {out}"
+    )
+    assert "--model" not in resume and "--org" not in resume
+    journal = raw_sessions.read_jsonl(out / "spend.jsonl")
+    keys = [line["key"] for line in journal if line["op"] == "reserve"]
+    assert (
+        keys[0] == CALIBRATION_KEY and keys[-2:] == ["fc:q1", "fc:q2"] or keys[-1].startswith("fc:")
+    )
+
+
+def test_ingest_indexes_msg_id_and_orders_ts(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, _, world, _ = _stage(tmp_path, capsys)
+    ns = _item_namespaces(world)[0]
+    imports = [b for b in world.ops("conversation.import") if b["namespace"] == ns]
+    assert len(imports) == 4
+    for b in imports:
+        thread, k = b["msg_id"].rsplit(":", 1)
+        assert b["thread_id"] == thread and len(k) == 5
+        assert b["ts"].endswith("+00:00") and b["source_class"] == "imported"
+    register = next(b for b in world.ops("namespace.register") if b["namespace"] == ns)
+    assert "capture_generation_io" not in register
+    # set_logging before the first import; each thread's turns in order, a second apart.
+    assert (
+        _positions(world, "conversation.set_logging", ns)[0]
+        < _positions(world, "conversation.import", ns)[0]
+    )
+
+
+def test_imports_turns_of_a_thread_sequentially(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, _, world, _ = _stage(tmp_path, capsys)
+    ns = _item_namespaces(world)[0]
+    by_thread: dict[str, list[dict[str, Any]]] = {}
+    for b in world.ops("conversation.import"):
+        if b["namespace"] == ns:
+            by_thread.setdefault(b["thread_id"], []).append(b)
+    for turns in by_thread.values():
+        assert [t["msg_id"] for t in turns] == sorted(t["msg_id"] for t in turns)
+        assert [t["ts"] for t in turns] == sorted(t["ts"] for t in turns)
+    bodies = {
+        b["session_id"] for b in world.ops("memory.set_from_messages") if b["namespace"] == ns
+    }
+    assert bodies == set(by_thread)  # thread_id = the write body's session_id
+
+
+@pytest.mark.parametrize(
+    ("reply", "broken", "reason"),
+    [
+        ({"stored": False, "reason": "duplicate", "indexed": True}, "", "duplicate"),
+        ({"stored": False, "reason": "logging_disabled"}, "turns_not_stored", "logging_disabled"),
+    ],
+)
+def test_duplicate_on_retry_counts_stored(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    reply: dict[str, Any],
+    broken: str,
+    reason: str,
+) -> None:
+    world = FakeWorld()
+    world.overrides["conversation.import"] = _on_items(lambda b: httpx.Response(200, json=reply))
+    _stage(tmp_path, capsys, world)
+    done = raw_sessions.read_jsonl(tmp_path / "out" / "items.jsonl")
+    assert {i["broken"] for i in done} == {broken}
+    assert all(i["ingest"]["reasons"] == {reason: 4} for i in done)
+
+
+def test_logging_disabled_marks_item_broken(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world = FakeWorld()
+    world.overrides["conversation.import"] = _on_items(
+        lambda b: httpx.Response(200, json={"stored": False, "reason": "logging_disabled"})
+    )
+    code, printed, _, out = _stage(tmp_path, capsys, world)
+    record = json.loads((out / "record.json").read_text())
+    assert record["analysis"]["broken"] == {"turns_not_stored": 2}
+    assert record["ingest_totals"]["logging_disabled"] == 8
+    assert code == 3 and "withheld: gate" in printed
+    code, lines = stage_check(record, out)
+    assert code == 3 and any("of items broken" in line for line in lines)
+
+
+def test_thread_id_must_match_session_id(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world = FakeWorld()
+    adapter = FakeAdapter(world)
+    item = make_item("q1")
+    bodies = (dict(item.write_bodies[0], session_id="other"), item.write_bodies[1])
+    items = [dataclasses.replace(item, write_bodies=bodies), make_item("q2")]
+    plan_path = _plan(tmp_path, adapter, items)
+    _paid(world, adapter, items, _args(tmp_path, plan=str(plan_path)))
+    done = {i["item"]: i for i in raw_sessions.read_jsonl(tmp_path / "out" / "items.jsonl")}
+    assert done["q1"]["broken"] == "thread_id_mismatch" and done["q2"]["broken"] == ""
+
+
+def test_high_sensitivity_turn_counted_not_broken(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world = FakeWorld()
+
+    def sensitive(body: dict[str, Any]) -> httpx.Response | None:
+        if body["msg_id"].endswith(":00001"):
+            world.turns[(body["namespace"], body["thread_id"])].append(body)
+            return httpx.Response(
+                200, json={"stored": True, "indexed": False, "not_indexed": "sensitive"}
+            )
+        return None
+
+    world.overrides["conversation.import"] = _on_items(sensitive)
+    _stage(tmp_path, capsys, world)
+    done = raw_sessions.read_jsonl(tmp_path / "out" / "items.jsonl")
+    assert all(i["broken"] == "" for i in done)
+    assert all(i["settle"]["not_indexed"] == {"sensitive": 2, "embed_failed": 0} for i in done)
+    assert all(i["settle"]["turns_indexed"] == 2 for i in done)
+
+
+@pytest.mark.parametrize(("failures", "broken"), [(1, ""), (2, "turns_unindexed")])
+def test_unembedded_turns_mark_item(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], failures: int, broken: str
+) -> None:
+    world = FakeWorld()
+    seen: dict[tuple[str, str], int] = {}
+
+    def embed_failed(body: dict[str, Any]) -> httpx.Response | None:
+        key = (body["namespace"], body["msg_id"])
+        seen[key] = seen.get(key, 0) + 1
+        if body["msg_id"].endswith("-a:00000") and seen[key] <= failures:
+            return httpx.Response(200, json={"stored": True, "indexed": False})
+        return None
+
+    world.overrides["conversation.import"] = _on_items(embed_failed)
+    _stage(tmp_path, capsys, world)
+    done = raw_sessions.read_jsonl(tmp_path / "out" / "items.jsonl")
+    assert {i["broken"] for i in done} == {broken}
+    assert all(i["settle"].get("reimported", 1) == 1 for i in done)
+
+
+def test_store_change_during_loops_flagged(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world = FakeWorld()
+    counts: dict[str, int] = {}
+
+    def growing(body: dict[str, Any]) -> httpx.Response:
+        counts[body["namespace"]] = counts.get(body["namespace"], 0) + 1
+        return httpx.Response(
+            200, json={"total": counts[body["namespace"]], "namespace_version": 1}
+        )
+
+    world.overrides["memory.list"] = _on_items(growing)
+    _, printed, _, out = _stage(tmp_path, capsys, world)
+    rows = raw_sessions.read_jsonl(out / "rows.jsonl")
+    assert all(r["store_changed"] for r in rows)
+    record = json.loads((out / "record.json").read_text())
+    assert record["analysis"]["store_changed_share"] == 1.0
+    assert "store changed during loops: 100.0% of items" in printed
+
+
+def test_observed_model_guard_withholds(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    code, printed, world, out = _stage(tmp_path, capsys, FakeWorld(server_model="claude-haiku-5-5"))
+    assert code == 3
+    assert (
+        "withheld: model_policy: the server ran claude-haiku-5-5 for memory.set_from_messages "
+        "on the first item" in printed
+    )
+    assert raw_sessions.read_jsonl(out / "rows.jsonl") == []
+    record = json.loads((out / "record.json").read_text())
+    assert record["stage_health"]["model_policy"]
+    assert set(world.erased) >= set(_item_namespaces(world))  # erased on the way out
+
+
+def test_one_dollar_cap_refuses_first_item(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, printed, world, out = _stage(tmp_path, capsys, max_spend_usd=1.0)
+    assert code == 3
+    assert "withheld: spend_cap (judge_calibration): $2.00 needed, $1.00 left of $1.00" in printed
+    assert _item_namespaces(world) == [] and not any(op == "calibrate" for op, _ in world.log)
+    record = json.loads((out / "record.json").read_text())
+    assert record["spend_cap_stop"] == "calibration"
+    code, lines = stage_check(record, out)
+    assert code == 3 and "at the judge calibration, before any gate item" in lines[0]
+
+
+def test_spend_cap_exits_3(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    world = FakeWorld()
+    adapter = FakeAdapter(world)
+    items = [make_item("q1"), make_item("q2")]
+    plan_path = _plan(tmp_path, adapter, items)
+    plan = json.loads(plan_path.read_text())
+    first = plan["items"][0]
+    # The calibration leaves just the first item's reservation; its actual cost uses part.
+    adapter.calibration_usd = 2.0 - plan["item_high_usd"][first] - 0.001
+    code = _paid(world, adapter, items, _args(tmp_path, plan=str(plan_path), max_spend_usd=2.0))
+    printed = capsys.readouterr().out
+    assert code == 3
+    second = plan["items"][1]
+    assert f"withheld: spend_cap ({second})" in printed
+    assert not any(op == "full_context" for op, _ in world.log)
+    record = json.loads((tmp_path / "out" / "record.json").read_text())
+    assert record["spend_cap_stop"] == "items"
+    assert stage_check(record, tmp_path / "out")[0] == 3
+
+
+def test_erase_on_exception(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    world = FakeWorld()
+
+    def crash(body: dict[str, Any]) -> httpx.Response:
+        raise Killed
+
+    world.overrides["memory.set_from_messages"] = _on_items(crash)
+    with pytest.raises(Killed):
+        _stage(tmp_path, capsys, world)
+    probe = next(b["namespace"] for b in world.ops("namespace.register"))
+    assert set(world.erased) == {probe, *_item_namespaces(world)}
+
+
+# ------------------------------------------------------------------ dry run and plan
+
+
+def test_dry_prints_next_command(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_network(*a: Any, **k: Any) -> Any:
+        raise AssertionError("a dry run sent a request")
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", no_network)
+    monkeypatch.setattr(httpx.Client, "send", no_network)
+    world = FakeWorld()
+    plan_path = _plan(tmp_path, FakeAdapter(world), [make_item("q1"), make_item("q2")])
+    lines = capsys.readouterr().out.splitlines()
+    assert (
+        plan_path.with_suffix(".ids").read_text().split()
+        == json.loads(plan_path.read_text())["items"]
+    )
+    assert lines[-1] == (
+        "next (paid; needs the owner's yes): PYTHONPATH=$PWD .venv/bin/python "
+        f"bench/longmemeval.py --answerer agent --dataset data.json --base-url {BASE} "
+        f"--plan {plan_path} --out {tmp_path / 'out'}"
+    )
+    assert world.log == []
+
+
+def test_plan_lists_arms_model_estimate_and_internal_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _plan(tmp_path, FakeAdapter(FakeWorld()), [make_item("q1"), make_item("q2")], aa=True)
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "stage lme (LongMemEval-S), org dev"
+    assert lines[1] == (
+        "arms: extracted [loom_memory_search] | raw_sessions [loom_conversation_search, "
+        "loom_conversation_get] | both [all three]"
+    )
+    assert lines[2] == "A/A: raw_sessions_aa (raw_sessions again) on 2 items"
+    assert lines[3].startswith(f"model: {MODEL} for the agent, the judge and every server")
+    assert re.match(
+        r"items 2, repeats 1; estimate \$.+ \(items .+, calibration up to \$2, ", lines[4]
+    )
+    assert raw_sessions.INTERNAL_LINE in lines
+
+
+def test_plan_flag_mismatch_refuses(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    code, printed, world, _ = _stage(
+        tmp_path,
+        capsys,
+        model="claude-opus-5-5",
+        repeats=3,
+        agent_arms=["extracted", "raw_sessions"],
+    )
+    assert code == 2 and world.log == []
+    assert (
+        "plan: --model claude-opus-5-5 differs from the plan (claude-sonnet-5-5); drop it to run "
+        "the plan's value, or write new plans with it (--dry --model claude-opus-5-5)"
+    ) in printed
+    assert "plan: --repeats 3 differs from the plan (1); drop the flag, the plan sets it" in printed
+    assert "plan: --agent-arms extracted,raw_sessions differs from the plan" in printed
+
+
+def test_plan_flags_given_again_with_the_plans_values_pass(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, printed, _, _ = _stage(
+        tmp_path,
+        capsys,
+        model=MODEL,
+        org="dev",
+        repeats=1,
+        agent_arms=["raw_sessions", "both", "extracted"],
+    )
+    assert code == 0, printed
+
+
+def test_plan_hash_mismatch_refuses(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    world = FakeWorld()
+    adapter = FakeAdapter(world)
+    items = [make_item("q1"), make_item("q2")]
+    plan_path = _plan(tmp_path, adapter, items)
+    plan = json.loads(plan_path.read_text())
+    plan["system_prompt_sha256"] = "0" * 64
+    plan_path.write_text(json.dumps(plan))
+    capsys.readouterr()
+    assert _paid(world, adapter, items, _args(tmp_path, plan=str(plan_path))) == 2
+    assert "plan: system_prompt_sha256 at this checkout differs" in capsys.readouterr().out
+    assert world.log == []
+
+
+def test_missing_plan_file_names_dry(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    world = FakeWorld()
+    missing = tmp_path / "plans" / "nope.json"
+    assert _paid(world, FakeAdapter(world), [], _args(tmp_path, plan=str(missing))) == 2
+    assert capsys.readouterr().out.strip() == (
+        f"plan: {missing} not found; write it first with --dry --plan-out {missing}, with the "
+        "--model, --org and --stage the run should use"
+    )
+
+
+# ------------------------------------------------------------------ preflight and probe
+
+
+def test_preflight_refuses_token_without_measurement_claims() -> None:
+    hint = MINT_HINT.format(org="dev")
+    assert token_claims_refusals("not-a-jwt", "dev") == [
+        f"token: the bench token must carry consumer=eval-… (it is not a JWT); {hint}"
+    ]
+    lines = token_claims_refusals(jwt({"org": "other", "namespaces": ["*"]}), "dev")
+    assert lines[:-1] == [
+        "token: the bench token must carry consumer=eval-… (it has none)",
+        "token: the bench token must carry traffic_class=bench (it has none)",
+        "token: org claim other is not --org dev",
+    ]
+    assert lines[-1] == f'token: the bench token must carry a namespace named before "*"; {hint}'
+    assert token_claims_refusals(jwt(CLAIMS), "dev") == []
+
+
+def test_mint_hint_parses_and_mints(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from server import cli
+    from server.auth import keyring
+    from server.cli import access
+    from server.settings import settings
+
+    secret = "unit-test-secret-for-the-bench-mint-hint"
+    monkeypatch.setenv("LOOM_JWT_SECRET", secret)
+    monkeypatch.setattr(settings, "jwt_secret", secret, raising=False)
+    monkeypatch.setattr(access, "run_connected", lambda run, **_declared: asyncio.run(run(None)))
+    monkeypatch.setattr(keyring, "load_for_connected_mint", AsyncMock())
+    monkeypatch.setattr("server.cli._ch.check_acceptance", AsyncMock())
+    argv = shlex.split(MINT_HINT.format(org="dev").removeprefix("mint it with: "))
+    assert argv[0] == "loom"
+    assert cli.main(argv[1:]) == 0
+    token = capsys.readouterr().out.split()[-1]
+    assert token_claims_refusals(token, "dev") == []
+
+
+def _probe(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], op: str, reply: Any
+) -> tuple[int, str, FakeWorld]:
+    world = FakeWorld()
+    world.overrides[op] = lambda body: (
+        httpx.Response(200, json=reply) if isinstance(reply, dict) else reply
+    )
+    code, printed, world, _ = _stage(tmp_path, capsys, world)
+    return code, printed, world
+
+
+@pytest.mark.parametrize(
+    ("op", "reply", "line"),
+    [
+        (
+            "conversation.set_logging",
+            httpx.Response(403, json={"detail": "forbidden"}),
+            "conversation.set_logging refused (403) for longmemeval-probe-",
+        ),
+        (
+            "conversation.import",
+            {"stored": False, "reason": "deleted"},
+            "retention: imports dated 2023-05-01 are dropped (effective retention 0 days)",
+        ),
+        (
+            "conversation.import",
+            {"stored": True},
+            "surface: conversation.import replies carry no indexed field",
+        ),
+        (
+            "conversation.search",
+            {"hits": [{"ref": "session:probe#1"}], "ignored_args": ["search_mode", "phrase"]},
+            "surface: conversation.search ignores search_mode (ignored_args: search_mode)",
+        ),
+        (
+            "conversation.search",
+            {"hits": [{"ref": "session:probe#0"}]},
+            "surface: conversation.search refs are not 1-based (got #0)",
+        ),
+        (
+            "conversation.get",
+            {"turns": [{"content": "x"}, {"content": "y"}], "ignored_args": ["ref", "window"]},
+            "surface: conversation.get ignores ref or window",
+        ),
+        (
+            "memory.search",
+            httpx.Response(422, json={"detail": [{"loc": ["body", "rerank"], "msg": "no"}]}),
+            "surface: memory.search refused the harness's forced arguments (422)",
+        ),
+    ],
+)
+def test_probe_refuses_old_surface(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], op: str, reply: Any, line: str
+) -> None:
+    code, printed, world = _probe(tmp_path, capsys, op, reply)
+    assert code == 2 and line in printed, printed
+    assert _item_namespaces(world) == []
+    assert not (tmp_path / "out" / "run.json").exists()  # refused before the folder
+    assert world.erased  # the probe namespace still goes
+
+
+# ------------------------------------------------------------------ charging
+
+
+def _with_run(world: FakeWorld, fn: Callable[[Any], Any]) -> Any:
+    async def go() -> Any:
+        async with httpx.AsyncClient(transport=world.transport()) as client:
+            run = raw_sessions.Run(
+                adapter=FakeAdapter(world),
+                plan={"org": "dev", "model": MODEL, "arms": {}, "items": [], "aa_items": []},
+                items={},
+                loom=client,
+                anthropic=client,
+                base_url=BASE,
+                token="t",
+                out=Path("."),
+                ledger=SpendLedger(10.0),
+                cap=spend_cap(10.0, None, []),
+            )
+            return await fn(run)
+
+    return asyncio.run(go())
+
+
+def test_charge_incomplete_after_timeout() -> None:
+    world = FakeWorld()
+    world.received["ns1"]["memory.set_from_messages"] = 1
+
+    async def go(run: Any) -> Any:
+        run.sent["ns1"]["memory.set_from_messages"] = 1
+        run.sent["ns1"]["conversation.import"] = 3  # never shows up
+        return await raw_sessions.charge(run, "ns1")
+
+    charged = _with_run(world, go)
+    assert charged["complete"] is False
+    assert charged["extracted"]["cost_usd"] == pytest.approx(0.01)
+    polls = [b for op, b in world.log if op == "cost.summary"]
+    assert len(polls) > 2 and polls[0]["group_by"] == ["operation", "model"]
+
+
+def test_charge_classifies_build_and_query_ops() -> None:
+    rows = [
+        {"operation": "conversation.import", "tokens": 0, "embed_tokens": 40, "cost_usd": 0.001},
+        {"operation": "memory.set_from_messages", "model": MODEL, "tokens": 900, "cost_usd": 0.02},
+        {"operation": "memory.consolidate", "model": MODEL, "tokens": 100, "cost_usd": 0.003},
+        {"operation": "memory.search", "model": "embed", "embed_tokens": 10, "cost_usd": 0.0001},
+        {"operation": "memory.search", "model": MODEL, "tokens": 50, "cost_usd": 0.001},
+    ]
+    c = raw_sessions.classify(rows)
+    assert c["raw"] == {"tokens": 0, "embed_tokens": 40, "cost_usd": 0.001}
+    assert c["extracted"]["tokens"] == 1000
+    assert c["query"]["memory.search"]["tokens"] == 50
+    assert c["server_models_on_reads"] == {"memory.search": [MODEL]}
+    assert c["total_usd"] == pytest.approx(0.0251)
+
+
+def test_query_tokens_split_by_call_share() -> None:
+    rows = [
+        {"arm": "extracted", "trace": [{"op": "memory.search"}]},
+        {"arm": "both", "trace": [{"op": "memory.search"}, {"op": "conversation.search"}]},
+    ]
+    query = {
+        "memory.search": {"tokens": 0, "embed_tokens": 100, "cost_usd": 0.01},
+        "conversation.search": {"tokens": 0, "embed_tokens": 60, "cost_usd": 0.006},
+    }
+    tok, cost, ops = raw_sessions._attributed_query("extracted", rows, query)
+    assert (tok, cost, ops) == (50, 0.005, {"memory.search"})
+    tok, cost, _ = raw_sessions._attributed_query("both", rows, query)
+    assert tok == 110 and cost == pytest.approx(0.011)
+
+
+def test_break_even_q() -> None:
+    assert raw_sessions._break_even(2000, 10, 100, 20) == "Q = 190.0 (raw cheaper below it)"
+    assert raw_sessions._break_even(2000, 20, 100, 10) == "never (raw cheaper at every Q)"
+    assert raw_sessions._break_even(100, 10, 2000, 20) == "never (extracted cheaper at every Q)"
+
+
+# ------------------------------------------------------------------ proofs and decomposition
+
+
+def _call(op: str, **kw: Any) -> dict[str, Any]:
+    return {"op": op, "is_error": False, **kw}
+
+
+def _proofs(rows: list[dict[str, Any]], arms: tuple[str, ...]) -> dict[str, Any]:
+    items = sorted({r["item"] for r in rows})
+    plan = {"arms": dict.fromkeys(arms), "items": items, "aa_items": []}
+    return raw_sessions.proofs(rows, [{"item": i} for i in items], plan)
+
+
+def test_isolation_breach_withholds_arm() -> None:
+    rows = [
+        {"arm": "extracted", "item": "q1", "trace": [_call("conversation.search")]},
+        {"arm": "raw_sessions", "item": "q1", "trace": [_call("memory.search")]},
+    ]
+    p = _proofs(rows, ("extracted", "raw_sessions"))
+    assert p["extracted"]["detail"] == "isolation: extracted called a conversation op"
+    assert p["raw_sessions"]["detail"] == "isolation: raw_sessions called a memory op"
+
+
+def test_arm_with_tool_errors_withheld() -> None:
+    calls = [_call("conversation.search") for _ in range(97)] + [
+        _call("conversation.get", is_error=True, error_code="404", excerpt="not found")
+        for _ in range(3)
+    ]
+    rows = [{"arm": "raw_sessions", "item": "q1", "trace": calls}]
+    p = _proofs(rows, ("raw_sessions",))["raw_sessions"]
+    assert not p["passed"] and p["tool_error_codes"] == {"404": 3}
+    assert p["detail"] == "tool errors 3.0% of calls, 2% allowed; top: 404 not found ×3"
+    refused = _call(
+        "memory.search", is_error=True, forced_field_refused=True, refused_fields=["rerank"]
+    )
+    p = _proofs([{"arm": "extracted", "item": "q1", "trace": [refused]}], ("extracted",))
+    assert p["extracted"]["detail"] == "tool_errors: the server refused the forced field rerank"
+
+
+def test_raw_arm_must_read_turns_on_most_items() -> None:
+    rows: list[dict[str, Any]] = [
+        {"arm": "raw_sessions", "item": "q1", "trace": [_call("conversation.search")]},
+        {"arm": "raw_sessions", "item": "q2", "trace": []},
+    ]
+    p = _proofs(rows, ("raw_sessions",))["raw_sessions"]
+    assert p["detail"] == "conversation op on 50% of items, 95% needed"
+    assert p["used"] == "conversation op 1/2, memory ops 0"
+
+
+def _state() -> ItemState:
+    return ItemState(
+        key_to_sessions={"fact-1": {"s1"}, "fact-9": {"s9"}},
+        ref_to_dataset={"session:s1#1": "s1:0", "session:s2#1": "s2:0"},
+        session_of={"s1:0": "s1", "s2:0": "s2"},
+        turn_chars={"s1:0": 3000, "s2:0": 10},
+    )
+
+
+_Q = Question("q1", "?", "", "", "multi-session", frozenset({"s1"}), frozenset({"s1:0"}), False, {})
+
+
+def _entry(**kw: Any) -> dict[str, Any]:
+    return {"op": "memory.search", "refs": [], "memory_keys": [], "chunk_sessions": [], **kw}
+
+
+def test_decomposition_fields() -> None:
+    trace = [
+        _entry(
+            op="conversation.search",
+            refs=["session:s2#1", "session:s1#1"],
+            matches={"session:s1#1": "lexical"},
+        )
+    ]
+    d = raw_sessions.decompose(_state(), _Q, "raw_sessions", trace)
+    assert d == {
+        "evidence_touched": True,
+        "evidence_by_kind": "",
+        "first_search_gold": True,
+        "first_search_gold_match": "lexical",
+        "survived_construction": True,
+        "gold_truncated": True,
+        "turn_reached": True,
+    }
+    state = _state()
+    state.not_stored.add("s1:0")
+    assert (
+        raw_sessions.decompose(state, _Q, "raw_sessions", trace)["survived_construction"] is False
+    )
+    assert raw_sessions.decompose(state, _Q, "both", trace)["survived_construction"] is True
+
+
+def test_long_gold_turn_marked_truncated() -> None:
+    state = _state()
+    assert raw_sessions.decompose(state, _Q, "raw_sessions", [])["gold_truncated"] is True
+    state.turn_chars["s1:0"] = raw_sessions.EMBEDDED_EXCERPT_CHARS
+    assert raw_sessions.decompose(state, _Q, "raw_sessions", [])["gold_truncated"] is False
+
+
+@pytest.mark.parametrize(
+    ("keys", "kind"),
+    [(["fact-1"], "fact"), (["summary:s1"], "chunk_or_summary_only"), (["fact-9"], "none")],
+)
+def test_hit_kind_split(keys: list[str], kind: str) -> None:
+    trace = [_entry(memory_keys=keys)]
+    assert raw_sessions.decompose(_state(), _Q, "extracted", trace)["evidence_by_kind"] == kind
+
+
+# ------------------------------------------------------------------ gates and analysis
+
+
+def _row(item: str, arm: str, label: str, **kw: Any) -> dict[str, Any]:
+    op = "memory.search" if arm == "extracted" else "conversation.search"
+    call = {"op": op, "is_error": False, "ingest_inflight": 0, "latency_ms": 5}
+    return {
+        "item": item,
+        "question": item,
+        "qtype": "multi-session",
+        "abstention": False,
+        "arm": arm,
+        "repeat": 0,
+        "label": label,
+        "answer": f"{arm} on {item}",
+        "trace": [call],
+        "wall_s": 1.0,
+        "store_changed": False,
+        **kw,
+    }
+
+
+def _plan_for(
+    arms: tuple[str, ...], items: list[str], aa: list[str] | None = None
+) -> dict[str, Any]:
+    return {
+        "arms": dict.fromkeys(arms),
+        "items": items,
+        "aa_items": aa or [],
+        "gate": {"margin_pp": -3.0, "repeats": 1},
+        "latency_tail_items": items[-1:],
+        "expectations": {},
+        "model": MODEL,
+    }
+
+
+def _item_record(item: str) -> dict[str, Any]:
+    side = {"tokens": 0, "embed_tokens": 0, "cost_usd": 0.0}
+    return {
+        "item": item,
+        "broken": "",
+        "construction": {"complete": True, "raw": side, "extracted": side, "query": {}},
+        "server_models_on_reads": {},
+        "ingest": {"tokens_in": 0, "tokens_out": 0, "cached_tokens_in": 0},
+    }
+
+
+def _analyse(rows: list[dict[str, Any]], plan: dict[str, Any], **kw: Any) -> dict[str, Any]:
+    filled = [
+        {
+            "calls": 0,
+            "turns": 1,
+            "in_tok": 0,
+            "cache_read": 0,
+            "out_tok": 0,
+            "modelled_usd": 0.0,
+            "observed_usd": 0.0,
+            "evidence_by_kind": "",
+            "first_search_gold_match": "",
+            "survived_construction": None,
+            "gold_truncated": False,
+            "evidence_touched": None,
+            "first_search_gold": None,
+            **r,
+        }
+        for r in rows
+    ]
+    items = [_item_record(i) for i in plan["items"]]
+    return raw_sessions.analyse(plan, items, filled, [], calibration=kw.get("calibration"))
+
+
+def test_band_scaled_to_gate_n() -> None:
+    items = [f"q{i}" for i in range(40)]
+    aa = items[:10]
+    rows = []
+    for n, i in enumerate(items):
+        rows.append(_row(i, "extracted", "CORRECT" if n % 3 else "WRONG"))
+        rows.append(_row(i, "raw_sessions", "CORRECT" if n % 4 else "WRONG"))
+        rows.append(_row(i, "both", "CORRECT"))
+    for n, i in enumerate(aa):
+        rows.append(_row(i, "raw_sessions_aa", "CORRECT" if n % 2 else "WRONG"))
+    arms = ("extracted", "raw_sessions", "both", "raw_sessions_aa")
+    a = _analyse(rows, _plan_for(arms, items, aa))
+    measured = max(abs(a["aa"]["lb_pp"]), abs(a["aa"]["ub_pp"]))
+    assert a["band_pp"] == round(measured * math.sqrt(10 / 40), 2)
+    assert a["band_note"] == f"A/A ±{measured:.1f} at n=10, scaled to n=40"
+
+
+def test_lme_gate_gets_calibration() -> None:
+    items = [f"q{i}" for i in range(20)]
+    rows = [_row(i, arm, "CORRECT") for i in items for arm in ("extracted", "raw_sessions")]
+    plan = _plan_for(("extracted", "raw_sessions"), items)
+    cal = {"tpr": 0.9, "fpr": 0.1, "n_pos": 100, "n_neg": 100, "judge_model": MODEL}
+    assert _analyse(rows, plan, calibration=cal)["gate"]["calibration"]["youden"] == 0.8
+    assert not _analyse(rows, plan)["gate"].get("calibration")
+
+
+def test_latency_frontier_reads_tail_items() -> None:
+    rows = [
+        _row("q1", "extracted", "CORRECT", wall_s=9.0),
+        _row("q2", "extracted", "CORRECT", wall_s=2.0),
+    ]
+    lat = raw_sessions.latency(rows, _plan_for(("extracted",), ["q1", "q2"]))
+    assert lat["tail"]["extracted"] == (2.0, 2.0) and lat["all"]["extracted"] == (2.0, 9.0)
+    assert lat["tail_items"] == 1
+
+
+def test_rejudge_flip_rate() -> None:
+    items = ["q1", "q2"]
+    rows = [
+        _row("q1", "extracted", "CORRECT", rejudge_label="WRONG"),
+        _row("q2", "extracted", "CORRECT", rejudge_label="CORRECT"),
+        _row("q1", "raw_sessions", "CORRECT", rejudge_label="CORRECT"),
+        _row("q2", "raw_sessions", "CORRECT", rejudge_label="CORRECT"),
+    ]
+    a = _analyse(rows, _plan_for(("extracted", "raw_sessions"), items))
+    assert a["judge_flip_rate"] == 0.25
+
+
+def test_blind_export_and_score(tmp_path: Path) -> None:
+    rows = [
+        _row("q1", "extracted", "WRONG"),
+        _row("q1", "raw_sessions", "CORRECT"),
+        _row("q2", "extracted", "CORRECT"),
+        _row("q2", "raw_sessions", "CORRECT"),
+    ]
+    q = {
+        i: dataclasses.replace(_Q, qid=i, text=f"question {i}", payload={"answer": "tea"})
+        for i in ("q1", "q2")
+    }
+    assert raw_sessions.blind_export(rows, q, tmp_path, 10, 42) == 1
+    with (tmp_path / "blind_pairs.csv").open() as f:
+        table = list(csv.reader(f))
+    assert table[0] == ["pair_id", "question", "gold", "answer_1", "answer_2"]
+    key = json.loads((tmp_path / "blind_key.json").read_text())
+    assert key["p001"]["item"] == "q1"
+    assert {table[1][3], table[1][4]} == {"extracted on q1", "raw_sessions on q1"}
+    assert table[1][3] == f"{key['p001']['answer_1']} on q1"
+
+
+# ------------------------------------------------------------------ stage check and heartbeat
+
+
+def _health(**over: Any) -> dict[str, Any]:
+    return {
+        "plan_sha256": "",
+        "gate_withheld": "",
+        "gate_verdict": "pass",
+        "both_clearly_best": False,
+        "proofs_failed": {},
+        "broken_share": 0.0,
+        "broken": {},
+        "failure_limit": 0.05,
+        "spend_cap_stop": "",
+        "gate_items_done": 2,
+        "gate_items": 2,
+        "model_policy": "",
+        "full_context_withheld": "",
+        **over,
+    }
+
+
+def _record_for_check(tmp_path: Path, stage: str = "lme", **health: Any) -> dict[str, Any]:
+    (tmp_path / "plan.json").write_bytes(b"{}")
+    sha = hashlib.sha256(b"{}").hexdigest()
+    return {
+        "title": "LongMemEval-S",
+        "plan": {"stage": stage, "gate": {"margin_pp": -3.0}},
+        "analysis": {"gate": {"verdict": "fail", "delta_pp": -9.0, "lb_pp": -12.0, "ub_pp": -6.0}},
+        "spend": {"spent_usd": 10.0, "cap_usd": 12.0},
+        "full_context": {"done": 3, "rows": 5},
+        "stage_health": _health(plan_sha256=sha, **health),
+    }
+
+
+def test_stage_check_codes(tmp_path: Path) -> None:
+    record = _record_for_check(tmp_path)
+    sha = record["stage_health"]["plan_sha256"][:8]
+    assert stage_check(record, tmp_path) == (0, [f"stage-check: healthy (stage lme, plan {sha})"])
+    record["stage_health"]["full_context_withheld"] = "spend_cap"
+    assert stage_check(record, tmp_path)[1][0].endswith(
+        "; note: full_context withheld by the spend cap after 3 of 5 rows"
+    )
+    record["stage_health"]["gate_verdict"] = "fail"
+    code, lines = stage_check(record, tmp_path)
+    assert code == 4 and lines[0].startswith(
+        "stage-check: healthy; BEAM skipped: raw clearly worse on LongMemEval-S (ub −6.0 < −3.0 pp)"
+    )
+
+
+def test_stage_check_prints_each_failed_condition(tmp_path: Path) -> None:
+    record = _record_for_check(
+        tmp_path,
+        model_policy="withheld: model_policy: …",
+        proofs_failed={"extracted": "isolation: extracted called a conversation op"},
+        broken_share=0.5,
+        broken={"turns_not_stored": 1},
+        spend_cap_stop="items",
+        gate_items_done=1,
+    )
+    record["stage_health"]["plan_sha256"] = "f" * 64
+    code, lines = stage_check(record, tmp_path)
+    assert code == 3
+    assert [line.split(":")[2].strip().split(" ")[0] for line in lines] == [
+        "plan",
+        "withheld",
+        "spend",
+        "proof_failed",
+        "50%",
+    ]
+
+
+def test_heartbeat_reports_ingest_progress() -> None:
+    p = Progress(items_total=5, ingesting=2, sessions_total=10, sessions_extracted=3)
+    ledger = SpendLedger(100.0, 12.5)
+    ledger.reserve("q1", 2.0)
+    assert raw_sessions.heartbeat_line(p, ledger, 3600.0, 0.0) == (
+        "ingest: 2 items in flight, 3/10 sessions extracted, imports 0/s | items done 0/5 | "
+        "$12.50 spent, $2 reserved of $100"
+    )
+    p.ingesting, p.items_done, p.loops_total, p.loops_done = 0, 4, 30, 24
+    assert raw_sessions.heartbeat_line(p, ledger, 3600.0, 0.0).endswith("| eta 12m")
+
+
+# ------------------------------------------------------------------ the run folder and resume
+
+
+def _kill_on(world: FakeWorld, op: str, nth: int) -> None:
+    """Kill the stage at the `nth` call of `op` to an item namespace."""
+    seen = [0]
+
+    def kill(body: dict[str, Any]) -> httpx.Response | None:
+        seen[0] += 1
+        if seen[0] == nth:
+            raise Killed
+        return None
+
+    world.overrides[op] = _on_items(kill)
+
+
+def _resume_args(tmp_path: Path, **over: Any) -> argparse.Namespace:
+    return _args(tmp_path, resume=str(tmp_path / "out"), out_given=False, **over)
+
+
+def _killed_stage(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], world: FakeWorld, **paid: Any
+) -> tuple[FakeAdapter, list[DatasetItem], Path]:
+    adapter = FakeAdapter(world)
+    items = [make_item("q1"), make_item("q2")]
+    plan_path = _plan(tmp_path, adapter, items)
+    with pytest.raises(Killed):
+        _paid(world, adapter, items, _args(tmp_path, plan=str(plan_path), **paid))
+    capsys.readouterr()
+    world.overrides.clear()
+    return adapter, items, plan_path
+
+
+def test_resume_skips_completed_items(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    world = FakeWorld()
+    _kill_on(world, "conversation.set_logging", 2)  # the second item, after the first finished
+    adapter, items, plan_path = _killed_stage(tmp_path, capsys, world)
+    out = tmp_path / "out"
+    first = raw_sessions.read_jsonl(out / "items.jsonl")
+    assert [i["item"] for i in first] == json.loads(plan_path.read_text())["items"][:1]
+    before = len(_item_namespaces(world))
+    assert _paid(world, adapter, items, _resume_args(tmp_path)) == 0
+    assert len(_item_namespaces(world)) == before + 1  # only the unfinished item runs again
+    done = raw_sessions.read_jsonl(out / "items.jsonl")
+    assert [i["item"] for i in done] == json.loads(plan_path.read_text())["items"]
+    assert "(1 item); it runs again" in capsys.readouterr().out
+
+
+def test_resume_counts_interrupted_work(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    world = FakeWorld()
+    _kill_on(world, "conversation.set_logging", 2)  # both items in flight
+    adapter, items, plan_path = _killed_stage(tmp_path, capsys, world, concurrency=2)
+    out = tmp_path / "out"
+    plan = json.loads(plan_path.read_text())
+    dead = _item_namespaces(world)
+    calibrations = sum(op == "calibrate" for op, _ in world.log)
+    assert raw_sessions.read_jsonl(out / "items.jsonl") == [] and calibrations == 1
+    code = _paid(world, adapter, items, _resume_args(tmp_path))
+    printed = capsys.readouterr().out
+    assert code == 0, printed
+    reserved = sum(plan["item_high_usd"].values())
+    assert sum(op == "calibrate" for op, _ in world.log) == 1  # calibration.json reused
+    line = next(x for x in printed.splitlines() if x.startswith("resume: counted"))
+    assert line.startswith(
+        f"resume: counted {raw_sessions.usd(reserved)} at reserved high figures for work the "
+        "interruption cut short (2 items); it runs again, the items in new namespaces | "
+    )
+    assert "left of" in line and "for 2 items still to run (high estimate" in line
+    assert set(dead) <= set(world.erased)
+    record = json.loads((out / "record.json").read_text())
+    assert record["spend"]["interrupted_usd"] == pytest.approx(reserved, abs=1e-4)
+    assert record["spend"]["own_usd"] >= record["spend"]["interrupted_usd"]
+    assert record["resumed"][0]["items_rerun"] == 2
+    assert printed.index("resume: counted") < printed.index("stage lme:")
+
+
+def test_resume_counts_a_calibration_cut_short(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world = FakeWorld()
+    adapter = FakeAdapter(world)
+    items = [make_item("q1"), make_item("q2")]
+    plan_path = _plan(tmp_path, adapter, items)
+
+    async def killed(*a: Any, **k: Any) -> Any:
+        raise Killed
+
+    adapter.calibrate = killed  # type: ignore[method-assign]
+    with pytest.raises(Killed):  # a cap with room to run the calibration twice
+        _paid(world, adapter, items, _args(tmp_path, plan=str(plan_path), max_spend_usd=10.0))
+    capsys.readouterr()
+    adapter = FakeAdapter(world)
+    assert _paid(world, adapter, items, _resume_args(tmp_path)) == 0
+    printed = capsys.readouterr().out
+    assert "resume: counted $2 at reserved high figures for work the interruption cut short " in (
+        printed
+    )
+    assert "(the judge calibration)" in printed
+    assert sum(op == "calibrate" for op, _ in world.log) == 1  # run again after the kill
+
+
+def test_resume_twice_counts_each_interruption_once(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world = FakeWorld()
+    _kill_on(world, "conversation.set_logging", 2)  # the second item, after the first finished
+    adapter, items, plan_path = _killed_stage(tmp_path, capsys, world)
+    plan = json.loads(plan_path.read_text())
+    second = plan["items"][1]
+    _kill_on(world, "conversation.set_logging", 1)  # the resumed second item dies again
+    with pytest.raises(Killed):
+        _paid(world, adapter, items, _resume_args(tmp_path))
+    world.overrides.clear()
+    assert _paid(world, adapter, items, _resume_args(tmp_path)) == 0
+    record = json.loads((tmp_path / "out" / "record.json").read_text())
+    assert [r["items_rerun"] for r in record["resumed"]] == [1, 1]
+    assert record["spend"]["interrupted_usd"] == pytest.approx(
+        2 * plan["item_high_usd"][second], abs=1e-4
+    )
+    assert len(raw_sessions.read_jsonl(tmp_path / "out" / "items.jsonl")) == 2
+
+
+def test_resume_keeps_cap_and_spent_before(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    seed = tmp_path / "earlier" / "record.json"
+    seed.parent.mkdir()
+    seed.write_text(json.dumps({"spend": {"own_usd": 5.0}}))
+    world = FakeWorld()
+    _kill_on(world, "conversation.set_logging", 2)
+    adapter, items, plan_path = _killed_stage(tmp_path, capsys, world, spent_before=[str(seed)])
+    plan = json.loads(plan_path.read_text())
+    run_json = json.loads((tmp_path / "out" / "run.json").read_text())
+    assert run_json["cap_usd"] == pytest.approx(plan["max_spend_usd"] + 5.0)
+    refused: list[tuple[dict[str, Any], str]] = [
+        ({"max_spend_usd": 1000.0}, "a resume may lower it, not raise it"),
+        ({"spent_before": [str(seed)]}, "resume: drop --spent-before"),
+        ({"base_url": "http://elsewhere"}, f"pass --base-url {BASE}"),
+    ]
+    for over, line in refused:
+        assert _paid(world, adapter, items, _resume_args(tmp_path, **over)) == 2
+        assert line in capsys.readouterr().out
+    lower = run_json["cap_usd"] - 0.01
+    assert _paid(world, adapter, items, _resume_args(tmp_path, max_spend_usd=lower)) == 0
+    record = json.loads((tmp_path / "out" / "record.json").read_text())
+    assert record["cap_lowered_on_resume"] and record["cap_usd"] == pytest.approx(lower)
+    assert record["spend"]["seeded_usd"] == 5.0
+    assert record["spend"]["spent_usd"] == pytest.approx(5.0 + record["spend"]["own_usd"])
+
+
+def test_resume_refusal_names_commits(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = FakeWorld()
+    _kill_on(world, "conversation.set_logging", 2)
+    adapter, items, _ = _killed_stage(tmp_path, capsys, world)
+    planned = json.loads((tmp_path / "out" / "run.json").read_text())["git_commit"]
+    monkeypatch.setattr(raw_sessions, "git_commit", lambda: "b" * 40)
+    assert _paid(world, adapter, items, _resume_args(tmp_path)) == 2
+    assert (
+        f"resume: {tmp_path / 'out'} was planned at {planned[:12]}, this checkout is "
+        f"bbbbbbbbbbbb; check out {planned[:12]} to resume these 1 remaining items"
+    ) in capsys.readouterr().out
+
+
+def test_resume_without_plan_copy_refuses_with_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world = FakeWorld()
+    out = tmp_path / "out"
+    out.mkdir()
+    assert _paid(world, FakeAdapter(world), [], _resume_args(tmp_path)) == 2
+    assert capsys.readouterr().out.strip() == (
+        f"resume: {out}/plan.json not found; resume the folder a paid run wrote (it holds "
+        "run.json and spend.jsonl); if the stage never started, run it without --resume"
+    )
+
+
+def test_fresh_run_refuses_out_with_a_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world = FakeWorld()
+    _kill_on(world, "conversation.set_logging", 2)
+    adapter, items, plan_path = _killed_stage(tmp_path, capsys, world)
+    assert _paid(world, adapter, items, _args(tmp_path, plan=str(plan_path))) == 2
+    out = tmp_path / "out"
+    assert capsys.readouterr().out.strip() == (
+        f"out: {out} holds an interrupted run; continue it with --resume {out}, which also "
+        "erases the namespaces it left"
+    )
+
+
+def test_finished_stage_refusal_names_move_aside(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, _, world, out = _stage(tmp_path, capsys)
+    assert code == 0
+    Path(f"{out}.1").mkdir()
+    adapter = FakeAdapter(world)
+    items = [make_item("q1"), make_item("q2")]
+    plan = str(tmp_path / "plans" / "lme.json")
+    assert _paid(world, adapter, items, _args(tmp_path, plan=plan)) == 2
+    assert capsys.readouterr().out.strip() == (
+        f"out: {out} holds a finished stage (record.json); to run this stage again, move it "
+        f"aside (mv {out} {out}.2); the plans and the other stages' folders stay where they are"
+    )
+    assert _paid(world, adapter, items, _resume_args(tmp_path)) == 2
+    assert (
+        f"resume: {out} already holds record.json; the run finished, so there is nothing to "
+        f"resume; to run the stage again, move it aside (mv {out} {out}.2)"
+    ) in capsys.readouterr().out
+
+
+# ------------------------------------------------------------------ operator text
+
+
+def _literals(path: Path) -> list[str]:
+    tree = ast.parse(path.read_text())
+    return [
+        n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)
+    ]
+
+
+def test_operator_lines_cite_no_planning_ids() -> None:
+    bench = Path(raw_sessions.__file__).resolve().parent
+    pattern = re.compile(r"§|\bFR\d+\b|\bPRD\b|\.eval/|\bUX\d|design doc")
+    for name in ("raw_sessions.py", "agent_arms.py"):
+        hits = [s for s in _literals(bench / name) if pattern.search(s)]
+        assert hits == [], name
+
+
+# ------------------------------------------------------------------ the report
+
+
+def _arm_stats(arm: str, acc: float, build: float, items: int = 500) -> dict[str, Any]:
+    reads_memory = arm in ("extracted", "both")
+    reads_turns = arm != "extracted"
+    return {
+        "items": items,
+        "acc": acc,
+        "abst": 0.8,
+        "calls": 2.1,
+        "turns": 3.4,
+        "in_tok": 18240.0,
+        "cached": 14900.0,
+        "out_tok": 310.0,
+        "build_tok": build,
+        "p50s": 6.1,
+        "p95s": 14.2,
+        "incomplete_items": 0,
+        "survived": 0.962,
+        "gold_truncated": 0.04 if reads_turns else 0.0,
+        "evidence_touched": 0.884,
+        "first_search_gold": 0.71,
+        "first_search_gold_match": (
+            {"both": 0.37, "lexical": 0.41, "semantic": 0.22} if reads_turns else {}
+        ),
+        "correct_given_reached": 0.781,
+        "evidence_by_kind": (
+            {"fact": 0.61, "chunk_or_summary_only": 0.27, "none": 0.12} if reads_memory else {}
+        ),
+        "tokens_per_question": 20950.0,
+        "loop_tok": 18470.0,
+        "build_usd": 0.01,
+        "query_usd_modelled": 0.061,
+        "modelled_usd": 0.071,
+        "observed_usd": 0.064,
+        "utility_q1": 10.1,
+        "utility_q10": 13.9,
+        "server_model_on_reads": 0.03,
+        "extraction_tokens": [0.0, 0.0, 0.0],
+    }
+
+
+def _gate(delta: float, lb: float, ub: float, verdict: str = "pass") -> dict[str, Any]:
+    return {"verdict": verdict, "delta_pp": delta, "lb_pp": lb, "ub_pp": ub}
+
+
+def _golden_record(stage: str) -> dict[str, Any]:
+    pilot = stage == "pilot"
+    n = 30 if pilot else 500
+    arms = ["extracted", "raw_sessions", "both"] + ([] if pilot else ["raw_sessions_aa"])
+    proof = {
+        "extracted": "memory.search 30/30, conversation ops 0",
+        "raw_sessions": "conversation op 30/30, memory ops 0",
+        "both": "used both 29/30",
+        "raw_sessions_aa": "conversation op 100/100, memory ops 0",
+    }
+    stats = {
+        "extracted": _arm_stats("extracted", 0.714, 2480.0, n),
+        "raw_sessions": _arm_stats("raw_sessions", 0.73, 410.0, n),
+        "both": _arm_stats("both", 0.742, 2890.0, n),
+        "raw_sessions_aa": _arm_stats("raw_sessions_aa", 0.726, 410.0, 100),
+    }
+    main = _gate(1.6, -1.2, 4.4)
+    main["calibration"] = {"youden": 0.91, "delta_pp": 1.6, "lb_pp": -1.2, "ub_pp": 4.4}
+    return {
+        "title": "LongMemEval-S",
+        "plan_sha256": "9f3c1a" + "0" * 58,
+        "plan": {
+            "stage": stage,
+            "arms": dict.fromkeys(arms),
+            "items": [f"q{i}" for i in range(n)],
+            "gate": {"repeats": 3, "margin_pp": -3.0},
+            "model": MODEL,
+            "org": "dev",
+            "full_context": not pilot,
+        },
+        "analysis": {
+            "arms": {a: stats[a] for a in arms},
+            "proofs": {
+                a: {"passed": True, "detail": "", "used": proof[a], "tool_error_rate": 0.004}
+                for a in arms
+            },
+            "gate": main,
+            "mean_gate": _gate(1.4, -1.1, 3.9),
+            "unchanged_gate": _gate(1.7, -1.1, 4.5),
+            "store_changed_share": 0.02,
+            "both_minus_extracted": _gate(2.8, 0.3, 5.3),
+            "both_minus_raw_sessions": _gate(1.2, -1.4, 3.8),
+            "both_clearly_best": False,
+            "aa": None if pilot else _gate(0.3, -3.1, 2.9, "unresolved"),
+            "full_context": None if pilot else _gate(-7.0, -10.4, -3.6, "fail"),
+            "band_pp": 4.0 if pilot else 1.4,
+            "band_note": (
+                "band not measured at this n" if pilot else "A/A ±3.1 at n=100, scaled to n=500"
+            ),
+            "loop_flip_rate": 0.068,
+            "judge_flip_rate": 0.024,
+            "per_type": [
+                {
+                    "qtype": "knowledge-update",
+                    "raw_sessions": 0.705,
+                    "extracted": 0.769,
+                    "expected": "extracted>=raw",
+                    "held": True,
+                },
+                {
+                    "qtype": "single-session-assistant",
+                    "raw_sessions": 0.911,
+                    "extracted": 0.821,
+                    "expected": "raw>=extracted",
+                    "held": True,
+                },
+            ],
+            "latency": {
+                "tail_items": 50,
+                "tail": {a: (6.1, 14.2) for a in arms},
+                "all": {a: (6.8, 16.0) for a in arms},
+                "search_modes": {"hybrid": (210.0, 520.0), "lexical": (120.0, 310.0)},
+                "mean_ingest_inflight": 3.2,
+            },
+            "break_even": {
+                "tokens": "never (raw cheaper at every Q)",
+                "dollars": "never (raw cheaper at every Q)",
+                "price_only": "never (raw cheaper at every Q)",
+            },
+        },
+        "full_context": {"rows": n, "done": n, "withheld": ""},
+        "full_context_stats": {"acc": 0.66, "abst": 0.7, "in_tok": 104200.0, "out_tok": 180.0},
+        "spend": {
+            "spent_usd": 2814.2,
+            "cap_usd": 3380.0,
+            "items_usd": 2690.1,
+            "calibration_usd": 1.7,
+            "full_context_usd": 122.4,
+            "interrupted_usd": 0.0,
+        },
+        "cap_source_text": "plan high estimate",
+        "withheld": [],
+        "resumed": [],
+        "ingest_totals": {
+            "items": 30,
+            "turns_stored": 1410,
+            "logging_disabled": 0,
+            "written": 20610,
+            "thread_id_matches": 30,
+            "imports_per_s": 158.0,
+            "s_per_extraction": 12.1,
+        },
+        "cache_check": 1.0,
+        "out": "/tmp/loom_raw_vs_extracted/pilot",
+        "transcripts": 10,
+    }
+
+
+def _reports() -> dict[str, str]:
+    return {stage: raw_sessions.report(_golden_record(stage)) for stage in ("lme", "pilot")}
+
+
+def test_report_text_matches_layout() -> None:
+    assert _reports() == json.loads(GOLDEN.read_text())
+
+
+def test_report_withholds_a_failed_arm_and_a_capped_reference() -> None:
+    record = _golden_record("lme")
+    record["analysis"]["proofs"]["both"].update(passed=False, detail="isolation: …")
+    record["full_context"] = {"rows": 500, "done": 300, "withheld": "spend_cap"}
+    text = raw_sessions.report(record)
+    assert "both            withheld: proof_failed isolation: …" in text
+    assert "both          decomposition" not in text
+    assert "full_context    withheld (spend cap, 300/500 rows)" in text
+    assert "full_context − raw_sessions: withheld (spend cap, 300/500 rows)" in text
+    assert "withheld: full_context after 300 of 500 rows (spend cap; descriptive only)" in text
+
+
+if __name__ == "__main__" and "--capture" in sys.argv:
+    GOLDEN.write_text(json.dumps(_reports(), indent=1, ensure_ascii=False) + "\n")

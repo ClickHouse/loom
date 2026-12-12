@@ -127,6 +127,9 @@ class ToolOutcome:
     # conversation.search: ref -> match, read from the full HTTP body before the lean
     # rendering drops it; empty over MCP.
     matches: dict[str, str] = field(default_factory=dict)
+    # What the dispatcher saw that the text does not carry: an error's status and excerpt,
+    # the ingest load when the call was sent. Copied to ToolCall.trace for the row.
+    trace: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -140,6 +143,7 @@ class ToolCall:
     is_error: bool
     text: str  # kept in memory for treatment proofs; rows store refs and keys, not the text
     matches: dict[str, str] = field(default_factory=dict)
+    trace: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -262,6 +266,7 @@ async def _run_calls(
                 is_error=outcome.is_error,
                 text=text,
                 matches=outcome.matches,
+                trace=outcome.trace,
             )
         )
         results.append(_tool_result(use["id"], content, is_error=outcome.is_error))
