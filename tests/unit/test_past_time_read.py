@@ -16,6 +16,7 @@ from server.memory.app import past_time
 from server.memory.store.history import HistoryVersion
 from server.memory.store.past_time import Head, KeyBounds, Registration
 from server.memory.store.rows import MemoryRow
+from server.memory.store.sql import SERVED_VALUE
 
 NOW = datetime(2030, 5, 1, 12, 0, tzinfo=UTC)
 KEY = ("a", "-", "-", "k")
@@ -3067,7 +3068,6 @@ async def test_named_versions_are_read_whole_in_the_one_read_of_their_keys() -> 
     list would then come back twice, or a named version without its text."""
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.store import past_time as store
-    from server.memory.store.sql import SERVED_VALUE
     from tests.unit.ch_fake import RecordingCH
 
     other = ("a", "-", "-", "k2")

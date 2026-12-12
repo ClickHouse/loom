@@ -1170,6 +1170,12 @@ The MCP transport: tool listing, lean results, session runs.
 The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, workers.
 
 
+### Canonical content-hash mode
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_MEMORY_CONTENT_HASH_MODE` | `'projection' \| 'complete'` | `'projection'` |  | Which hash the memory reads, verify preconditions, attestations and verification states bind: `projection` (the old build's native rendering — the transition mode that keeps an N-1 verifier and this build's tokens interchangeable while a fleet upgrades) or `complete` (the full persisted value). Flip to `complete` only after every node runs this build. During `projection`, reads serve the full value under a projection hash, and verify rewrites projection hashes, so transition-era rows show stale after the flip until re-verified (memory.verify rewrites the full hash). |
+
 ### Governed definitions
 
 | Variable | Type | Default | Live | Meaning |

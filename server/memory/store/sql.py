@@ -12,18 +12,21 @@ from typing import Any
 
 
 def _served_value(text: str) -> str:
-    """The value memory.get serves, `text` naming the stored `value` column. An object is
-    the stored text parsed as the JSON column parses it, with every string kept as
-    written (`ch.JSON_STRINGS_AS_WRITTEN`): the column of a row stored with date inference
-    on holds a string that reads as a date as a Date, and renders it in another spelling.
-    The column serves a row whose text is no object (an import keeps one beside a
-    string), and a text the JSON type cannot parse; any other value is the stored text."""
-    parsed = f"toString(accurateCastOrNull({text}, 'JSON'))"
-    return f"if(length(toString(value_json)) > 2, ifNull({parsed}, toString(value_json)), {text})"
+    """The value memory.get serves, `text` naming the stored `value` column. A valid JSON
+    object is the stored text verbatim (null and empty members preserved); an import keeps
+    its object in value_json beside a scalar value; any other value is the stored text."""
+    return (
+        f"if(isValidJSON({text}) AND startsWith(trimLeft({text}), '{{'), {text}, "
+        f"if(length(toString(value_json)) > 2, toString(value_json), {text}))"
+    )
 
 
 SERVED_VALUE = _served_value("value")
-# The file projection also names its display column `value`. Read the stored column here.
+# The file projection also names its display column `value`; the served-value
+# expression reads the stored bytes through its qualified reference (an earlier
+# `AS value` alias in the same projection would otherwise shadow the column) and
+# keeps the value_json fallback, so the classifier sees the complete persisted
+# object of an import whose object lives beside a scalar value.
 _PROCEDURE_BODY = _served_value("memory.value")
 
 

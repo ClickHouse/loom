@@ -3175,6 +3175,16 @@ class McpSettings(BaseModel):
 class MemorySettings(BaseModel):
     """The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, workers."""
 
+    # ---- canonical content-hash mode ----
+    # Which hash the memory reads, verify preconditions, attestations and verification
+    # states bind: `projection` (the old build's native rendering — the transition mode
+    # that keeps an N-1 verifier and this build's tokens interchangeable while a fleet
+    # upgrades) or `complete` (the full persisted value). Flip to `complete` only after
+    # every node runs this build. During `projection`, reads serve the full value under a
+    # projection hash, and verify rewrites projection hashes, so transition-era rows show
+    # stale after the flip until re-verified (memory.verify rewrites the full hash).
+    memory_content_hash_mode: Literal["projection", "complete"] = "projection"
+
     # ---- governed definitions ----
     # Most shared definitions a namespace holds; a promotion past it is refused. Also how
     # many definitions memory.definitions.disputes compares, the first by key

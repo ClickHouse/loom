@@ -19,7 +19,6 @@ from server.core import pg, pg_lease
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ChecksRequiredError, PreconditionFailedError
-from server.core.hashing import served_content_sha256
 from server.core.hashing import sha256_value as _content_sha256
 from server.core.naming import named
 from server.core.vectors import codes_state
@@ -60,7 +59,7 @@ from server.memory.domain.embed_text import _build_embed_text, key_axis_text
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.grounding import CITED
 from server.memory.domain.memory_types import is_embedded
-from server.memory.domain.trust import attests, row_content_sha256
+from server.memory.domain.trust import attests, row_content_hash, row_content_sha256
 from server.memory.store import key_write_lock, pg_memory
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import finish_followups
@@ -497,7 +496,7 @@ def check_update_precondition(input: Any, existing: MemoryRow) -> None:
     """Optimistic concurrency: the live row's hash must match before accepting."""
     if not input.if_match_sha256:
         return
-    current_sha = served_content_sha256(existing.value)
+    current_sha = row_content_hash(existing)
     if current_sha != input.if_match_sha256:
         raise HTTPException(
             status_code=409,

@@ -7,7 +7,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from server.core import pg
-from server.core.hashing import served_content_sha256
 from server.core.past_time import Coverage
 from server.identity.app.request_scope import request_narrowed
 from server.memory.api.models_crud import MemoryGetOutput
@@ -160,7 +159,7 @@ def past_output(answer: KeyAnswer, coverage: Coverage | None) -> MemoryGetOutput
         duplicate_of = duplicate_of_shown(row, None)
         out = row_output(
             row,
-            sha=served_content_sha256(row.value),
+            sha=_trust.row_content_hash(row),
             canonical_key=None,
             duplicate_of=duplicate_of,
             superseded_by="",

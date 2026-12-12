@@ -12,7 +12,7 @@ from uuid import UUID
 
 from server.core import pg, usage_counters
 from server.core.datetimes import naive_utc_now
-from server.core.hashing import hash_text, served_content_sha256
+from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.tag_sql import TagFilter, tag_where
 from server.identity.domain.read_scope import (
@@ -22,6 +22,7 @@ from server.identity.domain.read_scope import (
     scope_where,
 )
 from server.memory.domain import memory_stage
+from server.memory.domain import trust as _trust
 from server.memory.domain.delete_marks import DELETE_VERSION_TRACE
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON, SWEEP_REASON_PREFIX
 from server.memory.domain.identity_columns import IdentityColumn
@@ -39,7 +40,6 @@ from server.memory.store.rows import (
     MemoryRow,
     _hydrate,
     identity_key,
-    parse_memory_value,
 )
 from server.memory.store.sql import (
     _IDENTITY_KEY_TUPLE,
@@ -2155,7 +2155,8 @@ async def _served_hashes(
 ) -> dict[RevisionKey, str]:
     """The hash memory.get serves for each revision, by its row key and version: the hash
     of the value it serves, not the stored column, which can differ for an object (the
-    JSON column drops a null field). The value is read by each row's whole sorting key
+    JSON column renders the value: drops a null member, nests a dotted key, normalizes
+    numbers). The value is read by each row's whole sorting key
     (the primary index prunes to their granules), hashed here and never returned. Under
     Postgres (`heads`) the value is the authority's head's, which `live_revisions` kept
     only at the version ClickHouse selected. On ClickHouse, a row revised between the two
@@ -2163,18 +2164,14 @@ async def _served_hashes(
     if not revisions:
         return {}
     if heads is not None:
-        # memory.get serves the authority's head, whose value keeps a null field; every
-        # revision here is its head's version (`_served`).
-        return {
-            _revision_key(r): served_content_sha256(
-                parse_memory_value(heads[_row_key(r)].get("value"))
-            )
-            for r in revisions
-        }
+        # memory.get serves the authority's head; every revision here is its head's
+        # version (`_served`). The token hashes the head row's `value_json` projection
+        # (the text Postgres kept), the hash the previous build issued for the same row.
+        return {_revision_key(r): _trust.row_content_hash(heads[_row_key(r)]) for r in revisions}
     keys = [_row_key(r) for r in revisions]
     rows = await ch.query_all(
         f"""
-        SELECT agent, user_id, session_id, memory_key, version, {SERVED_VALUE} AS value
+        SELECT agent, user_id, session_id, memory_key, version, {SERVED_VALUE} AS value, value_json
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tombstoned_at IS NULL
           AND (agent, user_id, session_id, memory_key)
@@ -2184,5 +2181,7 @@ async def _served_hashes(
         """,
         params={"org": org, "ns": namespace, "keys": keys, "cap": len(keys), "max": max_bytes},
     )
-    # Decoded as memory.get decodes it: a string value is stored raw, not as JSON.
-    return {_revision_key(r): served_content_sha256(parse_memory_value(r["value"])) for r in rows}
+    # Hashed as the row's projection: value_json is the JSON column's rendering (the
+    # previous build's SERVED_VALUE), so the token matches across builds; the trivial
+    # fallback hashes the served text, reproducing the old build's short-rendering hash.
+    return {_revision_key(r): _trust.row_content_hash(r) for r in rows}

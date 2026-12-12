@@ -16,7 +16,6 @@ from server.core import org_quota, pg
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ChecksRequiredError, ValidationError
-from server.core.hashing import served_content_sha256
 from server.core.hashing import sha256_value as _content_sha256
 from server.core.vectors import codes_state
 from server.embedding import get_embedder
@@ -52,6 +51,7 @@ from server.memory.domain.expire_reasons import carried_reason
 from server.memory.domain.files import files_for_set
 from server.memory.domain.graph_quality import canonical_entities
 from server.memory.domain.procedural_contract import retype_for as _procedural_retype
+from server.memory.domain.trust import row_content_hash
 from server.memory.domain.value_shape import value_shape_advisories
 from server.memory.store import key_write_lock, pg_memory, review_gate
 from server.memory.store.lifecycle import finish_followups
@@ -90,7 +90,7 @@ _WRITE_OUTCOME_UNMAPPED = "error"
 
 def served_sha256(row: Any) -> str:
     """The hash `if_match_sha256` is checked against: the one memory.get serves for the row."""
-    return "" if row is None else served_content_sha256(row.value)
+    return "" if row is None else row_content_hash(row)
 
 
 def _guard_existing_row(

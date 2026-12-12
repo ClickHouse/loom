@@ -659,3 +659,42 @@ async def test_a_requirement_published_during_an_accept_answers_per_key(
     with pytest.raises(ChecksRequiredError):
         await p._write_unrefused(rows, heads, "accept", again, ch=None)
     assert inserts == [["held", "free"], ["free"]]
+
+
+@needs_clickhouse
+async def test_unchanged_dotted_key_proposal_keeps_its_read_token(
+    bench: _Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an independent review of an unchanged proposal whose value holds a
+    dotted key is refused as CHANGED: ClickHouse renders {"a.b":1} in the JSON column as
+    {"a":{"b":1}}, the listing serves the token of that rendering, and a review sending
+    that token back must bind; only the literal-dot hash is a change."""
+    from server.auth import context
+
+    serve(monkeypatch)
+    monkeypatch.setattr(context, "current_auth", lambda: None)
+    await bench.seed(_row(1, "dotted", {"a.b": 1}, actor="human:you"))
+    with from_peer():
+        out = await p.decide(
+            "o",
+            "n",
+            ["dotted"],
+            "accept",
+            actor="human:you",
+            approved_sha256={"dotted": sha256_value({"a": {"b": 1}})},
+            ch=bench.ch,
+        )
+    assert [(r.memory_key, r.decided, r.status) for r in out] == [("dotted", True, "active")]
+    await bench.seed(_row(2, "dotted2", {"a.b": 1}, actor="human:you"))
+    with from_peer():
+        out2 = await p.decide(
+            "o",
+            "n",
+            ["dotted2"],
+            "accept",
+            actor="human:you",
+            approved_sha256={"dotted2": sha256_value({"a.b": 1})},
+            ch=bench.ch,
+        )
+    assert [(r.memory_key, r.decided, r.status) for r in out2] == [("dotted2", False, "proposed")]
+    assert out2[0].code == triage.CHANGED

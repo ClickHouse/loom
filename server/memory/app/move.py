@@ -22,7 +22,6 @@ from server.core import org_quota
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ChecksRequiredError, LoomServerError
-from server.core.hashing import served_content_sha256
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_move import MemoryMoveInput, MemoryMoveOutput
@@ -36,6 +35,7 @@ from server.memory.domain import provenance as _prov
 from server.memory.domain import review_policy
 from server.memory.domain.delete_marks import carried_trace
 from server.memory.domain.memory_types import is_searchable_type
+from server.memory.domain.trust import row_content_hash
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store.rows import version_over
 from server.observability.budget_shape import note_budget_shape
@@ -84,7 +84,7 @@ async def _load_source(input: MemoryMoveInput) -> MemoryRow:
             duplicate_of=str(source.duplicate_of or ""),
         )
     if input.if_match_sha256:
-        current = served_content_sha256(source.value)
+        current = row_content_hash(source)
         if current != input.if_match_sha256:
             raise _refuse(
                 409,

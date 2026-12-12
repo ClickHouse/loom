@@ -462,6 +462,63 @@ def test_absent_raw_metadata_does_not_reintroduce_a_deleted_null():
     assert not matches(served_row_value(row), fingerprint(None))
 
 
+@pytest.mark.parametrize("capture", ["previous", "current"])
+@pytest.mark.parametrize("reader", ["previous", "current"])
+@pytest.mark.parametrize(
+    "full,projected",
+    [
+        ({"keep": 1, "omitted": None, "nested": {}}, {"keep": 1}),
+        ({"keep": 1}, {"keep": True}),
+        ({"keep": 1.0}, {"keep": 1}),
+    ],
+)
+async def test_snapshot_refusal_survives_full_object_read_upgrade(
+    monkeypatch, capture, reader, full, projected
+):
+    import json
+
+    from server.core.errors import ValidationError
+    from server.identity.app.namespace_snapshot import snapshot_memory_row
+    from server.memory.app.snapshot_rows import restore_rows
+    from server.memory.store import build_memory_version_row
+    from server.memory.store import refusals as policy
+    from tests.unit.test_memory_verify import _row
+
+    source = _row(value=full, value_text=json.dumps(full), value_json=json.dumps(projected))
+    persisted = build_memory_version_row(source)
+    saved = snapshot_memory_row(persisted)
+    [restored] = restore_rows(
+        [saved],
+        org=source.org,
+        target_namespace=source.namespace,
+        rebind_agent=None,
+        version_base=source.version + 1,
+        actor="process:restore",
+    )
+    patterns = set(fingerprint(projected)) if capture == "previous" else set()
+
+    class CH:
+        async def insert(self, table, rows, **kwargs):
+            assert table == "loom.memory_refusals"
+            patterns.update((r["kind"], r["units"], r["digest"]) for r in rows)
+
+        async def query_all(self, sql, params=None):
+            if "SELECT DISTINCT" in sql:
+                return []
+            return [{"found": 1}] if patterns.intersection(params["candidates"]) else []
+
+    monkeypatch.setattr(policy, "_writer", lambda: "process:erase")
+    ch = CH()
+    if capture == "current":
+        await policy.record_clickhouse(ch, [persisted])
+    if reader == "previous":
+        # The previous decoder chooses the saved native projection.
+        restored = {**restored, "value": json.dumps(projected)}
+    with pytest.raises(ValidationError, match="refused"):
+        await policy.check_clickhouse(ch, [restored])
+    await policy.check_clickhouse(ch, [{**restored, "value": '"unrelated"', "value_json": "{}"}])
+
+
 @pytest.mark.parametrize("metadata", [None, "", "{}", " { } ", {}, [], "null"])
 def test_default_raw_metadata_does_not_freeze_unrelated_intake(metadata):
     from server.memory.store.refusals import _raw_content_values

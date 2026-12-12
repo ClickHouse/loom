@@ -25,7 +25,6 @@ from server.core.errors import (
     SensitiveDefinitionRefusedError,
     ValidationError,
 )
-from server.core.hashing import served_content_sha256, sha256_value
 from server.embedding import get_embedder
 from server.embedding.documents import document_vector
 from server.embedding.embedder import Embedder
@@ -51,7 +50,7 @@ from server.memory.domain.memory_types import (
 )
 from server.memory.domain.promotion_source import promotion_source
 from server.memory.domain.search_types import SHARED_AGENT
-from server.memory.domain.trust import verification_state
+from server.memory.domain.trust import row_content_hash, verification_state
 from server.memory.store import refusals
 from server.memory.store import shared as shared_repo
 from server.memory.store.rows import MemoryRow, next_version, version_over
@@ -260,7 +259,10 @@ async def _approved_definition_names(
         raise DefinitionPromotionRefusedError(f"the definition's row is not live ({not_live})")
     if not approved_sha256:
         raise ValidationError("a definition promotion names the hash it approves (approved_sha256)")
-    current = served_content_sha256(src.value)
+    # The token the row serves (reads, verify and proposal binding all use it): under
+    # `projection` the value_json column's rendering, under `complete` the full value.
+    # The read token therefore promotes; any other hash is a change.
+    current = row_content_hash(src)
     if current != approved_sha256:
         raise PreconditionFailedError(
             "the definition's text changed since it was approved", current_sha256=current
@@ -342,7 +344,7 @@ def _shared_vector_row(
         "memory_type": src.memory_type,
         "scope": "shared",
         "content_excerpt": excerpt,
-        "content_sha256": sha256_value(src.value),
+        "content_sha256": row_content_hash(src),
         "embedding_model": embedder.model_name,
         "embedding_dim": embedder.dim if embedding else 0,
         "embedding": embedding,  # [] when embed failed
@@ -355,7 +357,7 @@ def _shared_vector_row(
         # counts only while it binds the promoted content's hash.
         "source_class": src.source_class,
         "verified": int(
-            verification_state(src.verified_by, src.verified_sha256, sha256_value(src.value))
+            verification_state(src.verified_by, src.verified_sha256, row_content_hash(src))
             in ("human", "process")
         ),
     }

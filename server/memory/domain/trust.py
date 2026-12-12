@@ -24,7 +24,13 @@ import re
 from collections.abc import Mapping
 from typing import Any, Literal
 
-from server.core.hashing import hash_text, sha256_value_json
+from server.core.hashing import (
+    hash_text,
+    native_rendered_value,
+    served_content_sha256,
+    served_row_value,
+    sha256_value_json,
+)
 from server.memory.domain.provenance import is_pipeline_actor
 
 VerificationState = Literal["human", "process", "stale", "none"]
@@ -135,23 +141,104 @@ def selected_row_sha256(r: Mapping[str, Any]) -> str:
     return live_sha256(r.get("content_sha256"), str(r["value"]) if whole else None)
 
 
+def content_hash_mode() -> str:
+    """Which canonical content hash reads, verify preconditions, attestations and
+    verification states bind. `projection` hashes the value as the previous build's reads
+    rendered it (the transition mode that keeps N-1 and N tokens interchangeable while a
+    fleet upgrades); `complete` hashes the full persisted value (flip to once every node
+    runs the new build). Read at call time so tests can switch it on the singleton."""
+    from server.settings import settings
+
+    return str(settings.memory_content_hash_mode)
+
+
+def content_sha256_of(value: Any) -> str:
+    """The canonical content hash of a decoded memory value under the current mode: the
+    full value under `complete`; under `projection`, the hash the previous build's
+    `SERVED_VALUE` served — the native-rendered object when its rendering is longer than
+    `{}`, else the full value (the previous build's text fallback for a rendering that
+    short). Prefer `row_content_hash` for a row that carries `value_json`, whose
+    rendering is the exact text the previous build served. The decoded-value model
+    reproduces the member dropping only: ClickHouse also nests dotted keys and
+    normalizes numbers and escapes in the JSON column, so for such values this helper
+    and the row's token can differ — hash the row when one is available."""
+    if content_hash_mode() == "complete":
+        return served_content_sha256(value)
+    rendered = native_rendered_value(value)
+    if len(json.dumps(rendered, default=str)) > 2:
+        return served_content_sha256(rendered)
+    return served_content_sha256(value)
+
+
+def _row_field(row: Any, name: str) -> Any:
+    """One field of a row: a mapping (raw SQL row) or a MemoryRow attribute."""
+    if isinstance(row, Mapping):
+        return row.get(name)
+    return getattr(row, name, None)
+
+
+def _row_value(row: Any) -> Any:
+    """A row's full decoded value: `served_row_value` for a raw mapping, the `value`
+    attribute for a MemoryRow."""
+    if isinstance(row, Mapping):
+        return served_row_value(row)
+    return getattr(row, "value", None)
+
+
+def row_content_hash(row: Any) -> str:
+    """The canonical hash of the value a row serves under the current mode — the one a read
+    token, verify's precondition and an attestation must agree on. `complete` hashes the
+    value the row serves (`served_row_value`); `projection` hashes the row's `value_json`
+    column — the exact
+    text the previous build's `SERVED_VALUE` served (the `len > 2` rule
+    reproduces its text fallback for scalar rows, so those hash their raw text in both
+    builds)."""
+    if content_hash_mode() == "complete":
+        return served_content_sha256(_row_value(row))
+    raw = _row_field(row, "value_json")
+    if isinstance(raw, dict):
+        raw = json.dumps(raw, sort_keys=True, separators=(",", ":"))
+    if raw and len(str(raw)) > 2:
+        try:
+            native = json.loads(raw) if isinstance(raw, str) else raw
+        except (json.JSONDecodeError, ValueError, TypeError):
+            native = None
+        if native is not None:
+            return served_content_sha256(native)
+    return served_content_sha256(_row_value(row))
+
+
 def row_content_sha256(row: Any) -> str:
     """A MemoryRow's live hash (`live_sha256`); its `value` is decoded, so it is re-encoded
-    to hash a row whose column is unset, and only such a row."""
+    to hash a row whose column is unset, and only such a row. Under the projection mode
+    the re-encoding hashes the previous build's rendering, so the hash an attestation
+    wrote keeps binding the row."""
     stored = getattr(row, "content_sha256", None)
     text = hash_text(stored)
     if hash_is_set(text):
         return text
     value = getattr(row, "value", None)
     whole = value is not None and not getattr(row, "value_truncated", False)
-    return sha256_value_json(json.dumps(value, default=str)) if whole else ""
+    return row_content_hash(row) if whole else ""
 
 
 def live_sha256(stored: str | bytes | None, value_json: str | None) -> str:
     """The row's live content hash: the stored column when set, else the hash of the value's
     JSON text when it was read whole (None when missing or cut), else '' (cannot be
-    confirmed)."""
+    confirmed). Under the projection mode the text is re-rendered as the previous build
+    served it, so its hash matches the tokens that build issued."""
     column = hash_text(stored)
     if hash_is_set(column):
         return column
-    return "" if value_json is None else sha256_value_json(value_json)
+    if value_json is None:
+        return ""
+    if content_hash_mode() == "projection":
+        try:
+            rendered = native_rendered_value(json.loads(value_json))
+            text = json.dumps(rendered, default=str)
+            if len(text) > 2:
+                return sha256_value_json(text)
+            return sha256_value_json(value_json)
+        except (json.JSONDecodeError, ValueError, TypeError):
+            pass
+    return sha256_value_json(value_json)

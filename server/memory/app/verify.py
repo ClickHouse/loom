@@ -48,7 +48,6 @@ from server.auth.single_user import single_user_person, single_user_subject
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import AuthInsufficientError, PreconditionFailedError
-from server.core.hashing import served_content_sha256
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemoryVerifyInput, MemoryVerifyOutput
 from server.memory.domain import trust
@@ -142,7 +141,7 @@ def current_content_sha256(row: MemoryRow) -> str:
     The stored `content_sha256` can hold the column DEFAULT; the value
     itself is always present, so derive from that.
     """
-    return served_content_sha256(row.value)
+    return trust.row_content_hash(row)
 
 
 async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:

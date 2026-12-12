@@ -69,6 +69,27 @@ def sha256_value_json(value_json: str) -> str:
         return hashlib.sha256(value_json.encode("utf-8")).hexdigest()
 
 
+def native_rendered_value(value: Any) -> Any:
+    """A decoded value as the ClickHouse JSON column renders it: an object member whose
+    value is null or an empty object is omitted, recursively; array elements (including
+    empty arrays) are kept. That rendering is exactly the old build's `SERVED_VALUE`
+    projection, so `served_content_sha256(native_rendered_value(v))` reproduces the hash
+    the previous build computed for the same content — the projection-mode canonical
+    hash that keeps an N-1 verifier and this build's tokens interchangeable.
+    It models the member dropping only; ClickHouse also nests dotted keys and normalizes
+    numbers and escapes in the JSON column, so for a row hash its `value_json`
+    (`row_content_hash`) instead of modeling the rendering from a decoded value."""
+    if isinstance(value, dict):
+        return {
+            k: native_rendered_value(v)
+            for k, v in value.items()
+            if v is not None and not (isinstance(v, dict) and not v)
+        }
+    if isinstance(value, list):
+        return [native_rendered_value(v) for v in value]
+    return value
+
+
 def served_content_sha256(value: Any) -> str:
     """The content hash memory.get serves for a decoded value: '' for none."""
     return "" if value is None else sha256_value_json(json.dumps(value, default=str))

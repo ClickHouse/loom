@@ -357,6 +357,64 @@ async def test_the_value_is_graded_with_autodetect_off(
     assert await _refusal(store, approved_sha256=sha) == "SENSITIVE_DEFINITION_REFUSED"
 
 
+async def test_an_unchanged_dotted_key_definition_promotes_under_its_read_token(
+    store: dict[str, Any],
+) -> None:
+    """Promotion accepts the token the row serves, like reads, verify and proposal
+    binding do: an unchanged definition whose value has a literal dotted key promotes
+    under the rendered (column) token, and the literal-dot hash is refused as changed."""
+    dotted = {"term": "Example", "meta.flag": True}
+    rendered = {"term": "Example", "meta": {"flag": True}}  # the column renders it nested
+    assert settings.memory_content_hash_mode == "projection"
+    store["row"] = _row(
+        value=dotted,
+        value_json=json.dumps(rendered),  # as ClickHouse stores and serves it
+    )
+    # The read token (the rendered column, what a caller re-hashing the served bytes
+    # gets) promotes the unchanged definition.
+    await promote.handle_memory_promote(_input(approved_sha256=served_content_sha256(rendered)))
+    (row,) = store["written"]
+    assert row["memory_key"] == KEY
+    # The literal-dot hash is not the served token: the row changed.
+    store["written"] = []
+    assert (
+        await _refusal(store, approved_sha256=served_content_sha256(dotted))
+        == "PRECONDITION_FAILED"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_read_then_promote_of_a_dotted_key_definition(
+    store: dict[str, Any],
+) -> None:
+    """The read→promote flow: a caller reads a dotted-key definition, ClickHouse
+    renders its JSON column with the key nested, and the token that read serves
+    promotes the unchanged definition; the literal-dot hash is refused as a change."""
+    dotted = {"term": "Example", "meta.flag": True}
+    quoted = json.dumps(dotted).replace("'", "\\'")
+    ch = LocalCH(
+        ddl("memory"),
+        (
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, "
+            "memory_key, memory_type, value, value_json, version, status, created_at) "
+            f"VALUES ('o', 'n', '-', '-', '-', '{KEY}', 'definition', '{quoted}', "
+            f"'{quoted}', 1, 'active', now())"
+        ),
+    )
+    (read,) = await ch.query_all(
+        "SELECT toString(value_json) AS value_json FROM loom.memory FINAL "
+        "WHERE memory_key = 'definition/arr'"
+    )
+    rendered = json.loads(read["value_json"])
+    assert rendered == {"term": "Example", "meta": {"flag": True}}  # ClickHouse nested it
+    store["row"] = _row(value=dotted, value_json=read["value_json"])
+    # The token the read served (row_content_hash of the rendering) promotes the
+    # unchanged definition.
+    await promote.handle_memory_promote(_input(approved_sha256=served_content_sha256(rendered)))
+    (row,) = store["written"]
+    assert row["memory_key"] == KEY
+
+
 async def test_a_name_another_shared_definition_holds_is_refused(store: dict[str, Any]) -> None:
     store["shared"] = {"definition/revenue": {"term": "Annual Recurring Revenue"}}
     with pytest.raises(LoomServerError) as e:

@@ -556,6 +556,9 @@ async def test_a_shared_head_hashes_the_body_the_embedding_digest_was_taken_from
     monkeypatch.setattr(shared, "query_all_sliced", rows)
     monkeypatch.setattr(shared, "_default_client", lambda: None)
     heads = await shared.guidance_heads("o", [("n", "k")])
+    # The head hashes the served row value as the stored content hash does, so a
+    # hit's digest matches the head's digest. A JSON-null body is not empty: it
+    # hashes as sha256("null"), exactly as the previous build's guidance_heads did.
     assert heads[("n", "k")]["content_sha256"] == sha256_value(value)
 
 

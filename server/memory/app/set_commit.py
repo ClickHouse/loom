@@ -20,7 +20,6 @@ from server.core import pg, pg_lease
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError
-from server.core.hashing import served_content_sha256
 from server.embedding import get_embedder
 from server.embedding.documents import document_vector, document_vectors
 from server.identity.app.request_scope import request_scope
@@ -50,6 +49,7 @@ from server.memory.domain import memory_stage
 from server.memory.domain.conflicts import conflict_date
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.memory_types import is_definition
+from server.memory.domain.trust import row_content_hash
 from server.memory.domain.webhook_events import EventType
 from server.memory.store import pg_batch, pg_publish
 from server.memory.store.inserts import insert_memory_versions
@@ -894,7 +894,7 @@ async def _set_merge(
     if not _peer_in_read_scope(existing):
         existing, merged_into_id = None, ""
     existing_sha = (
-        served_content_sha256(existing.value)
+        row_content_hash(existing)
         if existing is not None and existing.value is not None
         else new_sha
     )

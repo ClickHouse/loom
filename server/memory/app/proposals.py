@@ -40,7 +40,7 @@ from fastapi import HTTPException
 
 from server.core.ch import sequential_reads
 from server.core.errors import ChecksRequiredError, ValidationError
-from server.core.hashing import hash_text, sha256_value
+from server.core.hashing import hash_text
 from server.core.repo_base import query_all_sliced
 from server.identity.app.reviewers import NotAReviewer, Reviewer, reviewer_subjects
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
@@ -50,7 +50,7 @@ from server.memory.app import graph_write_marks, webhooks
 from server.memory.domain import proposal_triage as triage
 from server.memory.domain.capture_review import is_capture
 from server.memory.domain.proposal_policy import ProposalPolicy, parse_policy
-from server.memory.domain.trust import hash_is_set
+from server.memory.domain.trust import hash_is_set, row_content_hash
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -324,7 +324,7 @@ async def _required_checks(
     if decision != "accept":
         return {}
     hashes = {
-        key: sha256_value(row.value)
+        key: row_content_hash(row)
         for key, row in picked.items()
         if not isinstance(row, DecideResult)
     }
@@ -652,9 +652,13 @@ def _refusal(
     `not_independent`, `proposer_unknown` or `not_writer`. An administrator, the single
     user and a server pass reject and reopen any row; a writer only its own captures.
 
-    An acceptance binds the whole value, and a required suite refuses it last, after the
-    reviewer and the hash. A rejection and a reopen are bound by the hash
-    (`_bound_by_hash`)."""
+    An acceptance binds the canonical content hash of the value under the current mode
+    (`trust.row_content_hash`): under `projection` it hashes the row's `value_json`
+    column — the exact text the previous build's reads rendered, dotted keys ClickHouse
+    nests included — so a token a full read served on either build keeps binding the row.
+    A required suite refuses it last, after the reviewer and the hash. A rejection and a
+    reopen are bound by the stored hash, which the listing serves, or by that same
+    canonical hash of the served value (`_bound_by_hash`)."""
     from server.memory.domain.trust import is_valid_actor, subject_of
 
     proposer = str(row.actor or "")
@@ -675,10 +679,11 @@ def _refusal(
 
 
 def _bound_accept(row: Any, sent: str | None, checks: suite_checks.Checks | None) -> str:
-    """An acceptance binds the whole value the reviewer read; then a required suite's
-    checks must be satisfied for it: they hold an acceptance the other rules allow and
-    allow none they refuse."""
-    if row.value_truncated or sent != sha256_value(row.value):
+    """An acceptance binds the canonical content hash of the value the reviewer read
+    (`trust.row_content_hash`, under the current mode); then a required suite's checks
+    must be satisfied for it: they hold an acceptance the other rules allow and allow
+    none they refuse."""
+    if row.value_truncated or sent != row_content_hash(row):
         return triage.CHANGED
     held = checks is not None and checks.required and checks.state != "satisfied"
     return triage.CHECKS_REQUIRED if held else ""
@@ -686,13 +691,13 @@ def _bound_accept(row: Any, sent: str | None, checks: suite_checks.Checks | None
 
 def _bound_by_hash(row: Any, sent: str | None) -> str:
     """A rejection or a reopen is bound by the stored hash, which the listing serves, or
-    by the hash of the served value, which a full read serves: the two differ for an
-    object with a null field, which the JSON column drops."""
-    from server.core.hashing import hash_text, served_content_sha256
+    by the canonical hash of the served value, which a full read serves: the two differ
+    for an object with a null field, which the JSON column drops."""
+    from server.core.hashing import hash_text
 
     if sent is None or sent == hash_text(row.content_sha256):
         return ""
-    bound = not row.value_truncated and sent == served_content_sha256(row.value)
+    bound = not row.value_truncated and sent == row_content_hash(row)
     return "" if bound else triage.CHANGED
 
 
