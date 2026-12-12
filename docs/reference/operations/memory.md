@@ -1213,7 +1213,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `kept_tags` | `list[str]` | The tags to write in place of `tags` when a person decides this row, which reads undecided by its tags (memory_stage.adopted_tags(tags, ("user",))). [] for any other row. |
 | `fact_scope` | `Literal['everywhere', 'session', 'branch', 'person']` | Where the row applies, from its tags (`fact_scope`): `session`, `branch` or `person` for a row kept for one session, branch or person. |
 | `fact_branch` | `str` | The branch a branch row is kept for; left out on any other row. |
-| `fact_scope_label` | `str` | Whose a person row is: `(applies to you)` for the caller's, else `(applies to <writer>)`; left out on any other row. |
+| `fact_scope_label` | `str` | Whose a person row is: `(applies to you)` for the caller's, `(applies to <writer>)` when its last writer is its person, else `(applies to one person)`; left out on any other row. |
 | `lock_mode` | `str` | Lock in force (memory.lock). '' = unlocked or lapsed. |
 | `lock_reason` | `str` | Why the lock was set, as the locker gave it; '' when unlocked. |
 | `lock_until` | `datetime \| None` | When the lock lapses; None = open-ended, or no lock. |

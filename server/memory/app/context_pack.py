@@ -1382,6 +1382,8 @@ async def _pack_memories(st: _PackState) -> None:
     # set-expansion legs. A caller that wants those or the recipe's LLM legs calls
     # memory.search.
     search_input._llm_free = True
+    # A taken-up hit off the line gives its place before the search cuts them.
+    search_input._serve_line = line = await current_serve_line(input.org, input.namespace)
     # The search reads the list this pack resolved: one take-up read a pack. Its wait
     # for the taken-up hits ends while the sections have time left, so a home answer
     # that came in time is this section's whatever a taken-up namespace does.
@@ -1398,12 +1400,7 @@ async def _pack_memories(st: _PackState) -> None:
         # An undecided memory answers queries, never the primer.
         found = _decided_only(found)
         taken_up_found = _decided_only(taken_up_found)
-    found, taken_up_found = pack_hits(
-        found,
-        taken_up_found,
-        await current_serve_line(input.org, input.namespace),
-        top_k=input.top_k,
-    )
+    found, taken_up_found = pack_hits(found, taken_up_found, line, top_k=input.top_k)
     # read before the filter below takes the tags off the hits
     tags_of = {id(h): tuple(getattr(h, "tags", None) or ()) for h in found}
     hits = _without_transcript_rows(found)
@@ -1564,18 +1561,18 @@ async def _pack_procedures(st: _PackState) -> None:
         if input.situation and input.query and input.query.strip() != situation.strip()
         else None
     )
-    out = await handle_procedure_match(
-        ProcedureMatchInput(
-            org=input.org,
-            namespace=input.namespace,
-            agent="*",
-            user_id=input.user_id,
-            session_id=_own_session(input) or _WM_SENTINEL,
-            situation=situation,
-            goal=goal,
-            top_k=min(input.top_k, 5),
-        )
+    match_input = ProcedureMatchInput(
+        org=input.org,
+        namespace=input.namespace,
+        agent="*",
+        user_id=input.user_id,
+        session_id=_own_session(input) or _WM_SENTINEL,
+        situation=situation,
+        goal=goal,
+        top_k=min(input.top_k, 5),
     )
+    match_input._serve_line = await current_serve_line(input.org, input.namespace)
+    out = await handle_procedure_match(match_input)
     matches = own_procedures(list(out.matches))
     explore_meta: dict[str, Any] = {}
     if matches and _explore_this_pack(input, situation):

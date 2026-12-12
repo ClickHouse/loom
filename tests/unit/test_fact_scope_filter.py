@@ -27,6 +27,7 @@ from tests.unit.ch_fake import RecordingCH
 REPO = "0123456789"
 OWNER = "human:dana@example.com"
 PERSON = fact_scope.person_tag("o", OWNER)
+SAM = fact_scope.person_tag("o", "human:sam")
 LINE = ServeLine(lineage="s-abc", repo=REPO, branch="feat/x", person=PERSON[7:])
 BRANCH_TAGS = ["scope:branch", "branch:feat/x", f"repo:{REPO}"]
 
@@ -263,7 +264,8 @@ async def _loom_search(
     from tests.unit.checked_repo_search_fakes import install_repo_search
 
     async def memory_leg(inp: MemorySearchInput, *, repo_namespace: str) -> MemorySearchOutput:
-        serve_line.mark_hits(hits, await serve_line.current_serve_line(inp.org, inp.namespace))
+        line = await serve_line.current_serve_line(inp.org, inp.namespace)
+        serve_line.mark_hits(inp.org, hits, line)
         out = MemorySearchOutput(results=hits, embedding_model="fake", reader_instructions="")
         out._settled_input = inp
         return out
@@ -380,11 +382,13 @@ def test_memory_search_keeps_and_labels() -> None:
         _hit("other_session", ["scope:session"], "s-other", created_at="2026-12-12T09:00:00"),
         _hit("own_branch", BRANCH_TAGS),
         _hit("mine", ["scope:person", PERSON]),
-        _hit("theirs", ["scope:person", "person:ffffffffffffffff"], writer="human:sam"),
+        _hit("theirs", ["scope:person", SAM], writer="human:sam"),
+        # Its last writer is not its person: a teammate revised it.
+        _hit("revised", ["scope:person", SAM], writer="human:lee"),
         # No head was read: the writer is unknown.
-        _hit("unread_head", ["scope:person", "person:ffffffffffffffff"]),
+        _hit("unread_head", ["scope:person", SAM]),
     ]
-    serve_line.mark_hits(hits, LINE)
+    serve_line.mark_hits("o", hits, LINE)
     assert [h.fact_scope_label for h in hits] == [
         "",
         "(this session only)",
@@ -392,6 +396,7 @@ def test_memory_search_keeps_and_labels() -> None:
         "(branch feat/x only)",
         "(applies to you)",
         "(applies to sam)",
+        "(applies to one person)",
         "(applies to one person)",
     ]
     wire = hits[1].model_dump()
@@ -406,12 +411,129 @@ def test_label_is_judged_on_the_tags_the_scope_came_from() -> None:
     session's row reads as such."""
     hit = _hit("other_session", None, "s-other", created_at="2026-12-12T09:00:00")
     attach_stage(hit, {"tags": ["scope:session"]})
-    serve_line.mark_hits([hit], LINE)
+    serve_line.mark_hits("o", [hit], LINE)
     assert not hit.tags
     assert (hit.fact_scope, hit.fact_scope_label) == (
         "session",
         "(applies to: session of 12 Dec)",
     )
+
+
+def test_a_line_prints_the_label_of_the_tags_it_was_served_on() -> None:
+    """A pack's line is labelled from the tags its line was judged on, never the wire
+    `tags`: right after an apply everywhere whose ClickHouse copy lags, the head reads
+    unscoped while the leg's and the wire tags still hold `scope:session`, and the line
+    prints no label."""
+    applied = _hit("applied", ["scope:session"], "s-abc")
+    attach_stage(applied, {"tags": []})
+    applied.tags = ["scope:session"]
+    kept = _hit("kept", ["scope:session"], "s-abc")
+    serve_line.mark_hits("o", [applied, kept], LINE)
+    assert serve_line.on_line(applied, LINE)
+    assert serve_line.printed_scope_label(applied) == ""
+    assert serve_line.printed_scope_label(kept) == "(this session only)"
+
+
+def _procedure_row(key: str, session: str, tags: list[str]) -> Any:
+    from datetime import datetime
+
+    return memory_repo.MemoryRow(
+        memory_id=f"id-{key}",
+        org="o",
+        namespace="ns",
+        agent="a",
+        user_id="-",
+        session_id=session,
+        memory_key=key,
+        memory_type="procedural",
+        value={"steps": ["build", "ship"], "situation": "release"},
+        confidence=1.0,
+        version=1,
+        pinned=False,
+        created_at=datetime(2026, 9, 1),
+        expires_at=None,
+        tags=tags,
+    )
+
+
+async def test_procedure_match_on_a_line_leaves_out_procedures_off_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """procedure.match called with a pack's or the stack's line leaves out a procedure kept
+    for another session, judged on the row read for its body; called alone it matches
+    every one."""
+    from types import SimpleNamespace
+
+    from server.memory.api.models_procedure import ProcedureMatchInput
+    from server.memory.app.procedure import handle_procedure_match
+
+    rows = {
+        "own": _procedure_row("own", "s-abc", ["procedure", "scope:session"]),
+        "other": _procedure_row("other", "s-other", ["procedure", "scope:session"]),
+        "plain": _procedure_row("plain", "-", ["procedure"]),
+    }
+
+    async def search(_inp: Any) -> Any:
+        hits = [SimpleNamespace(namespace="ns", memory_key=k, similarity=0.9) for k in rows]
+        return SimpleNamespace(results=hits)
+
+    async def by_keys(_identity: Any, keys: list[str], **_: Any) -> list[Any]:
+        return [rows[k] for k in keys]
+
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", search)
+    monkeypatch.setattr(memory_repo, "get_many_by_keys", by_keys)
+    request = ProcedureMatchInput(org="o", namespace="ns", situation="release")
+    matched = await handle_procedure_match(request)
+    assert [m.memory_key for m in matched.matches] == ["own", "other", "plain"]
+    request._serve_line = LINE
+    matched = await handle_procedure_match(request)
+    assert [m.memory_key for m in matched.matches] == ["own", "plain"]
+
+
+def _lines_asked(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """The line each procedure.match call is made for; every call matches nothing."""
+    from server.memory.api.models_procedure import ProcedureMatchOutput
+
+    asked: list[Any] = []
+
+    async def match(inp: Any) -> ProcedureMatchOutput:
+        asked.append(inp._serve_line)
+        return ProcedureMatchOutput(matches=[])
+
+    monkeypatch.setattr("server.memory.app.procedure.handle_procedure_match", match)
+    return asked
+
+
+async def test_pack_procedures_match_on_the_request_line(
+    monkeypatch: pytest.MonkeyPatch, on_line: ServeLine
+) -> None:
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.app.context_pack import handle_context_pack
+
+    asked = _lines_asked(monkeypatch)
+    await handle_context_pack(
+        ContextPackInput(
+            org="o",
+            namespace="ns",
+            agent="a",
+            query="ship the release",
+            situation="release",
+            only_sections=["procedures"],
+        )
+    )
+    assert asked == [on_line]
+
+
+async def test_stack_procedures_match_on_the_request_line(
+    monkeypatch: pytest.MonkeyPatch, on_line: ServeLine
+) -> None:
+    from server.memory.api.models_lifecycle import MemoryStackInput
+    from server.memory.app import stack
+
+    asked = _lines_asked(monkeypatch)
+    input = MemoryStackInput(org="o", namespace="ns", agent="a", seed_query="release")
+    await stack._stack_procedures(input, stack._StackFill(budget=1000))
+    assert asked == [on_line]
 
 
 def _selected(row: dict[str, Any]) -> Any:
@@ -479,10 +601,13 @@ async def test_list_and_get_label_person_rows(monkeypatch: pytest.MonkeyPatch) -
     async def read_got(r: MemoryRow) -> dict[str, Any]:
         return got(r)
 
-    mine, theirs = ["scope:person", PERSON], ["scope:person", "person:ffffffffffffffff"]
+    mine, theirs = ["scope:person", PERSON], ["scope:person", SAM]
     for read in (read_got, listed):
         assert (await read(row(mine)))["fact_scope_label"] == "(applies to you)"
         assert (await read(row(theirs, "human:sam")))["fact_scope_label"] == "(applies to sam)"
+        # A teammate's revision records them as the writer: the label names nobody.
+        revised = await read(row(theirs, "human:lee"))
+        assert revised["fact_scope_label"] == "(applies to one person)"
         session = await read(row(["scope:session"]))
         assert session["fact_scope"] == "session" and "fact_scope_label" not in session
         assert not {"fact_scope", "fact_branch", "fact_scope_label"} & set(await read(row([])))

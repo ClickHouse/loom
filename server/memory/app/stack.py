@@ -353,17 +353,17 @@ async def _stack_procedures(input: MemoryStackInput, fill: _StackFill) -> None:
         from server.memory.api.models_procedure import ProcedureMatchInput
         from server.memory.app.procedure import handle_procedure_match, own_procedures
 
-        pm_out = await handle_procedure_match(
-            ProcedureMatchInput(
-                org=input.org,
-                namespace=input.namespace,
-                agent=input.agent,
-                user_id=input.user_id or "-",
-                session_id=input.session_id or "-",
-                situation=input.seed_query,
-                top_k=int(input.procedure_limit),
-            )
+        match_input = ProcedureMatchInput(
+            org=input.org,
+            namespace=input.namespace,
+            agent=input.agent,
+            user_id=input.user_id or "-",
+            session_id=input.session_id or "-",
+            situation=input.seed_query,
+            top_k=int(input.procedure_limit),
         )
+        match_input._serve_line = await current_serve_line(input.org, input.namespace)
+        pm_out = await handle_procedure_match(match_input)
         for m in own_procedures(list(pm_out.matches)):
             steps_text = "\n".join(m.steps) if m.steps else ""
             val = (f"{m.situation}\n{steps_text}").strip()

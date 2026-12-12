@@ -1,11 +1,12 @@
 """The line of work a request serves, and the scoped memories it leaves out or labels.
 
 The automatic surfaces (the startup primer, `context.pack`, `memory.for_file`, the memory
-stack and `loom_search` unless it asks for `include_scoped`) serve a row scoped to a
-session, a branch or a person only on that line (`fact_scope.in_line`): in SQL where the
-surface reads rows itself, here where it serves search hits. A hit whose row tags were not
-read is left out and noted as a partial answer (`fact_scope_unverified`): a scoped row is
-never served for want of its tags. The explicit reads serve every row, labelled.
+stack, the procedures a pack or the stack matches, and `loom_search` unless it asks for
+`include_scoped`) serve a row scoped to a session, a branch or a person only on that line
+(`fact_scope.in_line`): in SQL where the surface reads rows itself, here where it serves
+search hits. A hit whose row tags were not read is left out and noted as a partial answer
+(`fact_scope_unverified`): a scoped row is never served for want of its tags. The explicit
+reads serve every row, labelled.
 """
 
 from __future__ import annotations
@@ -59,8 +60,8 @@ def _stored_row(hit: Any) -> tuple[Sequence[str] | None, str] | None:
     judged on the tags its scope label came from (`_scope_tags`: the head read's, fresher
     than a leg's), else on the ones a leg or the `include_tags` point read stamped
     (`_row_tags`). A memory.for_file row (a dict) carries its own. A search hit's wire
-    `tags` are never read: a failed point read leaves them [], which would serve the row
-    as unscoped."""
+    `tags` are never read: a failed point read leaves them [], and a leg's copy can lag the
+    head."""
     if isinstance(hit, Mapping):
         return hit.get("tags"), str(hit.get("session_id") or "")
     if not tagged_row_hit(hit) or is_shared_row(hit) or getattr(hit, "governed", None):
@@ -73,6 +74,17 @@ def _stored_row(hit: Any) -> tuple[Sequence[str] | None, str] | None:
     )
 
 
+def on_line(hit: Any, line: ServeLine) -> bool | None:
+    """Whether a request on `line` is served `hit`: None when the tags of its memory row
+    were not read, True for a hit that serves no memory row a scope can hold."""
+    stored = _stored_row(hit)
+    if stored is None:
+        return True
+    if stored[0] is None:
+        return None
+    return fact_scope.in_line(stored[0], stored[1], line)
+
+
 def drop_out_of_line(hits: list[Any], line: ServeLine, *, op: str, surface: str) -> int:
     """Remove from `hits`, in place, the memories a request on `line` is not served, and
     a memory whose tags were not read; how many were removed. `surface` names the
@@ -80,13 +92,11 @@ def drop_out_of_line(hits: list[Any], line: ServeLine, *, op: str, surface: str)
     kept: list[Any] = []
     unread = 0
     for hit in hits:
-        stored = _stored_row(hit)
-        if stored is None:
+        served = on_line(hit, line)
+        if served:
             kept.append(hit)
-        elif stored[0] is None:
+        elif served is None:
             unread += 1
-        elif fact_scope.in_line(stored[0], stored[1], line):
-            kept.append(hit)
     dropped = len(hits) - len(kept)
     if unread:
         degradations.partial(op, "fact_scope_unverified", f"{unread} hit(s) without tags")
@@ -102,7 +112,9 @@ def pack_hits(
     """context.pack's memory hits on `line`. The search asked for a few more, so the hits
     left out do not leave the pack short, and the home hits are cut back to `top_k`, in
     order. A computed, derived or observation row is not counted (`is_tier0`): the search
-    serves those on top of its `top_k` rows."""
+    serves those on top of its `top_k` rows. The search judged the taken-up hits on
+    `line` before it cut them (`MemorySearchInput._serve_line`); they are judged again
+    here, as the home hits are."""
     drop_out_of_line(found, line, op="context.pack", surface="context_pack")
     drop_out_of_line(taken_up, line, op="context.pack", surface="context_pack")
     kept: list[Any] = []
@@ -126,13 +138,15 @@ async def drop_off_line_search_hits(
         drop_out_of_line(hits, line, op="search.query", surface="loom_search")
 
 
-def _owner_label(tags: Sequence[str], actor: str, person: str) -> str:
+def _owner_label(org: str, tags: Sequence[str], actor: str, person: str) -> str:
     """The label of a person row: the caller's own when `person` (the caller's 16 hex)
-    is the row's, else its writer's."""
-    mine = bool(person) and fact_scope.PERSON_PREFIX + person in tags
-    return served_label.scope_label(
-        "person", here=mine, owner_is_caller=mine, owner=actor.removeprefix("human:")
-    )
+    is the row's, else named by its writer `actor` when the writer is the row's person.
+    A caller's revision records the reviser as `actor`, so a row a teammate revised reads
+    `(applies to one person)`."""
+    if person and fact_scope.PERSON_PREFIX + person in tags:
+        return served_label.scope_label("person", here=True, owner_is_caller=True)
+    owner = actor if actor and fact_scope.person_tag(org, actor) in tags else ""
+    return served_label.scope_label("person", here=False, owner=owner.removeprefix("human:"))
 
 
 def person_label(org: str, tags: Sequence[str], actor: str) -> str:
@@ -140,7 +154,7 @@ def person_label(org: str, tags: Sequence[str], actor: str) -> str:
     which only the server can tell (the tag is a hash of the session owner)."""
     if fact_scope.fact_scope_of(tags) != "person":
         return ""
-    return _owner_label(tags, actor, _person(org))
+    return _owner_label(org, tags, actor, _person(org))
 
 
 def _written(created_at: str) -> str:
@@ -152,19 +166,19 @@ def _written(created_at: str) -> str:
     return f"{at.day} {at:%b}"
 
 
-def mark_hits(hits: Sequence[_MemorySearchHit], line: ServeLine) -> None:
-    """Set the scope label each scoped search hit prints (`fact_scope_label`), on `line`.
-    The transports print hits as dicts, so the label is computed here, where the line is
-    known. Reads nothing: the label is judged on the stored tags `fact_scope` came from
-    (`_scope_tags`), never the wire `tags`, and another person's row is named by the
-    writer its head read gave (`_row_actor`), reading `(applies to one person)` when no
-    head was read."""
+def mark_hits(org: str, hits: Sequence[_MemorySearchHit], line: ServeLine) -> None:
+    """Set the scope label each scoped search hit of `org` prints (`fact_scope_label`), on
+    `line`. The transports print hits as dicts, so the label is computed here, where the
+    line is known. Reads nothing: the label is judged on the stored tags `fact_scope` came
+    from (`_scope_tags`), never the wire `tags`, and another person's row is named by the
+    writer its head read gave (`_row_actor`, `_owner_label`), reading `(applies to one
+    person)` when no head was read."""
     for hit in hits:
         tags = hit._scope_tags
         if hit.fact_scope == "everywhere" or tags is None:
             continue
         if hit.fact_scope == "person":
-            hit.fact_scope_label = _owner_label(tags, hit._row_actor or "", line.person)
+            hit.fact_scope_label = _owner_label(org, tags, hit._row_actor or "", line.person)
             continue
         session = hit._row_identity[2] if hit._row_identity else hit.session_id
         hit.fact_scope_label = served_label.scope_label(
@@ -185,8 +199,13 @@ def line_scope_label(tags: Sequence[str]) -> str:
 
 def printed_scope_label(hit: Any) -> str:
     """The scope label a line of an automatic surface prints for a hit: the one
-    `mark_hits` set, else that of the served row's tags (`line_scope_label`)."""
+    `mark_hits` set, else that of the tags the line was served on (`line_scope_label`): a
+    listed row's, a memory.for_file row's, or a search hit's `_stored_row` tags, never its
+    wire `tags`, which can lag the head."""
     if label := _get(hit, "fact_scope_label"):
         return str(label)
     row = getattr(hit, "row", None)
-    return line_scope_label((row.tags if row is not None else _get(hit, "tags")) or ())
+    if row is not None:
+        return line_scope_label(row.tags or ())
+    stored = _stored_row(hit)
+    return line_scope_label(stored[0]) if stored and stored[0] is not None else ""

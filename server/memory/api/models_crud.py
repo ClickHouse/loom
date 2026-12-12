@@ -329,8 +329,9 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem):
     fact_scope: FactScope = "everywhere"
     # The branch a branch row is kept for; left out on any other row.
     fact_branch: str = ""
-    # Whose a person row is: `(applies to you)` for the caller's, else `(applies to
-    # <writer>)`; left out on any other row.
+    # Whose a person row is: `(applies to you)` for the caller's, `(applies to <writer>)`
+    # when its last writer is its person, else `(applies to one person)`; left out on any
+    # other row.
     fact_scope_label: str = ""
     # Lock in force (memory.lock). '' = unlocked or lapsed.
     lock_mode: str = ""

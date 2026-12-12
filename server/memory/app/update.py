@@ -315,10 +315,14 @@ async def handle_memory_update(input: MemoryUpdateInput) -> MemoryUpdateOutput:
 
 
 def ambiguous_key(
-    memory_key: str, namespace: str, candidates: Sequence[dict[str, Any]], *, by_id: bool = True
+    memory_key: str,
+    namespace: str,
+    candidates: Sequence[dict[str, Any]],
+    *,
+    other: str = ", or memory.update_by_id with one of the ids",
 ) -> HTTPException:
     """409 AMBIGUOUS_KEY for a key live under several identity tuples, listing them.
-    `by_id`: the op has a twin addressed by id to name as the other way out."""
+    `other`: the message's way out by id, "" for an op that has none."""
     rows = [
         MemoryUpdateCandidate(
             memory_id=str(r["memory_id"]),
@@ -330,7 +334,6 @@ def ambiguous_key(
         )
         for r in candidates
     ]
-    other = ", or memory.update_by_id with one of the ids" if by_id else ""
     return HTTPException(
         status_code=409,
         detail={

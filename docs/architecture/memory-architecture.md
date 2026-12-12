@@ -2685,22 +2685,28 @@ person. Tags match as stored, case-sensitively.
   names nothing, which narrows: a request that names no line is served no session or
   branch memory.
 - **Automatic surfaces.** The startup primer, `context.pack`, `memory.for_file`, the
-  memory stack and `loom_search` serve a scoped memory only on its line
-  (`fact_scope.in_line`). Where a surface reads rows itself the predicate is in the
-  statement, before the limit: `in_line_sql` in `list_by_namespace(line=)` (a pack's
-  startup listing and another namespace's pins), in `memory.for_file`'s reads of the
-  caller's, their other and the taken-up namespaces, and in the stack's pinned and recent
-  reads. Over search hits it runs in Python (`serve_line.drop_out_of_line`): a pack asks
-  the search for five hits more (`OUT_OF_LINE_SLACK`) and cuts its ranked hits back to
-  `top_k`, so the hits it drops do not leave the section short, and keeps the computed,
-  derived and observation rows the search serves on top of them
-  (`context_block.is_tier0`); `loom_search` drops them unless the call sets
-  `include_scoped`. The code plane's lessons and the profile digest leave out every
+  memory stack, the procedures a pack or the stack matches, and `loom_search` serve a
+  scoped memory only on its line (`fact_scope.in_line`). Where a surface reads rows
+  itself the predicate is in the statement, before the limit: `in_line_sql` in
+  `list_by_namespace(line=)` (a pack's startup listing and another namespace's pins), in
+  `memory.for_file`'s reads of the caller's, their other and the taken-up namespaces, and
+  in the stack's pinned and recent reads. Over search hits it runs in Python
+  (`serve_line.drop_out_of_line`): a pack asks the search for five hits more
+  (`OUT_OF_LINE_SLACK`) and cuts its ranked hits back to `top_k`, so the hits it drops
+  do not leave the section short, and keeps the computed, derived and observation rows
+  the search serves on top of them (`context_block.is_tier0`); the search judges a pack's
+  taken-up hits on the pack's line before it cuts them to three
+  (`MemorySearchInput._serve_line`), so a hit off it gives its place to the next one;
+  `loom_search` drops them unless the call sets `include_scoped`. `procedure.match`,
+  called by a pack or the stack with their line (`ProcedureMatchInput._serve_line`),
+  leaves out a procedure off it, judged on the row read for its body. The code plane's
+  lessons and the profile digest leave out every
   scoped row (`SCOPED_SQL`). `in_line` and `in_line_sql` are twins checked on the same
   rows (`tests/unit/test_fact_scope.py`).
-- **Fail closed.** A search hit is judged on the tags its label is judged on: the head
-  read's, else the ones a search leg or the `include_tags` point read stamped
-  (`_row_tags`). The point read stamps a hit only from its own writer's row, or, for a hit
+- **Fail closed.** A search hit is judged, and its printed line labelled, on the head
+  read's tags, else the ones a search leg or the `include_tags` point read stamped
+  (`_row_tags`), never on its wire `tags`, which a failed point read leaves empty and a
+  leg's copy can hold after the head dropped them. The point read stamps a hit only from its own writer's row, or, for a hit
   that names no writer, when every live row of the key holds the same tags
   (`search_tag_filter.tags_of_hit`): one key is often live under several writers. A hit
   whose tags were not read is left out, never served for want of them, and the answer
@@ -2709,8 +2715,10 @@ person. Tags match as stored, case-sensitively.
   `include_scoped` serve every row with `fact_scope`, `fact_branch` and
   `fact_scope_label` (`served_label.scope_label`, computed where the line is known:
   `serve_line.mark_hits` on search hits, judged on the stored tags `fact_scope` came
-  from and naming another person's row by the writer its head read gave, `person_label`
-  on a person row, whose owner only the server can tell).
+  from, `person_label` on a person row, whose owner only the server can tell). Another
+  person's row is named by its recorded writer only when that writer's person tag is the
+  row's: a caller's revision records the reviser as `actor`, so a row a teammate revised
+  last reads `(applies to one person)`.
   The wire leaves the three fields out on a row that applies everywhere. A printed line
   carries one label: out of date wins; an undecided row's label names its scope inside
   it, `(undecided, this session only)`, so the legend still says to ask before acting on

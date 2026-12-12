@@ -18,7 +18,7 @@ from server.memory.api.models_common import MemoryType, _Identity, without_unsco
 from server.memory.api.models_crud import CodeLink
 from server.memory.domain.code_change import CodeState, compared
 from server.memory.domain.event_refs import EventFlag
-from server.memory.domain.fact_scope import FactScope
+from server.memory.domain.fact_scope import FactScope, ServeLine
 from server.memory.domain.memory_stage import MemoryStage, SaidBy
 from server.memory.domain.past_time import StartBasis
 from server.memory.domain.rerank_names import RerankName
@@ -513,6 +513,10 @@ class MemorySearchInput(BaseModel):
     # read spans sessions (context.pack under a read scope wider than own_session). The
     # exposure ledger and the query node name it; no leg filters on it.
     _reader_session_id: str | None = None
+    # Internal: the line of work context.pack serves (`serve_line.current_serve_line`). A
+    # taken-up hit off it gives its place to the next one before the cut to
+    # `TAKEN_UP_HITS`. None (every other search) answers every hit, labelled.
+    _serve_line: ServeLine | None = None
 
 
 # The hit fields that ride only under `include_usage`.

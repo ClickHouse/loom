@@ -288,13 +288,15 @@ work. `memory.search`, `memory.get` and `memory.list` serve it on any line, with
 `fact_scope` (`session`, `branch` or `person`), `fact_branch` on a branch memory, and
 `fact_scope_label`, the label a line prints: `(this session only)` on the request's own
 session line, `(applies to: session of 12 Dec)` for another session's, `(branch feat/x
-only)`, `(applies to you)` or `(applies to dana)`, its writer (`(applies to one person)`
-when a search could not read the writer). An undecided memory's line names both,
+only)`, `(applies to you)` or `(applies to dana)`, its writer when the writer is the
+person it applies to (`(applies to one person)` when a teammate revised it last, or a
+search could not read the writer). An undecided memory's line names both,
 `(undecided, this session only)`. `memory.list` takes `applies` (`session`, `branch` or
 `person`) to list one scope's memories.
 
 The automatic surfaces (the startup primer and `context.pack`, `memory.for_file`, the
-memory stack and `loom_search`) serve a scoped memory only on its line: the session
+memory stack, the procedures a pack or the stack matches, and `loom_search`) serve a
+scoped memory only on its line: the session
 lineage the request names with `X-Loom-Lineage`, the branch it names with
 `X-Loom-Branch` and `X-Loom-Repo`, and its session owner
 ([headers](../../reference/http-api.md#headers)). A request that names no line is served

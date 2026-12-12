@@ -271,6 +271,8 @@ async def test_key_ambiguous_409(store: MemoryStore) -> None:
         await _apply(namespace=NS, memory_key=KEY)
     assert (e.value.status_code, e.value.detail["code"]) == (409, "AMBIGUOUS_KEY")
     assert {c["agent"] for c in e.value.detail["candidates"]} == {"claude-code", "codex"}
+    # The message names this op's way out by id.
+    assert e.value.detail["message"].endswith(", or memory_id with one of the ids")
     # A named agent narrows it to one row.
     out = await _apply(namespace=NS, memory_key=KEY, agent="codex")
     assert out.applied and store.head(memory_key=KEY, agent="claude-code")["tags"] == SCOPED

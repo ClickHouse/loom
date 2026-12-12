@@ -72,7 +72,9 @@ async def _resolve(input: MemoryApplyEverywhereInput) -> MemoryRow | None:
             get_client(),
         )
         if len(rows) > 1:
-            raise ambiguous_key(input.memory_key, input.namespace, rows, by_id=False)
+            raise ambiguous_key(
+                input.memory_key, input.namespace, rows, other=", or memory_id with one of the ids"
+            )
         namespace = input.namespace if rows else None
         memory_id = str(rows[0]["memory_id"]) if rows else ""
     if namespace is None:
@@ -127,9 +129,10 @@ async def _undo_tags(head: MemoryRow) -> tuple[list[str], UndoRefusal]:
     return list(before.tags), ""
 
 
-def _written(
+def _answer(
     out: MemoryUpdateByIdOutput, head: MemoryRow, tags: list[str]
 ) -> MemoryApplyEverywhereOutput:
+    """The op's answer for the revision `out` that wrote `tags` over `head`."""
     if not out.updated:
         return MemoryApplyEverywhereOutput(applied=False, reason="not_found")
     before, branch_before = fact_scope.wire_of(head.tags)
@@ -194,4 +197,4 @@ async def handle_memory_apply_everywhere(
         head,
         op=_OP,
     )
-    return _written(out, head, tags)
+    return _answer(out, head, tags)
