@@ -526,8 +526,8 @@ the names whose definitions differ with their state, and records an allow.
 A case can have stages that a run makes only when asked. `run --stage NAME` adds one
 after the case's own stages, and the flag may be repeated: a name given twice runs
 once. `run --help` lists each case's opt-in stages under the case. The default case has
-`stewardship`, `skill` and `required-suite`, and the cases `two-source` and `dispute`
-have none.
+`stewardship`, `skill`, `required-suite` and `review-policy`, and the cases `two-source`
+and `dispute` have none.
 
 ```sh
 python sdk/python/examples/knowledge_factory.py run --stage stewardship \
@@ -870,6 +870,132 @@ proposal. In the dashboard the Regression suites page publishes a suite and sets
 required, and the Review queue's Proposals tab shows a proposal's suite checks and
 decides it. `knowledge.suites.submit_results` is an evaluation job's call and has no
 control.
+
+### Review policy
+
+`--stage review-policy` turns the
+[review rule](../features/memory/writing.md#the-review-rule) on for the team namespace
+and shows the server holding a service account's writes under it. The fixture's
+`stage-review-policy/notes.json` holds a note for the curator, a note for the reviewer
+and a second text for the definition. The keys `note/review-policy-curator` and
+`note/review-policy-reviewer` are written by no other stage.
+
+```sh
+python sdk/python/examples/knowledge_factory.py run --stage review-policy \
+  --result kf-result.json
+```
+
+The stage needs a deployment that requires sign-in: a server that does not answers the
+reviewer's set with 422 `VALIDATION_FAILED`, and the stage fails there. It runs after
+every other stage, whatever the order of the flags, because it leaves the policy on.
+
+1. The reviewer reads the team namespace with `namespace.get`. Its `review_policy` must
+   read `off`.
+2. The curator, a service account with `writer` on the namespace, sends
+   `namespace.register` with `review_policy: "independent"`. The answer must be 403
+   `AUTH_INSUFFICIENT`, and the reviewer's `namespace.get` still reads `off`.
+3. The reviewer, a person with `admin` on the namespace, sends the same
+   `namespace.register`. Its `namespace.get` then reads `independent`, with the run's
+   marker still in `tags`, which `cleanup` selects the namespace by.
+4. The curator writes its note with `memory.set` and no `proposed` field. The answer
+   must read `status: "proposed"`, and its `advisories` must hold a line whose code, the
+   text before the first colon, is `review_required`. The reporter reads the row as
+   `proposed`, and its search for the note's text does not return the key.
+5. The reviewer reads the hash of the pending text from `memory.proposals` and accepts
+   it with `memory.proposal_decide`. The reporter's search then returns the key.
+6. The curator sends `memory.set` over the published definition with the second text
+   and, as `if_match_sha256`, the hash its own `memory.get` served. The answer must be
+   409 `KEY_HOLDS_FACT`. The reviewer's `memory.get` serves the `content_sha256` and
+   the `version_text` it served before the write, and `memory.definitions.list` reads
+   the term as `governed`.
+7. The reviewer writes its note with `memory.set`. The answer must read
+   `status: "active"` with no `review_required` line, and the reporter's search returns
+   the key.
+
+A read that must show a write is repeated for up to 10 s. The stage prints one line:
+
+```text
+  review-policy: independent, 3 rules enforced
+```
+
+Its entry of `stages` holds:
+
+| Field         | Holds                                                                                                                                                                         |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `policy`      | The `review_policy` the reviewer's `namespace.get` read after the set, or `not_recorded` when the stage stopped before that read                                              |
+| `enforcement` | For each of the three rules the stage reached, in order: `rule`; `enforced_by`, which is `server`; `check`, the check that compared the answer; and `code`, the answer's code |
+
+```json
+"policy": "independent",
+"enforcement": [
+  { "rule": "Setting the review policy needs `admin` on the namespace", "enforced_by": "server", "check": "curator_policy_set_refused", "code": "403 AUTH_INSUFFICIENT" },
+  { "rule": "A service account's new team row waits for a person's review", "enforced_by": "server", "check": "curator_new_key_stored_as_proposal", "code": "review_required" },
+  { "rule": "A service account cannot write over a published team row", "enforced_by": "server", "check": "curator_write_over_the_definition_refused", "code": "409 KEY_HOLDS_FACT" }
+]
+```
+
+`code` is what the server answered in the run. A row whose check failed holds the answer
+that failed it, such as `200` for a write that was stored, and the printed line counts
+only the rows whose check passed.
+
+The stage fails on a namespace whose policy is already on, a curator's set that is
+admitted, a reviewer's set after which the namespace does not read `independent` or has
+lost the run's marker, a curator's note that is stored as a fact, that carries no
+`review_required` line or that a search serves before its acceptance, a curator's write
+over the definition that is stored, a definition whose hash moved, and a reviewer's
+note that is held. A curator's note that is stored as a fact ends the stage there: the
+write over the definition is not sent.
+
+The reviewer's set is sent once. A set that gets no usable answer is settled by
+`namespace.get`, and the stage fails when the read does not show `independent`. A
+server that names `review_policy` in `ignored_args` does not take the field: the stage
+reports `unavailable` and the run exits 4. A server in the middle of an upgrade answers
+the set with 503 `OVERLOADED` until every running build takes the field. The stage fails
+there: run it once the upgrade is over.
+
+The stage has one limit: no token of the example is a service account that holds
+`admin`, so it sends neither that account's set of the policy nor its `memory.promote`.
+The server refuses both ([the review rule](../features/memory/writing.md#the-review-rule)).
+
+The policy stays on after the stage: no later call of the run writes to the team
+namespace as a service account. `cleanup` is the one of the default case: it erases the
+namespace's rows, the two notes among them. The namespace's registry row outlives the
+cleanup and keeps the policy; its name is spent
+([what remains](knowledge-factory-workflow.md#clean-up-and-what-remains)).
+
+`tests/unit/test_sdk_example_knowledge_factory_stage_review_policy.py` runs the stage
+against a scripted server, and `tests/integration/test_sdk_example_knowledge_factory_stages.py`
+against a live one that requires sign-in, where it also compares the result with the
+fixture's `stage-review-policy/expected.json`, runs every opt-in stage in one run, and
+turns the policy on while a service account is writing.
+
+On each surface:
+
+| Operation                                                                                              | MCP                                               | SDK                                         | CLI                                 | Dashboard                                             |
+| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------- | ------------------------------------------- | ----------------------------------- | ----------------------------------------------------- |
+| `namespace.register` with `owner_email`, `kind`, `tags`, `description`, `review_policy`                | `loom_op`                                         | `agent.client.namespace.register(...)`      | `loom proposals review-policy`      | Memories, the namespace's Settings (`/memories`)      |
+| `namespace.get`                                                                                        | `loom_op`                                         | `agent.client.namespace.get(...)`           | `loom proposals review-policy`      | Memories, the namespace's Settings (`/memories`)      |
+| `memory.set` with `memory_key`, `value`, `memory_type`, `if_match_sha256`                              | `loom_op`                                         | `agent.client.memory.set(...)`              | `loom call memory.set`              | Memories (`/memories`)                                |
+| `memory.get` with `memory_key`                                                                         | `loom_op`                                         | `agent.client.memory.get(...)`              | `loom call memory.get`              | Memories (`/memories`)                                |
+| `memory.proposals`                                                                                     | `loom_op`                                         | `agent.client.memory.proposals(...)`        | `loom proposals list`               | Review queue, Proposals tab (`/admin/review_queue`)   |
+| `memory.proposal_decide` with `memory_keys`, `decision`, `approved_sha256`                             | `loom_op`                                         | `agent.client.memory.proposal_decide(...)`  | `loom proposals accept`             | Review queue, Proposals tab (`/admin/review_queue`)   |
+| `memory.definitions.list`                                                                              | `loom_op`                                         | `agent.client.memory.definitions_list(...)` | `loom call memory.definitions.list` | Review queue, Definitions tab (`/admin/review_queue`) |
+| `memory.search` with `query`, `namespace_scope`, `search_mode`, `rerank`, `bodies`, `retrieval_budget` | none: an agent searches memory with `loom_search` | `agent.client.memory.search(...)`           | `loom call memory.search`           | Memories (`/memories`)                                |
+
+The example makes these calls over HTTP with the Python SDK's `call_with_meta`. Over
+MCP every operation but the search is reached by name through `loom_op`, and the set of
+the policy still needs a person's token. From the command line
+`loom proposals review-policy` prints the stored policy, and with `independent` and
+`--apply` it sends the registration that sets it:
+
+```sh
+loom proposals review-policy --namespace <ns> independent --apply
+```
+
+In the dashboard the namespace's **Settings** set the policy under **Independent
+review**, the Review queue's Proposals tab lists the held write and accepts it, and a
+409 `KEY_HOLDS_FACT` is answered by a correction a person accepts
+([the review rule](../features/memory/writing.md#the-review-rule)).
 
 ## Related
 
