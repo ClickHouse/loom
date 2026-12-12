@@ -144,10 +144,21 @@ namespace before the host reboots, which proves that no process of the old conta
 is left:
 
 ```bash
-docker compose run --rm --no-deps --pid=host --user 0 --cap-add SYS_PTRACE \
-  --security-opt apparmor=unconfined --entrypoint loom \
-  loom participant retire --participant <participant_id>
+cat > retire-from-host.yaml <<'EOF'
+services:
+  loom:
+    pid: host
+    user: "0"
+    cap_add: [SYS_PTRACE]
+    security_opt: [apparmor=unconfined]
+EOF
+docker compose -f compose.yaml -f retire-from-host.yaml run --rm --no-deps \
+  --entrypoint loom loom participant retire --participant <participant_id>
 ```
+
+`docker compose run` has no `--pid` or `--security-opt` flag, so the override sets them
+for this one-off container only; the running `loom` service is not changed. Pass the same
+`-f` files the stack starts with, then `retire-from-host.yaml` last.
 
 After a reboot the command cannot verify the process and its row still blocks provider
 reconfiguration; see

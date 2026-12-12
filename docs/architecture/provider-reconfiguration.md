@@ -117,22 +117,23 @@ its frozen processes in that namespace, so it still blocks. The retired row keep
 census result (`pidns-census-v1`, the boot, the namespace and the number of processes read)
 in `exit_evidence`, next to its unchanged certificate.
 
-| The recorded context                                                                                                                      | Where the command can verify the process                                                                                                                                                                                                |
-| ----------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The PID namespace still exists: the container still runs, or a pod sandbox with `shareProcessNamespace` survived an app-container restart | from a process in that namespace, for example `docker compose exec loom loom participant retire --participant <id>`                                                                                                                     |
-| A Docker Compose container that was killed, removed or recreated, before the host reboots                                                 | from the host's initial PID namespace as root, for example `docker compose run --rm --no-deps --pid=host --user 0 --cap-add SYS_PTRACE --security-opt apparmor=unconfined --entrypoint loom loom participant retire --participant <id>` |
-| A process on a host, outside any container, before the host reboots                                                                       | on that host                                                                                                                                                                                                                            |
-| The host rebooted                                                                                                                         | nowhere: the kernel boot differs                                                                                                                                                                                                        |
+| The recorded context                                                                                                                      | Where the command can verify the process                                                                                             |
+| ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| The PID namespace still exists: the container still runs, or a pod sandbox with `shareProcessNamespace` survived an app-container restart | from a process in that namespace, for example `docker compose exec loom loom participant retire --participant <id>`                  |
+| A Docker Compose container that was killed, removed or recreated, before the host reboots                                                 | from the host's initial PID namespace as root, with the Compose override in [docs/operations/replicas.md](../operations/replicas.md) |
+| A process on a host, outside any container, before the host reboots                                                                       | on that host                                                                                                                         |
+| The host rebooted                                                                                                                         | nowhere: the kernel boot differs                                                                                                     |
 
 The census needs a root process that can read every process's `/proc/<pid>/ns/pid`. Compose
-hosts usually have no `loom` installed, so the command above runs the Loom image in the
-host's PID namespace: `--pid=host` shows it every process, `SYS_PTRACE` lets it read other
-users' namespace links, and `apparmor=unconfined` lifts Docker's default AppArmor profile,
-which denies reading the links of processes outside it (the flag does nothing where
-AppArmor is off). The command refuses when any process is unreadable, when `/proc` is
-mounted with `hidepid`, and when it does not run in the host's initial PID namespace, so a
-missing flag fails closed. It refuses the same way for a container whose PID namespace is
-still alive, such as a paused one.
+hosts usually have no `loom` installed, so the command runs the Loom image in the host's
+PID namespace. `docker compose run` takes no `--pid` or `--security-opt`, so a Compose
+override sets them for that one-off container: `pid: host` shows it every process,
+`SYS_PTRACE` lets it read other users' namespace links, and `apparmor=unconfined` lifts
+Docker's default AppArmor profile, which denies reading the links of processes outside it
+(the option does nothing where AppArmor is off). The command refuses when any process is
+unreadable, when `/proc` is mounted with `hidepid`, and when it does not run in the host's
+initial PID namespace, so a missing option fails closed. It refuses the same way for a
+container whose PID namespace is still alive, such as a paused one.
 
 Once the recorded context is lost, as when the host rebooted, the command refuses,
 because it cannot tell a dead process from a paused one, and the participant's row still

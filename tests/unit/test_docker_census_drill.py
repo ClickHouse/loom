@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import time
@@ -14,11 +15,12 @@ import yaml
 import scripts.gates.docker_census_drill as drill
 
 ROOT = Path(__file__).resolve().parents[2]
-COMPOSE = ["docker", "compose"]
+COMPOSE = ["docker", "compose", "-f", "compose.yaml"]
 CONTAINER = "a" * 64
 
 
-def _fake(monkeypatch: pytest.MonkeyPatch, *, paused_refusal: str) -> list[object]:
+def _fake(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, paused_refusal: str) -> list[object]:
+    monkeypatch.chdir(tmp_path)
     events: list[object] = []
     reads = iter(
         [
@@ -36,7 +38,10 @@ def _fake(monkeypatch: pytest.MonkeyPatch, *, paused_refusal: str) -> list[objec
         return next(reads)
 
     def subprocess_run(argv: list[str], **_kwargs: object) -> SimpleNamespace:
-        assert tuple(argv[-len(drill.RETIRE_FROM_HOST) - 1 : -1]) == drill.RETIRE_FROM_HOST
+        assert tuple(argv[-len(drill.RETIRE_COMMAND) - 1 : -1]) == drill.RETIRE_COMMAND
+        override = Path(argv[argv.index("run") - 1])
+        assert argv[argv.index("run") - 2] == "-f"
+        assert json.loads(override.read_text()) == drill.RETIRE_OVERRIDE
         paused = ("pause", "loom") in events and ("unpause", "loom") not in events
         events.append(("retire", argv[-1], "paused" if paused else "gone"))
         if paused:
@@ -51,9 +56,9 @@ def _fake(monkeypatch: pytest.MonkeyPatch, *, paused_refusal: str) -> list[objec
 
 
 def test_a_paused_run_blocks_and_a_replaced_one_is_retired_from_the_host(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    events = _fake(monkeypatch, paused_refusal=drill.REFUSAL)
+    events = _fake(monkeypatch, tmp_path, paused_refusal=drill.REFUSAL)
     captured = drill.paused_run_refuses(COMPOSE, CONTAINER)
     drill.replaced_run_retires(COMPOSE, CONTAINER, captured)
     assert events == [
@@ -72,9 +77,9 @@ def test_a_paused_run_blocks_and_a_replaced_one_is_retired_from_the_host(
 
 
 def test_a_paused_run_that_retires_for_another_reason_fails_and_unpauses(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    events = _fake(monkeypatch, paused_refusal="boom")
+    events = _fake(monkeypatch, tmp_path, paused_refusal="boom")
     with pytest.raises(AssertionError, match="paused container"):
         drill.paused_run_refuses(COMPOSE, CONTAINER)
     assert events[-1] == ("unpause", "loom")
@@ -82,9 +87,14 @@ def test_a_paused_run_that_retires_for_another_reason_fails_and_unpauses(
 
 def test_the_retirement_is_the_documented_command() -> None:
     replicas = (ROOT / "docs/operations/replicas.md").read_text()
-    assert " ".join(drill.RETIRE_FROM_HOST) + " <participant_id>" in re.sub(
-        r"\s*\\\n\s*", " ", replicas
-    )
+    (override,) = re.findall(r"cat > retire-from-host.yaml <<'EOF'\n(.*?)\nEOF\n", replicas, re.S)
+    assert yaml.safe_load(override) == drill.RETIRE_OVERRIDE
+    command = re.sub(r"\s*\\\n\s*", " ", replicas)
+    assert (
+        "docker compose -f compose.yaml -f retire-from-host.yaml run --rm --no-deps "
+        + " ".join(drill.RETIRE_COMMAND)
+        + " <participant_id>"
+    ) in command
 
 
 def test_the_drill_refuses_outside_its_guest(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -122,13 +132,28 @@ def test_the_guest_job_holds_no_credential_and_shares_nothing_with_the_runner() 
 
 def test_the_guest_waits_for_dockerd_before_loading_the_image() -> None:
     vm = (ROOT / "scripts/gates/docker_census_drill_vm.sh").read_text()
-    drill_sh = vm[vm.index('cat > "$work/data/drill.sh"') : vm.index("size=$((")]
+    drill_sh = vm[vm.index('cat >"$work/data/drill.sh"') : vm.index("size=$((")]
     assert drill_sh.index("until docker info") < drill_sh.index("docker load")
 
 
 def test_the_guest_log_is_printed_with_workflow_commands_off() -> None:
-    lines = (ROOT / "scripts/gates/docker_census_drill_vm.sh").read_text().splitlines()
-    printed = lines.index('tail -n 200 "$work/serial.log"')
-    assert lines[printed - 1] == 'echo "::stop-commands::$token"'
-    assert lines[printed + 1] == 'echo "::$token::"'
-    assert any(line.startswith("token=$(od ") and "/dev/urandom" in line for line in lines)
+    vm = (ROOT / "scripts/gates/docker_census_drill_vm.sh").read_text()
+    lines = vm.splitlines()
+    printed = lines.index('  tail -n 200 "$1"')
+    assert lines[printed - 1] == '  echo "::stop-commands::$token"'
+    assert lines[printed + 1] == '  echo "::$token::"'
+    assert lines[printed - 2] == "  token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \\n')"
+    # Every guest log reaches the job's output through show() alone.
+    assert vm.count("tail ") == 1 and vm.count('cat "$work/') == 0
+    assert 'show "$work/prepare.log"' in vm and 'show "$work/serial.log"' in vm
+
+
+def test_the_image_under_test_only_boots_without_a_network() -> None:
+    vm = (ROOT / "scripts/gates/docker_census_drill_vm.sh").read_text()
+    prepare = vm.index("boot prepare ")
+    drill_boot = vm.index("boot drill ")
+    # Nothing of the checkout or the image exists before the networked boot ends.
+    assert prepare < vm.index("git archive") < vm.index("docker save") < drill_boot
+    assert "-nic user" in vm[prepare : vm.index("\n", prepare)]
+    assert "-nic none" in vm[drill_boot : vm.index("\n", drill_boot)]
+    assert vm.count("-nic ") == 2 and "-netdev" not in vm

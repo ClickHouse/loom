@@ -36,23 +36,21 @@ from scripts.gates.docker_quickstart_smoke import (  # noqa: E402
     update_env,
 )
 
-# `loom participant retire` as docs/operations/replicas.md gives it. Docker's default
-# AppArmor profile denies reading the namespace links of processes outside it.
-RETIRE_FROM_HOST = (
-    "--pid=host",
-    "--user",
-    "0",
-    "--cap-add",
-    "SYS_PTRACE",
-    "--security-opt",
-    "apparmor=unconfined",
-    "--entrypoint",
-    "loom",
-    "loom",
-    "participant",
-    "retire",
-    "--participant",
-)
+# `loom participant retire` as docs/operations/replicas.md gives it: `docker compose run`
+# takes no `--pid` or `--security-opt`, so an override sets them for the one-off
+# container. Docker's default AppArmor profile denies reading the namespace links of
+# processes outside it.
+RETIRE_OVERRIDE = {
+    "services": {
+        "loom": {
+            "pid": "host",
+            "user": "0",
+            "cap_add": ["SYS_PTRACE"],
+            "security_opt": ["apparmor=unconfined"],
+        }
+    }
+}
+RETIRE_COMMAND = ("--entrypoint", "loom", "loom", "participant", "retire", "--participant")
 REFUSAL = "no verifiable exact physical-death proof"
 PASS = "PASS census drill"
 
@@ -74,8 +72,11 @@ def outside(compose: list[str], *args: str) -> list[dict[str, Any]]:
 
 
 def retire_from_host(compose: list[str], participant: str) -> tuple[int, str]:
+    override = Path(compose[-1]).with_name("retire-from-host.json")
+    override.write_text(json.dumps(RETIRE_OVERRIDE))
+    argv = [*compose, "-f", str(override), "run", "--rm", "--no-deps", "-T"]
     result = subprocess.run(
-        [*compose, "run", "--rm", "--no-deps", "-T", *RETIRE_FROM_HOST, participant],
+        [*argv, *RETIRE_COMMAND, participant],
         capture_output=True,
         text=True,
         timeout=120,

@@ -1081,9 +1081,9 @@ def _participant_problems(state: HealthState) -> list[Problem]:
             "Run `loom participant retire --participant <id>` from the participant's "
             "recorded host name, kernel boot and PID namespace, such as the container that "
             "still runs; once that container was removed or replaced, run it as root from "
-            "the host's PID namespace (`docker compose run --pid=host`) before the host "
-            "reboots. After a reboot the command cannot verify the process and the "
-            "participant still blocks reconfiguration "
+            "the host's PID namespace (the Compose override in docs/operations/replicas.md) "
+            "before the host reboots. After a reboot the command cannot verify the process "
+            "and the participant still blocks reconfiguration "
             "('Where a stopped participant can be retired' in "
             "docs/architecture/provider-reconfiguration.md). Expiry or a deleted pod object "
             "does not prove death.",

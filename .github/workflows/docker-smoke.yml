@@ -304,12 +304,12 @@ jobs:
     # container run as root in the Docker host's PID namespace, with CAP_SYS_PTRACE
     # and no AppArmor profile. On a runner that container could read the job's
     # processes and their Actions credentials, so the drill runs in a disposable
-    # KVM guest that gets this checkout and the built image on a disk and nothing
-    # else; the runner reads only its serial console.
+    # KVM guest with no network device, which gets this checkout and the built image
+    # on a disk and nothing else; the runner reads only its serial console.
     name: Host-census retirement in a disposable guest
     needs: clickhouse
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -341,5 +341,5 @@ jobs:
         env:
           CLICKHOUSE_IMAGE: ${{ needs.clickhouse.outputs.image }}
         run: |
-          scripts/gates/docker_census_drill_vm.sh loom:census-drill "$CLICKHOUSE_IMAGE" \
+          bash scripts/gates/docker_census_drill_vm.sh loom:census-drill "$CLICKHOUSE_IMAGE" \
             "$RUNNER_TEMP/census-drill"
