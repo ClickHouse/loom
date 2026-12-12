@@ -2843,27 +2843,40 @@ export interface ConversationSearchInput {
   org: string;
   namespace: string;
   agent: string;
-  query: string;
+  query?: string;
+  phrase?: string | null;
+  search_mode?: "hybrid" | "semantic" | "lexical";
+  order?: "relevance" | "recent" | null;
+  since?: string | null;
+  until?: string | null;
+  mine?: boolean;
   thread_id?: string | null;
   run_id?: string | null;
   role?: "user" | "assistant" | "system" | "tool" | null;
   user_id?: string | null;
   top_k?: number;
   namespace_scope?: "this" | "all_mine";
+  lexical_weight?: number;
 }
 
 export interface ConversationHit {
+  ref: string;
   thread_id: string;
-  msg_id: string;
-  role: "user" | "assistant" | "system" | "tool";
-  content_excerpt: string;
+  msg_id?: string;
+  said: "user" | "assistant";
   ts: string; // date-time
+  title?: string;
+  by?: string;
+  content_excerpt: string;
   namespace?: string;
+  source?: "conversation" | "evidence";
+  match: "lexical" | "semantic" | "both";
 }
 
 export interface ConversationSearchOutput {
   hits: ConversationHit[];
   namespaces_skipped?: string[];
+  lexical_truncated?: boolean;
 }
 
 export interface ConversationSearchSavedMessagesInput {

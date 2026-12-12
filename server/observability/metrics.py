@@ -52,6 +52,7 @@ _search_judge_verdict: Any = None
 _search_abstain: Any = None
 _search_plane_hits: Any = None
 _search_assist: Any = None
+_search_session_truncated: Any = None
 _memory_writes: Any = None
 _paid_errors: Any = None
 _meter_lost: Any = None
@@ -150,7 +151,7 @@ def _init_search_instruments(meter: Any) -> None:
     """The retrieval-quality instruments."""
     global _search_results, _search_top_similarity, _search_confidence
     global _search_judged_relevance, _search_judge_verdict, _search_abstain
-    global _search_plane_hits, _search_assist
+    global _search_plane_hits, _search_assist, _search_session_truncated
     # --- Retrieval quality -------------------------------------------
     # The core question: did the search find anything, and did it know
     # how sure it was?
@@ -211,6 +212,13 @@ def _init_search_instruments(meter: Any) -> None:
     _search_assist = meter.create_counter(
         name="loom.search.assist",
         description="Optional retrieval assists engaged, by kind",
+        unit="1",
+    )
+    # A session search whose words matched more turns than it scores: only the newest
+    # months were ranked. A rising count says the cap is too low for the corpus.
+    _search_session_truncated = meter.create_counter(
+        name="loom.search.session_truncated",
+        description="Session searches that scored only the newest months, by source",
         unit="1",
     )
 
@@ -982,6 +990,16 @@ def record_graph_support_reread(*, op: str) -> None:
 
 
 @public_only
+def record_session_truncated(*, source: str) -> None:
+    """Count one session search whose words leg scored only the newest months."""
+    if _search_session_truncated is None:
+        return
+    try:
+        _search_session_truncated.add(1, attributes={"source": _short_label(source)})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def record_enumeration_shaped() -> None:
     """Count one enumeration-shaped memory.search query."""
     if _enumeration_shaped is None:

@@ -1974,12 +1974,10 @@ rewritten:
   an identifier or a session date, the raw turns `memory.ask`'s literal completion,
   deep-evidence pass and when-evidence pass add to its prompt (literal completion still
   counts such a turn as a statement), the neighbours `memory.get` stitches around a `chunk:`
-  key, `conversation.search`'s hits (the vector ranking, checked on the text the vector
-  was built from, and the substring fallback the search takes when the embedder is down),
-  and `conversation.search_saved_messages`'s hits (its vector leg and its BM25 keyword leg
-  over the whole text). The `memory.ask` lookups, `conversation.search` and the saved
-  keyword leg ask for two spare rows, so up to two held-back passages do not leave a page
-  short; the chunk leg already over-fetches. The summary leg asks for none, since a spare
+  key, and the hits of `conversation.search` and `conversation.search_saved_messages`
+  (both rankings, each turn checked whole before its excerpt is cut). The `memory.ask`
+  lookups and the session search ask for two spare rows, so up to two held-back passages
+  do not leave a page short; the chunk leg already over-fetches. The summary leg asks for none, since a spare
   row costs a granule of vectors on every search: a held-back digest leaves it one hit
   short.
 - Listed without the text: `conversation.list_saved_messages` shows an empty

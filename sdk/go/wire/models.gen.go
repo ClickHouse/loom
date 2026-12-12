@@ -3652,12 +3652,17 @@ type ConversationGetOutput struct {
 
 // ConversationHit is a model used by Loom operations.
 type ConversationHit struct {
+	Ref            string  `json:"ref"`
 	ThreadID       string  `json:"thread_id"`
-	MsgID          string  `json:"msg_id"`
-	Role           string  `json:"role"`
-	ContentExcerpt string  `json:"content_excerpt"`
+	MsgID          *string `json:"msg_id,omitempty"`
+	Said           string  `json:"said"`
 	Ts             string  `json:"ts"`
+	Title          *string `json:"title,omitempty"`
+	By             *string `json:"by,omitempty"`
+	ContentExcerpt string  `json:"content_excerpt"`
 	Namespace      *string `json:"namespace,omitempty"`
+	Source         *string `json:"source,omitempty"`
+	Match          string  `json:"match"`
 }
 
 // ConversationImportInput is the request to conversation.import.
@@ -3773,13 +3778,20 @@ type ConversationSearchInput struct {
 	Org            string           `json:"org"`
 	Namespace      string           `json:"namespace"`
 	Agent          string           `json:"agent"`
-	Query          string           `json:"query"`
+	Query          *string          `json:"query,omitempty"`
+	Phrase         Optional[string] `json:"phrase,omitempty"`
+	SearchMode     *string          `json:"search_mode,omitempty"`
+	Order          Optional[string] `json:"order,omitempty"`
+	Since          Optional[string] `json:"since,omitempty"`
+	Until          Optional[string] `json:"until,omitempty"`
+	Mine           *bool            `json:"mine,omitempty"`
 	ThreadID       Optional[string] `json:"thread_id,omitempty"`
 	RunID          Optional[string] `json:"run_id,omitempty"`
 	Role           Optional[string] `json:"role,omitempty"`
 	UserID         Optional[string] `json:"user_id,omitempty"`
 	TopK           *int64           `json:"top_k,omitempty"`
 	NamespaceScope *string          `json:"namespace_scope,omitempty"`
+	LexicalWeight  *float64         `json:"lexical_weight,omitempty"`
 }
 
 // ConversationSearchOutput is the response from conversation.search.
@@ -3790,6 +3802,7 @@ type ConversationSearchOutput struct {
 	Degraded          *[]string          `json:"degraded,omitempty"`
 	Hits              []ConversationHit  `json:"hits"`
 	NamespacesSkipped *[]string          `json:"namespaces_skipped,omitempty"`
+	LexicalTruncated  *bool              `json:"lexical_truncated,omitempty"`
 }
 
 // ConversationSearchSavedMessagesInput is the request to conversation.search_saved_messages.

@@ -3057,12 +3057,16 @@ settings:
   # however far. Stricter than memory recall: chat excerpts are noisy. [live]
   # conversation_search_min_similarity: 0.3
 
-  # Characters of a turn a conversation search hit or a saved-message listing shows; it
-  # changes no stored row. At most 2048, the most an embedding row stores
-  # (EMBEDDED_EXCERPT_CHARS), so the vector path can always fill it. A saved-message
-  # listing reads this many characters and a fixed margin past them, and checks them all
-  # for a high shape before it cuts the excerpt. [live]
-  # conversation_search_excerpt_chars: 240
+  # Characters of a turn a conversation search hit or a saved-message listing shows,
+  # centred on the first match in a search hit; it changes no stored row. A
+  # saved-message listing reads this many characters and a fixed margin past them, and
+  # checks them all for a high shape before it cuts the excerpt. [live]
+  # conversation_search_excerpt_chars: 200
+
+  # The most turns one words ranking of conversation.search scores. When the word
+  # statistics count more matches, the newest months are scored and the answer sets
+  # `lexical_truncated`. [live]
+  # conversation_search_max_candidates: 50000
 
   # LLM-title untitled threads in namespaces with conversation_logging_enabled (the
   # Record conversations switch on the dashboard's Conversations page is the
