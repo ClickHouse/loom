@@ -26,7 +26,7 @@ otherwise dropped before the row.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Final, Literal, NamedTuple, TypeGuard, get_args
@@ -295,3 +295,17 @@ def source_class_for(
     if default not in SOURCE_CLASSES:
         raise ValueError(f"bad default source_class {default!r}")
     return default
+
+
+REPO_TAG_PREFIX = "repo:"
+
+
+def repo_from_tags(tags: Iterable[str]) -> str:
+    """The repository id the first `repo:<id>` tag of a capture names (the plugin tags every
+    capture from a checkout with one), '' when none does: what a kept turn's `metadata.repo`
+    holds, so session search can keep to one repository."""
+    for tag in tags:
+        text = str(tag).strip()
+        if text.startswith(REPO_TAG_PREFIX) and len(text) > len(REPO_TAG_PREFIX):
+            return text[len(REPO_TAG_PREFIX) :]
+    return ""

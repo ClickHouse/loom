@@ -1379,7 +1379,7 @@ The extraction also writes its inputs:
 
 | Table                                   | Holds                                                                    |
 | --------------------------------------- | ------------------------------------------------------------------------ |
-| `memory_evidence`                       | The turns it read (`memory/app/evidence.py`; read by `memory.recall`).   |
+| `memory_evidence`                       | The turns it read (`memory/app/evidence.py`; read by session search).    |
 | `memory_chunks`, `memory_chunk_sources` | Verbatim chunks and their lineage.                                       |
 | `memory_belief_sources`                 | Evidence links.                                                          |
 | `session_summaries`                     | A session digest.                                                        |
@@ -1556,6 +1556,23 @@ ranking](../concepts/retrieval-and-ranking.md).
 **Why the priors are capped.** Real embedders produce a narrow cosine band. A confidence
 term plus a tag boost can exceed the gap between a good and a mediocre match.
 `LOOM_MEMORY_PRIOR_CAP` bounds the group, so a prior only reorders near-ties.
+
+### Raw turns beside memories
+
+A memory is a belief; the turns it was drawn from stay as evidence. Session search
+(`server/knowledge/app/session_search.py`) reads them beside the recorded conversations:
+the evidence rows of `memory.set_from_messages` are its second source, ranked by BM25 on
+the same word statistics, so a namespace with recording off still answers "what did we say
+about X". `memory.recall` pages that source alone (`server/knowledge/app/evidence_recall.py`),
+and `context.pack`'s `conversations` section shows its turns under a header that ranks
+them below a memory: a quote, not a current fact. Each source keys a turn its own way: a
+recorded turn by its `msg_id` and text hash, an evidence turn by who said it and its
+`content_sha256`, since each extraction window writes its turns again under new ids. The
+statements collapse those copies with `LIMIT 1 BY` and number a session's turns by the
+first copy written, so a later window never renumbers a ref. No statement reads the
+evidence with `FINAL`: an evidence row is written once and never revised.
+[Conversations and sessions](../features/conversations-and-sessions.md#searching-past-sessions)
+has what a caller sees.
 
 ## Background passes
 

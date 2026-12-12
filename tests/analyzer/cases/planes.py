@@ -17,6 +17,7 @@ import math
 import sys
 import types
 import typing
+from dataclasses import replace
 from typing import Any
 
 from server.core.naming import not_reserved_sql
@@ -540,8 +541,9 @@ def _memory_ops_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 async def _session_search(ch: RecordingCH, reach: Any, scope: Any, f: bool) -> None:
-    """Session search's statements: the word statistics, the words ranking scored and
-    unscored, the partition count, the turn numbers and the titles."""
+    """Session search's statements: the word statistics, each source's words ranking scored
+    and unscored and its partition count, the sessions with recordings, each source's turn
+    numbers and the titles."""
     from server.knowledge.app import bm25 as kb
     from server.knowledge.store import session_lexical as L
 
@@ -550,7 +552,7 @@ async def _session_search(ch: RecordingCH, reach: Any, scope: Any, f: bool) -> N
         ch,
         org=ORG,
         namespaces=[NS],
-        corpora=("conversation",),
+        corpora=("conversation", "evidence"),
         floor_months={NS: 202606} if f else {},
         tokens=["deploy", "window"],
     )
@@ -570,16 +572,26 @@ async def _session_search(ch: RecordingCH, reach: Any, scope: Any, f: bool) -> N
         role="user" if f else None,
         run_id="r1" if f else None,
         user_id="u1" if f else None,
+        exclude_thread="now" if f else None,
+        repo="2b36" if f else None,
         saved_only=f,
         scope=scope,
         partition_floor="202606" if f else "",
         named_session=True,
     )
     scoring = L.Scoring(tokens=["deploy", "window"], idfs=[1.2, 0.7], avgdl=12.0)
-    await L.rank_conversations(turns, scoring, window=22, order="relevance", ch=ch)
+    counted = ["deploy"]
+    await L.rank_conversations(turns, scoring, window=22, order="relevance", counted=counted, ch=ch)
     await L.rank_conversations(turns, None, window=22, order="recent", ch=ch)
     await L.candidate_partitions(turns, ch=ch)
+    # Saved messages are conversations only.
+    kept = replace(turns, saved_only=False)
+    await L.rank_evidence(kept, scoring, window=22, order="relevance", counted=counted, ch=ch)
+    await L.rank_evidence(kept, None, window=22, order="recent", ch=ch)
+    await L.candidate_partitions(kept, table=L.EVIDENCE, ch=ch)
+    await L.sessions_with_conversations(ORG, [(NS, "s1"), (NS, "t1")], ch=ch)
     await L.conversation_turn_numbers(ORG, [(NS, "t1", "m1"), (NS, "t2", "m1")], ch=ch)
+    await L.evidence_turn_numbers(ORG, [(NS, "s1", "user", "ab")], ch=ch)
     await L.thread_titles(ORG, [(NS, "t1")], ch=ch)
 
 

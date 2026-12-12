@@ -90,7 +90,7 @@ module ClickHouse
         "consolidations.list" => OpSpec.new("consolidations.list", "consolidations", "list", true, true, "viewer", "experimental", %w[org namespace agent user_id session_id run_id limit].freeze, %w[org namespace].freeze),
         "context.fetch" => OpSpec.new("context.fetch", "context", "fetch", true, true, "viewer", "experimental", %w[org namespace agent user_id session_id run_id blob_key offset limit pattern context_lines].freeze, %w[org namespace agent blob_key].freeze),
         "context.offload" => OpSpec.new("context.offload", "context", "offload", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id content blob_key content_type summary ttl_seconds].freeze, %w[org namespace agent content].freeze),
-        "context.pack" => OpSpec.new("context.pack", "context", "pack", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id query situation procedure_explore_rate token_budget top_k exclude_keys read_scope namespace_scope mode include_knowledge include_conversations include_runs runs_limit include_chunks section_token_budgets block_order session_block only_sections include_decisions reviewed_only deadline_ms].freeze, %w[org namespace agent].freeze),
+        "context.pack" => OpSpec.new("context.pack", "context", "pack", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id query situation procedure_explore_rate token_budget top_k exclude_keys read_scope namespace_scope mode include_knowledge include_conversations history_cue include_runs runs_limit include_chunks section_token_budgets block_order session_block only_sections include_decisions reviewed_only deadline_ms].freeze, %w[org namespace agent].freeze),
         "conversation.append" => OpSpec.new("conversation.append", "conversation", "append", true, false, "writer", "stable", %w[org namespace agent thread_id msg_id role content reasoning user_id run_id metadata tokens].freeze, %w[org namespace agent thread_id role content].freeze),
         "conversation.compact" => OpSpec.new("conversation.compact", "conversation", "compact", true, false, "writer", "experimental", %w[org namespace agent thread_id keep_recent min_to_compact].freeze, %w[org namespace agent thread_id].freeze),
         "conversation.create" => OpSpec.new("conversation.create", "conversation", "create", true, false, "writer", "experimental", %w[org namespace agent thread_id title metadata run_id user_id].freeze, %w[org namespace agent thread_id].freeze),
@@ -101,7 +101,7 @@ module ClickHouse
         "conversation.list_saved_messages" => OpSpec.new("conversation.list_saved_messages", "conversation", "list_saved_messages", true, true, "viewer", "experimental", %w[org namespace agent user_id conversation_id limit cursor fields].freeze, %w[org namespace agent user_id].freeze),
         "conversation.save_message" => OpSpec.new("conversation.save_message", "conversation", "save_message", true, false, "writer", "experimental", %w[org namespace agent conversation_id message_id role content user_id].freeze, %w[org namespace agent conversation_id message_id role content user_id].freeze),
         "conversation.saved_status" => OpSpec.new("conversation.saved_status", "conversation", "saved_status", true, true, "viewer", "experimental", %w[org namespace agent user_id conversation_id message_ids].freeze, %w[org namespace agent user_id conversation_id message_ids].freeze),
-        "conversation.search" => OpSpec.new("conversation.search", "conversation", "search", true, true, "viewer", "experimental", %w[org namespace agent query phrase search_mode order since until mine thread_id run_id role user_id top_k namespace_scope lexical_weight].freeze, %w[org namespace agent].freeze),
+        "conversation.search" => OpSpec.new("conversation.search", "conversation", "search", true, true, "viewer", "experimental", %w[org namespace agent query phrase search_mode order since until repo mine thread_id run_id role user_id top_k namespace_scope lexical_weight].freeze, %w[org namespace agent].freeze),
         "conversation.search_saved_messages" => OpSpec.new("conversation.search_saved_messages", "conversation", "search_saved_messages", true, true, "viewer", "experimental", %w[org namespace agent user_id query conversation_id role top_k search_mode lexical_weight].freeze, %w[org namespace agent user_id query].freeze),
         "conversation.set_logging" => OpSpec.new("conversation.set_logging", "conversation", "set_logging", true, false, "writer", "experimental", %w[org namespace enabled].freeze, %w[org namespace enabled].freeze),
         "conversation.threads" => OpSpec.new("conversation.threads", "conversation", "threads", true, true, "viewer", "stable", %w[org namespace agent window_days limit offset fields].freeze, %w[org namespace].freeze),
@@ -1119,7 +1119,7 @@ module ClickHouse
         end
 
         # `conversation.search` (viewer, read-only, experimental).
-        # Find recorded user and assistant turns by words, phrase or meaning.
+        # Find past-session user and assistant turns by words, phrase or meaning.
         # Required: org, namespace, agent.
         def search(body = nil, request_options: nil, **fields)
           call_op("conversation.search", body, fields, request_options)

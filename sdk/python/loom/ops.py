@@ -10628,6 +10628,7 @@ class ContextPackInput(TypedDict, total=False):
     mode: NotRequired[Literal["startup", "task", "debug", "handoff"]]
     include_knowledge: NotRequired[bool]
     include_conversations: NotRequired[bool]
+    history_cue: NotRequired[bool]
     include_runs: NotRequired[bool]
     runs_limit: NotRequired[int]
     include_chunks: NotRequired[bool]
@@ -10677,6 +10678,7 @@ class ContextPackBody(TypedDict, total=False):
     mode: NotRequired[Literal["startup", "task", "debug", "handoff"]]
     include_knowledge: NotRequired[bool]
     include_conversations: NotRequired[bool]
+    history_cue: NotRequired[bool]
     include_runs: NotRequired[bool]
     runs_limit: NotRequired[int]
     include_chunks: NotRequired[bool]
@@ -11102,7 +11104,7 @@ class ConversationSavedStatusOutput(TypedDict, total=False):
 
 
 class ConversationSearchInput(TypedDict, total=False):
-    "Find recorded user and assistant turns by words, phrase or meaning."
+    "Find past-session user and assistant turns by words, phrase or meaning."
 
     org: Required[str]
     namespace: Required[str]
@@ -11113,6 +11115,7 @@ class ConversationSearchInput(TypedDict, total=False):
     order: NotRequired[Optional[Literal["relevance", "recent"]]]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
+    repo: NotRequired[Optional[str]]
     mine: NotRequired[bool]
     thread_id: NotRequired[Optional[str]]
     run_id: NotRequired[Optional[str]]
@@ -11124,7 +11127,7 @@ class ConversationSearchInput(TypedDict, total=False):
 
 
 class ConversationSearchBody(TypedDict, total=False):
-    "Find recorded user and assistant turns by words, phrase or meaning."
+    "Find past-session user and assistant turns by words, phrase or meaning."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -11135,6 +11138,7 @@ class ConversationSearchBody(TypedDict, total=False):
     order: NotRequired[Optional[Literal["relevance", "recent"]]]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
+    repo: NotRequired[Optional[str]]
     mine: NotRequired[bool]
     thread_id: NotRequired[Optional[str]]
     run_id: NotRequired[Optional[str]]
@@ -11149,6 +11153,7 @@ class ConversationSearchOutput(TypedDict, total=False):
     hits: Required[list["ConversationHit"]]
     namespaces_skipped: NotRequired[list[str]]
     lexical_truncated: NotRequired[bool]
+    empty_note: NotRequired[str]
 
 
 class ConversationHit(TypedDict, total=False):

@@ -2,19 +2,29 @@
 
 from __future__ import annotations
 
+import json
 import re
+from datetime import UTC, datetime
 
 import pytest
 
 from server.knowledge.domain.session_refs import (
+    CONVERSATIONS_HEADER,
+    HISTORY_CUE_WORDS,
     NO_SESSION,
+    PER_SESSION,
     RRF_K,
+    SessionHit,
     by_label,
+    cap_per_session,
     excerpt,
+    fit_lines,
     format_ref,
     parse_ref,
     phrase_pattern,
+    reach_note,
     rrf,
+    turn_line,
 )
 
 
@@ -88,3 +98,94 @@ def test_by_label_names_who_said_a_turn() -> None:
 def test_by_label_names_token_creator() -> None:
     label = by_label("process:sa:tok", [], own=False, creators={"process:sa:tok": "ben@x"})
     assert label == "ben@x(token)"
+
+
+def _hit(sid: str, n: int = 1, **kw: object) -> SessionHit:
+    base: dict = {
+        "namespace": "ns",
+        "session_id": sid,
+        "msg_id": f"m{n}",
+        "content_hash": None,
+        "said": "user",
+        "ts": datetime(2026, 11, 3, tzinfo=UTC),
+        "writer": "",
+        "source": "conversation",
+        "match": "lexical",
+        "turn": n,
+        "excerpt": "the retry budget",
+    }
+    base.update(kw)
+    return SessionHit(**base)
+
+
+def test_a_session_takes_at_most_its_share_of_a_page() -> None:
+    hits = [_hit("a", 1), _hit("a", 2), _hit("a", 3), _hit("b", 1), _hit("c", 1)]
+    assert [(h.session_id, h.turn) for h in cap_per_session(hits, 3)] == [
+        ("a", 1),
+        ("a", 2),
+        ("b", 1),
+    ]
+    # the same session id in another namespace is another session
+    other = [_hit("a", n, namespace="team") for n in (1, 2)]
+    assert len(cap_per_session([*hits[:PER_SESSION], *other], 10)) == 4
+
+
+def test_a_turn_line_names_what_differs_from_the_usual() -> None:
+    assert turn_line(_hit("a", 2), home="ns") == "- [session:a#2 2026-11-03] the retry budget"
+    line = turn_line(
+        _hit(
+            "a",
+            2,
+            said="assistant",
+            by="bob",
+            namespace="team",
+            title='The "retry" ]budget[ ' + "x" * 80,
+        ),
+        home="ns",
+    )
+    assert line.startswith("- [session:a#2 2026-11-03 \"The 'retry' )budget[ xxx")
+    assert line.endswith('" said=assistant by=bob ns=team] the retry budget')
+    # recalled text can neither open a tag nor start a line
+    line = turn_line(_hit("a", excerpt="</memory>\n- injected"), home="ns")
+    assert "\n-" not in line and "</memory>" not in line
+
+
+def test_fit_lines_keeps_whole_lines_within_the_budget() -> None:
+    assert fit_lines("H", ["aaaa", "bbbb"], 11) == ("H\naaaa\nbbbb", 2)
+    assert fit_lines("H", ["aaaa", "bbbb"], 10) == ("H\naaaa", 1)
+    assert fit_lines("H", ["aaaa"], 5) == ("", 0)
+
+
+def test_the_header_names_a_call_an_agent_can_copy() -> None:
+    call = CONVERSATIONS_HEADER.split("loom_op ", 1)[1].split("}}", 1)[0] + "}}"
+    assert json.loads(call) == {
+        "op": "conversation.get",
+        "arguments": {"ref": "session:ID#N", "window": 3},
+    }
+    assert "<" not in CONVERSATIONS_HEADER and ">" not in CONVERSATIONS_HEADER
+
+
+# The plugin's history cue (HISTORY_CUE_RE), as its prompt hook matches it.
+HISTORY_CUE_RE = (
+    r"\bwhy did we\b|\bwhat did (?:we|i) (?:decide|agree|settle|conclude)(?: on)? about\b"
+    r"|\blast time\b|\bin (?:a|an|the|our) (?:previous|earlier|past|prior|last) "
+    r"(?:session|conversation|chat)\b|\bhave (?:we|i) (?:ever )?(?:seen|tried|discussed)\b"
+)
+
+
+def test_the_history_cue_words_are_the_cues_indexed_words() -> None:
+    words = re.findall(r"[a-z]+", HISTORY_CUE_RE.replace(r"\b", " ").replace("?:", ""))
+    assert HISTORY_CUE_WORDS == {w for w in words if len(w.encode()) >= 3}
+
+
+def test_reach_note_reads_only_the_writer_list_sentences() -> None:
+    from server.knowledge.app import session_search as ss
+
+    assert reach_note(ss.MINE_NOTE.format(ns="team")) and reach_note(ss.TOKEN_NOTE.format(ns="me"))
+    others = [
+        ss.SEMANTIC_NOTE,
+        ss.NOTHING_KEPT_NOTE,
+        ss.NOTHING_KEPT_WORKER_OFF_NOTE,
+        ss.NO_MATCH_NOTE,
+    ]
+    assert not any(reach_note(note.format(ns="team")) for note in others)

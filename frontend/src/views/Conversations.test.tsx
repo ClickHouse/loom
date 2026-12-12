@@ -5,6 +5,7 @@ import type { ConversationHit, ConversationThreadDetail, ConversationThreadSumma
 import { useStore } from "../lib/state";
 import { Conversations } from "./Conversations";
 import { ConfirmViewport } from "../components/ConfirmDialog";
+import { ToastViewport } from "../components/Toast";
 import { must } from "../test/must";
 
 // Conversations stays mounted while threads open and close and while the namespace
@@ -344,7 +345,8 @@ describe("Conversations: answers follow the current thread and namespace", () =>
     getNamespace.mockResolvedValue({ conversation_logging_enabled: logging });
     listMemories.mockResolvedValue(noMemories);
     render(<Conversations />);
-    expect(await screen.findByRole("heading", { name: "No conversations yet in this namespace" })).toBeInTheDocument();
+    const title = logging ? "No conversations yet in this namespace" : "No recorded conversations";
+    expect(await screen.findByRole("heading", { name: title })).toBeInTheDocument();
   };
 
   it("draws no empty state while the recording read is out", async () => {
@@ -419,9 +421,13 @@ describe("Conversations: answers follow the current thread and namespace", () =>
     }
   });
 
-  it("with recording off, points whoever may set it at the switch, and offers no connect", async () => {
+  it("with recording off, says kept turns are searchable, points whoever may set it at the switch, and offers no connect", async () => {
     await emptyWith(false);
-    expect(await screen.findByText(/It is off here: turn on Record conversations above/)).toBeInTheDocument();
+    expect(
+      await screen.findByText(
+        "Turns kept for memories can still be searched above. To keep every turn, turn on Record conversations.",
+      ),
+    ).toBeInTheDocument();
     expect(screen.getByRole("switch", { name: "Record conversations" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Connect an agent" })).toBeNull();
   });
@@ -449,9 +455,7 @@ describe("Conversations: answers follow the current thread and namespace", () =>
     });
     try {
       await emptyWith(false);
-      expect(
-        await screen.findByText(/It is off here; an admin of this namespace can turn it on\./),
-      ).toBeInTheDocument();
+      expect(await screen.findByText("Turns kept for memories can still be searched above.")).toBeInTheDocument();
       // The switch stays in view, off-limits, and its info button says what setting it needs.
       const sw = screen.getByRole("switch", { name: "Record conversations" });
       expect(sw).toBeDisabled();
@@ -474,7 +478,12 @@ describe("Conversations: answers follow the current thread and namespace", () =>
       getNamespace.mockResolvedValue({ conversation_logging_enabled: false, own: true });
       setConversationLogging.mockResolvedValue({});
       listMemories.mockResolvedValue(noMemories);
-      render(<Conversations />);
+      render(
+        <>
+          <Conversations />
+          <ToastViewport />
+        </>,
+      );
       const sw = await screen.findByRole("switch", { name: "Record conversations" });
       expect(sw).toBeEnabled();
       expect(sw).not.toHaveAccessibleDescription();
@@ -484,7 +493,7 @@ describe("Conversations: answers follow the current thread and namespace", () =>
       await user.hover(about);
       await waitFor(() =>
         expect(about).toHaveAccessibleDescription(
-          "When off, new conversation turns are not stored for this namespace.",
+          "Off: Loom keeps only the prompts and replies it learns memories from, searchable by words. On: every turn, with titles, searchable by meaning.",
         ),
       );
       await user.unhover(about);
@@ -496,6 +505,8 @@ describe("Conversations: answers follow the current thread and namespace", () =>
       fireEvent.click(sw);
       await waitFor(() => expect(setConversationLogging).toHaveBeenCalledTimes(2));
       expect(setConversationLogging.mock.calls[1][1]).toBe(false);
+      // Off still keeps the turns Loom learns memories from, and the toast says so.
+      expect(await screen.findByText("Recording off: new turns are kept only for memories")).toBeInTheDocument();
     } finally {
       roleHere.role = "admin";
     }
@@ -540,7 +551,7 @@ describe("Conversations: answers follow the current thread and namespace", () =>
     await user.hover(about);
     await waitFor(() =>
       expect(about).toHaveAccessibleDescription(
-        "When off, new conversation turns are not stored for this namespace. When on, it records everyone's coding sessions (prompts and text replies, secrets removed), and its members can search them.",
+        "Off: Loom keeps only the prompts and replies it learns memories from, searchable by words. On: every turn, with titles, searchable by meaning. When on, it records everyone's coding sessions (prompts and text replies, secrets removed), and its members can search them.",
       ),
     );
     await user.unhover(about);

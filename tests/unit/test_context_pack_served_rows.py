@@ -76,7 +76,7 @@ def _stub_all_but_the_stack(monkeypatch: pytest.MonkeyPatch, entries: list[Any])
         "server.memory.app.procedure.handle_procedure_match",
         "server.memory.app.search.handle_memory_search",
         "server.knowledge.app.knowledge_search.handle_knowledge_search",
-        "server.knowledge.app.conversations.handle_conversation_search",
+        "server.knowledge.app.session_search.search",
     ):
         install_pack_target(monkeypatch, target, _dead)
 

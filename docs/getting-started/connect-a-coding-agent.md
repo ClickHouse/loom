@@ -51,7 +51,9 @@ saved in Claude Code](#verify-shared-memory-between-claude-code-and-codex).
   the sessions it wrote itself, not the ones your sign-in or your other machines wrote.
   Make a **My coding agent** token instead; the Claude Code plugin says so once at session
   start ("Loom: this token writes as itself, so in _namespace_ it finds only the sessions
-  it wrote.").
+  it wrote."), and a session search that finds nothing there answers "Only this token's
+  sessions are searched in _namespace_: it writes as itself. A "My coding agent" token
+  searches all of yours."
 
 <a id="claude-code"></a>
 

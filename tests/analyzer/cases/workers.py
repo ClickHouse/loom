@@ -83,34 +83,38 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _recall(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.knowledge.domain.session_reach import NamespaceReach, Reach
-    from server.memory.domain.recall import RecallFilter, build_count_sql, build_recall_sql
+    from server.knowledge.store import session_lexical as L
 
-    f = RecallFilter(
+    f = L.TurnFilter(
+        org=ORG,
+        namespaces=[NS],
         reach=Reach(
             me="human:a@x.io",
             mine=("human:a@x.io",),
             by_ns={NS: NamespaceReach(NS, False, False, False, 0, "")},
         ),
-        tokens=["deploy", "window"],
-        match="all" if c["filters"] else "any",
+        narrow="all" if c["filters"] else "any",
+        narrow_tokens=["deploy", "window"],
         since=datetime(2026, 1, 1, tzinfo=UTC) if c["filters"] else None,
         until=datetime(2026, 2, 1, tzinfo=UTC) if c["filters"] else None,
-        role="user" if c["filters"] else "",
-        agent="bot" if c["filters"] else "*",
+        role="user" if c["filters"] else None,
+        agent="bot" if c["filters"] else None,
         user_id="alice" if c["user_id"] else None,
-        session_id="s1" if c["user_id"] else None,
+        thread_id="s1" if c["user_id"] else None,
     )
-    scope = {"org": ORG, "ns": NS}
-    sql, params = build_recall_sql(
+    relevance = c["order"] == "relevance"
+    scoring = L.Scoring(tokens=["deploy", "window"], idfs=[1.2, 0.7], avgdl=12.0)
+    await L.evidence_page(
         f,
+        scoring if relevance else None,
+        counted=["deploy", "window"],
         order=c["order"],
-        cursor=(datetime(2026, 1, 15, tzinfo=UTC), "k1") if c["cursor"] else None,
+        limit=21,
         offset=0 if c["cursor"] else 10,
-        limit=20,
+        cursor=(datetime(2026, 1, 15, tzinfo=UTC), "k1") if c["cursor"] else None,
+        ch=ch,
     )
-    await ch.query_all(sql, {**scope, **params})
-    sql, params = build_count_sql(f)
-    await ch.query_one(sql, {**scope, **params})
+    await L.evidence_count(f, ch=ch)
 
 
 async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -750,7 +754,7 @@ def cases() -> list[Case]:
         ),
         Case(
             "memory_recall.builder",
-            "server.memory.domain.recall",
+            "server.knowledge.store.session_lexical",
             _recall,
             {
                 "user_id": (False, True),

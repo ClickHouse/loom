@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -207,3 +209,118 @@ async def test_the_statistics_read_narrows_by_the_sort_key_to_the_term() -> None
     primary = plan.split("PrimaryKey", 1)[1].split("Condition:", 1)[0]
     keys = re.findall(r"^[\s│]+(\w+)$", primary.split("Keys:", 1)[1], re.M)
     assert keys[:4] == ["org", "namespace", "corpus", "term_hash"], plan
+
+
+def _evidence(*rows: tuple[str, str, str, str, str, int]) -> list[str]:
+    """The evidence table with `rows` (source_type, role, content, observed_at, created_at,
+    the message's index in its window), all of session `c`. Each statement runs the setup
+    again, so a row's id is derived from it: a cursor from one read names the same row in
+    the next."""
+    values = ",".join(
+        f"('{t}','{r}','{c}','{o}','{w}','{{\"index\":{i}}}')" for t, r, c, o, w, i in rows
+    )
+    return [
+        ddl("memory_evidence"),
+        "INSERT INTO loom.memory_evidence (evidence_id, org, namespace, agent, session_id, "
+        "source_type, role, content, content_sha256, observed_at, created_at, metadata) "
+        "SELECT reinterpretAsUUID(sipHash128(c, w)), 'o', 'n', 'a', 'c', t, r, c, lower(hex(SHA256(c))), "
+        "toDateTime(o), toDateTime(w), m "
+        f"FROM values('t String, r String, c String, o String, w String, m String', {values})",
+    ]
+
+
+class _EvidenceClient(_SqlClient):
+    def __init__(self, setup: list[str]) -> None:
+        self.setup = setup
+
+
+# Two extraction windows: the second repeats the first's user turn and adds one.
+KEPT = _evidence(
+    (
+        "message",
+        "user",
+        "where is the retry budget",
+        "2026-11-01 10:00:00",
+        "2026-11-01 10:05:00",
+        0,
+    ),
+    (
+        "message",
+        "assistant",
+        "the budget is in settings",
+        "2026-11-01 10:01:00",
+        "2026-11-01 10:05:00",
+        1,
+    ),
+    (
+        "message",
+        "user",
+        "where is the retry budget",
+        "2026-11-01 10:15:00",
+        "2026-11-01 10:20:00",
+        0,
+    ),
+    ("message", "user", "raise it to five", "2026-11-01 10:16:00", "2026-11-01 10:20:00", 1),
+    (
+        "document",
+        "user",
+        "the retry budget runbook",
+        "2026-11-01 09:00:00",
+        "2026-11-01 09:00:00",
+        0,
+    ),
+)
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+async def test_kept_turns_are_numbered_by_their_first_copy() -> None:
+    keys = [
+        ("n", "c", "user", _sha("where is the retry budget")),
+        ("n", "c", "user", _sha("raise it to five")),
+    ]
+    rows = await S.evidence_turn_numbers("o", keys, ch=_EvidenceClient(KEPT))
+    assert sorted((r["n"], r["turn_text"]) for r in rows) == [
+        (1, "where is the retry budget"),
+        (3, "raise it to five"),
+    ]
+
+
+async def test_kept_turns_rank_page_and_count_once_each() -> None:
+    ch = _EvidenceClient(KEPT)
+    f = S.TurnFilter(
+        org="o", namespaces=["n"], reach=everyone("n"), narrow="any", narrow_tokens=["budget"]
+    )
+    scoring = S.Scoring(tokens=["budget"], idfs=[1.0], avgdl=5.0)
+    ranked = await S.rank_evidence(
+        f, scoring, window=10, order="relevance", counted=["budget"], ch=ch
+    )
+    # the repeated turn is one row; the document is not a turn
+    assert sorted((r["said"], r["sha"], r["matched"]) for r in ranked) == sorted(
+        [
+            ("user", _sha("where is the retry budget"), 1),
+            ("assistant", _sha("the budget is in settings"), 1),
+        ]
+    )
+    assert await S.evidence_count(f, ch=ch) == 2
+    everything = S.TurnFilter(org="o", namespaces=["n"], reach=everyone("n"))
+    page = await S.evidence_page(everything, None, counted=[], order="recent", limit=10, ch=ch)
+    # newest first, the repeated turn at its first copy's time
+    assert [(r["content"], r["observed"]) for r in page] == [
+        ("raise it to five", "2026-11-01 10:16:00"),
+        ("the budget is in settings", "2026-11-01 10:01:00"),
+        ("where is the retry budget", "2026-11-01 10:00:00"),
+    ]
+    last = page[1]
+    after = await S.evidence_page(
+        everything,
+        None,
+        counted=[],
+        order="recent",
+        limit=10,
+        cursor=(datetime.fromisoformat(last["observed"]), last["eid"]),
+        ch=ch,
+    )
+    assert [r["content"] for r in after] == ["where is the retry budget"]

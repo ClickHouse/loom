@@ -24,7 +24,7 @@ and conversations in one call. `memory.search` is not an MCP tool of its own. Se
 | `memory.list`             | Keys and types under the identity, by recency or score; at most 1,000 per call.                                                      |
 | `memory.timeline`         | Rows about an entity, tag set or key prefix, in time order.                                                                          |
 | `memory.related`          | Rows that share entities with a known key, ranked by overlap.                                                                        |
-| `memory.recall`           | The raw conversation turns behind the facts. See [extraction](./extraction.md).                                                      |
+| `memory.recall`           | The raw conversation turns behind the facts. See [below](#memoryrecall).                                                             |
 | `memory.brief`            | Orientation on a task: an answer, its grounding, unknowns, what to read next.                                                        |
 
 All are viewer ops. Reads default to `agent="*"` (every author in the namespace):
@@ -583,6 +583,23 @@ number shared (`min_overlap`, default 1). It depends on entity extraction
 (`LOOM_ENTITY_EXTRACT_ENABLED`, on by default). A source row with no entities answers
 `results=[]` with `reason="source_has_no_entities"`. For multi-hop walks use the
 [entity graph](../entity-graph.md).
+
+## `memory.recall`
+
+`memory.recall` pages the turns [extraction](./extraction.md) kept as evidence
+(`loom.memory_evidence`): user and assistant messages, never the documents an extraction
+read. It needs a `query` with a word of 3 or more characters (stop words do not count), a
+`since`/`until` window, or a `thread`. A turn holds every query word (`match="all"`, the
+default) or any. `order="relevance"` ranks by Okapi BM25 with the evidence's word
+statistics and pages by `offset`; `order="recent"` lists newest first and pages by
+`cursor`. A turn several extraction windows kept is one row, and `total_matched` counts it
+once. It reads inside the caller's [session reach](../conversations-and-sessions.md#searching-past-sessions)
+and the namespace's retention window, like session search, of which it is the evidence
+leg.
+
+The op is not listed on MCP: an agent finds the same turns, with refs to read around them,
+in the conversation section of `loom_search` or through `conversation.search`. Over HTTP,
+the SDKs and `loom_op` it answers as before.
 
 ## After changing the embedding model
 

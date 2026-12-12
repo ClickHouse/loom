@@ -43,6 +43,10 @@ const THREADS_PAGE = 30;
  *  says the same). */
 const RECORDS_EVERYONE =
   "records everyone's coding sessions (prompts and text replies, secrets removed), and its members can search them.";
+/** What recording keeps, off and on: with it off, Loom still keeps and searches the turns it
+ *  learns memories from. */
+const RECORDING_OFF_ON =
+  "Off: Loom keeps only the prompts and replies it learns memories from, searchable by words. On: every turn, with titles, searchable by meaning.";
 
 // The fields the Sessions list reads of a thread.
 const THREADS_FIELDS = ["thread_id", "agent", "msg_count", "title", "last_role", "last_seen", "last_content_excerpt"];
@@ -359,7 +363,7 @@ export function Conversations() {
     setLoggingEnabled(next); // optimistic
     try {
       await setConversationLogging(identity, next);
-      toast(next ? "Conversation recording on" : "Recording off — new turns won't be stored", "ok");
+      toast(next ? "Conversation recording on" : "Recording off: new turns are kept only for memories", "ok");
     } catch (e) {
       if (gen === scopeGen.current) setLoggingEnabled(!next); // revert
       toastError("Couldn't update", e);
@@ -518,11 +522,7 @@ export function Conversations() {
         icon="info-in-circle"
         size="xs"
         label="About recording"
-        tooltip={[
-          loggingReason,
-          "When off, new conversation turns are not stored for this namespace.",
-          ownNamespace ? "" : `When on, it ${RECORDS_EVERYONE}`,
-        ]
+        tooltip={[loggingReason, RECORDING_OFF_ON, ownNamespace ? "" : `When on, it ${RECORDS_EVERYONE}`]
           .filter(Boolean)
           .join(" ")}
       />
@@ -628,17 +628,17 @@ export function Conversations() {
           <ListState
             kind="empty"
             icon="chat"
-            title="No conversations yet in this namespace"
-            // Recording off: no agent can fill the page until it is on, so the next step is the
-            // switch in the header (shown to every role, unavailable to one that cannot set it),
-            // not a connect.
+            // Recording off: the turns Loom keeps for memories are still searchable, so the
+            // page says so; the switch in the header keeps every turn, for a role that can set it.
             {...(loggingEnabled === false
               ? {
-                  description: canSetLogging
-                    ? "Conversations appear here when an agent saves its chat turns while Record conversations is on. It is off here: turn on Record conversations above, then connect an agent."
-                    : "Conversations appear here when an agent saves its chat turns while Record conversations is on. It is off here; an admin of this namespace can turn it on.",
+                  title: "No recorded conversations",
+                  description: `Turns kept for memories can still be searched above.${
+                    canSetLogging ? " To keep every turn, turn on Record conversations." : ""
+                  }`,
                 }
               : {
+                  title: "No conversations yet in this namespace",
                   // A viewer's agent saves nothing here; a read that failed leaves whether
                   // recording is on unknown. Either way, no connect.
                   description: canWrite(roleHere)

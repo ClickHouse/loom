@@ -499,13 +499,17 @@ class MemoryRecallInput(_Identity):
     At least one of `query` (with a non-stop-word token), `since`/`until`,
     or `thread` is required so the read is scoped. `match="all"` requires
     every query token in a turn (precise); `"any"` admits a turn carrying
-    any of them (broad, ranked by how many it carries). `order="auto"` is
-    relevance when there is a query and newest-first otherwise. Newest-first
-    pages by `cursor`; relevance pages by `offset`. `total_matched` and
-    `has_more` say whether another page exists.
+    any of them (broad). Relevance is BM25 over the kept turns.
+    `order="auto"` is relevance when there is a query and newest-first
+    otherwise. Newest-first pages by `cursor`; relevance pages by `offset`.
+    A turn several extraction windows kept is one turn. In a namespace that
+    is not the caller's own and does not record conversations, only the
+    caller's own sessions are read, and only turns inside the namespace's
+    retention window. `total_matched` and `has_more` say whether another
+    page exists.
     """
 
-    # Text to match in turns: lowercased tokens of 2+ characters, stop words dropped,
+    # Text to match in turns: lowercased tokens of 3+ characters, stop words dropped,
     # at most 32 kept; empty reads by time window or thread alone.
     query: str = Field(default="", max_length=2000)
     # Inclusive lower bound on the turn's observed time; `None` = unbounded.
@@ -519,7 +523,7 @@ class MemoryRecallInput(_Identity):
     role: Literal["", "user", "assistant"] = ""
     # `all`: a turn must carry every query token; `any`: at least one of them.
     match: Literal["all", "any"] = "all"
-    # `recent` = newest first, `relevance` = most matched tokens first,
+    # `recent` = newest first, `relevance` = best BM25 score first,
     # `auto` = relevance with a query, else recent.
     order: Literal["auto", "recent", "relevance"] = "auto"
     # At most this many turns per page.
@@ -550,7 +554,7 @@ class MemoryRecallOutput(BaseModel):
     # The matching turns of this page, each with content cut to `max_chars`.
     turns: list[_RecallTurn]
     # Turns matching the filter in the whole namespace scope, not just this
-    # page: "showing 20 of 124".
+    # page, each counted once: "showing 20 of 124".
     total_matched: int = 0
     # Number of turns in this page.
     returned: int = 0

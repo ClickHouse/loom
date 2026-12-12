@@ -769,7 +769,7 @@ def _only_knowledge(monkeypatch: pytest.MonkeyPatch) -> None:
         "server.memory.app.profile.handle_profile_render",
         "server.memory.app.search.handle_memory_search",
         "server.memory.app.procedure.handle_procedure_match",
-        "server.knowledge.app.conversations.handle_conversation_search",
+        "server.knowledge.app.session_search.search",
     ):
         install_pack_target(monkeypatch, target, _dead)
 

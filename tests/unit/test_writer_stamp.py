@@ -145,3 +145,23 @@ async def test_deferred_replay_keeps_owner(monkeypatch) -> None:
     await queue.replay_row({**row, "payload": json.dumps(older)})
     assert seen == ["human:" + ANA, "process:sa:ana-ci"]
     assert session_owner() == "", "the next write outside the replay carries none"
+
+
+@pytest.mark.asyncio
+async def test_evidence_names_the_checkouts_repository(monkeypatch) -> None:
+    import server.memory.app.extract.evidence as ev
+    from server.memory.domain.provenance import repo_from_tags
+
+    assert repo_from_tags(["kind:x", " repo:2b36 ", "repo:other"]) == "2b36"
+    assert repo_from_tags(["repo:", "x"]) == ""
+    captured: list[Any] = []
+
+    async def write(items):
+        captured.extend(items)
+        return [type("Row", (), {"evidence_id": "e"})() for _ in items]
+
+    monkeypatch.setattr("server.memory.app.evidence.write_evidence_rows", write)
+    tagged = _input().model_copy(update={"extra_tags": ["repo:2b36"]})
+    await ev._write_source_evidence(tagged, [{"role": "user", "content": "x"}])
+    await ev._write_source_evidence(_input(), [{"role": "user", "content": "x"}])
+    assert [i.metadata.get("repo") for i in captured] == ["2b36", None]

@@ -75,8 +75,12 @@ class ContextPackInput(_Identity):
     mode: Literal["startup", "task", "debug", "handoff"] = "task"
     # Add a `knowledge` section of matching document chunks; needs a `query`.
     include_knowledge: bool = False
-    # Add a `conversations` section of matching past messages; needs a `query`.
+    # Add a `conversations` section of past-session turns that match the query's rare words
+    # (two in one turn, one with `history_cue`); needs a `query`.
     include_conversations: bool = False
+    # The query asks about past sessions ("why did we", "last time"): the `conversations`
+    # section drops the cue's own words and needs one rare word in a turn, not two.
+    history_cue: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # The runs manifest — one line per recent session of this
     # identity (date, run status and goal, tool calls by kind with errors,
     # files touched, digest), newest first, `runs_limit` rows. The

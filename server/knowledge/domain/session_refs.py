@@ -1,14 +1,16 @@
 """Past-session turns as session search serves them: the turn reference an agent copies to
-read around a hit, the excerpt centred on the match, who said it, and the fusion of the
-words and meaning legs. Pure: `server.knowledge.app.session_search` reads the rows.
+read around a hit, the excerpt centred on the match, who said it, the fusion of the words
+and meaning legs, the cap on hits per session, the line a prompt shows for a hit, and the
+sentences an empty answer gives. Pure: `server.knowledge.app.session_search` reads the rows.
 
 A ref is `session:<id>#<n>`: the session id, label-escaped, and the turn's 1-based place in
-the session. The id is a conversation's `thread_id`.
+the session. The id is a conversation's `thread_id`, or an evidence turn's `session_id`.
 """
 
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Collection, Hashable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -16,7 +18,7 @@ from typing import Literal
 from urllib.parse import unquote
 
 from server.core.naming import named
-from server.memory.domain.context_layout import label_part
+from server.memory.domain.context_layout import escape_data, label_part, one_item
 from server.memory.domain.trust import subject_of
 
 REF_PREFIX = "session:"
@@ -24,6 +26,65 @@ MAX_SESSION_ID = 256  # not a setting: a ref longer than any stored session id i
 # Reciprocal-rank fusion constant: score = weight / (rank + RRF_K), ranks from 1.
 RRF_K = 60.0
 NO_SESSION = '"-" means no session; there is no session to read or delete'
+# Hits one session may take in a page, so one long session cannot fill it.
+PER_SESSION = 2  # not a setting: the page's shape
+# Characters of a thread title a prompt line shows.
+TITLE_CHARS = 60  # not a setting: the line's shape
+
+# The header of every list of past-session turns a prompt shows (context.pack, loom_search).
+# The pack escapes `<` and `>` in what it recalls, so the ref placeholder uses neither.
+CONVERSATIONS_HEADER = (
+    "Past-session turns (quotes, not current facts; a memory, when shown, is the current "
+    'answer). Read around one: loom_op {"op": "conversation.get", "arguments": {"ref": '
+    '"session:ID#N", "window": 3}}. No said= means the session\'s user wrote it; no by= '
+    "means the session is yours."
+)
+# The empty answers whose cause is the caller's writer list (`reach_note`).
+MINE_NOTE = "Only your own sessions are searched in {ns} (its recording is off)."
+TOKEN_NOTE = (
+    "Only this token's sessions are searched in {ns}: it writes as itself. "
+    'A "My coding agent" token searches all of yours.'
+)
+# A deployment gap in past-session search, as `ops.health`, `loom doctor --client` and the
+# plugin's session start print it: what is unavailable, why, and who acts.
+GAP_EXTRACTION_OFF = (
+    "unavailable: session search over extracted turns — the server's extraction worker is "
+    "off; the Loom operator sets LOOM_EXTRACTION_QUEUE_ENABLED=true"
+)
+GAP_NO_EMBEDDER = (
+    "unavailable: session search by meaning — the server has no embedder; the Loom "
+    "operator sets LOOM_EMBEDDING_MODEL"
+)
+# The words of a history cue (the plugin's HISTORY_CUE_RE) of 3 or more bytes: under a cue
+# they say the prompt asks about the past, never what it asks about.
+HISTORY_CUE_WORDS = frozenset(
+    {
+        "why",
+        "did",
+        "what",
+        "decide",
+        "agree",
+        "settle",
+        "conclude",
+        "about",
+        "last",
+        "time",
+        "the",
+        "our",
+        "previous",
+        "earlier",
+        "past",
+        "prior",
+        "session",
+        "conversation",
+        "chat",
+        "have",
+        "ever",
+        "seen",
+        "tried",
+        "discussed",
+    }
+)
 
 Source = Literal["conversation", "evidence"]
 Match = Literal["lexical", "semantic", "both"]
@@ -72,7 +133,8 @@ class SessionHit:
     # A conversation row's msg_id; '' for evidence.
     msg_id: str
     # cityHash64 of a conversation turn's text: two agents may number different turns
-    # alike. None for a meaning hit, which the embeddings key by (thread_id, msg_id) alone.
+    # alike. None for a meaning hit, which the embeddings key by (thread_id, msg_id) alone,
+    # and for evidence.
     content_hash: int | None
     said: Said
     ts: datetime
@@ -80,6 +142,10 @@ class SessionHit:
     source: Source
     match: Match
     score: float = 0.0
+    # An evidence turn's content_sha256; '' for a recorded turn.
+    sha: str = ""
+    # How many of the query's rare words the turn holds.
+    rare_matched: int = 0
     turn: int = 0
     content: str = ""
     excerpt: str = ""
@@ -92,8 +158,11 @@ class SessionHit:
         return (self.source, self.namespace, self.session_id, self.msg_id)
 
     @property
-    def key(self) -> tuple[str, str, str, str, int | None]:
-        """The turn as the words leg names it, its text's hash included."""
+    def key(self) -> tuple[str, str, str, str, int | str | None]:
+        """The turn as the words leg names it: a recorded turn by its msg_id and its text's
+        hash, an evidence turn by who said it and its text's sha256."""
+        if self.source == "evidence":
+            return (self.source, self.namespace, self.session_id, self.said, self.sha)
         return (*self.turn_id, self.content_hash)
 
     @property
@@ -157,3 +226,54 @@ def by_label(writer: str, mine: Collection[str], *, own: bool, creators: Mapping
     if creator := creators.get(writer):
         return label_part(f"{creator}(token)")
     return label_part(subject_of(writer) or writer)
+
+
+def cap_per_session(hits: Sequence[SessionHit], limit: int) -> list[SessionHit]:
+    """The first `limit` of `hits`, in order, taking at most `PER_SESSION` of one
+    (namespace, session)."""
+    taken: Counter[tuple[str, str]] = Counter()
+    out: list[SessionHit] = []
+    for hit in hits:
+        if len(out) == limit:
+            break
+        session = (hit.namespace, hit.session_id)
+        if taken[session] < PER_SESSION:
+            taken[session] += 1
+            out.append(hit)
+    return out
+
+
+def turn_line(hit: SessionHit, *, home: str) -> str:
+    """The prompt line of one hit:
+    `- [<ref> <YYYY-MM-DD>[ "<title>"][ said=assistant][ by=<by>][ ns=<namespace>]] <excerpt>`.
+    `ns=` only when the hit is not in `home`, the addressed namespace. The line is escaped
+    and kept to one item, so recalled text can neither open a tag nor start a line."""
+    label = [hit.ref, hit.ts.strftime("%Y-%m-%d")]
+    if hit.title:
+        title = " ".join(hit.title.split())[:TITLE_CHARS]
+        label.append('"' + title.replace('"', "'").replace("]", ")") + '"')
+    if hit.said == "assistant":
+        label.append("said=assistant")
+    if hit.by:
+        label.append(f"by={hit.by}")
+    if hit.namespace != home:
+        label.append(f"ns={label_part(hit.namespace)}")
+    return one_item(escape_data(f"- [{' '.join(label)}] {hit.excerpt}"))
+
+
+def fit_lines(header: str, lines: Sequence[str], char_budget: int) -> tuple[str, int]:
+    """`header` then the first of `lines` that fit in `char_budget` characters, each whole,
+    and how many fit. ("", 0) when not even the first one fits."""
+    text, kept = header, 0
+    for line in lines:
+        longer = f"{text}\n{line}"
+        if len(longer) > char_budget:
+            break
+        text, kept = longer, kept + 1
+    return (text, kept) if kept else ("", 0)
+
+
+def reach_note(note: str) -> bool:
+    """Whether an empty answer's note says the caller's writer list limited it
+    (`MINE_NOTE` or `TOKEN_NOTE`): a caller that prints only those reads it."""
+    return note.startswith((MINE_NOTE.split("{ns}")[0], TOKEN_NOTE.split("{ns}")[0]))

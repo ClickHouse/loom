@@ -1958,7 +1958,7 @@ Resolve a memory's origin for user-facing provenance.
 
 Search the raw conversation turns behind this namespace's memories — the messages `memory.set_from_messages` extracted from — by text and by time.
 
-`POST /v1/memory.recall` · MCP `loom_memory_recall` · role `viewer` · read
+`POST /v1/memory.recall` · not served over MCP · role `viewer` · read
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1968,13 +1968,13 @@ Search the raw conversation turns behind this namespace's memories — the messa
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
-| `query` | `str` | `''` | Text to match in turns: lowercased tokens of 2+ characters, stop words dropped, at most 32 kept; empty reads by time window or thread alone. |
+| `query` | `str` | `''` | Text to match in turns: lowercased tokens of 3+ characters, stop words dropped, at most 32 kept; empty reads by time window or thread alone. |
 | `since` | `datetime \| None` | `None` | Inclusive lower bound on the turn's observed time; `None` = unbounded. |
 | `until` | `datetime \| None` | `None` | Inclusive upper bound on the turn's observed time; `None` = unbounded. |
 | `thread` | `str` | `''` | Restrict to one conversation (the session_id the turns were ingested under). |
 | `role` | `Literal['', 'user', 'assistant']` | `''` | Only turns of this speaker role; empty returns turns of every role. |
 | `match` | `Literal['all', 'any']` | `'all'` | `all`: a turn must carry every query token; `any`: at least one of them. |
-| `order` | `Literal['auto', 'recent', 'relevance']` | `'auto'` | `recent` = newest first, `relevance` = most matched tokens first, `auto` = relevance with a query, else recent. |
+| `order` | `Literal['auto', 'recent', 'relevance']` | `'auto'` | `recent` = newest first, `relevance` = best BM25 score first, `auto` = relevance with a query, else recent. |
 | `top_k` | `int` | `20` | At most this many turns per page. |
 | `cursor` | `str` | `''` | `next_cursor` of the previous page in newest-first order; empty starts at the top. |
 | `offset` | `int` | `0` | Turns to skip in relevance order; pass the previous page's `next_offset`. |
@@ -1984,7 +1984,7 @@ Search the raw conversation turns behind this namespace's memories — the messa
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `turns` | `list[_RecallTurn]` | The matching turns of this page, each with content cut to `max_chars`. |
-| `total_matched` | `int` | Turns matching the filter in the whole namespace scope, not just this page: "showing 20 of 124". |
+| `total_matched` | `int` | Turns matching the filter in the whole namespace scope, not just this page, each counted once: "showing 20 of 124". |
 | `returned` | `int` | Number of turns in this page. |
 | `has_more` | `bool` | True when another page exists after this one. |
 | `next_cursor` | `str` | Newest-first paging token; empty when exhausted or in relevance order. |

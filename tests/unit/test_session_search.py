@@ -1,8 +1,8 @@
-"""Session search over recorded turns (server.knowledge.app.session_search)."""
+"""Session search over recorded and kept turns (server.knowledge.app.session_search)."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -27,10 +27,12 @@ def _at(day: int) -> datetime:
 
 @dataclass
 class World:
-    """The stores a search reads: turns (namespace, thread, msg_id, said, day, text) and the
-    statistics it is given."""
+    """The stores a search reads: recorded turns (namespace, thread, msg_id, said, day, text),
+    kept evidence turns (namespace, session, said, day, text) and the statistics it is
+    given."""
 
     turns: list[tuple[str, str, str, str, int, str]] = field(default_factory=list)
+    evidence: list[tuple[str, str, str, int, str]] = field(default_factory=list)
     stats: kb.SessionStats | None = None
     partitions: list[tuple[str, int]] = field(default_factory=list)
     semantic: list[tuple[str, str, float]] = field(default_factory=list)  # thread, msg, distance
@@ -39,9 +41,11 @@ class World:
     semantic_writer: dict[tuple[str, str], str] = field(default_factory=dict)
     embed_fails: bool = False
     ranked: list[S.TurnFilter] = field(default_factory=list)
+    ranked_evidence: list[S.TurnFilter] = field(default_factory=list)
     counted: list[S.TurnFilter] = field(default_factory=list)
     vector_keys: list[Any] = field(default_factory=list)
     vector_namespaces: list[str] = field(default_factory=list)
+    vector_queries: list[Any] = field(default_factory=list)
 
 
 @pytest.fixture
@@ -65,8 +69,22 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def stats(*_a: Any, **_k: Any) -> kb.SessionStats | None:
         return w.stats
 
-    async def rank(f: S.TurnFilter, scoring: Any, *, window: int, order: str) -> list[dict]:
-        w.ranked.append(f)
+    def kept_row(e: tuple[str, str, str, int, str]) -> dict[str, Any]:
+        ns, sid, said, day, text = e
+        sha = str(hash(text) & 0xFFFF)
+        return {
+            "namespace": ns,
+            "session_id": sid,
+            "said": said,
+            "sha": sha,
+            "ts": _at(day),
+            "writer": w.writer_of.get(text, ""),
+            "content": text,
+        }
+
+    def ranked(
+        rows: list[dict], f: S.TurnFilter, *, window: int, order: str, counted: Any
+    ) -> list[dict]:
         words = [*f.narrow_tokens, *f.phrase_tokens]
         held = {"any": any, "all": all, "none": lambda _: True}[f.narrow]
 
@@ -76,24 +94,51 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
                 not f.narrow_tokens or held(x in text for x in f.narrow_tokens)
             )
 
-        rows = [
-            {**row(t), "lexical": float(sum(t[5].lower().count(x) for x in words))}
-            for t in w.turns
-            if kept(t[5])
+        out = [
+            {
+                **r,
+                "lexical": float(sum(r["content"].lower().count(x) for x in words)),
+                "matched": sum(x in r["content"].lower() for x in counted),
+            }
+            for r in rows
+            if kept(r["content"])
         ]
         key = (lambda r: (-r["lexical"], -r["ts"].timestamp())) if order == "relevance" else None
-        rows.sort(key=key or (lambda r: -r["ts"].timestamp()))
-        return rows[:window]
+        out.sort(key=key or (lambda r: -r["ts"].timestamp()))
+        return out[:window]
 
-    async def partitions(f: S.TurnFilter) -> list[tuple[str, int]]:
-        w.counted.append(f)
-        return w.partitions
+    async def rank(f: S.TurnFilter, _scoring: Any, **kw: Any) -> list[dict]:
+        w.ranked.append(f)
+        return ranked([row(t) for t in w.turns], f, **kw)
+
+    async def rank_evidence(f: S.TurnFilter, _scoring: Any, **kw: Any) -> list[dict]:
+        w.ranked_evidence.append(f)
+        return ranked([kept_row(e) for e in w.evidence], f, **kw)
+
+    async def recorded(_org: str, pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
+        return {(t[0], t[1]) for t in w.turns} & set(pairs)
+
+    async def partitions(f: S.TurnFilter, *, table: S.TurnTable) -> list[tuple[str, int]]:
+        if table is S.CONVERSATIONS:
+            w.counted.append(f)
+            return w.partitions
+        return []
 
     async def numbers(_org: str, keys: list[tuple[str, str, str]]) -> list[dict]:
         out = []
         for n, t in enumerate(w.turns, 1):
             if (t[0], t[1], t[2]) in keys:
                 out.append({**row(t), "n": n, "turn_text": t[5], "writers": [row(t)["writer"]]})
+        return out
+
+    async def kept_numbers(_org: str, keys: list[tuple[str, str, str, str]]) -> list[dict]:
+        out = []
+        for i, e in enumerate(w.evidence):
+            r = kept_row(e)
+            if (r["namespace"], r["session_id"], r["said"], r["sha"]) in keys:
+                # a turn's place among its session's kept turns
+                n = 1 + sum(x[:2] == e[:2] for x in w.evidence[:i])
+                out.append({**r, "n": n, "turn_text": e[4]})
         return out
 
     async def titles(_org: str, pairs: list[tuple[str, str]]) -> dict:
@@ -113,6 +158,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def vectors(q: Any) -> list[ConversationHit]:
         w.vector_keys.append(q.keys)
         w.vector_namespaces.append(q.namespace)
+        w.vector_queries.append(q)
         said = {(t[1], t[2]): (t[3], t[4]) for t in w.turns}
         return [
             ConversationHit(
@@ -134,8 +180,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(ss, "vector_search", vectors)
     monkeypatch.setattr(kb, "session_stats", stats)
     monkeypatch.setattr(S, "rank_conversations", rank)
+    monkeypatch.setattr(S, "rank_evidence", rank_evidence)
+    monkeypatch.setattr(S, "sessions_with_conversations", recorded)
     monkeypatch.setattr(S, "candidate_partitions", partitions)
     monkeypatch.setattr(S, "conversation_turn_numbers", numbers)
+    monkeypatch.setattr(S, "evidence_turn_numbers", kept_numbers)
     monkeypatch.setattr(S, "thread_titles", titles)
     return w
 
@@ -378,3 +427,129 @@ async def test_a_live_excerpt_length_is_read_per_search(
     world.turns = [("ns", "t1", "m1", "user", 1, "x " * 50 + "deploy " + "y " * 50)]
     [hit] = (await ss.search(_q("deploy"))).hits
     assert "deploy" in hit.excerpt and len(hit.excerpt) == 14
+
+
+async def test_kept_turns_are_found_with_recording_off(world: World) -> None:
+    world.evidence = [
+        ("ns", "s1", "user", 1, "where is the retry budget"),
+        ("ns", "s1", "assistant", 2, "the retry budget lives in settings"),
+    ]
+    world.stats = _stats(100, retry=2, budget=2)
+    page = await ss.search(_q("retry budget"))
+    # equal scores: the newer turn first
+    assert [(h.source, h.ref, h.said) for h in page.hits] == [
+        ("evidence", "session:s1#2", "assistant"),
+        ("evidence", "session:s1#1", "user"),
+    ]
+    # only a recorded session has a thread title
+    assert {h.title for h in page.hits} == {""}
+    assert page.hits[0].rare_matched == 2
+
+
+async def test_a_session_with_a_recording_is_served_from_it_alone(world: World) -> None:
+    world.turns = [("ns", "t1", "m1", "user", 1, "the retry budget")]
+    world.evidence = [("ns", "t1", "user", 1, "the retry budget"), ("ns", "s2", "user", 2, "retry")]
+    world.stats = _stats(100, retry=3)
+    page = await ss.search(_q("retry"))
+    assert sorted((h.source, h.session_id) for h in page.hits) == [
+        ("conversation", "t1"),
+        ("evidence", "s2"),
+    ]
+
+
+async def test_a_session_gives_at_most_two_hits_a_page(world: World) -> None:
+    world.turns = [
+        ("ns", "t1", "m1", "user", 4, "deploy one"),
+        ("ns", "t1", "m2", "user", 3, "deploy two"),
+        ("ns", "t1", "m3", "user", 2, "deploy three"),
+        ("ns", "t2", "m1", "user", 1, "deploy four"),
+    ]
+    page = await ss.search(_q("deploy"))
+    assert [h.session_id for h in page.hits] == ["t1", "t1", "t2"]
+    # inside one thread every turn counts
+    page = await ss.search(_q("deploy", thread_id="t1"))
+    assert len(page.hits) == 4
+
+
+async def test_a_repository_search_reads_by_words_alone(world: World) -> None:
+    world.evidence = [("ns", "s1", "user", 1, "deploy")]
+    world.semantic = [("t1", "m1", 0.1)]
+    await ss.search(_q("deploy", mode="hybrid", repo="2b36"))
+    assert world.vector_queries == [] and world.ranked_evidence[0].repo == "2b36"
+
+
+async def test_the_current_session_is_left_out_of_both_legs(world: World) -> None:
+    world.turns = [("ns", "t1", "m1", "user", 1, "deploy")]
+    await ss.search(_q("deploy", mode="hybrid", exclude_thread="now"))
+    assert world.ranked[0].exclude_thread == "now"
+    assert world.ranked_evidence[0].exclude_thread == "now"
+    assert world.vector_queries[0].exclude_thread == "now"
+
+
+async def test_saved_messages_read_the_recorded_turns_only(world: World) -> None:
+    world.evidence = [("ns", "s1", "user", 1, "deploy")]
+    page = await ss.search(_q("deploy", sources=("conversation",), saved_only=True))
+    assert page.hits == [] and world.ranked_evidence == []
+
+
+async def test_empty_note_causes(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    # recording is off in every namespace the fakes reach
+    assert (await ss.search(_q("deploy", mode="semantic"))).empty_note == ss.SEMANTIC_NOTE.format(
+        ns="ns"
+    )
+    world.stats = _stats(0, deploy=0)
+    monkeypatch.setattr(settings, "extraction_queue_enabled", False)
+    page = await ss.search(_q("deploy"))
+    assert page.empty_note == ss.NOTHING_KEPT_WORKER_OFF_NOTE.format(ns="ns")
+    monkeypatch.setattr(settings, "extraction_queue_enabled", True)
+    assert (await ss.search(_q("deploy"))).empty_note == ss.NOTHING_KEPT_NOTE.format(ns="ns")
+    world.stats = _stats(100, deploy=1)
+    assert (await ss.search(_q("deploy"))).empty_note == ss.NO_MATCH_NOTE
+
+
+def _mine_only(owner_email: str) -> Any:
+    async def reach(_org: str, namespaces: list[str]) -> Any:
+        return replace(
+            everyone(*namespaces),
+            me="w",
+            mine=("w",),
+            by_ns={
+                ns: replace(r, everyone=False, own=False, owner_email=owner_email)
+                for ns, r in everyone(*namespaces).by_ns.items()
+            },
+        )
+
+    return reach
+
+
+async def test_empty_note_names_the_writer_list(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.stats = _stats(100, deploy=1)
+    owned: list[str] = []
+
+    async def creator_owns(_org: str, _ns: str, owner_email: str, _auth: Any) -> bool:
+        owned.append(owner_email)
+        return owner_email == "maker@x"
+
+    monkeypatch.setattr(ss, "creator_owns", creator_owns)
+    monkeypatch.setattr(ss, "current_auth", lambda: None)
+    monkeypatch.setattr(ss, "session_reach", _mine_only("someone@x"))
+    assert (await ss.search(_q("deploy"))).empty_note == ss.MINE_NOTE.format(ns="ns")
+    # the token's maker owns the namespace: the token searches only what it wrote there
+    monkeypatch.setattr(ss, "session_reach", _mine_only("maker@x"))
+    assert (await ss.search(_q("deploy"))).empty_note == ss.TOKEN_NOTE.format(ns="ns")
+
+    # so does a search for the caller's own sessions where every session is read
+    async def own(_org: str, namespaces: list[str]) -> Any:
+        reach = everyone(*namespaces)
+        by_ns = {ns: replace(r, owner_email="maker@x") for ns, r in reach.by_ns.items()}
+        return replace(reach, by_ns=by_ns)
+
+    monkeypatch.setattr(ss, "session_reach", own)
+    assert (await ss.search(_q("deploy", mine=True))).empty_note == ss.TOKEN_NOTE.format(ns="ns")
+    assert owned == ["someone@x", "maker@x", "maker@x"]
+    # a page with hits asks nothing
+    world.turns = [("ns", "t1", "m1", "user", 1, "deploy")]
+    monkeypatch.setattr(ss, "session_reach", _mine_only("maker@x"))
+    assert (await ss.search(_q("deploy"))).hits and len(owned) == 3

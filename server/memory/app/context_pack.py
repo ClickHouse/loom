@@ -12,13 +12,14 @@ import asyncio
 import copy
 import json
 import logging
+import string
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
-from server.core import request_work
+from server.core import bm25, request_work
 from server.core.background import gather_or_cancel
 from server.core.diagnostics import private_work
 from server.core.hashing import served_content_sha256
@@ -26,6 +27,12 @@ from server.core.naming import SENTINEL as _WM_SENTINEL
 from server.core.naming import named
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import effective_read_scope
+from server.knowledge.domain.session_refs import (
+    CONVERSATIONS_HEADER,
+    HISTORY_CUE_WORDS,
+    fit_lines,
+    turn_line,
+)
 from server.memory.api.models_context import (
     ContextBlock,
     ContextPackInput,
@@ -1598,57 +1605,75 @@ def _put_knowledge(st: _PackState, results: list[_SearchHit]) -> None:
 
 
 async def _pack_conversations(st: _PackState) -> None:
+    """Past-session turns that match the query, by words alone: a turn near in meaning but
+    not about the prompt would be injected without the agent asking. The section is left
+    out unless a turn holds two of the query's rare words (one under `history_cue`, whose
+    own words never count). The request's current session is already in context and is
+    not searched. A failure of this section leaves the rest of the pack (`_optional_section`)."""
+    from server.auth.fanout import namespaces_to_search
+    from server.knowledge.app import session_search
+
     input = st.input
-    default_section_tokens = st.default_section_tokens
     if not st.wanted("conversations"):
         return
     if not input.include_conversations or not input.query.strip():
         return
     if request_scope().narrowed:
         return  # conversations carry no user bound this leg can apply
-    from server.knowledge.api.models_conversations import ConversationSearchInput
-    from server.knowledge.app.conversations import handle_conversation_search
-
-    out = await handle_conversation_search(
-        ConversationSearchInput(
+    query = _without_cue_words(input.query) if input.history_cue else input.query
+    if not bm25.query_tokens(query, min_len=bm25.MIN_TERM_LEN):
+        return  # nothing but the cue, or words too short to index
+    namespaces, _skipped = await namespaces_to_search(input.org, input.namespace, "all_mine")
+    page = await session_search.search(
+        session_search.SessionQuery(
             org=input.org,
             namespace=input.namespace,
             agent="*",
-            query=input.query,
+            namespaces=namespaces,
+            query=query,
+            phrase=None,
+            mode="lexical",
+            order="relevance",
+            since=None,
+            until=None,
+            mine=False,
+            thread_id=None,
+            role=None,
+            run_id=None,
+            user_id=None,
             top_k=input.top_k,
-            namespace_scope="all_mine",
+            lexical_weight=1.0,
+            scope=request_scope(),
+            exclude_thread=named(input.session_id),
         )
     )
-    if out.hits:
-        evidence = [
-            EvidenceItem(
-                citation=f"conversation:{h.thread_id}#{h.msg_id}",
-                text=h.content_excerpt,
-                source="conversation",
-                group=str(h.thread_id),
-                # conversation.search hits carry no score.
-                score=0.0,
-            )
-            for h in out.hits
-        ]
-        packed = pack_evidence(
-            evidence,
-            char_budget=_section_budget(
-                input,
-                "conversations",
-                default_section_tokens.get("conversations", 300),
-            ),
-        )
-        st.put(
-            "conversations",
-            packed.rendered,
-            citations=packed.citations,
-            source_count=packed.source_count,
-            extra_meta={
-                "evidence_groups": packed.groups,
-                "evidence_truncated": packed.truncated,
-            },
-        )
+    # Rare words of the query one turn must hold: one with a history cue, which is the
+    # other half of the evidence that the turn is about the prompt.
+    need = 1 if input.history_cue else 2
+    if not any(h.rare_matched >= need for h in page.hits):
+        return
+    lines = [turn_line(h, home=input.namespace) for h in page.hits]
+    char_budget = _section_budget(
+        input, "conversations", st.default_section_tokens.get("conversations", 300)
+    )
+    rendered, fitted = fit_lines(CONVERSATIONS_HEADER, lines, char_budget)
+    shown = page.hits[:fitted]
+    st.put(
+        "conversations",
+        rendered,
+        citations=[h.ref for h in shown],
+        source_count=len(shown),
+        extra_meta={"lexical_hits": len(shown), "evidence_truncated": len(shown) < len(lines)},
+    )
+
+
+def _without_cue_words(query: str) -> str:
+    """`query` without the words of a history cue ("why did we", "last time"): under a cue
+    they would count as rare words of a short prompt and match turns that merely hold
+    them."""
+    return " ".join(
+        w for w in query.split() if w.strip(string.punctuation).casefold() not in HISTORY_CUE_WORDS
+    )
 
 
 async def _pack_runs(st: _PackState) -> None:

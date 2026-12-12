@@ -368,14 +368,17 @@ class ConversationListOutput(BaseModel):
 
 
 class ConversationSearchInput(BaseModel):
-    """Find recorded user and assistant turns by words, phrase or meaning.
+    """Find past-session user and assistant turns by words, phrase or meaning.
 
-    Turns rank by their words (BM25 over the whole turn), by an exact phrase, or by meaning
-    (embedding similarity), each hit with a ref to read around it. `hybrid` fuses the words
-    and meaning rankings by reciprocal rank. A turn several agents logged is one hit. No hit
-    returns text that reads as high: the page checks each turn whole. In a namespace that is
-    not the caller's own and does not record conversations, only the caller's own sessions
-    are searched."""
+    Turns come from the recorded conversations and from the turns kept for memory
+    extraction, which a namespace keeps with recording off too; a session in both is served
+    from its recording. They rank by their words (BM25 over the whole turn), by an exact
+    phrase, or by meaning (embedding similarity, recorded conversations only), each hit with
+    a ref to read around it. `hybrid` fuses the words and meaning rankings by reciprocal
+    rank. A turn several agents logged is one hit, and a page takes at most two hits of one
+    session. No hit returns text that reads as high: the page checks each turn whole. In a
+    namespace that is not the caller's own and does not record conversations, only the
+    caller's own sessions are searched. An empty answer says why in `empty_note`."""
 
     org: str
     namespace: str
@@ -385,7 +388,8 @@ class ConversationSearchInput(BaseModel):
     query: str = ""
     # An exact phrase, case-insensitive and word-bounded: every hit holds it, in every mode.
     phrase: str | None = Field(default=None, min_length=1, max_length=200)
-    # hybrid = words and meaning fused; lexical = words (BM25); semantic = meaning only.
+    # hybrid = words and meaning fused; lexical = words (BM25); semantic = meaning only, over
+    # recorded conversations alone.
     search_mode: Literal["hybrid", "semantic", "lexical"] = "hybrid"
     # relevance (needs a query) or recent (newest first). Unset: relevance with a query,
     # recent without.
@@ -396,6 +400,9 @@ class ConversationSearchInput(BaseModel):
     # Keep turns written at or before this ISO date or time (UTC when no offset is given; a
     # bare date: through that day's end).
     until: datetime | None = None
+    # A repository id as the plugin tags it (`repo:<id>` or `<id>`): only turns stamped with
+    # it, read by words alone. Turns written before the stamp existed never match.
+    repo: str | None = Field(default=None, min_length=1, max_length=200)
     # Only the sessions the caller wrote, in every namespace searched.
     mine: bool = False
     thread_id: str | None = None  # optional: scope to one thread
@@ -419,6 +426,14 @@ class ConversationSearchInput(BaseModel):
         if v is None:
             return None
         return v.strip() or None
+
+    @field_validator("repo")
+    @classmethod
+    def _repo_id(cls, v: str | None) -> str | None:
+        """The id a turn's metadata holds: the tag's `repo:` prefix is not part of it."""
+        if v is None:
+            return None
+        return v.strip().removeprefix("repo:") or None
 
     @field_validator("until", mode="before")
     @classmethod
@@ -482,6 +497,8 @@ class ConversationSearchOutput(BaseModel):
     # More turns matched the words than `conversation_search_max_candidates`: the newest
     # months were scored and older matches left out.
     lexical_truncated: bool = False
+    # One sentence saying why `hits` is empty; empty when there are hits.
+    empty_note: str = ""
 
 
 class ConversationSearchSavedMessagesInput(BaseModel):

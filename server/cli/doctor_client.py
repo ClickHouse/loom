@@ -135,6 +135,22 @@ def server_check(base_url: str, source: str, get_json: GetJson) -> tuple[Check, 
     return (name, PASS, f"{base_url} (from {source}) — build {build}, status {health}"), body
 
 
+def session_gap_checks(health: dict[str, Any]) -> list[Check]:
+    """The gaps in past-session search the server's `/v1/health` body shows, one WARN line
+    each, the fix the operator's: the extraction worker off (`extraction_queue_enabled`
+    false; a server that does not answer the field shows none) and no embedder
+    (`fake_embedding`)."""
+    # Read when the doctor runs: the module is heavier than the rest of this one needs.
+    from server.knowledge.domain.session_refs import GAP_EXTRACTION_OFF, GAP_NO_EMBEDDER
+
+    gaps = []
+    if health.get("extraction_queue_enabled") is False:
+        gaps.append(GAP_EXTRACTION_OFF)
+    if health.get("fake_embedding") is True:
+        gaps.append(GAP_NO_EMBEDDER)
+    return [("client:session_search", WARN, gap) for gap in gaps]
+
+
 def _agent_token_fix(base_url: str) -> str:
     # An agent's token came from --token or LOOM_API_KEY, and `loom init` refuses in agent mode.
     return (
@@ -1436,8 +1452,9 @@ def client_checks(
     claims = jwt_claims(token) if token else {}
 
     checks: list[Check] = []
-    server, _ = server_check(base_url, url_src, get_json)
+    server, health = server_check(base_url, url_src, get_json)
     checks.append(server)
+    checks.extend(session_gap_checks(health))
     agent = agent_mode(env)
     checks.append(token_check(token, tok_src, claims, now, base_url, agent=agent))
     checks.extend(token_shadow_check(token, tok_src, home, env))
