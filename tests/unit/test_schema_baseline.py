@@ -244,7 +244,8 @@ def test_the_journal_files() -> None:
         "195_entity_type_rows.sql",
         "196_memory_event_refs.sql",
         "197_org_directory_state.sql",
-        "198_chunk_terms.sql",
+        "198_search_miss_rule.sql",
+        "199_chunk_terms.sql",
     ]
 
 

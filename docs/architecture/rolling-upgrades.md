@@ -781,7 +781,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     exited and neither `system.processes` nor `system.asynchronous_inserts` shows an
     insert into either table ([knowledge gaps](knowledge-gaps.md#rolling-upgrades)).
     `tests/unit/test_knowledge_gaps.py` checks the refusals; the mixed-version gate does
-    not.
+    not. A miss N-1 records carries no rule mark (`recorded_rule` reads 0): in a
+    namespace with a mirrored source the curator does not count it, so drafts there wait
+    until such misses leave the 7-day count
+    ([the curator](curator.md#questions-in-a-mirrored-namespace)).
 49. **A document source's items** (`loom.knowledge_sources.source_kind`, `items_json`,
     `secret_enc`, migration `096_knowledge_source_items.sql`): N writes a source whose
     items the id-list `config` can hold (only non-recursive folders, at most 20 of
@@ -4101,7 +4104,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_org_suspension.py` checks the wait, and the mixed-version gate does
      not check this rule.
 212. **A chunk's postings** (`loom.chunk_terms`, its view `loom.chunk_terms_mv` and
-     `loom.chunk_supersessions.version_id`, migration `198_chunk_terms.sql`): once the
+     `loom.chunk_supersessions.version_id`, migration `199_chunk_terms.sql`): once the
      migration ran, the view writes the postings of every chunk either build inserts.
      N sends `deduplicate_blocks_in_dependent_materialized_views = 1` with a chunk
      insert. N-1's insert leaves the setting to the server's profile, and where that is
