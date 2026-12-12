@@ -7,8 +7,9 @@ import json
 import logging
 from collections import defaultdict
 from collections.abc import Collection
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.code.app.common import repo_relative
 from server.code.domain.anchor import local_name, names_symbol
@@ -27,7 +28,7 @@ from server.memory.api.models_for_file import (
 from server.memory.app.code_link_reads import guidance_code_states, relocated
 from server.memory.app.read_receipts import note_selected
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
-from server.memory.domain import code_change, fix_record, session_change
+from server.memory.domain import code_change, fix_record, memory_stage, served_label, session_change
 from server.memory.domain.decision_schema import (
     CONSTRAINT_TAG,
     DECISION_TAG,
@@ -304,21 +305,39 @@ def _fix_lead(hit: dict[str, Any], text: str) -> str:
     return _one_line(said, _FIX_LEAD_CHARS - len(before) - 1) + before
 
 
-def _body(hit: dict[str, Any], *, decision: bool, whole: bool = True) -> str:
-    """The value on one line, capped unless the row prints whole (`whole` lets a decision
-    or constraint do so), a fix record's capped line behind its lead (`_fix_lead`); a
+class _Stage(NamedTuple):
+    """A row's stage (`memory_stage.row_stage`) and the one parenthetical its line carries
+    (`served_label.label`), "" for none: read once per row (`_stage_of`), where the row is
+    first laid out, and handed to what prints its line and its legend."""
+
+    stage: str
+    label: str
+
+
+def _stage_of(hit: dict[str, Any]) -> _Stage:
+    """The row's `_Stage`. A served row holds its `verification`, which stands for its
+    attestation columns."""
+    stage = memory_stage.row_stage(hit)
+    return _Stage(stage, served_label.label(stage, memory_stage.said_by_of(hit.get("tags") or ())))
+
+
+def _body(hit: dict[str, Any], st: _Stage, *, decision: bool, whole: bool = True) -> str:
+    """The row's label and its served text (`served_label.text` of the decoded value) on
+    one line, the text capped unless the row prints whole (`whole` lets a decision or
+    constraint do so), a fix record's capped line behind its lead (`_fix_lead`); a
     decision's source follows it whole, so the citation still resolves through
-    knowledge.get."""
+    knowledge.get. The label is added after the cut, so no cut takes it."""
+    mtype = str(hit.get("memory_type") or "")
+    value = served_label.text(value_text(hit), st.stage, mtype, json_text=False)
     if whole and _is_whole(hit):
-        text = " ".join(value_text(hit).split())
+        text = " ".join(value.split())
     else:
-        text = value_text(hit)
-        text = _one_line(_fix_lead(hit, text) + text, _LINE_CHARS)
+        text = _one_line(_fix_lead(hit, value) + value, _LINE_CHARS)
     # Only a line break would break the one-line-per-row layout; spaces stay as cited.
     source = " ".join(str(hit.get("source_resource_id") or "").splitlines())
     if decision and source:
         text += f" — source: {source}"
-    return text
+    return served_label.lead(st.label) + text
 
 
 def _shown_state(hit: dict[str, Any]) -> str:
@@ -358,13 +377,14 @@ def _marker(hit: dict[str, Any], *, show_decision: bool) -> str:
     return f" [{', '.join(kinds)}]" if kinds else ""
 
 
-def _team_line(hit: dict[str, Any], now: datetime, *, decision: bool) -> str:
+def _team_line(hit: dict[str, Any], now: datetime, st: _Stage, *, decision: bool) -> str:
     """`- Team rule (by alice, 3 days ago) [constraint]: … [id: key]`
     — who wrote it and when, so a wrong rule is attributable and removable;
     a newer rule that contradicts an older one says which it supersedes.
     A row that a row of the block's other section supersedes (`_tied`) names that row
     and its author, `superseded by rules/new, by bob`.
-    A decision row is headed `Decision (…)`. A row of a namespace the caller took up
+    A decision row is headed `Decision (…)`, and an undecided row `Team memory (…)`: it is
+    neither a rule nor a decision, and its label says so. A row of a namespace the caller took up
     (`taken_up`) names that namespace first, `(namespace "team-pay", by alice, …)`, and
     its value is cut at the line length, a decision or constraint included: the
     request did not name the namespace, and the line's id and namespace read the row."""
@@ -384,10 +404,13 @@ def _team_line(hit: dict[str, Any], now: datetime, *, decision: bool) -> str:
         sup = f"superseded by {_key_named(newer)}"
         sup += f", by {_author(newer)}" if _author(newer) else ""
         who = f"{who}; {sup}" if who else sup
-    label = "Decision" if decision else "Team rule"
-    head = f"{label} ({who})" if who else label
+    if st.label:
+        kind = "Team memory"
+    else:
+        kind = "Decision" if decision else "Team rule"
+    head = f"{kind} ({who})" if who else kind
     marks = _marker(hit, show_decision=False) + _status_notes(hit, decision=decision)
-    body = _body(hit, decision=decision, whole=not named)
+    body = _body(hit, st, decision=decision, whole=not named)
     return f"- {head}{marks}: {body} [id: {hit['memory_key']}]"
 
 
@@ -456,15 +479,19 @@ def _whole_left_out_line(left: list[dict[str, Any]], home: str) -> str:
     )
 
 
-def _row_line(h: dict[str, Any], now: datetime, home: str, *, whole: bool = True) -> str:
+def _row_line(
+    h: dict[str, Any], now: datetime, home: str, st: _Stage, *, whole: bool = True
+) -> str:
     decision = _is_decision(h)
     if _is_team(h, home):
-        return _team_line(h, now, decision=decision)
-    marks = _marker(h, show_decision=decision) + _status_notes(h, decision=decision)
+        return _team_line(h, now, st, decision=decision)
+    # A labelled row prints no `[decision]` marker: its label says what it is.
+    marks = _marker(h, show_decision=decision and not st.label)
+    marks += _status_notes(h, decision=decision)
     # A row of the caller's that a taken-up line supersedes (`_tied`) names that row.
     if newer := h.get("superseded_there"):
         marks += f" (superseded by {_key_named(newer)})"
-    return f"- {_own_name(h, home)}{marks}: {_body(h, decision=decision, whole=whole)}"
+    return f"- {_own_name(h, home)}{marks}: {_body(h, st, decision=decision, whole=whole)}"
 
 
 def _key_named(hit: dict[str, Any]) -> str:
@@ -484,14 +511,56 @@ def _own_name(hit: dict[str, Any], home: str) -> str:
 def listing_line(hit: dict[str, Any]) -> str:
     """A row as the block prints it, its value cut at the line length even for a decision
     or constraint: for a listing over several files that keeps its own budget."""
-    return _row_line(hit, naive_utc_now(), str(hit.get("namespace") or ""), whole=False)
+    home = str(hit.get("namespace") or "")
+    return _row_line(hit, naive_utc_now(), home, _stage_of(hit), whole=False)
 
 
-def _compared_chars(states: set[str]) -> int:
-    """The characters what was compared takes in a block whose rows are in `states`
-    (`code_change.compared`), its newline included; 0 when none of them names code."""
-    said = code_change.compared(states)
-    return len(said) + 1 if said else 0
+class _RowMark(NamedTuple):
+    """What a printed row adds to the lines after the block's header."""
+
+    state: str  # the code state its line shows (`_shown_state`)
+    label: str  # its label (`_Stage.label`), "" for none
+    team: bool  # a team row: its line names its writer
+
+
+@dataclass(frozen=True)
+class _Opening:
+    """The lines after a block's header, for the rows printed: what was compared for the
+    code states they show (`code_change.compared`), and the legend of the labels they
+    carry (`served_label.legend`), with the writer clause once a labelled row names its
+    writer."""
+
+    states: frozenset[str] = frozenset()
+    labels: frozenset[str] = frozenset()
+    writer_shown: bool = False
+
+    @staticmethod
+    def of(marks: Collection[_RowMark]) -> _Opening:
+        opening = _Opening()
+        for mark in marks:
+            opening = opening.with_row(mark)
+        return opening
+
+    def with_row(self, mark: _RowMark) -> _Opening:
+        """The opening once the row of `mark` prints too."""
+        return _Opening(
+            self.states | {mark.state},
+            (self.labels | {mark.label}) if mark.label else self.labels,
+            self.writer_shown or (bool(mark.label) and mark.team),
+        )
+
+    def lines(self) -> list[str]:
+        legend = served_label.legend(self.labels, writer_shown=self.writer_shown)
+        return [line for line in (code_change.compared(self.states), legend) if line]
+
+    def chars(self) -> int:
+        """The characters the lines take, each with its newline."""
+        return sum(len(line) + 1 for line in self.lines())
+
+    def growth(self, mark: _RowMark) -> int:
+        """What the lines grow by when the row of `mark` prints: nothing once a row before
+        it has paid for the same words."""
+        return self.with_row(mark).chars() - self.chars()
 
 
 def _row_id(hit: dict[str, Any]) -> tuple[str, str]:
@@ -522,23 +591,24 @@ def _tied(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [h | {"superseded_there": newer[i]} if (i := _row_id(h)) in newer else h for h in hits]
 
 
-def _ceiling_hides(hits: list[dict[str, Any]], rows: list[str], whole_chars: int) -> bool:
+def _ceiling_hides(
+    hits: list[dict[str, Any]], rows: list[str], marks: list[_RowMark], whole_chars: int
+) -> bool:
     """Whether a decision or constraint left out at the ceiling supersedes older rows, with
     every other row kept: then the block has a "… more" line for those. Each one is
-    charged as `render_block` charges it: its line and what the sentence on what was
-    compared grows by after the rows printed above it."""
+    charged as `render_block` charges it: its line and what the lines after the header
+    grow by after the rows printed above it (`_Opening`)."""
     used = 0
-    said: set[str] = set()  # the code states of the rows printed so far
-    for h, row in zip(hits, rows, strict=True):
-        state = _shown_state(h)
+    opening = _Opening()  # of the rows printed so far
+    for h, row, mark in zip(hits, rows, marks, strict=True):
         if _is_whole(h):
-            cost = len(row) + 1 + _compared_chars(said | {state}) - _compared_chars(said)
+            cost = len(row) + 1 + opening.growth(mark)
             if h.get("value_truncated") or used + cost > whole_chars:
                 if h.get("supersedes_ids"):
                     return True
                 continue
             used += cost
-        said.add(state)
+        opening = opening.with_row(mark)
     return False
 
 
@@ -548,22 +618,20 @@ def _block_text(
     taken: list[str],
     left_out: int,
     whole_left: list[dict[str, Any]],
-    said: set[str],
+    opening: _Opening,
     footer: str,
     home: str,
 ) -> str:
     """The block of the rows printed (`lines`, then `taken`: the rows of the taken-up
-    namespaces): its header, what was compared when a row shows a code state (`said`),
-    the rows and the closing lines. The header counts the rows printed and those a
-    closing line counts. A row of the caller's from elsewhere
-    that is left out is on no such line, so it is not counted, and a block that would
-    count no row is ''."""
+    namespaces): its header, what was compared when a row shows a code state and the
+    legend when a row carries a label (`opening`), the rows and the closing lines. The
+    header counts the rows printed and those a closing line counts. A row of the caller's
+    from elsewhere that is left out is on no such line, so it is not counted, and a block
+    that would count no row is ''."""
     counted = len(lines) + len(taken) + left_out + len(whole_left)
     if not counted:
         return ""
-    head = [_header(path, counted)]
-    if compared := code_change.compared(said):
-        head.append(compared)
+    head = [_header(path, counted), *opening.lines()]
     more = [_more_line(path, left_out)] if left_out else []
     named = [_whole_left_out_line(whole_left, home)] if whole_left else []
     return "\n".join([*head, *lines, *taken, *more, *named, *([footer] if footer else [])])
@@ -596,8 +664,9 @@ def render_block(
     printed and those a closing line counts, so never a row the block leads to nowhere;
     when that is no row (only rows from elsewhere, none of which fits) the text is ''.
     When a printed row shows a code state (`_shown_state`: any but `fresh`), what was
-    compared (`code_change.compared`) follows the header; the row that first needs it,
-    or needs more of it, pays for it from its own budget or ceiling.
+    compared (`code_change.compared`) follows the header, and when a printed row carries a
+    label, the label legend (`served_label.legend`) follows that; the row that first needs
+    either, or needs more of it, pays for it from its own budget or ceiling.
     The rows of the namespaces the caller took up (`taken_up`) are laid out apart: the
     other rows keep every line, and every closing line, they have without them. Each
     prints on one capped line after the others' and before the closing lines, outside
@@ -609,14 +678,18 @@ def render_block(
     now, printed = now or naive_utc_now(), [] if shown is None else shown
     hits = _tied(hits)
     others = [h for h in hits if not h.get("taken_up")]
-    lines, left_out, whole_left, said = _laid_out(path, others, token_budget, home, now, printed)
+    lines, left_out, whole_left, opening = _laid_out(path, others, token_budget, home, now, printed)
     taken = []
     for h in hits:
         if h.get("taken_up"):
-            taken.append(_team_line(h, now, decision=_is_decision(h)))
+            st = _stage_of(h)
+            taken.append(_team_line(h, now, st, decision=_is_decision(h)))
             printed.append(h | {"line": taken[-1]})
+            # Outside the budget and the sentence on what was compared, but its label is
+            # explained as any other's.
+            opening = opening.with_row(_RowMark("", st.label, True))
     footer = _removal_footer(hits, home)
-    text = _block_text(path, lines, taken, left_out, whole_left, said, footer, home)
+    text = _block_text(path, lines, taken, left_out, whole_left, opening, footer, home)
     # Truncated when a row is left out: one from elsewhere is counted on no line of the text.
     return text, (len(text) + CHARS_PER_TOKEN - 1) // CHARS_PER_TOKEN, len(lines) < len(others)
 
@@ -628,11 +701,12 @@ def _laid_out(
     home: str,
     now: datetime,
     printed: list[dict[str, Any]],
-) -> tuple[list[str], int, list[dict[str, Any]], set[str]]:
-    """(lines, left out, whole left, said): the rows of `hits` that `render_block` prints,
-    each added to `printed` with its line; how many its "… more" line counts; the
-    decisions and constraints left out at the ceiling; and the code states the printed
-    rows show. The removal footer whose room is kept is the one these rows alone have."""
+) -> tuple[list[str], int, list[dict[str, Any]], _Opening]:
+    """(lines, left out, whole left, opening): the rows of `hits` that `render_block`
+    prints, each added to `printed` with its line; how many its "… more" line counts; the
+    decisions and constraints left out at the ceiling; and the lines after the header the
+    printed rows need. The removal footer whose room is kept is the one these rows alone
+    have."""
     budget_chars = token_budget * CHARS_PER_TOKEN
     whole_chars = settings.memory_for_file_whole_tokens * CHARS_PER_TOKEN
     # `first` rows are before the caller's rows from elsewhere: what is reserved and
@@ -642,27 +716,30 @@ def _laid_out(
     footer = _removal_footer(hits, home)
     # Each line after the header adds its length and the newline before it.
     used = len(_header(path, first)) + (len(footer) + 1 if footer else 0)
-    rows = [_row_line(h, now, home, whole=i < first) for i, h in enumerate(hits)]
+    stages = [_stage_of(h) for h in hits]
+    rows = [_row_line(h, now, home, stages[i], whole=i < first) for i, h in enumerate(hits)]
     budgeted = [i >= first or not _is_whole(h) for i, h in enumerate(hits)]
-    states = [_shown_state(h) for h in hits]
-    # No "… more" line can appear when every budgeted row fits, with the sentence they need,
-    # and no decision or constraint left out at the ceiling takes older rows with it, so
-    # then nothing is reserved for one.
-    ours = list(zip(states, rows, budgeted, strict=True))[:first]
-    all_budgeted = _compared_chars({s for s, _, b in ours if b}) + sum(
+    marks = [
+        _RowMark(_shown_state(h), st.label, _is_team(h, home))
+        for h, st in zip(hits, stages, strict=True)
+    ]
+    # No "… more" line can appear when every budgeted row fits, with the lines they need
+    # after the header, and no decision or constraint left out at the ceiling takes older
+    # rows with it, so then nothing is reserved for one.
+    ours = list(zip(marks, rows, budgeted, strict=True))[:first]
+    all_budgeted = _Opening.of([m for m, _, b in ours if b]).chars() + sum(
         len(r) + 1 for _, r, b in ours if b
     )
     fits = used + all_budgeted <= budget_chars and not _ceiling_hides(
-        hits[:first], rows[:first], whole_chars
+        hits[:first], rows[:first], marks[:first], whole_chars
     )
     left_out = whole_used = 0
     whole_left: list[dict[str, Any]] = []
     hidden: set[tuple[str, str]] = set()  # `_row_id` of rows whose superseder was left out
-    said: set[str] = set()  # the code states the rows printed show
+    opening = _Opening()  # of the rows printed
     for i, (h, row) in enumerate(zip(hits, rows, strict=True)):
-        # What the sentence grows by when this row prints: nothing once a row before it
-        # has paid for the same words.
-        cost = len(row) + 1 + _compared_chars(said | {states[i]}) - _compared_chars(said)
+        # What the lines after the header grow by when this row prints.
+        cost = len(row) + 1 + opening.growth(marks[i])
         if budgeted[i]:
             # Keep room for a "… more" line counting every row that may still be left out;
             # a row from elsewhere is counted on none, and keeps room for the line there is.
@@ -688,12 +765,12 @@ def _laid_out(
             continue
         lines.append(row)
         printed.append(h | {"line": row})  # `shown` when given: the rows the block prints
-        said.add(states[i])
+        opening = opening.with_row(marks[i])
         if budgeted[i]:
             used += cost
         else:
             whole_used += cost
-    return lines, left_out, whole_left, said
+    return lines, left_out, whole_left, opening
 
 
 def _stamp(r: dict[str, Any]) -> float:
@@ -1303,6 +1380,7 @@ async def guided_file_rows(
             code_state=state,
             source_state=source_state,
             procedure_status=procedure_status_for_row(row),
+            stage=memory_stage.row_stage(row),
         )
 
 
@@ -1312,7 +1390,8 @@ async def listing_rows(
     """(rows, links skipped) for a reader that lists several files' rows itself: each row the
     hit memory.for_file serves with its `memory_id` and `supersedes_ids` (the older rows it
     is placed above), and whether the code-links read failed (a row reached only by a link
-    is then missing). Values are complete so the reader can apply its own output budget.
+    is then missing). No undecided row is listed. Values are complete so the reader can
+    apply its own output budget.
     `whole_only` keeps decisions and constraints (typed `decision`, or tagged `decision`
     or `constraint`). `include_source_links` carries private checked link metadata for
     callers that match the listing to retained source windows."""
@@ -1324,6 +1403,9 @@ async def listing_rows(
         full_values=True,
         include_source_links=include_source_links,
     )
+    # A review brief or a lesson is standing guidance, and its header has no place for a
+    # label legend: an undecided row is left out.
+    rows = [r for r in rows if memory_stage.row_stage(r) != "undecided"]
     await guided_file_rows(input.org, rows)
     return [
         _with_ids(_hit(r, input), r)

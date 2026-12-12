@@ -227,3 +227,48 @@ def test_cut_to_fit_measures_a_text_as_its_line_prints_it() -> None:
         f"- [memory:ns/other] {'b' * 299} [cut here]",
     ]
     assert len(packed.rendered) == 600
+
+
+_SAID = "(undecided, said=assistant)"
+
+
+def _labelled(
+    citation: str, text: str, score: float = 1.0, author: str = "", **kw: str
+) -> EvidenceItem:
+    return EvidenceItem(
+        citation=citation, text=text, served_label=_SAID, score=score, author=author, **kw
+    )
+
+
+def test_label_prints_before_the_text_under_one_legend() -> None:
+    from server.memory.domain import served_label
+
+    items = [
+        _labelled("memory:app/a", "Run pytest", temporal_anchor="2026-12-09"),
+        _labelled("memory:app/b", "Pin versions", score=0.5),
+        EvidenceItem(citation="memory:app/c", text="plain", score=0.1),
+    ]
+    out = pack_evidence(items, char_budget=4000)
+    lines = out.rendered.splitlines()
+    assert lines[0] == served_label.legend([_SAID])
+    assert lines[1] == f"- [memory:app/a date=2026-12-09] {_SAID} Run pytest"
+    assert lines[3] == "- [memory:app/c] plain"
+    assert sum(served_label.SAID_PART in line for line in lines) == 1
+    # a line that names its writer adds the writer clause
+    by = pack_evidence([_labelled("memory:app/a", "x", author=" by=dana")], char_budget=4000)
+    assert served_label.WRITER_CLAUSE in by.rendered.splitlines()[0]
+    assert served_label.WRITER_CLAUSE not in out.rendered
+
+
+def test_legend_counted_in_the_budget() -> None:
+    item = _labelled("memory:app/a", "Run pytest")
+    whole = pack_evidence([item], char_budget=4000).rendered
+    assert pack_evidence([item], char_budget=len(whole)).rendered == whole
+    assert pack_evidence([item], char_budget=len(whole) - 1).rendered == ""
+
+
+def test_label_survives_cut() -> None:
+    long = _labelled("memory:app/a", "word " * 300)
+    fitted = cut_to_fit([long], [""], char_budget=400)
+    out = pack_evidence(fitted, char_budget=400).rendered
+    assert f"] {_SAID} word" in out and len(out) <= 400

@@ -22,6 +22,7 @@ from server.memory.app.search.dispute_mark import (
 )
 from server.memory.app.search.pg_validation import doc_key, doc_version
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
+from server.memory.domain import memory_stage
 from server.memory.domain.code_change import UNLINKED, worst
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.search_types import SHARED_AGENT, is_shared_row
@@ -222,6 +223,17 @@ async def _no_marks() -> dict[int, Mark]:
     return {}
 
 
+def attach_stage(hit: _MemorySearchHit, row: dict[str, Any]) -> None:
+    """Set the hit's `said_by` and `stage` from the head read (`row`), or, when no head was
+    read, from the tags the hit's leg read. Without a head the pin and the attestation are
+    unknown, so an attested or pinned assistant-only row reads undecided for that read."""
+    tags = row["tags"] if "tags" in row else hit._row_tags
+    if tags is None:
+        return
+    hit.said_by = memory_stage.said_by_of(tags)
+    hit.stage = memory_stage.row_stage(row | {"tags": tags, "memory_type": hit.memory_type})
+
+
 async def attach_search_guidance(
     input: MemorySearchInput,
     hits: list[_MemorySearchHit],
@@ -319,11 +331,13 @@ async def attach_search_guidance(
             continue
         if _fact_row(hit):
             row = usable.get(i, {"status": hit.status, "source_class": hit.source_class})
+            attach_stage(hit, row)
             hit.use_guidance = guidance_for_row(
                 row,
                 code_state=code_states.get(i, "unknown"),
                 source_state=source_states.get(i, "unknown"),
                 procedure_status=procedure_status_for_row(row | {"memory_type": hit.memory_type}),
+                stage=hit.stage,
             )
             if parked:
                 # Link state can change while the served memory revision stays the same.
