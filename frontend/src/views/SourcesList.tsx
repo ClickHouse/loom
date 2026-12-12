@@ -268,8 +268,9 @@ interface SourcesListProps {
   busy?: boolean;
   /** Render as the Library's own section under this heading: a button named for it, in
    *  the header's actions, that opens the section in `panel`, so the closed list takes no
-   *  room above the rows. It shows only once the list has answered, and to a caller who
-   *  cannot add, only while it lists a source. */
+   *  room above the rows. It shows only once the list has answered; an empty place its
+   *  caller cannot add to shows it only once their worker accounts answered, or for a
+   *  returned connection's sentence. */
   section?: string;
   /** Where the open section goes (below the page header). */
   panel?: HTMLElement | null;
@@ -283,9 +284,9 @@ export function SourcesList(props: SourcesListProps) {
   const { section } = props;
   // How a connection of the person's own account ended, which the page the authorization
   // server returns to puts in the Library's address: said once. The key leaves when the
-  // sentence is on the page (`Said`), so a list that is still loading, or that failed, keeps
-  // it for a reload; a word with no sentence leaves at once. Held here: the list below
-  // starts again when the caller's role arrives.
+  // sentence is on the page (`Said`), so a list that is still loading, or hidden after a
+  // failed read, keeps it for a reload; a word with no sentence leaves at once. Held here:
+  // the list below starts again when the caller's role arrives.
   const [returned, setReturned] = useState("");
   useEffect(() => {
     const word = section ? urlParam("worker_account") : null;

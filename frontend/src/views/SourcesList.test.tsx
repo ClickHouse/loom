@@ -1087,17 +1087,16 @@ describe("SourcesList", () => {
       panel.remove();
     });
 
-    // Fails when a person who opens the address the accounts list answers, or returns from
-    // a connection, finds no section on a place with no source yet: an account is connected
-    // before the place's first worker source exists.
+    // Fails when a person who opens the address the accounts list answers finds no section
+    // on a place with no source yet: an account is connected before the place's first
+    // worker source exists.
     it("an empty place opened by its address shows the section once the accounts answer", async () => {
       useStore.setState({ whoami: { authenticated: true, subject: "rae", org: "acme", roles: ["viewer"] } });
       sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [] });
       sources.listWorkerAccounts.mockResolvedValue({ status: "ok", profiles: [] });
-      history.replaceState(null, "", "/library?namespace=docs&sources=open&worker_account=connected");
+      history.replaceState(null, "", "/library?namespace=docs&sources=open");
       const panel = section();
       expect(await within(panel).findByRole("button", { name: "Worker accounts" })).toBeInTheDocument();
-      expect(await within(panel).findByText("Your account is connected.")).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Sources" })).toHaveAttribute("aria-expanded", "true");
       panel.remove();
     });
@@ -1133,11 +1132,19 @@ describe("SourcesList", () => {
     // told nothing of how it ended, because the accounts were refused or unavailable or
     // their read failed; or when saying it costs a second read of the accounts.
     it.each([
-      ["connected", "Your account is connected.", () => Promise.resolve({ status: "denied" }), {}, false],
-      ["declined", "You declined; nothing was connected.", () => Promise.resolve({ status: "unavailable" }), {}, false],
-      ["unavailable", "The account could not be connected.", () => Promise.reject(failure()), {}, false],
+      ["denied", "connected", "Your account is connected.", () => Promise.resolve({ status: "denied" }), {}, false],
+      [
+        "unavailable",
+        "declined",
+        "You declined; nothing was connected.",
+        () => Promise.resolve({ status: "unavailable" }),
+        {},
+        false,
+      ],
+      ["failing", "unavailable", "The account could not be connected.", () => Promise.reject(failure()), {}, false],
       // A place that takes no new source, opened by its admin.
       [
+        "absent, on a place that takes no source",
         "connected",
         "Your account is connected.",
         () => Promise.reject(new ApiError({ status: 404 })),
@@ -1146,7 +1153,7 @@ describe("SourcesList", () => {
       ],
     ])(
       "an empty place says how a connection ended whatever the accounts answer: %s",
-      async (word, sentence, answer, listed, manageable) => {
+      async (_name, word, sentence, answer, listed, manageable) => {
         useStore.setState({ whoami: { authenticated: true, subject: "rae", org: "acme", roles: ["viewer"] } });
         sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [], ...listed });
         sources.listWorkerAccounts.mockImplementation(answer);
