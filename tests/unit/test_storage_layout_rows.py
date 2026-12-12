@@ -8,12 +8,11 @@ one way only: they also name the tables the waves add, which no migration create
 Each ClickHouse row's Today cell must match its CREATE TABLE, `_` tables included (whose
 key and TTL no later migration changes), and its Erasure cell, `_` tables aside, the
 census. Its "named in" modules must name its table in a statement, a table-name literal
-or a table constant, and the rows that cite none are the tables no module outside the
-census names. A row whose Target is a merge or a deletion has its table in the Merges and
-deletions table, and a row has a Wave exactly when its Target moves some of the table.
-Every migration statement on a table names its database or schema, and a migration that
-changes a `_` table's key or TTL, or renames or exchanges one, fails until its row and the
-guard change.
+or a table constant, and every row cites one. A row whose Target is a merge or a
+deletion has its table in the Merges and deletions table, and a row has a Wave exactly
+when its Target moves some of the table. Every migration statement on a table names its
+database or schema, and a migration that changes a `_` table's key or TTL, or renames or
+exchanges one, fails until its row and the guard change.
 """
 
 from __future__ import annotations
@@ -25,7 +24,6 @@ from pathlib import Path
 from server.core.schema import pg_migrate
 from server.core.schema.migrate_lease import LOCK_DDL, RUNNER_TABLES
 from server.erasure.store import census
-from tests.unit.tracked_files import tracked
 
 ROOT = Path(__file__).resolve().parents[2]
 PAGE = ROOT / "docs" / "architecture" / "storage-layout.md"
@@ -38,9 +36,6 @@ _CREATE = (
 )
 _CH_TABLE = re.compile(_CREATE + r'[`"]?(loom(?:_telemetry)?)[`"]?\.[`"]?(\w+)[`"]?', re.IGNORECASE)
 _PG_TABLE = re.compile(_CREATE + r'[`"]?loom[`"]?\.[`"]?(\w+)[`"]?', re.IGNORECASE)
-# Tables no module outside the census names: claim tables nothing writes, and a lease
-# table no module names.
-_NAMED_NOWHERE = ("grant_claims", "oauth_claims", "task_claims", "_migration_lease")
 _DROP_STATEMENT = re.compile(r"DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?([^;]+)", re.IGNORECASE)
 _DROPPED_NAME = re.compile(r'[`"]?(loom(?:_telemetry)?)[`"]?\.[`"]?(\w+)[`"]?')
 _PG_RENAME = re.compile(
@@ -281,31 +276,7 @@ def test_clickhouse_rows_cite_code_that_names_the_table() -> None:
             if not path.is_file() or not _names_table(path, table, table in in_postgres):
                 wrong.append(f"{table}: {module}")
     assert not wrong, f"cited modules that do not name their table in code: {wrong}"
-    assert sorted(unnamed) == sorted(_NAMED_NOWHERE), f"rows with no 'named in': {sorted(unnamed)}"
-
-
-def _names_bare(path: Path, table: str) -> bool:
-    """Whether a statement or a literal of the module names the table without `loom.`."""
-    bare = re.compile(rf"(?<![\w.]){re.escape(table)}(?!\w)")
-    return any(
-        (bare.search(text) and _SQL.search(text)) or text.strip() == table
-        for text in _code_strings(path)
-    )
-
-
-def test_tables_named_nowhere_are_named_nowhere() -> None:
-    named = []
-    for relative in tracked():
-        if not relative.endswith(".py") or relative.startswith("tests/"):
-            continue
-        if relative == "server/erasure/store/census.py":
-            continue
-        path = ROOT / relative
-        text = path.read_text()
-        for table in _NAMED_NOWHERE:
-            if table in text and (_names_table(path, table, False) or _names_bare(path, table)):
-                named.append(f"{table}: {relative}")
-    assert not named, f"tables the page says no module names: {named}"
+    assert not unnamed, f"rows with no 'named in': {sorted(unnamed)}"
 
 
 def _today(statement: str) -> str:
@@ -476,8 +447,8 @@ def test_qualify_guard_forms() -> None:
     assert _unqualified("ALTER TABLE `_migrations` MODIFY TTL t + 1")
     assert _unqualified("REPLACE TABLE _migrations (a UInt8) ENGINE = Log")
     assert _unqualified("CREATE UNLOGGED TABLE carry (k int)")
-    assert _unqualified("DROP TABLE IF EXISTS _migration_lease")
-    assert not _unqualified("DROP TABLE IF EXISTS loom._migration_lease")
+    assert _unqualified("DROP TABLE IF EXISTS _migrations")
+    assert not _unqualified("DROP TABLE IF EXISTS loom._migrations")
     assert _unqualified("DROP TABLE IF EXISTS loom.a, _b")
     assert _unqualified("RENAME TABLE loom.a TO loom.b, c TO loom.d")
     assert not _unqualified("RENAME TABLE loom.a TO loom.b, loom.c TO loom.d")
@@ -498,8 +469,8 @@ def test_postgres_qualify_guard_forms() -> None:
 
 
 def test_reshape_guard_forms() -> None:
-    assert _RESHAPE.search("ALTER TABLE loom._migration_lease MODIFY TTL until + 1")
-    assert _RESHAPE.search("ALTER TABLE loom._migration_lease REMOVE TTL")
+    assert _RESHAPE.search("ALTER TABLE loom._migrations MODIFY TTL until + 1")
+    assert _RESHAPE.search("ALTER TABLE loom._migrations REMOVE TTL")
     assert _RESHAPE.search("ALTER TABLE loom_telemetry._x MODIFY TTL m + 1")
     assert _RESHAPE.search("ALTER TABLE loom._migrations MODIFY ORDER BY (filename, x)")
     assert _RESHAPE.search("RENAME TABLE loom.tmp TO loom._migrations")
@@ -530,14 +501,6 @@ def test_postgres_tables_follow_renames_and_drops(tmp_path: Path) -> None:
         "ALTER TABLE loom.a RENAME TO b;\nDROP TABLE IF EXISTS loom.gone;\n"
     )
     assert _postgres_tables(tmp_path) == {"b"}
-
-
-def test_a_bare_statement_names_a_table(tmp_path: Path) -> None:
-    module = tmp_path / "module.py"
-    module.write_text('SQL = "SELECT 1 FROM grant_claims"\n')
-    assert _names_bare(module, "grant_claims")
-    module.write_text('HELP = "grant_claims are gone"\n')
-    assert not _names_bare(module, "grant_claims")
 
 
 def test_a_drop_of_several_tables_drops_each() -> None:
