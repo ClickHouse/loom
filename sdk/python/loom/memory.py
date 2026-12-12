@@ -530,6 +530,9 @@ class MemorySearchHit:
     session_id: str = ""
     speaker: str = ""
     about_other: bool = False
+    # The source roles in the content and whether the row records a decision.
+    said_by: str = field(default="", kw_only=True)
+    stage: str = field(default="", kw_only=True)
     entities: tuple[str, ...] = ()
     # Digest hits: the keys the digest compressed.
     derived_from: tuple[str, ...] = ()
@@ -770,6 +773,8 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         session_id=str(r.get("session_id") or ""),
         speaker=str(r.get("speaker") or ""),
         about_other=bool(r.get("about_other") or False),
+        said_by=str(r.get("said_by") or ""),
+        stage=str(r.get("stage") or ""),
         entities=tuple(str(x) for x in (r.get("entities") or [])),
         derived_from=tuple(str(x) for x in (r.get("derived_from") or [])),
         body_truncated=bool(r.get("body_truncated") or False),

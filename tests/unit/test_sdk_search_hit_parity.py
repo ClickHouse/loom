@@ -42,6 +42,20 @@ def test_hit_fields_match_the_server_hit() -> None:
     assert {f.name for f in fields(MemorySearchHit)} == set(_MemorySearchHit.model_fields)
 
 
+def test_hit_keeps_source_role_and_decision_stage() -> None:
+    base = {
+        "memory_key": "k",
+        "memory_type": "semantic",
+        "content_excerpt": "x",
+        "distance": 0.1,
+        "similarity": 0.9,
+    }
+    hit = _parse_search_hit(base | {"said_by": "mixed", "stage": "undecided"})
+    assert (hit.said_by, hit.stage) == ("mixed", "undecided")
+    bare = _parse_search_hit(base)
+    assert (bare.said_by, bare.stage) == ("", "")
+
+
 def test_superseded_and_chunk_fields_round_trip() -> None:
     base = {"memory_key": "k", "memory_type": "semantic", "content_excerpt": "x"}
     base |= {"distance": 0.1, "similarity": 0.9}
