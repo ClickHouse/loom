@@ -16,6 +16,12 @@ proposal's citations, a cited document or the server's note is missing, misplace
 printed for a proposal whose answer carries no check. They fail too when a listing that
 goes on does not name its cursor, when `--all` stops before the queue ends or reads a page
 twice, and when an answer that ignored the cursor is printed or exits 0.
+
+`review-policy` prints a namespace's review rule with who it covers, and with a value
+the `namespace.register` row that sets it. Its tests fail when a run without `--apply`
+writes, when the row lacks the stored owner or tags, when a stored word is printed as
+another, when a refusal exits 0 or loses the server's words, and when the help does not
+say who is covered.
 """
 
 from __future__ import annotations
@@ -33,6 +39,7 @@ from loom import cli, cli_proposals
 from pydantic import ValidationError
 
 from server.cli.login import SDK_COMMANDS
+from server.identity.api.models import NamespaceGetOutput, NamespaceRegisterInput
 from server.memory.api.models_crud import MemoryGetByIdInput, MemoryGetByIdOutput
 from server.memory.api.models_proposals import (
     CitedDocument,
@@ -1257,3 +1264,233 @@ def test_a_role_below_admin_reads_the_servers_refusal(
     assert err.startswith("loom proposals: ") and "needs admin" in err
     assert "private-admin-bearer" not in err
     assert len(server.calls) == 1
+
+
+# What `namespace.get` answers for the registered namespace `team`: `review-policy` sends
+# the owner and the tags back, and leaves every other setting to the stored row.
+STORED_ROW: dict[str, Any] = {
+    "found": True,
+    "namespace": "team",
+    "owner_email": "owner@example.com",
+    "description": "what the team knows",
+    "tags": ["billing", "auto-registered"],
+    "visibility": "public",
+    "daily_cost_cap_usd": 5.0,
+}
+# The row `review-policy independent` sends for it.
+TURN_ON = {
+    "org": "acme",
+    "namespace": "team",
+    "owner_email": "owner@example.com",
+    "tags": ["billing", "auto-registered"],
+    "review_policy": "independent",
+}
+COVERS = (
+    "Shared-memory writes by service accounts (tokens made for agents, scripts and CI) and by "
+    "Loom's own pipelines wait for a person. An agent signed in as a person writes as that "
+    "person and is not covered."
+)
+
+
+class _Registry:
+    """A deployment's `namespace.get` and `namespace.register` for one namespace. It serves
+    `row` through the read's output model, reads each register through the operation's
+    input model and keeps it, and answers `refusal` in place of registering."""
+
+    def __init__(self, row: dict[str, Any], refusal: httpx.Response | None = None) -> None:
+        self.row = row
+        self.refusal = refusal
+        self.calls: list[str] = []
+        self.registered: list[dict[str, Any]] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        op = request.url.path.removeprefix("/v1/")
+        self.calls.append(op)
+        if op == "namespace.get":
+            served = NamespaceGetOutput(**self.row).model_dump(mode="json", exclude_unset=True)
+            return httpx.Response(200, json=served)
+        assert op == "namespace.register", op
+        body = json.loads(request.content)
+        NamespaceRegisterInput.model_validate(body)
+        self.registered.append(body)
+        if self.refusal is not None:
+            return self.refusal
+        return httpx.Response(200, json={"registered": True, "namespace": self.row["namespace"]})
+
+
+def _policy(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, str, str]:
+    return _run(capsys, "review-policy", *args)
+
+
+@pytest.mark.parametrize("flags", [(), ("--dry-run",)])
+def test_review_policy_is_a_dry_run_without_apply(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    flags: tuple[str, ...],
+) -> None:
+    """Fails when `namespace.register` is called without `--apply`, when the printed row
+    lacks the stored owner or tags, and when `--apply` sends another row than the one
+    printed or a setting the command does not name."""
+    wire = _wired(monkeypatch, tmp_path, _Registry(STORED_ROW))
+    code, out, err = _policy(capsys, "independent", *flags)
+    assert (code, err) == (0, "")
+    assert out.split("\n") == [
+        "would send namespace.register",
+        "  org            acme",
+        "  namespace      team",
+        "  owner_email    owner@example.com",
+        '  tags           ["billing", "auto-registered"]',
+        "  review_policy  independent",
+        HINT,
+        "",
+    ]
+    # `--json` leaves the row alone on stdout: the hint is on stderr.
+    code, out, err = _policy(capsys, "independent", "--json", *flags)
+    assert (code, err) == (0, HINT + "\n")
+    assert json.loads(out) == TURN_ON
+    # The row was read each time and nothing was written.
+    assert wire.calls == ["namespace.get", "namespace.get"]
+    # With `--apply` the printed row is the one sent, and no other setting goes with it.
+    code, out, err = _policy(capsys, "independent", "--apply")
+    assert (code, out, err) == (0, "review policy: independent\n", "")
+    assert wire.calls[2:] == ["namespace.get", "namespace.register"]
+    (sent,) = wire.registered
+    assert {name: sent[name] for name in TURN_ON} == TURN_ON
+    assert not {"description", "visibility", "daily_cost_cap_usd", "kind", "active"} & set(sent)
+
+
+@pytest.mark.parametrize(
+    ("stored", "line"),
+    [
+        ({"review_policy": "off"}, "review policy: off"),
+        ({"review_policy": "independent"}, "review policy: independent"),
+        # A word a newer server stored is printed as it is stored, and reads as on.
+        ({"review_policy": "two_person"}, "review policy: two_person (reads as on)"),
+        # A server that predates the field serves none.
+        ({}, "review policy: off"),
+    ],
+)
+def test_review_policy_prints_the_stored_rule_with_no_value(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    stored: dict[str, Any],
+    line: str,
+) -> None:
+    """Fails when the stored rule is printed under another word, when a word the command
+    does not set is printed as `independent` or without saying it reads as on, when the
+    line that says who is covered is missing, and when a read writes."""
+    wire = _wired(monkeypatch, tmp_path, _Registry(STORED_ROW | stored))
+    code, out, err = _policy(capsys)
+    assert (code, err) == (0, "")
+    assert out.split("\n") == [line, COVERS, ""]
+    assert wire.calls == ["namespace.get"]
+    # `--json` prints the read's answer.
+    code, out, err = _policy(capsys, "--json")
+    assert (code, err) == (0, "")
+    assert json.loads(out)["owner_email"] == "owner@example.com"
+    assert json.loads(out).get("review_policy") == stored.get("review_policy")
+    assert wire.registered == []
+
+
+def test_review_policy_of_a_namespace_with_no_row_exits_1(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a namespace with no row is read as `off`, or is sent a row."""
+    wire = _wired(monkeypatch, tmp_path, _Registry({"found": False, "namespace": "team"}))
+    for args in ((), ("independent", "--apply")):
+        code, out, err = _policy(capsys, *args)
+        assert (code, out) == (1, "")
+        assert err == "loom proposals: namespace team is not registered\n"
+    assert wire.calls == ["namespace.get", "namespace.get"]
+    # A word outside the two the operation takes is refused before any call.
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["proposals", "review-policy", "--namespace", "team", "two_person", "--apply"])
+    assert refused.value.code == 2
+    assert len(wire.calls) == 2
+
+
+@pytest.mark.parametrize(
+    ("status", "detail", "said"),
+    [
+        (
+            403,
+            {
+                "code": "AUTH_INSUFFICIENT",
+                "message": "Only a person can change a namespace's review policy.",
+            },
+            [
+                "loom proposals: [AUTH_INSUFFICIENT] Only a person can change a namespace's "
+                "review policy."
+            ],
+        ),
+        (
+            422,
+            {
+                "code": "VALIDATION_FAILED",
+                "message": "Sign in to change a namespace's review policy.",
+                "reason": "signed_out",
+            },
+            [
+                "loom proposals: [VALIDATION_FAILED] Sign in to change a namespace's review "
+                "policy.",
+                "  reason: signed_out",
+            ],
+        ),
+        (
+            503,
+            {
+                "code": "OVERLOADED",
+                "message": "not every replica enforces the review policy; retry after the rollout",
+                "retry_after_s": 30,
+            },
+            [
+                "loom proposals: [OVERLOADED] not every replica enforces the review policy; "
+                "retry after the rollout"
+            ],
+        ),
+    ],
+)
+def test_review_policy_prints_the_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    status: int,
+    detail: dict[str, Any],
+    said: list[str],
+) -> None:
+    """Fails when a refused change exits 0, prints the rule as set, or loses the server's
+    code or words, and when the 503 of a rollout is sent again: the wait it names is 30
+    seconds, and the command is run again once the rollout is done."""
+    refusal = httpx.Response(status, headers={"Retry-After": "30"}, json={"detail": detail})
+    wire = _wired(monkeypatch, tmp_path, _Registry(STORED_ROW, refusal))
+    code, out, err = _policy(capsys, "independent", "--apply")
+    assert (code, out) == (1, "")
+    assert err.split("\n") == [*said, ""]
+    assert "private-admin-bearer" not in err
+    assert wire.calls == ["namespace.get", "namespace.register"]
+
+
+def test_review_policy_help_says_who_is_covered(capsys: pytest.CaptureFixture[str]) -> None:
+    """Fails when `loom proposals review-policy --help` or the module's docstring lacks the
+    sentence that says which writers the rule covers, or an example of reading the rule
+    and of turning it on, and when the dashboard's control says another sentence."""
+    with pytest.raises(SystemExit) as shown:
+        cli.main(["proposals", "review-policy", "--help"])
+    assert shown.value.code == 0
+    said = " ".join(capsys.readouterr().out.split())
+    documented = " ".join((cli_proposals.__doc__ or "").split())
+    for text in (said, documented):
+        assert COVERS in text
+        assert "loom proposals review-policy --namespace team " in text
+        assert "loom proposals review-policy --namespace team independent --apply" in text
+    assert cli_proposals.REVIEW_COVERS == COVERS
+    assert (cli_proposals.NAMESPACE_GET_OP, cli_proposals.REGISTER_OP) == (
+        "namespace.get",
+        "namespace.register",
+    )
+    control = (
+        Path(__file__).resolve().parents[2] / "frontend/src/flows/NamespacePolicyControls.tsx"
+    ).read_text(encoding="utf-8")
+    assert COVERS in control

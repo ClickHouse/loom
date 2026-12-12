@@ -20,14 +20,19 @@ import { toast, toastError } from "../components/Toast";
 import { confirmAction } from "../components/ConfirmDialog";
 import { useAbortableEffect } from "../lib/hooks";
 import { oneOf } from "../lib/oneOf";
+import { ApiError } from "../lib/errors";
+import { asSentence, humanizeError } from "../lib/errorWords";
 import { Modal } from "../components/ui/Modal";
 import { Loading, Unavailable } from "../components/ui";
 import { COST_CAP_EFFECT } from "../lib/costCap";
 import { NamespaceBudgetAlerts, type BudgetAlertsHandle } from "./NamespaceBudgetAlerts";
 import { NamespaceCuratorControl } from "./NamespaceCuratorControl";
 import { NamespaceExtractionRules } from "./NamespaceExtractionRules";
-import { NamespacePolicyControls, type PolicyControlsHandle } from "./NamespacePolicyControls";
+import { NamespacePolicyControls, type PolicyControlsHandle, type ReviewPolicy } from "./NamespacePolicyControls";
 import { NamespaceVectorSearchControl } from "./NamespaceVectorSearchControl";
+
+// What a turn-on of the review rule is told while a rollout is under way.
+const ROLLOUT_UNFINISHED = "Not every replica enforces the policy yet. Try again when the rollout is done.";
 
 const REPO_JOIN_RULES = [
   ["open", "Open", "Anyone in the org joins instantly as a reader."],
@@ -152,6 +157,32 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
     } finally {
       setSaving(false);
     }
+  };
+
+  // The review rule's own save: a refusal is answered in words for the control to show
+  // beside its Select, and the row is read again either way, so the Select shows what
+  // is stored.
+  const saveReviewPolicy = async (value: ReviewPolicy): Promise<string | null> => {
+    if (!ns) return null;
+    const savedKey = key;
+    setSaving(true);
+    let refused: string | null = null;
+    try {
+      await reregisterNamespace({ org, namespace }, ns, { review_policy: value });
+      toast("Settings saved", "ok");
+    } catch (e) {
+      // The server answers 503 to a turn-on until every replica enforces the rule.
+      if (e instanceof ApiError && e.status === 503 && value === "independent") refused = ROLLOUT_UNFINISHED;
+      else refused = e instanceof ApiError && e.serverMessage ? asSentence(e.serverMessage) : humanizeError(e);
+    }
+    // A read that fails leaves the row as it was, with the rule the server took.
+    const next = await getNamespace({ org, namespace }).catch(() =>
+      refused === null ? { ...ns, review_policy: value } : ns,
+    );
+    setSaving(false);
+    // The dialog moved to another namespace while this save was in flight.
+    if (keyRef.current === savedKey) setLoaded({ key: savedKey, info: next });
+    return refused;
   };
 
   // Blur (and Enter, which blurs) commits a finite non-negative cap that differs from the
@@ -456,7 +487,9 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
                   key={`${key}:${open}`}
                   namespace={ns}
                   locked={locked}
+                  lockedReason={canManage ? null : lockedReason}
                   save={save}
+                  saveReviewPolicy={saveReviewPolicy}
                 />
 
                 {/* The server takes a mode on a memory namespace only. */}

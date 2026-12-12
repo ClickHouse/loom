@@ -1,14 +1,15 @@
-/** The settings dialog shows and saves a memory namespace's proposal policy and its
- *  coverage sweep. Each save is one register call that carries the whole policy (or the
- *  sweep, null included) beside the settings a re-registration would otherwise reset. */
+/** The settings dialog shows and saves a memory namespace's proposal policy, its review
+ *  rule and its coverage sweep. Each save is one register call that carries the whole
+ *  policy (or the rule, or the sweep, null included) beside the settings a re-registration
+ *  would otherwise reset. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
-import { act, fireEvent, render, screen, within } from "../test/rtl";
+import { act, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import { NamespaceSettingsDialog } from "./NamespaceSettingsDialog";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
-import { toastError } from "../components/Toast";
-import type { MyNamespaceEntry, NamespaceInfo, ProposalPolicy } from "../api";
+import { toast, toastError } from "../components/Toast";
+import type { MyNamespaceEntry, NamespaceInfo, ProposalPolicy, WhoAmI } from "../api";
 
 vi.mock("../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), ToastViewport: () => null }));
 
@@ -20,6 +21,7 @@ const FAILS = "Failed graded runs allowed";
 const REJECT_AFTER = "Failed graded runs that reject";
 const MARK_AFTER = "Failed graded runs that mark ready to reject";
 const NEVER_ACCEPTS = "Loom never accepts a proposal. An admin of this namespace who did not propose it accepts it.";
+const REVIEW = "Independent review";
 
 const base: NamespaceInfo = {
   namespace: "team",
@@ -46,18 +48,23 @@ const grant = (role: MyNamespaceEntry["role"]): MyNamespaceEntry => ({
 
 // The dialog runs on the real namespace clients over a fake `fetch`, so a test reads the
 // body the server would receive. `stored` is what namespace.get answers; a register call
-// with a policy or a sweep changes it, as the server's row would. `refusal` is the message
-// the server refuses the next register call with.
+// with a policy, a sweep or a review rule changes it, as the server's row would. `refusal`
+// is the message the server refuses the next register call with, under `refusalStatus`.
+// While `held` is set a register call waits for it before it answers.
 let stored: NamespaceInfo;
 let refusal: string | null;
+let refusalStatus: number;
+let held: Promise<void> | null;
 const fetchMock = vi.fn(async (path: string, init: { body: string }) => {
   const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
   const body = JSON.parse(init.body) as Partial<NamespaceInfo>;
   if (path === "/v1/namespace.get") return answer({ found: true, ...stored });
   if (path !== "/v1/namespace.register") throw new Error(`unexpected call: ${path}`);
-  if (refusal) return answer({ detail: refusal }, 422);
+  if (held) await held;
+  if (refusal) return answer({ detail: refusal }, refusalStatus);
   if (body.proposal_policy !== undefined) stored = { ...stored, proposal_policy: body.proposal_policy };
   if ("coverage_sweep" in body) stored = { ...stored, coverage_sweep: body.coverage_sweep };
+  if (body.review_policy !== undefined) stored = { ...stored, review_policy: body.review_policy };
   return answer({ registered: true, namespace: "team", updated_at: "" });
 });
 
@@ -70,16 +77,23 @@ const registered = () =>
     .filter(([path]) => path === "/v1/namespace.register")
     .map(([, init]) => JSON.parse(init.body) as NamespaceInfo);
 
+// A signed-in person, as the server's whoami names one.
+const PERSON: WhoAmI = {
+  authenticated: true,
+  subject: "me@example.com",
+  org: "dev",
+  roles: ["USER"],
+  is_service_account: false,
+};
+
 async function open(
   info: Partial<NamespaceInfo> = {},
   role: MyNamespaceEntry["role"] = "admin",
   onOpenChange: (open: boolean) => void = () => undefined,
+  whoami: WhoAmI = { authenticated: true, subject: "me@example.com", org: "dev", roles: ["USER"] },
 ) {
   stored = { ...base, ...info };
-  useStore.setState({
-    whoami: { authenticated: true, subject: "me@example.com", org: "dev", roles: ["USER"] },
-    myNamespaces: [grant(role)],
-  });
+  useStore.setState({ whoami, myNamespaces: [grant(role)] });
   render(<NamespaceSettingsDialog open onOpenChange={onOpenChange} org="dev" namespace="team" />);
   await settle();
 }
@@ -111,6 +125,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   resetNamespaceRoleCache();
   refusal = null;
+  refusalStatus = 422;
+  held = null;
   vi.stubGlobal("fetch", fetchMock);
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -305,6 +321,190 @@ describe("NamespaceSettingsDialog policy and sweep, by caller and kind", () => {
     expect(screen.queryByRole("group", { name: "Proposals" })).toBeNull();
     expect(screen.queryByLabelText(PASSES)).toBeNull();
     expect(screen.queryByLabelText("Coverage sweep")).toBeNull();
+    expect(screen.queryByLabelText(REVIEW)).toBeNull();
     expect(screen.queryByText(NEVER_ACCEPTS)).toBeNull();
+  });
+});
+
+const COVERS =
+  "Shared-memory writes by service accounts (tokens made for agents, scripts and CI) and by Loom's own pipelines wait for a person. An agent signed in as a person writes as that person and is not covered.";
+const CHANGES = [
+  "New shared facts from service accounts and pipelines become proposals.",
+  "They cannot revise a shared fact, settle a conflict between shared rows or save the namespace guide.",
+  "A fact is changed through a correction that a person accepts, or by a person.",
+];
+const ROLLOUT = "Not every replica enforces the policy yet. Try again when the rollout is done.";
+// The server's 503 while a rollout is under way.
+const ROLLOUT_REFUSAL = "not every replica enforces the review policy; retry after the rollout";
+
+const openAs = (info: Partial<NamespaceInfo> = {}, whoami = PERSON, role: MyNamespaceEntry["role"] = "admin") =>
+  open(info, role, undefined, whoami);
+const review = () => screen.getByLabelText(REVIEW);
+const note = () => screen.getByTestId("review-policy-on");
+const refusalShown = () => within(screen.getByRole("group", { name: "Proposals" })).queryByRole("alert");
+const reads = () => fetchMock.mock.calls.filter(([path]) => path === "/v1/namespace.get").length;
+
+async function pressSave() {
+  await userEvent.click(within(note()).getByRole("button", { name: "Save" }));
+  await settle();
+}
+
+// A pick the control may refuse: the options open only on a Select that takes one. Answers
+// whether the option was picked.
+async function tryPick(label: string, option: string) {
+  const before = screen.getAllByRole("dialog").length;
+  await userEvent.click(screen.getByLabelText(label));
+  const dialogs = screen.getAllByRole("dialog");
+  if (dialogs.length === before) return false;
+  await userEvent.click(await within(dialogs.at(-1) as HTMLElement).findByText(option, undefined, WAIT));
+  await settle();
+  return true;
+}
+
+describe("NamespaceSettingsDialog independent review", () => {
+  it("turns independent review on and names what changes", async () => {
+    await openAs();
+    expect(review()).toHaveTextContent("Off");
+    await pick(REVIEW, "On");
+    // The pick sends nothing: the note says what changes first.
+    expect(registered()).toEqual([]);
+    for (const line of CHANGES) expect(within(note()).getByText(line)).toBeInTheDocument();
+    // Cancel returns the Select to the stored value.
+    await userEvent.click(within(note()).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByTestId("review-policy-on")).toBeNull();
+    expect(review()).toHaveTextContent("Off");
+    expect(registered()).toEqual([]);
+
+    await pick(REVIEW, "On");
+    await pressSave();
+    expect(registered().map((body) => body.review_policy)).toEqual(["independent"]);
+    // The settings a re-registration would otherwise reset go with it.
+    expect(registered()[0]).toMatchObject({
+      org: "dev",
+      namespace: "team",
+      owner_email: "owner@example.com",
+      tags: ["billing"],
+      daily_cost_cap_usd: 5,
+    });
+    expect(toast).toHaveBeenCalledWith("Settings saved", "ok");
+    expect(review()).toHaveTextContent("On");
+    expect(screen.queryByTestId("review-policy-on")).toBeNull();
+    expect(refusalShown()).toBeNull();
+  });
+
+  it("names service accounts and pipelines as the covered writers", async () => {
+    await openAs();
+    expect(screen.getByText(COVERS)).toBeInTheDocument();
+    expect(review()).toHaveAccessibleDescription(COVERS);
+  });
+
+  it("shows the rollout refusal in plain words", async () => {
+    await openAs();
+    refusal = ROLLOUT_REFUSAL;
+    refusalStatus = 503;
+    await pick(REVIEW, "On");
+    await pressSave();
+    expect(refusalShown()).toHaveTextContent(ROLLOUT);
+    expect(toast).not.toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
+    // The words stay until the next pick.
+    await pick(REVIEW, "On");
+    expect(refusalShown()).toBeNull();
+  });
+
+  it.each<[string, WhoAmI, MyNamespaceEntry["role"], string]>([
+    [
+      "a service account",
+      { ...PERSON, subject: "sa:release-bot", is_service_account: true },
+      "admin",
+      "A service account cannot change this. Sign in as a person.",
+    ],
+    ["a non-admin", PERSON, "writer", NEEDS],
+    [
+      "a server without sign-in",
+      { authenticated: false, subject: "you", org: "dev", roles: ["PLATFORM_ADMIN"], is_service_account: false },
+      "admin",
+      "Sign-in is off on this server, so independent review cannot be turned on.",
+    ],
+  ])(
+    "is read-only with its reason for a service account, a non-admin and a server without sign-in: %s",
+    async (_who, whoami, role, reason) => {
+      await openAs({ review_policy: "independent" }, whoami, role);
+      expect(review()).toBeDisabled();
+      expect(review()).toHaveAccessibleDescription(`${COVERS} ${reason}`);
+      // The stored value and who the rule covers stay in view.
+      expect(review()).toHaveTextContent("On");
+      expect(screen.getByText(COVERS)).toBeInTheDocument();
+      expect(await tryPick(REVIEW, "Off")).toBe(false);
+      expect(registered()).toEqual([]);
+    },
+  );
+
+  it("shows the stored value after a refused turn-on", async () => {
+    await openAs();
+    refusal = "Only a person can change a namespace's review policy.";
+    refusalStatus = 403;
+    const before = reads();
+    await pick(REVIEW, "On");
+    expect(review()).toHaveTextContent("On");
+    await pressSave();
+    expect(registered()).toHaveLength(1);
+    // The row is read again after the refusal, and the Select shows the rule it holds.
+    expect(reads()).toBe(before + 1);
+    expect(review()).toHaveTextContent("Off");
+    expect(screen.queryByTestId("review-policy-on")).toBeNull();
+    expect(refusalShown()).toHaveTextContent(refusal);
+  });
+
+  it("lists a stored rule it does not set by name and reads it as on", async () => {
+    await openAs({ review_policy: "two_person" });
+    expect(review()).toHaveTextContent("two_person");
+    // The stored word is an option of its own; picking it changes nothing.
+    await pick(REVIEW, "two_person");
+    expect(registered()).toEqual([]);
+    // On replaces it, from the note; cancelled, the stored word shows again.
+    await pick(REVIEW, "On");
+    expect(note()).toBeInTheDocument();
+    await userEvent.click(within(note()).getByRole("button", { name: "Cancel" }));
+    expect(review()).toHaveTextContent("two_person");
+    // It reads as on: Off is a change, saved at once.
+    await pick(REVIEW, "Off");
+    expect(registered().map((body) => body.review_policy)).toEqual(["off"]);
+    expect(review()).toHaveTextContent("Off");
+  });
+
+  it("turning it off saves at once", async () => {
+    await openAs({ review_policy: "independent" });
+    expect(review()).toHaveTextContent("On");
+    await pick(REVIEW, "Off");
+    expect(registered().map((body) => body.review_policy)).toEqual(["off"]);
+    expect(screen.queryByTestId("review-policy-on")).toBeNull();
+    expect(review()).toHaveTextContent("Off");
+    // A pick of the stored value sends nothing.
+    await pick(REVIEW, "Off");
+    expect(registered()).toHaveLength(1);
+  });
+
+  it("a second pick while a save is in flight sends nothing and the control ends on the stored value", async () => {
+    await openAs();
+    let release = () => {};
+    held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    refusal = ROLLOUT_REFUSAL;
+    refusalStatus = 503;
+    await pick(REVIEW, "On");
+    await pressSave();
+    expect(registered()).toHaveLength(1);
+    // While the call is out the Select takes no pick and the note no second Save.
+    expect(await tryPick(REVIEW, "Off")).toBe(false);
+    await pressSave();
+    expect(registered()).toHaveLength(1);
+    release();
+    await waitFor(() => expect(refusalShown()).toHaveTextContent(ROLLOUT));
+    expect(registered()).toHaveLength(1);
+    expect(review()).toHaveTextContent("Off");
+    expect(review()).toBeEnabled();
+    expect(screen.queryByTestId("review-policy-on")).toBeNull();
   });
 });
