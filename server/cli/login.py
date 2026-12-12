@@ -25,8 +25,9 @@ SDK_COMMANDS = {
     "which revisions were fetched, and fork another namespace's skill (`loom skill --help`).",
     "copy-rule": "Preview a namespace's copy rule or run it to propose each new match, "
     "consent to its schedule, and list a namespace's rules (`loom copy-rule --help`).",
-    "proposals": "List a namespace's pending proposals, read one whole, and accept or reject "
-    "by the hash of the text that was read (`loom proposals --help`).",
+    "proposals": "List a namespace's pending proposals, read one whole, accept or reject by "
+    "the hash of the text that was read, and read or set the namespace's review rule "
+    "(`loom proposals --help`).",
     "history": "Read what a memory key or a namespace held at another time, or what a run "
     "was served, with what the answer covers (`loom history --help`).",
     "corrections": "List a namespace's corrections, read one, cancel an open one, and accept "
