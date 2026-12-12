@@ -724,8 +724,44 @@ after one on N. Other processes keep the rows they read for up to
 | `code_term_df`                                                 | MT, `(org, namespace, term)`; replaced whole by `code_term_df_refresh`                        | The same statistics as plain numbers; rebuilt within an hour of a change to those tables.     |
 | `code_unit_signal`                                             | `SummingMergeTree((positive, negative))`                                                      | Outcome counters per unit from `code.outcome`.                                                |
 | `code_search_trace`, `code_search_outcome`, `code_search_memo` | MT with 180-day TTL; RMT with 60-minute TTL                                                   | Per-query traces and outcomes; a short-lived memo of served `code.search` responses.          |
+| `code_commit_cache`                                            | RMT(`created_at`), `(org, namespace, key)`, by day, 7-day TTL                                 | Payloads one indexed commit fixes ([per-commit caches](#per-commit-caches)).                  |
 
 Every column is in the generated [schema reference](../reference/schema.md).
+
+## Per-commit caches
+
+A code op whose answer one indexed commit fixes keeps it in `CommitCache`
+(`server/code/app/commit_cache.py`), so the same call at the same commit does no index
+work again, on any replica.
+
+- **Two levels.** The first is a process cache per kind, a `TtlCache` named
+  `code.commit.<kind>` that the op's module declares. The second is
+  `loom.code_commit_cache`: one row per `(org, namespace, key)`, written with the commit
+  it answers. The key is `commit:<kind>:v<version>:<digest of the arguments>`, so a new
+  payload version is a new key; a read also filters on the commit, so a row is never
+  served for another one. The entry is correct for as long as it exists, and the table's
+  7-day TTL only bounds space. A payload over `LOOM_CODE_SEARCH_MEMO_MAX_PAYLOAD_BYTES`
+  stays in the process cache.
+- **Failure.** A failed read or write of the table costs one rebuild, never the request.
+  Concurrent misses of one entry in a process share one build (`get_or_build`), which a
+  caller's cancellation does not stop. A build that noted a degradation, or called
+  `degradations.unkeepable()` because the index moved under it, is served with its notes
+  to every caller that waited for it and is not stored.
+- **Graph stamp.** Graph rows change while `git_head` stays put: a compiler tier lands, or
+  a repair rewrites the name table. `graph_stamp(state)`
+  (`server/code/domain/index/graph_stamp.py`) digests the index state rows the graph
+  answers to: `git_head`, each compiler tier's watermark and the `name_table` row, each
+  with its value, detail and time. A payload derived from graph rows puts the stamp in its
+  key and is stored only when the stamp read after the build is the same.
+  `state_generation` would be correct too, but it moves on every ingest pass, so a cache
+  keyed by it would rarely hit.
+- **Stable head.** `at_stable_head` (`server/code/app/stable_head.py`) builds at the
+  indexed head and builds again when the head moved during the build, up to
+  `LOOM_CODE_MAP_RENDER_ATTEMPTS` times, then answers a retryable 503 `OVERLOADED`. A
+  result is kept by a cache only when its build noted no degradation. `code.map` renders
+  through it.
+- **Erasure.** The rows hold index-derived text keyed by `(org, namespace)`, no memory or
+  session content, and `code_index.purge` deletes them with the namespace.
 
 ## Query patterns
 
@@ -1278,6 +1314,7 @@ ancestry checks, and a namespace whose head moved meanwhile reads as unknown.
 | `server/code/domain/index/repos.py`; `server/code/app/index/repo_registry.py`, `registry.py`, `retire.py`, `gitrepo.py`            | Entries, mirrors, namespaces.                                                                 |
 | `server/code/app/index/sandbox.py`, `egress.py`, `git_proxy.py`                                                                    | Repository jobs and how they reach the network.                                               |
 | `server/code/app/search/`, `server/code/store/index/`                                                                              | Reads and writes.                                                                             |
+| `server/code/app/commit_cache.py`, `stable_head.py`; `server/code/domain/index/graph_stamp.py`                                     | Per-commit caches, the head-stable build, the graph stamp.                                    |
 
 ## Related
 

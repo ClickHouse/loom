@@ -22,6 +22,8 @@ server/code/app/answers_cache.py::reuse_allowed::1                              
 server/code/app/ask.py::handle_code_ask::2                                             telemetry
 server/code/app/ask.py::handle_code_ask::3                                             telemetry
 server/code/app/bisect.py::_time_window::1                                             logged_only_nonanswer
+server/code/app/commit_cache.py::CommitCache.get::1                                    cache_fallback
+server/code/app/commit_cache.py::CommitCache.put::1                                    write
 server/code/app/common.py::_trace_as_of::1                                             telemetry
 server/code/app/common.py::answer_args::1                                              telemetry
 server/code/app/common.py::as_of_columns::1                                            telemetry

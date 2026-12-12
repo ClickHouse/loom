@@ -4203,6 +4203,14 @@ full stop covers it.
      `tests/unit/test_sdk_example_knowledge_factory.py` the example's failed check; the
      mixed-version gate does not check this rule.
 
+214. **Per-commit caches** (`loom.code_commit_cache`, migration
+     `202_code_commit_cache.sql`): nothing is gated. N-1 neither reads nor writes the
+     table (rule 1), and each build keeps its own process caches, so a payload N stored is
+     built again on an N-1 replica. Erasure needs no second run: N-1's `code_index.purge`
+     step and `code.repo.remove` read the code tables from the live schema
+     (`retire.code_tables_keyed_by_namespace`), so they delete the table's rows of the
+     namespace as N does.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

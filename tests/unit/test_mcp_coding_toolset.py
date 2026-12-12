@@ -85,6 +85,13 @@ def _names(tools: list[dict]) -> set[str]:
     return {t["name"] for t in tools}
 
 
+def _unmarked(tool: dict) -> dict:
+    """`tool` without its loading mark; its other `_meta` keys (the reply size hint) stay."""
+    meta = {k: v for k, v in tool.get("_meta", {}).items() if k != "anthropic/alwaysLoad"}
+    rest = {k: v for k, v in tool.items() if k != "_meta"}
+    return {**rest, "_meta": meta} if meta else rest
+
+
 def _shown(listed: dict[str, dict], toolset: str, name: str, source: str) -> bool:
     """Whether tool ``name`` carries ``source`` as this listing renders it."""
     text = mcp_op.name_ops_for_listing(source, set(listed), writes=mcp_op.routes_writes(toolset))
@@ -455,7 +462,7 @@ def test_a_bound_compact_coding_connection_lists_the_code_tools_alone(monkeypatc
     coding = [op for op in mt.listed_ops("coding") if op.name.startswith("code.")]
     assert list(tools) == [op.mcp_tool_name for op in coding]
     assert {"loom_code_read", "loom_code_search", "loom_code_callers"} <= tools.keys()
-    flagged = {name for name, tool in tools.items() if tool.get("_meta")}
+    flagged = {name for name, tool in tools.items() if _unmarked(tool) != tool}
     assert flagged == {"loom_code_edit_context", "loom_code_grep"}
     grep = tools["loom_code_grep"]["inputSchema"]
     unbound = asyncio.run(mt._tools_descriptor(schema_profile="compact", toolset="coding"))
@@ -479,7 +486,7 @@ def test_a_bound_compact_coding_connection_lists_the_code_tools_alone(monkeypatc
     monkeypatch.setattr(settings, "mcp_always_load_tools", "loom_op,memory.set,code.callers")
     explicit = _bound_listing("coding", "compact")
     assert [tool["name"] for tool in explicit] == list(tools)
-    assert [tool["name"] for tool in explicit if tool.get("_meta")] == ["loom_code_callers"]
+    assert [tool["name"] for tool in explicit if _unmarked(tool) != tool] == ["loom_code_callers"]
 
 
 def test_a_reply_on_the_listing_of_code_tools_alone_names_no_tool_it_leaves_out() -> None:
@@ -827,17 +834,7 @@ def test_eager_opt_in_changes_only_loading_metadata(monkeypatch, profile) -> Non
     eager = asyncio.run(mt._tools_descriptor(schema_profile=profile, toolset="coding"))
     flagged = {tool["name"] for tool in eager if tool.get("_meta", {}).get("anthropic/alwaysLoad")}
     assert flagged == {"loom_code_search", "loom_code_symbol"}
-    unmarked = []
-    for tool in eager:
-        descriptor = {**tool}
-        meta = {**descriptor.get("_meta", {})}
-        meta.pop("anthropic/alwaysLoad", None)
-        if meta:
-            descriptor["_meta"] = meta
-        else:
-            descriptor.pop("_meta", None)
-        unmarked.append(descriptor)
-    assert unmarked == deferred
+    assert [_unmarked(tool) for tool in eager] == deferred
 
 
 def test_mcp_always_load_tools_names_the_flagged_ops(monkeypatch) -> None:
@@ -852,7 +849,7 @@ def test_mcp_always_load_tools_names_the_flagged_ops(monkeypatch) -> None:
     assert flagged == {"loom_code_callers"}
     monkeypatch.setattr(settings, "mcp_always_load_tools", "")
     tools = asyncio.run(_tools_descriptor(toolset="coding"))
-    assert not any(t.get("_meta") for t in tools)
+    assert all(_unmarked(t) == t for t in tools)
 
 
 @pytest.mark.parametrize("profile", ["standard", "compact", "full"])
@@ -876,7 +873,7 @@ def test_loading_metadata_never_adds_a_tool_or_widens_its_roster(monkeypatch, to
     )
     upfront = asyncio.run(mt._tools_descriptor(toolset=toolset))
     assert {t["name"] for t in upfront} == {t["name"] for t in deferred}
-    assert [{k: v for k, v in t.items() if k != "_meta"} for t in upfront] == deferred
+    assert [_unmarked(t) for t in upfront] == deferred
     if toolset == "assistant":
         assert "loom_op" not in {t["name"] for t in upfront}
 

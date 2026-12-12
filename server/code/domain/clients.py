@@ -1,0 +1,193 @@
+"""The coding-agent clients Loom attributes code calls to, and the six that run a code
+hook. Pure: install output, doctor, the report's notes and the docs table read it."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import Literal
+
+# The declared-id rule (server/observability/invocation.py `_ID`); a test holds them equal.
+ID_RE = r"^[a-zA-Z0-9_.:-]{1,128}$"
+
+# The Claude Code and Codex code hooks ship with the Loom plugin; the others are installed
+# by `loom install --client <id>`.
+PLUGIN_HOOK_CLIENTS: frozenset[str] = frozenset({"claude-code", "codex"})
+
+
+@dataclass(frozen=True)
+class HookClient:
+    id: str
+    label: str
+    experimental: bool
+    checked_versions: tuple[str, ...]
+    # tool names (TOOL grammar) the hook may refuse
+    judged_tools: tuple[str, ...]
+    # tool names recorded as decision='observed', never refused
+    observed_tools: tuple[str, ...]
+    mcp_attributed: Literal["session", "client", "none"]
+    # a fixture proved the refusal text reaches the model
+    refusal_verified: bool
+    # calls of the tool an answer named are measured: by the server (MCP calls carry the
+    # session) or by the hook's follow-up row with a fixture
+    tool_follow_verified: bool
+
+    @property
+    def install_hint(self) -> str:
+        """How this client gets its code hook, for the report's notes: the Claude Code and
+        Codex hooks ship with the plugin, so `loom install` (MCP only for them) is the wrong
+        advice."""
+        if self.id in PLUGIN_HOOK_CLIENTS:
+            return "install or enable the Loom plugin; LOOM_SHUNT_REPORT=off also stops hook events"
+        return f"loom install --client {self.id}"
+
+
+CLIENT_IDS: tuple[str, ...] = (
+    "claude-code",
+    "codex",
+    "cursor",
+    "copilot",
+    "gemini",
+    "opencode",
+    "mcp",
+    "sdk",
+    "dashboard",
+    "unknown",
+)
+CLIENT_LABELS: Mapping[str, str] = MappingProxyType(
+    {
+        "claude-code": "Claude Code",
+        "codex": "Codex",
+        "cursor": "Cursor (Grok Build)",
+        "copilot": "GitHub Copilot CLI",
+        "gemini": "Gemini CLI",
+        "opencode": "OpenCode",
+        "mcp": "Other MCP client",
+        "sdk": "SDK or HTTP",
+        "dashboard": "Dashboard",
+        "unknown": "Older plugin (client unknown)",
+    }
+)
+HOOK_CLIENTS: Mapping[str, HookClient] = MappingProxyType(
+    {
+        c.id: c
+        for c in (
+            HookClient(
+                id="claude-code",
+                label=CLIENT_LABELS["claude-code"],
+                experimental=False,
+                checked_versions=(),
+                judged_tools=("Read", "Grep", "Bash"),
+                observed_tools=(),
+                mcp_attributed="session",
+                refusal_verified=True,
+                tool_follow_verified=True,
+            ),
+            HookClient(
+                id="codex",
+                label=CLIENT_LABELS["codex"],
+                experimental=False,
+                checked_versions=("0.177.3",),
+                judged_tools=("Bash",),
+                observed_tools=(),
+                mcp_attributed="client",
+                refusal_verified=True,
+                tool_follow_verified=False,
+            ),
+            HookClient(
+                id="cursor",
+                label=CLIENT_LABELS["cursor"],
+                experimental=True,
+                checked_versions=("3.32.10",),
+                judged_tools=("Shell", "Grep"),
+                observed_tools=("Read",),
+                mcp_attributed="client",
+                refusal_verified=False,
+                tool_follow_verified=False,
+            ),
+            HookClient(
+                id="copilot",
+                label=CLIENT_LABELS["copilot"],
+                experimental=True,
+                checked_versions=("1.0.125",),
+                judged_tools=("view", "grep", "rg", "bash"),
+                observed_tools=(),
+                mcp_attributed="client",
+                refusal_verified=False,
+                tool_follow_verified=False,
+            ),
+            HookClient(
+                id="gemini",
+                label=CLIENT_LABELS["gemini"],
+                experimental=True,
+                checked_versions=("0.73.0",),
+                judged_tools=(
+                    "read_file",
+                    "grep_search",
+                    "search_file_content",
+                    "run_shell_command",
+                ),
+                observed_tools=(),
+                mcp_attributed="client",
+                refusal_verified=False,
+                tool_follow_verified=False,
+            ),
+            HookClient(
+                id="opencode",
+                label=CLIENT_LABELS["opencode"],
+                experimental=True,
+                checked_versions=("2.5.1",),
+                judged_tools=("read", "grep", "shell"),
+                observed_tools=(),
+                mcp_attributed="client",
+                refusal_verified=False,
+                tool_follow_verified=False,
+            ),
+        )
+    }
+)
+# Clients whose calls the adoption report counts: every agent client; people's dashboard
+# calls are not.
+REPORT_CLIENTS: tuple[str, ...] = tuple(c for c in CLIENT_IDS if c != "dashboard")
+
+_MCP_WORDS = {
+    "session": "client and session",
+    "client": "client; session not attributed",
+    "none": "neither",
+}
+_TABLE_HEAD = (
+    "Client",
+    "Code hook",
+    "Calls refused",
+    "Calls observed only",
+    "MCP calls attributed",
+    "Versions checked",
+)
+
+
+def _listed(values: tuple[str, ...], *, code: bool) -> str:
+    return ", ".join(f"`{v}`" if code else v for v in values) or "—"
+
+
+def render_client_table() -> str:
+    """The docs table of hook clients: client, code hook, calls refused, calls observed
+    only, MCP calls attributed, versions checked. Columns are padded as the docs formatter
+    pads them, so the page holds this text unchanged."""
+    rows = [_TABLE_HEAD] + [
+        (
+            c.label,
+            "experimental" if c.experimental else "yes",
+            _listed(c.judged_tools, code=True),
+            _listed(c.observed_tools, code=True),
+            _MCP_WORDS[c.mcp_attributed],
+            _listed(c.checked_versions, code=False),
+        )
+        for c in HOOK_CLIENTS.values()
+    ]
+    widths = [max(3, *(len(row[i]) for row in rows)) for i in range(len(_TABLE_HEAD))]
+
+    def line(cells: tuple[str, ...]) -> str:
+        return "| " + " | ".join(c.ljust(w) for c, w in zip(cells, widths, strict=True)) + " |"
+
+    return "\n".join([line(rows[0]), line(tuple("-" * w for w in widths)), *map(line, rows[1:])])

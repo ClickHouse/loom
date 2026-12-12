@@ -105,6 +105,13 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
         "loom.code_coverage_watches",
         frozenset(),
     ),
+    # `created_at` is the DDL's `now()`, the ReplacingMergeTree version.
+    (
+        "server.code.store.index.commit_cache",
+        "COMMIT_CACHE_COLUMNS",
+        "loom.code_commit_cache",
+        frozenset({"created_at"}),
+    ),
     # `version` is stamped by the DDL (now64 nanoseconds), never by a writer.
     (
         "server.identity.store.policy",
