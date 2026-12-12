@@ -302,10 +302,12 @@ where the server first holds the request, to the handler's return, and middlewar
 read, the gates and the handler all count. Its budget judges its Loom time: `latency_ms`
 less its waits on model providers (embedders, LLMs, rerankers and a namespace's classifier):
 the time at least one of its model calls was in flight, so calls that overlap count once.
-The ledger row carries that wait as `out_provider_wait_ms`, absent when the request made no
-model call. A gate's wait that depends on the caller or the namespace rather than on the op
-is added to its budget, so it does not count against the op: the MCP rate tier's retry
-sleep, the restricted-access audit row, the first-write namespace registration, the history
+The local embedder runs in Loom's own process, so its inference is Loom time. An assistant
+answer's provider waits include those of its tool calls, each a request of its own. The
+ledger row carries the wait as `out_provider_wait_ms`, absent when the request waited on no
+provider. A gate's wait that depends on the caller or the namespace rather than on the op is
+added to its budget, so it does not count against the op: the MCP rate tier's retry sleep,
+the restricted-access audit row, the first-write namespace registration, the history
 policy's reads and, for a call that sends an idempotency key, the claim and the replay read.
 A `budget.violated` row carries the request's end-to-end `elapsed_ms`, its Loom time
 `loom_ms`, the `budget_ms` its Loom time was judged by (its gates' waits added) and

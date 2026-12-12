@@ -1,21 +1,19 @@
 """Per-request work bag: what one request cost in ClickHouse and Postgres, where its
 wall went, and which legs it could not run.
 
-`agent_events` says how long a request took and what its LLM calls cost.
-This bag adds what the request read from ClickHouse, the statements it ran on pooled
-Postgres connections and its wait for them, its waits on model providers, the stages
-measured by code spans and `memory.ask`, and which legs were skipped because the service
-lacks a table this build reads — facts that otherwise sit in `system.query_log` on
-whichever replica ran the statement and in log lines, one of them not readable by the loom
-login.
+`agent_events` says how long a request took and what its LLM calls cost. This bag adds what
+the request read from ClickHouse, the statements it ran on pooled Postgres connections and
+its wait for them, its waits on model providers, the stages measured by code spans and
+`memory.ask`, and which legs were skipped because the service lacks a table this build
+reads — facts that otherwise sit in `system.query_log` on whichever replica ran the
+statement and in log lines, one of them not readable by the loom login.
 
-This module is the request-scoped place those facts accumulate. The
-transport binds a fresh bag at op start (next to the cost accumulator and the
-degradation notes); the ClickHouse client, the Postgres pool, code spans, the ask
-service, the provider clients and the schema guard write into it. `event_args` flattens
-it onto the ledger row. It also carries one authorization outcome the row's
-`status_class` reads: `answered_unverified`, which `server.auth.fail_closed` sets when the
-request hid a row because a read the check needed failed.
+This module is the request-scoped place those facts accumulate. The transport binds a fresh
+bag at op start (next to the cost accumulator and the degradation notes); the ClickHouse
+client, the Postgres pool, code spans, the ask service, the provider clients and the schema
+guard write into it. `event_args` flattens it onto the ledger row. It also carries one
+authorization outcome the row's `status_class` reads: `answered_unverified`, set by
+`server.auth.fail_closed` when the request hid a row because a read the check needed failed.
 Like the cost accumulator, nothing is recorded when no bag is bound (the
 publication flush, a test) — a long-lived task never accumulates across requests. A
 worker pass binds a fresh bag of its own (`server.workers.supervisor`).
@@ -95,9 +93,10 @@ class RequestWork:
     # above `OP_BUDGETS_P99_MS` lists them). The budget the request is judged by gains them
     # (`budgets.judged_budget_ms`).
     gate_wait_ms: float = 0.0
-    # Waits on model providers (embedders, LLMs, rerankers): the calls in flight, since when
-    # one was, and the time at least one was, so overlapping calls count once. The request's
-    # Loom time, which its budget judges, is its time less this (`budgets.loom_ms`).
+    # Waits on model providers (embedders, LLMs, rerankers), which the request's Loom time
+    # leaves out (`budgets.loom_ms`): `provider_calls` are the calls in flight now,
+    # `provider_since` is when the first of them started, and `provider_wait_ms` is the time
+    # at least one was in flight, so calls that overlap count once.
     provider_calls: int = 0
     provider_since: float = 0.0
     provider_wait_ms: float = 0.0
@@ -228,23 +227,45 @@ def gate_wait_ms() -> int:
     return int(bag.gate_wait_ms) if bag is not None else 0
 
 
+# The bag of a request whose nested requests' provider waits are its own as well
+# (`watch_provider_waits`).
+_provider_watch: contextvars.ContextVar[RequestWork | None] = contextvars.ContextVar(
+    "loom_provider_wait_watch", default=None
+)
+
+
 @contextmanager
-def provider_wait() -> Iterator[None]:
-    """Count the time inside as a wait on a model provider (an embedder, an LLM, a
-    reranker), also when the call raises. Waits that overlap count once."""
-    bag = _current.get()
-    if bag is None:
-        yield
-        return
-    if bag.provider_calls == 0:
-        bag.provider_since = time.perf_counter()
-    bag.provider_calls += 1
+def watch_provider_waits() -> Iterator[None]:
+    """Count the provider waits of the requests made inside, each with a bag of its own, in
+    the current bag too: an assistant answer's tool calls wait on models for the answer."""
+    token = _provider_watch.set(_current.get())
     try:
         yield
     finally:
-        bag.provider_calls -= 1
+        _provider_watch.reset(token)
+
+
+@contextmanager
+def provider_wait() -> Iterator[None]:
+    """Count the time inside as a wait on a model provider (an embedder, an LLM, a
+    reranker), also when the call raises, in the request's bag and in the bag watching it
+    (`watch_provider_waits`). Waits that overlap count once in each."""
+    bags = [bag for bag in (_current.get(), _provider_watch.get()) if bag is not None]
+    if len(bags) == 2 and bags[0] is bags[1]:
+        bags.pop()
+    began = time.perf_counter()
+    for bag in bags:
         if bag.provider_calls == 0:
-            bag.provider_wait_ms += (time.perf_counter() - bag.provider_since) * 1000.0
+            bag.provider_since = began
+        bag.provider_calls += 1
+    try:
+        yield
+    finally:
+        ended = time.perf_counter()
+        for bag in bags:
+            bag.provider_calls -= 1
+            if bag.provider_calls == 0:
+                bag.provider_wait_ms += (ended - bag.provider_since) * 1000.0
 
 
 def provider_wait_ms() -> int:

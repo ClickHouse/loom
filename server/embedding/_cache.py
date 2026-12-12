@@ -79,8 +79,23 @@ def keep(key: str, vec: list[float]) -> None:
         _cache.put(key, vec)
 
 
-# key -> the future of the provider call embedding that text right now.
-_INFLIGHT: dict[str, asyncio.Future[list[float]]] = {}
+class _Flight:
+    """One text's embed in flight. `vector` holds its owner's outcome; `fetching` resolves
+    when the owner calls the provider, or ends without a call (a shared-tier hit, a
+    failure), so a waiter counts only the call as its provider wait."""
+
+    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
+        self.fetching: asyncio.Future[None] = loop.create_future()
+        self.vector: asyncio.Future[list[float]] = loop.create_future()
+        self.vector.add_done_callback(_consume_exception)
+
+    def mark_fetching(self) -> None:
+        if not self.fetching.done():
+            self.fetching.set_result(None)
+
+
+# key -> the embed of that text in flight right now.
+_INFLIGHT: dict[str, _Flight] = {}
 
 
 async def cached_embed(
@@ -123,28 +138,35 @@ async def cached_embed(
     # agent of the org, maybe), leaves the waiters to embed themselves.
     loop = asyncio.get_running_loop()
     pending = _INFLIGHT.get(k)
-    if pending is not None and pending.get_loop() is loop and not pending.done():
+    if pending is not None and pending.vector.get_loop() is loop and not pending.vector.done():
         try:
-            # The owner's provider call, which this request waits on as on its own.
+            # The owner's shared-tier read is Loom's time; once it calls the provider, this
+            # request waits on that call as on its own.
+            await asyncio.shield(pending.fetching)
             with request_work.provider_wait():
-                vec = await asyncio.shield(pending)
+                vec = await asyncio.shield(pending.vector)
         except (_OwnerGone, ModelCallRefused):
             return await _embed_uncached(model, k, text, fetch, dim, org)
         _last_tier.set("inflight")
         return vec, True
-    fut: asyncio.Future[list[float]] = loop.create_future()
-    fut.add_done_callback(_consume_exception)
-    _INFLIGHT[k] = fut
+    flight = _Flight(loop)
+    _INFLIGHT[k] = flight
+
+    async def fetch_for_flight(t: str) -> list[float]:
+        flight.mark_fetching()
+        return await fetch(t)
+
     try:
-        vec, was_hit = await _embed_uncached(model, k, text, fetch, dim, org)
+        vec, was_hit = await _embed_uncached(model, k, text, fetch_for_flight, dim, org)
     except BaseException as e:
-        fut.set_exception(e if isinstance(e, Exception) else _OwnerGone(repr(e)))
+        flight.vector.set_exception(e if isinstance(e, Exception) else _OwnerGone(repr(e)))
         raise
     else:
-        fut.set_result(vec)
+        flight.vector.set_result(vec)
         return vec, was_hit
     finally:
-        if _INFLIGHT.get(k) is fut:
+        flight.mark_fetching()
+        if _INFLIGHT.get(k) is flight:
             del _INFLIGHT[k]
 
 
@@ -266,7 +288,7 @@ def _shared_put(model: str, key: str, text: str, vec: list[float], org: str) -> 
 
 def clear_for_model_transition() -> None:
     """Only under drained admission: model labels can hide changed endpoints."""
-    if any(not future.done() for future in _INFLIGHT.values()):
+    if any(not flight.vector.done() for flight in _INFLIGHT.values()):
         raise RuntimeError("Embedding calls have not drained")
     _cache.clear()
 

@@ -191,10 +191,10 @@ class Operation:
 
     @property
     def budget_p99_ms(self) -> int:
-        """The design-target p99 latency, from the budgets table in
-        `server/settings/catalog.py`. A successful handler that runs longer emits a
-        `budget.violated` event; `effective_budget_ms` applies the deployment's
-        overrides and multiplier."""
+        """The design-target p99 latency in Loom time, from the budgets table in
+        `server/settings/catalog.py`. A successful request whose Loom time (its time less
+        its waits on model providers) runs longer emits a `budget.violated` event;
+        `effective_budget_ms` applies the deployment's overrides and multiplier."""
         return OP_BUDGETS_P99_MS[self.name]
 
     @property

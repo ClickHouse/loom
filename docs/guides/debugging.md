@@ -42,10 +42,11 @@ counted](../architecture/storage-authority.md#pooled-connections)); the ledger r
 much larger than `handler` points at the time before the handler: a busy event loop
 (`loom.event_loop.lag_ms`), the body read or a gate's read. A large `provider` is the model
 calls (embedding, rerank, LLM), which count in `app` but not against the budget. A large
-`handler` with a small `provider`, `ch` and `pg` points at a Postgres connection outside the
-pool, such as a source write waiting for its source's lock. A call over MCP gets no header;
-every request's ledger row carries the same figures as `out_provider_wait_ms`, `out_ch_*`,
-`out_pg_statements` and `out_pg_elapsed_ms`.
+`handler` with a small `provider`, `ch` and `pg` points at the local embedder's inference,
+which runs in Loom's process, or at a Postgres connection outside the pool, such as a source
+write waiting for its source's lock. A call over MCP gets no header; every request's ledger
+row carries the same figures as `out_provider_wait_ms`, `out_ch_*`, `out_pg_statements` and
+`out_pg_elapsed_ms`.
 
 ## 2. Join the request across systems
 
