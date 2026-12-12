@@ -301,8 +301,10 @@ async def test_go_seed_keeps_the_hierarchy_walk_under_the_overrides_gate(
 
 
 class _SwiftExtensionRepo(_Repo):
-    """A Swift struct whose conformance an extension in its file declares: the extension's
-    `inherits` edge is what reaches the protocol's requirement."""
+    """A Swift struct with five extensions in its file, the one that declares the
+    conformance the smallest: its `inherits` edge is what reaches the protocol's
+    requirement. The name read honours `limit` and sorts as the store does (the type, then
+    the longest span first)."""
 
     async def edges_for_symbols(self, org, ns, ids, *, direction, edge_kinds=None, limit=200):
         if direction == "callees" and "ext" in ids and edge_kinds == ["inherits"]:
@@ -311,10 +313,14 @@ class _SwiftExtensionRepo(_Repo):
 
     async def symbols_by_name(self, org, ns, name, *, limit=50):
         if name == "Sources.Notes.Note::Note":
+            extensions = [f"ui{i}" for i in range(4)] + ["ext"]
             return [
                 {"symbol_id": "st", "qualified_name": name, "kind": "struct"},
-                {"symbol_id": "ext", "qualified_name": name, "kind": "type_extension"},
-            ]
+                *(
+                    {"symbol_id": e, "qualified_name": name, "kind": "type_extension"}
+                    for e in extensions
+                ),
+            ][:limit]
         if name == "Sources.Notes.Note::Renderable::display":
             return [{"symbol_id": "req", "qualified_name": name, "kind": "function"}]
         return []

@@ -137,7 +137,7 @@ extension Notes.Archive where Item == Note {
 
 
 def test_repeated_extensions_type_members_and_return_type_overloads_keep_apart() -> None:
-    src = b"""final class NotesViewController { }
+    src = b"""final class NotesViewController { class func make() -> Note { Note() } }
 extension NotesViewController: UITableViewDataSource { }
 extension NotesViewController: UITableViewDelegate { }
 extension NotesViewController { func reload() { } }
@@ -159,6 +159,8 @@ typealias Color = NSColor
     symbols = parse_swift("Sources/VC.swift", src).symbols
     assert [(s.name, s.signature) for s in symbols if s.name != "Note"] == [
         ("NotesViewController", "class NotesViewController"),
+        # a lone `class func` keeps its keyword outside the modifiers
+        ("make", "class () -> Note"),
         ("NotesViewController", "extension NotesViewController: UITableViewDataSource"),
         ("NotesViewController", "extension NotesViewController: UITableViewDelegate"),
         ("NotesViewController", "extension NotesViewController"),
@@ -312,12 +314,15 @@ def test_capitalised_call_constructs_a_class_struct_or_enum() -> None:
         "Sources/Make.swift",
         b'func make() -> Any {\n    let a = Note(id: 1, title: "t")\n'
         b'    let b = Notes.Note(raw: "r")\n    let p = Priority(rawValue: 1)\n'
-        b"    return Box<Note>(a)\n}\n",
+        b"    let c: Int? = decode<Int>()\n    return Box<Note>(a)\n}\n"
+        b"func decode<T>() -> T? { nil }\n",
     )
+    # a lower-case name with type arguments specializes a generic function: a call
     assert [(n, k) for _l, n, k, _o in reference_sites(caller)] == [
         ("Note", "new"),
         ("Note", "new"),
         ("Priority", "new"),
+        ("decode", "bare"),
         ("Box", "new"),
     ]
     assert {
@@ -326,6 +331,7 @@ def test_capitalised_call_constructs_a_class_struct_or_enum() -> None:
         ("Sources.Notes.Note::Note", 0.6, 2),
         ("Sources.Notes.Note::Note", 0.6, 3),
         ("Sources.Notes.Note::Priority", 0.6, 4),
+        ("Sources.Make::decode", 1.0, 5),
     }
 
 
@@ -373,16 +379,20 @@ def test_closure_parameters_and_locals_are_no_sites() -> None:
     self.print()
     print(\"done\")
     defer { finish() }
-    while let step = queue.next() { step() }
+    while let job = queue.next() { job() }
     do { try run() } catch let recover { recover() }
-    switch event { case let .fire(handler): handler() default: break }
+    switch event { case let .fire(callback): callback() default: break }
     switch event { case .later(let block): block() case .now(fallback): fallback() }
     for (key, value) in pairs { value() }
+    let (left, right) = pair
+    right()
+    if case let .some(hit) = opt { hit() }
 }
 """
     # the parameter, the closure parameters, `$0`, the `let`, `if let`, `guard let`,
-    # `while let`, `catch let`, `case let`, `let` in a case pattern and `for` names are no
-    # sites; `forEach`, `sorted`, `print` and `defer` are library names
+    # `while let`, `catch let`, `case let`, `let` in a case pattern, `for`, tuple `let` and
+    # `if case let` names are no sites, each bound nowhere else in `run`; `forEach`,
+    # `sorted`, `print` and `defer` are library names
     assert _sites(src) == [
         (4, "apply", "bare"),
         (6, "make", "bare"),

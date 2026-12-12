@@ -243,8 +243,8 @@ LANES: tuple[Lane, ...] = (
         "swift",
         "a notes package: a protocol with bodyless requirements, an enum with a method, a "
         "struct with an initializer and a computed property, an extension conforming it to "
-        "the protocol, a class over a base class with `init`, `deinit`, an override and a "
-        "subscript, a typealias, calls bound within the file and across it, constructions "
+        "the protocol, a class with `init`, `deinit` and an override over a base class with "
+        "a subscript, a typealias, calls bound within the file and across it, constructions "
         "of a struct and a class, a `main.swift` whose top-level code binds from the file, "
         "and an XCTest case",
         limits="an `import` names a module: no include edges; an extension in another file "

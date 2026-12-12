@@ -242,9 +242,10 @@ async def _dispatch_seeds(
         # The seed class must reach each candidate base through indexed inheritance.
         bases: list[str] = []
         try:
-            cls_rows = await repo.symbols_by_name(org, ns, cls, limit=5)
             # a Swift extension holds the conformances of the methods it adds, and a Swift
-            # enum conforms to protocols as a struct does
+            # enum conforms to protocols as a struct does. The read sorts by span before its
+            # limit, which covers a type and its extensions in the file, the smallest too.
+            cls_rows = await repo.symbols_by_name(org, ns, cls, limit=16)
             frontier = [
                 str(r["symbol_id"])
                 for r in cls_rows
