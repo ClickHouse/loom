@@ -47,7 +47,7 @@ from server.auth.oauth_store import (
     token_id,
 )
 from server.auth.public_url import on_own_host
-from server.core import admission, shielded
+from server.core import admission, shielded, write_deadline
 from server.core.errors import (
     BackendUnavailableError,
     GrantBusyError,
@@ -1359,6 +1359,7 @@ async def _refuse_unadmitted_org(org: str) -> None:
     invalid_grant for one missing where it is required."""
     from server.auth import tenancy
 
+    write_deadline.start()  # before the check that admits the org
     try:
         await tenancy.check_registry(org)
     except OrgSuspendedError:

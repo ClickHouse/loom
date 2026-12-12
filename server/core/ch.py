@@ -30,7 +30,7 @@ from clickhouse_connect.driver.asyncclient import AsyncClient
 from clickhouse_connect.driver.binding import quote_identifier
 from clickhouse_connect.driver.external import ExternalData
 
-from server.core import diagnostics, request_work
+from server.core import diagnostics, request_work, write_deadline
 from server.core.ch_class_settings import is_read_statement, traffic_class_settings
 from server.core.ch_errors import (
     MEMORY_LIMIT_EXCEEDED_CODE,
@@ -1892,16 +1892,22 @@ class CHClient:
         gets a deduplication token from its text and parameters, so the
         driver's retry after a peer close cannot land it twice. `settings` are
         this statement's own ClickHouse settings. Large typed batches can use
-        `external_data` instead of oversized HTTP parameter fields."""
+        `external_data` instead of oversized HTTP parameter fields. Each attempt of an
+        INSERT starts only before the request's write deadline (`write_deadline`)."""
         cls = statement_class(sql)
+        inserts = _leading_keyword(sql) == "INSERT"
         extra: dict[str, Any] | None = dict(settings) if settings else None
-        if cls == "write" and _leading_keyword(sql) == "INSERT":
+        if inserts:
+            # Refused before the schema guard and the pool slot; each attempt checks again.
+            write_deadline.check("a ClickHouse insert")
             token = insert_dedup_token(
                 "sql", [sql], [{sql: sorted((params or {}).items())}], uuid.uuid4().hex
             )
             extra = dedup_settings(token, extra)
 
         async def _q() -> None:
+            if inserts:
+                write_deadline.check("a ClickHouse insert")
             payload: dict[str, Any] = (
                 {"external_data": external_data} if external_data is not None else {}
             )
@@ -1936,9 +1942,13 @@ class CHClient:
         loses a column's values, not its rows.
 
         `required_columns` must occur in every row and every INSERT attempt;
-        they are never projected away when cached or live schema is behind."""
+        they are never projected away when cached or live schema is behind. Each attempt
+        starts only before the request's write deadline (`write_deadline`)."""
         if not rows:
             return
+        # Refused before the reads and the bookkeeping it makes for the rows; each attempt
+        # checks again.
+        write_deadline.check("a ClickHouse insert")
         required = frozenset(required_columns)
         _validate_required_insert_columns(table, rows, required)
         # Before the DESCRIBE — that read is the first statement
@@ -2096,6 +2106,8 @@ class CHClient:
         async def _q() -> None:
             from server.core import retention_stamps
 
+            # Every attempt, a retry's included: a plain insert has no start fence.
+            write_deadline.check("a ClickHouse insert")
             # No attempt starts with stamps older than a writer may keep them.
             retention_stamps.refuse_late_send(table)
             # A carried batch is guarded by the lists it was built against: one
