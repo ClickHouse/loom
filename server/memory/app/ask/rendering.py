@@ -24,10 +24,14 @@ _EXCERPT_CHAR_LIMIT = 2000
 
 
 def _recorded_date(m: Any) -> str:
-    """The date a memory reflects, for the recency-aware synthesis prompt:
-    valid_at (when the fact became true) falling back to created_at. Empty
-    string when neither is set (the synth prompt tolerates a bare date)."""
-    for attr in ("valid_at", "created_at"):
+    """The date a memory reflects, for the recency-aware synthesis prompt: valid_at
+    (when the fact became true), else the start a past-time read gave it (valid_from),
+    else created_at. A past-time hit that held from an unknown time until its end has
+    no date the read can stand on, since its end and its write both fall after the time
+    asked: "undated", as for a memory with none set."""
+    ended = getattr(m, "valid_to", None) is not None
+    attrs = ("valid_at", "valid_from") + (() if ended else ("created_at",))
+    for attr in attrs:
         v = getattr(m, attr, None)
         if v:
             txt = str(v).replace("T", " ")

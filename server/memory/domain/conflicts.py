@@ -10,6 +10,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any
 
+from server.core.datetimes import as_aware_utc
 from server.memory.domain.memory_types import DEFINITION
 
 
@@ -371,12 +372,16 @@ def _as_datetime(v: Any) -> datetime | None:
     return None
 
 
-def conflict_date(valid_at: datetime | None, valid_to: datetime | None) -> datetime | None:
-    """The date a new fact is ordered against its peers by (`later_valid_peers`): its
-    start; else, for a fact that ended with no start, a second before its end, so a peer
-    that started at that end (the fact that replaced it) is later and never retired by
-    it."""
-    if valid_at is not None or valid_to is None:
+def conflict_date(
+    valid_at: datetime | None, valid_to: datetime | None, at: datetime
+) -> datetime | None:
+    """The date a new fact arriving at `at` is ordered against its peers by
+    (`later_valid_peers`, the triple interval repair): its start; else, for a fact that
+    had ended by `at` with no start, a second before its end, so a peer that started at
+    that end (the fact that replaced it) is later: `later_valid_peers` never retires it,
+    and the repair, which compares start days, never closes it when it starts on a later
+    day. A fact whose end is still to come has no date: it is ordered by its arrival."""
+    if valid_at is not None or valid_to is None or as_aware_utc(valid_to) > as_aware_utc(at):
         return valid_at
     return valid_to - timedelta(seconds=1)
 

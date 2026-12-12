@@ -363,10 +363,9 @@ class MemoryTimelineInput(_Identity):
     temporal order — newest first, with optional since/until windows. Serves
     the temporal-reasoning case vector search can't.
 
-    Sort key is coalesce(valid_at, created_at): operator-dated events position
-    by valid_at, undated events by insertion time, and an undated fact that ended
-    before it was written by its valid_to. At least one of `entity` /
-    `tags` / `memory_key_prefix` must be set to scope the scan.
+    Each event's time is its valid_at, else when it was written, except that an
+    undated fact that ended before it was written takes its valid_to. At least one of
+    `entity` / `tags` / `memory_key_prefix` must be set to scope the scan.
     """
 
     # Only memories tagged with this entity, in any spelling a stored node can have for it
@@ -376,9 +375,10 @@ class MemoryTimelineInput(_Identity):
     tags: list[str] = Field(default_factory=list)
     # Only memories whose key starts with this; empty = no filter.
     memory_key_prefix: str = ""
-    # Inclusive lower bound on the sort key; `None` = unbounded.
+    # Inclusive lower bound on each event's time (`valid_at`, else when it was written; an
+    # undated fact that ended before it was written, its `valid_to`); `None` = unbounded.
     since: datetime | None = None
-    # Inclusive upper bound on the sort key; `None` = unbounded.
+    # Inclusive upper bound on the same time; `None` = unbounded.
     until: datetime | None = None
     # At most this many events; `total_matching` counts them all.
     top_k: int = Field(default=50, ge=1, le=500)
