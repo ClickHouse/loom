@@ -1598,3 +1598,36 @@ async def test_a_give_up_that_stops_after_the_discard_is_run_again_by_the_next_c
     assert last["value"] == "" and "does not gate" in json.loads(last["detail"])["full"]
     assert await seed.build_step(_cfg(), repo, "b" * 40, result=None) is None
     assert repo.discarded == ["code-feat", "code-feat"]
+
+
+class _Leftover(_Watched):
+    """A namespace with no head that still holds live rows: the index of an earlier name or
+    a first index that never finished."""
+
+    async def seed_target_rows(self, org: str, ns: str) -> int:
+        return 7
+
+
+@pytest.mark.seeding_read
+async def test_a_branch_that_already_holds_rows_has_them_retired_behind_the_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The choice finds live rows under the branch and gives up. Paths the new tree does not
+    cover would stay readable until a later reconcile, so the rows are discarded with the
+    cursor at `giving_up` (the gate refuses reads while they go), the cursor clears last, and
+    the call returns None for the full build."""
+    repo = _Leftover(
+        {
+            "code-feat": {
+                seed.CURSOR_KEY: {"value": seed.CHOOSE, "detail": '{"candidates": ["code-main"]}'}
+            }
+        },
+        monkeypatch,
+    )
+    assert await seed.build_step(_cfg(), repo, "b" * 40, result=None) is None
+    assert repo.discarded == ["code-feat"]
+    assert repo.gated == [True]
+    assert repo.cursors == ["giving_up"]
+    last = repo.state["code-feat"][seed.CURSOR_KEY]
+    assert last["value"] == "" and "already holds rows" in json.loads(last["detail"])["full"]
+    assert repo.written[-1][:3] == ("code-feat", seed.CURSOR_KEY, "")
