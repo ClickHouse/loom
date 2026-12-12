@@ -241,10 +241,11 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
 - **The oldest release.** The parts run on the release `latest` names. The
   `integration-oldest` job starts the newest patch release of the oldest minor Loom runs
   on ([ClickHouse requirements](../operations/deployment.md#clickhouse-requirements)),
-  migrates it from empty, boots the server as a numbered part does and runs
-  `pytest tests/integration -m oldest_clickhouse`. `bash dev/clickhouse_release.sh oldest`
-  prints that image; it reads the minor from `MIN_VERSION` in
-  `server/core/schema/preflight.py`. Mark a file
+  migrates it from empty, boots the server with a numbered part's settings and runs
+  `pytest tests/integration -m oldest_clickhouse`. It starts no reference extractor,
+  end-user issuer or S3 store, so a marked file needs none of them.
+  `bash dev/clickhouse_release.sh oldest` prints that image; it reads the minor from
+  `MIN_VERSION` in `server/core/schema/preflight.py`. Mark a file
   `pytestmark = pytest.mark.oldest_clickhouse` when it asserts something ClickHouse
   answers differently by release: what a projection or an index holds after a delete or
   a merge, a statement, setting or grant an older release refuses, a plan, a measured
