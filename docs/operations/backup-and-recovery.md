@@ -298,7 +298,9 @@ store's restore time is what the chosen restore takes on the cell's size: the dr
 time from the request until the new instance accepts connections for a managed
 point-in-time restore. The total adds every step of
 [restoring one store](#restoring-one-store), `loom migrate`, `loom cell restore` and
-`loom reconcile` included.
+`loom reconcile` included. `loom reconcile` ends with `step times:`, a line for each step it
+ran with its seconds and the rows it handled; with `--json` it prints them as one JSON
+object on stdout, each step with its start and end too, and the report on stderr.
 
 ### Restoring one store
 
