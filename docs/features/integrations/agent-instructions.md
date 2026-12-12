@@ -237,6 +237,18 @@ told to the person and not reported):
   optional.
 - `run_id` names a run only when that run is filed in the report's namespace.
 
+Knowledge that is missing is reported from the search that did not find it:
+
+- A search that found nothing usable shows `Request id: <id>` in its text and
+  `request_id` in its result ([which results carry
+  it](mcp-clients.md#a-search-that-found-nothing-usable)).
+- When the person confirms the knowledge should exist, the agent files a report:
+  `knowledge.reports.submit` with `kind: "missing"`, the `problem`, the namespace the
+  search read, and `search` holding that `request_id`, the `op` and the `abstain_code`,
+  `term_leg` and `retrieval_risk` the result showed. For `loom_search` the op is
+  `search.query` and the fields are the memory section's.
+- The agent sends no query text in `search`.
+
 A report changes nothing: the namespace's admins review it. The agent still saves what
 the person stated as their own fact with `loom_memory_set`, and a personal preference
 files no report. The answer carries `report_id`, which the agent tells the person, who
