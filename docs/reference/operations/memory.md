@@ -1605,7 +1605,7 @@ List memory keys under this identity, optionally filtered.
 | --- | --- | --- |
 | `entries` | `list[_MemoryListEntry]` | The matching rows in the requested order; empty on an `unchanged` poll. |
 | `truncated` | `bool` | true when more rows matched than `limit`, or, on a list at another time, when the page ended before the end of the scope |
-| `rows_read` | `int` | Rows this page read from `offset` before the authority dropped any: the next page's offset is `offset + rows_read`, which `len(entries)` understates when rows were dropped. |
+| `rows_read` | `int` | Rows this page read from `offset`, those left out included: the next page's offset is `offset + rows_read`, which `len(entries)` understates when the authority dropped a row or a row's listed version was gone before its value was read. |
 | `total` | `int` | Total rows matching this scope (ignores `limit`), so callers can show "N of TOTAL". 0 on an `unchanged` poll, which carries no counts. |
 | `today` | `int` | Of `total`, how many were created since UTC midnight today — the true "today" count (not the truncated page count the day-group headers show). |
 | `namespace_version` | `str` | The namespace's newest memory version (any agent, any status — every write moves it). |
@@ -2171,7 +2171,7 @@ Find memories sharing entities with the source memory.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `results` | `list[_MemoryRelatedHit]` | Live memories sharing entities with the source (the source excluded), by overlap. |
+| `results` | `list[_MemoryRelatedHit]` | Live memories sharing entities with the source (the source excluded), by overlap, without a match whose listed version was gone before its excerpt was read. |
 | `source_entities` | `list[str]` | The entities on the source row; empty when it is missing or has none. |
 | `reason` | `str` | Reason code when results=[] for a precondition (not an empty result set): "source_not_found" \| "source_has_no_entities". |
 

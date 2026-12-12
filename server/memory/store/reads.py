@@ -1348,7 +1348,8 @@ async def find_related_by_entities(
         overlap_count, shared_entities} for matches. Self is excluded.
 
     If source_entities is empty, related_rows is also empty (no query).
-    Both statements stay inside `scope`.
+    Both statements stay inside `scope`. The scan and the excerpt fetch are not one
+    snapshot: a match whose scanned version is gone before the fetch is left out.
     """
     ch = ch or _default_client()
     source_params: dict[str, Any] = {
@@ -1439,13 +1440,14 @@ async def find_related_by_entities(
         },
     )
     by_pair = {(str(e["memory_id"]), int(e["version"])): e["content_excerpt"] for e in excerpts}
-    return (
-        source_entities,
-        [
-            {**r, "content_excerpt": by_pair.get((str(r["memory_id"]), int(r["version"])), "")}
-            for r in rows
-        ],
-    )
+    # A hit whose version the fetch did not return was merged away under a newer version
+    # of its key, or erased, after the scan: it is left out, and the rest keep their order.
+    hits: list[dict[str, Any]] = []
+    for r in rows:
+        pair = (str(r["memory_id"]), int(r["version"]))
+        if pair in by_pair:
+            hits.append({**r, "content_excerpt": by_pair[pair]})
+    return (source_entities, hits)
 
 
 # OFFSET pages need a total order: created_at is whole-second (a bulk write
@@ -1706,7 +1708,12 @@ async def _locate_then_preview(
     before it keeps a page — and `value_preview` would be most of what it
     reads (3.8 MB of 4.7 MB, 2,962 rows for 101). The key and card columns
     locate the page (0.7 MB); the previews come by (memory_id, version)
-    pairs without FINAL, from the page's own granules."""
+    pairs without FINAL, from the page's own granules.
+
+    The two statements are not one snapshot. Every located row is returned, so a
+    caller that pages by the rows read stays on the located page; a row whose version
+    the fetch did not return (merged away under a newer version of its key, or erased,
+    after the locate) carries no value and `value_unread`."""
     located = await ch.query_all(
         f"""
         SELECT
@@ -1742,9 +1749,8 @@ async def _locate_then_preview(
     by_pair = {(str(p["memory_id"]), int(p["version"])): p["value_preview"] for p in previews}
     out: list[MemoryRow] = []
     for r in located:
-        row = dict(r)
-        row["value"] = by_pair.get((str(r["memory_id"]), int(r["version"])))
-        out.append(_hydrate(row))
+        pair = (str(r["memory_id"]), int(r["version"]))
+        out.append(_hydrate({**r, "value": by_pair.get(pair), "value_unread": pair not in by_pair}))
     return out
 
 

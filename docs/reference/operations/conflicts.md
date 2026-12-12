@@ -82,8 +82,8 @@ List unresolved conflicts: memories flagged as contradicting another, each with 
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `rows` | `list[_ConflictRow]` | Conflicted memories, newest version first; empty on a `count_only` or `keys_only` call. |
-| `next_before_version` | `int \| None` | Pass as `before_version` for the next page; null on the last page. |
+| `rows` | `list[_ConflictRow]` | Conflicted memories, newest version first, without a row whose listed version was gone before its value was read; empty on a `count_only` or `keys_only` call. |
+| `next_before_version` | `int \| None` | The version of the last row the page listed, in `rows` or left out: pass it as `before_version` for the next page; null on the last page. |
 | `total` | `int \| None` | The live conflicted count for the namespace; set on a count_only call. |
 | `proposals` | `int \| None` | The pending proposals in the same scope, from the same read; set on a count_only call. |
 | `backlog` | `ConflictBacklog \| None` | Row-based backlog split, present on `count_only`; reciprocal links are not pairs. |

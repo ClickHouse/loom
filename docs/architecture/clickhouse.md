@@ -355,6 +355,21 @@ so a replica that trails does not name an older head, or none, for a live key. A
 deleted meanwhile is left out, and a key rewritten before every fetch answers 503
 `BACKEND_UNAVAILABLE`.
 
+Four page reads locate and fetch the same way and do not locate again: `memory.list` by
+recency, `conflicts.list`, `memory.related` and the newest rows of `memory.inspect`. The
+fetch names the located version, so a key written again while the read runs is served at
+the version the read located. A located version the fetch does not return is left out of
+the answer: it was merged away under a newer version of its key, or erased, between the
+two statements, or, for `conflicts.list`, `memory.related` and `memory.inspect`, which do
+not read with sequential consistency, the fetch ran on a replica that does not hold it
+yet ([read-your-writes](#read-your-writes)). The next read lists a key that is still live
+at its head. What a caller pages by comes from the located rows: `rows_read` and
+`truncated` of `memory.list` and `next_before_version` of `conflicts.list` count a row
+that was left out, so a page can hold fewer rows than its limit and the next page starts
+where the located one ended. `conflicts.list` and `memory.inspect` do not fetch a high
+row's value and list every high row they located; `memory.list` fetches a high row's
+preview with the page's and leaves the row out like any other.
+
 ## Content hashes
 
 `content_sha256` on `loom.memory` is the SHA-256 of the value's canonical JSON. It is used
