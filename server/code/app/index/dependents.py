@@ -381,6 +381,8 @@ async def reextract_paths(
         finally:
             if size > 0:
                 await reads.flush()
+        if size > 0 and reads.unwritten:
+            raise RuntimeError("dependents round lost buffered writes")
     return out
 
 
@@ -458,12 +460,12 @@ async def _reextract_one(
             out.retry_paths.append(path)
             logger.warning("dependents: %s failed: %s", path, e)
             return
-        if getattr(stats, "skipped", False):
-            out.skipped += 1
-            return
-        if getattr(stats, "error", ""):
+        if getattr(stats, "error", "") and not getattr(stats, "parse_terminal", False):
             out.errors += 1
             out.retry_paths.append(path)
+            return
+        if getattr(stats, "skipped", False):
+            out.skipped += 1
             return
         out.reingested += 1
         out.edges_new += int(getattr(stats, "edges_new", 0))

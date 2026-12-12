@@ -687,6 +687,9 @@ class _IngestRepo:
     async def all_state(self, org: str, ns: str) -> dict[str, Any]:
         return {}
 
+    async def all_state_for_repair(self, org: str, ns: str) -> dict[str, Any]:
+        return {}
+
     async def set_state(self, org: str, ns: str, key: str, value: str, **k: Any) -> None:
         self.state[key] = value
 

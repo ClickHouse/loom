@@ -37,7 +37,7 @@ async def test_the_probe_reads_liveness_per_edge_key() -> None:
 async def test_a_failed_probe_is_kept_seconds_not_the_hour(monkeypatch) -> None:
     """A read error fails closed (the heuristics stay on), but only for
     PROBE_ERROR_TTL_S: the next probe after it reads again instead of serving the
-    error's answer for an hour. The ctor-coverage probe follows the same rule."""
+    error's answer for an hour. Constructor coverage reads state on every call."""
     import time as _time
 
     from server.code.app.symbol import coverage
@@ -57,6 +57,6 @@ async def test_a_failed_probe_is_kept_seconds_not_the_hour(monkeypatch) -> None:
     real = _time.monotonic
     monkeypatch.setattr(_time, "monotonic", lambda: real() + dispatch.PROBE_ERROR_TTL_S + 1)
     assert ("o", "n") not in dispatch._OVR_CACHE
-    assert ("o", "n") not in coverage._CTOR_CACHE
+    assert await coverage._ctor_edge_coverage(repo, "o", "n") == (False, False)
     monkeypatch.setattr(_time, "monotonic", real)
     clear_all()

@@ -505,8 +505,16 @@ class _Repo:
         self.paths = paths
         self.state = state or {}
         self.writes: list[tuple[str, str, dict[str, Any]]] = []
+        self._corpus_paths: list[str] = []
+        self._corpus_revision = 0
 
     async def all_state(self, org, ns):
+        return self.state
+
+    async def all_state_for_repair(self, org, ns):
+        return self.state
+
+    async def coverage_state(self, org, ns, keys):
         return self.state
 
     async def set_state(self, org, ns, key, value, detail=""):
@@ -515,6 +523,21 @@ class _Repo:
 
     async def live_file_hashes(self, org, ns):
         return {p: "h" for p in self.paths}
+
+    async def symbol_resolution_revision(self, org, ns):
+        return "symbols"
+
+    async def symbol_corpus_revision(self, org, ns):
+        return 0
+
+    async def hierarchy_resolution_revision(self, org, ns):
+        return "hierarchy"
+
+    async def file_corpus_revision(self, org, ns):
+        if self.paths != self._corpus_paths:
+            self._corpus_paths = list(self.paths)
+            self._corpus_revision += 1
+        return self._corpus_revision
 
     def stamp_writes(self) -> list[tuple[str, str, dict[str, Any]]]:
         return [w for w in self.writes if w[0] == "extractor_stamp"]
@@ -566,6 +589,11 @@ def _run(
 
     result = ingest_budget.CodeIngestResult()
 
+    async def reextract(*_a, **kw):
+        from server.code.app.index.dependents import DependentsResult
+
+        return DependentsResult(reingested=len(_a[3]))
+
     async def go():
         with (
             patch("server.code.domain.extract.extractor_stamp.extractor_stamp", return_value=stamp),
@@ -574,6 +602,12 @@ def _run(
                 return_value=dict(stages or CUR),
             ),
             patch("server.code.app.index.reconcile.heal", new=fake_heal),
+            patch("server.code.app.index.dependents.reextract_paths", new=reextract),
+            patch(
+                "server.code.app.index.gitrepo.blob_ids_at",
+                side_effect=lambda _git, shas, paths: {sha: {} for sha in shas},
+            ),
+            patch("server.code.app.index.denylist.load_denylist", return_value=None),
             patch(
                 "server.embedding.embedder.get_embedder",
                 return_value=SimpleNamespace(model_name="fake"),
@@ -623,7 +657,7 @@ def test_a_migration_without_stage_keys_heals_every_stage() -> None:
         ["src/a.cpp", "src/b.cpp", "src/c.cpp", "src/d.cpp"],
         _state("s0", {"target": "s1", "cursor": 2, "total": 4}),
     )
-    batches, _ = _run(repo, stamp="s1", per_pass=2, passes=2)
+    batches, _ = _run(repo, stamp="s1", per_pass=2, passes=3)
     assert batches == [
         (["src/a.cpp", "src/b.cpp"], frozenset(STAGES)),
         (["src/c.cpp", "src/d.cpp"], frozenset(STAGES)),

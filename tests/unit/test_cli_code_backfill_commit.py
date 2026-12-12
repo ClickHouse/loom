@@ -122,10 +122,11 @@ def _moved(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[Any, dict[s
         assert (git_dir, sha) == (str(tmp_path), "f" * 40)
         return list(_TREE)
 
-    async def _tombstone(_repo: Any, org: str, ns: str, *, path: str, embedding_model: str) -> None:
+    async def _tombstone(_repo: Any, org: str, ns: str, *, path: str, embedding_model: str) -> Any:
         assert (org, ns) == ("acme", "code-x") and embedding_model
         assert plan["edges"] == 0 and "git_head" not in store.state
         retired.append(path)
+        return ingest.FileIngestStats(path=path)
 
     monkeypatch.setattr(code_backfill, "_repo_cfg", lambda _a: cfg)
     monkeypatch.setattr(code_backfill, "_backfill_paths", _BACKFILL_PATHS)

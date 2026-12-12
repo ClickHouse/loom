@@ -68,28 +68,31 @@ async def test_a_failed_or_slow_enrichment_is_noted_and_a_budget_cut_is_not(
 
 
 @pytest.mark.asyncio
-async def test_a_cached_failed_probe_is_noted_on_every_answer_that_serves_it() -> None:
-    """The constructor-coverage probe keeps its lowered answer for PROBE_ERROR_TTL_S;
-    each answer served from it says so, not only the first."""
+async def test_a_failed_constructor_probe_is_noted_on_every_request() -> None:
+    """Every coverage request reads current state and names its own failure."""
     from server.code.app.symbol import coverage
-    from server.core.ttl_cache import clear_all
 
-    clear_all()
-    try:
-        assert await coverage._ctor_edge_coverage(_FailingRepo(), "o", "n") == (False, False)  # type: ignore[arg-type]
-        degradations.begin()  # the next request, served from the cache: no read
-        assert await coverage._ctor_edge_coverage(None, "o", "n") == (False, False)  # type: ignore[arg-type]
+    class Repo(_FailingRepo):
+        reads = 0
+
+        async def coverage_state(self, *_: Any) -> Any:
+            self.reads += 1
+            raise ConnectionError("replica gone")
+
+    repo = Repo()
+    for _ in range(2):
+        degradations.begin()
+        assert await coverage._ctor_edge_coverage(repo, "o", "n") == (False, False)  # type: ignore[arg-type]
         assert degradations.current() == [
             "code_index: constructor_coverage_unread (ConnectionError)"
         ]
-    finally:
-        clear_all()
+    assert repo.reads == 2
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("down", ["claim", "marks"])
 async def test_a_failed_claim_or_marks_read_lowers_the_constructor_answer(down: str) -> None:
-    """The cached probe saw the compiler tier's constructor claim, and the claim's row or
+    """The coverage state reports the compiler tier's constructor claim, and its row or
     the stale marks cannot be read: the answer is lowered for that call and says why. The
     next call, with the read back, answers from the claim again."""
     from server.code.app.index.scip_delta import STATE_SCIP_CTOR_CALLS
@@ -99,7 +102,7 @@ async def test_a_failed_claim_or_marks_read_lowers_the_constructor_answer(down: 
     class _ReadDown:
         down = ""
 
-        async def all_state(self, org: str, ns: str) -> dict[str, Any]:
+        async def coverage_state(self, org: str, ns: str, keys: list[str]) -> dict[str, Any]:
             return {STATE_SCIP_CTOR_CALLS: {"value": "1"}}
 
         async def get_state(self, org: str, ns: str, key: str) -> str:

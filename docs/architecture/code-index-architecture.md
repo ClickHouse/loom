@@ -622,6 +622,103 @@ An empty recorded stamp is recorded, never acted on. So:
   listed in the test's `NON_EXTRACTOR_MODULES` with its reason;
 - change them only when the extraction changes, and expect the re-derive after deploy.
 
+A symbol-stage walk finishes with a paced dependency walk over every live indexed
+path, including other language families. It uses the ordinary edges-only ingest
+against the completed name table, preserving accepted paths' chunks, vectors,
+symbols and file rows. A policy refusal still removes its indexed rows. Failed
+cleanup keeps the file metadata discoverable until its cleanup writes are durable.
+Before retiring content, cleanup durably marks the file with an empty content hash
+and the null Git object identity. A successful tree read then selects a still-present
+path as stale or an absent path as gone, including at the same head.
+Full ingestion with a terminal chunk-only parse retires the selected graph stages;
+retiring symbols also retires their parser edges, declined sites and call guards;
+failed graph cleanup remains retryable without publishing a completed file identity.
+Failure to parse a required header preserves the source's graph. If every failed
+header parser ran to its limit, the path settles and the dependency frontier
+advances. A parser that did not run or a header lookup failure keeps the path retryable.
+A failed
+page is replayed before its frontier advances. Content edits beyond the completed
+prefix preserve progress when they leave its resolution inputs unchanged. A changed
+covered path, a new path before the frontier, or a changed definition restarts that
+dependency frontier.
+
+`code_index_state.extractor_dependents` holds this obligation separately from the
+definition walk's `extractor_stamp.detail.through`. The writer completes the
+extractor stamps only after both walks finish. A completed legacy walk without
+a dependency receipt gets one dependency walk. Builds that understand the
+obligation treat pending dependencies as unconverged edge and guard coverage.
+Constructor and guard coverage read only their stage values, the name-table row
+and the receipt's completion fields. Repository listings and request freshness
+also read only completion fields from the receipt. The repair worker reads the
+full receipt, including accumulated paths and input blobs, to resume its walk;
+invalid completion fields leave coverage unconverged.
+A completed receipt is valid only for its recorded name-table revision; a later
+definition repair reopens the dependency walk even after stamp completion.
+Completed passes read `code_file_corpus_revision`, a namespace-scoped count of
+file publications maintained by a materialized view. An unchanged revision skips
+the full file-hash read until `code_reconcile_interval_seconds` elapses. A changed
+revision validates content; metadata-only writes do not restart the frontier.
+When a completed walk's captured head changes, its primary and consulted external Git paths
+are checked even when the publication count is unchanged.
+Active pages read live file hashes and the `code_symbol_corpus_revision` publication
+hint before work and after buffered writes flush. The receipt retains the
+validated symbol digest, publication hint and time of the full validation.
+An unchanged hint reuses that digest until `code_reconcile_interval_seconds`
+elapses. A changed hint, invalid receipt metadata or expired validation reads
+the live symbol identities, names, kinds, signatures, return types and paths.
+Spans, comments and publication versions do not change the symbol digest.
+The symbol digest combines a row count and two sums of disjoint SHA-256 halves,
+with fixed aggregate storage. Each full validation scans the namespace's live symbols.
+Validation samples the hint before and after the digest; differing samples leave
+the page pending. A hint that advances during page work also restarts the frontier,
+even if a deleted definition is restored and the final digest is unchanged.
+Completion always requires a full validation after the last
+page's work. A stable sweep within the validation interval needs two full scans;
+longer sweeps also validate periodically. Completed receipts check the symbol hint
+and its independent validation interval even when file publications are unchanged.
+The insert-triggered view observes direct writers and both symbol tiers without
+backfill. Symbol writes use synchronous dependent-view retry settings.
+The hint cannot fence a source insert whose view delivery failed, a mutation or a
+purge. Final and periodic scans detect persistent semantic changes visible to those
+reads, without supplying a transaction snapshot or fencing an unnotified transient
+change or a publication after final validation.
+Pages also retain the external text paths used by resolution, including barrels,
+headers and configuration, and compare their indexed hashes and pinned Git blob
+identities. The completed primary prefix contributes its pinned blob identities,
+including skipped paths; prefetched primaries beyond a retry hole do not.
+Line-break filenames use exact tree metadata without reading blob bodies.
+Retained input names and validation payloads grow with the completed prefix.
+A path-membership query makes the live path set a resolution input;
+a changed set then restarts the walk conservatively. Unconsulted suffix additions
+remain pending until visited. Resolver caches and shared reads are scoped to the
+repair page so cached answers contribute to its input record.
+Header writes invalidate ordinary and current-page cached text, including absence.
+Pages compare winning inheritance rows, including tombstones and publication
+versions, before and after writes. A hierarchy change
+marks the sweep for replay; it still visits every remaining base before restarting
+callers. A retired and restored edge invalidates the sweep even when its content
+returns unchanged. Idempotent ingestion retains inheritance rows and progress;
+an explicit row re-version can conservatively require a replay.
+Completed receipts check hierarchy changes when their content validation is due.
+Page and completed validation reads use sequential consistency, including ancestry
+reads in child tasks. This is an acknowledged-write read constraint, not a snapshot;
+self-managed replicas still require suitable quorum writes.
+The hierarchy aggregate retains one hash per winning inheritance key, including tombstones.
+Definition, primary file and pattern-file reads distinguish verified absence from a failed read;
+a failed read leaves the page pending. Each header walk keeps its sibling include
+lists until it consumes them, independently of shared text-cache eviction.
+The completed prefix is saved only when its file hashes, definition inputs and
+captured resolution inputs still match. The receipt records the
+full corpus digest and the revision and time captured before that validation.
+Periodic validation runs even when ordinary reconciliation is disabled and bounds
+discovery of a file write whose view notification failed to the interval plus the
+next successful pass. It also checks symbol-only publications that leave file
+metadata unchanged. Completed receipts without a resolution input record reopen
+at periodic validation to collect it. Repair then uses its ordinary page budget.
+These checks and completion publication are separate writes, so a concurrent
+change after validation is discovered by a later pass. Indexed file hashes do not
+certify independently rewritten chunk content.
+
 **Lane modules are outside the stamp.** The lane parsers (`lang_typescript.py`,
 `lang_rust.py`, `lang_go.py`, `lane_units.py`, …), their grammars and the file-selection
 modules (`lang_detect.py`, `denylist.py`) do not move it; the TypeScript edge modules

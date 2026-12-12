@@ -192,14 +192,27 @@ async def test_an_unread_oversize_file_gets_the_row_its_bytes_would(monkeypatch)
 async def test_an_unread_oversize_file_the_denylist_refuses_is_tombstoned(monkeypatch) -> None:
     gone: list[str] = []
 
-    async def tombstone(repo: Any, org: str, ns: str, *, path: str, embedding_model: str) -> None:
+    async def tombstone(repo: Any, org: str, ns: str, *, path: str, embedding_model: str) -> Any:
         gone.append(path)
+        return ingest.FileIngestStats(path=path)
 
     monkeypatch.setattr(ingest, "tombstone_file", tombstone)
     repo = _StubRepo()
     stats = await _record(repo, "node_modules/x/big.json", denylist=dl.Denylist(builtin=True))
     assert stats.excluded == "excluded: dir node_modules/" and stats.skipped
     assert gone == ["node_modules/x/big.json"] and repo.inserts == []
+
+
+@pytest.mark.asyncio
+async def test_an_unread_refused_file_propagates_cleanup_failure(monkeypatch) -> None:
+    async def tombstone(repo, org, ns, *, path, embedding_model):
+        return ingest.FileIngestStats(path=path, error="edges: ConnectionError")
+
+    monkeypatch.setattr(ingest, "tombstone_file", tombstone)
+    repo = _StubRepo()
+    stats = await _record(repo, "node_modules/x/big.json", denylist=dl.Denylist(builtin=True))
+    assert stats.skipped and stats.error == "edges: ConnectionError"
+    assert repo.inserts == []
 
 
 def test_a_commit_records_an_oversize_file_without_reading_it(tmp_path, monkeypatch) -> None:
@@ -217,7 +230,7 @@ def test_a_commit_records_an_oversize_file_without_reading_it(tmp_path, monkeypa
 
     async def ingest_file(repo: Any, org: str, ns: str, *, path: str, **kw: Any) -> Any:
         ingested.append(path)
-        return SimpleNamespace(excluded="", skipped=True)
+        return ingest.FileIngestStats(path=path, skipped=True)
 
     repo = _StubRepo()
     result = CodeIngestResult()
@@ -323,8 +336,9 @@ async def test_an_oversize_file_is_refused_by_its_first_bytes_as_before(
 ) -> None:
     gone: list[str] = []
 
-    async def tombstone(repo: Any, org: str, ns: str, *, path: str, embedding_model: str) -> None:
+    async def tombstone(repo: Any, org: str, ns: str, *, path: str, embedding_model: str) -> Any:
         gone.append(path)
+        return ingest.FileIngestStats(path=path)
 
     monkeypatch.setattr(ingest, "tombstone_file", tombstone)
     monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 100)

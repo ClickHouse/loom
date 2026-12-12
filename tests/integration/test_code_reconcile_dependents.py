@@ -37,6 +37,81 @@ _EDGE_FIELDS = (
 )
 
 
+@pytest.mark.parametrize("failure", ["parse", "symbol_parse", "guards", "misses"])
+async def test_failed_parse_and_cleanup_leave_a_recoverable_index(env, monkeypatch, failure):
+    from server.code.app.index import ingest, ingest_parse
+    from server.code.app.index.reconcile import find_stale_paths
+    from server.code.domain.extract.bounded_parse import ParseTimeout
+
+    repo, cfg, work, embedder = env
+    path = "src/a.cpp"
+    body = b"int f() { return 1; }\nint g(int x) { if (x) return f(); return missing(); }\n"
+    head = _commit(work, {path: body})
+    await _index(repo, cfg, embedder, head, [path])
+    assert await repo.live_symbols_for_path(cfg.org, cfg.namespace, path, "treesitter")
+    assert await repo.live_edges_for_path(cfg.org, cfg.namespace, path, "treesitter")
+    assert await repo.live_call_guards_for_path(cfg.org, cfg.namespace, path)
+    assert await repo.live_call_misses_for_path(cfg.org, cfg.namespace, path)
+    with monkeypatch.context() as fault:
+        if failure in {"parse", "symbol_parse"}:
+
+            def timeout(*_):
+                raise ParseTimeout("limit")
+
+            fault.setitem(ingest_parse._PARSERS, "cpp", timeout)
+            stats = await ingest.ingest_file(
+                repo,
+                cfg.org,
+                cfg.namespace,
+                path=path,
+                source=body,
+                commit_sha=head,
+                embedding_model=embedder.model_name,
+                embedder=embedder,
+                stages=frozenset({"symbol"}) if failure == "symbol_parse" else None,
+                live_content_hash=(
+                    (await repo.live_files_for_path(cfg.org, cfg.namespace, path))[0][
+                        "content_hash"
+                    ]
+                    if failure == "symbol_parse"
+                    else ""
+                ),
+            )
+            assert stats.parse_terminal and stats.error
+            assert not await repo.live_symbols_for_path(cfg.org, cfg.namespace, path, "treesitter")
+            assert not await repo.live_edges_for_path(cfg.org, cfg.namespace, path, "treesitter")
+            assert not await repo.live_call_guards_for_path(cfg.org, cfg.namespace, path)
+            assert not await repo.live_call_misses_for_path(cfg.org, cfg.namespace, path)
+            rows = await repo.live_files_for_path(cfg.org, cfg.namespace, path)
+            assert rows[0]["index_error"] == "parse: ParseTimeout"
+            chunks = await repo.live_chunks_for_path(
+                cfg.org, cfg.namespace, path, embedder.model_name, with_embedding=True
+            )
+            assert any(body.decode().strip() in row["content"] for row in chunks)
+        else:
+
+            async def unavailable(*_):
+                raise ConnectionError("cleanup unavailable")
+
+            method = (
+                "live_call_guards_for_path" if failure == "guards" else "live_call_misses_for_path"
+            )
+            fault.setattr(repo, method, unavailable)
+            stats = await ingest.tombstone_file(
+                repo, cfg.org, cfg.namespace, path=path, embedding_model=embedder.model_name
+            )
+            assert stats.error
+            result = await find_stale_paths(repo, cfg.git_dir, cfg.org, cfg.namespace, head)
+            assert result.stale == [path]
+    await _index(repo, cfg, embedder, head, [path])
+    assert await repo.live_symbols_for_path(cfg.org, cfg.namespace, path, "treesitter")
+    assert await repo.live_edges_for_path(cfg.org, cfg.namespace, path, "treesitter")
+    assert await repo.live_call_guards_for_path(cfg.org, cfg.namespace, path)
+    assert await repo.live_call_misses_for_path(cfg.org, cfg.namespace, path)
+    rows = await repo.live_files_for_path(cfg.org, cfg.namespace, path)
+    assert not rows[0]["index_error"]
+
+
 def _caller(i: int) -> bytes:
     return f"namespace DB {{\nint run{i}() {{ return helper(); }}\n}}\n".encode()
 

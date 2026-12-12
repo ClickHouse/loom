@@ -973,6 +973,18 @@ class FilesMixin(CodeRepoBase):
         )
         return [str(r["path"]) for r in rows]
 
+    async def file_corpus_revision(self, org: str, ns: str) -> int:
+        """Count file publications without reading the live corpus."""
+        row = await self._ch.query_one(
+            """
+            SELECT countMerge(revision) AS revision
+            FROM loom.code_file_corpus_revision
+            WHERE org = {org:String} AND namespace = {ns:String}
+            """,
+            {"org": org, "ns": ns},
+        )
+        return int(row["revision"]) if row else 0
+
     async def live_file_hashes(self, org: str, ns: str) -> dict[str, str]:
         """path -> content_hash for every live indexed file."""
         rows = await self._ch.query_all(

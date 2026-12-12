@@ -15,6 +15,7 @@ and remainder fixtures is unchanged (their tests still run unchanged).
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -497,7 +498,6 @@ class _Repo:
 @pytest.fixture(autouse=True)
 def _fresh_cache() -> None:
     ingest_headers._header_cache.clear()
-    ingest_headers._sibling_includes.clear()
 
 
 async def test_header_context_reads_the_sibling_first_and_stops_when_nothing_is_left() -> None:
@@ -551,6 +551,73 @@ async def test_header_context_walks_the_include_list_when_there_is_no_sibling() 
     assert {(k, v) for k, v in _ctor_edges(edges).items()} == {
         (("DB::Holder::Holder", 3), ("b1", 0.6))
     }
+
+
+@pytest.mark.parametrize("captured", [False, True], ids=["ordinary", "repair-page"])
+@pytest.mark.parametrize("interruption", ["eviction", "forget", "cancel"])
+@pytest.mark.parametrize("warm", [False, True], ids=["cold", "warm"])
+async def test_sibling_includes_survive_another_source_eviction(
+    monkeypatch, captured, interruption, warm
+) -> None:
+    from contextlib import nullcontext
+
+    from server.code.app.index import rechunk_inputs
+
+    waiting, resume = asyncio.Event(), asyncio.Event()
+
+    class Repo(_Repo):
+        async def chunks_of_path(self, org, ns, path, *, limit=400):
+            if path == "src/Holder.hpp":
+                waiting.set()
+                await resume.wait()
+            return await super().chunks_of_path(org, ns, path, limit=limit)
+
+    repo = Repo(
+        {
+            "src/Holder.h": b'#include "Types.h"\nnamespace DB { class Holder : public Base { public: Holder(int); private: Widget widget_; }; }\n',
+            "src/Holder.hpp": b"namespace DB { struct Extra {}; }\n",
+            "src/Types.h": b"namespace DB { struct Base { explicit Base(int); }; struct Widget { explicit Widget(int); }; }\n",
+            "src/Other.h": b"namespace DB { class Other : public OtherBase { public: Other(int); }; }\n",
+        }
+    )
+    pf = parse_cpp(
+        "src/Holder.cpp", b"namespace DB { Holder::Holder(int x) : Base(x), widget_(x) {} }\n"
+    )
+    other = parse_cpp("src/Other.cpp", b"namespace DB { Other::Other(int x) : OtherBase(x) {} }\n")
+    monkeypatch.setattr(ingest_headers, "_HEADER_CACHE_MAX", 1)
+    with rechunk_inputs.capture() if captured else nullcontext():
+        if warm:
+            await ingest_headers._header_text(repo, "o", "n", "src/Holder.h")
+        task = asyncio.create_task(
+            header_context(repo, "o", "n", pf, pf.path, FileIngestStats(path=pf.path))
+        )
+        try:
+            await asyncio.wait_for(waiting.wait(), timeout=10)
+            if interruption == "eviction":
+                await header_context(
+                    repo, "o", "n", other, other.path, FileIngestStats(path=other.path)
+                )
+            elif interruption == "forget":
+                ingest_headers.forget_headers()
+            else:
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+        finally:
+            resume.set()
+            if not task.cancelled():
+                hd = await task
+        if interruption == "cancel":
+            hd = await header_context(repo, "o", "n", pf, pf.path, FileIngestStats(path=pf.path))
+    assert not rechunk_inputs.capture_token()
+    assert hd is not None and "src/Types.h" in hd.paths
+    assert hd.class_for("Base") is not None and hd.class_for("Widget") is not None
+    table = {
+        "Base": [("b1", "DB::Base::Base", "function")],
+        "Widget": [("w1", "DB::Widget::Widget", "function")],
+    }
+    edges, _ = extract_edges_and_misses(pf, table, hd)
+    assert {e.to_symbol_id for e in edges if e.edge_kind == "calls"} == {"b1", "w1"}
 
 
 async def test_header_not_indexed_declines_and_a_header_or_python_file_asks_nothing() -> None:

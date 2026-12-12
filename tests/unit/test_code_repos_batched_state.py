@@ -42,7 +42,7 @@ async def test_all_state_many_reads_every_namespace_in_one_statement() -> None:
                 "namespace": "a",
                 "state_key": "git_head",
                 "state_value": "aaa",
-                "detail": "",
+                "retained_detail": "",
                 "updated_at": "t",
             },
             {
@@ -50,7 +50,7 @@ async def test_all_state_many_reads_every_namespace_in_one_statement() -> None:
                 "namespace": "a",
                 "state_key": "table_counts",
                 "state_value": json.dumps({"code_files": 3}),
-                "detail": "aaa||",
+                "retained_detail": "aaa||",
                 "updated_at": "t",
             },
             {
@@ -58,7 +58,7 @@ async def test_all_state_many_reads_every_namespace_in_one_statement() -> None:
                 "namespace": "b",
                 "state_key": "git_head",
                 "state_value": "bbb",
-                "detail": "",
+                "retained_detail": "",
                 "updated_at": "t",
             },
         ]

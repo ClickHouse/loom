@@ -24,7 +24,6 @@ from server.code.app.index.ingest_parse import (
     _statement_records_on,
 )
 from server.code.app.index.ingest_resolve import (
-    _LIVE_PATHS_CACHE,
     _barrel_targets_of,
     _git_blob_paths,
     _git_text,
@@ -33,6 +32,7 @@ from server.code.app.index.ingest_resolve import (
     _package_json_text,
     _py_roots_for,
     _resolve_lane_includes,
+    cached_live_paths,
 )
 from server.code.app.index.ingest_stats import FileIngestStats, error_text
 from server.code.domain.extract import py_member_reads
@@ -161,7 +161,11 @@ async def _py_class_bases(
                 edge_kinds=["inherits"],
                 limit=2000,
             )
-        except Exception as e:  # noqa: BLE001 — a missing hierarchy costs recall, not the file
+        except Exception as e:  # A repair must retry; ordinary ingest may lose recall.
+            from server.code.app.index.rechunk_inputs import capture_token
+
+            if capture_token():
+                raise  # A repair cannot retire calls using incomplete ancestry.
             logger.debug("code ingest: inherits read failed for %s: %s", pf.path, e)
             break
         ids = []
@@ -265,7 +269,7 @@ async def _derive_edges(
     stats: FileIngestStats,
 ) -> tuple[list[Any], list[Any]]:
     """This parse's edges and declined sites against the current name table, the class's
-    header consulted first (a header read that fails binds what the file alone binds). A
+    header consulted first (a failed required header keeps the stored graph). A
     failing extraction is an index error on the file, never a lost chunk or symbol."""
     header: HeaderDecls | None = None
     if path.endswith(HEADER_EXTS):
@@ -274,8 +278,12 @@ async def _derive_edges(
         forget_header(org, ns, path)
     try:
         header = await header_context(repo, org, ns, pf, path, stats)
-    except Exception as hdr_exc:  # noqa: BLE001 — degrade to the one-file result
+    except Exception as hdr_exc:  # noqa: BLE001 — a failed header keeps chunks and symbols
+        stats.parse_terminal = False
+        stats.error = "; ".join(x for x in (stats.error, error_text("edges", hdr_exc)) if x)
         logger.debug("code ingest: header lookup failed for %s: %s", path, hdr_exc)
+    if stats.error:
+        return [], []  # An incomplete header is not evidence for rewriting the graph.
 
     async def _run() -> tuple[list[Edge], list[Any]]:
         await _resolve_lane_includes(repo, org, ns, pf)
@@ -358,7 +366,7 @@ async def _angular_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) -> l
         if cls is None:
             # A template named outside the CLI convention — the component in the same
             # directory whose templateUrl names it
-            live = _LIVE_PATHS_CACHE.get((org, ns))
+            live = cached_live_paths(org, ns)
             here = pf.path.rsplit("/", 1)[0] + "/" if "/" in pf.path else ""
             for ts_path in sorted(
                 p
@@ -718,7 +726,7 @@ async def _reexport_chains(
     outside the TypeScript lane or without the live set."""
     if pf.lang not in TS_LANGS or pf.tree is None:
         return {}
-    live = _LIVE_PATHS_CACHE.get((org, ns))
+    live = cached_live_paths(org, ns)
     if live is None:
         return {}
     from server.code.domain.extract.lang_python import module_scope
@@ -856,7 +864,7 @@ async def _ts_reference_edges(
     # importer, not by its unit — bind through the module
     from server.code.domain.extract.lang_sfc import import_target_edges, import_targets
 
-    live = _LIVE_PATHS_CACHE.get((org, ns))
+    live = cached_live_paths(org, ns)
     present = live[1] if live is not None else set(pf.includes)
 
     async def _text(path: str) -> str:

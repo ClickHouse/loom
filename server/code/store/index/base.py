@@ -5,6 +5,7 @@ tombstone / move mirrors of a live row.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from server.code.domain.index.state import SCIP_STALE_PREFIX, IndexState, StateEntry
@@ -15,9 +16,39 @@ from server.code.store.index.rows import (
 )
 from server.core.ch import own_write_reads
 from server.core.ch_params import chunks
+from server.core.ch_writes import mirrored_insert_settings
 from server.core.datetimes import naive_utc_now as _now
 from server.core.repo_base import _CHClient, _default_client
 from server.core.versions import next_version
+
+_RECEIPT_WITH = """
+WITH if(state_key = 'extractor_dependents' AND isValidJSON(detail),
+        detail, '{}') AS receipt,
+    JSONExtractKeys(receipt) AS receipt_keys,
+    (JSONType(receipt) = 'Object'
+     AND length(receipt_keys) = length(arrayDistinct(receipt_keys))
+     AND JSONType(receipt, 'completed') = 'Bool'
+     AND JSONType(receipt, 'target') = 'String'
+     AND JSONType(receipt, 'name_revision') = 'String') AS receipt_valid
+"""
+_RECEIPT_COLUMNS = """
+    JSONExtractString(receipt, 'target') AS receipt_target,
+    (receipt_valid AND JSONExtractBool(receipt, 'completed')) AS receipt_completed,
+    JSONExtractString(receipt, 'name_revision') AS receipt_name_revision
+"""
+
+
+def _projected_state_entry(row: dict[str, Any]) -> StateEntry:
+    detail = row["retained_detail"]
+    if row["state_key"] == "extractor_dependents":
+        detail = json.dumps(
+            {
+                "target": row["receipt_target"],
+                "completed": bool(row["receipt_completed"]),
+                "name_revision": row["receipt_name_revision"],
+            }
+        )
+    return StateEntry(value=row["state_value"], detail=detail, updated_at=row["updated_at"])
 
 
 class CodeRepoBase:
@@ -57,7 +88,10 @@ class CodeRepoBase:
             for target, part in twin_rows(rows).items():
                 await self._ch.insert(target, part)
             return
-        await self._ch.insert(f"loom.{table}", rows)
+        if table in {"code_files", "code_symbols"}:
+            await self._ch.insert(f"loom.{table}", rows, settings=mirrored_insert_settings())
+        else:
+            await self._ch.insert(f"loom.{table}", rows)
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return await self.get_state_or_none(org, ns, key) or ""
@@ -145,6 +179,26 @@ class CodeRepoBase:
         )
 
     async def all_state(self, org: str, ns: str) -> IndexState:
+        """Namespace state with dependency completion; repair inventories stay in the store."""
+        rows = await self._ch.query_all(
+            _RECEIPT_WITH
+            + """
+            SELECT state_key, state_value, updated_at,
+                if(state_key = 'extractor_dependents', '', detail) AS retained_detail,
+            """
+            + _RECEIPT_COLUMNS
+            + """
+            FROM loom.code_index_state FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND NOT startsWith(state_key, {stale:String})
+            ORDER BY state_key
+            """,
+            {"org": org, "ns": ns, "stale": SCIP_STALE_PREFIX},
+        )
+        return {str(r["state_key"]): _projected_state_entry(r) for r in rows}
+
+    async def all_state_for_repair(self, org: str, ns: str) -> IndexState:
+        """Full state, including the dependency worker's resume inventory and checkpoints."""
         rows = await self._ch.query_all(
             """
             SELECT state_key, state_value, detail, updated_at
@@ -162,17 +216,43 @@ class CodeRepoBase:
             for r in rows
         }
 
+    async def coverage_state(self, org: str, ns: str, keys: list[str]) -> IndexState:
+        """Stage values and dependency completion, without the repair's accumulated paths."""
+        selected = list(dict.fromkeys([*keys, "name_table", "extractor_dependents"]))
+        rows = await self._ch.query_all(
+            _RECEIPT_WITH
+            + """
+            SELECT state_key, state_value, updated_at,
+                if(state_key = 'name_table', detail, '') AS retained_detail,
+            """
+            + _RECEIPT_COLUMNS
+            + """
+            FROM loom.code_index_state FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND state_key IN {keys:Array(String)}
+            LIMIT {limit:UInt32}
+            """,
+            {"org": org, "ns": ns, "keys": selected, "limit": len(selected)},
+        )
+        return {str(r["state_key"]): _projected_state_entry(r) for r in rows}
+
     async def all_state_many(
         self, pairs: list[tuple[str, str]]
     ) -> dict[tuple[str, str], IndexState]:
         """Every namespace's state in one statement: one `IN` over the (org,
         namespace) pairs instead of one `code_index_state` read per
-        configured namespace. A namespace with no rows maps to {}."""
+        configured namespace. Dependency receipts carry completion only.
+        A namespace with no rows maps to {}."""
         if not pairs:
             return {}
         rows = await self._ch.query_all(
+            _RECEIPT_WITH
+            + """
+            SELECT org, namespace, state_key, state_value, updated_at,
+                if(state_key = 'extractor_dependents', '', detail) AS retained_detail,
             """
-            SELECT org, namespace, state_key, state_value, detail, updated_at
+            + _RECEIPT_COLUMNS
+            + """
             FROM loom.code_index_state FINAL
             WHERE (org, namespace) IN {pairs:Array(Tuple(String, String))}
               AND NOT startsWith(state_key, {stale:String})
@@ -183,7 +263,7 @@ class CodeRepoBase:
         out: dict[tuple[str, str], IndexState] = {(str(o), str(n)): {} for o, n in pairs}
         for r in rows:
             out.setdefault((str(r["org"]), str(r["namespace"])), {})[str(r["state_key"])] = (
-                StateEntry(value=r["state_value"], detail=r["detail"], updated_at=r["updated_at"])
+                _projected_state_entry(r)
             )
         return out
 

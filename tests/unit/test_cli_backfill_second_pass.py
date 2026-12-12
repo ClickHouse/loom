@@ -265,13 +265,10 @@ def test_a_pass_recorded_by_a_sized_run_cannot_be_declined_by_the_next(
     assert store.state["backfill_edges_owed:index"] == ""
 
 
-def test_a_file_that_fails_in_the_edge_pass_does_not_keep_the_pass_owed(
+def test_terminal_parse_errors_do_not_keep_the_edge_pass_owed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
-    """A file whose edges-only ingest raises is counted as an error, inside what a run
-    of this size may fail. A pass that ran to its end with it is done, whatever raised:
-    one that always fails would otherwise keep the pass owed by every later run. So
-    the next run can decline the pass and stay in one process."""
+    """Terminal parse diagnostics have no unfinished reads or writes to retry."""
     store, plan = _harness(monkeypatch, tmp_path, _PATHS)
     counts = _sized_host(monkeypatch)
     plan["edge_errors"] = 1

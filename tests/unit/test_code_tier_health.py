@@ -962,7 +962,8 @@ async def test_a_walk_step_that_fails_in_its_own_handler_records_the_ingest_tier
     monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", True)
     monkeypatch.setattr(settings, "code_reconcile_enabled", True)
     repo = AsyncMock()
-    repo.all_state.side_effect = RuntimeError("boom")  # the step's first store read
+    read = repo.all_state if step == "reconcile" else repo.all_state_for_repair
+    read.side_effect = RuntimeError("boom")  # the step's first store read
     result = CodeIngestResult()
     run = ingest_pass._maybe_reconcile if step == "reconcile" else ingest_pass._maybe_rechunk
     await run(repo, _Cfg(), "a" * 40, result)  # logged, never raised

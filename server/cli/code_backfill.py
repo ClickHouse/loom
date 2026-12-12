@@ -33,8 +33,24 @@ log = logging.getLogger("loom.cli.code")
 
 def _count_record(counters: dict[str, int], recorded: FileIngestStats | Literal[False]) -> None:
     """Count an oversize file's record as `_Run.one` counts an ingested file."""
-    key = "errors" if recorded is False else "excluded" if recorded.excluded else "files"
+    if recorded is False:
+        counters["errors"] = counters.get("errors", 0) + 1
+        counters["retryable"] = counters.get("retryable", 0) + 1
+        return
+    if _count_error(counters, recorded):
+        return
+    key = "excluded" if recorded.excluded else "files"
     counters[key] = counters.get(key, 0) + 1
+
+
+def _count_error(counters: dict[str, int], stats: FileIngestStats) -> bool:
+    """Terminal parse diagnostics count as errors without owing unfinished work."""
+    if not stats.error or stats.error.startswith("skipped:"):
+        return False
+    counters["errors"] += 1
+    if not stats.parse_terminal:
+        counters["retryable"] = counters.get("retryable", 0) + 1
+    return True
 
 
 def _edge_source(
@@ -50,7 +66,7 @@ def _edge_source(
         cap = int(settings.code_ingest_max_file_bytes)
         async with sem:
             try:
-                return path, await gitrepo.show_file(git_dir, head, path, max_bytes=cap)
+                return path, await gitrepo.file_at(git_dir, head, path, max_bytes=cap)
             except BlobTooLarge:
                 return path, None
 
@@ -126,9 +142,10 @@ def unwritten(counters: dict[str, int]) -> dict[str, int]:
 
 
 def write_failed(counters: dict[str, int]) -> str:
-    """The reason a batch stops its run when a failed write left rows out of it, else
-    ""."""
-    return "a write failed" if unwritten(counters) else ""
+    """Why a batch stops before publishing its cursor or completion."""
+    if unwritten(counters):
+        return "a write failed"
+    return "file ingest unfinished" if counters.get("retryable") else ""
 
 
 @dataclass
@@ -185,7 +202,7 @@ class _Run:
 
         async with self.sem:
             source, recorded = await read_capped(
-                gitrepo.show_file,
+                gitrepo.file_at,
                 self.repo,
                 self.org,
                 self.ns,
@@ -226,7 +243,11 @@ class _Run:
                 raise  # the org's model calls are held: the run stops, its cursor kept
             except Exception as e:  # noqa: BLE001 — per-file, keep going
                 counters["errors"] += 1
+                counters["retryable"] = counters.get("retryable", 0) + 1
                 print(f"  ! {path}: {type(e).__name__}: {e}", file=sys.stderr)
+                return
+            if _count_error(counters, stats):
+                print(f"  ! {path}: {stats.error}", file=sys.stderr)
                 return
             if stats.excluded:
                 counters["excluded"] = counters.get("excluded", 0) + 1
@@ -240,7 +261,7 @@ class _Run:
 
     async def batch(self, paths: list[str]) -> str:
         """One cursor batch of the index phase: "" once written, else why it stops the
-        run: the org's switch held it, or a write of it failed."""
+        run: the org's switch held it, or file work remains unfinished."""
         held = await _held_batch(
             self.repo,
             self.org,
@@ -277,7 +298,14 @@ class _Run:
                 )
             except Exception as e:  # noqa: BLE001 — per-file, keep going
                 self.edges["errors"] += 1
+                self.edges["retryable"] = self.edges.get("retryable", 0) + 1
                 print(f"  ! second pass {path}: {type(e).__name__}: {e}", file=sys.stderr)
+                return
+            if _count_error(self.edges, stats):
+                print(f"  ! second pass {path}: {stats.error}", file=sys.stderr)
+                return
+            if stats.excluded:
+                self.edges["excluded"] = self.edges.get("excluded", 0) + 1
                 return
             self.edges["files"] += 1
             self.edges["edges"] += stats.edges_new
@@ -535,6 +563,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         # Before the edge pass, so that it binds against this commit's files only: a
         # call to a function that moved out of a gone file otherwise keeps no edge.
         await _retire_gone(run, tree, counters)
+        held = write_failed(counters)
     if owed and not held:
         if recorded:
             print(f"edge second pass owed by an earlier run of this backfill ({recorded})")
@@ -551,7 +580,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         # left out; the lines on stderr split the rows by pass.
         counters["errors"] += second["errors"]
         count_unwritten(counters, lost["second edge pass"])
-    if held or lost["second edge pass"]:
+    if held or write_failed(second or {}):
         # A hold or a failed write stopped the run: no watermark, and the cursor and the
         # owed edge pass say where the next run starts. The batches written before the
         # stop are compacted, republished and recorded.
@@ -559,11 +588,8 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         _say_unwritten(head, lost)
         return 1
     if second is not None and not paths_file:
-        # The pass ran to its end and every write landed. A file that failed in it is
-        # counted and named, and does not keep the pass owed, whatever raised (its own
-        # content, or a read that timed out) and whatever the exit code: a file that
-        # always fails would otherwise keep the pass owed by every later run. A full
-        # rerun owes the pass again; only `--no-edges-second-pass` then skips it.
+        # Only terminal parse diagnostics may finish with errors; unfinished reads
+        # and writes keep the pass owed so the next run retries them.
         await repo.set_state(org, ns, owed_key, "")
     if getattr(args, "dialect_folder_pass", False):
         folder = await _dialect_folder_pass(repo, org, ns, head)
@@ -651,11 +677,14 @@ async def _retire_gone(run: _Run, tree: list[str], counters: dict[str, int]) -> 
     gone = sorted({path for path, _commit, _blob in live}.difference(tree))
     for path in gone:
         try:
-            await tombstone_file(
+            stats = await tombstone_file(
                 run.repo, run.org, run.ns, path=path, embedding_model=run.model_name
             )
+            if stats.error:
+                raise RuntimeError(stats.error)
         except Exception as e:  # noqa: BLE001 — per-file, keep going
             counters["errors"] += 1
+            counters["retryable"] = counters.get("retryable", 0) + 1
             print(f"  ! retire {path}: {type(e).__name__}: {e}", file=sys.stderr)
             continue
         counters["retired"] = counters.get("retired", 0) + 1

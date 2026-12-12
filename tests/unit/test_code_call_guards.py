@@ -402,7 +402,7 @@ class _Repo:
         self.probes += 1
         return self.guards_indexed
 
-    async def all_state(self, org, ns):
+    async def coverage_state(self, org, ns, keys):
         from server.code.domain.extract.extractor_stamp import stage_stamps
 
         if not self.guard_walk_done:  # The paced walk has not converged

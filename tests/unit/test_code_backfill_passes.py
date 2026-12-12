@@ -183,11 +183,12 @@ async def test_retirement_tombstones_each_live_file_the_listing_lacks(
 
     async def tombstone_file(
         repo: Any, org: str, ns: str, *, path: str, embedding_model: str
-    ) -> None:
+    ) -> Any:
         assert isinstance(repo, Repo) and (org, ns) == ("o", "n")
         if path == "src/failing.py":
             raise ConnectionError("down")
         tombstoned.append((path, embedding_model))
+        return ingest.FileIngestStats(path=path)
 
     monkeypatch.setattr(ingest, "tombstone_file", tombstone_file)
     run: Any = SimpleNamespace(repo=Repo(), org="o", ns="n", head="c" * 40, model_name="m")
@@ -195,7 +196,7 @@ async def test_retirement_tombstones_each_live_file_the_listing_lacks(
     await _retire_gone(run, ["src/a.py", "docs/guide.md", "src/new.py"], counters)
     assert tombstoned == [("src/z_gone.py", "m")]
     # the file whose tombstones failed is an error of the run; the other is retired
-    assert counters == {**index_counters(), "errors": 1, "retired": 1}
+    assert counters == {**index_counters(), "errors": 1, "retryable": 1, "retired": 1}
     io = capsys.readouterr()
     assert io.err == "  ! retire src/failing.py: ConnectionError: down\n"
     assert io.out == f"retired 1 of 2 indexed files that {'c' * 12} does not have\n"

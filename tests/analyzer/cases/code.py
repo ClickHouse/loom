@@ -311,6 +311,9 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     tests_flag = c["variant"]
     await repo.get_state(ORG, NS, "k")
     await repo.all_state(ORG, NS)
+    await repo.all_state_for_repair(ORG, NS)
+    await repo.all_state_many([(ORG, NS), (ORG, "other")])
+    await repo.coverage_state(ORG, NS, ["extractor_stamp_edge"])
     await repo.is_registered_repository(ORG, NS)
     await repo.registered_repository_namespaces(ORG)
     await repo.live_chunks_for_path(ORG, NS, "src/a.py", MODEL, with_embedding=tests_flag)
@@ -480,6 +483,7 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, NS, path_prefix="src/" if tests_flag else "", include_tests=tests_flag
     )
     await repo.live_file_hashes(ORG, NS)
+    await repo.file_corpus_revision(ORG, NS)
     await repo.live_summary_rows(ORG, NS, MODEL)
     await repo.live_summary_rows_other_models(ORG, NS, MODEL)
     await repo.unit_signals(ORG, NS, ["u1"])
@@ -500,8 +504,43 @@ async def _repo_directory(ch: RecordingCH, c: dict[str, Any]) -> None:
     await _maintained_entries(ch, [(ORG, NS), (ORG, f"{NS}-26-1")])
 
 
+async def _symbol_revision(ch: RecordingCH, c: dict[str, Any]) -> None:
+    await _repo(ch).symbol_resolution_revision(ORG, NS)
+
+
+async def _symbol_corpus_revision(ch: RecordingCH, c: dict[str, Any]) -> None:
+    await _repo(ch).symbol_corpus_revision(ORG, NS)
+
+
+async def _coverage_state(ch: RecordingCH, c: dict[str, Any]) -> None:
+    await _repo(ch).coverage_state(ORG, NS, ["extractor_stamp_edge", "scip_ctor_calls"])
+
+
+async def _hierarchy_revision(ch: RecordingCH, c: dict[str, Any]) -> None:
+    await _repo(ch).hierarchy_resolution_revision(ORG, NS)
+
+
 def cases() -> list[Case]:
     return [
+        Case(
+            "code_repo.symbol_corpus_revision",
+            MODULE,
+            _symbol_corpus_revision,
+            rows=lambda *_: [{"revision": 0}],
+        ),
+        Case("code_repo.coverage_state", MODULE, _coverage_state),
+        Case(
+            "code_repo.hierarchy_resolution_revision",
+            MODULE,
+            _hierarchy_revision,
+            rows=lambda *_: [{"revision": "hierarchy"}],
+        ),
+        Case(
+            "code_repo.symbol_resolution_revision",
+            MODULE,
+            _symbol_revision,
+            rows=lambda *_: [{"revision": "symbols"}],
+        ),
         Case("code_context.repo_directory", "server.code.app.context", _repo_directory, {}),
         Case(
             "code_repo.search",

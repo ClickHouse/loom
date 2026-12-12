@@ -90,6 +90,7 @@ def test_the_rechunk_heal_runs_at_the_configured_concurrency(monkeypatch: Any) -
     from unittest.mock import patch
 
     from server.code.app.index import ingest_pass as w
+    from server.code.app.index.reconcile import HealResult
     from server.settings import settings
 
     monkeypatch.setattr(settings, "code_extractor_rechunk_concurrency", 16)
@@ -97,7 +98,7 @@ def test_the_rechunk_heal_runs_at_the_configured_concurrency(monkeypatch: Any) -
 
     async def fake_heal(*_a: Any, concurrency: int = 0, **_kw: Any) -> Any:
         seen["concurrency"] = concurrency
-        return SimpleNamespace(files=1, identical=1, attempted=1)
+        return HealResult(files=1, identical=1, attempted=1)
 
     cfg = SimpleNamespace(org=ORG, namespace=NS, label="o/n")
     with (
