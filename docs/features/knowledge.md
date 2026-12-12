@@ -1805,8 +1805,9 @@ record passing results for a hash with: loom call knowledge.suites.submit_result
 
 Each listed file has its address, its `content_sha256`, the suite and the state of its
 results; a token narrowed to a user or session is printed no state. The operator's
-`loom knowledge sync` counts the files its pass left held in its summary ("4 held by a
-required suite") and names that command on the next line. Results release a held file,
+`loom knowledge sync` sums `checks_held_total` over the sources its pass synced in its
+summary ("4 held by a required suite"), so the two commands count the same files, and
+names that command on the next line. Results release a held file,
 a retry does not: an administrator of the namespace records passing results for its
 `content_sha256` with `knowledge.suites.submit_results` (`source_uri` and the hash:
 [recording results](regression-suites.md#record-results-from-a-runner)), and the

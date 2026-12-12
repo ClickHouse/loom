@@ -411,6 +411,8 @@ export function AddDocumentDialog({
 
   const onSubmit = async () => {
     if (!canSubmit) return;
+    // A submit starts without the last one's hold, so a second refusal is a new alert.
+    setHold(null);
     // The server's rule for a link it stores, checked before anything is sent.
     if (sourceLink.trim() && !displayLink(sourceLink.trim())) {
       setError("Source link: an https link with a host and no user name, such as https://wiki.example.com/page.");
@@ -645,8 +647,9 @@ export function AddDocumentDialog({
             />
             <IngestProgress step={step} />
             {error && <Alert role="alert" state="danger" text={error} />}
-            {/* The hold is the pasted text's: a file's job words its own in the line above. */}
-            {hold && mode === "paste" && (
+            {/* The hold is the pasted text's: a file's job words its own in the line above, and
+                an error line is drawn alone. */}
+            {hold && !error && mode === "paste" && (
               <PastedTextHold hold={hold} namespace={identity.namespace} retry={replaceMode ? "save" : "add"} />
             )}
           </div>

@@ -139,15 +139,17 @@ the same notice above its buttons, with the document's address in place of a key
 administrator of the place the document goes to, when the pages show that place, reads
 there to record passing results for the hash with `knowledge.suites.submit_results`
 (`source_uri`) and gets the link to the suite's page; anyone else reads that an
-administrator records them. The notice stays while the person types, until the dialog
-closes, a later **Add** is stored, or a later **Add** fails for another reason. A file is
-read by a job, so a held file's line reads "Held by a required regression suite:"
-followed by the server's sentence, which names the address, the suite and the hash, and
-the file stays chosen. In an upload of several files the held file's row carries that
-line and the badge **Held by a suite** beside the rows of the files that were stored.
-The summary counts it as held by a suite, apart from the failed ones, and **Retry
-failed** does not send it again: it is stored when it is uploaded after results exist
-for its hash. See
+administrator records them. The notice stays while the person types. Each **Add** starts
+without it, so a second refusal is announced again, and it is never drawn beside an
+error line: a link refused before sending or an error from another tab shows alone.
+
+A file is read by a job, so a held file's line reads "Held by a required regression
+suite:" followed by the server's sentence, which names the address, the suite and the
+hash, and the file stays chosen. In an upload of several files the held file's row
+carries that line and the badge **Held by a suite** beside the rows of the files that
+were stored. The summary counts it as held by a suite, apart from the failed ones, and
+**Retry failed** does not send it again: it is stored when it is uploaded after results
+exist for its hash. See
 [requiring passing results](regression-suites.md#require-passing-results).
 
 The drawer of a memory the whole namespace shares has **Schema check** under its other
