@@ -76,19 +76,21 @@ function useDraftStart(
     [asked],
   );
 
-  const busy = asked !== null;
+  const reading = asked !== null;
   const control = (
     <Unavailable reason={reason}>
       <BusyButton
         type="secondary"
         htmlType="button"
-        busy={busy}
+        // A start that has its text holds the control until its editor closes: the editor's
+        // module may still be loading, and a second start would land under the first.
+        busy={reading || seed !== null}
         onClick={() => {
           setStopped(null);
           setAsked({ org: id.org, namespace: id.namespace });
         }}
       >
-        {busy ? "Reading the memories" : "Start a skill draft"}
+        {reading ? "Reading the memories" : "Start a skill draft"}
       </BusyButton>
     </Unavailable>
   );
