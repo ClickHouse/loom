@@ -862,7 +862,7 @@ context.pack, context offload, session briefs and the mentor's hints.
 
 ## Erasure
 
-Erasure: saga recovery, reclaim, purge and the external backends it cascades to.
+Erasure: saga recovery, reclaim, purge, the external backends it cascades to and the deadline that bounds a request's last write.
 
 
 ### Saga recovery and reclaim
@@ -879,6 +879,7 @@ Erasure: saga recovery, reclaim, purge and the external backends it cascades to.
 | `LOOM_ERASURE_EVENT_DRAIN_TIMEOUT_S` | `float` | `5.0` |  | Seconds erasure waits for this replica's buffered events before deleting them; a timeout leaves the saga retryable. Must be positive and finite. |
 | `LOOM_ERASURE_EXPORT_CONVERSATION_MAX_BYTES` | `int` | `67108864` | live | Bytes of conversation text after which `erasure.export` stops its `conversations` section, marked `truncated`; a page holds up to this plus the turn that crosses it. |
 | `LOOM_ERASURE_LEDGER_DAYS` | `int` | `89` | live | Days `loom.erasure_ledger` keeps each erasure under the Postgres authority: the oldest backup's age plus the longest an erasure runs (at most 89, as ClickHouse's ledger reads). |
+| `LOOM_REQUEST_WRITE_DEADLINE_S` | `float` | `600.0` | live | Seconds after the gate admits a call that its ClickHouse inserts and Postgres writes may start; a later one answers 504 REQUEST_DEADLINE. Reads and streams run on. |
 
 ### External erasure backends
 

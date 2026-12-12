@@ -30,7 +30,7 @@ from clickhouse_connect.driver.asyncclient import AsyncClient
 from clickhouse_connect.driver.binding import quote_identifier
 from clickhouse_connect.driver.external import ExternalData
 
-from server.core import diagnostics, request_work
+from server.core import diagnostics, request_work, write_deadline
 from server.core.ch_class_settings import is_read_statement, traffic_class_settings
 from server.core.ch_errors import (
     MEMORY_LIMIT_EXCEEDED_CODE,
@@ -1892,8 +1892,11 @@ class CHClient:
         gets a deduplication token from its text and parameters, so the
         driver's retry after a peer close cannot land it twice. `settings` are
         this statement's own ClickHouse settings. Large typed batches can use
-        `external_data` instead of oversized HTTP parameter fields."""
+        `external_data` instead of oversized HTTP parameter fields. An INSERT or an
+        UPDATE starts only before the request's write deadline (`write_deadline`)."""
         cls = statement_class(sql)
+        if cls == "write":
+            write_deadline.check("a ClickHouse write")
         extra: dict[str, Any] | None = dict(settings) if settings else None
         if cls == "write" and _leading_keyword(sql) == "INSERT":
             token = insert_dedup_token(
@@ -1936,9 +1939,11 @@ class CHClient:
         loses a column's values, not its rows.
 
         `required_columns` must occur in every row and every INSERT attempt;
-        they are never projected away when cached or live schema is behind."""
+        they are never projected away when cached or live schema is behind. The insert
+        starts only before the request's write deadline (`write_deadline`)."""
         if not rows:
             return
+        write_deadline.check("a ClickHouse insert")
         required = frozenset(required_columns)
         _validate_required_insert_columns(table, rows, required)
         # Before the DESCRIBE — that read is the first statement

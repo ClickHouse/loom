@@ -23,6 +23,7 @@ import contextvars
 import json
 import logging
 import os
+import re
 import time
 import weakref
 from asyncio import sleep
@@ -31,7 +32,7 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager, context
 from typing import Any, Literal
 from uuid import UUID
 
-from server.core import provider_process, request_work, retirement, write_stamps
+from server.core import provider_process, request_work, retirement, write_deadline, write_stamps
 from server.core.error_summary import error_summary
 from server.core.errors import LoomServerError, OverloadedError
 from server.settings import settings
@@ -1122,7 +1123,8 @@ async def transaction() -> AsyncIterator[Any]:
     503 POSTGRES_UNAVAILABLE: raised in the block, nothing was committed; raised by
     the commit (`outcome_unknown`), the commit may have landed. A cancel from the
     COMMIT on, the connection's release included, is marked `commit_in_flight`: the
-    caller has not heard the commit's answer."""
+    caller has not heard the commit's answer. Past the request's write deadline the
+    block is rolled back instead of committed (`write_deadline`)."""
     committing = False
     try:
         async with connection() as conn:
@@ -1138,6 +1140,7 @@ async def transaction() -> AsyncIterator[Any]:
                     yield conn
                     # The last statement before the commit (`server.core.write_stamps`).
                     await write_stamps.raise_noted(conn, noted)
+                    write_deadline.check("a Postgres commit")
                 except BaseException as e:
                     lost = _lost(conn)
                     await _rollback(conn, tx)
@@ -1224,7 +1227,19 @@ async def _rollback(conn: Any, tx: Any) -> None:
         log.warning("Postgres rollback failed (%s); the release rolls it back", error_summary(e))
 
 
+# A statement that changes rows, which starts only before the request's write deadline
+# (`write_deadline`); a `FOR UPDATE` lock matches too. Loom's SQL keywords are capitals.
+_CHANGES_ROWS = re.compile(r"\b(?:INSERT|UPDATE|DELETE|MERGE)\b")
+
+
+def _check_write(sql: str) -> None:
+    # The clock first: the text is searched only once the deadline has passed.
+    if write_deadline.passed() and _CHANGES_ROWS.search(sql):
+        write_deadline.check("a Postgres write")
+
+
 async def fetch(sql: str, *args: Any) -> list[Any]:
+    _check_write(sql)
     async with connection() as conn:
         try:
             return list(await conn.fetch(sql, *args))
@@ -1306,6 +1321,7 @@ async def fetchrow_reset(sql: str) -> Any:
 
 
 async def execute(sql: str, *args: Any) -> str:
+    _check_write(sql)
     async with connection() as conn:
         try:
             return str(await conn.execute(sql, *args))

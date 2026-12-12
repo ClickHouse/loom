@@ -32,7 +32,8 @@ detail, an `isError` tool result); the decisions in between are made here, once:
   The handler therefore reads and writes where the call was
   authorized. A refused default (a member's namespace, or the registry unread)
   sets none and is kept for the request, so the handler refuses too.
-- `authorize`: the refusal of `@me` and of a mirror's name first, then the cell's
+- `authorize`: the refusal of `@me` and of a mirror's name first, then the call's
+  write deadline (`server.core.write_deadline`), then the cell's
   complete person and acted-for check (`authz.check_acted_for`), then the tenancy
   check (`tenancy.ensure_held`), first-contact provisioning, the
   role + namespace gate (`authorize_op`, raising PermissionError /
@@ -75,7 +76,7 @@ from server.code.app.common import (
     plane_namespace_for,
     plane_org_for,
 )
-from server.core import fail_open, request_work
+from server.core import fail_open, request_work, write_deadline
 from server.core.errors import IdentityIncompleteError
 from server.core.logging_config import log_value
 from server.core.naming import RESERVED_REFUSED, is_reserved_name, present
@@ -394,6 +395,9 @@ async def authorize(
     # (`authz_target`); other namespace fields are refused where they are read.
     if target.register_namespace and is_reserved_name(target.register_namespace):
         raise PermissionError(RESERVED_REFUSED)
+    # Drawn before the org check below admits the call, so never after it: every write the
+    # call starts begins before this moment plus request_write_deadline_s.
+    write_deadline.start()
     # A cell serves only the orgs it holds: checked before anything below provisions
     # or writes for the call (docs/architecture/cells.md).
     await tenancy.acted_for_and_held(target.org, auth)

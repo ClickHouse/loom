@@ -911,6 +911,15 @@ class BackendTimeoutError(LoomServerError):
         super().__init__(message, statement_class=statement_class, timeout_s=timeout_s)
 
 
+class RequestDeadlineError(LoomServerError):
+    """504 — a write the request was about to start was refused: the request ran past its
+    write deadline, `request_write_deadline_s` after the gate admitted it. The writes it
+    started before then stand; a retry is admitted with a deadline of its own."""
+
+    code = "REQUEST_DEADLINE"
+    status_code = 504
+
+
 # A read the server could not make now (down, past its deadline, out of connections):
 # answered 503/504 so a caller retries, never a refusal or an empty answer.
 BACKEND_NOT_NOW = (BackendUnavailableError, BackendTimeoutError, OverloadedError)

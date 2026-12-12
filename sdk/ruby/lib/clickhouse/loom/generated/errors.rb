@@ -905,6 +905,11 @@ module ClickHouse
       CODE = "REPO_QUOTA"
     end
 
+    # `REQUEST_DEADLINE`: HTTP 504. 504 — a write the request was about to start was refused: the request ran past its write deadline, `request_write_deadline_s` after the gate admitted it.
+    class RequestDeadline < Error
+      CODE = "REQUEST_DEADLINE"
+    end
+
     # `REQUEST_INTERRUPTED`: Server code
     class RequestInterrupted < Error
       CODE = "REQUEST_INTERRUPTED"
@@ -1387,6 +1392,7 @@ module ClickHouse
       "REPO_FROM_CONFIG" => RepoFromConfig,
       "REPO_NOT_INDEXED" => RepoNotIndexed,
       "REPO_QUOTA" => RepoQuota,
+      "REQUEST_DEADLINE" => RequestDeadline,
       "REQUEST_INTERRUPTED" => RequestInterrupted,
       "RESERVED_BLOB_KEY" => ReservedBlobKey,
       "RESOURCE_NOT_FOUND" => ResourceNotFound,

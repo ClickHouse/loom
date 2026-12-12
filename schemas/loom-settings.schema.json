@@ -7088,6 +7088,12 @@
           "type": "integer",
           "description": "The rate limiter divides every bucket's rate by the deployment's replica count so the replicas' sum matches the target (approximate, not cluster-strict); each replica keeps the whole capacity, except skill.delete's, which is divided too. The count is the hosts with a live serving loom.instances row; this is its floor, and the count while those rows cannot be read."
         },
+        "request_write_deadline_s": {
+          "default": 600.0,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "Seconds after the gate admits a call that its ClickHouse inserts and Postgres writes may start; a later one answers 504 REQUEST_DEADLINE. Reads and streams run on."
+        },
         "require_real_providers": {
           "default": false,
           "type": "boolean",

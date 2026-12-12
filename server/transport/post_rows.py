@@ -5,7 +5,9 @@ these), the op's audit row when it declares one, and the idempotency replay
 row when the call carried a key. They are independent, so they go out in one
 concurrent round instead of three awaited writes in a row. Both transports
 write them through `post_handler_rows`. Each row is best-effort: a failure
-is logged and never fails the call.
+is logged and never fails the call. Past the call's write deadline none is
+started (`server.core.write_deadline`): the budget row goes to a queue its
+own task sends, which no insert check would catch.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ import logging
 from collections.abc import Awaitable
 from typing import TYPE_CHECKING, Any
 
+from server.core import write_deadline
 from server.observability import audit
 
 if TYPE_CHECKING:
@@ -85,6 +88,9 @@ async def post_handler_rows(
     from server.observability.budgets import judged_budget_ms
     from server.transport._common import emit_budget_violation, emit_op_audit
 
+    if write_deadline.passed():
+        log.warning("%s rows after %s not written: past its write deadline", transport, op.name)
+        return
     rows: list[tuple[str, Awaitable[Any]]] = []
     try:
         # Per consumer, then per op, then the declaration, plus the gates' own waits.

@@ -2331,7 +2331,8 @@ class ContextSettings(BaseModel):
 
 
 class ErasureSettings(BaseModel):
-    """Erasure: saga recovery, reclaim, purge and the external backends it cascades to."""
+    """Erasure: saga recovery, reclaim, purge, the external backends it cascades to and the
+    deadline that bounds a request's last write."""
 
     # ---- saga recovery and reclaim ----
     # Replay erasure sagas stuck `in_progress` past a heartbeat from
@@ -2365,6 +2366,11 @@ class ErasureSettings(BaseModel):
     # Days `loom.erasure_ledger` keeps each erasure under the Postgres authority: the oldest
     # backup's age plus the longest an erasure runs (at most 89, as ClickHouse's ledger reads).
     erasure_ledger_days: Annotated[int, LIVE] = Field(default=89, ge=1, le=89)
+    # Seconds after the gate admits a call that its ClickHouse inserts and Postgres writes
+    # may start; a later one answers 504 REQUEST_DEADLINE. Reads and streams run on.
+    request_write_deadline_s: Annotated[float, LIVE] = Field(
+        default=600.0, gt=0, allow_inf_nan=False
+    )
 
     # ---- external erasure backends ----
     # The database ClickStack's OTel tables (HyperDX's) live in, on the same ClickHouse

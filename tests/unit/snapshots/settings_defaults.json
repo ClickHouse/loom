@@ -1236,6 +1236,7 @@
  "repair_slice_rows": 50000,
  "repair_walk_interval_seconds": 1800,
  "replica_count": 1,
+ "request_write_deadline_s": 600.0,
  "require_real_providers": false,
  "restricted_audit_inline": true,
  "restricted_serve": true,

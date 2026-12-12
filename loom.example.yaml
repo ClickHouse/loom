@@ -2789,7 +2789,7 @@ settings:
   # At most this many hints per session, each code once. [live]
   # mentor_max_hints_per_session: 6
 
-  # ===== Erasure: saga recovery, reclaim, purge and the external backends it cascades to =====
+  # ===== Erasure: saga recovery, reclaim, purge, the external backends it cascades to and the deadline that bounds a request's last write =====
 
   # --- saga recovery and reclaim ---
 
@@ -2833,6 +2833,11 @@ settings:
   # oldest backup's age plus the longest an erasure runs (at most 89, as ClickHouse's
   # ledger reads). [live]
   # erasure_ledger_days: 89
+
+  # Seconds after the gate admits a call that its ClickHouse inserts and Postgres writes
+  # may start; a later one answers 504 REQUEST_DEADLINE. Reads and streams run on.
+  # [live]
+  # request_write_deadline_s: 600.0
 
   # --- external erasure backends ---
 
