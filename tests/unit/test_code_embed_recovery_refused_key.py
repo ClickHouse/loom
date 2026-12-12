@@ -137,8 +137,9 @@ def test_the_embed_phase_stops_on_a_refused_key(monkeypatch, capsys) -> None:
 
 
 @pytest.mark.parametrize(("full_scan_s", "wait_s"), [(3600, 3600), (0, 1800)])
+@pytest.mark.parametrize("remove_during_wait", [False, True])
 def test_a_refused_orgs_repositories_wait_and_its_release_scans_from_zero(
-    monkeypatch, full_scan_s, wait_s
+    monkeypatch, full_scan_s, wait_s, remove_during_wait
 ) -> None:
     """Its stubs stay where the version-ordered scan reads first: scanned every pass,
     they would fill the page and starve the other orgs, with every pass a full scan too.
@@ -168,19 +169,23 @@ def test_a_refused_orgs_repositories_wait_and_its_release_scans_from_zero(
         async def published_chunks_behind(self, org: str, ns: str) -> bool:
             return False
 
-    configured = [SimpleNamespace(org=o, namespace=f"code-{o}") for o in ("acme", "beta")]
+    configured = [SimpleNamespace(org=o, namespace=f"code-{o}") for o in ("acme", "beta", "coda")]
     monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: configured)
     monkeypatch.setattr(w, "_recover_table", recover)
     monkeypatch.setattr(code_index, "CodeRepo", _Counts)
     monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: object())
     monkeypatch.setattr(w, "_unpublished", set())
     monkeypatch.setattr(w, "_watermark", {})
-    monkeypatch.setattr(w, "_key_refused_since", {})
+    monkeypatch.setattr(w, "_key_refused", set())
+    monkeypatch.setattr(w, "_key_refused_since", None)
     # a full scan ran at the second pass, so none is due again before the release
     monkeypatch.setattr(w, "_full_scan_at", clock.t + 60)
     monkeypatch.setattr(w, "time", clock)
     monkeypatch.setattr(settings, "code_embed_recovery_full_scan_seconds", full_scan_s)
-    both = [("acme", "code-acme"), ("beta", "code-beta")]
+    acme = ("acme", "code-acme")
+    beta = ("beta", "code-beta")
+    coda = ("coda", "code-coda")
+    all_repos = [acme, beta, coda]
     full = full_scan_s == 0  # every pass is a full scan
 
     def one_pass(after: float) -> tuple[list[tuple[str, str]], bool]:
@@ -188,11 +193,17 @@ def test_a_refused_orgs_repositories_wait_and_its_release_scans_from_zero(
         asyncio.run(w._run(w.CodeEmbedRecoveryResult()))
         return passes[-1]
 
-    assert one_pass(30) == (both, full)  # refused here
-    assert one_pass(30) == ([("beta", "code-beta")], full)
-    refuse.clear()  # the key is fixed
-    assert one_pass(wait_s - 31) == ([("beta", "code-beta")], full)
-    assert one_pass(1) == (both, True)  # released: from version 0
+    assert one_pass(30) == (all_repos, full)  # Acme's key is refused.
+    refuse.add("beta")
+    assert one_pass(30) == ([beta, coda], full)
+    refuse.clear()
+    if remove_during_wait:
+        removed = configured.pop(0)
+    assert one_pass(wait_s - 31) == ([coda], full)
+    if remove_during_wait:
+        configured.insert(0, removed)
+        assert one_pass(0) == ([acme, coda], full)
+    assert one_pass(1) == (all_repos, True)  # Retry from version 0.
 
 
 def test_a_refused_org_still_lands_its_copied_vectors(monkeypatch) -> None:
@@ -259,16 +270,21 @@ def test_an_org_refused_on_chunks_sends_nothing_for_its_summaries() -> None:
     assert emb.calls == {"acme": 1} and result.credentials_refused == 2
 
 
-def test_orgs_refused_at_different_times_are_released_together(monkeypatch) -> None:
+def test_orgs_refused_at_different_times_keep_one_retry_window(monkeypatch) -> None:
     """One scan from version 0 per interval, however many orgs were refused."""
     from tests.unit.clock_fake import ManualClock
 
     clock = ManualClock(t=5000.0)
     monkeypatch.setattr(w, "time", clock)
     monkeypatch.setattr(settings, "code_embed_recovery_full_scan_seconds", 1800)
-    monkeypatch.setattr(w, "_key_refused_since", {"acme": 5000.0, "beta": 6000.0})
-    clock.advance(1799)
-    assert w._release_key_refused() == ({"acme", "beta"}, False)
+    held = {"acme"}
+    monkeypatch.setattr(w, "_key_refused", held)
+    monkeypatch.setattr(w, "_key_refused_since", clock.t)
+    clock.advance(1000)
+    held.add("beta")
+    clock.advance(799)
+    assert not w._release_key_refused()
     clock.advance(1)
-    assert w._release_key_refused() == (set(), True)
-    assert w._key_refused_since == {}
+    assert w._release_key_refused()
+    assert not held
+    assert w._key_refused_since is None
