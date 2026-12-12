@@ -309,6 +309,20 @@ def test_delta_indexes_only_the_project_that_changed(tmp_path: Path) -> None:
     assert _targets(_runs(log)) == ["packages/app"]
 
 
+@pytest.mark.parametrize("named", [False, True], ids=["umbrella", "named"])
+def test_an_upper_case_typescript_suffix_selects_its_project(tmp_path: Path, named: bool) -> None:
+    """The window lists `A.TS`, as the tier's watermark vouches for it in any case, so the
+    project filter reads the same suffix as TypeScript and selects the project that owns
+    it, whether the umbrella root names its members or SCIP_TS_PROJECTS does."""
+    repo = _repo(tmp_path)
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "packages/app/src/A.TS").write_text("export const a = 2;\n")
+    head = _commit(repo, "upper-case suffix")
+    env = {"SCIP_TS_PROJECTS": "packages/app packages/lib"} if named else None
+    log = _run(tmp_path, repo, base, head, env)
+    assert _targets(_runs(log)) == ["packages/app"]
+
+
 def _failed(log: str) -> list[str]:
     return [line.split("\t", 1)[1] for line in log.splitlines() if line.startswith("failed\t")]
 

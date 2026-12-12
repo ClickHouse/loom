@@ -542,6 +542,11 @@ def test_the_configs_a_tracked_tsconfig_extends_skip_one_whose_extends_is_no_nam
     assert _MOD.extended_configs(tmp_path) == {"config/a.json", "config/b.json", "c.json"}
 
 
+@pytest.mark.parametrize("path", ["packages/a/src/index.TS", "packages/a/src/x.Mjs"])
+def test_the_project_filter_reads_a_typescript_suffix_in_any_case(path: str) -> None:
+    assert _MOD.select_projects_for_delta(["packages/a", "packages/b"], [path]) == ["packages/a"]
+
+
 def test_a_jsconfig_and_the_configs_it_extends_count_as_configs(tmp_path: Path) -> None:
     """scip-typescript reads a project named by its jsconfig.json, and TypeScript resolves
     its imports through it as through a tsconfig."""

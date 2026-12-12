@@ -494,8 +494,9 @@ def project_owns(project: str, relpath: str) -> bool:
 
 
 def is_typescript_path(relpath: str) -> bool:
-    name = posix_path(relpath)
-    return name.endswith(TS_SUFFIXES)
+    """A suffix of `TS_SUFFIXES` in any case, as the delta window lists the file and the
+    tier's watermark vouches for it (`compiler_tiers.owns_path`)."""
+    return posix_path(relpath).lower().endswith(TS_SUFFIXES)
 
 
 def is_shared_change(relpath: str) -> bool:
@@ -567,7 +568,7 @@ def select_projects_for_delta(
     projects: list[str], changed_paths: list[str], extended: frozenset[str] = frozenset()
 ) -> list[str]:
     """Projects to index for this window. Shared config/lockfile changes, and changes
-    to a config a tsconfig or jsconfig extends or extended before it was deleted
+    to a config a tsconfig or jsconfig extends, or still names after it was deleted
     (`extended`), keep the full set. A TypeScript path
     that no named project owns keeps the full set when the window also selects a
     project or changes a manifest or lockfile, and selects none when the window holds
