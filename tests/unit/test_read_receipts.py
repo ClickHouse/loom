@@ -1529,6 +1529,40 @@ def test_search_query_receipts_the_row_a_whole_body_came_from(
     assert "_memory_hits" not in out.model_dump()
 
 
+def test_a_cited_keys_version_is_the_one_its_receipt_records() -> None:
+    """`memory.ask` answers, for each cited key, the version its receipt holds: a client
+    that reports it names a revision the run's record lists."""
+    hits = [
+        # a row written again with the same content: the hit prints the search
+        # document's version, the receipt records the stored row's
+        _hit("body", version=8, row_version=9),
+        _hit("fact", version=7),
+        _hit("chunk:s1:3", parent_memory_key="long", source="chunk"),
+        _hit("far", version=5, namespace="m"),
+        _hit("summary", version=1, source="summary"),
+        # a passage first, then the row itself: the row's version is the key's
+        _hit("chunk:s1:4", parent_memory_key="both", source="chunk"),
+        _hit("both", version=2),
+    ]
+    keys = ["fact", "body", "long", "far", "summary", "both", "not-a-hit"]
+
+    versions = rr.cited_versions(keys, hits, "n")
+
+    assert versions == ["7", "9", "0", "0", "0", "2", "0"]
+    assert len(versions) == len(keys)
+    # Each version is the one `hit_item` gives the receipt of the same hit.
+    recorded = {
+        item.key: item.version
+        for hit in hits
+        if (item := rr.hit_item(hit, "n")) is not None and item.namespace == "n" and item.version
+    }
+    assert recorded == {"body": 9, "fact": 7, "both": 2}
+    assert [int(v) for v in versions] == [recorded.get(key, 0) for key in keys]
+    assert rr.cited_versions([], hits, "n") == []
+    # A wire hit has lost the private version: the function reads the search's models.
+    assert rr.cited_versions(["body"], [hits[0].model_dump()], "n") == ["8"]
+
+
 def _serve_whole_bodies(
     monkeypatch: pytest.MonkeyPatch,
     hits: list[Any],

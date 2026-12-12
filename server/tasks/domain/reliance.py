@@ -2,7 +2,8 @@
 
 The record is the run's read receipts: the items Loom's answers carried under the run,
 with the revision each read held. The report is the run row's `memories_used`: the
-memory keys the client named as relied on, as the run's last `run.complete` kept them.
+memory keys the client named as relied on, as the run's last `run.complete` kept them,
+each with the version the client named beside it in `used_versions`, where it named one.
 The record is best effort and expires, so a reported item without one is `not_recorded`.
 No state means a mismatch.
 """
@@ -57,6 +58,18 @@ class Reliance(NamedTuple):
     state: RelianceState
     revisions: tuple[Revision, ...]
     last_served: datetime | None
+    # The version the report named for the item; 0 when it named none, and on an item
+    # no report names.
+    reported_version: int = 0
+
+
+def reported_entries(keys: Sequence[str], versions: Sequence[int]) -> list[Reported]:
+    """The report a run row stores: each key of `keys` (`memories_used`) with its version
+    of `versions` (`used_versions`). The stored versions are empty or one for each key;
+    lists of different lengths name no version, since no entry is known to be a key's."""
+    if len(versions) != len(keys):
+        return [Reported(str(key)) for key in keys]
+    return [Reported(str(key), int(version)) for key, version in zip(keys, versions, strict=True)]
 
 
 def revisions_of(seen: Iterable[tuple[str, int, bool]]) -> tuple[Revision, ...]:
@@ -123,12 +136,14 @@ def reliance(
             continue
         item = memories.get(report.key)
         if item is None:
-            out[report.key] = Reliance(run_namespace, MEMORY, report.key, "not_recorded", (), None)
+            out[report.key] = Reliance(
+                run_namespace, MEMORY, report.key, "not_recorded", (), None, report.version
+            )
             continue
         revisions = revisions_of(item.seen)
         state: RelianceState = "reported_and_served" if _names(report, revisions) else "reported"
         out[report.key] = Reliance(
-            run_namespace, MEMORY, item.key, state, revisions, item.last_served
+            run_namespace, MEMORY, item.key, state, revisions, item.last_served, report.version
         )
     return [
         *out.values(),

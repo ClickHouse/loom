@@ -951,3 +951,373 @@ async def test_reliance_over_the_ceiling_says_what_narrows_it(
 
     assert refused.value.status_code == 422
     assert "fewer namespaces" in str(refused.value)
+
+
+# ------------------------------------------------------------ the version a report names
+
+# Each test below that races its calls has an organization of its own.
+ASKED = "how many daily snapshots does the orders cluster keep?"
+# A version no read was served at: a report that names it is the client's claim alone.
+CLAIMED = 1_765_432_100_123_456_789
+
+
+async def _run_row(agent: Any, run: str) -> dict[str, Any]:
+    return dict((await agent.run.get(run))["run"])
+
+
+async def _served_version(agent: Any, run: str, key: str) -> int:
+    """The version a `memory.get` under `run` was served `key` at."""
+    return int((await _read(agent, "memory.get", run, memory_key=key))["version"])
+
+
+async def test_the_run_helper_reaches_reported_and_served_for_a_row_written_again_after_it_was_indexed(
+    control_plane_url: str,
+) -> None:
+    """A lock writes the row again and leaves its search document, so the version the
+    row has now is past the one an ask's hit holds. The run scope reports the version
+    the answer names, which is the one the answer's receipt records, and no other."""
+    from loom import Agent
+
+    from tests.integration.test_read_receipts import LOCK
+
+    ns = _ns("helper")
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
+        await a.memory.set("snapshots", FIRST, memory_type="semantic")
+        indexed = int((await a.memory.get("snapshots"))["version"])
+        await _read(a, "memory.lock", memory_key="snapshots", **LOCK)
+
+        async def locked() -> int:
+            now = int((await a.memory.get("snapshots"))["version"])
+            return now if now > indexed else 0
+
+        stored = await eventually(locked, description="the lock writes a newer row")
+        async with a.run_scope(goal="answer a retention question") as scope:
+
+            async def cited() -> dict[str, Any] | None:
+                out = await a.memory.ask(ASKED)
+                return out if "snapshots" in out["memory_keys"] else None
+
+            answer = await eventually(cited, description="the ask cites the fact")
+        assert scope.completed is not None, "the scope's close was refused"
+        [item] = await _listed(a, scope.run_id, revisions=1)
+        row = await _run_row(a, scope.run_id)
+
+    named = answer["memory_key_versions"][answer["memory_keys"].index("snapshots")]
+    assert int(named) < stored  # the row was written again since the answer's version
+    assert (item["key"], item["state"]) == ("snapshots", "reported_and_served")
+    assert item["reported_version"] == named
+    assert named in [v for revision in item["revisions"] for v in revision["versions"]]
+    assert (row["memories_used"], row["used_versions"]) == (["snapshots"], [named])
+
+
+async def test_a_rounded_version_reads_reported(control_plane_url: str) -> None:
+    """A client that parses JSON numbers as doubles holds a memory version rounded to a
+    multiple of 256: a report of that number names a version the run was never served."""
+    from loom import Agent
+
+    ns = _ns("rounded")
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
+        run = await _begin(a)
+        version = rounded = reads = 0
+        # One version in 256 is a double's exact value: write until this one is not.
+        while rounded == version and reads < 8:
+            await a.memory.set("snapshots", f"{FIRST}, copy {reads}", memory_type="semantic")
+            version = await _served_version(a, run, "snapshots")
+            rounded, reads = int(float(version)), reads + 1
+        assert rounded != version
+
+        await a.run.complete(run, memories_used=["snapshots"], used_versions=[rounded])
+        [item] = await _listed(a, run, revisions=reads)
+        served = [v for revision in item["revisions"] for v in revision["versions"]]
+        assert (item["state"], item["reported_version"]) == ("reported", str(rounded))
+        assert str(version) in served and str(rounded) not in served
+
+        # The same run closed again with the exact digits: keys and versions are replaced
+        # together, and the report now names a revision the run was served.
+        await a.run.complete(run, memories_used=["snapshots"], used_versions=[str(version)])
+        [exact] = (await a.run.reliance(run))["items"]
+    assert (exact["state"], exact["reported_version"]) == ("reported_and_served", str(version))
+
+
+async def test_a_begin_sent_again_clears_the_versions(control_plane_url: str) -> None:
+    from loom import Agent
+
+    ns = _ns("again")
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
+        await a.memory.set("snapshots", FIRST, memory_type="semantic")
+        run = await _begin(a)
+        await a.run.complete(run, memories_used=["snapshots"], used_versions=[CLAIMED])
+        closed = await _run_row(a, run)
+        assert (closed["memories_used"], closed["used_versions"]) == (["snapshots"], [str(CLAIMED)])
+
+        assert await _begin(a, run) == run
+        again = await _run_row(a, run)
+        answer = await a.run.reliance(run)
+
+    assert (again["status"], again["memories_used"], again["used_versions"]) == ("active", [], [])
+    assert answer["found"] is True and answer["items"] == []
+
+
+async def test_a_grade_keeps_the_versions(control_plane_url: str) -> None:
+    from loom import Agent
+
+    ns = _ns("graded")
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
+        await a.memory.set("snapshots", FIRST, memory_type="semantic")
+        await a.memory.set("billing", THIRD, memory_type="semantic")
+        run = await _begin(a)
+        version = await _served_version(a, run, "snapshots")
+        await a.run.complete(
+            run, memories_used=["snapshots", "billing"], used_versions=[version, 0]
+        )
+
+        graded = await a.run.grade("pass", run_id=run, source="ci")
+        assert graded["graded"] == 1, graded
+        row = await _run_row(a, run)
+        items = {item["key"]: item for item in await _listed(a, run, revisions=1)}
+
+    assert (row["grade"], row["memories_used"]) == ("pass", ["snapshots", "billing"])
+    assert row["used_versions"] == [str(version), "0"]
+    assert (items["snapshots"]["state"], items["snapshots"]["reported_version"]) == (
+        "reported_and_served",
+        str(version),
+    )
+    # Reported with no version and never read under the run.
+    assert (items["billing"]["state"], items["billing"]["reported_version"]) == ("not_recorded", "")
+
+
+async def test_complete_sent_again_with_the_same_body_stores_the_same_keys_and_versions(
+    control_plane_url: str,
+) -> None:
+    from loom import Agent
+
+    ns = _ns("resent")
+    body = {"memories_used": ["snapshots", "gone", "billing"], "used_versions": [CLAIMED, 7, 0]}
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
+        await a.memory.set("snapshots", FIRST, memory_type="semantic")
+        await a.memory.set("billing", THIRD, memory_type="semantic")
+        run = await _begin(a)
+        rows = []
+        for _ in range(2):
+            closed = await a.run.complete(run, **body)
+            assert closed["used_applied"] == 2, closed
+            rows.append(await _run_row(a, run))
+
+    # `gone` names no live memory: it leaves with its version, each time.
+    for row in rows:
+        assert (row["memories_used"], row["used_versions"]) == (
+            ["snapshots", "billing"],
+            [str(CLAIMED), "0"],
+        )
+
+
+async def test_versions_of_another_length_than_the_keys_are_refused_and_nothing_is_stored(
+    control_plane_url: str,
+) -> None:
+    from loom import Agent, LoomError
+
+    ns = _ns("length")
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
+        await a.memory.set("snapshots", FIRST, memory_type="semantic")
+        run = await _begin(a)
+        with pytest.raises(LoomError) as refused:
+            await a.run.complete(run, memories_used=["snapshots"], used_versions=[CLAIMED, 1])
+        row = await _run_row(a, run)
+
+    assert (refused.value.status, refused.value.code) == (422, "VALIDATION_FAILED")
+    assert "used_versions has 2 entries for 1 memories_used" in str(refused.value)
+    assert (row["status"], row["memories_used"], row["used_versions"]) == ("active", [], [])
+
+
+async def test_ask_answers_the_versions_its_receipts_recorded(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    from loom import Agent
+
+    from tests.integration.test_read_receipts import _receipts, _request_id
+
+    ns = _ns("asked")
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
+        await a.memory.set("snapshots", FIRST, memory_type="semantic")
+        await a.memory.set("billing", THIRD, memory_type="semantic")
+
+        async def cited() -> tuple[str, dict[str, Any]] | None:
+            rid = _request_id("ask")
+            out = await _read(a, "memory.ask", request_id=rid, query=ASKED)
+            return (rid, out) if out["memory_keys"] else None
+
+        rid, answer = await eventually(cited, description="the ask cites a memory")
+
+    keys, versions = answer["memory_keys"], answer["memory_key_versions"]
+    assert len(versions) == len(keys) and all(int(v) > 0 for v in versions), answer
+
+    async def recorded() -> dict[str, str] | None:
+        rows = _receipts(ch_client, ns, request_id=rid, kind="memory")
+        held = {str(r["item_key"]): str(r["version"]) for r in rows}
+        return held if set(keys) <= set(held) else None
+
+    held = await eventually(recorded, description="the ask's receipts land")
+    assert versions == [held[key] for key in keys]
+
+
+async def test_a_row_written_again_without_the_column_reads_reported(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """A build that does not know the column writes the run's row whole from the columns
+    it knows, as its grade or its close does: the row then holds the keys and no
+    versions, and the report reads as one that named none."""
+    from loom import Agent
+
+    from server.tasks.store import runs as runs_store
+
+    ns = _ns("rewritten")
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
+        await a.memory.set("snapshots", FIRST, memory_type="semantic")
+        run = await _begin(a)
+        version = await _served_version(a, run, "snapshots")
+        await a.run.complete(run, memories_used=["snapshots"], used_versions=[version])
+        [before] = await _listed(a, run, revisions=1)
+        assert (before["state"], before["reported_version"]) == (
+            "reported_and_served",
+            str(version),
+        )
+
+        known = ", ".join(c for c in runs_store.RUN_COLUMNS if c != "used_versions")
+        ch_client.command(
+            f"INSERT INTO loom.agent_runs ({known}, version) SELECT {known}, version + 1"
+            " FROM loom.agent_runs FINAL"
+            " WHERE org = {org:String} AND namespace = {ns:String} AND run_id = {run:String}",
+            parameters={"org": ORG, "ns": ns, "run": run},
+        )
+        row = await _run_row(a, run)
+        [after] = (await a.run.reliance(run))["items"]
+
+    assert (row["status"], row["memories_used"], row["used_versions"]) == (
+        "completed",
+        ["snapshots"],
+        [],
+    )
+    assert (after["key"], after["state"], after["reported_version"]) == (
+        "snapshots",
+        "reported",
+        "",
+    )
+    assert after["revisions"] == before["revisions"]
+
+
+async def test_two_completes_of_one_run_store_one_calls_keys_and_versions(
+    control_plane_url: str,
+) -> None:
+    """Two closes of one run that land together each write the row whole: it holds one
+    call's keys with that call's versions, never one's keys beside the other's versions."""
+    from loom import Agent
+
+    org, ns = unique_org("used-versions-two"), _ns("two")
+    one = {"memories_used": ["snapshots", "billing"], "used_versions": [11, 12]}
+    other = {"memories_used": ["billing", "pager"], "used_versions": [21, 22]}
+    stored = []
+    async with Agent(org=org, namespace=ns, agent="w", base_url=control_plane_url) as a:
+        await a.memory.set("snapshots", FIRST, memory_type="semantic")
+        await a.memory.set("billing", THIRD, memory_type="semantic")
+        await a.memory.set("pager", "the on-call pager follows rotation 7", memory_type="semantic")
+        for _ in range(4):
+            run = await _begin(a)
+            await asyncio.gather(a.run.complete(run, **one), a.run.complete(run, **other))
+            row = await _run_row(a, run)
+            stored.append((row["memories_used"], row["used_versions"]))
+
+    whole = [
+        (body["memories_used"], [str(v) for v in body["used_versions"]]) for body in (one, other)
+    ]
+    assert all(pair in whole for pair in stored), stored
+
+
+_STRESS_KEYS = 500
+_STRESS_RUNS = 50
+# Runs closed and graded at once: inside a writer's burst on one namespace.
+_STRESS_AT_ONCE = 8
+
+
+def _stress_version(key: str) -> int:
+    """The version the stress test reports for `key`: a function of the key alone, so a
+    stored pair shows by itself whether it is the pair that was sent."""
+    return 1_700_000_000_000_000_000 + int(key.rpartition("-")[2])
+
+
+@pytest.mark.slow
+async def test_complete_and_grade_racing_keep_each_key_with_its_own_version(
+    control_plane_url: str,
+) -> None:
+    """Fifty closed runs, each closed again with five hundred keys while it is graded.
+    Whichever write of the row is newest, the grade's copy of the first close or the
+    second close, every stored key has the version sent for it and the two lists have
+    one length."""
+    import random
+
+    org, ns = unique_org("used-versions-stress"), _ns("stress")
+    keys = [f"fact-{n}" for n in range(_STRESS_KEYS)]
+    scope = {"org": org, "namespace": ns}
+    shuffled = random.Random(1232)
+
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as c:
+
+        async def call(op: str, **body: Any) -> dict[str, Any]:
+            r = await past_rate_limit(lambda: c.post(f"/v1/{op}", json={**scope, **body}))
+            assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
+            return dict(r.json())
+
+        entries = [
+            # Texts that share no words: no write is judged a copy of another.
+            {"memory_key": key, "memory_type": "semantic", "value": f"{uuid.uuid4().hex} is {key}"}
+            for key in keys
+        ]
+        await call("memory.bulk_set", agent="w", entries=entries)
+
+        async def one_run() -> tuple[list[str], list[str]]:
+            run = str((await call("run.begin", agent="w", goal="stress"))["run_id"])
+            first = shuffled.sample(keys, 5)
+            await call(
+                "run.complete",
+                run_id=run,
+                status="completed",
+                outcome="none",
+                memories_used=first,
+                used_versions=[str(_stress_version(k)) for k in first],
+            )
+            second = shuffled.sample(keys, _STRESS_KEYS)
+            closed, _ = await asyncio.gather(
+                call(
+                    "run.complete",
+                    run_id=run,
+                    status="completed",
+                    outcome="none",
+                    memories_used=second,
+                    used_versions=[str(_stress_version(k)) for k in second],
+                ),
+                call("run.grade", run_id=run, grade="pass", source="stress"),
+            )
+            assert closed["used_applied"] == _STRESS_KEYS, closed["used_applied"]
+            row = (await call("run.get", run_id=run))["run"]
+            return list(row["memories_used"]), list(row["used_versions"])
+
+        gate = asyncio.Semaphore(_STRESS_AT_ONCE)
+
+        async def bounded() -> tuple[list[str], list[str]]:
+            async with gate:
+                return await one_run()
+
+        rows = await asyncio.gather(*(bounded() for _ in range(_STRESS_RUNS)))
+
+    whole = 0
+    for used, versions in rows:
+        assert len(versions) == len(used) and len(used) in (5, _STRESS_KEYS), (
+            len(used),
+            len(versions),
+        )
+        wrong = [
+            (k, v) for k, v in zip(used, versions, strict=True) if int(v) != _stress_version(k)
+        ]
+        assert not wrong, wrong[:5]
+        whole += len(used) == _STRESS_KEYS
+    # The second close's row is the newest of some run: the test read five hundred pairs.
+    assert whole > 0

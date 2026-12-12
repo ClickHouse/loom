@@ -1436,6 +1436,7 @@ async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
     run's spend over its window, the items its receipts name, and the time a re-sent
     turn is recorded with."""
     from server.insights.store import cost
+    from server.tasks.domain.reliance import Reported
     from server.tasks.store import runs
 
     await runs.active_runs_by_id(ch, ORG, "mcp-" + "0" * 40)
@@ -1451,12 +1452,13 @@ async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
     # over other namespaces the call names.
     window, session = (_DT, _DT), "mcp-" + "0" * 40
     own, both = runs.run_label("r1", window), runs.run_label("r1", window, session)
-    await runs.receipted_items(ch, ORG, NS, own, ["k1"])
-    await runs.receipted_items(ch, ORG, NS, both, ["k1"])
-    await runs.receipted_items(ch, ORG, NS, own, ["k1"], others=["team"])
-    await runs.receipted_items(ch, ORG, NS, both, ["k1"], others=["team"])
+    report = [Reported("k1", 1)]
+    await runs.receipted_items(ch, ORG, NS, own, report)
+    await runs.receipted_items(ch, ORG, NS, both, report)
+    await runs.receipted_items(ch, ORG, NS, own, report, others=["team"])
+    await runs.receipted_items(ch, ORG, NS, both, report, others=["team"])
     # The same read narrowed to named items, and for one request in place of a run.
-    await runs.receipted_items(ch, ORG, NS, own, ["k1"], keys=["k1"])
+    await runs.receipted_items(ch, ORG, NS, own, report, keys=["k1"])
     await runs.receipted_items(ch, ORG, NS, runs.request_label("q1"), [])
     # Whether receipts were kept when the run began, the passages of the documents it
     # was served, and the runs one item was served to.

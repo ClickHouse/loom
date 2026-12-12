@@ -98,6 +98,7 @@ Close a run opened with run.begin — call EXACTLY ONCE when the task ends.
 | `final_response` | `str` | `''` | The agent's final answer; stored on the run row. |
 | `confidence` | `float` | `0.0` | The agent's confidence in the result (0–1), stored on the run; 0 records the session outcome label at full confidence. |
 | `memories_used` | `list[str]` | *(computed)* | memory_keys the agent actually relied on (a subset of what it recalled). |
+| `used_versions` | `list[int \| str]` | *(computed)* | The version of each `memories_used` key, in the same order, as memory.ask answered it in `memory_key_versions`; decimal text (a memory version is above 2^53, which a JSON number rounds in some clients) or an integer; 0 for unknown. |
 | `memories_delivered` | `list[str] \| None` | `None` | The memory_keys the client put in front of the model (after any prompt cap); when set, only memories_used keys in it earn credit, the rest are counted in `undelivered`. |
 | `recalled_keys` | `list[str]` | *(computed)* | The memory keys the session's Loom tools SERVED (the plugin's PostToolUse hook stashes them from loom_search / memory.get results and hands them over at SessionEnd). |
 | `outcome` | `Literal['', 'positive', 'negative', 'none']` | `''` | Outcome applied to memories_used. "" derives from status: completed → positive, failed → negative, cancelled → none. |
@@ -226,8 +227,8 @@ What run `run_id`, or the one request `request_id`, was served, at which revisio
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `found` | `bool` | False when the namespace holds no run with this id, or no receipt of the request id; `items` is then empty. |
-| `items` | `list[RunRelianceItem]` | One entry per item: `returned` (served, not reported), `reported` (the client's claim, for an item the record holds), `reported_and_served` (the claim names a served revision), `not_recorded` (reported, no record: not a mismatch). |
-| `truncated` | `bool` | True when the answer is cut: it keeps every reported item, then the items served most recently, 500 recorded items in all (200 with `include_content`), and the 32 highest recorded (content hash, version) pairs of each. |
+| `items` | `list[RunRelianceItem]` | One entry per item: `returned` (served, not reported), `reported` (the client's claim, for an item the record holds), `reported_and_served` (the claim names a version the record holds for the item), `not_recorded` (reported, no record: not… |
+| `truncated` | `bool` | True when the answer is cut: it keeps every reported item, then the items served most recently, 500 recorded items in all (200 with `include_content`), and 32 recorded (content hash, version) pairs of each: those of the version its report… |
 | `coverage` | `Coverage \| None` | What the answer covers and every reason it may be incomplete: a run with no receipt is never `complete`, so an empty list is not read as "nothing was served". |
 
 ## `run.retract_credit`

@@ -17,6 +17,7 @@ A run row lives in `loom.agent_runs`. Most of what `run.get` shows is derived at
 | `goal`, `user_request`, `model`, … | stored            | `run.begin`                                                                                                                                             |
 | `status`, `final_response`         | stored            | `run.complete` (`active` until then, or until [the server closes the run](#a-run-its-client-never-completes))                                           |
 | `memories_used`                    | stored            | `run.complete`: the agent's own statement of what it relied on                                                                                          |
+| `used_versions`                    | stored            | `run.complete`: the version the client named beside each key of `memories_used`, as decimal text; empty when it named none                              |
 | `grade`, `grade_source`, …         | stored            | `run.grade`, after the run closed                                                                                                                       |
 | `memories_written`                 | derived           | rows in `loom.memory` carrying the run's `run_id`                                                                                                       |
 | `recalled`, `recalled_keys`        | derived           | the search trace log under the `run_id`, unioned with `run.complete(recalled_keys)`                                                                     |
@@ -151,6 +152,11 @@ client reported relying on. The answer joins two sources and keeps them apart:
   run's namespace. A key of another namespace, a key with no live row and a passage id
   are in no report. A later `run.complete` that names no memory, or a `run.begin` sent
   again, leaves the run with no report.
+- The report can name **the version relied on** beside each key: `used_versions` on
+  `run.complete`, one entry for each key of `memories_used` in the same order, 0 for a
+  key whose version the client does not know
+  ([the version a report names](#the-version-a-report-names)). A report without it
+  names keys alone.
 
 The call names the namespace that holds the run's row, and may name up to 100 other
 namespaces in `namespaces` (`@me` is the end user's personal collection). The answer
@@ -173,12 +179,12 @@ then also lists what the run was served from each of them:
 
 Each item has one state, true as of the read:
 
-| State                 | The dashboard's label                      | Shows                                                                                                                      | Does not show                                                                                                                              |
-| --------------------- | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `returned`            | Recalled                                   | Loom served the item under the run.                                                                                        | That the agent read or used it.                                                                                                            |
-| `reported`            | Reported as relied on                      | The client named the item, and the record holds it at the revisions listed.                                                | Which of those revisions the agent relied on.                                                                                              |
-| `reported_and_served` | Recalled, and reported as relied on        | The report names a revision the record holds. `memories_used` names keys and no revision, so no report reaches this state. | That the item changed the agent's answer.                                                                                                  |
-| `not_recorded`        | Reported as relied on, recall not recorded | The client named the item, and the run has no record of it.                                                                | That the item was not served. It is never a mismatch: [what is not listed](#what-is-not-listed) gives the reasons a record can be missing. |
+| State                 | The dashboard's label                      | Shows                                                                                                                                                          | Does not show                                                                                                                              |
+| --------------------- | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `returned`            | Recalled                                   | Loom served the item under the run.                                                                                                                            | That the agent read or used it.                                                                                                            |
+| `reported`            | Reported as relied on                      | The client named the item, and the record holds it at the revisions listed. The report named no version, or one the record does not hold (`reported_version`). | Which of those revisions the agent relied on.                                                                                              |
+| `reported_and_served` | Recalled, and reported as relied on        | The report names a version (`reported_version`) that is among the versions of a revision the record holds: the run was served the revision it reports.         | That the item changed the agent's answer.                                                                                                  |
+| `not_recorded`        | Reported as relied on, recall not recorded | The client named the item, and the run has no record of it.                                                                                                    | That the item was not served. It is never a mismatch: [what is not listed](#what-is-not-listed) gives the reasons a record can be missing. |
 
 An item's `revisions` are what the record holds, highest version first, and each one's
 `versions` are the stored versions under which the run was served one content. For a
@@ -194,8 +200,58 @@ never fills in the item's latest.
 `recalled_keys` come from the search trace log and the keys a client sent at the close,
 this list from the receipts, so the two can differ.
 
+### The version a report names
+
+`run.complete` takes `used_versions`: the version of each `memories_used` key, in the
+same order. An entry is an integer from 0 to 2^64 - 1 or its decimal text, and 0 means
+the client does not know the version. An empty or absent list names no version. A
+non-empty list of another length than `memories_used` is refused with 422 and nothing
+is written.
+
+- **Where a client gets the version.** `memory.ask` answers `memory_key_versions`
+  beside `memory_keys`: for each cited key, the version the answer's read receipt
+  records, as decimal text, `"0"` when the answer holds no row version for the key (a
+  key cited from a passage of its row, or a row of another namespace). It can differ
+  from the `version` the hit in `results` prints
+  ([the version and the hash](../architecture/read-receipts.md#the-version-and-the-hash)).
+  `memory.get`'s `version` is what its receipt records. So is a search hit's, except
+  where the search served the hit a text other than its search document's (a whole
+  body, a pinned or recent row): the receipt then records that row's version, and a
+  report of the version the hit prints reads `reported`.
+- **A version stays with its key.** A close drops a key that was not delivered, that
+  names no live memory the caller may read, or that repeats an earlier key, and each
+  leaves with its version. The run row stores no versions, or one for each key it keeps
+  (`used_versions` on `run.get` and `run.list`, decimal text, `"0"` for a key with
+  none). A `run.complete` sent again replaces keys and versions together, and a
+  `run.begin` sent again clears both.
+- **What `run.reliance` answers.** Each item a report names carries
+  `reported_version`: the version the report named, as decimal text, empty when it
+  named none. The item reads `reported_and_served` only when the run's receipts hold
+  that version for the item. A version the run was never served reads `reported`, and
+  a key with no read on record reads `not_recorded` whatever version was named. The
+  version is the client's claim: it changes no credit, usage event or grade.
+- **Send decimal text from a client that parses JSON numbers as doubles.** A memory
+  version is the write time of its stored row in nanoseconds, above 2^53, so such a
+  client holds a hit's numeric `version` rounded and cannot report it: it sends the
+  text of `memory_key_versions`. A rounded version reads `reported`, with the rounded
+  number in `reported_version`.
+
+The dashboard prints, under the revisions of a `reported` item, the version the report
+named, as the time it was written and its number, and that it is not among the versions
+served. `loom history run` prints `reported version` and the number on the line of each
+item whose report named one.
+
+```bash
+loom call run.complete namespace=<namespace> run_id=<id> status=completed \
+  memories_used:='["<key>"]' used_versions:='["1765432100123456789"]'
+loom call run.reliance run_id=<id> --namespace <namespace>   # prints reported_version
+loom history run <id> --namespace <namespace>                # one line an item
+```
+
 The answer holds at most 500 recorded items, over every namespace the call names
-together, and the 32 highest recorded pairs of content hash and version of each. A
+together, and 32 recorded pairs of content hash and version of each: the pairs of the
+version a report names for the item, then the highest. A cut never drops the version a
+report names, so `reported` means the record does not hold it in a cut answer too. A
 version read with and without its hash is two pairs, so is one read both as a current
 read and about a past time, and a receipt that names no revision is one, so an item
 past its 32 pairs can list fewer than 32 versions, or every version the record holds.
@@ -1249,7 +1305,7 @@ for [every address](dashboard.md#a-pages-address-and-its-namespace).
 | Operation                                                              | Role   | Does                                                                                                                                                                                                                                                                                                                                                                                   |
 | ---------------------------------------------------------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `run.begin`                                                            | writer | Open a run: `goal` (required), `user_request`, `expected_outcome`, `run_id` (empty or `-`: minted), `session_id`, `role`, `model`, `metadata`. Re-sending the same `run_id` replaces the row and keeps its `metadata.session_run`, or names the calling MCP session's run when sent from another; a supplied id [the server reserves](#ids-the-server-reserves) gets an id of its own. |
-| `run.complete`                                                         | writer | Close it once: `status`, `memories_used`, `memories_delivered`, `recalled_keys`, `outcome`, `reflection`, `retain`. Not idempotent: completing twice appends usage events twice.                                                                                                                                                                                                       |
+| `run.complete`                                                         | writer | Close it once: `status`, `memories_used`, `used_versions`, `memories_delivered`, `recalled_keys`, `outcome`, `reflection`, `retain`. Not idempotent: completing twice appends usage events twice.                                                                                                                                                                                      |
 | `run.get`                                                              | viewer | One run with its live derivations.                                                                                                                                                                                                                                                                                                                                                     |
 | `run.list`                                                             | viewer | One page of runs, filtered by `agent`, `session_id`, `status`, `grade`, `q` and `memory_activity` (`with` keeps runs that relied on or wrote a memory, `without` the hollow ones; filters apply before `limit`).                                                                                                                                                                       |
 | [`run.reliance`](../reference/operations/run.md#runreliance)           | viewer | What a run was served, at which revisions, and what its client reported relying on, with one state per item, in the run's namespace and in the `namespaces` the call names ([what a run read](#what-a-run-read)).                                                                                                                                                                      |
@@ -1272,7 +1328,9 @@ run, for callers that grade in bulk rather than naming keys.
 
 The Python SDK's `run.scope` opens the run on entry and closes it on exit. The keys a
 `memory.ask` answer cited inside the block, plus any passed to `used()`, become
-`memories_used`. Once `delivered()` names the keys the client put in front of the model,
+`memories_used`, each with the version the answer named for it
+(`memory_key_versions`) or the `version` of a hit passed to `used()`, sent as
+`used_versions`. Once `delivered()` names the keys the client put in front of the model,
 only the used keys among them and the cited ones earn credit: the scope sends just those
 as `memories_used`, so a server that predates `memories_delivered` credits the same
 keys, and `run.completed["undelivered"]` counts the rest. An exception closes the run
@@ -1286,6 +1344,8 @@ async with Agent(org="acme", namespace="support", agent="triage-bot") as agent:
     async with agent.run.scope(goal="Answer ticket 4411: refund policy for annual plans") as run:
         answer = await agent.memory.ask("what is the refund policy for annual plans?")
         run.used("policy/refunds/annual")  # relied on beyond what the answer cited
+        hits = await agent.memory.search("refund exceptions for annual plans")
+        run.used(hits["results"][0])  # a hit: its key, with the version it prints
         run.delivered("policy/refunds/annual", "policy/refunds/monthly")  # what the prompt showed
         run.final_response = answer["answer"]
 
@@ -1307,7 +1367,8 @@ curl -sX POST "$LOOM_BASE_URL/v1/run.begin" -H "Authorization: Bearer $LOOM_API_
 curl -sX POST "$LOOM_BASE_URL/v1/run.complete" -H "Authorization: Bearer $LOOM_API_KEY" \
   -H 'Content-Type: application/json' \
   -d '{"org":"acme","namespace":"support","run_id":"…","status":"completed",
-       "memories_used":["policy/refunds/annual"]}'
+       "memories_used":["policy/refunds/annual"],
+       "used_versions":["1765432100123456789"]}'
 ```
 
 `Agent(auto_run=True)` (or `LOOM_AUTO_RUN=on` in the client's environment) opens a run
@@ -1334,8 +1395,8 @@ See [configuration: dedup and expiry](../reference/configuration.md#dedup-and-ex
 
 ## Limits
 
-- `memories_used` and `recalled_keys` take at most 500 keys each; `goal` at most 2,000
-  characters.
+- `memories_used`, `used_versions` and `recalled_keys` take at most 500 entries each;
+  `goal` at most 2,000 characters.
 - A key in `memories_used` that does not resolve to a live row earns nothing;
   `used_applied` in the response counts the ones that did.
 - `run.complete` is not idempotent. A retried completion double-counts usage events;

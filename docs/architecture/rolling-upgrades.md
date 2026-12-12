@@ -4226,6 +4226,21 @@ full stop covers it.
      `tests/unit/test_code_status_ops.py` checks the recompute, and the mixed-version gate
      does not check this rule.
 
+216. **A report names versions** (migration `203_run_used_versions.sql`): nothing is
+     gated. N-1 serves a `run.complete` that carries `used_versions`: it stores the keys,
+     ignores the versions and names the field in `ignored_args`. Its argument check has
+     no close field for the name, so the call is not refused as a misspelling of
+     `memories_used`. The Python run scope's close is such a call.
+
+217. **A run row N-1 writes again stores no versions** (no further migration): the run
+     ledger is rewritten whole on a grade, a `run.begin` sent again and a close, and it
+     is not among the tables whose unknown columns are carried, so N-1's write leaves
+     `used_versions` at its default. `run.reliance` on N then reads the item `reported`
+     with an empty `reported_version`, never `reported_and_served`: a state the report
+     did not earn is not answered. A `run.complete` sent again to N stores the versions.
+     N reads a row whose `memories_used` and `used_versions` have different lengths as
+     one that names no version.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -4258,6 +4273,12 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   list the run's memory and no document (`passage_receipts_across`, rule 181). Beside a
   base build without the receipt table this build writes no receipt, so both builds
   serve the two reads and what a run lists is skipped;
+- a `run.complete` that carries `used_versions` is served by a base build that does not
+  know the field, which stores the keys and names the field in `ignored_args`, from the
+  op and from the Python run scope; a run this build closes with the version it was
+  served reads `reported_and_served`, and after a grade by such a base build reads
+  `reported` with an empty `reported_version` (`reported_versions_across`, rules 216 and
+  217; what the run reads is skipped where the base build has no receipt table);
 - a promote by each build, and a demote by the base build, are in the history of shared
   copies: after each, this build states where that history starts and lists no gap of
   the shared copies with a count (`shared_history_across`, rule 158);

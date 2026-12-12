@@ -42367,6 +42367,8 @@ pub struct MemoryAskOutput {
     pub abstain_reason: String,
     #[serde(default = "default_memory_ask_output_memory_keys")]
     pub memory_keys: Vec<String>,
+    #[serde(default = "default_memory_ask_output_memory_key_versions")]
+    pub memory_key_versions: Vec<String>,
     #[serde(default = "default_memory_ask_output_results")]
     pub results: Vec<MemorySearchHit>,
     #[serde(default = "default_memory_ask_output_cited_sessions")]
@@ -69959,6 +69961,27 @@ pub enum RunCompleteInputStatus {
     Cancelled,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum RunCompleteInputUsedVersionsItem {
+    Variant0(Integer),
+    Variant1(String),
+}
+impl<'de> Deserialize<'de> for RunCompleteInputUsedVersionsItem {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<Integer>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<String>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for RunCompleteInputUsedVersionsItem",
+        ))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum RunCompleteInputOutcome {
@@ -70142,6 +70165,12 @@ pub struct RunCompleteInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub used_versions: Option<Vec<RunCompleteInputUsedVersionsItem>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub memories_delivered: Option<Option<Vec<String>>>,
@@ -70200,6 +70229,7 @@ impl RunCompleteInput {
             final_response: None,
             confidence: None,
             memories_used: None,
+            used_versions: None,
             memories_delivered: None,
             recalled_keys: None,
             outcome: None,
@@ -70239,6 +70269,10 @@ impl RunCompleteInput {
         memories_used: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
         self.memories_used = Some(memories_used.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn used_versions(mut self, used_versions: Vec<RunCompleteInputUsedVersionsItem>) -> Self {
+        self.used_versions = Some(used_versions);
         self
     }
     pub fn memories_delivered(
@@ -70446,6 +70480,12 @@ pub struct RunRow {
         deserialize_with = "present_value"
     )]
     pub memories_used: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub used_versions: Option<Vec<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -71092,6 +71132,8 @@ pub struct RunRelianceItem {
     pub revisions: Vec<RunRelianceRevision>,
     #[serde(default = "default_run_reliance_item_last_served_at")]
     pub last_served_at: String,
+    #[serde(default = "default_run_reliance_item_reported_version")]
+    pub reported_version: String,
     #[serde(default = "default_run_reliance_item_now")]
     pub now: Option<RunRelianceNow>,
 }
@@ -86568,6 +86610,9 @@ fn default_memory_ask_output_abstain_reason() -> String {
 fn default_memory_ask_output_memory_keys() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_memory_ask_output_memory_key_versions() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_memory_ask_output_results() -> Vec<MemorySearchHit> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -90453,6 +90498,9 @@ fn default_run_reliance_item_revisions() -> Vec<RunRelianceRevision> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_run_reliance_item_last_served_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_run_reliance_item_reported_version() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_run_reliance_now_found() -> bool {

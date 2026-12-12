@@ -417,6 +417,20 @@ def hit_item(hit: Any, namespace: str) -> Item | None:
     return Item(MEMORY, *hit_row(hit, namespace), version or None)
 
 
+def cited_versions(keys: Sequence[str], hits: Iterable[Any], namespace: str) -> list[str]:
+    """For each of `keys`, the memory keys an answer cites, the version the answer's
+    receipt records for that row, as decimal text: that of the first hit `hit_item`
+    reads as a row of `namespace` under the key with a version. "0" for a key with no
+    such hit: one cited from a passage of its row, or from a hit of another namespace.
+    `hits` are the search's own models, as for `hit_item`."""
+    versions: dict[str, int] = {}
+    for hit in hits:
+        item = hit_item(hit, namespace)
+        if item is not None and item.namespace == namespace and item.version:
+            versions.setdefault(item.key, item.version)
+    return [str(versions.get(key, 0)) for key in keys]
+
+
 def other_claims(guidance: Any, namespace: str) -> list[Item]:
     """The other definitions the dispute mark in a hit's `guidance` carries, as rows of
     the hit's `namespace`, each at the version the mark names: an answer that serves

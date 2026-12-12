@@ -373,7 +373,7 @@ function Items({
         </div>
       )}
       <Covers sessionReads={sessionReads} reach={reach} />
-      {items.some((item) => item.state === "reported") && (
+      {items.some((item) => item.state === "reported" && !item.reported_version) && (
         <p className="text-xs text-text-muted">
           A report names no revision, so for a reported memory the revisions shown are what this run was served, not
           which one the agent relied on.
@@ -462,7 +462,13 @@ function ItemChip({ item, opens }: { item: Placed; opens: boolean }) {
  *  never the item's latest. */
 function Revisions({ item }: { item: RunRelianceItem }) {
   if (item.revisions.length === 0) {
-    return item.last_served_at ? <span className="text-text-muted">Revision not recorded</span> : null;
+    if (!item.last_served_at) return null;
+    return (
+      <>
+        <span className="text-text-muted">Revision not recorded</span>
+        <ReportedVersion item={item} />
+      </>
+    );
   }
   const rest = item.revisions.length - REVISIONS_SHOWN;
   return (
@@ -479,6 +485,33 @@ function Revisions({ item }: { item: RunRelianceItem }) {
         </div>
       ))}
       {rest > 0 && <div className="text-text-muted">{`and ${rest} earlier revision${rest === 1 ? "" : "s"}`}</div>}
+      <ReportedVersion item={item} />
+    </div>
+  );
+}
+
+/** The version the agent's report named, under the revisions of an item the run was not
+ *  served at that version: its digits, after the time its row was written when the digits
+ *  are a write time. A time is printed to the minute, so alone it would show a version
+ *  written in the minute of a served one, or one a client rounded, as the served one. Only
+ *  a memory reads `reported`. An item served at the version it reports draws none: its
+ *  label says so. */
+function ReportedVersion({ item }: { item: RunRelianceItem }) {
+  const version = item.reported_version;
+  if (item.state !== "reported" || !version) return null;
+  const written = versionTime(version);
+  return (
+    <div className="text-text-muted">
+      Reported version{" "}
+      {written ? (
+        <>
+          written <time dateTime={written}>{listTimeTitle(written)}</time> (<span className="font-mono">{version}</span>
+          )
+        </>
+      ) : (
+        <span className="font-mono">{version}</span>
+      )}
+      , not among the versions served
     </div>
   );
 }

@@ -135,6 +135,14 @@ moves the row and its search document to different versions, and the version his
   member or an empty nested object, a float with no fraction, a dotted key, an ISO
   timestamp string.
 
+`memory.ask` answers the version its receipt records for each key it cites
+(`memory_key_versions`, parallel to `memory_keys`, as decimal text): the value a client
+sends beside the key in `run.complete`'s `used_versions`. It is read from the same hit
+the receipt is built from (`cited_versions` beside `hit_item` in
+`server/memory/app/read_receipts.py`), so it is the stored row's version where the
+answer's text came from a row other than the hit's own, and `"0"` for a key cited from a
+passage of its row or from a hit of another namespace.
+
 The hash is left empty, and the version still recorded, for:
 
 - a high-sensitivity row, and a version that a read at another time serves of a key
@@ -637,8 +645,12 @@ gives the answer's states and limits.
 
 ```sql
 SELECT namespace, kind, item_key, max(ts) AS last_served,
-       arraySlice(arrayReverseSort(p -> (p.2, NOT p.3, p.1),
-                                   groupUniqArray((content_sha256, version, as_of_ns != 0))),
+       arraySlice(arrayReverseSort(
+                      p -> (p.2 != 0 AND kind = 'memory' AND namespace = {ns:String}
+                                AND p.2 = transform(item_key, {reported:Array(String)},
+                                                    {named:Array(UInt64)}, toUInt64(0)),
+                            p.2, NOT p.3, p.1),
+                      groupUniqArray((content_sha256, version, as_of_ns != 0))),
                   1, {pairs:UInt32}) AS seen
 FROM loom.read_receipts
 WHERE org = {org:String} AND namespace IN {nss:Array(String)}
@@ -653,6 +665,17 @@ LIMIT {lim:UInt32}
 ```
 
 `{ns}` is the run's namespace and `{nss}` holds it and the others the call named.
+`{reported}` holds the report's keys and `{named}` the version each one names, 0 for a
+key that names none.
+
+The report is read from the run's row: `memories_used` with `used_versions`, the version
+the client named beside each key (`reported_entries` in
+`server/tasks/domain/reliance.py`). The row stores no versions or one for each key; a
+row whose two lists have different lengths is read as one that names no version. A
+reported key reads `reported_and_served` only when the version it names is among the
+versions of a revision this statement returned for the item, so the state is derived
+from the record and never from the report alone. The answer carries the named version
+as `reported_version`, and no content hash.
 
 - **The named namespaces are checked before anything is read.** The handler passes the
   run's namespace and every name to `readable_namespaces`, the check a document search
@@ -679,12 +702,15 @@ LIMIT {lim:UInt32}
   namespace together, so a cut answer still holds every reported item's receipts: a
   report reads as not recorded only when the run has no receipt of the item.
 - **The pairs are sorted before they are cut.** An item keeps its 32 highest pairs by
-  version. An aggregate that stops at the first pairs it meets can keep a different set
-  from one run of the statement to the next, and can drop the newest revision. A
-  version read both as a current read and about a past time is two entries or more,
-  and its current reads sort first whatever hash each entry recorded: a cut between
-  them keeps a current read, so a version the run read as it stood is never listed as
-  `past_time`.
+  version. A reported item of the run's namespace keeps the pairs of the version its
+  report names first, then the highest: a run served one key at more than 32 pairs
+  whose report names an older one still reads `reported_and_served`, where a cut by
+  version alone would answer that the run was not served it. An aggregate that stops
+  at the first pairs it meets can keep a different set from one run of the statement
+  to the next, and can drop the newest revision. A version read both as a current read
+  and about a past time is two entries or more, and its current reads sort first
+  whatever hash each entry recorded: a cut between them keeps a current read, so a
+  version the run read as it stood is never listed as `past_time`.
 - **No time bound on the run's own id**, although a statement written by hand should
   carry one. A run's labels can be older than its row: a header names any id, and
   `run.begin` can take that id later. A lower bound from the run's start would answer
