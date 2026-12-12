@@ -3085,10 +3085,14 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      searched target and of each transaction that holds a direct ClickHouse write, and
      after any other direct write. N-1 raises none, so while N-1 serves, a write it
      cleared or wrote directly leaves no stamp. N's search reads the stamps of every
-     namespace it reads in its barrier's statement, and N keeps setting and reading the
-     KeeperMap write key, and keeps the re-reads that catch such a write, until N-1 no
-     longer serves: N+1 stops reading the key, and N+2 drops it under rule 8. A rollback
-     needs no step: N-1 ignores the table and reads its own key.
+     namespace it reads in its barrier's statement. Under the Postgres authority N keeps
+     setting and reading the KeeperMap write key and keeps the fresh-hit re-read, which
+     catch such a write, until N-1 no longer serves: N+1 stops setting and reading the
+     key and drops that re-read; it keeps the empty-pool retry, which also catches
+     replica lag past the window. A ClickHouse-only deployment raises no stamp and keeps
+     the key, its table (`loom.namespace_write_keys`), the fresh-hit re-read and the
+     empty-pool retry: they are a search's only read-your-writes check across replicas. A
+     rollback needs no step: N-1 ignores the stamp table and reads its own key.
      `tests/unit/test_write_stamps.py` checks when N raises it and
      `tests/unit/test_search_barrier.py` how a search reads it; the mixed-version gate
      does not check this rule.
