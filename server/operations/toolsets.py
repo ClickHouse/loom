@@ -257,7 +257,7 @@ _MCP_CODING_OPS: frozenset[str] = frozenset(
 
 # What a coding-agent plugin's connection leaves out of the `coding` roster: the ops
 # its hooks run for the session. The session-start and prompt hooks load the context
-# pack, and the Stop and PreCompact hooks write the working-memory note. A client that
+# pack, and the Stop, PreCompact and SessionEnd hooks write the working-memory note. A client that
 # defers schemas still sends every listed tool's name with a session's first request,
 # so the listing carries no call a hook has made. Each stays callable through
 # `loom_op`, and a roster joined to `coding` that names one still lists it.

@@ -31,9 +31,12 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateOutput,
     KnowledgeSourceWorkerAssignInput,
     KnowledgeSourceWorkerAssignOutput,
+    KnowledgeSourceWorkerAssignPreviewInput,
+    KnowledgeSourceWorkerAssignPreviewOutput,
 )
 from server.knowledge.app.assigned_sources import (
     handle_knowledge_source_worker_assign,
+    handle_knowledge_source_worker_assign_preview,
     worker_assign_audit_subject,
 )
 from server.knowledge.app.source_exclusions import (
@@ -173,6 +176,18 @@ knowledge_source_worker_assign = Operation(
     audit=True,
     audit_subject=worker_assign_audit_subject,
 )
+# The assignment's checks with no write and no audit row. Not idempotent, as the
+# assignment: no answer is cached, and a keyed call at this role would store a replay row.
+knowledge_source_worker_assign_preview = Operation(
+    name="knowledge.source.worker_assign_preview",
+    maturity="experimental",
+    input_model=KnowledgeSourceWorkerAssignPreviewInput,
+    output_model=KnowledgeSourceWorkerAssignPreviewOutput,
+    handler=handle_knowledge_source_worker_assign_preview,
+    idempotent=False,
+    required_role=Role.ADMIN,
+    audit=False,
+)
 
 OPERATIONS: list[Operation] = [
     knowledge_source_list,
@@ -186,4 +201,5 @@ OPERATIONS: list[Operation] = [
     knowledge_source_sync_now,
     knowledge_source_exclude,
     knowledge_source_worker_assign,
+    knowledge_source_worker_assign_preview,
 ]

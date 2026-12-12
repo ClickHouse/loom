@@ -345,6 +345,11 @@ of a source worker's registration, with the writer role, also gets **Edit select
 dialog lists the source's resource ids, previews how many resources a change adds,
 removes and keeps and how many stored copies go, and saves only a previewed selection
 ([changing a source worker's selection](knowledge.md#changing-a-source-workers-selection)).
+The subject that assigned a source, with the admin role, also gets **Edit assignment**:
+a dialog edits the source's document ids and document limit, reviews who will read the
+copies and how many documents the change adds, removes and keeps, and saves only a
+reviewed assignment
+([a source assigned to a worker subject](knowledge.md#a-source-assigned-to-a-worker-subject)).
 A paused source carries a **Paused** badge for every reader, and its **Sync now** stays
 listed and cannot be chosen, with the reason "Paused" (for an assigned source, "Paused
 by" the subject that assigned it). A registration's row shows its owner and a namespace
@@ -2144,8 +2149,9 @@ The **Curator** tab (`?tab=curator`) shows a namespace admin the
 [curator's report](../architecture/curator.md#the-dashboard-tab), one card per section:
 **Proposals** (how many wait, how long the oldest has waited, how many were filed and
 decided in the last 7 days, and a link to the Proposals tab), **Drafted answers** (how
-many of the curator's drafts wait for review against the 20 that may, and a link for each
-that opens its review in the Learnings tab), **Stewardship** (how many
+many of the curator's drafts wait for review against the 20 that may, a link for each
+that opens its review in the Learnings tab, and, in a namespace with a mirrored document
+source, which searches the curator counts there), **Stewardship** (how many
 items are in each review state and how many have nobody to act, the inbox of the
 [weekly reminder](../architecture/stewardship.md#reminders) or that reminders are off or
 not posted, the newest reminder with a link to its task, and a link to the Stewardship

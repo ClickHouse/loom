@@ -207,6 +207,7 @@ def test_assign_sends_each_id_as_an_item_and_no_credential(calls: list[Any]) -> 
         changed_since=False,
         max_documents=None,
         paused=True,
+        dry_run=False,
     )
     assert cli._cmd_assign(args) == 0
     assert calls == [
@@ -577,6 +578,155 @@ def test_a_server_that_cannot_pause_says_not_changed(
     # An item change the server refuses for a worker source keeps the server's line.
     assert _run([*UPDATE, "--link", LINK]) == 1
     assert "HTTP 422 SOURCE_WORKER_OWNED" in capsys.readouterr().err
+
+
+ASSIGN = ["assign", "--namespace", "fleet-scout", "--org", "acme", "--name", "notes"]
+ASSIGN += ["--worker-subject", "sa:fleet:scout", "--reader", "pages", "--ref", "notes-1"]
+ASSIGN += ["--generation", "3", "--profile-digest", "ab" * 32, "--selection", "selected"]
+ASSIGN += ["--item", "page-1", "--item", "page-2"]
+PREVIEWED = {
+    "name": "notes",
+    "source_id": "",
+    "created": True,
+    "changed": True,
+    "access_rule": {"reader_policy": "collection_wide", "reason": "", "stores_copy": True},
+    "stores_copy": True,
+    "includes_later_matches": False,
+    "item_count": 2,
+}
+
+
+def test_dry_run_calls_the_preview_operation(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--dry-run` sends the assignment, sends the preview another body than
+    the assignment gets, or sends both."""
+    sent = _answers(monkeypatch, 200, PREVIEWED)
+    assert _run([*ASSIGN, "--dry-run"]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == "Nothing was written."
+    assert _run(ASSIGN) == 0
+    preview, assignment = sent
+    assert preview.pop("op") == "knowledge.source.worker_assign_preview"
+    assert assignment.pop("op") == "knowledge.source.worker_assign"
+    assert preview == assignment
+    assert preview["items"] == [{"id": "page-1"}, {"id": "page-2"}] and "dry_run" not in preview
+
+
+@pytest.mark.parametrize(
+    ("status", "answer", "code", "line"),
+    [
+        (404, {"detail": "Not Found"}, 2, "This server cannot preview; nothing was written."),
+        (
+            405,
+            {"detail": "Method Not Allowed"},
+            2,
+            "This server cannot preview; nothing was written.",
+        ),
+        (404, {}, 2, "This server cannot preview; nothing was written."),
+        (
+            404,
+            {"detail": {"code": "NAMESPACE_NOT_FOUND", "message": "no namespace 'fleet-scout'"}},
+            1,
+            "knowledge.source.worker_assign_preview → HTTP 404 NAMESPACE_NOT_FOUND: "
+            "no namespace 'fleet-scout'",
+        ),
+        (
+            403,
+            {"detail": {"code": "SOURCE_MANAGED_BY_REGISTRANT", "message": "managed by host"}},
+            1,
+            "knowledge.source.worker_assign_preview → HTTP 403 SOURCE_MANAGED_BY_REGISTRANT: "
+            "managed by host",
+        ),
+    ],
+    ids=["no-such-path", "no-such-method", "no-detail", "coded-404", "refusal"],
+)
+def test_an_unknown_operation_is_reported_as_nothing_written(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    status: int,
+    answer: dict[str, Any],
+    code: int,
+    line: str,
+) -> None:
+    """Fails when a server that does not serve the preview reads as a refusal of the
+    assignment, when a refusal a serving server coded reads as an absent operation, or
+    when either sends the assignment after it."""
+    sent = _answers(monkeypatch, status, answer)
+    assert _run([*ASSIGN, "--dry-run"]) == code
+    printed = capsys.readouterr()
+    assert printed.out == "" and printed.err.strip() == line
+    assert [call["op"] for call in sent] == ["knowledge.source.worker_assign_preview"]
+    # The assignment itself keeps its one line for the same answer.
+    assert _run(ASSIGN) == 1
+    assert "cannot preview" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("answer", "lines"),
+    [
+        (
+            PREVIEWED,
+            [
+                "Would create source notes.",
+                "Read by: every reader of the namespace.",
+                "A copy is stored.",
+                "Later matches are not included: only the items named are read.",
+                "Items named: 2.",
+                "Nothing was written.",
+            ],
+        ),
+        (
+            PREVIEWED
+            | {"created": False, "source_id": "id-1", "includes_later_matches": True}
+            | {"item_count": 1},
+            [
+                "Would change source notes (id id-1).",
+                "Read by: every reader of the namespace.",
+                "A copy is stored.",
+                "Later matches are included: the worker lists the container on each pass.",
+                "Items named: 1.",
+                "Nothing was written.",
+            ],
+        ),
+        (
+            PREVIEWED
+            | {"created": False, "changed": False, "source_id": "id-1", "stores_copy": False}
+            | {"access_rule": {"reader_policy": "unavailable", "reason": "auth_off"}},
+            [
+                "Source notes (id id-1) is already as sent: the assignment would write nothing.",
+                "Read by: unavailable (auth_off).",
+                "No copy is stored.",
+                "Later matches are not included: only the items named are read.",
+                "Items named: 2.",
+                "Nothing was written.",
+            ],
+        ),
+        (
+            PREVIEWED | {"access_rule": {"reader_policy": "not_stated"}},
+            [
+                "Would create source notes.",
+                "Read by: not_stated.",
+                "A copy is stored.",
+                "Later matches are not included: only the items named are read.",
+                "Items named: 2.",
+                "Nothing was written.",
+            ],
+        ),
+    ],
+    ids=["new", "change", "as-sent-other-policy", "policy-without-reason"],
+)
+def test_each_answer_prints_its_sentences(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    answer: dict[str, Any],
+    lines: list[str],
+) -> None:
+    """Fails when a previewed answer prints as JSON, drops one of its six facts, or
+    words a policy other than `collection_wide` as every reader of the namespace."""
+    _answers(monkeypatch, 200, answer)
+    assert _run([*ASSIGN, "--dry-run"]) == 0
+    printed = capsys.readouterr()
+    assert printed.out.splitlines() == lines and printed.err == ""
 
 
 SUITE_LIST = ["list", "--namespace", "docs", "--org", "acme"]
