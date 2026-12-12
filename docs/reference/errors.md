@@ -42,10 +42,14 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
   decides them for the rest (401 and 403 `auth`, 408 and 429 `capacity` and retryable,
   502, 503 and 504 `dependency` and retryable, other 5xx `internal`, other 4xx `input`).
   Three cases set their own:
-  - A 5xx from the handler of an op that is not idempotent is never retryable: the call
-    may have written. The rule covers the op endpoints (`POST /v1/<op>` and MCP). A route
-    outside the registry (sign-in, an admin route, SCIM) is classed by code and status
-    alone, so treat a 5xx from a write there as possibly applied.
+  - A 5xx from the handler of an op that is not idempotent is not retryable, since the
+    call may have written, unless the error says itself that the call stored nothing: a
+    working-memory write that waited too long for another write of its block (503
+    `BACKEND_UNAVAILABLE`), and a `procedure.revise` or `procedure.evolve` that other
+    writers of the procedure beat six times (503 `ADMISSION_CONTENDED`). The rule covers
+    the op endpoints (`POST /v1/<op>` and MCP). A route outside the registry (sign-in, an
+    admin route, SCIM) is classed by code and status alone, so treat a 5xx from a write
+    there as possibly applied.
   - An access refusal whose check could not run (a grant or a history policy's trace
     that could not be read) is `dependency` and retryable, since the caller may be
     allowed. For `POLICY_FORBIDDEN` this is a best guess: a history rule's read can also
@@ -241,7 +245,7 @@ Raised in `server/router/app.py`. Category `configuration`, retryable: no.
 
 #### `ADMISSION_CONTENDED`
 
-HTTP 503, raised as `server.memory.store.pg_memory.AdmissionContendedError`. 503 — commits kept landing in this write's scope faster than it could re-check against them. Category `capacity`, retryable: yes for an idempotent op, no for another op once it ran.
+HTTP 503, raised as `server.memory.store.pg_memory.AdmissionContendedError`. 503 — commits kept landing in this write's scope faster than it could re-check against them. Category `capacity`, retryable: yes for an idempotent op, no for another op once it ran unless the error says the call stored nothing.
 
 #### `AMBIGUOUS_KEY`
 
@@ -261,7 +265,7 @@ HTTP 503, raised as `server.core.errors.AssistantUnavailableError`. The native a
 
 #### `ASSISTANT_UPSTREAM_FAILED`
 
-HTTP 503, raised as `server.core.errors.AssistantUpstreamError`. The native assistant could not complete its answer: a model or tool failed, a citation was unverified, or an answer budget was exhausted. Category `dependency`, retryable: yes for an idempotent op, no for another op once it ran.
+HTTP 503, raised as `server.core.errors.AssistantUpstreamError`. The native assistant could not complete its answer: a model or tool failed, a citation was unverified, or an answer budget was exhausted. Category `dependency`, retryable: yes for an idempotent op, no for another op once it ran unless the error says the call stored nothing.
 
 #### `AS_OF_AMBIGUOUS`
 
@@ -281,11 +285,11 @@ Raised in `server/auth/bearer.py`, `server/transport/mcp_auth.py`, `server/trans
 
 #### `BACKEND_TIMEOUT`
 
-HTTP 504, raised as `server.core.errors.BackendTimeoutError`. 504 — a ClickHouse statement ran past its class deadline (reads 30 s, writes 60 s, DDL 300 s). Category `dependency`, retryable: yes for an idempotent op, no for another op once it ran. What to do: [common errors](#common-errors-and-what-to-do).
+HTTP 504, raised as `server.core.errors.BackendTimeoutError`. 504 — a ClickHouse statement ran past its class deadline (reads 30 s, writes 60 s, DDL 300 s). Category `dependency`, retryable: yes for an idempotent op, no for another op once it ran unless the error says the call stored nothing. What to do: [common errors](#common-errors-and-what-to-do).
 
 #### `BACKEND_UNAVAILABLE`
 
-HTTP 503, raised as `server.core.errors.BackendUnavailableError`. 503 — ClickHouse, the document bucket, a cell's tenancy read or placement, the router's directory or git failed, an `at_commit` read's mirror is not ready, or a session-protection proof was not read. Category `dependency`, retryable: yes for an idempotent op, no for another op once it ran.
+HTTP 503, raised as `server.core.errors.BackendUnavailableError`. 503 — ClickHouse, the document bucket, a cell's tenancy read or placement, the router's directory or git failed, an `at_commit` read's mirror is not ready, or a session-protection proof was not read. Category `dependency`, retryable: yes for an idempotent op, no for another op once it ran unless the error says the call stored nothing.
 
 #### `BAD_BRANCH`
 
@@ -557,7 +561,7 @@ Raised in `server/knowledge/app/conversations.py`.
 
 #### `EMBED_TIMEOUT`
 
-HTTP 503, raised as `server.core.errors.EmbedTimeoutError`. 503 — the query embedding did not answer within `memory_search_embed_bound_s` on any attempt. Category `dependency`, retryable: yes for an idempotent op, no for another op once it ran. What to do: [common errors](#common-errors-and-what-to-do).
+HTTP 503, raised as `server.core.errors.EmbedTimeoutError`. 503 — the query embedding did not answer within `memory_search_embed_bound_s` on any attempt. Category `dependency`, retryable: yes for an idempotent op, no for another op once it ran unless the error says the call stored nothing. What to do: [common errors](#common-errors-and-what-to-do).
 
 #### `EMPTY_PREDICATE`
 
@@ -597,7 +601,7 @@ HTTP 503, raised as `server.core.errors.GatewayRequiredError`. 503 — a model c
 
 #### `GRANT_BUSY`
 
-HTTP 503, raised as `server.core.errors.GrantBusyError`. 503 — the call lost a race on a row it changes: another change held the grant, account or bot past the wait, changed it after the call read it, or moved the bot to another org; send it again. Category `capacity`, retryable: yes for an idempotent op, no for another op once it ran.
+HTTP 503, raised as `server.core.errors.GrantBusyError`. 503 — the call lost a race on a row it changes: another change held the grant, account or bot past the wait, changed it after the call read it, or moved the bot to another org; send it again. Category `capacity`, retryable: yes for an idempotent op, no for another op once it ran unless the error says the call stored nothing.
 
 #### `GRANT_WOULD_DOWNGRADE`
 
@@ -625,7 +629,7 @@ Raised in `server/transport/http.py`, `server/transport/mcp_call.py`. Category `
 
 #### `IDEMPOTENT_TAKEN_OVER`
 
-HTTP 503, raised as `server.memory.store.pg_memory.IdempotencyFenced`. 503 — this request's idempotency claim is no longer its own: a retry with the key took it over, or an erasure in the org fenced it. Category `capacity`, retryable: yes for an idempotent op, no for another op once it ran.
+HTTP 503, raised as `server.memory.store.pg_memory.IdempotencyFenced`. 503 — this request's idempotency claim is no longer its own: a retry with the key took it over, or an erasure in the org fenced it. Category `capacity`, retryable: yes for an idempotent op, no for another op once it ran unless the error says the call stored nothing.
 
 #### `IDENTITY_INCOMPLETE`
 
@@ -705,7 +709,7 @@ HTTP 403, raised as `server.llm.customer.ModelCallsDisabled`. The org's admin sw
 
 #### `MODEL_CALL_DEFERRED`
 
-HTTP 503, raised as `server.core.errors.ModelCallDeferred`. 503 — the inference gateway asked the call's identity to wait for `retry_after_s`, its `Retry-After`. Category `capacity`, retryable: yes for an idempotent op, no for another op once it ran.
+HTTP 503, raised as `server.core.errors.ModelCallDeferred`. 503 — the inference gateway asked the call's identity to wait for `retry_after_s`, its `Retry-After`. Category `capacity`, retryable: yes for an idempotent op, no for another op once it ran unless the error says the call stored nothing.
 
 #### `MODEL_CALL_REFUSED`
 
@@ -849,7 +853,7 @@ Raised in `server/router/app.py`. Category `input`, retryable: no.
 
 #### `OVERLOADED`
 
-HTTP 503, raised as `server.core.errors.OverloadedError`. 503 — too busy, retry: a namespace's document-source lease, definition-promotion or credit-retraction claim, the ClickHouse pool or its streams, ClickHouse's shared memory, the process's Postgres… Category `capacity`, retryable: yes for an idempotent op, no for another op once it ran. What to do: [common errors](#common-errors-and-what-to-do).
+HTTP 503, raised as `server.core.errors.OverloadedError`. 503 — too busy, retry: a namespace's document-source lease, definition-promotion or credit-retraction claim, the ClickHouse pool or its streams, ClickHouse's shared memory, the process's Postgres… Category `capacity`, retryable: yes for an idempotent op, no for another op once it ran unless the error says the call stored nothing. What to do: [common errors](#common-errors-and-what-to-do).
 
 #### `OVERRIDE_NOT_STORED`
 
@@ -889,7 +893,7 @@ HTTP 500, raised as `server.core.pg.PostgresRefusedError`. 500 — Postgres refu
 
 #### `POSTGRES_UNAVAILABLE`
 
-HTTP 503, raised as `server.core.pg.PostgresUnavailableError`. 503 — Postgres, the memory authority, could not answer. Category `dependency`, retryable: yes for an idempotent op, no for another op once it ran.
+HTTP 503, raised as `server.core.pg.PostgresUnavailableError`. 503 — Postgres, the memory authority, could not answer. Category `dependency`, retryable: yes for an idempotent op, no for another op once it ran unless the error says the call stored nothing.
 
 #### `PRECONDITION_FAILED`
 
@@ -909,7 +913,7 @@ Raised in `server/transport/model_maintenance.py`, `server/transport/retirement.
 
 #### `PROJECTION_BEHIND`
 
-HTTP 503, raised as `server.memory.app.pg_admission.ProjectionBehindError`. 503 — earlier commits in this namespace are not yet in ClickHouse, so a read of ClickHouse that must see every write the namespace committed would miss them. Category `capacity`, retryable: yes for an idempotent op, no for another op once it ran.
+HTTP 503, raised as `server.memory.app.pg_admission.ProjectionBehindError`. 503 — earlier commits in this namespace are not yet in ClickHouse, so a read of ClickHouse that must see every write the namespace committed would miss them. Category `capacity`, retryable: yes for an idempotent op, no for another op once it ran unless the error says the call stored nothing.
 
 #### `PUBLICATION_PENDING`
 
