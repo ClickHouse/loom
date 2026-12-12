@@ -276,7 +276,7 @@ async def test_the_use_guidance_stage_passes_and_its_entry_reads_exercised(
         "  use-guidance: note after a person's review: follow_if_applicable (human_review_current)",
         f"  use-guidance: definition/active-account as served: validate_lead ({copy})",
     ]
-    assert said[-1] == "15 of 26 coverage entries exercised; qualified: true"
+    assert said[-1] == "16 of 28 coverage entries exercised; qualified: true"
     assert result["stages_selected"] == [STAGE]
     assert [entry["stage"] for entry in result["stages"]] == [*kf.STAGES, STAGE]
     entry = stage(result, STAGE)

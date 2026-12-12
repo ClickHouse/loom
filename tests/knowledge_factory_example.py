@@ -78,6 +78,7 @@ EXPECTED = {
 OVERLAYS: dict[str, dict[str, str]] = {
     "correction": {
         "--transport mcp": "stage-mcp-run/expected.json",
+        "--stage recurrence": "stage-recurrence/expected.json",
         "--stage use-guidance": "stage-use-guidance/expected.json",
         "--stage stewardship": "stage-stewardship/expected.json",
         "--stage skill": "stage-skill/expected.json",

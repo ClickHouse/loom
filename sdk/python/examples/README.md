@@ -68,8 +68,10 @@ the curator, the reviewer and the grader are scripted, and no call is answered b
 model. `run --transport mcp` also repeats the fresh run over MCP, by operation name with
 the reporter's token: `knowledge_factory_mcp.py` holds that stage, which checks that
 both transports were served one revision and that the report filed again is the first
-one. The [workflow guide](../../../docs/guides/knowledge-factory-workflow.md) has the
-commands, what a pass proves, what the run does not exercise and the cleanup.
+one. The run's last stage reads the definition's runs by revision: the failed run is
+listed under the reported revision with its report, and the fresh run under the
+published one. The [workflow guide](../../../docs/guides/knowledge-factory-workflow.md)
+has the commands, what a pass proves, what the run does not exercise and the cleanup.
 
 The folder `knowledge_factory_fixture/two-source/` holds a two-source reporting case, a
 `case.json` and three documents, that `knowledge_factory_two_source.py` loads and checks;
@@ -94,7 +96,12 @@ dispute, and disputed again.
 
 `run --stage NAME` adds an opt-in stage after the stages of its case. Those of the
 default loop are each in a module of its own, and `revoked-access` is in the module of
-the case `two-source`. `run --stage use-guidance` runs
+the case `two-source`. `run --stage recurrence` runs
+`knowledge_factory_stage_recurrence.py` with the person's turn `recurrence_turn` of
+`knowledge_factory_fixture/curation.json`: a third run that is served the published
+definition is graded `fail`, the reader files a second report that names the first as
+related, and both are listed under the published revision while the first report
+stands as it was. `run --stage use-guidance` runs
 `knowledge_factory_stage_use_guidance.py` with the note of
 `knowledge_factory_fixture/stage-use-guidance/`: every hit of the reader's two searches
 carries use guidance, and the note reads as a lead until a person has reviewed it.
