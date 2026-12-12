@@ -15,6 +15,8 @@ import pytest
 from server.llm import customer
 from server.memory import store as memory_repo
 from server.memory.workers import entity_extractor as ee
+from tests.unit.supervisor_fake import Passes
+from tests.unit.test_entity_scan_windowed import _patch, _Repo
 
 
 def _row(
@@ -128,6 +130,28 @@ async def test_a_pass_at_the_default_config_makes_full_calls(
     model = _model(monkeypatch, _Model())
     await ee.run_pass(ee.EntityExtractorConfig())
     assert [len(c) for c in model.calls] == [20, 20]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("postgres", [False, True])
+async def test_a_backlog_pass_at_the_default_config_makes_full_calls(
+    monkeypatch: pytest.MonkeyPatch, wired: dict[str, Any], postgres: bool
+) -> None:
+    """The queue deals a slice of three namespaces in runs of 20 keys: the first pass
+    makes two full calls, not 40 values spread over three namespaces."""
+    if postgres:
+        _postgres(monkeypatch)
+    slice_keys = [_row(i, f"ns{i // 30}") for i in range(90)]
+    _patch(monkeypatch, _Repo(fresh=[], slices=[slice_keys]))
+
+    async def rows(keys: list[dict[str, Any]], **kw: Any) -> list[dict[str, Any]]:
+        return keys
+
+    monkeypatch.setattr(memory_repo, "read_unentitied_rows", rows)
+    model = _model(monkeypatch, _Model())
+    await Passes("entity_extractor").run(lambda: ee.run_pass(ee.EntityExtractorConfig()))
+    assert [len(c) for c in model.calls] == [20, 20]
+    assert sorted(_written(wired)) == sorted(f"k{i}" for i in [*range(20), *range(30, 50)])
 
 
 @pytest.mark.asyncio
