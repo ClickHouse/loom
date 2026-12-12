@@ -2554,7 +2554,7 @@ async def test_a_tier_row_the_authority_no_longer_serves_is_left_out_and_counted
     inp = SimpleNamespace(
         org="o", namespace="n", top_k=5, run_id="", anchor_first=2, recent_first=0
     )
-    out, stale = await tiers._prepend_tier([], inp, "anchor_first", {})
+    out, stale = await tiers._prepend_tier([], inp, "anchor_first", {}, work={})
     assert [h.memory_key for h in out] == ["kept"] and stale == 1
 
 
@@ -3055,13 +3055,13 @@ async def test_a_tier_does_not_count_again_a_key_the_page_dropped(
     # every tier row is checked; `newer` is served, `dropped` is refused and not counted
     # again, by this tier or the next.
     skip = {("n", "a", "u", "s", "dropped"): 7, ("n", "a", "u", "s", "newer"): 6}
-    out, stale = await tiers._prepend_recent([], inp, skip)
+    out, stale = await tiers._prepend_recent([], inp, skip, work={})
     assert [h.memory_key for h in out] == ["newer", "kept"] and stale == 0
     assert checked == ["dropped", "newer", "kept"]
     skip.pop(("n", "a", "u", "s", "dropped"))
-    _, first = await tiers._prepend_recent([], inp, skip)
+    _, first = await tiers._prepend_recent([], inp, skip, work={})
     _, second = await tiers._prepend_anchor(
-        [], SimpleNamespace(**{**vars(inp), "anchor_first": 3}), skip
+        [], SimpleNamespace(**{**vars(inp), "anchor_first": 3}), skip, work={}
     )
     assert (first, second) == (1, 0)
 
@@ -6554,7 +6554,7 @@ async def test_a_tier_whose_check_fails_is_left_out(monkeypatch: pytest.MonkeyPa
     degradations.begin()
     hits = [SimpleNamespace(memory_key="h")]
     got, stale = await tiers._prepend_tier(
-        hits, SimpleNamespace(anchor_first=1, org="o", namespace="n"), "anchor_first", {}
+        hits, SimpleNamespace(anchor_first=1, org="o", namespace="n"), "anchor_first", {}, work={}
     )
     assert checked and got == hits and stale == 0
     assert degradations.current() == [
