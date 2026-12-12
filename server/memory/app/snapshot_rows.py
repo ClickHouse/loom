@@ -296,9 +296,10 @@ def refuse_unreadable_value(value: str, *, memory_id: str, memory_key: str) -> N
     goes deeper than the parse. So the text is parsed inside `_READ_HEADROOM` more arrays:
     one accepted here still parses and dumps that many calls further down the stack. A
     text that is not JSON is served as it is, and passes, with one exception. Where the
-    text starts with a complete value, a `]` or both, a read stops there, but inside the
-    arrays a comma after them starts another member and the parser reads on: such a text
-    is refused when what follows the comma is nested that deep."""
+    text starts with a complete value, `]` that close some of the arrays, or both, a read
+    stops there, but inside the arrays a comma after them starts another member and the
+    parser reads on: such a text is refused when what follows the comma is nested that
+    deep."""
     try:
         store.parse_memory_value("[" * _READ_HEADROOM + value + "]" * _READ_HEADROOM)
     except RecursionError:
