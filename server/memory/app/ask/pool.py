@@ -849,7 +849,6 @@ async def _mark_recheck(run: _AskRun) -> None:
     from server.memory.store.reads import guidance_heads
     from server.memory.store.rows import IdentityKey
 
-    org, home = str(run.search_input.org), str(run.search_input.namespace)
     unread: dict[IdentityKey, list[_MemorySearchHit]] = {}
     for h in run.ranked:
         if (
@@ -860,6 +859,8 @@ async def _mark_recheck(run: _AskRun) -> None:
             or is_shared_row(h)  # a shared copy holds no recheck time
         ):
             continue
+        # The request's scope is read only for a row whose head is read.
+        org, home = str(run.search_input.org), str(run.search_input.namespace)
         agent, user_id, session_id = h._row_identity
         key = (org, h.namespace or home, agent, user_id, session_id, h.memory_key)
         unread.setdefault(key, []).append(h)
