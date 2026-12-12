@@ -8366,10 +8366,15 @@ def test_a_narrowed_token_is_served_no_source_ref_outside_its_scope(
 
     def every_source_exists() -> bool:
         whole = listed(writer)
-        return all(whole[key]["state"] == "readable" for key in traces if key != "from_nothing")
+        # Every proposal is listed first, the one of no source too: the listing reads
+        # ClickHouse, which under the Postgres authority holds a new key's row once it
+        # is published, after the write answered.
+        return sorted(whole) == sorted(traces) and all(
+            whole[key]["state"] == "readable" for key in traces if key != "from_nothing"
+        )
 
     # The whole namespace reads each of them: every source but the last does exist.
-    wait_until(every_source_exists, description="the four sources stored")
+    wait_until(every_source_exists, description="the five proposals listed, four sources stored")
     own = listed(narrowed)
     assert sorted(own) == sorted(traces)
     for key, source in own.items():
