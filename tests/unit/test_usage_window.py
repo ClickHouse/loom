@@ -167,6 +167,31 @@ async def test_a_reset_replaces_only_the_row_folded_for_its_own_memory(
     assert [t.reinforcement for t in targets] == [3, None, None]
 
 
+@needs_clickhouse
+async def test_a_reset_leaves_the_boost_its_own_batch_folds_for_another_memory(
+    tmp_path: Path, retention: Any
+) -> None:
+    """The row was folded for the memory that resets, but the other session's memory
+    earns a boost in the same batch: the reset, written after it, must not replace it."""
+    db = KeptCH(tmp_path, ddl("memory_reinforcement"))
+    await db.execute(
+        "INSERT INTO loom.memory_reinforcement (org, namespace, agent, user_id, memory_key, "
+        f"reinforcement_count, memory_id, version) VALUES ('o', 'n', 'bot', '-', 'k', 9, "
+        f"'{M2}', 1)"
+    )
+    earned, reset = targets = [*_target(used_cited=5), *_target(mid=M2)]
+    boost = earned.reinforcement
+    assert boost is not None and boost > 3 and reset.resets
+    await usage_fold._keep_own_resets(db, targets)
+    assert (earned.reinforcement, reset.reinforcement) == (boost, None)
+    await usage_fold._fold_reinforcement_rows(db, targets, 100)
+    rows = await db.query_all(
+        "SELECT argMax(reinforcement_count, version) AS rc, "
+        "toString(argMax(memory_id, version)) AS mid FROM loom.memory_reinforcement"
+    )
+    assert [(int(r["rc"]), r["mid"]) for r in rows] == [(boost, M1)]
+
+
 async def test_with_no_retention_no_reset_reads_the_folded_rows(retention: Any) -> None:
     retention(0)
     ch = RecordingCH(strict=False)
