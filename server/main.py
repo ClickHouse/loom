@@ -338,6 +338,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     )
     # Each process evaluates its own ClickHouse and migrations gates before its first probe.
     await _readiness.run_startup_gates()
+    # Before the inline workers start, so no pass's state is frozen with startup's.
+    boot.freeze_startup_heap()
     if lease.held:
         supervisor.start_all()
     else:
@@ -370,13 +372,12 @@ async def _with_repo_umask(target: FastAPI) -> AsyncIterator[None]:
     """`lifespan` under the code repos umask, so with `code_repos_shared_gid` set every
     clone, checkout and workers child this process starts writes group-writable files.
     The previous umask comes back once the lifespan ends, after the inline workers stop
-    or a failed start. Startup ends with the heap it built frozen."""
+    or a failed start."""
     with repo_umask():
         async with (
             source_worker_runtime(settings.knowledge_source_worker_routes_file),
             lifespan(target),
         ):
-            boot.freeze_startup_heap()
             yield
 
 

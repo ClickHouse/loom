@@ -362,17 +362,19 @@ The `lifespan` in `server/main.py` runs in every process, in this order (its ste
    `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS`; the workers child process adopts them too. A
    live setting's override is laid over the process's own `settings`, so code reads it as
    `settings.<field>` ([runtime settings](../operations/runtime-settings.md)).
-9. **Start the workers** in the leader, and the lease loop in `auto` (and in `on` under
-   the Postgres authority, where the cell gate starts and stops them).
-10. **Provider report.** Log the resolved LLM provider and probe the embedder's dimension.
-11. **Vector features.** Probe the quantized-codes read setting, patch parts and whether
+9. **Freeze the startup heap** (`boot.freeze_startup_heap`): `gc.collect()`, then
+   `gc.freeze()`, before the workers start, so no pass's state is frozen with startup's. A
+   later full collection skips what startup built and walks only what requests and worker
+   passes allocate, so it stops the event loop for tens of milliseconds, not hundreds. The
+   workers child process freezes the same way, once its services have started and before its
+   workers do.
+10. **Start the workers** in the leader, and the lease loop in `auto` (and in `on` under
+    the Postgres authority, where the cell gate starts and stops them).
+11. **Provider report.** Log the resolved LLM provider and probe the embedder's dimension.
+12. **Vector features.** Probe the quantized-codes read setting, patch parts and whether
     inserts can skip the vector-index build.
-12. **Calibrate** similarity thresholds from the embedder (`LOOM_ADAPTIVE_THRESHOLDS`). A
+13. **Calibrate** similarity thresholds from the embedder (`LOOM_ADAPTIVE_THRESHOLDS`). A
     failure never fails boot; the scalar settings apply.
-13. **Freeze the startup heap** (`boot.freeze_startup_heap`): `gc.collect()`, then
-    `gc.freeze()`. A later full collection skips what startup built and walks only what
-    requests allocate, so it stops the event loop for tens of milliseconds, not hundreds.
-    The workers child process does the same before its workers start.
 
 Shutdown reverses this: stop the loops, drain the workers (10 s), release the lease, drain
 the Langfuse queue, the event emitter and the deferred writes (exposure rows,
