@@ -2334,6 +2334,15 @@ class MemoryOps:
             "_ops.MemoryApplyOutput", await self._agent.call("memory.apply", body, **options)
         )
 
+    async def apply_everywhere(
+        self, body: _ops.MemoryApplyEverywhereBody | None = None, /, **options: Any
+    ) -> _ops.MemoryApplyEverywhereOutput:
+        """`memory.apply_everywhere`."""
+        return cast(
+            "_ops.MemoryApplyEverywhereOutput",
+            await self._agent.call("memory.apply_everywhere", body, **options),
+        )
+
     async def ask(
         self, body: _ops.MemoryAskBody | None = None, /, **options: Any
     ) -> _ops.MemoryAskOutput:

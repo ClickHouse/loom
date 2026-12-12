@@ -61,7 +61,7 @@ export const DEFAULT_MAX_CHARS = 1600;
 // recall back by it (server/memory/domain/loom_output.py), so it stays as written.
 const RECALL_HEADER = "Loom recall for this prompt:";
 
-const RECALLED_TAG = "loom-recalled-data";
+export const RECALLED_TAG = "loom-recalled-data";
 // The tag name's letters alone: what neutraliseTagName looks for.
 const TAG_SKELETON = RECALLED_TAG.replace(/[^a-z]/g, "");
 const TAG_REMOVED = "[loom tag removed]";

@@ -4360,6 +4360,38 @@ full stop covers it.
      `tests/unit/test_proposal_sources.py` and `tests/integration/test_conversation_reach.py`
      check N; the mixed-version gate does not check this rule.
 
+224. **A scoped row is served everywhere by N-1** (no migration): N serves a memory
+     tagged `scope:session`, `scope:branch` or `scope:person` on the automatic surfaces
+     only on its line of work, read from the `X-Loom-Lineage`, `X-Loom-Branch` and
+     `X-Loom-Repo` headers and the session owner. N-1 ignores the headers and serves such
+     a row on every line, as it serves every row, and labels it nowhere. Neither build
+     stamps a scope tag a writer did not send. `memory.apply_everywhere` is N's alone:
+     N-1 answers 404, which the CLI and the dashboard name as an older server. N-1 names
+     `include_scoped` (`search.query`) and `applies` (`memory.list`) in `ignored_args`,
+     and the dashboard then narrows the rows N-1 listed by their tags itself. `fact_scope`,
+     `fact_branch` and `fact_scope_label` come with every list entry and no reader asks
+     for them by name, so no N-1 replica answers 422; an N-1 entry has none and the
+     dashboard reads the scope from its tags. N's structured profile sources leave scoped
+     rows out (`profile_sources.CURRENT_FACTS`), so the digest of the sources of a user
+     with scoped facts differs between the builds: while both builds' workers run, each
+     reads a profile the other built as behind and rebuilds it, at most once per cooldown
+     per such user, and each such profile is rebuilt once after the upgrade and once after
+     a rollback. Those profile versions aside, a rollback changes no data.
+     `tests/unit/test_fact_scope_filter.py` and `tests/integration/test_capture_scope.py`
+     check N's side, and the mixed-version gate does not check this rule
+     ([scoped memories](memory-architecture.md#scoped-memories)).
+
+225. **Evidence links come from captures N extracts** (no migration): N reads a
+     message's `msg_id` on `memory.set_from_messages` and keeps it in the evidence row's
+     metadata. N-1 drops the nested field, so a capture N-1 extracts, a queued N request
+     it replays included, stores none; N's `memory.evidence` then links such a turn to its
+     session alone, or to nothing when the session holds no live recorded turn. N-1's
+     `memory.evidence` answers no link fields, and N's dashboard shows those items with
+     no link and no note. A rollback changes no data: N-1 reads no `msg_id` in the
+     metadata. `tests/unit/test_memory_evidence_op.py` and
+     `tests/integration/test_memory_evidence_turns.py` check the link without `msg_id`;
+     the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

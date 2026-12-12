@@ -88,6 +88,11 @@ test("the primer loses only its conversation-recording line, never recalled data
     assert.ok(!out.includes(recordingPrimerLine(on, "ns")), String(on));
     assert.ok(out.includes(recalled), String(on)); // the data block, both tags, whole
   }
+  // An attention section after it keeps its place, one blank line after the recalled block.
+  const attention = "## Loom: needs attention\nTell the user once: a notice.";
+  const primer = [recalled, recordingPrimerLine(true, "ns"), attention].join("\n\n");
+  assert.equal(withoutRecordingLine(primer), `${recalled}\n\n${attention}`);
+  assert.equal(withoutRecordingLine(`${quoting}\n\n${attention}`), `${quoting}\n\n${attention}`);
 });
 
 test("the payload, the person's prompt and the edit call come from Cline's fields", () => {

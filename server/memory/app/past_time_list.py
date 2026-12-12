@@ -137,6 +137,8 @@ def asked(input: MemoryListInput) -> tuple[Instants, KeyId | None] | None:
             # today's list only.
             "instruction_state": input.instruction_state,
             "marker": input.marker,
+            # The scope filter, which the dashboard's Status select sends on today's list.
+            "applies": input.applies,
         },
     )
     if instants is None:

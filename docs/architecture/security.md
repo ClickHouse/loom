@@ -641,6 +641,9 @@ session reach (`server/knowledge/app/session_reach.py`):
   read that fails makes no thread live instead of refusing the read: `memory.provenance`
   names `thread_unread` in `degraded`, and `memory.proposals` leaves the source with no
   state.
+- `memory.evidence` links an item to its session and turn only from turns in reach
+  (`knowledge.app.conversations.readable_turns`). A namespace directory or a turn read that
+  fails links nothing instead of refusing the read.
 
 The writer list is `session_owner()` alone for a token, so a token never reads its creator's
 or a sibling token's sessions. For a person it adds the unrevoked tokens the person made that

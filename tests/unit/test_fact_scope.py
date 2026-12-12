@@ -1,0 +1,158 @@
+"""Where a memory applies (`fact_scope`): the scope its tags give it, whether a request's
+line of work is inside it (`in_line`), and the ClickHouse twins of both, checked on the
+same rows."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from server.memory.domain import fact_scope
+from server.memory.domain.fact_scope import ServeLine
+from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
+
+REPO = "0123456789"
+MINE = "aaaaaaaaaaaaaaaa"
+THEIRS = "bbbbbbbbbbbbbbbb"
+BRANCH_TAGS = ["scope:branch", "branch:feat/x", f"repo:{REPO}"]
+
+# (key, tags, session_id): one row per case the predicate tells apart.
+ROWS: list[tuple[str, list[str], str]] = [
+    ("everywhere", [], "-"),
+    ("session_own", ["scope:session"], "S-ABC"),
+    ("session_lineage_tag", ["scope:session", "lineage:s-abc"], "s-later"),
+    ("session_other", ["scope:session"], "s-other"),
+    ("branch_on", BRANCH_TAGS, "s-other"),
+    ("branch_other_repo", ["scope:branch", "branch:feat/x", "repo:9999999999"], "s-abc"),
+    ("branch_other_branch", ["scope:branch", "branch:feat/y", f"repo:{REPO}"], "s-abc"),
+    ("branch_without_tags", ["scope:branch"], "s-abc"),
+    ("person_mine", ["scope:person", f"person:{MINE}"], "-"),
+    ("person_theirs", ["scope:person", f"person:{THEIRS}"], "-"),
+    # Session wins over branch, branch over person.
+    ("session_over_branch", ["scope:session", *BRANCH_TAGS], "s-other"),
+    ("branch_over_person", ["scope:branch", "scope:person", f"person:{MINE}"], "s-abc"),
+    # Tags are matched as stored.
+    ("upper_case_tag", ["Scope:Session"], "s-other"),
+]
+
+LINES: dict[str, ServeLine] = {
+    "none": ServeLine(),
+    "full": ServeLine(lineage="s-abc", repo=REPO, branch="feat/x", person=MINE),
+    # A branch with no repository names no branch.
+    "branch_without_repo": ServeLine(lineage="s-xyz", branch="feat/x"),
+    "theirs": ServeLine(person=THEIRS),
+}
+
+# The rows each line serves.
+SERVED: dict[str, set[str]] = {
+    "none": {"everywhere", "upper_case_tag"},
+    "full": {
+        "everywhere",
+        "session_own",
+        "session_lineage_tag",
+        "branch_on",
+        "person_mine",
+        "upper_case_tag",
+    },
+    "branch_without_repo": {"everywhere", "upper_case_tag"},
+    "theirs": {"everywhere", "person_theirs", "upper_case_tag"},
+}
+
+
+@pytest.mark.parametrize("line", LINES)
+def test_in_line_truth_table(line: str) -> None:
+    served = {key for key, tags, session in ROWS if fact_scope.in_line(tags, session, LINES[line])}
+    assert served == SERVED[line]
+
+
+def test_scope_of_by_precedence() -> None:
+    assert fact_scope.fact_scope_of([]) == "everywhere"
+    assert fact_scope.fact_scope_of(["scope:person", "scope:session"]) == "session"
+    assert fact_scope.fact_scope_of(["scope:person", "scope:branch"]) == "branch"
+    assert fact_scope.fact_scope_of(["x", "scope:person"]) == "person"
+    assert fact_scope.fact_scope_of(["scope:Session"]) == "everywhere"
+    assert fact_scope.wire_of(BRANCH_TAGS) == ("branch", "feat/x")
+    # The branch rides only on a branch row.
+    assert fact_scope.wire_of(["scope:session", "branch:feat/x"]) == ("session", "")
+    assert fact_scope.wire_of(["branch:feat/x"]) == ("everywhere", "")
+
+
+def test_kept_tags() -> None:
+    tags = ["topic", "scope:session", "lineage:s-abc", *BRANCH_TAGS, "scope:person", "person:ab"]
+    assert fact_scope.kept_tags(tags) == ["topic", "lineage:s-abc", "branch:feat/x", f"repo:{REPO}"]
+    assert not fact_scope.is_scoped(fact_scope.kept_tags(tags))
+
+
+@pytest.mark.parametrize(
+    ("raw", "branch"),
+    [
+        ("feat/x", "feat/x"),
+        ("  Feat/X ", "feat/x"),
+        ("release-1.2+fix_3", "release-1.2+fix_3"),
+        ("a" * 200, "a" * 200),
+        ("a" * 201, ""),
+        ("feat x", ""),
+        ("feat~1", ""),
+        ("", ""),
+        (None, ""),
+    ],
+)
+def test_normalize_branch(raw: object, branch: str) -> None:
+    assert fact_scope.normalize_branch(raw) == branch
+
+
+def test_person_tag_is_org_salted() -> None:
+    tag = fact_scope.person_tag("acme", "human:Dana@example.com")
+    assert tag.startswith("person:") and len(tag) == len("person:") + 16
+    assert tag == fact_scope.person_tag("acme", "human:dana@example.com")
+    assert tag != fact_scope.person_tag("other-org", "human:dana@example.com")
+    assert "dana" not in tag
+
+
+def test_in_line_params_leave_out_a_branch_without_a_repository() -> None:
+    params = fact_scope.in_line_params(LINES["branch_without_repo"])
+    assert (params["fs_branch"], params["fs_branch_tag"]) == ("", "branch:")
+    full = fact_scope.in_line_params(LINES["full"])
+    assert full["fs_branch_tag"] == "branch:feat/x" and full["fs_repo_tag"] == f"repo:{REPO}"
+
+
+def _rows_sql() -> list[str]:
+    def literal(v: Any) -> str:
+        if isinstance(v, list):
+            return "[" + ", ".join(literal(x) for x in v) + "]"
+        return "'" + str(v) + "'"
+
+    values = ", ".join(f"({literal(k)}, {literal(t)}, {literal(s)})" for k, t, s in ROWS)
+    return [
+        ddl("memory"),
+        f"INSERT INTO loom.memory (memory_key, tags, session_id) VALUES {values}",
+    ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("line", LINES)
+def test_sql_twin_matches(line: str) -> None:
+    rows = run(
+        _rows_sql(),
+        f"SELECT memory_key FROM loom.memory AS m WHERE {fact_scope.in_line_sql('m.')}",
+        fact_scope.in_line_params(LINES[line]),
+    )
+    assert {r["memory_key"] for r in rows} == SERVED[line]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_applies_and_scoped_sql_twins() -> None:
+    sql = ", ".join(
+        [
+            "memory_key",
+            f"{fact_scope.SCOPED_SQL} AS scoped",
+            *(f"{fact_scope.applies_sql(v)} AS {v}" for v in ("session", "branch", "person")),
+        ]
+    )
+    rows = run(_rows_sql(), f"SELECT {sql} FROM loom.memory")
+    for r in rows:
+        tags = next(t for k, t, _ in ROWS if k == r["memory_key"])
+        assert bool(r["scoped"]) == fact_scope.is_scoped(tags)
+        for value in ("session", "branch", "person"):
+            assert bool(r[value]) == (fact_scope.fact_scope_of(tags) == value), r

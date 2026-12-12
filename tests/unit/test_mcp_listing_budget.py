@@ -562,7 +562,7 @@ def test_roster_sizes_derive_from_the_registry():
 # them; the reply size hint's 24 coding tokens count inside the 600.
 CODING_CEILING_END = 10_400
 COMPACT_CEILING_END = 3_900
-CODING_CEILING = 9_824
+CODING_CEILING = 9_864
 COMPACT_CEILING = 3_700
 
 
@@ -581,18 +581,20 @@ def test_listing_budget_chars_over_four():
     # The write tool's text ends with the sentence on a namespace's review rule
     # (36 tokens), on every listing here: an agent whose write waits as a proposal
     # must know its next recall does not return it.
-    assert _tok({"tools": _listing("core", True)}) <= 10_107
+    # `loom_search`'s `include_scoped` field (40 tokens) is on every listing here: it is
+    # how an agent reaches the memories kept for its own session or branch.
+    assert _tok({"tools": _listing("core", True)}) <= 10_116
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
     # The update tool's `entities` field (13 tokens) is on every listing that has the tool.
     # `loom_op` and `loom_code_read` carry `anthropic/maxResultSizeChars` (about 12
     # tokens each where listed): a capped reply with its note must reach the model inline.
-    assert _tok({"tools": _listing("core", False)}) <= 6_703
+    assert _tok({"tools": _listing("core", False)}) <= 6_746
     # The coding listing carries the sentence of `loom_search` that says how to cite a
     # knowledge hit (19 tokens): its agents get the document's link on the hit's line
     # and need the rule that goes with it.
     assert _tok({"tools": _listing("coding", False)}) <= CODING_CEILING
-    assert _tok({"tools": _listing("atomic", False)}) <= 5_060
+    assert _tok({"tools": _listing("atomic", False)}) <= 5_103
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.

@@ -45,6 +45,11 @@ Codex records each approval as a `trusted_hash` under `[hooks.state]` in
 not run, including under `codex exec`. Approval permits execution; use
 [Checking it works](#checking-it-works) to verify that capture reaches the server.
 
+Until `loom-session-switch` is trusted, a `loom:` switch gets no answer, and until
+`loom-tool-hold` is trusted, the agent's Loom tools are not held while the session is
+[off the record](claude-code.md#off-the-record). The `hooks` row of the `loom-status`
+skill names a Loom hook Codex has not run.
+
 ### The token
 
 A single-user server on the same machine needs no token. Otherwise the helper and the
@@ -155,9 +160,20 @@ names the client as the script's third argument (`… PostToolUse codex`).
 ## Skills
 
 The plugin carries `loom-memory`, `loom-code`, `loom-mentor`, `loom-optimize`,
-`loom-session`, `loom-setup`, `loom-status` and `improve-loom-for-my-repo`, described in
-[claude-code.md](claude-code.md#skills). Codex loads them from the plugin; invoke one by
-name (`$loom-status`) or let its description trigger it.
+`loom-promote`, `loom-session`, `loom-setup`, `loom-status`, `loom-switch` and
+`improve-loom-for-my-repo`, described in [claude-code.md](claude-code.md#skills). Codex
+loads them from the plugin; invoke one by name (`$loom-status`) or let its description
+trigger it. `loom-switch` never loads on its own: only `$loom-switch <switch>` runs it.
+
+## Off the record
+
+A `loom:` switch typed as a prompt's first line steers one session: `loom: off-record`
+keeps the rest of it out of Loom until `loom: on-record`, `loom: no-recall` answers one
+prompt without recall, and `loom: help` says where the session stands. Codex cannot block
+a prompt, so the plugin tells the agent to reply with the switch's answer. The switches,
+what they stop and what they do not are in
+[off the record](claude-code.md#off-the-record); they take effect once the plugin's
+hooks are [approved](#approve-the-hooks).
 
 ## AGENTS.md
 

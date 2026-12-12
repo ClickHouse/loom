@@ -448,6 +448,13 @@ class MemoryEvidenceItem(BaseModel):
     char_end: int = 0
     # The supporting substring when the link carries a span.
     span: str = ""
+    # The recorded conversation the turn is in, when the caller can open it; "" otherwise.
+    thread_id: str = ""
+    # The turn's message id in that conversation while the message is live; "" otherwise.
+    msg_id: str = ""
+    # True when `thread_id` names a conversation the caller can open; null when the turn's
+    # capture named no session, the item is a memory, or its evidence row is not readable.
+    recorded: bool | None = None
 
 
 class MemoryEvidenceOutput(BaseModel):
@@ -567,6 +574,9 @@ class _StackEntry(BaseModel):
     # Not on the wire: the document passage a knowledge entry is, for its read receipt
     # (the entry names the document's address, not its revision or the passage).
     _document: Any = PrivateAttr(default=None)
+    # Not on the wire: the scope label a printed line of a pinned or recent entry carries,
+    # such as `(this session only)`; "" for a row that applies everywhere.
+    _scope_label: str = PrivateAttr(default="")
 
     use_guidance: UseGuidance | None = None
     section: Literal["profile", "pinned", "recent_recall", "procedure", "knowledge"]

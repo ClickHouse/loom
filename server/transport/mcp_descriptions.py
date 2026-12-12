@@ -679,6 +679,11 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Use after memory.get_by_id when you need to amend a specific "
         "version of a memory without racing concurrent writers."
     ),
+    "memory.apply_everywhere": (
+        "Make a memory that applies only to one session, branch or person apply "
+        "everywhere, as a new version; undo=true restores the scope it removed. Use when "
+        "the user asks for a scoped note to hold everywhere."
+    ),
     "memory.bulk_set": (
         "Write many memories in one call (batch of memory.set). Use only "
         "for genuine bulk imports (ingesting a snapshot, migrating from "

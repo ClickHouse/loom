@@ -19,6 +19,8 @@ from tests.unit.checked_pack_fakes import install_pack_target
 
 _FACT = NS(
     namespace="ns",
+    # the row's tags, as every search leg stamps them: none, so it applies everywhere
+    _row_tags=(),
     memory_key="m1",
     content_excerpt="deploys are Tue/Thu",
     source="fact",
@@ -30,6 +32,7 @@ _FACT = NS(
 )
 _DECISION = NS(
     namespace="ns",
+    _row_tags=(),
     memory_key="d1",
     content_excerpt="we chose clickhouse",
     source="fact",
@@ -426,7 +429,9 @@ def test_every_governed_definition_leads_the_memories_block(
         "server.memory.app.search.handle_memory_search", _search_stub([*governed, _FACT, other])
     )
     out = asyncio.run(
-        handle_context_pack(ContextPackInput(org="o", namespace="ns", agent="a", query="q"))
+        handle_context_pack(
+            ContextPackInput(org="o", namespace="ns", agent="a", query="q", top_k=6)
+        )
     )
     block = out.sections["memories"]
     positions = [block.index(f"term {i}") for i in range(4)]
@@ -535,7 +540,7 @@ def test_undecided_hits_are_labelled_and_the_reply_explains_each_label_once(
 def test_startup_leaves_undecided_hits_out_and_asks_for_more(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from server.memory.app.context_pack import STARTUP_UNDECIDED_SLACK
+    from server.memory.app.context_pack import OUT_OF_LINE_SLACK, STARTUP_UNDECIDED_SLACK
 
     _dead_other_sections(monkeypatch)
     idea = _undecided(_FACT, memory_key="idea", content_excerpt="an idea")
@@ -552,7 +557,7 @@ def test_startup_leaves_undecided_hits_out_and_asks_for_more(
             ContextPackInput(org="o", namespace="ns", agent="a", query="q", mode="startup", top_k=2)
         )
     )
-    assert asked == [2 + STARTUP_UNDECIDED_SLACK]
+    assert asked == [2 + OUT_OF_LINE_SLACK + STARTUP_UNDECIDED_SLACK]
     memories = out.sections["memories"]
     assert "an idea" not in memories and "undecided" not in memories
     assert [line.split("]")[0] for line in memories.splitlines()] == [

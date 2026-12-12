@@ -27,7 +27,6 @@ TEXT_MAX_BYTES = 512 * 1024
 # `loom code backfill --languages` re-reads them.
 TEXT_SOURCE_LANGUAGES: dict[str, str] = {
     ".php": "PHP",
-    ".swift": "Swift",
     ".scala": "Scala",
     ".sc": "Scala",
     ".zig": "Zig",

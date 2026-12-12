@@ -158,6 +158,39 @@ One scope grammar for every write that can touch more than one row.
 | `protected` | `ApplyProtected` | How many of `rows` are pinned, verified or carry file rules. |
 | `rows` | `list[ApplyRow]` | One entry per matched row, and for `target.rows` one per row named, in the order sent: its identity, status, version and detail, and whether it is `pinned`, `verified` or carries file rules (`has_files`). |
 
+## `memory.apply_everywhere`
+
+Make a memory kept for one session, branch or person apply everywhere, as a new version that drops its scope tags; `undo` restores the scope the last one removed.
+
+`POST /v1/memory.apply_everywhere` · MCP `loom_memory_apply_everywhere` · role `writer` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `memory_id` | `str` | `''` | The memory's id; or name it by namespace and memory_key. |
+| `namespace` | `str` | `''` | The namespace that holds memory_key; read only with a key. |
+| `memory_key` | `str` | `''` | The memory's key, with namespace; or name it by memory_id. |
+| `agent` | `str` | `''` | Narrows a key to one writer's agent; '*' or empty matches any writer. |
+| `user_id` | `str` | `''` | Narrows a key to this user's rows; '' or '-' matches any. |
+| `session_id` | `str` | `''` | Narrows a key to this session's rows; '' or '-' matches any. |
+| `undo` | `bool` | `False` | True restores the scope the last apply-everywhere removed. |
+| `if_match_sha256` | `str` | `''` | The content hash from the read; a changed memory answers 409. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `applied` | `bool` | True when a new version was written. |
+| `reason` | `Literal['', 'not_found', 'not_scoped', 'nothing_to_undo', 'history_behind']` | Why nothing was written: `not_found` (no live row the caller can write), `not_scoped` (it applies everywhere already), `nothing_to_undo` (its last change was not an apply everywhere) or `history_behind` (its history is not caught up… |
+| `memory_id` | `str` | The memory's id; '' when not found. |
+| `memory_key` | `str` | The memory's key; '' when not found. |
+| `namespace` | `str` | The namespace that holds the memory; '' when not found. |
+| `scope_before` | `str` | Where the memory applied before the call (`fact_scope`); '' when not found. |
+| `scope_after` | `str` | Where it applies after the call; the same as `scope_before` when nothing was written. |
+| `fact_branch` | `str` | The branch of the branch scope the call removed or restored, or of the one the memory keeps when nothing was written; '' for any other scope. |
+| `new_version` | `int \| None` | The written version; None when nothing was written. |
+| `content_sha256` | `str` | The SHA-256 of the written version's value; '' when nothing was written. |
+| `conflict_verdict` | `str \| None` | The conflict verdict of the written version, as memory.update_by_id answers it; None when nothing was written. |
+| `duplicate_of` | `str \| None` | The memory_id of the row the written version restates, '' for none; None when nothing was written. |
+
 ## `memory.ask`
 
 Ask a question and get a grounded answer synthesized from the caller's recalled memories (or, with allow_synthesis=False, just the memories).
@@ -1178,6 +1211,9 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `said_by` | `Literal['', 'user', 'assistant', 'mixed']` | Who said it, from the row's `source_role:user` and `source_role:assistant` tags (memory_stage.said_by_of); "" for a row with neither. |
 | `stage` | `Literal['', 'decided', 'undecided']` | decided \| undecided \| "" (memory_stage.stage_of): undecided is an idea put forward and never decided, which session start leaves out; "" for a row outside coding captures and decisions. |
 | `kept_tags` | `list[str]` | The tags to write in place of `tags` when a person decides this row, which reads undecided by its tags (memory_stage.adopted_tags(tags, ("user",))). [] for any other row. |
+| `fact_scope` | `Literal['everywhere', 'session', 'branch', 'person']` | Where the row applies, from its tags (`fact_scope`): `session`, `branch` or `person` for a row kept for one session, branch or person. |
+| `fact_branch` | `str` | The branch a branch row is kept for; left out on any other row. |
+| `fact_scope_label` | `str` | Whose a person row is: `(applies to you)` for the caller's, `(applies to <writer>)` when its last writer is its person, else `(applies to one person)`; left out on any other row. |
 | `lock_mode` | `str` | Lock in force (memory.lock). '' = unlocked or lapsed. |
 | `lock_reason` | `str` | Why the lock was set, as the locker gave it; '' when unlocked. |
 | `lock_until` | `datetime \| None` | When the lock lapses; None = open-ended, or no lock. |
@@ -1597,10 +1633,11 @@ List memory keys under this identity, optionally filtered.
 | `contains` | `str \| None` | `None` | Only rows whose value or key holds this text, any case (a high row by its key only) — the keyword filter of a browse page's search box, which must find every row that names a word (a ranked search returns its top k and misses the rest). |
 | `marker` | `str` | `''` | Only the memory whose id starts with this marker's 12 hex digits ("loom:<12>.<8>", the marker an instruction-file line or a rules PR carries), in this namespace. |
 | `instruction_state` | `Literal['', 'present', 'declined']` | `''` | Only memories a repository's instruction file carries (`present`, a kept line included) or whose line a review declined (`declined`, an undone decline left out). '' = no filter. |
+| `applies` | `Literal['', 'session', 'branch', 'person']` | `''` | Only memories kept for one session, one branch or one person (`fact_scope`). '' = no filter. |
 | `pinned_only` | `bool` | `False` | Only pinned rows. |
 | `conflicted_only` | `bool` | `False` | Only rows whose status is `conflicted`, each listed as its own row (another agent's or user's row under the same key is not). |
 | `undecided_only` | `bool` | `False` | Only rows that read undecided (memory_stage.UNDECIDED_SQL): an idea put forward and never decided, or a coding capture's preference, decision or constraint said by the assistant alone. |
-| `fields` | `list[str]` | *(computed)* | Whitelist of entry field names; every entry carries only those plus `memory_key`, `sensitivity`, `said_by`, `stage` and `instruction_refs`. |
+| `fields` | `list[str]` | *(computed)* | Whitelist of entry field names; every entry carries only those plus `memory_key`, `sensitivity`, `said_by`, `stage`, `instruction_refs` and the scope fields. |
 | `known_version` | `int \| str \| None` | `None` | The `namespace_version` a previous answer carried. |
 
 | Output field | Type | Meaning |
