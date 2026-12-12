@@ -162,8 +162,9 @@ A version whose `status` is `rejected` carries `rejection_reason`: the reason
 the reason `memory.proposal_decide` was given, `proposal rejected` when it was given
 none, or `owner policy:` and the policy for a proposal the namespace's
 `proposal_policy` rejected. Whoever can read the key's history can read it. It is null
-on a version that is not rejected, on one `memory.reject` rejected with no reason, and
-on one `memory.update_by_id` wrote with a `value`, changed or not. A caller's reason can
+on a version that is not rejected, on one `memory.reject` rejected with no reason, on
+one `memory.update_by_id` wrote with a `value`, changed or not, and on one
+`loom import-clickgap` wrote with other text over a rejected lesson. A caller's reason can
 quote the value it rejected, so [`memory.redact`](#scrubbing-history-memoryredact) clears
 the stored reason of each version it scrubs, and the history returns a reason only where
 it returns the version's text: a redacted or anonymized version and one with
