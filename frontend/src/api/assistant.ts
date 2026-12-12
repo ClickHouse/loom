@@ -1,7 +1,9 @@
 // The Assistant page's reads: namespace.inventory, memory.inspect, knowledge.inspect,
-// namespace.tune, namespace.worklist and namespace.findings_history. All six are VIEWER,
-// read-only and call no model; the types mirror their server models. The page's one write
-// is namespace.tune_apply (WRITER), sent from the tune card's dialog.
+// namespace.tune, namespace.worklist and namespace.findings_history. All six are VIEWER
+// and read-only, and the page never asks namespace.tune for the one draft that calls a
+// model; the types mirror their server models. Its writes are namespace.tune_apply
+// (WRITER), sent from the tune card's dialog, and namespace.register_ontology (ADMIN),
+// an ontology draft's Accept or Reject.
 import { post } from "../api";
 import type { RequestOpts } from "../api";
 
@@ -144,6 +146,7 @@ export type TuneTarget =
   | "extraction_instructions.request"
   | "namespace.category"
   | "namespace.guide"
+  | "namespace.ontology"
   | "settings.knowledge_chunking"
   | "settings.document_extractors_json";
 
@@ -193,6 +196,9 @@ export interface TuneProposal {
   apply: TuneApply;
   /** Further writes the change needs, in order after `apply`. */
   apply_also?: TuneApply[];
+  /** For an ontology draft, the write that declines it: the name registered as tombstoned,
+   *  which no later draft proposes again; absent or null for other drafts. */
+  reject?: TuneApply | null;
   /** The deterministic before/after a chunking draft rests on; null for other drafts. */
   preview?: { before: ChunkStats; after: ChunkStats } | null;
   limits: string;
@@ -272,6 +278,12 @@ export async function tuneNamespace(scope: Scope, opts: RequestOpts = {}): Promi
     { org: scope.org, namespace: scope.namespace, ...TUNE_INPUTS },
     opts.signal,
   );
+}
+
+/** An ontology draft's own write, its `apply` (accepted) or its `reject` (tombstoned), sent
+ *  as namespace.tune drafted it to POST /v1/namespace.register_ontology, an admin's op. */
+export async function decideOntologyDraft(write: TuneApply): Promise<{ registered: boolean }> {
+  return post("/v1/namespace.register_ontology", write.args);
 }
 
 // ===== namespace.tune_apply (server/identity/api/models_namespace_tune.py) =====
@@ -379,7 +391,8 @@ export interface WorklistItem {
  *  the thing it names. */
 export interface WorklistEntry {
   kind: string;
-  /** What waits: `memory`, `document`, or a target added later. */
+  /** What waits: `memory`, `document`, `definition`, `skill`, `report`, `correction`, or a
+   *  target added later. */
   target_kind: string;
   target_key: string;
   /** `-` when the target has no agent. */
@@ -492,7 +505,7 @@ export interface NamespaceFindingsHistory {
   codes: StoredFindingCode[];
   /** The stored days of the window, newest first; a day with no stored count is absent. */
   days: StoredFindingDay[];
-  /** The stored keys of worklist kinds the caller's role may not list: named, with no count. */
+  /** The stored keys of worklist kinds whose count the caller is not shown: named, with no count. */
   not_shown: string[];
 }
 

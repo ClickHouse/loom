@@ -258,6 +258,9 @@ Then the list is narrowed:
   repository's trunk code namespace, for its documents and decisions, when the caller may
   read it ([unified search](../features/unified-search.md#which-namespaces-it-reads)).
 - **Restricted namespaces** stay only when the caller passes the restricted check.
+- **Soft-deleted namespaces** (`namespace.delete`) are dropped, standard or restricted:
+  their memories reach only a call that addresses them, which their admin makes to review
+  them before bringing them back. A call that names no namespace never lands in one.
 - **The cap.** Besides the addressed namespace, at most
   `LOOM_MEMORY_SEARCH_FANOUT_MAX_NAMESPACES` (default 32) are read, in the caller's list
   order: a scoped token's order, or a delegated token's named list; otherwise by name. A
@@ -513,10 +516,9 @@ written `YYYY-MM-DD`, or an `effective_to` before its `effective_from`. A write 
 such a scope as any value, and the read reports it: the claim's `applies_to_invalid` is
 true and its `applies_to` is empty. The whole object then declares nothing, its team and
 product included, so a misspelled key separates no definitions and the dispute stays
-open. The read judges the value `memory.get` serves. Where ClickHouse holds the
-definition, a string the stored value reads as a date is served in a normal form
-(`2025-1-1` as `2025-01-01`, `2025-02-30` as `2025-03-02`, a date with spaces around it
-with a time of day), so write each date as exactly the ten characters of `YYYY-MM-DD`.
+open. The read judges the value `memory.get` serves, whose strings are the ones written:
+`2025-1-1` and `2025-02-30` are stored and served as they are, and neither is a valid
+date.
 
 A dispute's `state` is `alternatives` when every two of its claims whose texts differ are
 separated: the definitions are for different teams, products or periods, and a caller

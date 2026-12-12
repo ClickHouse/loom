@@ -1184,6 +1184,10 @@
               "body",
               "options"
             ],
+            "source_worker_capabilities": [
+              "body",
+              "options"
+            ],
             "source_worker_claim": [
               "body",
               "options"
@@ -1487,6 +1491,10 @@
               "options"
             ],
             "inspect": [
+              "body",
+              "options"
+            ],
+            "instructions_sync": [
               "body",
               "options"
             ],

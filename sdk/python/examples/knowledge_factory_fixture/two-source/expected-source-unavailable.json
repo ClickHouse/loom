@@ -247,11 +247,17 @@
         "exercised": true,
         "gates_qualified": false
       },
+      "review_policy": {
+        "kind": "criterion",
+        "exercised": false,
+        "gates_qualified": false,
+        "needs": "--case correction"
+      },
       "skills": {
         "kind": "extension",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "skill_stage"
+        "needs": "--case correction"
       },
       "stewardship": {
         "kind": "extension",
@@ -269,7 +275,7 @@
         "kind": "extension",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "required_suite_stage"
+        "needs": "--case correction"
       },
       "audience": {
         "kind": "extension",
@@ -280,7 +286,7 @@
         "kind": "extension",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "dispute_case"
+        "needs": "--case dispute"
       },
       "use_guidance": {
         "kind": "extension",
@@ -801,11 +807,17 @@
         "exercised": true,
         "gates_qualified": false
       },
+      "review_policy": {
+        "kind": "criterion",
+        "exercised": false,
+        "gates_qualified": false,
+        "needs": "--case correction"
+      },
       "skills": {
         "kind": "extension",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "skill_stage"
+        "needs": "--case correction"
       },
       "stewardship": {
         "kind": "extension",
@@ -823,7 +835,7 @@
         "kind": "extension",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "required_suite_stage"
+        "needs": "--case correction"
       },
       "audience": {
         "kind": "extension",
@@ -834,7 +846,7 @@
         "kind": "extension",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "dispute_case"
+        "needs": "--case dispute"
       },
       "use_guidance": {
         "kind": "extension",

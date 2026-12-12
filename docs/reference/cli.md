@@ -49,9 +49,10 @@ own (`loom.cli`; `python -m loom …` with only the SDK installed), so `loom`
 needs `pip install clickhouse-loom` for them. `loom login [--server URL]
 [--profile NAME] [--no-browser] [--org ORG [--wait S]]` signs in with a one-time code,
 with `--org` at that org's [cell](../architecture/cells.md), as the router's lookup names it;
-`loom call <op|/path> [key=text|key:=json …] [--data JSON] [--org] [--namespace] [--run-id ID]` reaches
+`loom call <op|/path> [key=text|key:=json …] [--data JSON] [--org] [--namespace] [--run-id ID] [--show-request-id]` reaches
 any operation or route with that session (`--run-id` labels an op call with a
-[run](../features/runs.md#what-is-listed)), and `loom token create|list|revoke`
+[run](../features/runs.md#what-is-listed); `--show-request-id` prints the call's request
+id on stderr as `request-id: <id>` and leaves stdout as it is), and `loom token create|list|revoke`
 makes, lists and revokes your own tokens for CI and agents. See
 [use Loom without the dashboard](../guides/without-the-dashboard.md).
 
@@ -286,9 +287,11 @@ python scripts/codegen/docs_reference.py
 | `loom knowledge source worker-preview` | Check a worker source's selection through your linked account; nothing is written (knowledge.source.worker_preview; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--name`, `--worker-id`, `--profile-digest`, `--connection-id`, `--mode`, `--interval-seconds`, `--team-access`, `--resource`, `--selection-file`, `--replaces`, `--save` |
 | `loom knowledge source worker-register` | Register the worker source a preview showed (knowledge.source.worker_register; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--name`, `--worker-id`, `--profile-digest`, `--connection-id`, `--mode`, `--interval-seconds`, `--team-access`, `--resource`, `--selection-file`, `--replaces`, `--preview-file` |
 | `loom knowledge source worker-resources` | List or search the resources of your own worker account; nothing is imported (knowledge.source.worker_resources; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--worker-id`, `--profile-digest`, `--connection-id`, `--query`, `--cursor`, `--json` |
+| `loom knowledge source worker-capabilities` | Show what the server behind your own worker account supports (knowledge.source.worker_capabilities; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--worker-id`, `--profile-digest`, `--connection-id`, `--json` |
 | `loom knowledge source worker-link` | Link your own enrolled worker account to a team worker source, to read it live (knowledge.source.worker_link; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--name`, `--connection-id` |
 | `loom knowledge source worker-unlink` | Unlink your own worker account from a worker source, or, as an administrator, a reader's (knowledge.source.worker_unlink; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--name`, `--reader` |
 | `loom knowledge source worker-disconnect` | Disconnect your own worker accounts on a profile; stored copies are kept (knowledge.source.worker_disconnect; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--worker-id`, `--profile-digest` |
+| `loom knowledge source worker-connect` | Print where to connect your own account, for each profile a person authorizes (knowledge.source.worker_accounts; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--limit`, `--after-json` |
 | `loom knowledge source live` | Read one selected resource of a worker source now, through your linked account; nothing is stored (knowledge.source.live; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--name`, `--resource`, `--json` |
 | `loom knowledge source search` | Search up to three connected sources now, beside the namespace's documents, and print each source's hits and what happened to it; nothing is stored (knowledge.search). | `<query>`, `--namespace`, `--org`, `--server-url`, `--token`, `--source`, `--top-k`, `--json` |
 | `loom knowledge vector-search` | A namespace's document vector search method, over a running server. |  |
@@ -421,7 +424,7 @@ python scripts/codegen/docs_reference.py
 | `loom curator` | Report what in a namespace needs a person, ask a model about chosen proposals, set its curator mode and name its reminders inbox (`loom curator --help`). |  |
 | `loom skill` | List and read the server's skills, check a skill folder, save one as a draft, publish, reject, archive or delete it, write a published skill to a folder, report which revisions were fetched, and fork… |  |
 | `loom copy-rule` | Preview a namespace's copy rule or run it to propose each new match, consent to its schedule, and list a namespace's rules (`loom copy-rule --help`). |  |
-| `loom proposals` | List a namespace's pending proposals, read one whole, and accept or reject by the hash of the text that was read (`loom proposals --help`). |  |
+| `loom proposals` | List a namespace's pending proposals, read one whole, accept or reject by the hash of the text that was read, and read or set the namespace's review rule (`loom proposals --help`). |  |
 | `loom history` | Read what a memory key or a namespace held at another time, or what a run was served, with what the answer covers (`loom history --help`). |  |
 | `loom corrections` | List a namespace's corrections, read one, cancel an open one, and accept or reject a change plan (`loom corrections --help`). |  |
 | `loom worklist` | Print what waits for a person's decision in a namespace, by kind, and one kind's rows (`loom worklist --help`). |  |

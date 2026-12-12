@@ -32,9 +32,10 @@ of T — 1.0 for a single constructor, 0.8 each for several. A `--full`
 conversion with source claims the `ctor_calls` feature when its constructor
 scan read every document of the index and it skipped none of its files. The
 server records it per namespace so the read side stops labelling a constructor's
-empty answer `ctor_edges_absent`. The type argument may sit on the line
-after the factory (`std::make_shared<\n    T>(...)`): the
-test then runs from the factory occurrence's end to the token.
+empty answer `ctor_edges_absent`. Every full C++ conversion carries the `full`
+feature, so one that makes no claim withdraws the recorded one. The type
+argument may sit on the line after the factory (`std::make_shared<\n    T>(...)`):
+the test then runs from the factory occurrence's end to the token.
 """
 
 from __future__ import annotations
@@ -785,6 +786,7 @@ _CTOR_FACTORY_SPAN_RE = re.compile(
 _FACTORY_SPAN_MAX_LINES = 8
 
 CTOR_CALLS_FEATURE = "ctor_calls"
+FULL_FEATURE = "full"  # a C++ index converted whole, with or without the claim
 CXX_SCHEME = "cxx"  # scip-clang's symbol scheme
 
 
@@ -1584,9 +1586,8 @@ class DeltaStream:
         # per-merge delta emits the edges for its files but cannot speak for
         # the namespace. Only scip-clang indexes carry the form; the other
         # tiers never compute factory edges, so they never claim them.
-        self._claims_ctor_calls = (
-            (changed is None or full) and self._run.src.available and self._run.is_cxx
-        )
+        self._full_cxx = (changed is None or full) and self._run.is_cxx
+        self._claims_ctor_calls = self._full_cxx and self._run.src.available
         self.head = {"commit": commit, "base": base}
         self.files = self._files(data, scip_pb2, changed)
 
@@ -1631,8 +1632,14 @@ class DeltaStream:
         }
         # a skipped document may hold a factory call, and a constructor scan that missed
         # a document, inside the window or not, may miss an overload: neither claims
-        if self._claims_ctor_calls and self._run.ctors_complete and not skipped:
-            out["features"] = [CTOR_CALLS_FEATURE]
+        claims = self._claims_ctor_calls and self._run.ctors_complete and not skipped
+        features = [CTOR_CALLS_FEATURE] if claims else []
+        if self._full_cxx:
+            # speaks for the namespace either way: without the claim, the server withdraws
+            # the one an earlier full run recorded
+            features.append(FULL_FEATURE)
+        if features:
+            out["features"] = features
         # 2 lists skipped files: a server that applies version 1 only refuses it instead of
         # applying it without their stale marks. Last, since a document that fails to
         # convert is known only once `files` is written.

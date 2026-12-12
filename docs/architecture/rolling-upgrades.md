@@ -267,11 +267,12 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     which N-1 would have closed: both stay current until the row that states the older one
     is superseded, expires or is deleted.
 14. **An erasure N-1 runs misses the tables N adds.** N-1's saga and its census do not
-    know `entity_triple_rows` and `entity_edge_rows`, so an erasure it runs during the
-    rollout leaves their rows in its scope and still records the saga `completed`. Once
-    N-1 stops serving, re-verify the erasures completed since the rollout began:
+    know `entity_triple_rows`, `entity_edge_rows` and `entity_type_rows`, so an erasure
+    it runs during the rollout leaves their rows in its scope and still records the saga
+    `completed`. Once N-1 stops serving, re-verify the erasures completed since the
+    rollout began:
     `loom erasure-re-verify --completed-since <rollout start> --resume` deletes, in each
-    one's scope, the rows of those two tables whose memory has no live row and no row
+    one's scope, the rows of those three tables whose memory has no live row and no row
     written since the saga's census (orphan row links). Of the saga's steps it runs two
     again: `read_receipts.delete`, bounded to the receipts that landed after the saga's
     census ([read receipts](read-receipts.md#erasure)), and `shared_versions.delete`,
@@ -2174,6 +2175,24 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `UNKNOWN_ARGUMENT` for the three names; the mixed-version gate does not check this
      rule.
 
+     The same holds for **the search a report with no target names** (`search` on
+     `knowledge.reports.submit` and `knowledge.reports.get`; migration
+     `192_knowledge_report_search.sql` adds the `search` column): an N-1 write of a
+     report that holds a search (a take, a link, added evidence) would store the next
+     version without it. So while any live replica, in every deployment sharing the
+     database, has a schema version below 192, or no heartbeat has been read, N answers
+     a submit that sends `search` with 503 and `retry_after_s` 30, before it reads the
+     read record; a submit with no `search` and a repeat of a filed report are not held
+     ([knowledge reports](knowledge-reports.md#rolling-upgrades)). N-1 has no field for
+     the search: it files the report without it and names `search` in `ignored_args`,
+     and a repeat that reaches N returns that report with no search, since a search is
+     stored only with the first filing. After a rollback N-1's `knowledge.reports.get`
+     serves a report without its search, and an N-1 write of that report stores the
+     version without the column, so the search is gone once N serves again.
+     `test_an_older_replica_blocks_a_search_reference` in
+     `tests/unit/test_knowledge_reports.py` checks the gate and that N-1 answers no
+     `UNKNOWN_ARGUMENT` for the name; the mixed-version gate does not check this rule.
+
 122. **Corrections** (`loom.corrections`, migration `150_corrections.sql`): N-1 has no
      op, no reader and no erasure step for the table. So while any live replica, in every
      deployment sharing the database, has a schema version below 150, or no heartbeat has
@@ -2220,7 +2239,12 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      many rows therefore sends one delete per parameter batch of rows, naming their
      values and the entities each row keeps; N-1's sends one per batch of links, which
      deletes the same links in more rewrites unless each row names many entities and
-     drops few links. N-1 and N issue the same reads by fact, and ClickHouse answers
+     drops few links. On ClickHouse 26.4 to 26.7 the projection a lightweight delete's
+     rewrite builds keeps the masked links; a build that deletes edge links with
+     `ALTER TABLE … DELETE` leaves none there, and a build that sends the lightweight
+     delete beside it leaves its own until their part is written again
+     ([rows that hold facts](memory-architecture.md#rows-that-hold-facts)). N-1 and N
+     issue the same reads by fact, and ClickHouse answers
      both from the projection where that reads fewer marks. A read that names its
      rows as well as the fact stays on the table's order, and so does
      a read with `apply_mutations_on_fly` while the table's mutation list holds a
@@ -2262,7 +2286,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
 126. **Row links for what a key link holds** (`loom.entity_triple_rows`,
      `loom.entity_edge_rows`; no migration): N runs the `graph_relink` worker, which
      N-1 does not have. A pass visits the namespaces that hold key links
-     (`loom.entity_triple_memories`, `loom.entity_edge_memories`) in order and writes,
+     (`loom.entity_triple_memories`, `loom.entity_edge_memories`) or row links in
+     order. It first gives each row link written without its row's sort key that key
+     (rule 199). It then writes,
      by inserts only, a row link for each fact a row's memory key names and no link of
      the row does: at the row's current value when the row holds the fact now, by the
      judgement both builds apply to a row with no link of its own, and at the empty
@@ -2288,7 +2314,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      first reads, for the links that take a row's text, the rows whose head was
      written since the sweep before it began. The gauge
      `loom.integrity.graph_facts_unlinked` is the number of facts the last pass
-     found unlinked, and reads 0 once a pass finds none. The worker's place is its
+     found unlinked plus the row links it keyed, and reads 0 once a pass finds
+     neither. The worker's place is its
      cursor on its `loom.worker_status` row, so the process that holds the worker
      lease next resumes it. After a rollback the links stay and N-1 reads them as
      above. `tests/integration/test_graph_relink.py` checks each kind of link, that a
@@ -3068,10 +3095,14 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      searched target and of each transaction that holds a direct ClickHouse write, and
      after any other direct write. N-1 raises none, so while N-1 serves, a write it
      cleared or wrote directly leaves no stamp. N's search reads the stamps of every
-     namespace it reads in its barrier's statement, and N keeps setting and reading the
-     KeeperMap write key, and keeps the re-reads that catch such a write, until N-1 no
-     longer serves: N+1 stops reading the key, and N+2 drops it under rule 8. A rollback
-     needs no step: N-1 ignores the table and reads its own key.
+     namespace it reads in its barrier's statement. Under the Postgres authority N keeps
+     setting and reading the KeeperMap write key and keeps the fresh-hit re-read, which
+     catch such a write, until N-1 no longer serves: N+1 stops setting and reading the
+     key and drops that re-read; it keeps the empty-pool retry, which also catches
+     replica lag past the window. A ClickHouse-only deployment raises no stamp and keeps
+     the key, its table (`loom.namespace_write_keys`), the fresh-hit re-read and the
+     empty-pool retry: they are a search's only read-your-writes check across replicas. A
+     rollback needs no step: N-1 ignores the stamp table and reads its own key.
      `tests/unit/test_write_stamps.py` checks when N raises it and
      `tests/unit/test_search_barrier.py` how a search reads it; the mixed-version gate
      does not check this rule.
@@ -3668,7 +3699,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      (`REPO_EXISTS`, `NAMESPACE_TAKEN`), which N-1 takes back, so during the rollout such
      an add succeeds on an N-1 replica and is refused on an N one. N-1 leaves the row
      soft-deleted, so a name taken back on an N-1 replica stays out of `namespace.browse`
-     and `namespace.list`, and a restricted one out of every sign-in's claim, and no pass
+     and `namespace.list`, and a restricted one out of every sign-in's claim but its
+     admins' (rule 209), and no pass
      of either build brings it back later. After the rollout or a rollback its admin
      registers it with `namespace.register` and `active: true`. A restricted name an N-1
      replica took back as standard then keeps a standard entry or source under its
@@ -3676,20 +3708,17 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      reads public rows only. `tests/unit/test_take_back_registers_again.py` checks N's
      side, and the mixed-version gate does not check this rule.
 
-195. **A walk over pairs reads row links** (`loom.entity_edge_rows`,
-     `loom.entity_edge_memories`, `loom.memory_versions`, `loom.memory`; no migration):
-     N's `facts.traverse` without `labeled` or `relations`, and its `facts.path` over
-     pairs, follow a pair only while a live row links it at the value the row holds now,
-     in a namespace the `graph_relink` worker's first sweep has gone past (rule 126).
-     N-1 follows every open pair, so the two builds can answer one walk differently
-     until N-1 stops serving. A pair an N-1 revision leaves linked at the replaced value
-     (rule 126) is not followed by N until the worker's next sweep links it at the
-     current value. N finds the rows of the links through the key links, which N-1
-     writes with every pair as N does, and the `by_key` projection of rule 180; a part
-     of `loom.memory_versions` that does not hold the projection yet is read through the
-     key's skip index, with the same answer. The change adds no column and no stored
-     shape; the graph write marks N records for memory writes are rows N-1 already
-     reads. N-1 records no mark for a memory write, so a walk N remembered can serve the
+195. **A walk over pairs reads row links** (`loom.entity_edge_rows`, `loom.memory`; no
+     migration): N's `facts.traverse` without `labeled` or `relations`, and its
+     `facts.path` over pairs, follow a pair only while a live row links it at the value
+     the row holds now, in a namespace a sweep of the `graph_relink` worker that keys
+     links has gone past (rules 126 and 199). N-1 follows every open pair, so the two
+     builds can answer one walk differently until N-1 stops serving. A pair an N-1
+     revision leaves linked at the replaced value (rule 126) is not followed by N until
+     the worker's next sweep links it at the current value. N finds the row of a link by
+     the sort key the link carries (rule 199). The graph write marks N records for
+     memory writes are rows N-1 already reads. N-1 records no mark for a memory write,
+     so a walk N remembered can serve the
      pairs of a row N-1 retired with no graph insert, or leave out the pairs of an
      expired row N-1 made live again, until the walk's lifetime ends
      (`LOOM_MEMORY_FACTS_TRAVERSE_TTL_S`). After a rollback N-1 follows every open pair
@@ -3730,6 +3759,311 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      serves. `tests/unit/test_definition_disputes.py` checks N's reading, and the
      mixed-version gate does not check this rule
      ([definitions that differ](../concepts/identities-and-namespaces.md#definitions-that-differ)).
+198. **An empty user or session is the default one** (no migration): N reads `user_id: ""`
+     or `session_id: ""` as `'-'` on every op that writes or addresses a memory by the
+     identity its request names: the ops built on the shared identity model (`memory.set`,
+     `memory.get`, `memory.list`, `memory.delete`, `memory.restore`, `memory.touch` and
+     `memory.history` among them), `memory.promote`, `memory.copy_to` for `from_user_id`
+     and `from_session_id`, the `procedure.*` ops, `observe.record`,
+     `observe.crystallize`, `memory.record.write`, `knowledge.reports.submit`,
+     `knowledge.corrections.open` and the target of each plan item of
+     `knowledge.corrections.close`. N-1 stores and addresses the empty string as sent on
+     each of them; `decision.record`, `memory.verify` and `memory.outcome` read it as
+     `'-'` on both builds. Until the rollout ends the two answer apart for a caller that
+     sends `""`: a write through N-1 is stored under the empty string and a write through
+     N under `'-'`, and each build looks under its own spelling. A row stored under the
+     empty string stays as it is, and
+     `SELECT org, namespace, agent, memory_key FROM loom.memory FINAL WHERE tombstoned_at IS NULL AND (user_id = '' OR session_id = '')`
+     lists the live ones. For a request that names its agent and sends `""`, those ops on
+     N do not address a row under an empty user. Under `agent: "*"`, the default
+     `from_agent` of `memory.copy_to`, the ops that look a key up across the namespace
+     (`memory.get`, `memory.bulk_get`, `memory.touch`, `memory.unpin` and
+     `memory.copy_to`) reach such a row on both builds: N reads the key under any user and
+     session, and N-1 does too except in `memory.bulk_get` and a `memory.touch` of several
+     keys, which read it under the empty user as sent. `procedure.fork` reads its source
+     under `agent: "*"` whatever its request names, and `procedure.locate` does under
+     `agent: "*"`, its default over HTTP (MCP fills the client's agent into a call that
+     names none, outside the assistant toolset), so both reach such a row on both builds.
+     Under an empty session alone `memory.get`, `memory.delete` and `memory.unpin` still
+     reach the row, since they look the key up under any agent and session of the same
+     user, and so do `procedure.locate`, `procedure.record_run`, `procedure.evolve` and
+     `procedure.revise`, which read their procedure through `memory.get`; an evolve or a
+     revision writes the row it read, which stays under the empty session, and the other
+     ops do not reach it. An observation stored under an empty user or session is not
+     marked ready by an `observe.crystallize` that sends `""`; the extraction worker
+     distills it only where a buffer threshold is set (`LOOM_OBSERVE_EXTRACT_BUFFER_CHARS`,
+     off by default), once its session holds `LOOM_OBSERVE_EXTRACT_BUFFER_MIN_OBSERVATIONS`
+     pending observations (8 by default) and their text reaches the threshold.
+     `memory.search`, `memory.update`, `memory.amend` and the ops addressed by id address
+     such a row on both builds, and `memory.changes` and `memory.clear` match a `user_id`
+     as sent on both, so an empty one there names the rows stored under the empty string. A
+     correction plan N-1 stored with `""` in a target keeps it. N serves the item with
+     `readers: user` and publishes it only when it is a `procedure` item whose row is
+     stored under an empty session alone. An `add` item, and an item that changes a
+     row stored under an empty user, make an accept through N store the plan `stale`
+     (`target_changed`, or `target_not_found` for a `procedure` item), since the item was
+     checked as one user's row and N would write it under `'-'`. N finds a row stored
+     under an empty session alone. A `revise` item of it is not published either: its
+     write, which looks under `'-'`, fails and is recorded `refused`
+     (`PRECONDITION_FAILED`). A `procedure` item is published: its revision writes the row
+     it read, which stays under the empty session.
+     The same `close` sent again through N answers 409 `state` where its request sent the
+     `""`, in an `add` or a `procedure` target; a plan whose every `""` came from a row a
+     `revise` names is answered as stored. The next attempt is checked under `'-'`, so a
+     `revise` of a row stored under the empty string is refused at its `close`
+     (`PRECONDITION_FAILED`).
+     After a rollback N-1 addresses the empty string again, and a row N stored for such a
+     request is read by a request that leaves the field out.
+     `tests/unit/test_update_identity_sentinels.py`, `tests/unit/test_correction_plan.py`
+     and `tests/unit/test_procedure_found_identity.py` check N's side,
+     `tests/integration/test_identity_sentinels.py` checks the rows stored under the empty
+     string, and the mixed-version gate does not check this rule.
+199. **A row link names its row's key** (migration `191_graph_link_row_key.sql`, the
+     columns `agent`, `session_id` and `memory_key` of `loom.entity_edge_rows` and
+     `loom.entity_triple_rows`, default ''). N writes the sort key of a link's memory
+     row on every link. Its walk over pairs (rule 195) reads the links of the pairs it
+     reached through the `by_fact` projection (rule 124), then the rows those links name
+     from `loom.memory` by that key. The columns are added as metadata: no part is
+     rewritten, and the projection, which selects every column, serves them from the
+     parts written before the migration and after it. No migration materializes a
+     column or a projection on these tables, which would leave the projection of the
+     older parts without the columns. N-1 names its columns on each insert and leaves
+     the three out, so a link it writes, like a link stored before the migration, reads
+     with an empty key. A link with an empty key names no row and supports no pair. The
+     first two legs of the `graph_relink` worker read each link table a slice of 20,000
+     stored links at a time and write each link whose newest copy has no key again with
+     its row's key. Both tables are ReplacingMergeTree with no version column and the
+     key is outside their sort key, so the keyed copy replaces the stored one at a
+     merge. A link whose row is gone or is stored under another user, and a pair link
+     of a `high` row to a pair the row does not name, is left without a key, and the
+     worker logs how many a pass left. The worker's cursor carries an eighth element,
+     the sweeps finished since sweeps key links. N-1 runs the worker too: it resumes
+     from the first seven elements of N's cursor and stores a cursor without the
+     eighth, which N reads as the start of a sweep that has keyed nothing, so N sweeps
+     every namespace for its keys once it holds the worker lease. A namespace reads by
+     rule 195 once such a sweep has gone past it; until then N follows every open pair
+     there, also where rule 195 applied before the upgrade. An N-1 whose own sweep had
+     passed the namespace keeps testing support by its own reads, so the two builds can
+     answer one walk differently until N's sweep passes it. N reads the furthest of the
+     worker's eight newest status rows, so a row a cancelled pass wrote late moves no
+     namespace back. A link N-1 writes again while both builds serve is stored without a
+     key beside the keyed copy: the link supports its pair while a stored copy carries
+     the key, and supports nothing from the merge that keeps the copy without one until
+     the worker's next sweep keys it. A sweep begins `LOOM_GRAPH_RELINK_INTERVAL_S`
+     seconds (default 3600) after the one before it ended; set it to 60 while both
+     builds serve. After a rollback N-1 names no key column in a read or an insert: the
+     columns stay, the links keep their keys, and N-1 opens its gate from the first
+     seven elements of the cursor and tests support by its own reads.
+     `tests/integration/test_graph_link_projection.py` checks that the key is read
+     through the projection from a part written before the migration, with the key and
+     without it, also after a merge and after a delete;
+     `tests/integration/test_graph_relink.py` checks what the worker keys and leaves;
+     the mixed-version gate checks that a link either build writes is in the projection
+     with an empty key or its row's key.
+
+200. **An object value's strings are served as written** (no migration; the two date
+     inference settings of the ClickHouse client and the read of an object from its
+     stored text): nothing is gated. N-1 sends its statements with ClickHouse's date
+     inference on, so the `value_json` column of a row it writes holds a string that
+     reads as a date or a time as a `Date` or a `DateTime`, and N-1 serves an object
+     from that column: `2024-1-1` as `2024-01-01`, `2025-02-30` as `2025-03-02`. N
+     stores such a string as a string and serves an object from the row's stored text,
+     so N serves as written a row whose text holds the value as written, whichever build
+     stored it, and N-1 serves as written a row whose value N stored. A version written
+     without a new value (a lock, a verification, a touch, a delete, a restore) copies
+     the column's rendering into its column. Into its text N copies the row's text byte
+     for byte, and N-1 copies the value it serves: the object as ClickHouse renders it,
+     compact, with its keys in order, a whole float as an integer and no null member.
+     One that N writes over a row N-1 stored keeps the text, so N serves the row as
+     written, and N-1 and the reads of the column keep ClickHouse's spelling for it until
+     `memory.set` stores its value again. One that N-1 writes parses the column with the
+     inference on again, so N-1 serves the row in ClickHouse's spelling from then on,
+     also a row whose value N stored; over a row whose column holds such a string as a
+     date it writes that spelling into the text as well. The text the writer stored is
+     then only in the `loom.memory_versions` row of the write: N-1 writes its rendering
+     into every version it carries until it is replaced, no pass rewrites such a row, and
+     N serves it from the text N-1 wrote, in ClickHouse's spelling where that text holds
+     it, until `memory.set` stores its value again.
+     For a row N-1
+     stored that holds such a string in another spelling than ClickHouse renders, and
+     whose text holds it as written, the two builds serve different values and a
+     different `content_sha256`: a hash read from one build fails `if_match_sha256` on a
+     replica of the other with a 409 that names the hash that replica compares, and the
+     call sent again with that hash passes there. Both builds serve alike a row with no
+     such string. The SQL views `sql_v1_memories` and `sql_v1_memory_history`, the
+     `value_json` field of `namespace.snapshot` and a read of a row whose text is no
+     object (an import keeps an object beside a string value) read the column under
+     either build: they render such a string of a row N-1 stored in ClickHouse's
+     spelling. Such a row holds no embedding row under either build, since the embeddings
+     insert admits a row only when the hash it stored is the hash of the object in its
+     column: `memory.search` and `context.pack` return it once a `memory.set` of its key
+     on N stores it again. A rollback changes no data: N-1 serves as written the rows
+     whose value N stored and renders its own as before.
+     `tests/integration/test_structured_value_strings.py` checks N's reading,
+     `tests/integration/test_carried_version_stored_text.py` the text a version of N
+     carries, and the mixed-version gate does not check this rule
+     ([the `loom.memory` row](../concepts/memory.md#the-loommemory-row)).
+
+201. **A full C++ delta's `full` feature** (written by
+     `scripts/scip_harness/scip_to_delta.py` on a C++ conversion with `--full` or without
+     `--changed-files`; no migration): N's apply sets `scip_ctor_calls` to `0` for a
+     `clang`-tier delta that carries `full` without `ctor_calls`, which withdraws the
+     claim an earlier full run recorded, and records `1` from a `clang`-tier delta only
+     (N-1 records it from a delta of any tier). N-1's apply reads `ctor_calls` only, so a
+     full run it applies leaves a recorded claim as it is, as before; a claim that should
+     go stays until N applies the next full run. Both builds count only `1` as a claim, so
+     N-1 reads N's `0` as no claim. N reads the claim's row again before an answer relies
+     on a claim its probe cached, so its next answer reads a withdrawal; an N-1 replica
+     keeps a claim it cached for up to an hour. A delta written by N-1's converter carries
+     no `full`, and N leaves the claim as it is. `tests/unit/test_code_ctor_call_edges.py`
+     checks N's side, and the mixed-version gate does not check this rule.
+
+202. **A required suite holds new text under a document address** (no migration): N
+     reads the required regression suites of the namespace before it stores a document
+     row, on every route that stores one, and refuses new text under a covered address
+     with 409 `CHECKS_REQUIRED` until the suite holds satisfied checks for its hash; N
+     also publishes a required suite that selects documents. The change adds no column
+     and no stored shape. Where N-1 holds the document columns of rule 192, it answers
+     422 to a publish of a required suite that selects documents and, for such a suite
+     N published, writes a covered document unchecked while N refuses the same write,
+     so the requirement is whole once every replica runs N.
+     Where the document selection and this rule reach a deployment in one release, the
+     selection's fleet gate keeps every document selection unpublished while an N-1
+     replica serves, and no such window exists. A source worker of the earlier build
+     treats `CHECKS_REQUIRED` on a put as a failure of its turn and ends the turn with
+     `internal` at the first held document: upgrade the source workers before a publish
+     requires a suite over a source's documents. A sync turn of N-1 carries the
+     `checks_held` record of a source's sync state forward without reading it, and
+     writes a held file unchecked when its listing names it; N's next full listing
+     finds that file stored at its revision and drops its record. After a rollback N-1
+     writes covered documents unchecked and the stored requirement applies again once
+     N serves. `tests/unit/test_document_suite_gate.py` checks N's side, and the
+     mixed-version gate does not check this rule
+     ([regression suites](regression-suites.md#rolling-upgrades)).
+
+203. **An erasure N-1 runs misses `loom.memory_instruction_refs`** (migration
+     `193_memory_instruction_refs.sql`): N-1 never reads or writes the table, answers
+     `memory.instructions_sync` with the unknown-op error, and serves `memory.get` without
+     `instruction_refs`. N-1's saga and census do not know the table, so a namespace or
+     user erasure N-1 runs leaves the refs N wrote in its scope (their `memory_key` and
+     `user_id`) and still records `completed`. A saga N-1 left `in_progress` runs the
+     table's rows in `code_links.delete` when N resumes it; one N-1 completed is not run
+     again, and `loom erasure-re-verify` does not reach this table. File the erasure again
+     once N serves alone; it finds only these rows. No gate holds the rollout
+     ([instruction-file refs](memory-architecture.md#instruction-file-refs)).
+
+204. **Session writers and the recording switch's change time** (migration
+     `194_session_writers.sql`): nothing is gated. N-1 stores `writer = ''` on the
+     conversation, embedding and evidence rows it writes. Session reach serves such a row
+     only where every session is read, an own namespace or one that records, so in a shared
+     namespace with recording off a turn N-1 wrote is nobody's
+     ([session reach](security.md#session-reach)). A deferred extraction N queued and N-1
+     replays stores `''` too; one N-1 queued and N replays stamps the token that queued it.
+     N-1's `namespace.register` names its columns, so each settings save it serves writes
+     `conversation_logging_set_at = 0`, and its `conversation.set_logging` keeps the stored
+     value. A turn-off N-1 served, like every turn-off made before the migration, can
+     therefore leave the change time at 0. `namespace.get`'s `logging_never_set` also reads
+     `loom.audit_log`: it is true only when no `conversation.set_logging` row and no
+     `namespace.register` row that sent `conversation_logging_enabled` as true or false
+     exists for the namespace. Every build audits both ops, so a turn-off N-1 served counts
+     as set. A failed audit read answers false. A rollback changes no data: N-1 reads
+     neither column.
+
+205. **`said_by`, `stage` and `stage_undecided` derived per read** (no migration): N
+     derives a memory's speaker and stage from its tags, type, pin and attestation on each
+     read and stores them in no row, blob or parked page. N-1 serves neither field and
+     no `kept_tags` on `memory.get`, and its `memory.list` entries carry neither field;
+     `said_by` and `stage` ride every projected list entry of N unnamed, as `sensitivity`
+     does, so a reader that never names them in `fields` gets no 422 from N-1. A
+     `memory.list` with `undecided_only` sent to N-1 names the field in `ignored_args` and
+     lists every row. A past-time `memory.list` cursor binds `undecided_only` into its
+     filter digest only when the request sets it, so a cursor of a request without it
+     reads back on either build, and a cursor of one with it only on the build that issued
+     it: N-1 ignores the field, so the builds digest the request apart and the other
+     answers the cursor with a 422.
+     The use guidance reason `stage_undecided` is derived per read; a client built from a
+     closed enum of reasons reads it once regenerated, and an older Rust client fails to
+     parse a hit that carries it. The startup primer, the memory stack, the profile, a
+     symbol's lessons and code.ask leave undecided rows out on N and keep them on N-1,
+     which is today's behaviour. N's profile sources leave them out too, so the digest of
+     an affected user's sources differs between the builds: while both builds' workers
+     run, each rebuilds a profile the other built, at most once per cooldown per affected
+     user, and the churn ends with the rollout. A line N-1 prints keeps the hedge on a
+     decided row and no label on an undecided one. A rollback changes no data
+     ([stage and speaker](../features/memory/extraction.md#stage-and-speaker)).
+
+206. **Entity types** (`loom.entity_type_rows`, migration `195_entity_type_rows.sql`): N
+     types an entity only in a namespace whose ontology accepts entity types, and N-1
+     neither writes nor reads these rows. N's reads count a type row only while its
+     memory row holds the value that gave it (live, not deleted, not expired, not
+     `high`), so a delete, a revision, a retirement, an expiry or a `high` relabel that
+     N-1 writes stops the row's vote at once; rule 14 covers an erasure N-1 runs.
+     A rollback to N-1 after types exist leaves them in place, and an erasure N-1
+     completes then leaves the type rows in its scope, which hold entity names from the
+     erased memories: once N serves again, run
+     `loom erasure-re-verify --completed-since <rollback start> --resume`.
+     `tests/unit/test_entity_type_rows_sql.py` checks the read, and the mixed-version
+     gate does not check this rule.
+
+207. **A redaction clears the rejection reason** (no migration): N's `memory.redact`
+     sets `rejection_reason` to empty on every version row it scrubs, in `loom.memory`
+     and `loom.memory_versions` and, under the Postgres memory authority, in the heads
+     and the revision journal. N-1 scrubs the same rows and leaves the reason, which can
+     quote the redacted value. So a redaction an N-1 replica serves during the rollout,
+     and every redaction made before the upgrade, keeps the stored reason until the
+     redaction is made again on N: a repeat of `memory.redact` on the same
+     `(memory_id, version)` scrubs the named version again, and each later copy or
+     profile version it reaches that is redacted and still stores a reason; that version
+     takes the repeat's time and reason. `memory.history` returns no reason for a
+     redacted version on either build. N-1 needs nothing for a reason N cleared: empty
+     is the column's default. After a rollback N-1 leaves the reasons of the redactions
+     it serves. `tests/integration/test_redact_clears_rejection_reason.py` checks the
+     scrub and the repeat, and the mixed-version gate does not check this rule
+     ([scrubbing history](../features/memory/history-and-provenance.md#scrubbing-history-memoryredact)).
+
+208. **The PRs and issues a memory names** (migration `196_memory_event_refs.sql`, the
+     table `loom.memory_event_refs`): nothing is gated. N's link worker writes the
+     refs of every memory it links, and reads the refs table only to keep them current;
+     no read path serves them. N-1 does not know the table. Its link passes consume
+     writes from the shared queue and make no refs, so N's event backfill reads every
+     memory that may name code once, and an hour after that scan finishes reads the
+     queue again once, from just before the scan started to an hour past its end
+     (`server/memory/app/event_refs.py`). A rollout that lasts more than an hour past
+     the scan's end leaves the writes N-1 consumed after it without refs until the
+     memory is written again. N-1 ignores the link worker's two new cursors,
+     `event_backfill` and `event_sweep`. N-1's erasure saga and its census do not know
+     the table either, so an erasure it runs during the rollout leaves the refs of the
+     memories in its scope and records the saga `completed`, as in rule 14. Once N-1
+     stops serving, run
+     `loom erasure-re-verify --completed-since <rollout start> --resume`: it deletes, in
+     each saga's scope, the refs whose memory has no live row and no row written since
+     the census, as it does the orphan row links. A later build that changes the cue
+     rules raises `CUE_VERSION`: N leaves the refs and the backfill cursor that build
+     wrote alone, and a read never marks by a cue class it does not know. After a
+     rollback the table stays and nothing reads or writes it; an erasure N-1 runs leaves
+     its refs again, so run the re-verify from the rollback's start after the next
+     upgrade. `tests/integration/test_erasure_re_verify_completed_ch.py` checks the
+     re-verify, `tests/unit/test_event_refs_leg.py` the backfill's restart and catch-up,
+     and the mixed-version gate does not check this rule.
+
+209. **A soft-deleted namespace reaches only a call that names it** (no migration): N's
+     sign-in (a password, OIDC, the OAuth authorize form or the device grant) also names a
+     soft-deleted restricted namespace where the person holds a live direct `admin` grant,
+     which N-1 never names. Both builds honour the claim, and the restricted gate both run
+     still asks for the grant on every call. N's `all_mine` fan-out, its
+     `tracker.duplicate_check` sweep, the namespace a call that names none lands in,
+     `memory.instructions_sync` without namespaces and `namespace.list_mine` skip every soft-deleted namespace, standard or restricted, where
+     N-1 reads or lists the ones a claim names. So during the rollout an N-1 replica still
+     reads a soft-deleted namespace the caller's claim or grants reach in those places, a
+     restricted one an N sign-in names included, and its `namespace.list_mine` offers that
+     one to the dashboard; once every replica runs N, none of this happens. An N dashboard
+     lands only on a claim `namespace.list_mine` lists, so served by N-1 it may open on
+     such a namespace. After a rollback N-1 serves those reads again, and a token N minted
+     keeps the name until it expires, as a token minted before the delete does. A delete
+     or a claim release reaches N's reads at once in the server process that served it
+     and within 30 seconds in every other process (`namespace_kinds._TTL_S`), as a
+     namespace brought back does. `tests/integration/test_soft_deleted_reach.py` checks N's side, and the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

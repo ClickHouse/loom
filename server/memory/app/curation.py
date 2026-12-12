@@ -436,6 +436,9 @@ def _history_row(r: HistoryVersion, guard: HistoryGuard) -> _MemoryHistoryRow:
     withheld = guard.withholds(r)
     valid_from, valid_basis = world_start(r)
     written_at = _version_time(r.version)
+    # The reason is a reviewer's own text and can quote the value: it is served only with
+    # the text. A redaction clears it; a build one release behind redacts and leaves it.
+    text_served = not withheld and r.redacted_at is None
     return _MemoryHistoryRow(
         memory_id=r.memory_id,
         version=r.version,
@@ -455,6 +458,9 @@ def _history_row(r: HistoryVersion, guard: HistoryGuard) -> _MemoryHistoryRow:
         agent=r.agent,
         written_at=written_at,
         status=r.status,
+        rejection_reason=(r.rejection_reason or None)
+        if r.status == "rejected" and text_served
+        else None,
         conflict_with=list(r.conflict_with),
         tags=list(r.tags),
         verified_at=r.verified_at,

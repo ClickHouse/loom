@@ -17,6 +17,7 @@ from server.core.repo_base import _default_client
 from server.core.vectors.search_settings import vector_search_settings
 from server.identity.domain.read_scope import ReadFilters, scope_where
 from server.knowledge.domain.conversations import ConversationRole
+from server.knowledge.domain.session_reach import Reach, reach_sql
 from server.memory.domain.sensitivity import HELD_MARGIN, without_high
 
 
@@ -38,6 +39,8 @@ class ConversationVectorQuery:
     top_k: int
     # The request's read scope; its predicates ride every statement.
     scope: ReadFilters
+    # The caller's session reach: whose turns it reads, and the retention window.
+    reach: Reach
     thread_id: str | None = None
     role: str | None = None
     run_id: str | None = None
@@ -70,13 +73,6 @@ async def vector_search(
     from server.settings import settings
 
     ch = ch or _default_client()
-    where = [
-        "org = {org:String}",
-        "namespace = {ns:String}",
-        "embedding_model = {model:String}",
-        "embedding_dim > 0",
-        "tombstoned_at IS NULL",
-    ]
     params: dict[str, Any] = {
         "org": q.org,
         "ns": q.namespace,
@@ -86,6 +82,15 @@ async def vector_search(
         "lim": int(q.top_k) + HELD_MARGIN,
         "maxd": float(q.max_distance),
     }
+    where = [
+        "org = {org:String}",
+        "namespace = {ns:String}",
+        "embedding_model = {model:String}",
+        "embedding_dim > 0",
+        "tombstoned_at IS NULL",
+        # Inside the top-k statement, so a teammate's turns never take the page's places.
+        reach_sql(q.reach, params, time_column="ts"),
+    ]
     # Relevance gate: drop rows beyond max_distance so a short query doesn't
     # return every thread in the namespace ranked by distance.
     where.append("cosineDistance(embedding, {q:Array(Float32)}) <= {maxd:Float64}")

@@ -62,6 +62,7 @@ Batched ingestion: many documents in one CH round-trip.
 | --- | --- | --- |
 | `written` | `list[_KnowledgeBulkEntryResult]` | One result per entry written, in input order: its `source_uri`, new `doc_id` and chunk count. |
 | `unchanged` | `list[str]` | With `replace`: the `source_uri` of each entry skipped because its live document already matches it, in input order. |
+| `skipped_checks_required` | `list[DocumentChecksHeld]` | The entries not written because a required regression suite holds their text, in input order; the other entries are written. |
 | `embedding_model` | `str` | Embedding model that produced the chunk vectors. |
 | `embedding_dim` | `int` | Dimension of the chunk vectors. |
 
@@ -820,6 +821,7 @@ Report that a memory claim or a document passage is incorrect or outdated, or th
 | `suggested_correction` | `str` | `''` |  |
 | `evidence` | `list[str]` | *(computed)* | References only, never copied text: gap:<id>, reflection:<id>, run:<id> or schema_check:<result id>. |
 | `related` | `list[str]` | *(computed)* | Other report ids about the same problem. |
+| `search` | `KnowledgeReportSearch \| None` | `None` | For a report with no target: the search that found nothing usable, as you report it. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1526,6 +1528,32 @@ Assign a document source to a worker subject, or change that assignment: the sub
 | `source_id` | `str` | The registration's id: the same across changes, new after a remove. |
 | `created` | `bool` | Whether this call made the source. |
 | `changed` | `bool` | Whether this call wrote a row; false when the assignment was already as sent. |
+
+## `knowledge.source.worker_capabilities`
+
+Read what the server behind the caller's own worker account supports; nothing is stored.
+
+`POST /v1/knowledge.source.worker_capabilities` · MCP `loom_knowledge_source_worker_capabilities` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | Organization that owns the collection. |
+| `namespace` | `str` | required | Collection the account is linked in. |
+| `worker_id` | `UUID` | required | Worker of the approved profile. |
+| `profile_digest` | `str` | required | Digest of the approved profile. |
+| `connection_id` | `UUID` | required | Opaque ID of the caller's own worker account, as the accounts list names it. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `status` | `Literal['ok', 'denied', 'reconnect', 'unsupported', 'overloaded', 'timeout', 'unavailable']` | `ok` carries the eight words, each none otherwise; `denied`: the caller is not a member of the collection in a session that declared protection, or the connection is not the caller's own active account on that profile; `reconnect`: the… |
+| `listing` | `Literal['supported', 'unsupported', 'unknown'] \| None` | `supported` when the server advertises resources and the profile reads them by the protocol's own call, which is when `knowledge.source.worker_resources` lists; `unsupported` otherwise. |
+| `search` | `Literal['supported', 'unsupported', 'unknown'] \| None` | `supported` when the profile maps a search tool and the server lists that tool with the schemas the profile was approved with; `unsupported` otherwise. |
+| `revisions` | `Literal['supported', 'unsupported', 'unknown'] \| None` | `supported` when the profile's read mapping names a revision field; `unsupported` otherwise, and Loom then tells a change by comparing content hashes. |
+| `removal_evidence` | `Literal['supported', 'unsupported', 'unknown'] \| None` | Always `unsupported`: the protocol gives no proof that a resource is gone, so a stored copy is retired only when the server itself denies the read. |
+| `subscriptions` | `Literal['supported', 'unsupported', 'unknown'] \| None` | `supported` when the server advertises resource subscriptions and the profile reads resources by the protocol's own call; `unsupported` otherwise. |
+| `list_changes` | `Literal['supported', 'unsupported', 'unknown'] \| None` | `supported` when the server advertises that it announces a changed resource list and the profile reads resources by the protocol's own call; `unsupported` otherwise. |
+| `complete_enumeration` | `Literal['supported', 'unsupported', 'unknown'] \| None` | `unknown` when `listing` is `supported`, since nothing in a listing promises to be everything; `unsupported` when it is not; never `supported`. |
+| `document_permissions` | `Literal['supported', 'unsupported', 'unknown'] \| None` | Always `unsupported`: Loom cannot read who may see a document on the server, which is why a copy stays with its owner. |
 
 ## `knowledge.source.worker_disconnect`
 

@@ -1239,6 +1239,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Use stored document search for indexed copies. Send it alone, not in a "
         "JSON-RPC batch."
     ),
+    "knowledge.source.worker_capabilities": (
+        "Say what the server behind your own account on an approved source worker "
+        "supports, in a protected session: listing, search, revisions, change notices, and "
+        "what no such server gives (a complete listing, removal evidence, per-document "
+        "permissions). Reads what the server advertises; runs no tool and stores nothing."
+    ),
     "knowledge.source.worker_resources": (
         "List or search the resources of your own account on an approved source worker, in "
         "a protected session: ids and titles only. Nothing is imported or stored; a worker "
@@ -1444,7 +1450,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "in `conflict_with` records that two definitions of one name both "
         "apply, on their content hashes (`approved_sha256`, "
         "`peer_approved_sha256`) and a `reason`, and changes no memory; "
-        "`confirm` records the same way that the two disagree."
+        "`confirm` records the same way that the two disagree. Where the namespace "
+        "requires independent review, a person settles a conflict between shared rows."
     ),
     "conflicts.allowlist_list": (
         "List (memory_key, memory_key) pairs marked as known-non-"
@@ -2092,7 +2099,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Save a new revision of the namespace's guide after you change one of its "
         "conventions: the whole text, a `note`, and `expected_revision` = the revision "
         "you read. `conflict: true` returns the current guide to merge into and resend. "
-        "Audited by revision and hash, not text."
+        "Audited by revision and hash, not text. Where the namespace requires "
+        "independent review, a person saves the guide: a service account's save is "
+        "refused."
     ),
     "namespace.guide_history": (
         "The guide's revisions, newest first, with summary, note, writer and length."
@@ -2110,12 +2119,13 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "its documents, read-only: extraction rules for the shapes the audit found, "
         "categories for much-used tags, a guide naming the key layout, the chunk size and "
         "stride (a sample of the documents cut again at the current and proposed values, "
-        "in `chunking` and each draft's `preview`) and an extractor route per format that "
-        "failed or lost structure. Each proposal has its real target, current and "
-        "proposed value, supporting rows (key, version, content_sha256) and a count of the "
-        "rows it must keep working for, the agents it affects and the write that would "
-        "apply it with its guard. Nothing is applied; show a proposal to the person to "
-        "approve, never apply it yourself."
+        "in `chunking` and each draft's `preview`), an extractor route per format that "
+        "failed or lost structure, relation verbs for the ontology and, with "
+        "`draft_entity_types` (one model call, admin only), entity types. Each proposal "
+        "has its real target, current and proposed value, supporting rows (key, version, "
+        "content_sha256) and a count of the rows it must keep working for, the agents it "
+        "affects and the write that would apply it with its guard. Nothing is applied; "
+        "show a proposal to the person to approve, never apply it yourself."
     ),
     "namespace.tune_apply": (
         "Apply drafts of the guide and the categories from namespace.tune that a person "
@@ -2158,7 +2168,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "order: conflicts, disputed definitions, facts whose cited document changed or is "
         "gone, open problem reports (listed to an admin), rows whose verification went "
         "stale, reviews that need a person, proposals, the curator's drafted answers (to "
-        "an admin), then skill drafts. A kind gives its total, why its "
+        "an admin), skill drafts, then corrections that stopped or whose plan waits (a "
+        "writer's own; all to an admin). A kind gives its total, why its "
         "rows wait, and the op and role that settle them (`settle_op`, `settle_role`). "
         "`kinds` names the kinds to list (omitted: "
         "all; `[]`: totals only). `items` are memory rows, each kind's most served key "
@@ -2166,8 +2177,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "value; for changed evidence an item's `state` says whether the cited document "
         "changed (`source_changed`) or is gone (`source_gone`); `entries` are waiting "
         "things that are not memory rows: a review names the item under stewardship and its "
-        "state, a report its id (`ref`), kind and state. "
-        "`not_listed` names a kind that was not read, "
+        "state, a report its id (`ref`), kind and state, a correction its id (`ref`) and "
+        "state. `not_listed` names a kind that was not read, "
         "by role or by a failed read, with no total. `served_recorded: false`: the namespace "
         "recorded no served read, so the order is by last write. "
         "An item names its steward and who should act, and the runs its key was served to: "
@@ -2181,7 +2192,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`codes` lists each `<source>.<code>` key once with its meaning. A day holds its "
         "`counts` above zero, the keys that `rose` against the previous stored day, those "
         "whose `rule_changed`, and those `not_run`. A day with no stored row is absent, "
-        "never zero. `not_shown` names worklist kinds above the caller's role. "
+        "never zero. `not_shown` names worklist kinds whose count the caller is not shown. "
         "`scheduled: false`: no count is stored from now on."
     ),
     "namespace.summary": (
@@ -2586,7 +2597,8 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "order: conflicts, disputed definitions, facts whose cited document changed or is "
         "gone, open problem reports (listed to an admin), rows whose verification went "
         "stale, reviews that need a person, proposals, the curator's drafted answers (to "
-        "an admin), then skill drafts. A call lists one kind at most: "
+        "an admin), skill drafts, then corrections that stopped or whose plan waits (a "
+        "writer's own; all to an admin). A call lists one kind at most: "
         "with no `kinds` it returns each "
         "kind's `total`, why it waits and the role that settles it (`settle_role`), and no "
         "rows; `kinds` set to one kind's name adds at most five of its rows. A kind is "
@@ -2596,7 +2608,7 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "whether the cited document changed or is gone. "
         "`entries` are waiting things that are not memory rows: a review names the "
         "item under stewardship and its state, a report its id "
-        "(`ref`), kind and state. `not_listed` names "
+        "(`ref`), kind and state, a correction its id (`ref`) and state. `not_listed` names "
         "a kind that was not read, by role or by a failed read; it has no total. "
         "`served_recorded: false`: the namespace recorded no served read, so the order is "
         "by last write; it does not say that nothing was read. "

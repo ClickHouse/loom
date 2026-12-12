@@ -147,6 +147,34 @@ One row is one version of one memory.
 | Provenance | `actor`, `source_class`, `content_sha256`, `verified_by`, `verified_sha256`     | Who wrote it, how Loom learned it, whether anyone attested it |
 | Guards     | `lock_mode`, `lock_until`, `sensitivity`, `on_expire`                           | Which writes it refuses and how it is read                    |
 
+A value that is a JSON object is served with every string it holds as written. A string
+that reads as a date or a time (`2024-1-1`, `2025-02-30`, a date with spaces around it)
+is stored and served as that string: no op answers it in another spelling, and
+`memory.aggregate` groups and filters a string field by its text. Such a string leaves
+the hash `memory.get` serves, which `if_match_sha256` takes, equal to the one the write
+answered.
+
+An op reads the object from the row's text. Three reads take it from the row's JSON column
+instead: the [SQL views](../reference/sql-surface.md#sql_v1_memories), the `value_json`
+field of `namespace.snapshot`, and an op's read of a row whose text is no object (an
+import that keeps an object beside a string value). The column of a row stored with
+ClickHouse's date inference on holds such a string as a date or a time, and a version
+written without a new value (a lock, a verification, a delete) copies the column's
+rendering, so those reads render it in ClickHouse's spelling (`2024-01-01`, `2025-03-02`)
+until `memory.set` stores the key's value again; until then a row whose string that
+spelling changes holds no embedding row, and `memory.search` and `context.pack` do not
+return it. A build that stores rows with the inference on serves an object from the
+column, and a version it writes without a new value copies that rendering into the row's
+text: such a row holds ClickHouse's spelling in its text as well, and every read serves it
+in that spelling until `memory.set` stores its value again. Loom parses a value it stores
+with the inference off ([rolling upgrades](../architecture/rolling-upgrades.md)).
+
+A version written without a new value (a lock or an unlock, a verification, a touch, a
+delete, a restore) carries the row's text byte for byte: the spacing and key order its
+writer stored, a whole float as `1.0`, a null member. A row whose text was written by a
+build that copies the served value holds the object as ClickHouse renders it, and keeps
+that text until `memory.set` stores the key's value again.
+
 The full column list is in the [schema reference](../reference/schema.md). A searchable
 memory also has a row in `loom.memory_embeddings`: vectors for the value and the key,
 lowercased, stemmed and lemmatised copies of the excerpt for lexical matching, and the

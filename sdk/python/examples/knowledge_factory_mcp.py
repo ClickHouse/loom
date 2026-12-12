@@ -18,9 +18,11 @@ everything else from the run it is given.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
-from loom import LoomError
+from loom import LoomError, RateLimited
+from loom.transport import Transport
 
 # Relative to `knowledge_factory_fixture/`: what a run with `--transport mcp` adds to the
 # default loop's expected result.
@@ -66,6 +68,26 @@ REVIEWER, READER = "reviewer", "reporter"
 SEARCH: dict[str, Any] = {"namespace_scope": "this", "recipe": "fast", "bodies": "unit"}
 NOT_RECORDED = "not_recorded"
 ONE_REVISION = "one_revision_on_both_transports"
+# The rate limiter refuses a call before it runs. Over HTTP the SDK waits the time a 429
+# names and sends the call again, for at most this many seconds of waits a call. A
+# refusal that arrives as a tool result gets the same wait and the same bound here.
+RATE_LIMITED = RateLimited.code
+RATE_WAITS_S = Transport.DEFAULT_RATELIMIT_MAX_WAIT_S
+
+
+def rate_wait(answer: Any, waited: float) -> float:
+    """The seconds to wait before the tool call that ended as `answer` is sent again,
+    `waited` seconds of waits into it: the wait the refusal names, or the SDK's wait
+    for a 429 that names none when the refusal names none or a shorter one. 0 for an
+    answer that is not the rate limiter's refusal, and once the waits are spent: the
+    refusal is then the call's answer."""
+    left = RATE_WAITS_S - waited
+    if not (answer.refused and answer.code == RATE_LIMITED) or left <= 0:
+        return 0.0
+    least = RateLimited.retry_after_s
+    named = answer.detail.get("retry_after_s")
+    number = isinstance(named, (int, float)) and not isinstance(named, bool)
+    return min(float(named) if number and named > least else least, left)
 
 
 def status_in(value: Any, low: int, high: int) -> int:
@@ -107,6 +129,14 @@ def tool_answer(run: Any, answer: Any) -> Any:
     return run.Answer({}, status, str(body.get("code") or ""), detail=body)
 
 
+def text_of(answer: Any) -> str:
+    """The text of the answer of a `tools/call`: its text blocks, one under the other.
+    Empty for an answer that carries none."""
+    content = answer.data.get("content")
+    blocks = content if isinstance(content, list) else []
+    return "\n".join(str(block.get("text") or "") for block in blocks if isinstance(block, dict))
+
+
 def accepted(run: Any, answer: Any, what: str) -> dict[str, Any]:
     """The body of an MCP answer that must be a success. An operation the connection
     does not route ends the stage `unavailable`, as an endpoint that is absent does;
@@ -118,7 +148,8 @@ def accepted(run: Any, answer: Any, what: str) -> dict[str, Any]:
 
 class Session:
     """One MCP session of one role: its requests are numbered from 1, carry the
-    session's id, the first one included, and are sent once. Every call names the org,
+    session's id, the first one included, and are sent once, but for one the rate
+    limiter refused, which ran nothing. Every call names the org,
     the team namespace and the role's agent under the arguments given, so none relies
     on a default the session would fill. The session is not ended: its client is
     closed, and the run the server opened for it stays open until the idle sweep."""
@@ -129,6 +160,9 @@ class Session:
         self.identity = {"org": run.args.org, "namespace": run.team, "agent": run.AGENTS[role]}
         self.sent = 0
         self.protocol = ""
+        # The text of the last tool result: what a client that shows no structured
+        # content reads.
+        self.text = ""
 
     async def close(self) -> None:
         await self.agent.close()
@@ -147,9 +181,22 @@ class Session:
         return framed(self.run, got.data)
 
     async def tool(self, op: str, name: str, arguments: dict[str, Any]) -> Any:
-        """One call of the tool `name` for `op`, recorded in the result's `reach`."""
+        """One call of the tool `name` for `op`, recorded in the result's `reach` as it
+        ended. A call whose result is the rate limiter's refusal is sent again after its
+        wait (`rate_wait`). A 429 of the request itself is the call's answer: the SDK
+        has waited it out. The session keeps the text of its result until the next call."""
         params = {"name": name, "arguments": arguments}
-        answer = tool_answer(self.run, await self.request("tools/call", params))
+        waited = 0.0
+        while True:
+            result = await self.request("tools/call", params)
+            answer = tool_answer(self.run, result)
+            wait = rate_wait(answer, waited) if result.status == 200 else 0.0
+            if not wait:
+                break
+            self.run.say(f"{self.sent_as(op)}: rate limited, sent again after {wait:g} s")
+            await asyncio.sleep(wait)
+            waited += wait
+        self.text = text_of(result)
         self.run.reached("mcp", op, answer, name)
         return answer
 
@@ -164,7 +211,11 @@ class Session:
 
     async def must(self, op: str, /, **arguments: Any) -> dict[str, Any]:
         """`call`, for a call that must succeed."""
-        return accepted(self.run, await self.call(op, **arguments), self.sent_as(op))
+        return self.accepted(await self.call(op, **arguments), op)
+
+    def accepted(self, answer: Any, op: str) -> dict[str, Any]:
+        """The body of the session's answer to `op` that must be a success."""
+        return accepted(self.run, answer, self.sent_as(op))
 
     def sent_as(self, op: str) -> str:
         """How a message names a call of the session."""

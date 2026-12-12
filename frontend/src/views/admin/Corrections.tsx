@@ -10,6 +10,7 @@ import { BusyButton } from "../../components/ui/BusyButton";
 import { ListState } from "../../components/ui/ListState";
 import { ListTime } from "../../components/ui/ListTime";
 import { ListToolbar } from "../../components/ui/ListToolbar";
+import { INTERRUPTED, planWords, resultWords, stateWords, usd } from "../../lib/corrections";
 import { errorLine } from "../../lib/errorWords";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
@@ -18,7 +19,7 @@ import { setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
 import { useLastPageFocus } from "../../lib/useLastPageFocus";
 import { useOpReason } from "../../lib/useOpReason";
 import { useRowNav } from "../../lib/useRowNav";
-import { CORRECTIONS_ABSENT, CorrectionDetail, planWords, resultWords, stateWords, usd } from "./CorrectionDetail";
+import { CORRECTIONS_ABSENT, CorrectionDetail } from "./CorrectionDetail";
 
 /** The rows of one read. */
 const PAGE = 50;
@@ -39,7 +40,7 @@ type Filter = "all" | "awaiting" | "interrupted";
 const FILTERS: { value: Filter; label: string }[] = [
   { value: "all", label: "All" },
   { value: "awaiting", label: "Awaiting review" },
-  { value: "interrupted", label: "Interrupted" },
+  { value: "interrupted", label: INTERRUPTED },
 ];
 const ASK: Record<Filter, CorrectionAsk> = {
   all: {},
@@ -228,7 +229,7 @@ export function CorrectionsPanel() {
                       label: (
                         <span className="flex flex-wrap items-center gap-1.5">
                           {stateWords(r.state)}
-                          {r.interrupted && <Badge text="Interrupted" state="warning" size="sm" />}
+                          {r.interrupted && <Badge text={INTERRUPTED} state="warning" size="sm" />}
                         </span>
                       ),
                     },

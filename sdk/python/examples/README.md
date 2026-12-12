@@ -80,10 +80,31 @@ receipts; `cleanup` deletes the collections. The
 [cases page](../../../docs/guides/knowledge-factory-cases.md) has the commands and what
 the result holds.
 
+The folder `knowledge_factory_fixture/dispute/` holds a `case.json` with two definitions
+of one name that say different things, which `knowledge_factory_dispute.py` loads and
+checks. `run --case dispute` reads the name as a suspected dispute of both definitions,
+has an administrator record that both apply, and edits one of them: the name reads
+`suspected`, `allowed` and `suspected` again, and a run is served the same revision of
+the published definition before and after the allow. In each state the reader's search
+hit of the published definition says the same: disputed with the other definition, no
+dispute, and disputed again.
+
 `run --stage NAME` adds an opt-in stage after the stages of the default loop, each in a
 module of its own. `run --stage stewardship` runs `knowledge_factory_stage_stewardship.py`:
 the corrected definition gets a steward and a dated review that names the hash of the
-text that was read.
+text that was read. `run --stage skill` runs `knowledge_factory_stage_skill.py` with the
+skill of `knowledge_factory_fixture/stage-skill/`: a draft is served to no fetch, a run
+that fetches the published skill holds a read receipt of its revision, and a second
+revision is served only after its own publication. `run --stage required-suite` runs
+`knowledge_factory_stage_required_suite.py` with the suite, the key and the two texts of
+`knowledge_factory_fixture/stage-required-suite/`: a required regression suite holds the
+acceptance of a proposal while its text has no results, a failed result or a passing
+result for other text, and admits it once the exact text has a passing result.
+`run --stage review-policy` runs `knowledge_factory_stage_review_policy.py` with the two
+notes and the text of `knowledge_factory_fixture/stage-review-policy/`: the reviewer
+turns the team namespace's review policy on, and the server then stores the curator's
+new note as a proposal, refuses its write over the published definition and stores the
+reviewer's note as before. The stage needs a deployment that requires sign-in.
 
 ## software_factory_memory.py
 

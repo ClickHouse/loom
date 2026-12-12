@@ -928,7 +928,7 @@ async def test_the_write_step_files_rules_and_never_writes_them(
         filed.append(facts)
         return len(facts)
 
-    async def fake_bulk_set(bulk_input: Any) -> Any:
+    async def fake_bulk_set(bulk_input: Any, **_kw: Any) -> Any:
         written.append(bulk_input)
 
         class _Out:

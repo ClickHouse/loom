@@ -20,7 +20,7 @@ flowchart LR
     R["the read's legs<br/>(hold the rows)"] -->|"note the revision held"| N["notes of the request"]
     A["the op's answer"] -->|"its items"| W["the op's wrapper"]
     N --> W
-    W -->|"after the answer"| Q["queue of the process"]
+    W -->|"after the answer"| Q["the process's read batch"]
     Q -->|"one sender, one insert each half second"| T["loom.read_receipts"]
 ```
 
@@ -420,6 +420,34 @@ readers uses. A receipt with no content hash is not counted. While
 `read_receipts_enabled` is off such a rule is refused when its conditions are saved and
 when it is previewed or run, and its unattended run is recorded `refused`,
 `usage_unavailable`: stored receipts alone would undercount.
+
+A [knowledge report](knowledge-reports.md#the-search-a-report-names) that names a search
+and its hits reads the table once, as it is filed (`recorded` in
+`server/memory/app/read_receipts.py`, `request_items` in
+`server/memory/store/read_receipts.py`). One statement asks which of the hits, at most
+20 `(kind, item_key)` pairs, have a receipt of the last day in the report's namespace
+under the reference's `request_id` and, as `actor`, the subject of the token that files
+the report. Each pair with the day is a range of the sort key, so the statement reads
+the receipts of those items in that day and no others; `LIMIT 1 BY kind, item_key`
+answers one row a pair. The report marks the pairs found. The match has limits the
+report states by serving the mark as a hint:
+
+- It compares no version: a receipt holds the version of the row the answer's text came
+  from ([the version and the hash](#the-version-and-the-hash)), which can differ from the
+  one the search served.
+- A receipt is written after the answer, so a report filed before the receipt lands
+  finds none, and the report is not matched again.
+- A request id is the caller's to choose, so the match also holds the token's subject:
+  another caller's receipts under the same id match nothing. Two reads one caller made
+  under one request id are not told apart.
+- A hit of another namespace has its receipt in that namespace, which the statement does
+  not read.
+- A passage hit is recorded under its parent row's key, so a passage sent by its own key
+  is not marked.
+- A search that read a mirrored source writes no receipt, so none of its hits is marked.
+- With authentication off every caller has the empty subject, so a receipt any caller
+  left under the request id marks the hit.
+- With `read_receipts_enabled` off the statement does not run and nothing is marked.
 
 Which runs were served a revision, by its hash:
 
@@ -1089,17 +1117,19 @@ groups by the set of the two revisions each label was served.
   recent reads; `version` and `redacted_at` in the file read; `version` in the
   governed-definition read. No read is added. While `read_receipts_enabled` is off,
   nothing is noted either.
-- **After the answer**, the op queues its rows. One sender per process waits half a
-  second and sends what has queued in one insert (a waited async insert,
-  [batched inserts](clickhouse.md#batched-inserts)). Receipts therefore hold one pooled
-  connection and send at most two inserts a second whatever the read rate; the batch
-  grows with the rate instead. A receipt can be read about a second after its answer.
+- **After the answer**, the op queues its rows in the process's read batch
+  (`server/memory/app/read_batch.py`), which the exposure ledger's rows join. One sender
+  per process waits half a second and sends what each table has queued in one insert (a
+  waited async insert, [batched inserts](clickhouse.md#batched-inserts)), one table after
+  the other. Receipts therefore share one pooled connection with the exposure rows and send
+  at most two inserts a second whatever the read rate; the batch grows with the rate
+  instead. A receipt can be read about a second after its answer.
 - **CPU.** An insert costs the process about two milliseconds whatever it carries, which
   is why the answers of half a second share one. Measured in one process against a local
   ClickHouse with two items an answer, receipts cost 0.5 ms of process CPU a read at 18
   reads a second and 0.2 ms at 200 reads a second.
 - **A slow or failing store loses receipts, not reads.** The queue holds at most 10,000
-  rows; past that an answer's rows are dropped. The client sends an insert again once
+  receipts; past that an answer's rows are dropped. The client sends an insert again once
   when its connection drops; an insert that fails after that, or times out, loses its
   batch, which is not queued again: a store that is down gets no backlog, and a batch
   that landed late is not written twice. Dropped rows and failed inserts are counted
@@ -1132,8 +1162,8 @@ When reads answer and this returns nothing, the server log says why:
 | --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `read receipts not written: a live replica is older than migration …` | A replica of an older build still serves. The line carries the answers not recorded since the process started.                                                                                                                                      |
 | `read receipts not written: no recent read of the replica list`       | The process's heartbeat has no recent read of the list of live replicas. The line carries the answers not recorded since the process started.                                                                                                       |
-| `read receipts dropped past the queue bound`                          | The store is slower than the reads. The line carries the rows dropped since the process started.                                                                                                                                                    |
-| `read-receipt write failed`                                           | An insert failed. The line carries the inserts failed since the process started, the rows this insert lost and the error.                                                                                                                           |
+| `loom.read_receipts rows dropped past the queue bound`                | The store is slower than the reads. The line carries the rows dropped since the process started.                                                                                                                                                    |
+| `loom.read_receipts insert failed`                                    | An insert failed. The line carries the inserts failed since the process started, the rows this insert lost and the error.                                                                                                                           |
 | `read-receipt note failed`                                            | A note raised. The read answered, and that revision was not noted.                                                                                                                                                                                  |
 | `read receipts of <handler> not recorded`                             | Building or queueing one answer's receipts raised. The read answered, and that answer has none. The line names the handler function of the answer it is written for, and carries the answers lost this way since the process started and the error. |
 
@@ -1388,7 +1418,8 @@ and the rows an older build wrote stay as they are.
 ## Source entry points
 
 - `server/memory/app/read_receipts.py` (`records_receipts`, the `note_*` helpers, the
-  per-op item extractors, `document_item`, the sender)
+  per-op item extractors, `document_item`) and `server/memory/app/read_batch.py` (the
+  queue and the sender)
 - `server/memory/app/context_pack.py` (`_put_knowledge`, `_put_memory_stack`),
   `server/memory/app/stack.py` (`_render`) and `server/memory/app/ask/context_blocks.py`
   (`knowledge_block`, `AskBlock`): where a packed answer names the passages it shows

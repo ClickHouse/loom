@@ -64,7 +64,7 @@ from typing import Any, Literal, NoReturn
 from uuid import UUID
 
 from server.core.ch import sequential_reads
-from server.core.errors import ValidationError
+from server.core.errors import ChecksRequiredError, ValidationError
 from server.knowledge.app import connected_accounts, mirrors, private_sync
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
@@ -390,8 +390,9 @@ class _Turn:
                 },
                 permissions=access_list.AccessList(owner=src.owner_subject),
             )
-        except ValidationError as e:
-            # The store refuses this text: an older copy stays, its access confirmed.
+        except (ChecksRequiredError, ValidationError) as e:
+            # The store refuses this text, or a required regression suite holds it: an
+            # older copy stays, its access confirmed.
             self.result.unconverted_for(f"write_refused:{e.to_detail().get('code') or 'invalid'}")
             if copy.stored:
                 copy.entry[_REFUSED_AT] = datetime.now(UTC).isoformat()
