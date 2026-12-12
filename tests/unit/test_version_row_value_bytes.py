@@ -252,7 +252,7 @@ def test_hydrate_carries_no_text_for_a_preview_page() -> None:
 
 def test_the_final_projection_selects_the_raw_column_beside_the_rendering() -> None:
     proj = mr._MEMORY_FINAL_PROJECTION
-    assert "value AS value_text" in proj
+    assert " memory.value AS value_text," in proj
     assert f"{SERVED_VALUE} AS value," in proj
 
 

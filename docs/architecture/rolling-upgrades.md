@@ -3854,16 +3854,20 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      stores such a string as a string and serves an object from the row's stored text,
      so N serves as written a row whose text holds the value as written, whichever build
      stored it, and N-1 serves as written a row whose value N stored. A version written
-     without a new value (a lock, a verification, a delete) copies the column's rendering
-     into its column and the value its build serves into its text. One that N writes over
-     a row N-1 stored keeps the strings of the text as written, so N serves the row as
+     without a new value (a lock, a verification, a touch, a delete, a restore) copies
+     the column's rendering into its column. Into its text N copies the row's text byte
+     for byte, and N-1 copies the value it serves: the object as ClickHouse renders it,
+     compact, with its keys in order, a whole float as an integer and no null member.
+     One that N writes over a row N-1 stored keeps the text, so N serves the row as
      written, and N-1 and the reads of the column keep ClickHouse's spelling for it until
      `memory.set` stores its value again. One that N-1 writes parses the column with the
      inference on again, so N-1 serves the row in ClickHouse's spelling from then on,
      also a row whose value N stored; over a row whose column holds such a string as a
-     date it writes that spelling into the text as well. The written strings of that row
-     are then only in the `loom.memory_versions` row of the write, and N serves the row
-     in ClickHouse's spelling, as N-1 does, until `memory.set` stores its value again.
+     date it writes that spelling into the text as well. The text the writer stored is
+     then only in the `loom.memory_versions` row of the write: N-1 writes its rendering
+     into every version it carries until it is replaced, no pass rewrites such a row, and
+     N serves it from the text N-1 wrote, in ClickHouse's spelling where that text holds
+     it, until `memory.set` stores its value again.
      For a row N-1
      stored that holds such a string in another spelling than ClickHouse renders, and
      whose text holds it as written, the two builds serve different values and a
@@ -3879,8 +3883,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      column: `memory.search` and `context.pack` return it once a `memory.set` of its key
      on N stores it again. A rollback changes no data: N-1 serves as written the rows
      whose value N stored and renders its own as before.
-     `tests/integration/test_structured_value_strings.py` checks N's reading, and the
-     mixed-version gate does not check this rule
+     `tests/integration/test_structured_value_strings.py` checks N's reading,
+     `tests/integration/test_carried_version_stored_text.py` the text a version of N
+     carries, and the mixed-version gate does not check this rule
      ([the `loom.memory` row](../concepts/memory.md#the-loommemory-row)).
 
 201. **A full C++ delta's `full` feature** (written by
