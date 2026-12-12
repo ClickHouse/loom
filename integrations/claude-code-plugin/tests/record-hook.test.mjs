@@ -37,10 +37,11 @@ const TOKEN = [
 
 /** A fake Loom that records each op as it arrives and answers none of them
  *  until `release()`, except the ops in `now`; `replies` is what an op
- *  answers when it has more to say than an empty result. `close()` drops
- *  whatever is still held. */
+ *  answers when it has more to say than an empty result; `notes` are the
+ *  working-memory notes it was sent. `close()` drops whatever is still held. */
 async function heldLoom({ replies = {}, now = [] } = {}) {
   const ops = [];
+  const notes = [];
   const held = [];
   const sockets = new Set();
   let open = false;
@@ -49,9 +50,11 @@ async function heldLoom({ replies = {}, now = [] } = {}) {
     res.end(JSON.stringify(replies[op] || { rendered: "", results: [], repos: [] }));
   };
   const server = http.createServer((req, res) => {
-    req.resume();
+    let sent = "";
+    req.on("data", (chunk) => (sent += chunk));
     req.on("end", () => {
       const op = String(req.url).replace("/v1/", "");
+      if (op === "working_memory.set") notes.push(JSON.parse(sent).content);
       ops.push(op);
       if (open || now.includes(op)) answer(res, op);
       else held.push([res, op]);
@@ -65,6 +68,7 @@ async function heldLoom({ replies = {}, now = [] } = {}) {
   return {
     url: `http://127.0.0.1:${server.address().port}`,
     ops,
+    notes,
     release() {
       open = true;
       for (const [res, op] of held.splice(0)) answer(res, op);
@@ -1454,11 +1458,85 @@ test("with LOOM_SESSION_END_WAIT the SessionEnd hook returns with its records se
     assert.deepEqual(r, { code: 0, stdout: "", stderr: "" });
     // Nothing is left to a process that a torn-down host would end first.
     assert.deepEqual(handedOff(box), []);
-    for (const op of ["observe.crystallize", "run.complete"]) assert.ok(loom.ops.includes(op), `${op} not sent yet`);
+    for (const op of ["observe.crystallize", "run.complete", "working_memory.set"])
+      assert.ok(loom.ops.includes(op), `${op} not sent yet`);
     // The conversation hook reads the transcript only after its settle, which
     // outlasts the run's close; it, session memory and the brief go through
     // the flusher.
     await arrived(loom, ["memory.set_from_messages", "conversation.append", "session.brief_save"]);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+/** The transcript of a session that ended inside its turn: an edit, a test
+ *  run of over a minute, then words and a call that got no result. */
+function cutTranscript(box) {
+  const said = (uuid, content) => ({ type: "assistant", uuid, message: { role: "assistant", content } });
+  const result = (uuid, id, content) => ({
+    type: "user",
+    uuid,
+    message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content }] },
+  });
+  const lines = [
+    { type: "user", uuid: "u1", message: { role: "user", content: "fix add_totals, then make safe_divide raise" } },
+    said("a1", [{ type: "tool_use", id: "t1", name: "Edit", input: { file_path: path.join(box.cwd, "calc.py") } }]),
+    result("u2", "t1", "edited"),
+    said("a2", [{ type: "tool_use", id: "t2", name: "Bash", input: { command: "python -m pytest tests -q" } }]),
+    result("u3", "t2", "..\n===== 2 passed in 62.27s (0:01:02) =====\n"),
+    said("a3", [
+      { type: "text", text: "add_totals is fixed. Next: safe_divide must raise ValueError on a zero divisor." },
+      { type: "tool_use", id: "t3", name: "Grep", input: { pattern: "safe_divide" } },
+    ]),
+  ];
+  fs.writeFileSync(box.transcript, lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+}
+
+test("a session that ended inside a turn leaves its note at SessionEnd", async () => {
+  const box = sandbox();
+  cutTranscript(box);
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    assert.deepEqual(await runHook("SessionEnd", box, loom.url), { code: 0, stdout: "", stderr: "" });
+    await arrived(loom, ["working_memory.set"]);
+    const [note] = loom.notes;
+    assert.match(note, /^# Session state — written by the SessionEnd hook at /);
+    assert.match(note, /\ngoal: fix add_totals, then make safe_divide raise\n/);
+    assert.match(note, /\nedited this session: calc\.py\n/);
+    assert.match(note, /\nlast check: python -m pytest tests -q — 2 passed in 62\.27s \(0:01:02\)\n/);
+    assert.match(
+      note,
+      /\nlast reply \(the previous turn's words, not a fact\): add_totals is fixed\. Next: safe_divide/,
+    );
+    assert.ok(await recorded(box), `left behind: ${handedOff(box)}`);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("SessionEnd writes no second note after the turn's Stop, and none for a session with no prompt", async () => {
+  const box = sandbox();
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    // The audit a first Stop asks is a gate's, and the hook would wait for it.
+    await runHook("Stop", box, loom.url, { LOOM_NAMESPACE_HEALTH: "off" });
+    await arrived(loom, ["working_memory.set"]);
+    assert.ok(await recorded(box), `left behind: ${handedOff(box)}`);
+    await runHook("SessionEnd", box, loom.url);
+    await arrived(loom, ["session.brief_save"]);
+    assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
+    assert.equal(loom.notes.length, 1, "the note the Stop wrote is the session's last");
+    assert.match(loom.notes[0], /written by the Stop hook/);
+
+    // A session that ends before its first prompt: the last session's note stays.
+    fs.writeFileSync(box.transcript, "");
+    await runLauncher(["SessionEnd"], env(box, loom.url), payload("SessionEnd", box, { session_id: "no-prompt" }));
+    assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
+    assert.equal(loom.notes.length, 1);
   } finally {
     await loom.close();
     await removeSandbox(box);
@@ -1487,7 +1565,7 @@ test("the SessionEnd hook does not wait on a stdin its host leaves open", async 
   }
 });
 
-// SessionEnd: five scripts in the copy ask for the scope. A prompt: three
+// SessionEnd: six scripts in the copy ask for the scope. A prompt: three
 // scripts in the hook, two recorders in the copy. Asked once per script,
 // their git calls would keep the first script's request from leaving.
 for (const [event, processes] of [

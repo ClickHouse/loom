@@ -83,8 +83,10 @@ export function outputPointers(text) {
 }
 
 // Keep only recognizable runner summaries. Full shell output can contain unrelated data.
+// A run of a minute or more ends its time with the clock form: `in 62.27s (0:01:02)`.
 const CHECK_SUMMARY =
-  /^(?:(?:Tests\s+)?\d+ (?:passed|failed|skipped)(?:, \d+ (?:passed|failed|skipped|deselected|xfailed|xpassed|warnings?|errors?))*(?: \(\d+\))?(?: in [\d.]+s)?|All checks passed[.!]?|Success: no issues found in \d+ source files?)$/i;
+  /^(?:(?:Tests\s+)?\d+ (?:passed|failed|skipped)(?:, \d+ (?:passed|failed|skipped|deselected|xfailed|xpassed|warnings?|errors?))*(?: \(\d+\))?(?: in [\d.]+s(?: \(\d+:\d\d:\d\d\))?)?|All checks passed[.!]?|Success: no issues found in \d+ source files?)$/i;
+const VERIFICATION = "verification: ";
 
 function recordVerification(call, text, ts, ref, out) {
   if (!call.command) return;
@@ -94,7 +96,7 @@ function recordVerification(call, text, ts, ref, out) {
     .map((line) => line.trim().replace(/^=+\s*|\s*=+$/g, ""))
     .findLast((line) => CHECK_SUMMARY.test(line));
   if (summary) {
-    const verification = `verification: ${clip(call.command, 220)} — ${clip(summary, 160)}`;
+    const verification = `${VERIFICATION}${clip(call.command, 220)} — ${clip(summary, 160)}`;
     out.push({ kind: "note", text: verification, ts, ref });
   }
 }
@@ -280,6 +282,17 @@ export function transcriptEvents(objs, { max = MAX_EVENTS } = {}) {
     { kind: "note", text: `… ${out.length - max} events of this window omitted by the client` },
     ...out.slice(out.length - (max - head - 1)),
   ];
+}
+
+/** The last check the transcript objects record, passed or failed, as
+ *  `<command> — <summary>`, and whether a file was edited after it: such a
+ *  result no longer describes the tree. "" when no run is recognised. */
+export function lastCheck(objs) {
+  const events = transcriptEvents(objs);
+  const at = events.findLastIndex((e) => e.kind === "note" && e.text.startsWith(VERIFICATION));
+  if (at < 0) return "";
+  const edited = events.slice(at + 1).some((e) => e.kind === "edit");
+  return events[at].text.slice(VERIFICATION.length) + (edited ? " (files were edited after it)" : "");
 }
 
 /** Events from the turn journal (a client that gives no parseable

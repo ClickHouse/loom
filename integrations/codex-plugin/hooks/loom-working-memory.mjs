@@ -3,11 +3,14 @@
 //
 //   Stop        → write the note after each assistant turn (deduped)
 //   PreCompact  → write it right before the context window is dropped
+//   SessionEnd  → write it for a session that ended inside a turn, which
+//                 had no Stop for that turn (deduped: nothing after a Stop)
 //
 // One `working_memory.set` per project (block `session:<project>`, agent
 // scope): the goal (first prompt), the working tree (`git status --short
-// --branch`), the files edited this session (from the transcript), and the
-// last assistant text. `context.pack` loads working memory FIRST in the
+// --branch`), the files edited this session (from the transcript), the last
+// check the session ran with its result, and the last assistant text.
+// `context.pack` loads working memory FIRST in the
 // SessionStart primer, and Claude Code fires SessionStart again after a
 // compaction (`source: "compact"`) and on resume, so the note the hook wrote
 // a moment before the drop is the first thing the agent reads after it.
@@ -31,6 +34,7 @@ import {
   scheduleExit,
 } from "../lib/loom-client.mjs";
 import { lastAssistantText, sessionRunId } from "../lib/run-hook.mjs";
+import { lastCheck } from "../lib/session-brief.mjs";
 import { readJsonFile, sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 import { TAIL_BYTES, parseLines, readHeadTail } from "../lib/transcript.mjs";
 import { firstUser, lastAssistant, readJournal } from "../lib/turn-journal.mjs";
@@ -84,16 +88,25 @@ async function main() {
   const journal = readJournal(sessionId);
   const lastText =
     lastAssistantText(objs) || String(payload.last_assistant_message || "").trim() || lastAssistant(journal);
+  const goal = firstUserPrompt(objs) || firstUser(journal);
+  // A session that ends before its first prompt did nothing: a note of it
+  // would replace the one the last working session left.
+  if (event === "SessionEnd" && !goal) {
+    scheduleExit(0);
+    return;
+  }
   const content = buildSessionState({
-    goal: firstUserPrompt(objs) || firstUser(journal),
+    goal,
     files: editedFiles(objs),
     git: gitStatus(cwd),
+    check: lastCheck(objs),
     lastText,
     cwd,
     reason: event,
   });
 
-  // Stop fires after every turn; only write when the note changed.
+  // Stop fires after every turn, and SessionEnd after the last Stop; only
+  // write when the note changed.
   const fp = crypto.createHash("sha1").update(stateFingerprint(content)).digest("hex");
   const sp = sessionStatePath("wm", sessionId);
   const state = readJsonFile(sp);

@@ -129,6 +129,44 @@ test("buildSessionState renders goal, tree, edits and last text, paths relative 
   assert.equal(body.split("\n")[1], BOOKMARK_FRAME, "the frame is the line under the title");
 });
 
+test("buildSessionState names the last check between the files and the last reply", () => {
+  const body = buildSessionState({
+    goal: "g",
+    files: ["/repo/a.py"],
+    check: "pytest -q — 1 failed, 1 passed in 0.24s",
+    lastText: "One test still fails.",
+    cwd: "/repo",
+    writtenAt: "t",
+    reason: "SessionEnd",
+  });
+  assert.deepEqual(body.split("\n"), [
+    "# Session state — written by the SessionEnd hook at t",
+    BOOKMARK_FRAME,
+    "goal: g",
+    "edited this session: a.py",
+    "last check: pytest -q — 1 failed, 1 passed in 0.24s",
+    "last reply (the previous turn's words, not a fact): One test still fails.",
+  ]);
+  assert.match(BOOKMARK_FRAME, /goal, tree, files, last check, last reply/);
+});
+
+test("buildSessionState keeps the start and the end of a long last reply", () => {
+  const label = "last reply (the previous turn's words, not a fact): ";
+  const reply = (text) =>
+    buildSessionState({ goal: "g", lastText: text, writtenAt: "t" }).split("\n").at(-1).slice(label.length);
+  const whole = "Fixed the parser. " + "w".repeat(482);
+  assert.equal(whole.length, 500);
+  assert.equal(reply(whole), whole, "a reply within the cap is kept whole");
+  const long = "Fixed add_totals in calc.py. " + "detail ".repeat(200) + "Not done: safe_divide still raises.";
+  const kept = reply(long);
+  assert.ok(kept.length <= 500, String(kept.length));
+  assert.match(kept, /^Fixed add_totals in calc\.py\. .* … .*Not done: safe_divide still raises\.$/);
+  // Past the scan margin the two ends come from separate scans of the text.
+  const huge = "Start of it. " + "x ".repeat(20000) + "End of it.";
+  assert.match(reply(huge), /^Start of it\. .* … .*End of it\.$/);
+  assert.ok(reply(huge).length <= 500);
+});
+
 test("buildSessionState shortens a Windows payload path under the cwd", { skip: process.platform !== "win32" }, () => {
   const body = buildSessionState({
     goal: "g",
@@ -219,8 +257,9 @@ test("firstUserPrompt keeps a pasted image as a placeholder beside its text", ()
 test("the session-state note carries no secret from the goal or the last reply", () => {
   const secret = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8";
   const note = buildSessionState({ goal: `deploy with ${secret}`, lastText: `used ${secret} to push` });
+  const tail = buildSessionState({ goal: "g", lastText: "pushed. " + "w ".repeat(400) + `the key was ${secret}` });
   const line = scratchpadAppendBody({ org: "o", namespace: "n", agent: "a" }, "r", `pushed with ${secret}`).addition;
-  for (const text of [note, line]) {
+  for (const text of [note, tail, line]) {
     assert.ok(!text.includes(secret.slice(4)), text);
     assert.ok(text.includes("[redacted]"), text);
   }

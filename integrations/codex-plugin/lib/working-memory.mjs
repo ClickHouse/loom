@@ -4,12 +4,15 @@
 // `working_memory.*` and `context.pack` loads the blocks ahead of every
 // durable section, but without this hook a coding session produces none.
 //
-// The hook writes ONE block per project at Stop and PreCompact: what the
-// session set out to do, which files it has touched, what the working tree
-// looks like, and what the agent last said. It is the "where was I" note a
-// person keeps on a sticky; `context.pack` puts it first in the primer that
-// SessionStart injects, and Claude Code fires SessionStart again after a
-// compaction, so the note survives the context drop it was written before.
+// The hook writes ONE block per project at Stop, PreCompact and SessionEnd:
+// what the session set out to do, which files it has touched, what the
+// working tree looks like, the last check it ran and what the agent last
+// said. A session that ends inside a turn (a turn limit, a signal) has no
+// Stop for that turn, so SessionEnd writes the note too. It is the "where
+// was I" note a person keeps on a sticky; `context.pack` puts it first in
+// the primer that SessionStart injects, and Claude Code fires SessionStart
+// again after a compaction, so the note survives the context drop it was
+// written before.
 // A new or cleared conversation on another branch than the note names is not
 // handed it (lib/session-start.mjs).
 //
@@ -18,7 +21,7 @@
 // retrieval memory.
 
 import { isAbsolute } from "node:path";
-import { contentText, pathUnder, redactHead, resolveToken } from "./loom-client.mjs";
+import { contentText, pathUnder, redactHead, redactTail, resolveToken } from "./loom-client.mjs";
 
 export const BLOCK_CHAR_LIMIT = 3000;
 const GOAL_MAX = 300;
@@ -113,10 +116,23 @@ function short(p, cwd) {
  *  a hash of it), bounded to BLOCK_CHAR_LIMIT, plain text the model reads. */
 /** The line under the title: what this note is and is not. */
 export const BOOKMARK_FRAME =
-  "(a bookmark of where the previous session stopped — goal, tree, files, last reply. " +
+  "(a bookmark of where the previous session stopped — goal, tree, files, last check, last reply. " +
   "Not a source of facts: answer what/where/who-do-I questions with loom_search, not from here.)";
 
-export function buildSessionState({ goal, files, git, lastText, cwd, writtenAt, reason }) {
+/** `text` on one line within `max` chars, redacted before the cut: whole, or
+ *  its start and its end around an ellipsis. A reply opens with what was done
+ *  and closes with what is left, and the next session needs both. */
+function headAndTail(text, max, token) {
+  const flat = (s) => s.replace(/\s+/g, " ").trim();
+  const head = flat(redactHead(text, max, token));
+  const tail = flat(redactTail(text, max, token));
+  // Equal only when both hold the whole text.
+  if (head === tail && head.length <= max) return head;
+  const half = Math.floor((max - 3) / 2);
+  return `${head.slice(0, half).trimEnd()} … ${tail.slice(-half).trimStart()}`;
+}
+
+export function buildSessionState({ goal, files, git, check, lastText, cwd, writtenAt, reason }) {
   const lines = [];
   const when = writtenAt || new Date().toISOString();
   // The note is a bookmark of where the previous session stopped, and the
@@ -142,11 +158,10 @@ export function buildSessionState({ goal, files, git, lastText, cwd, writtenAt, 
     const shown = fs.slice(0, FILES_MAX).join(", ");
     lines.push(`edited this session: ${shown}${fs.length > FILES_MAX ? `, … ${fs.length - FILES_MAX} more` : ""}`);
   }
-  const last = redactHead(lastText, LAST_MAX, token).replace(/\s+/g, " ").trim();
-  if (last)
-    lines.push(
-      `last reply (the previous turn's words, not a fact): ${last.length > LAST_MAX ? last.slice(0, LAST_MAX) + "…" : last}`,
-    );
+  // `check` comes clipped and redacted from lib/session-brief.mjs (lastCheck).
+  if (check) lines.push(`last check: ${check}`);
+  const last = headAndTail(lastText, LAST_MAX, token);
+  if (last) lines.push(`last reply (the previous turn's words, not a fact): ${last}`);
   let out = lines.join("\n");
   if (out.length > BLOCK_CHAR_LIMIT) out = out.slice(0, BLOCK_CHAR_LIMIT - 1) + "…";
   return out;
