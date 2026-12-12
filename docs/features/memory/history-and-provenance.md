@@ -164,9 +164,9 @@ none, or `owner policy:` and the policy for a proposal the namespace's
 `proposal_policy` rejected. Whoever can read the key's history can read it. It is null
 on a version that is not rejected, on one `memory.reject` rejected with no reason, and
 on one `memory.update_by_id` wrote with a `value`, changed or not. A caller's reason can
-quote the value it rejected, and `memory.redact`
-rewrites the value and leaves the stored reason, so the history returns the reason only
-where it returns the version's text: a redacted or anonymized version and one with
+quote the value it rejected, so [`memory.redact`](#scrubbing-history-memoryredact) clears
+the stored reason of each version it scrubs, and the history returns a reason only where
+it returns the version's text: a redacted or anonymized version and one with
 `withheld: "refused"` carry null.
 
 ```python
@@ -489,7 +489,7 @@ personal detail that leaked into an earlier version.
 
 | Where                                             | What happens                                                                                                                                                                                                                   |
 | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `loom.memory`, `loom.memory_versions`             | `value` becomes `"[REDACTED]"`; `value_json`, `evidence`, `entities` and `concepts` are cleared.                                                                                                                               |
+| `loom.memory`, `loom.memory_versions`             | `value` becomes `"[REDACTED]"`; `value_json`, `evidence`, `rejection_reason`, `entities` and `concepts` are cleared.                                                                                                           |
 | `loom.memory_embeddings`, `loom.memory_chunks`    | Rows whose excerpt or chunk hash is not the live head's are deleted; the live head's rows stay.                                                                                                                                |
 | The user's profile versions built from the memory | Every version whose trace names the memory is scrubbed the same way, the live head included, with its key's derived rows.                                                                                                      |
 | `loom.shared`, a copy promoted from the key       | Every version whose `value` is the redacted text becomes `"[REDACTED]"`, and its search rows are deleted. A live copy stays promoted until an admin demotes it.                                                                |
@@ -502,6 +502,17 @@ redacted version row stays as the marker. A record that states the redacted text
 deleted whichever version of the key it was written with, the live head's aside. The
 key's other records keep every field; a conflict row that named the deleted record goes
 with it.
+
+A reviewer's reason can quote the value it rejects, so a rejected version that is scrubbed
+loses its `rejection_reason` and stays `rejected`. That holds for the version the call
+names, for the later versions of the key that copy its text and for the profile versions
+it reaches. A version with other text keeps its own reason. A version that an earlier
+build redacted still stores its reason
+([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)), until the
+redaction is made again: a repeat of `memory.redact` on the same `(memory_id, version)`
+scrubs the named version again, and each copy or profile version it reaches that is
+redacted and still stores a reason. `memory.history` returns no reason for a redacted
+version, whatever is stored.
 
 - When a decision's row was revised without a new record (`memory.update_by_id`), the
   key's active record is the one written with the older version. Redacting that version
