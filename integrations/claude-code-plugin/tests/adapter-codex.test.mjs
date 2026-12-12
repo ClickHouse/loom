@@ -52,6 +52,8 @@ test("Codex reads Claude Code's output, with its own allow output", () => {
   assert.deepEqual(reply({ action: "allow", events: [] }), { stdout: ALLOW_OUTPUT, exitCode: 0 });
   const deny = { action: "deny", text: "no", events: [] };
   assert.deepEqual(reply(deny), claudeReply(deny));
+  const rewrite = { action: "rewrite", input: { pattern: "x", output_mode: "content" }, events: [] };
+  assert.deepEqual(reply(rewrite), claudeReply(rewrite));
 });
 
 test("the entry started with `codex` judges a shell call and lets a Read payload run", async () => {

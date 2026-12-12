@@ -3,6 +3,7 @@
 // rules live in lib/code-policy.mjs; this file knows only Claude Code's shapes.
 
 import { ALLOW_BY_CLIENT } from "../allow-output.mjs";
+import { promptIdOf } from "../prompt-context.mjs";
 import { commandText, normalizeToolName } from "../shell-command.mjs";
 
 export const CLIENT = "claude-code";
@@ -18,14 +19,6 @@ export function field(value) {
 export function toolInput(payload) {
   const input = payload.tool_input;
   return input && typeof input === "object" && !Array.isArray(input) ? input : {};
-}
-
-/** The prompt a call belongs to: `prompt_id`, else `turn_id`; "" when the two
- *  disagree, as lib/prompt-context.mjs promptHeaders reads them. */
-export function promptOf(payload) {
-  const prompt = field(payload.prompt_id);
-  const turn = field(payload.turn_id);
-  return prompt && turn && prompt !== turn ? "" : prompt || turn;
 }
 
 /** A Grep call with no output_mode that passes a line-only flag (`-n`, `-A`,
@@ -44,7 +37,7 @@ export function parse(payload) {
     client: CLIENT,
     session_id: field(payload.session_id),
     tool_use_id: field(payload.tool_use_id),
-    prompt_id: promptOf(payload),
+    prompt_id: field(promptIdOf(payload)),
     cwd,
     tool,
   };

@@ -5,8 +5,9 @@
 
 import path from "node:path";
 import { ALLOW_BY_CLIENT } from "../allow-output.mjs";
+import { promptIdOf } from "../prompt-context.mjs";
 import { commandText, normalizeToolName } from "../shell-command.mjs";
-import { field, hookOutput, promptOf, toolInput } from "./claude-code.mjs";
+import { field, hookOutput, toolInput } from "./claude-code.mjs";
 
 export const CLIENT = "codex";
 export const ALLOW_OUTPUT = ALLOW_BY_CLIENT[CLIENT];
@@ -22,7 +23,7 @@ export function parse(payload) {
     client: CLIENT,
     session_id: field(payload.session_id),
     tool_use_id: field(payload.tool_use_id),
-    prompt_id: promptOf(payload),
+    prompt_id: field(promptIdOf(payload)),
     cwd,
     tool,
     kind: "shell",
