@@ -60,9 +60,10 @@ MAX_SPELLINGS = 20  # not a setting: bounds one draft's text
 # nearly every granule once one row in a hundred states a triple. Where one row in ten
 # does, the type sample stops near 2,000,000 live rows and the verb count near 3,500,000;
 # where every row states two, near 700,000 and 1,000,000.
-# ponytail: a triple row carries `memory_id` and `user_id` but not the rest of
-# `loom.memory`'s sort key (agent, session_id, memory_key); with them, as a type row
-# has, these reads would follow the rows that state a triple instead of the namespace.
+# ponytail: a triple row carries its memory row's sort key (agent, session_id,
+# memory_key), but a link stored before those columns reads them empty until the relink
+# sweep keys it; reads by key behind that sweep's gate, as the pair walk takes, would
+# follow the rows that state a triple instead of the namespace.
 GRAPH_ROWS_READ = 5_000_000
 _CAPPED = {"max_rows_to_read": GRAPH_ROWS_READ, "read_overflow_mode": "throw"}
 

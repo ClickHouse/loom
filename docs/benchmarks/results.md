@@ -2566,10 +2566,11 @@ Arms, each in its own process:
   extractor writes the triples (`LOOM_LLM_PROVIDER=local`, `LOOM_LLM_MODEL=qwen2.5:3b`,
   fake embedder), read back with `facts.list`, one namespace per arm and note.
 
-A namespace with no ontology keeps no entity types, and the graph stores names normalised, so a Loom arm reads each
-endpoint, written with hyphens, spaces or underscores, as the stated entity it names: GLiNER2's for Loom stated, the labels for Loom
-extract, whose entity scores are therefore an upper bound. Every written relation of Loom
-stated came back (`round_trip_lost` is empty).
+A namespace with no ontology keeps no entity types, and the graph stores names normalised,
+so a Loom arm reads each endpoint, written with hyphens, spaces or underscores, as the
+stated entity it names: GLiNER2's for Loom stated, the labels for Loom extract, whose
+entity scores are therefore an upper bound. Every written relation of Loom stated came
+back (`round_trip_lost` is empty).
 
 A GLiNER2, chat or Loom stated arm binds a relation's endpoints to the entities its model's
 answer lists. A relation of a declared type that names a span of the note the answer lists
@@ -2898,9 +2899,9 @@ The first call's drafts, service, datastore, team and region, were accepted:
 
 | Measure (one namespace)       | First: no ontology | Second: drafts accepted |
 | ----------------------------- | -----------------: | ----------------------: |
-| All-entity typed precision    |                    |                   1.000 |
-| All-entity typed recall       |                    |                   0.785 |
-| Cue-free typed F1             |                    |                   0.750 |
+| All-entity typed precision    |                  - |                   1.000 |
+| All-entity typed recall       |              0.000 |                   0.785 |
+| Cue-free typed F1             |              0.000 |                   0.750 |
 | Null precision                |              1.000 |                   0.625 |
 | Span precision                |              0.889 |                   0.891 |
 | Span recall                   |              0.862 |                   0.877 |
@@ -2910,13 +2911,14 @@ The first call's drafts, service, datastore, team and region, were accepted:
 Each measure counts distinct names over the whole namespace, so a name is scored once
 however many notes state it. Every labelled name that was typed got its label's type
 (typed precision 1.000). The 12 persons get none, as the namespace accepts no `person`,
-and 2 teams are not read back, which accounts for the recall. Six of the 16 untyped names took `region`. Five are regions, three named by
-the clauses and two by notes that say where a service is deployed, untyped in the labels
-because the corpus declares no region type; the sixth is `staging`, an environment those
-notes name too. Edge and relation precision are 1.000 in both namespaces. Edge and relation
-recall are low in both: the namespace with no ontology scores 0.545 and 0.426 on the same
-layout, so the gap to the per-note namespaces of the decision run comes from the shared
-namespace, not from the accepted drafts.
+and 2 teams are not read back, which accounts for the recall. Six of the 16 untyped names
+took `region`. Five are regions, three named by the clauses and two by notes that say
+where a service is deployed, untyped in the labels because the corpus declares no region
+type; the sixth is `staging`, an environment those notes name too. Edge and relation
+precision are 1.000 in both namespaces. Edge and relation recall are low in both: the
+namespace with no ontology scores 0.545 and 0.426 on the same layout, so the gap to the
+per-note namespaces of the decision run comes from the shared namespace, not from the
+accepted drafts.
 
 Artifacts: `bench/results/local_relation_extraction_typed.json` (the decision run, every
 note's entities, types and triples per arm and repeat) and
@@ -2933,11 +2935,13 @@ PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --typed \
 PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --typed --check-drafts \
     --repeats 5 --loom-url http://localhost:7777 \
     --out bench/results/local_relation_extraction_drafts.json
-# scores and verdicts again from the stored output: no model, no server
-PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py \
-    --rescore bench/results/local_relation_extraction_typed.json
-PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py \
-    --rescore bench/results/local_relation_extraction_drafts.json
+# scores and verdicts again from the stored output, compared with the committed files: no
+# model, no server
+for f in typed drafts; do
+  PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py \
+      --rescore bench/results/local_relation_extraction_$f.json --out /tmp/rescored_$f.json
+  cmp bench/results/local_relation_extraction_$f.json /tmp/rescored_$f.json
+done
 ```
 
 ### Stale recall of code-linked notes

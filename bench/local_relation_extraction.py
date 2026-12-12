@@ -2679,9 +2679,7 @@ def score_drafts(notes: list[Note], report: dict[str, Any]) -> dict[str, Any]:
     return {
         "calls": calls,
         "untyped": typed_metrics(
-            typed_counts(
-                labels, dict.fromkeys(first.get("entities") or {}, ""), first.get("triples") or []
-            )
+            typed_counts(labels, first["entities"], first.get("triples") or [])
         ),
         "typed": typed_metrics(
             typed_counts(typed_labels, got, report["typed"].get("triples") or [])
