@@ -257,6 +257,7 @@ func (s *storedSession) refresh(ctx context.Context, refused string) (string, er
 	}
 	exchangeCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
 	defer cancel()
+	exchangedAt := s.now().Unix()
 	tokens, marked, err := s.exchange(exchangeCtx, endpoint, entry)
 	if err != nil {
 		var failure *Error
@@ -276,7 +277,7 @@ func (s *storedSession) refresh(ctx context.Context, refused string) (string, er
 	}
 	for name, value := range map[string]any{
 		"access_token": tokens.AccessToken, "refresh_token": tokens.RefreshToken,
-		"expires_at": s.now().Unix() + tokens.ExpiresIn, "marked": entry.Marked || marked,
+		"expires_at": exchangedAt + tokens.ExpiresIn, "marked": entry.Marked || marked,
 	} {
 		fields[name], _ = json.Marshal(value)
 	}

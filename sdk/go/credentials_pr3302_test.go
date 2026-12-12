@@ -10,10 +10,65 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestCredentialRefreshLatencyDoesNotExtendExpiry(t *testing.T) {
+	for _, route := range []string{"json", "upload", "download"} {
+		t.Run(route, func(t *testing.T) {
+			path := credentialHome(t)
+			saveTestSession(t, path, "http://example.invalid", -1)
+			base := time.Now().Truncate(time.Second)
+			var elapsed atomic.Int64
+			var discoveries, operations atomic.Int32
+			transport := retryRoundTripper(func(req *http.Request) (*http.Response, error) {
+				status, body := 200, `{}`
+				switch req.URL.Path {
+				case "/.well-known/oauth-authorization-server":
+					if discoveries.Add(1) > 1 {
+						status = 503
+					} else {
+						body = `{"device_authorization_endpoint":"http://example.invalid/device","token_endpoint":"http://example.invalid/token","revocation_endpoint":"http://example.invalid/revoke"}`
+					}
+				case "/token":
+					elapsed.Store(20)
+					body = `{"access_token":"new-access","refresh_token":"new-refresh","expires_in":60}`
+				default:
+					operations.Add(1)
+					if elapsed.Load() >= 60 {
+						t.Error("request sent an expired access token")
+					}
+					if route == "upload" {
+						status = 201
+						raw, _ := json.Marshal(fileReceipt([]byte("document")))
+						body = string(raw)
+					} else if route == "download" {
+						body = "document"
+					}
+				}
+				return &http.Response{StatusCode: status, Header: make(http.Header),
+					Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			retry := DefaultRetryPolicy()
+			retry.MaxAttempts = 1
+			client := New(Config{Profile: "work", Org: "org", Namespace: "docs", Retry: &retry,
+				HTTPClient: &http.Client{Transport: transport}})
+			client.auth.now = func() time.Time { return base.Add(time.Duration(elapsed.Load()) * time.Second) }
+			if err := callCredentialRoute(context.Background(), client, route); err != nil {
+				t.Fatal(err)
+			}
+			elapsed.Store(70)
+			err := callCredentialRoute(context.Background(), client, route)
+			var failure *Error
+			if !errors.As(err, &failure) || failure.Code != "AUTH_UNAVAILABLE" || operations.Load() != 1 {
+				t.Fatalf("operations=%d error=%v", operations.Load(), err)
+			}
+		})
+	}
+}
 
 func assertSpentCredentialFile(t *testing.T, before, after []byte) {
 	t.Helper()
