@@ -322,6 +322,8 @@ the reports they filed and adds evidence to them. A list answers at most `limit`
 $ loom call knowledge.reports.list states:='["open","taken","needs_evidence"]'
 $ loom call knowledge.reports.list assigned_to_me:=true
 $ loom call knowledge.reports.list filed_by_me:=true
+$ loom call knowledge.reports.list group_by:='["target"]'
+$ loom call knowledge.reports.list target_kind=memory target_key=<key> target_version=<revision>
 $ loom call knowledge.reports.get report_id=<id>
 $ loom call knowledge.reports.update report_id=<id> action=take
 $ loom call knowledge.reports.update report_id=<id> action=release
@@ -336,7 +338,10 @@ $ loom call memory.search query='…' --show-request-id
 $ loom call knowledge.reports.submit kind=missing problem='…' search:='{"request_id":"<id>","op":"memory.search","abstain_code":"<code>"}'
 ```
 
-In order: the open reports, the reports you took, the reports you filed, one report with
+In order: the open reports, the reports you took, the reports you filed, the revisions
+that reports are about with the reports, reporters and runs counted for each (at most
+`limit` rows, the one reported last first), the reports about one revision (the
+`target_version_text` of such a row, always beside its `target_key`), one report with
 its words, take it, release it, dismiss it, ask its reporter for evidence, reopen it, link
 a related report, add evidence as its reporter, resolve it with the published revision
 that corrected the target, and resolve a report with no target by naming the memory that

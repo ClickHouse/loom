@@ -46,6 +46,7 @@ from server.knowledge.api.models_reports import (
     KnowledgeReportsSubmitOutput,
     KnowledgeReportsUpdateInput,
     KnowledgeReportsUpdateOutput,
+    KnowledgeReportTarget,
 )
 from server.knowledge.app import record_writes, report_refs
 from server.knowledge.domain import reports as rules
@@ -255,6 +256,25 @@ def _summary(row: dict[str, Any], *, known: bool = True) -> KnowledgeReport:
         assignee=row["assignee"],
         created_at=row["created_at"],
         updated_at=row["updated_at"],
+    )
+
+
+def _folded(row: dict[str, Any], *, known: bool = True) -> KnowledgeReportTarget:
+    """One reported revision of the fold (`reports_store.fold_by_target`); `known` False
+    leaves out its document's address and revision, as `_summary` does. A memory's row
+    identity is the one its reports store: the fold reads no target, and every caller of
+    the list reads every memory row of the namespace."""
+    return KnowledgeReportTarget(
+        target_kind=row["target_kind"],
+        target_key=row["target_key"] if known else "",
+        target_version=int(row["target_version"]) if known else 0,
+        target_agent=row["at_agent"],
+        target_user_id=row["at_user"],
+        target_session_id=row["at_session"],
+        report_count=int(row["report_count"]),
+        reporter_count=int(row["reporter_count"]),
+        run_count=int(row["run_count"]),
+        last_reported_at=row["last_reported_at"],
     )
 
 
@@ -801,9 +821,11 @@ async def handle_knowledge_reports_list(
     input: KnowledgeReportsListInput,
 ) -> KnowledgeReportsListOutput:
     """The namespace's queue for an admin and the caller's own reports for anyone else,
-    newest change first, without anyone's words. A row about a document the caller may not
-    know of carries no address, also when the caller filed it. Every refusal is decided
-    before a report is read, so none says whether one exists."""
+    newest change first, without anyone's words; with `group_by` target, the revisions
+    those reports are about, each with its counts, the one reported last first. A row
+    about a document the caller may not know of carries no address, also when the caller
+    filed it. Every refusal is decided before a report is read, so none says whether one
+    exists."""
     people = await _listed_people(input)
     if people is None:
         return KnowledgeReportsListOutput()
@@ -814,13 +836,16 @@ async def handle_knowledge_reports_list(
         # a hidden copy is never found and never takes a place on the page.
         filed = await reports_store.copies_at(input.org, input.namespace, input.target_key)
         copies = await _known_copies(input.org, input.namespace, input.target_key, filed)
-    rows = await reports_store.list_reports(
+    read = reports_store.fold_by_target if input.group_by else reports_store.list_reports
+    rows = await read(
         input.org,
         input.namespace,
         states=list(input.states),
         kinds=list(input.kinds),
         target_kind=input.target_kind,
         target_key=input.target_key,
+        # The validator made it an int.
+        target_version=None if input.target_version is None else int(input.target_version),
         assignee=assignee,
         reporter=reporter,
         limit=input.limit + 1,
@@ -835,6 +860,10 @@ async def handle_knowledge_reports_list(
     known = await _known_documents(input.org, input.namespace, rows)
     if copies is not None:
         rows = [r for r in rows if _addressed(r, known)]
+    if input.group_by:
+        return KnowledgeReportsListOutput(
+            targets=[_folded(r, known=_addressed(r, known)) for r in rows], truncated=truncated
+        )
     return KnowledgeReportsListOutput(
         reports=[_summary(r, known=_addressed(r, known)) for r in rows], truncated=truncated
     )
