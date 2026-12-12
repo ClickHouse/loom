@@ -198,6 +198,12 @@ def _mail_server(raw: str) -> str:
     return raw
 
 
+# The most `request_write_deadline_s` may be. Each call keeps the value of the process that
+# admitted it, so a wait for every admitted call's writes (an org's deletion) waits for
+# this, never for a value it reads now.
+REQUEST_WRITE_DEADLINE_MAX_S = 600.0  # not a setting: the ceiling those waits rely on
+
+
 class AuthSettings(BaseModel):
     """Authentication, tokens and identity providers."""
 
@@ -777,6 +783,16 @@ class AuthSettings(BaseModel):
     max_in_flight_upload_bytes: Annotated[int, LIVE] = Field(default=0, ge=0)
     # knowledge.upload calls reading or storing their body at once; 0 = no limit.
     max_in_flight_uploads: Annotated[int, LIVE] = Field(default=4, ge=0)
+    # Seconds after the check that admits a call for an org that its ClickHouse inserts and
+    # Postgres inserts and commits may start; a later one answers 504 REQUEST_DEADLINE.
+    # Reads and streams run on. At most 600, the value an org's deletion waits for whatever
+    # a process holds.
+    request_write_deadline_s: Annotated[float, LIVE] = Field(
+        default=REQUEST_WRITE_DEADLINE_MAX_S,
+        gt=0,
+        le=REQUEST_WRITE_DEADLINE_MAX_S,
+        allow_inf_nan=False,
+    )
     # Strict-Transport-Security max-age, seconds; browsers ignore it over plain HTTP.
     # 0 sends no header.
     hsts_max_age_seconds: int = Field(default=31_536_000, ge=0)
@@ -2331,8 +2347,7 @@ class ContextSettings(BaseModel):
 
 
 class ErasureSettings(BaseModel):
-    """Erasure: saga recovery, reclaim, purge, the external backends it cascades to and the
-    deadline that bounds a request's last write."""
+    """Erasure: saga recovery, reclaim, purge and the external backends it cascades to."""
 
     # ---- saga recovery and reclaim ----
     # Replay erasure sagas stuck `in_progress` past a heartbeat from
@@ -2366,11 +2381,6 @@ class ErasureSettings(BaseModel):
     # Days `loom.erasure_ledger` keeps each erasure under the Postgres authority: the oldest
     # backup's age plus the longest an erasure runs (at most 89, as ClickHouse's ledger reads).
     erasure_ledger_days: Annotated[int, LIVE] = Field(default=89, ge=1, le=89)
-    # Seconds after the gate admits a call that its ClickHouse inserts and Postgres writes
-    # may start; a later one answers 504 REQUEST_DEADLINE. Reads and streams run on.
-    request_write_deadline_s: Annotated[float, LIVE] = Field(
-        default=600.0, gt=0, allow_inf_nan=False
-    )
 
     # ---- external erasure backends ----
     # The database ClickStack's OTel tables (HyperDX's) live in, on the same ClickHouse

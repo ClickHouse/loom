@@ -21,7 +21,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import pg
+from server.core import pg, write_deadline
 from server.core.background import create_deferred_task
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError, OverloadedError, caller_text
@@ -100,12 +100,17 @@ def _gives_back_attempt(e: BaseException) -> bool:
 async def saga_session() -> AsyncIterator[None]:
     """The long Postgres session a saga's steps run on (`pg.reserve_long`), for the
     block: taken before the saga records anything, so a busy process answers 503
-    OVERLOADED and leaves no erasure behind. Nothing under the ClickHouse authority."""
-    if not pg.enabled():
-        yield
-        return
-    async with pg.reserve_long():
-        yield
+    OVERLOADED and leaves no erasure behind. Nothing under the ClickHouse authority.
+
+    The block is not held to a request's write deadline (`write_deadline`): a saga
+    deletes, and records what it deleted, so a call that runs one goes on to the end, as
+    an erasure a worker resumes runs for a suspended org."""
+    with write_deadline.lifted():
+        if not pg.enabled():
+            yield
+            return
+        async with pg.reserve_long():
+            yield
 
 
 async def run_on_saga_session(run: Callable[[], Awaitable[object]], *, busy_log: str) -> bool:

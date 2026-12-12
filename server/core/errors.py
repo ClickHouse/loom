@@ -913,8 +913,8 @@ class BackendTimeoutError(LoomServerError):
 
 class RequestDeadlineError(LoomServerError):
     """504 — a write the request was about to start was refused: the request ran past its
-    write deadline, `request_write_deadline_s` after the gate admitted it. The writes it
-    started before then stand; a retry is admitted with a deadline of its own."""
+    write deadline, `request_write_deadline_s` after the check that admitted it. The writes
+    it started before then stand; a retry is admitted with a deadline of its own."""
 
     code = "REQUEST_DEADLINE"
     status_code = 504

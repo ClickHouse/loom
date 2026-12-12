@@ -1,24 +1,35 @@
-"""A request's writes start before its gate time plus `request_write_deadline_s`; a later
-ClickHouse insert, Postgres write or post-handler row answers 504 REQUEST_DEADLINE, while
-its handler and its reads run on (server/core/write_deadline.py)."""
+"""A request's writes start before its admission time plus `request_write_deadline_s`; a
+later ClickHouse insert attempt, Postgres insert or commit, or post-handler row answers 504
+REQUEST_DEADLINE, while its handler, its reads and streams, its deletes, its erasure saga
+and its ledger rows run on (server/core/write_deadline.py)."""
 
 from __future__ import annotations
 
+import ast
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from clickhouse_connect.driver.exceptions import DatabaseError
 
 import server.core.ch as ch_mod
-from server.core import background, pg, write_deadline
+from server.auth import tenancy
+from server.core import background, idempotency, pg, request_tail, write_deadline
+from server.core.diagnostics import private_work
 from server.core.errors import RequestDeadlineError
+from server.erasure.app import saga
+from server.observability import events
 from server.settings import settings
 from server.transport import gates, post_rows
 from server.transport._common import begin_request
 from tests.unit.clock_fake import ManualClock
+
+ROOT = Path(__file__).resolve().parents[2]
 
 R = 600.0
 
@@ -42,6 +53,8 @@ class _Driver:
 
     def __init__(self) -> None:
         self.sent: list[str] = []
+        # Run before an attempt answers: what happens while it is in flight.
+        self.during: Any = None
 
     async def query(self, sql: str, parameters: Any, settings: Any, **kwargs: Any) -> Any:
         self.sent.append(sql)
@@ -49,10 +62,33 @@ class _Driver:
 
     async def command(self, sql: str, **kwargs: Any) -> Any:
         self.sent.append(sql)
+        if self.during is not None:
+            self.during()
         return SimpleNamespace(summary={})
 
     async def insert(self, *args: Any, **kwargs: Any) -> Any:
         self.sent.append("insert")
+        if self.during is not None:
+            self.during()
+
+    async def raw_stream(self, sql: str, **kwargs: Any) -> Any:
+        self.sent.append(sql)
+        return _Stream()
+
+
+class _Stream:
+    async def __aenter__(self) -> _Stream:
+        return self
+
+    async def __aexit__(self, *exc: Any) -> None:
+        return None
+
+    def __aiter__(self) -> AsyncIterator[bytes]:
+        async def chunks() -> AsyncIterator[bytes]:
+            yield b"a"
+            yield b"b"
+
+        return chunks()
 
 
 @pytest.fixture
@@ -68,27 +104,66 @@ def driver(monkeypatch: pytest.MonkeyPatch) -> tuple[ch_mod.CHClient, _Driver]:
     return client, fake
 
 
-async def test_a_clickhouse_write_past_the_deadline_never_reaches_the_server(
+async def test_a_clickhouse_insert_past_the_deadline_never_reaches_the_server(
     clock: ManualClock, driver: tuple[ch_mod.CHClient, _Driver]
 ) -> None:
     client, fake = driver
     _past(clock)
     with pytest.raises(RequestDeadlineError) as refused:
-        await client.insert("loom.memory", [{"org": "o", "namespace": "n"}])
+        await client.insert("loom.agent_turn_usage", [{"org": "o", "namespace": "n"}])
     assert refused.value.code == "REQUEST_DEADLINE" and refused.value.status_code == 504
     with pytest.raises(RequestDeadlineError):
         await client.execute("INSERT INTO loom.memory SELECT * FROM loom.memory")
-    assert fake.sent == []
+    assert "insert" not in fake.sent and not any(sql.startswith("INSERT") for sql in fake.sent)
 
 
-async def test_reads_and_deletes_run_past_the_deadline(
+async def test_reads_updates_deletes_and_streams_run_past_the_deadline(
     clock: ManualClock, driver: tuple[ch_mod.CHClient, _Driver]
 ) -> None:
+    """None of them adds a row an erasure would miss."""
     client, fake = driver
     _past(clock)
     assert await client.query_all("SELECT 1 AS v") == [{"v": 1}]
     await client.execute("ALTER TABLE loom.memory DELETE WHERE org = 'o'")
-    assert fake.sent == ["SELECT 1 AS v", "ALTER TABLE loom.memory DELETE WHERE org = 'o'"]
+    await client.execute("UPDATE loom.memory SET pinned = 0 WHERE org = 'o'")
+    async with client.raw_stream("SELECT body FROM loom.blobs FORMAT RawBLOB") as stream:
+        assert [chunk async for chunk in stream] == [b"a", b"b"]
+    assert fake.sent == [
+        "SELECT 1 AS v",
+        "ALTER TABLE loom.memory DELETE WHERE org = 'o'",
+        "UPDATE loom.memory SET pinned = 0 WHERE org = 'o'",
+        "SELECT body FROM loom.blobs FORMAT RawBLOB",
+    ]
+
+
+@pytest.mark.parametrize("insert", [True, False])
+async def test_a_retry_that_would_start_past_the_deadline_is_refused(
+    clock: ManualClock,
+    driver: tuple[ch_mod.CHClient, _Driver],
+    monkeypatch: pytest.MonkeyPatch,
+    insert: bool,
+) -> None:
+    """The first attempt starts in time and fails with a replica-bound error after the
+    deadline; its retry, which would start past it, never reaches the server."""
+    client, fake = driver
+
+    async def reconnect(seen: int | None = None) -> None:
+        return None
+
+    def fails_late() -> None:
+        clock.advance(R)
+        raise DatabaseError("Code: 242. DB::Exception: Table is in readonly mode")
+
+    monkeypatch.setattr(client, "_reconnect", reconnect)
+    fake.during = fails_late
+    write_deadline.start()
+    with pytest.raises(RequestDeadlineError):
+        if insert:
+            await client.insert("loom.agent_turn_usage", [{"org": "o", "namespace": "n"}])
+        else:
+            await client.execute("INSERT INTO loom.memory SELECT * FROM loom.memory")
+    writes = [sql for sql in fake.sent if sql == "insert" or sql.startswith("INSERT")]
+    assert len(writes) == 1
 
 
 async def test_a_write_just_before_the_deadline_starts(
@@ -168,23 +243,41 @@ async def test_a_postgres_commit_past_the_deadline_rolls_back(
     assert conn.log == ["BEGIN", "UPDATE loom.idempotency SET state = 'done'", "ROLLBACK"]
 
 
-async def test_a_postgres_statement_that_changes_rows_is_refused_past_the_deadline(
+async def test_a_postgres_statement_that_adds_rows_is_refused_past_the_deadline(
     clock: ManualClock, conn: _Conn
 ) -> None:
     _past(clock)
     for sql in (
-        "UPDATE loom.idempotency SET state = 'done'",
-        "WITH gone AS (DELETE FROM loom.idempotency WHERE org = $1) SELECT 1",
         "INSERT INTO loom.tenancy (org) VALUES ($1) ON CONFLICT DO NOTHING RETURNING org",
+        "WITH gone AS (DELETE FROM loom.idempotency WHERE org = $1) INSERT INTO loom.t SELECT 1",
+        "MERGE INTO loom.tenancy t USING (SELECT $1 AS org) s ON t.org = s.org "
+        "WHEN NOT MATCHED THEN INSERT (org) VALUES (s.org)",
     ):
         with pytest.raises(RequestDeadlineError):
             await pg.fetch(sql, "o")
         with pytest.raises(RequestDeadlineError):
             await pg.execute(sql, "o")
-    # A read runs, as does a lock or a setting, which changes no row.
-    assert await pg.fetchval("SELECT updated_at, deleted FROM loom.orgs") == 1
-    assert await pg.execute("SELECT pg_advisory_lock($1)", 1) == "UPDATE 1"
-    assert conn.log == ["SELECT updated_at, deleted FROM loom.orgs", "SELECT pg_advisory_lock($1)"]
+    assert conn.log == []
+    # A read, a delete, an update and a lock add no row: they run.
+    runs = (
+        "SELECT updated_at, deleted FROM loom.orgs",
+        "DELETE FROM loom.idempotency WHERE org = $1",
+        "UPDATE loom.idempotency SET lease_until = now() WHERE org = $1",
+        "SELECT pg_advisory_lock($1)",
+    )
+    for sql in runs:
+        await pg.execute(sql, "o")
+    assert conn.log == list(runs)
+
+
+async def test_an_idempotency_claim_is_given_up_past_the_deadline(
+    clock: ManualClock, conn: _Conn
+) -> None:
+    """A call answered 504 REQUEST_DEADLINE frees its key, so the retry runs at once rather
+    than waiting out the claim's lease."""
+    _past(clock)
+    await idempotency._pg_release("o", "k", 1)
+    assert len(conn.log) == 1 and conn.log[0].startswith("WITH gone AS (DELETE")
 
 
 async def test_a_spawned_task_carries_the_deadline_and_a_detached_one_does_not(
@@ -219,6 +312,147 @@ async def test_the_gate_draws_the_deadline_and_a_new_request_clears_it(
     # The next call an MCP batch serves on this task starts with none.
     begin_request()
     write_deadline.check("a write")
+
+
+async def test_the_deadline_is_drawn_before_the_org_check_that_admits_the_call(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Measured from before the org check, however long it takes: drawn after it, the
+    deadline would move later than the moment the org was last seen active."""
+
+    async def slow_check(org: str | None, auth: Any) -> None:
+        clock.advance(100)
+
+    monkeypatch.setattr(tenancy, "ensure_held", slow_check)
+    await tenancy.acted_for_and_held("o", None)
+    clock.advance(R - 100)
+    with pytest.raises(RequestDeadlineError):
+        write_deadline.check("a write")
+
+
+async def test_a_second_check_in_the_handler_keeps_the_first_deadline(
+    clock: ManualClock,
+) -> None:
+    await tenancy.acted_for_and_held("o", None)
+    clock.advance(R - 1)
+    await tenancy.acted_for_and_held("o", None)  # a route that checks an org again
+    clock.advance(1)
+    with pytest.raises(RequestDeadlineError):
+        write_deadline.check("a write")
+
+
+def test_the_tenancy_middleware_draws_after_a_me_route_starts_its_request() -> None:
+    """`me_route_measured` starts a request, which clears the deadline, so the tenancy
+    middleware that draws it must run inside it."""
+    from server.main import app
+    from server.transport.http import me_route_measured
+    from server.transport.tenancy_gate import TenancyMiddleware
+
+    stack = app.user_middleware  # outermost first
+    me = next(i for i, m in enumerate(stack) if m.kwargs.get("dispatch") is me_route_measured)
+    held = next(i for i, m in enumerate(stack) if m.cls is TenancyMiddleware)
+    assert me < held
+
+
+# A request route that checks an org with `ensure_held` or `check_registry` alone draws the
+# write deadline first; these callers draw none, and why.
+_DRAW_NONE = {
+    ("server/auth/authz.py", "_check_restricted"): "runs after the gate drew it",
+    ("server/auth/source_registration.py", "validate"): "after the gate, or in a worker pass",
+    ("server/cli/_ch.py", "check_orgs"): "a CLI command",
+    ("server/cli/instance_jobs.py", "_import"): "a worker pass",
+}
+
+
+def _calls(name: str) -> list[tuple[str, str, bool]]:
+    """(file, function, draws) for each function in server/ that calls `name`."""
+    found = []
+    for path in sorted((ROOT / "server").rglob("*.py")):
+        tree = ast.parse(path.read_text())
+        for fn in ast.walk(tree):
+            if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
+                continue
+            called = {
+                n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", "")
+                for n in ast.walk(fn)
+                if isinstance(n, ast.Call)
+            }
+            if name in called:
+                draws = "write_deadline.start()" in ast.unparse(fn)
+                found.append((str(path.relative_to(ROOT)), fn.name, draws))
+    return found
+
+
+def test_every_request_route_that_checks_an_org_draws_the_deadline_first() -> None:
+    undrawn = {
+        (file, fn)
+        for name in ("ensure_held", "check_registry")
+        for file, fn, draws in _calls(name)
+        if not draws and fn not in ("ensure_held", "check_registry")
+    }
+    assert undrawn == set(_DRAW_NONE)
+
+
+def test_every_insert_past_the_client_checks_the_deadline() -> None:
+    """The driver's own insert skips CHClient's per-attempt check, so the function that
+    calls it makes one."""
+    unchecked = []
+    for path in sorted((ROOT / "server").rglob("*.py")):
+        if path == ROOT / "server/core/ch.py":
+            continue
+        for fn in ast.walk(ast.parse(path.read_text())):
+            if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
+                continue
+            source = ast.unparse(fn)
+            if ".client.insert(" in source and "write_deadline.check(" not in source:
+                unchecked.append(f"{path.relative_to(ROOT)}:{fn.name}")
+    assert unchecked == []
+
+
+async def test_an_erasure_saga_runs_to_its_end_past_the_deadline(
+    clock: ManualClock, driver: tuple[ch_mod.CHClient, _Driver]
+) -> None:
+    client, fake = driver
+    _past(clock)
+    async with saga.saga_session():
+        await client.execute("INSERT INTO loom.erasure_requests SELECT 1")
+    with pytest.raises(RequestDeadlineError):  # the call's own writes after it are not
+        await client.execute("INSERT INTO loom.memory SELECT 1")
+    assert fake.sent == ["INSERT INTO loom.erasure_requests SELECT 1"]
+
+
+async def test_a_marked_calls_ledger_row_is_written_past_the_deadline(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its answer waits for the row, so refusing it would withhold a read's answer."""
+    rows: list[str] = []
+
+    async def insert(table: str, data: Any, **kwargs: Any) -> None:
+        write_deadline.check("an insert")  # as CHClient's attempt does
+        rows.append(table)
+
+    monkeypatch.setattr(events, "get_client", lambda: SimpleNamespace(insert=insert))
+    monkeypatch.setattr(events, "for_this_cell", lambda event: event)
+    event = events.AgentEvent(
+        ts=datetime.now(UTC),
+        org="o",
+        namespace="n",
+        agent="a",
+        user_id="-",
+        session_id="-",
+        operation="knowledge.search",
+        request_id="r",
+        latency_ms=1,
+        success=True,
+        kind="request",
+        mirror_marked=True,
+    )
+    _past(clock)
+    with private_work():
+        await events.write_marked_request_event(event)
+    assert rows == ["loom.agent_events_private"]
+    with pytest.raises(RequestDeadlineError):  # the lift ends with the row
+        write_deadline.check("a write")
 
 
 async def test_post_handler_rows_past_the_deadline_are_not_started(
@@ -289,3 +523,40 @@ def test_an_op_that_only_reads_past_the_deadline_answers(
     probe = _probe(monkeypatch, clock, writes=False)
     r = probe["http"].post(PATH, json={}, headers={"Authorization": "Bearer alice"})
     assert r.status_code == 200, r.text
+
+
+def test_a_stream_runs_on_past_the_deadline(
+    clock: ManualClock, driver: tuple[ch_mod.CHClient, _Driver]
+) -> None:
+    """A streamed answer keeps reading and sending after the deadline, and its request tail
+    settles after it too."""
+    from fastapi import FastAPI
+    from fastapi.responses import StreamingResponse
+    from fastapi.testclient import TestClient
+
+    client, fake = driver
+    settled: list[bool] = []
+    app = FastAPI()
+
+    @app.get("/stream")
+    async def stream() -> StreamingResponse:
+        await tenancy.acted_for_and_held("o", None)
+
+        async def chunks() -> AsyncIterator[bytes]:
+            async with request_tail.streaming_scope():
+                for i in range(3):
+                    clock.advance(R / 2)
+                    rows = await client.query_all("SELECT 1 AS v")
+                    yield f"{i}:{rows[0]['v']}\n".encode()
+
+                async def settle() -> None:
+                    settled.append(write_deadline.passed())
+
+                request_tail.defer(settle)
+
+        return StreamingResponse(chunks(), media_type="text/event-stream")
+
+    app.add_middleware(request_tail.RequestTailMiddleware)
+    r = TestClient(app).get("/stream")
+    assert r.status_code == 200 and r.text == "0:1\n1:1\n2:1\n"
+    assert settled == [True]

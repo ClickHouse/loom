@@ -174,6 +174,7 @@ Authentication, tokens and identity providers.
 | `LOOM_MAX_IN_FLIGHT_BODY_BYTES` | `int` | `201326592` | live | Bytes of JSON request bodies in memory at once, counted at their parsed size; one body that needs more gets 413. 0 = no limit. |
 | `LOOM_MAX_IN_FLIGHT_UPLOAD_BYTES` | `int` | `0` | live | Bytes of knowledge.upload bodies in memory at once, counted at their peak, 5x their size. 0 = one knowledge_upload_max_bytes file's peak. |
 | `LOOM_MAX_IN_FLIGHT_UPLOADS` | `int` | `4` | live | knowledge.upload calls reading or storing their body at once; 0 = no limit. |
+| `LOOM_REQUEST_WRITE_DEADLINE_S` | `float` | `600.0` | live | Seconds after the check that admits a call for an org that its ClickHouse inserts and Postgres inserts and commits may start; a later one answers 504 REQUEST_DEADLINE. Reads and streams run on. At most 600, the value an org's deletion waits for whatever a process holds. |
 | `LOOM_HSTS_MAX_AGE_SECONDS` | `int` | `31536000` |  | Strict-Transport-Security max-age, seconds; browsers ignore it over plain HTTP. 0 sends no header. |
 | `LOOM_POLICY_MODE` | `'off' \| 'shadow' \| 'enforce'` | `'off'` |  | History policy over the agent trace: "off" reads/writes nothing; "shadow" records verdicts in loom.policy_decisions without blocking; "enforce" denies (403 POLICY_FORBIDDEN) and records them too. In enforce, writes fail closed on evaluation errors; reads never do. |
 | `LOOM_POLICY_MAX_WINDOW_SECONDS` | `int` | `86400` |  | Cap on any rule's look-back window, in seconds. |
@@ -862,7 +863,7 @@ context.pack, context offload, session briefs and the mentor's hints.
 
 ## Erasure
 
-Erasure: saga recovery, reclaim, purge, the external backends it cascades to and the deadline that bounds a request's last write.
+Erasure: saga recovery, reclaim, purge and the external backends it cascades to.
 
 
 ### Saga recovery and reclaim
@@ -879,7 +880,6 @@ Erasure: saga recovery, reclaim, purge, the external backends it cascades to and
 | `LOOM_ERASURE_EVENT_DRAIN_TIMEOUT_S` | `float` | `5.0` |  | Seconds erasure waits for this replica's buffered events before deleting them; a timeout leaves the saga retryable. Must be positive and finite. |
 | `LOOM_ERASURE_EXPORT_CONVERSATION_MAX_BYTES` | `int` | `67108864` | live | Bytes of conversation text after which `erasure.export` stops its `conversations` section, marked `truncated`; a page holds up to this plus the turn that crosses it. |
 | `LOOM_ERASURE_LEDGER_DAYS` | `int` | `89` | live | Days `loom.erasure_ledger` keeps each erasure under the Postgres authority: the oldest backup's age plus the longest an erasure runs (at most 89, as ClickHouse's ledger reads). |
-| `LOOM_REQUEST_WRITE_DEADLINE_S` | `float` | `600.0` | live | Seconds after the gate admits a call that its ClickHouse inserts and Postgres writes may start; a later one answers 504 REQUEST_DEADLINE. Reads and streams run on. |
 
 ### External erasure backends
 

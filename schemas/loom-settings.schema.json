@@ -7091,8 +7091,9 @@
         "request_write_deadline_s": {
           "default": 600.0,
           "exclusiveMinimum": 0,
+          "maximum": 600.0,
           "type": "number",
-          "description": "Seconds after the gate admits a call that its ClickHouse inserts and Postgres writes may start; a later one answers 504 REQUEST_DEADLINE. Reads and streams run on."
+          "description": "Seconds after the check that admits a call for an org that its ClickHouse inserts and Postgres inserts and commits may start; a later one answers 504 REQUEST_DEADLINE. Reads and streams run on. At most 600, the value an org's deletion waits for whatever a process holds."
         },
         "require_real_providers": {
           "default": false,

@@ -905,7 +905,7 @@ module ClickHouse
       CODE = "REPO_QUOTA"
     end
 
-    # `REQUEST_DEADLINE`: HTTP 504. 504 — a write the request was about to start was refused: the request ran past its write deadline, `request_write_deadline_s` after the gate admitted it.
+    # `REQUEST_DEADLINE`: HTTP 504. 504 — a write the request was about to start was refused: the request ran past its write deadline, `request_write_deadline_s` after the check that admitted it.
     class RequestDeadline < Error
       CODE = "REQUEST_DEADLINE"
     end

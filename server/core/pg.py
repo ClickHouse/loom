@@ -1124,7 +1124,8 @@ async def transaction() -> AsyncIterator[Any]:
     the commit (`outcome_unknown`), the commit may have landed. A cancel from the
     COMMIT on, the connection's release included, is marked `commit_in_flight`: the
     caller has not heard the commit's answer. Past the request's write deadline the
-    block is rolled back instead of committed (`write_deadline`)."""
+    block is rolled back instead of committed (`write_deadline`): its statements are not
+    read, so a block that only deletes is refused too."""
     committing = False
     try:
         async with connection() as conn:
@@ -1227,15 +1228,16 @@ async def _rollback(conn: Any, tx: Any) -> None:
         log.warning("Postgres rollback failed (%s); the release rolls it back", error_summary(e))
 
 
-# A statement that changes rows, which starts only before the request's write deadline
-# (`write_deadline`); a `FOR UPDATE` lock matches too. Loom's SQL keywords are capitals.
-_CHANGES_ROWS = re.compile(r"\b(?:INSERT|UPDATE|DELETE|MERGE)\b")
+# A statement that adds rows (an upsert included), which starts only before the request's
+# write deadline (`write_deadline`), as a ClickHouse insert does. A delete or an update adds
+# no row an erasure would miss, so it runs. Loom's SQL keywords are capitals.
+_ADDS_ROWS = re.compile(r"\b(?:INSERT|MERGE)\b")
 
 
 def _check_write(sql: str) -> None:
     # The clock first: the text is searched only once the deadline has passed.
-    if write_deadline.passed() and _CHANGES_ROWS.search(sql):
-        write_deadline.check("a Postgres write")
+    if write_deadline.passed() and _ADDS_ROWS.search(sql):
+        raise write_deadline.refusal("a Postgres insert")
 
 
 async def fetch(sql: str, *args: Any) -> list[Any]:
