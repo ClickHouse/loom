@@ -1,7 +1,11 @@
 """`facts.list`, `facts.related` and a labeled walk serve a relation only while a live
 row's current value states it, against ClickHouse. Each test writes in its own org and
 reads what the handlers return; the relink pass is reported as having gone past every
-namespace unless a test says otherwise."""
+namespace unless a test says otherwise.
+
+The statements a relation read sends once the pass has gone past its namespace, and
+the rows a list by subject reads, hold on every supported ClickHouse release: CI runs
+the file on the oldest one too."""
 
 from __future__ import annotations
 
@@ -37,6 +41,8 @@ from tests.integration.test_graph_links_at_current_value import (
     _revised_to,
     _rolled_back,
 )
+
+pytestmark = pytest.mark.oldest_clickhouse
 
 # What the triple writer stores for each relation the tests state: the verb's stem.
 PAIRS_WITH = ("alice", "pair_with", "bob")
@@ -196,6 +202,26 @@ async def test_a_deleted_memorys_relations_are_not_listed(org) -> None:
     assert row.source_keys == ["pairing"]
     assert [(s.memory_key, s.status) for s in row.sources] == [("pairing", "active")]
     assert row.stale is False
+
+
+async def test_a_name_is_looked_up_under_every_spelling_a_row_can_store_it_in(org) -> None:
+    # Fails when `facts.list` or `facts.related` under the support test looks a name up
+    # under its canonical form alone: a writer keeps "repos" and "repo" as two names,
+    # so a relation stored under one is a relation of the other name too, and it leaves
+    # the reads with its row.
+    uses, mirrors = ("repo", "use", "ci"), ("fork", "mirror", "repos")
+    await _set(org, "build", "The repo uses CI", ("repo", "uses", "ci"))
+    await _set(org, "forks", "A fork mirrors the repos", ("fork", "mirrors", "repos"))
+    for name in ("repo", "repos"):
+        assert await _listed(org, subject=name) == {uses}, name
+        assert await _listed(org, object=name) == {mirrors}, name
+        assert await _listed(org, entity=name) == {uses, mirrors}, name
+        assert await _related(org, name) == {"ci", "fork"}, name
+
+    await _delete(org, "build")
+    assert await _listed(org, entity="repos") == {mirrors}
+    assert await _listed(org, subject="repos") == set()
+    assert await _related(org, "repo") == {"fork"}
 
 
 async def test_a_relation_two_rows_state_is_listed_until_both_are_deleted(org) -> None:
