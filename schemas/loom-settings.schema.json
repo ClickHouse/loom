@@ -6054,6 +6054,11 @@
           "type": "integer",
           "description": "Recall-equivalents one `used` event (run.complete memories_used, memory.outcome \"used\") adds to search-side reinforcement; the boost follows use, not exposure. 0 = recorded, not reinforcing."
         },
+        "memory_user_corrections_enabled": {
+          "default": true,
+          "type": "boolean",
+          "description": "Whether session captures that declare it (the coding plugins) record user corrections; false records none anywhere, whatever a namespace's `user_corrections` switch says."
+        },
         "memory_value_advisory_chars": {
           "default": 30000,
           "type": "integer",

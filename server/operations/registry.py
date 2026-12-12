@@ -74,6 +74,7 @@ from server.memory.api import ops_profile as profile
 from server.memory.api import ops_records as memory_records
 from server.memory.api import ops_session_brief as session_brief
 from server.memory.api import ops_stewardship as stewardship
+from server.memory.api import ops_user_corrections as user_corrections
 from server.memory.api import ops_webhook as webhook
 from server.memory.api import ops_working_memory as working_memory
 from server.operations.base import Operation
@@ -154,6 +155,7 @@ _OPERATION_MODULES = (
     knowledge_suites,
     knowledge_vector_search,
     knowledge_grep,
+    user_corrections,
 )
 
 

@@ -379,6 +379,7 @@ OpName = Literal[
     "memory.unpin",
     "memory.update",
     "memory.update_by_id",
+    "memory.user_corrections.list",
     "memory.verify",
     "memory_schema.approve",
     "memory_schema.list",
@@ -871,6 +872,7 @@ OP_NAMES: tuple[str, ...] = (
     "memory.unpin",
     "memory.update",
     "memory.update_by_id",
+    "memory.user_corrections.list",
     "memory.verify",
     "memory_schema.approve",
     "memory_schema.list",
@@ -5055,6 +5057,18 @@ OPS: dict[str, OpSpec] = {
         130,
         False,
         False,
+    ),
+    "memory.user_corrections.list": OpSpec(
+        "memory.user_corrections.list",
+        "MemoryUserCorrectionsListInput",
+        "MemoryUserCorrectionsListBody",
+        "MemoryUserCorrectionsListOutput",
+        True,
+        "viewer",
+        "experimental",
+        300,
+        False,
+        True,
     ),
     "memory.verify": OpSpec(
         "memory.verify",
@@ -23315,6 +23329,8 @@ class MemorySetFromMessagesInput(TypedDict, total=False):
     extra_tags: NotRequired[list[str]]
     session_values: NotRequired[list[str]]
     changed_files: NotRequired[Optional[list["ChangedFile"]]]
+    count_user_corrections: NotRequired[bool]
+    served_keys: NotRequired[list[str]]
     max_tokens: NotRequired[int]
     judge_extraction: NotRequired[bool]
     record_schema: NotRequired[Optional[dict[str, Union[str, list[str]]]]]
@@ -23360,6 +23376,8 @@ class MemorySetFromMessagesBody(TypedDict, total=False):
     extra_tags: NotRequired[list[str]]
     session_values: NotRequired[list[str]]
     changed_files: NotRequired[Optional[list["ChangedFile"]]]
+    count_user_corrections: NotRequired[bool]
+    served_keys: NotRequired[list[str]]
     max_tokens: NotRequired[int]
     judge_extraction: NotRequired[bool]
     record_schema: NotRequired[Optional[dict[str, Union[str, list[str]]]]]
@@ -23807,6 +23825,57 @@ class MemoryUpdateByIdOutput(TypedDict, total=False):
     conflict_verdict: NotRequired[str]
     conflict_peers: NotRequired[int]
     duplicate_of: NotRequired[str]
+
+
+class MemoryUserCorrectionsListInput(TypedDict, total=False):
+    "List the user corrections session captures recorded in a namespace, with the"
+
+    org: Required[str]
+    namespace: Required[str]
+    scope: NotRequired[Literal["mine", "all"]]
+    weeks: NotRequired[int]
+    include_dismissed: NotRequired[bool]
+    limit: NotRequired[int]
+
+
+class MemoryUserCorrectionsListBody(TypedDict, total=False):
+    "List the user corrections session captures recorded in a namespace, with the"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    scope: NotRequired[Literal["mine", "all"]]
+    weeks: NotRequired[int]
+    include_dismissed: NotRequired[bool]
+    limit: NotRequired[int]
+
+
+class MemoryUserCorrectionsListOutput(TypedDict, total=False):
+    "A namespace's correction totals and the events the caller may read."
+
+    counting: Required[bool]
+    shown: Required[Literal["own", "all", "totals"]]
+    corrections: Required[int]
+    turns: Required[int]
+    events: NotRequired[list["UserCorrectionEvent"]]
+
+
+class UserCorrectionEvent(TypedDict, total=False):
+    "One user correction a session capture recorded."
+
+    event_id: Required[str]
+    observed_at: Required[str]  # date-time as ISO-8601 text
+    session_id: Required[str]
+    author: Required[str]
+    subject: Required[str]
+    claim: Required[str]
+    instruction: Required[str]
+    excerpt: NotRequired[str]
+    memory_key: NotRequired[str]
+    served: NotRequired[bool]
+    stated_key: NotRequired[str]
+    msg_id: NotRequired[str]
+    dismissed: NotRequired[bool]
+    offer_id: Required[str]
 
 
 class MemoryVerifyInput(TypedDict, total=False):
@@ -24279,6 +24348,7 @@ class NamespaceGetOutput(TypedDict, total=False):
     own_with_personal_token: NotRequired[bool]
     capture_generation_io: NotRequired[Optional[bool]]
     coverage_sweep: NotRequired[Optional[bool]]
+    user_corrections: NotRequired[Optional[bool]]
     consolidation_enabled: NotRequired[Optional[bool]]
     daily_cost_cap_usd: NotRequired[Optional[float]]
     daily_user_cost_cap_usd: NotRequired[Optional[float]]
@@ -24565,6 +24635,7 @@ class NamespaceEntry(TypedDict, total=False):
     visibility: NotRequired[Literal["private", "public"]]
     curator_mode: NotRequired[str]
     review_policy: NotRequired[str]
+    user_corrections: NotRequired[Optional[bool]]
     created_at: Required[str]  # date-time as ISO-8601 text
     updated_at: Required[str]  # date-time as ISO-8601 text
 
@@ -24680,6 +24751,7 @@ class NamespaceRegisterInput(TypedDict, total=False):
     conversation_logging_enabled: NotRequired[Optional[bool]]
     capture_generation_io: NotRequired[Optional[bool]]
     coverage_sweep: NotRequired[Optional[bool]]
+    user_corrections: NotRequired[Optional[bool]]
     consolidation_enabled: NotRequired[Optional[bool]]
     daily_cost_cap_usd: NotRequired[Optional[float]]
     daily_user_cost_cap_usd: NotRequired[Optional[float]]
@@ -24760,6 +24832,7 @@ class NamespaceRegisterBody(TypedDict, total=False):
     conversation_logging_enabled: NotRequired[Optional[bool]]
     capture_generation_io: NotRequired[Optional[bool]]
     coverage_sweep: NotRequired[Optional[bool]]
+    user_corrections: NotRequired[Optional[bool]]
     consolidation_enabled: NotRequired[Optional[bool]]
     daily_cost_cap_usd: NotRequired[Optional[float]]
     daily_user_cost_cap_usd: NotRequired[Optional[float]]

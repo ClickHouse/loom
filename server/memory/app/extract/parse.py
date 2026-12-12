@@ -25,13 +25,13 @@ def _parse_fact_list(
     *,
     discards: list[str] | None = None,
 ) -> list[ExtractedFact]:
-    """The LLM may wrap JSON in markdown fences or add a preamble — strip
-    those defensively before parsing.
+    """The facts of an extraction reply (`reply_payload`, `facts_in`)."""
+    return facts_in(reply_payload(text), discards=discards)
 
-    `discards`, when given, receives one short reason per fact object the
-    parser dropped (non-dict, or missing key/value) — the caller counts
-    them as `dropped_parse` instead of losing them silently.
-    """
+
+def reply_payload(text: str) -> dict[str, Any]:
+    """The JSON object of an extraction reply. The LLM may wrap JSON in markdown fences or
+    add a preamble — strip those defensively before parsing."""
     candidate = strip_code_fence(text)
     # First { to last } — most permissive JSON extraction.
     start = candidate.find("{")
@@ -39,9 +39,23 @@ def _parse_fact_list(
     if start == -1 or end == -1 or end <= start:
         raise ExtractionError(f"no JSON object in LLM response: {text[:200]!r}")
     try:
-        payload = json.loads(candidate[start : end + 1])
+        payload: dict[str, Any] = json.loads(candidate[start : end + 1])
     except json.JSONDecodeError as e:
         raise ExtractionError(f"invalid JSON in LLM response: {e}") from e
+    return payload
+
+
+def facts_in(
+    payload: dict[str, Any],
+    *,
+    discards: list[str] | None = None,
+) -> list[ExtractedFact]:
+    """The facts of a reply's JSON object.
+
+    `discards`, when given, receives one short reason per fact object the
+    parser dropped (non-dict, or missing key/value) — the caller counts
+    them as `dropped_parse` instead of losing them silently.
+    """
     raw_facts = payload.get("facts", [])
     if not isinstance(raw_facts, list):
         raise ExtractionError(

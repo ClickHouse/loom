@@ -654,6 +654,7 @@ Fields for every `memory` op: [operations/memory.md](operations/memory.md).
 | [`memory.unpin`](operations/memory.md#memoryunpin) | Remove the write-time pin from one live memory. | admin | idempotent | no | yes |
 | [`memory.update`](operations/memory.md#memoryupdate) | Update a fact by key; retryable 503 `ADMISSION_CONTENDED` if the row changes during the call. | writer | write | yes |  |
 | [`memory.update_by_id`](operations/memory.md#memoryupdate_by_id) | Update a row by id; retryable 503 `ADMISSION_CONTENDED` if the row changes during the call. | writer | idempotent | yes |  |
+| [`memory.user_corrections.list`](operations/memory.md#memoryuser_correctionslist) | List the user corrections session captures recorded in a namespace, with the namespace's totals. | viewer | read | no |  |
 | [`memory.verify`](operations/memory.md#memoryverify) | Attest or revoke, refusing content other than `if_match_sha256` with 409 `PRECONDITION_FAILED` and a source that changes during the call with retryable 503 `ADMISSION_CONTENDED`. | writer | idempotent | yes | yes |
 
 ### memory_schema

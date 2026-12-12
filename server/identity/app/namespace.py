@@ -52,6 +52,7 @@ from server.identity.api.models import (
     _NamespaceEntry,
 )
 from server.identity.app import namespace_kinds, registration, retention_stamp
+from server.identity.app.user_corrections_switch import admit_user_corrections_change
 from server.identity.domain import join_policy as _jp
 from server.identity.domain.account_ties import owner_moved
 from server.identity.store import grants as grants_repo
@@ -235,6 +236,9 @@ def registry_row(
         # calls `capture_consent.invalidate`, so a toggle skips the 60 s cache.
         "capture_generation_io": _sent_or_stored(input, existing, "capture_generation_io"),
         "coverage_sweep": _sent_or_stored(input, existing, "coverage_sweep"),
+        "user_corrections": _set_or_stored(
+            input.user_corrections, existing, "user_corrections", None
+        ),
         "consolidation_enabled": _set_or_stored(
             input.consolidation_enabled, existing, "consolidation_enabled", False
         ),
@@ -376,6 +380,11 @@ def _set_or_stored(value: Any, existing: dict[str, Any] | None, column: str, fre
         return value
     stored = (existing or {}).get(column)
     return fresh if stored is None else stored
+
+
+def _switch(value: Any) -> bool | None:
+    """A stored tri-state switch as served: None when never set."""
+    return None if value is None else bool(value)
 
 
 def _sent_or_stored(
@@ -690,6 +699,7 @@ async def handle_namespace_register(
             input, existing, now, retention_lowered=lowers, retention_lengthened=lengthens
         )
         refuse_curator_mode(row)
+        await admit_user_corrections_change(input, existing, ch)
         rule_was = str((existing or {}).get("review_policy") or "")
         rule_by = (
             await admit_review_policy_change(row["review_policy"], ch)
@@ -819,6 +829,7 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
                toString(visibility) AS visibility,
                curator_mode,
                review_policy,
+               user_corrections,
                created_at, updated_at
         FROM loom.namespaces FINAL
         WHERE {" AND ".join(where)}
@@ -853,6 +864,7 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
                 visibility=r.get("visibility") or "private",
                 curator_mode=curator.stored_mode(r.get("curator_mode")),
                 review_policy=review_policy.served(r.get("review_policy")),
+                user_corrections=_switch(r.get("user_corrections")),
                 created_at=r["created_at"],
                 # An auto-registered row's version is the epoch; it was last changed when made.
                 updated_at=max(r["updated_at"], r["created_at"]),
@@ -889,6 +901,7 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
                code_change_policy,
                curator_mode,
                review_policy,
+               user_corrections,
                toString(classification) AS classification,
                created_at, updated_at,
                (SELECT any(retention_days) FROM loom.org_retention FINAL
@@ -937,6 +950,7 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         coverage_sweep=(
             None if row.get("coverage_sweep") is None else bool(row.get("coverage_sweep"))
         ),
+        user_corrections=_switch(row.get("user_corrections")),
         conversation_logging_enabled=(
             # Absent column reads as off, matching the gate in
             # conversation_repo.namespace_logging_enabled — the dashboard's

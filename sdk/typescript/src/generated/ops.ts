@@ -11602,6 +11602,8 @@ export interface MemorySetFromMessagesInput {
   extra_tags?: string[];
   session_values?: string[];
   changed_files?: ChangedFile[] | null;
+  count_user_corrections?: boolean;
+  served_keys?: string[];
   max_tokens?: number;
   judge_extraction?: boolean;
   record_schema?: Record<string, string | string[]> | null;
@@ -11897,6 +11899,40 @@ export interface MemoryUpdateByIdOutput {
   conflict_verdict?: string;
   conflict_peers?: number;
   duplicate_of?: string;
+}
+
+export interface MemoryUserCorrectionsListInput {
+  org: string;
+  namespace: string;
+  scope?: "mine" | "all";
+  weeks?: number;
+  include_dismissed?: boolean;
+  limit?: number;
+}
+
+export interface UserCorrectionEvent {
+  event_id: string;
+  observed_at: string; // date-time
+  session_id: string;
+  author: string;
+  subject: string;
+  claim: string;
+  instruction: string;
+  excerpt?: string;
+  memory_key?: string;
+  served?: boolean;
+  stated_key?: string;
+  msg_id?: string;
+  dismissed?: boolean;
+  offer_id: string;
+}
+
+export interface MemoryUserCorrectionsListOutput {
+  counting: boolean;
+  shown: "own" | "all" | "totals";
+  corrections: number;
+  turns: number;
+  events?: UserCorrectionEvent[];
 }
 
 export interface MemoryVerifyInput {
@@ -12265,6 +12301,7 @@ export interface NamespaceGetOutput {
   own_with_personal_token?: boolean;
   capture_generation_io?: boolean | null;
   coverage_sweep?: boolean | null;
+  user_corrections?: boolean | null;
   consolidation_enabled?: boolean | null;
   daily_cost_cap_usd?: number | null;
   daily_user_cost_cap_usd?: number | null;
@@ -12472,6 +12509,7 @@ export interface NamespaceEntry {
   visibility?: "private" | "public";
   curator_mode?: string;
   review_policy?: string;
+  user_corrections?: boolean | null;
   created_at: string; // date-time
   updated_at: string; // date-time
 }
@@ -12593,6 +12631,7 @@ export interface NamespaceRegisterInput {
   conversation_logging_enabled?: boolean | null;
   capture_generation_io?: boolean | null;
   coverage_sweep?: boolean | null;
+  user_corrections?: boolean | null;
   consolidation_enabled?: boolean | null;
   daily_cost_cap_usd?: number | null;
   daily_user_cost_cap_usd?: number | null;
@@ -16375,6 +16414,7 @@ export type OpName =
   | "memory.unpin"
   | "memory.update"
   | "memory.update_by_id"
+  | "memory.user_corrections.list"
   | "memory.verify"
   | "memory_schema.approve"
   | "memory_schema.list"
@@ -16867,6 +16907,7 @@ export interface OpMap {
   "memory.unpin": { input: MemoryUnpinInput; output: MemoryUnpinOutput };
   "memory.update": { input: MemoryUpdateInput; output: MemoryUpdateOutput };
   "memory.update_by_id": { input: MemoryUpdateByIdInput; output: MemoryUpdateByIdOutput };
+  "memory.user_corrections.list": { input: MemoryUserCorrectionsListInput; output: MemoryUserCorrectionsListOutput };
   "memory.verify": { input: MemoryVerifyInput; output: MemoryVerifyOutput };
   "memory_schema.approve": { input: MemorySchemaApproveInput; output: MemorySchemaApproveOutput };
   "memory_schema.list": { input: MemorySchemaListInput; output: MemorySchemaListOutput };
@@ -17359,6 +17400,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.unpin", group: "memory", method: "unpin", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 40, audit: true, readOnly: false },
   { name: "memory.update", group: "memory", method: "update", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 170, audit: false, readOnly: false },
   { name: "memory.update_by_id", group: "memory", method: "updateById", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 130, audit: false, readOnly: false },
+  { name: "memory.user_corrections.list", group: "memory", method: "userCorrectionsList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "memory.verify", group: "memory", method: "verify", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "memory_schema.approve", group: "memory_schema", method: "approve", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 120, audit: true, readOnly: false },
   { name: "memory_schema.list", group: "memory_schema", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 120, audit: false, readOnly: true },

@@ -111,7 +111,7 @@ turns before a window ride as `last_messages`, which the extractor reads to reso
 reference and does not extract again.
 
 A plugin's session capture (a `source:` tag) is extracted with a prompt of its own, at
-every capture size. It holds no conversation rule or example, and is under 10,500
+every capture size. It holds no conversation rule or example, and is under 12,000
 characters, less than a fifth of the conversation prompt for an input of either size,
 because most captures hold nothing to keep and the prompt is then what the call costs. A
 session that made a tested change is sent about 1,200 characters more (the
@@ -791,6 +791,23 @@ request's `(org, namespace, agent)`:
 session's support of one. A failed queue
 write is named in `pipeline_errors` and the rule is dropped.
 
+## User corrections
+
+The coding-session prompt ends with a USER CORRECTIONS section: the answer's second key,
+`user_corrections`, lists the current user turns that tell the agent it was wrong and say
+or plainly imply what is right; a bare refusal ("not now") is not one. A capture that sends `count_user_corrections: true` records them as private
+events ([user corrections](user-corrections.md)); any other capture of the same prompt
+discards the list. The coverage sweep copies the prompt's output schema without the
+section, so it is never asked for corrections.
+
+A capture that counts user corrections is also shown the heads of up to 8 memories the
+session was served (from `served_keys` and the run's read receipts), after the nearest
+rows and whatever the window's length, so that a correction can name the memory it
+contradicts. The heads are read by the extractor only: hash dedup, premise facts, user
+names, key echoes and the forget step read the nearest rows, and a forget entry's link to
+a head retires nothing unless the capture's own candidates hold that key
+([which memories the extractor sees](user-corrections.md#which-memories-the-extractor-sees)).
+
 ## Echoes: `session_values`
 
 Most junk in session captures is the session repeating what Loom already told it. Two
@@ -1264,6 +1281,8 @@ Field lists: [operations reference](../../reference/operations.md#memory),
 | `agent_learnings`              | `false` stops filing the assistant's rules for this call ([above](#rules-the-assistant-states-about-itself)); only the setting turns it on.                                |
 | `proposed`                     | With a `session_id`: every fact waits for its writer's review, in a namespace that is the caller's own ([held for the writer's review](#held-for-the-writers-review)).     |
 | `expire_offered_before`        | When the writer was last offered a review: its offered waiting session memories past the period or the cap are rejected first ([expiry and the cap](#expiry-and-the-cap)). |
+| `count_user_corrections`       | `true` (a coding plugin's capture) records the turns where the user corrects the agent ([user corrections](#user-corrections)).                                            |
+| `served_keys`                  | Up to 200 memory keys the session was served; with `count_user_corrections`, the extractor sees their heads.                                                               |
 
 ### Response fields
 

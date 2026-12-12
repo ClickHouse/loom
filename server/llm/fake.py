@@ -21,6 +21,16 @@ _AGENT_RULES_ANCHOR = "THE ASSISTANT'S OWN STANDING RULES"
 # An assistant sentence the fake reads as a standing rule about itself.
 _AGENT_RULE_RE = re.compile(r"^I (?:always|never) ")
 _ASSISTANT_TURN_RE = re.compile(r"^\[(\d+):assistant[^\]]*\]\s*(.*)$", re.M)
+# The coding-session prompt's user-corrections section, and the user turn the fake reads as
+# one: "no, ...", "wrong, ...", "that's wrong, ..." right after an assistant turn, unless
+# the rest is a bare refusal ("no, not now"), which says nothing about what is right.
+_CORRECTIONS_ANCHOR = "USER CORRECTIONS"
+_TURN_RE = re.compile(r"^\[(\d+):(user|assistant)[^\]]*\]\s*(.*)$", re.M)
+_CORRECTION_RE = re.compile(r"^(?:no|wrong|that's wrong)[,.!]?\s+(?P<i>.+)$", re.I)
+_BARE_REFUSAL_RE = re.compile(r"^(?:not now|maybe later|skip (?:it|that|this)|thanks)\W*$", re.I)
+_SHOWN_RE = re.compile(r"^\s+\[(\d+)\]\s", re.M)
+_FENCE_RE = re.compile(r"<</?memory [^>]*>>")
+_LONG_WORD_RE = re.compile(r"[a-z]{5,}")
 _SCHEMA_ANCHOR = "extract one structured record"
 _STAGE1_ANCHOR = "decide whether the source messages contain"
 _STAGE2_ANCHOR = "decide which schema fields are CLEARLY mentioned"
@@ -237,6 +247,48 @@ def _extract_facts_from_user_prompt(
     return {"facts": facts}
 
 
+def _contradicted(user: str, said: str) -> int | None:
+    """The index of the first existing memory in the prompt that shares a word of five or
+    more letters with `said`; None when none does."""
+    shown = user.partition("existing_memories")[2].partition("prior_turns")[0]
+    parts = _SHOWN_RE.split(shown.partition("current_messages")[0])
+    words = set(_LONG_WORD_RE.findall(said.lower()))
+    for idx, body in zip(parts[1::2], parts[2::2], strict=True):
+        if words & set(_LONG_WORD_RE.findall(_FENCE_RE.sub(" ", body).lower())):
+            return int(idx)
+    return None
+
+
+def _user_corrections(user: str) -> list[dict[str, object]]:
+    """One correction per current user turn that starts "no", "wrong" or "that's wrong"
+    after an assistant turn and says more than a bare refusal: its subject the first three
+    words of the rest, and the first existing memory it shares a long word with as the one
+    it contradicts."""
+    turns = {
+        int(m[1]): (m[2], m[3]) for m in _TURN_RE.finditer(user.partition("current_messages")[2])
+    }
+    out: list[dict[str, object]] = []
+    for i, (role, text) in sorted(turns.items()):
+        said = _CORRECTION_RE.match(text.strip())
+        if role != "user" or said is None or turns.get(i - 1, ("",))[0] != "assistant":
+            continue
+        rest = said["i"].strip()
+        if _BARE_REFUSAL_RE.match(rest):
+            continue
+        words = re.findall(r"[a-z0-9]+", rest.lower())[:3]
+        out.append(
+            {
+                "turn": i,
+                "subject": "_".join(words),
+                "claim": None,
+                "instruction": rest,
+                "contradicts": _contradicted(user, rest),
+                "stated_by": None,
+            }
+        )
+    return out
+
+
 class FakeLLMClient:
     # The module that reports this client's usage (usage meter); "": it sends no provider
     # request.
@@ -288,6 +340,8 @@ class FakeLLMClient:
             payload = _extract_facts_from_user_prompt(
                 user, agent_rules=_AGENT_RULES_ANCHOR in system
             )
+            if _CORRECTIONS_ANCHOR in system:
+                payload["user_corrections"] = _user_corrections(user)
             synthesized = json.dumps(payload)
         else:
             body = user[:200].replace("\n", " ").strip()

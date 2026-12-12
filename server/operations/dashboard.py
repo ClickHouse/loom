@@ -191,6 +191,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "memory.keys",
             # an SDK reads raw turns; an agent searches them through loom_search
             "memory.recall",
+            "memory.user_corrections.list",
             "observe.crystallize",
             "observe.record",
             "ops.capabilities",

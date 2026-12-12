@@ -17,6 +17,7 @@ from server.memory.app.extract.client import (
     _extractor_client,
     _merge_llm_results,
 )
+from server.memory.app.extract.corrections_parse import FactsAndCorrections
 from server.memory.app.extract.coverage import statement_dense_turns, uncovered_statement_count
 from server.memory.app.extract.dates import (
     _apply_relative_date_grounding,
@@ -42,7 +43,6 @@ from server.memory.app.extract.models import (
 )
 from server.memory.app.extract.parse import (
     _looks_truncated,
-    _parse_fact_list,
     _salvage_fact_objects,
 )
 from server.memory.app.extract.prompts import (
@@ -586,12 +586,9 @@ async def extract_from_messages(
     # JSON mode keeps the reply valid JSON; one failed parse is retried on top of it.
     json_format = {"type": "json_object"}
     prompt_key = scoped_key(system_prompt, user_prompt, max_tokens, json_format, org=org)
-    parse_discards: list[str] = []
-
-    def _parse(text: str) -> list[ExtractedFact]:
-        # Discards belong to the parse that produced `facts`; reset per call.
-        parse_discards.clear()
-        return _parse_fact_list(text, discards=parse_discards)
+    # Discards belong to the parse that produced `facts`; the corrections to the first reply.
+    _parse = FactsAndCorrections()
+    parse_discards = _parse.discards
 
     accumulated, facts, truncation = await _complete_and_parse(
         client,
@@ -697,5 +694,6 @@ async def extract_from_messages(
         relations_backfilled=relations_backfilled,
         coverage_swept=coverage_swept,
         prompt_key=prompt_key,
+        user_corrections=_parse.user_corrections,
         **_client_cache_counts(client),
     )

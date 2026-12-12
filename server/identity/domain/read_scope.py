@@ -429,6 +429,9 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "cost.summary": "the caller's own cost counters (pinned through its user_id)",
     "cost.budget_status": "namespace counters, or the token-pinned user's counters",
     "cost.record_turns": "the caller's own model turns (usage rows, no memory)",
+    "memory.user_corrections.list": (
+        "the namespace's user-correction counts; a narrowed token reads no event"
+    ),
     # Not ops.projection_failures.*: a failure row has no user axis, and carries
     # other users' memory keys and payloads.
     "ops.capabilities": "the deployment's capabilities",

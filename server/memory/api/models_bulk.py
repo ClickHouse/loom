@@ -235,6 +235,14 @@ class MemorySetFromMessagesInput(_Identity):
     changed_files: list[_ChangedFile] | None = Field(
         default=None, max_length=200, json_schema_extra=MCP_HIDDEN
     )
+    # True records the turns where the user corrects the agent as that person's
+    # user-correction events (a coding plugin's capture); default false.
+    count_user_corrections: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # The memory keys the session was served, first served first, which the extractor sees
+    # when count_user_corrections is true; default none.
+    served_keys: list[Annotated[str, Field(max_length=200)]] = Field(
+        default_factory=list, max_length=200, json_schema_extra=MCP_HIDDEN
+    )
     # Ceiling on the extraction call; default gives headroom for ~40+ facts.
     max_tokens: int = Field(default=4096, ge=128, le=8192, json_schema_extra=MCP_HIDDEN)
     # Optional second-pass extractor judge (adds an LLM call); off by default.

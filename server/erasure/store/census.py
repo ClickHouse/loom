@@ -209,6 +209,15 @@ _CENSUS: tuple[Substrate, ...] = (
         "raw_evidence.delete",
         session_step="raw_evidence.delete",
     ),
+    # User corrections hold a turn's excerpt and model text read from it.
+    Substrate(
+        "loom.memory_user_corrections",
+        "1",
+        UID,
+        "raw_evidence.delete",
+        "raw_evidence.delete",
+        session_step="raw_evidence.delete",
+    ),
     Substrate(
         "loom.memory_chunks",
         LIVE,

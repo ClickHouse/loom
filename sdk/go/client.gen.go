@@ -3053,6 +3053,12 @@ type MemoryUpdateInput = wire.MemoryUpdateInput
 // MemoryUpdateOutput is the response from memory.update.
 type MemoryUpdateOutput = wire.MemoryUpdateOutput
 
+// MemoryUserCorrectionsListInput is the request to memory.user_corrections.list.
+type MemoryUserCorrectionsListInput = wire.MemoryUserCorrectionsListInput
+
+// MemoryUserCorrectionsListOutput is the response from memory.user_corrections.list.
+type MemoryUserCorrectionsListOutput = wire.MemoryUserCorrectionsListOutput
+
 // MemoryVerifyInput is the request to memory.verify.
 type MemoryVerifyInput = wire.MemoryVerifyInput
 
@@ -4552,6 +4558,15 @@ type UsageRung = wire.UsageRung
 
 // UseGuidance is a model used by Loom operations.
 type UseGuidance = wire.UseGuidance
+
+// UserCorrectionEvent is a model used by Loom operations.
+type UserCorrectionEvent = wire.UserCorrectionEvent
+
+// UserCorrectionsListInput is a model used by Loom operations.
+type UserCorrectionsListInput = wire.UserCorrectionsListInput
+
+// UserCorrectionsListOutput is a model used by Loom operations.
+type UserCorrectionsListOutput = wire.UserCorrectionsListOutput
 
 // UserNamespaceGrant is a model used by Loom operations.
 type UserNamespaceGrant = wire.UserNamespaceGrant
@@ -9566,6 +9581,19 @@ func (s MemoryService) UpdateByID(ctx context.Context, memoryID string, opts ...
 	return callOperation[MemoryUpdateByIDOutput](s.client, ctx, "memory.update_by_id", in)
 }
 
+// UserCorrectionsList calls memory.user_corrections.list.
+// Use WithInput to supply additional request fields.
+func (s MemoryService) UserCorrectionsList(ctx context.Context, opts ...Option[MemoryUserCorrectionsListInput]) (*MemoryUserCorrectionsListOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemoryUserCorrectionsListOutput](s.client, ctx, "memory.user_corrections.list", in)
+}
+
 // Verify calls memory.verify.
 // Use WithInput to supply additional request fields.
 func (s MemoryService) Verify(ctx context.Context, opts ...Option[MemoryVerifyInput]) (*MemoryVerifyOutput, error) {
@@ -11984,6 +12012,7 @@ var operationPolicies = map[string]operationPolicy{
 	"memory.unpin":                           {idempotent: true, readOnly: false},
 	"memory.update":                          {idempotent: false, readOnly: false},
 	"memory.update_by_id":                    {idempotent: true, readOnly: false},
+	"memory.user_corrections.list":           {idempotent: true, readOnly: true},
 	"memory.verify":                          {idempotent: true, readOnly: false},
 	"memory_schema.approve":                  {idempotent: false, readOnly: false},
 	"memory_schema.list":                     {idempotent: true, readOnly: true},

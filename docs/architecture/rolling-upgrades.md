@@ -4719,6 +4719,26 @@ full stop covers it.
      new in N, so no N-1 reader of it exists. It stores nothing, so a rollback leaves
      nothing behind.
 
+235. **User correction events wait for the whole fleet** (migration
+     `212_memory_user_corrections.sql`): N-1 names `count_user_corrections` and
+     `served_keys` on `memory.set_from_messages` in `ignored_args`, records no user
+     correction and shows its extractor no served heads; a queued N request it replays
+     drops both fields. N-1's erasure saga and census do not know
+     `loom.memory_user_corrections`, so N writes no row to it until every live replica runs
+     the migration (`every_live_replica_at`, from the instance heartbeats); until then a
+     declared capture notes the degradation `user_corrections_unrecorded`. N-1's
+     `namespace.register` rewrites a registry row without the `user_corrections` column,
+     which resets a stored `false` to `NULL` (counting on), so N refuses a change of the
+     switch with 503 `OVERLOADED` until `fleet_at` says every replica runs the migration.
+     N-1 serves no `memory.user_corrections.list` (unknown op) and no `user_corrections` on
+     `namespace.get` or `namespace.list`. A rollback to N-1 once rows exist leaves them in
+     place: N-1 never reads them, and a user, session or namespace erasure N-1 runs
+     leaves them behind, as rule 203 describes for another table; file the erasure
+     again once N serves alone. `tests/unit/test_user_corrections_record.py` and
+     `tests/unit/test_namespace_user_corrections.py` check N's side, and the mixed-version
+     gate does not check this rule
+     ([user corrections](memory-architecture.md#user-corrections)).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

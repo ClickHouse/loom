@@ -11,6 +11,7 @@ from server.memory.domain.forget_requests import (
     is_forget_request,
 )
 from server.memory.domain.memory_stage import role_tags
+from server.memory.domain.user_corrections import merge_user_corrections
 
 # Stored confidence for facts the write-time judge graded UNCERTAIN.
 # An ordering nudge only — bounded by the +0.1*confidence retrieval
@@ -134,7 +135,8 @@ def _merge_extractions(parts: list[tuple[int, Any]]) -> Any:
     """Combine per-segment extractions into one: facts concatenated in
     segment order with source_message_indices shifted back to whole-
     conversation indices and a `segment:<k>` tag, token counts and drop
-    counters summed. Provider/model come from the first part."""
+    counters summed, user corrections moved to the window's turns
+    (`merge_user_corrections`). Provider/model come from the first part."""
     from dataclasses import replace
 
     if len(parts) == 1:
@@ -155,7 +157,12 @@ def _merge_extractions(parts: list[tuple[int, Any]]) -> Any:
     first = parts[0][1]
     llm = replace(first.llm_result, tokens_in=tin, tokens_out=tout, cached_input_tokens=tcached)
     return replace(
-        first, facts=facts, llm_result=llm, dropped_parse=dparse, dropped_judge_wrong=djudge
+        first,
+        facts=facts,
+        llm_result=llm,
+        dropped_parse=dparse,
+        dropped_judge_wrong=djudge,
+        user_corrections=merge_user_corrections(parts),
     )
 
 

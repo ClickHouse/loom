@@ -178,6 +178,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "memory_reinforcement": ("builder", "test_reinforcement_side_table.py"),
     "memory_schema_fields": ("gap", "memory"),
     "memory_schemas": ("gap", "memory"),
+    "memory_user_corrections": ("builder", "test_repository_column_sets_match_schema.py"),
     "memory_versions": ("view", "memory_versions_mv"),
     "memory_vector_state": ("builder", "test_memory_vector_purge.py"),
     "namespace_calibration_result": ("gap", "memory"),

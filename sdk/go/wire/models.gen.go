@@ -12132,6 +12132,8 @@ type MemorySetFromMessagesInput struct {
 	ExtraTags              *[]string                            `json:"extra_tags,omitempty"`
 	SessionValues          *[]string                            `json:"session_values,omitempty"`
 	ChangedFiles           Optional[[]ChangedFile]              `json:"changed_files,omitempty"`
+	CountUserCorrections   *bool                                `json:"count_user_corrections,omitempty"`
+	ServedKeys             *[]string                            `json:"served_keys,omitempty"`
 	MaxTokens              *int64                               `json:"max_tokens,omitempty"`
 	JudgeExtraction        *bool                                `json:"judge_extraction,omitempty"`
 	RecordSchema           Optional[map[string]json.RawMessage] `json:"record_schema,omitempty"`
@@ -12539,6 +12541,12 @@ type MemoryUpdateOutput struct {
 	DuplicateOf     *string                  `json:"duplicate_of,omitempty"`
 }
 
+// MemoryUserCorrectionsListInput is the request to memory.user_corrections.list.
+type MemoryUserCorrectionsListInput = UserCorrectionsListInput
+
+// MemoryUserCorrectionsListOutput is the response from memory.user_corrections.list.
+type MemoryUserCorrectionsListOutput = UserCorrectionsListOutput
+
 // MemoryVerifyInput is the request to memory.verify.
 type MemoryVerifyInput struct {
 	Org           string  `json:"org"`
@@ -12903,6 +12911,7 @@ type NamespaceEntry struct {
 	Visibility           *string           `json:"visibility,omitempty"`
 	CuratorMode          *string           `json:"curator_mode,omitempty"`
 	ReviewPolicy         *string           `json:"review_policy,omitempty"`
+	UserCorrections      Optional[bool]    `json:"user_corrections,omitempty"`
 	CreatedAt            string            `json:"created_at"`
 	UpdatedAt            string            `json:"updated_at"`
 }
@@ -12956,6 +12965,7 @@ type NamespaceGetOutput struct {
 	OwnWithPersonalToken                *bool                                  `json:"own_with_personal_token,omitempty"`
 	CaptureGenerationIo                 Optional[bool]                         `json:"capture_generation_io,omitempty"`
 	CoverageSweep                       Optional[bool]                         `json:"coverage_sweep,omitempty"`
+	UserCorrections                     Optional[bool]                         `json:"user_corrections,omitempty"`
 	ConsolidationEnabled                Optional[bool]                         `json:"consolidation_enabled,omitempty"`
 	DailyCostCapUsd                     Optional[float64]                      `json:"daily_cost_cap_usd,omitempty"`
 	DailyUserCostCapUsd                 Optional[float64]                      `json:"daily_user_cost_cap_usd,omitempty"`
@@ -13263,6 +13273,7 @@ type NamespaceRegisterInput struct {
 	ConversationLoggingEnabled Optional[bool]                       `json:"conversation_logging_enabled,omitempty"`
 	CaptureGenerationIo        Optional[bool]                       `json:"capture_generation_io,omitempty"`
 	CoverageSweep              Optional[bool]                       `json:"coverage_sweep,omitempty"`
+	UserCorrections            Optional[bool]                       `json:"user_corrections,omitempty"`
 	ConsolidationEnabled       Optional[bool]                       `json:"consolidation_enabled,omitempty"`
 	DailyCostCapUsd            Optional[float64]                    `json:"daily_cost_cap_usd,omitempty"`
 	DailyUserCostCapUsd        Optional[float64]                    `json:"daily_user_cost_cap_usd,omitempty"`
@@ -18186,6 +18197,47 @@ type UseGuidance struct {
 	Freshness         GuidanceFreshness                 `json:"freshness"`
 	Dispute           string                            `json:"dispute"`
 	DefinitionDispute Optional[DefinitionDisputeDetail] `json:"definition_dispute,omitempty"`
+}
+
+// UserCorrectionEvent is a model used by Loom operations.
+type UserCorrectionEvent struct {
+	EventID     string  `json:"event_id"`
+	ObservedAt  string  `json:"observed_at"`
+	SessionID   string  `json:"session_id"`
+	Author      string  `json:"author"`
+	Subject     string  `json:"subject"`
+	Claim       string  `json:"claim"`
+	Instruction string  `json:"instruction"`
+	Excerpt     *string `json:"excerpt,omitempty"`
+	MemoryKey   *string `json:"memory_key,omitempty"`
+	Served      *bool   `json:"served,omitempty"`
+	StatedKey   *string `json:"stated_key,omitempty"`
+	MsgID       *string `json:"msg_id,omitempty"`
+	Dismissed   *bool   `json:"dismissed,omitempty"`
+	OfferID     string  `json:"offer_id"`
+}
+
+// UserCorrectionsListInput is a model used by Loom operations.
+type UserCorrectionsListInput struct {
+	Org              string  `json:"org"`
+	Namespace        string  `json:"namespace"`
+	Scope            *string `json:"scope,omitempty"`
+	Weeks            *int64  `json:"weeks,omitempty"`
+	IncludeDismissed *bool   `json:"include_dismissed,omitempty"`
+	Limit            *int64  `json:"limit,omitempty"`
+}
+
+// UserCorrectionsListOutput is a model used by Loom operations.
+type UserCorrectionsListOutput struct {
+	IgnoredArgs *[]string              `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string     `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                  `json:"mirrored,omitempty"`
+	Degraded    *[]string              `json:"degraded,omitempty"`
+	Counting    bool                   `json:"counting"`
+	Shown       string                 `json:"shown"`
+	Corrections int64                  `json:"corrections"`
+	Turns       int64                  `json:"turns"`
+	Events      *[]UserCorrectionEvent `json:"events,omitempty"`
 }
 
 // UserNamespaceGrant is a model used by Loom operations.

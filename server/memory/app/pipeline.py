@@ -28,7 +28,7 @@ from server.memory.api.models_bulk import (
     refused_facts,
 )
 from server.memory.api.models_crud import MemoryDeleteInput
-from server.memory.app import capture_review
+from server.memory.app import capture_review, user_corrections
 from server.memory.app.assistant_learnings import file_assistant_rules
 from server.memory.app.extract import line_isolation
 from server.memory.app.pipeline_state import PipelineStep, StepCallable, WorkflowState
@@ -247,6 +247,8 @@ async def _step_fetch_existing_memories(
         state.existing_memories = []
         # `memory.set_from_messages` returns these as `pipeline_errors`: the kind.
         state.errors.append(f"fetch_existing_failed:{caller_text(e)}")
+    # Beside the nearest rows, never among them: what a user correction may name.
+    state.served_keys, state.served_heads = await user_corrections.served_context(state)
     return state
 
 
@@ -315,7 +317,7 @@ async def _step_llm_extract(
             seg_messages,
             max_tokens=state.max_tokens,
             observation_date=state.observation_date,
-            existing_memories=state.existing_memories or None,
+            existing_memories=state.prompt_memories() or None,
             last_messages=last or None,
             custom_instructions=state.extraction_instructions,
             operator_policy=state.operator_policy,
@@ -376,6 +378,7 @@ async def _step_llm_extract(
     state.llm_model = extraction.llm_result.model
     state.dropped_parse = int(getattr(extraction, "dropped_parse", 0) or 0)
     state.dropped_judge_wrong = int(getattr(extraction, "dropped_judge_wrong", 0) or 0)
+    state.user_corrections = extraction.user_corrections
     from server.memory.app.drops import record_drop
 
     if state.dropped_parse:
@@ -1141,14 +1144,17 @@ async def _forget_plan(
     # those fifty rows. Each request fetches
     # the rows nearest its own clause as well.
     candidates = list(state.existing_memories) + await _fetch_for_forget_requests(state, resolved)
+    rows = {str(r.get("memory_key") or "") for r in candidates}
     # What the user said instead is written, never retired.
     facts, keep, linked_old = replacement_facts(
         facts, forget_requests, candidates, state.messages, keep_said=not state.operator_policy
     )
-    forget_keys = forget_targets(facts + resolved, candidates, keep) | linked_old
+    # A served head is shown for user corrections only, and its row may be another agent's:
+    # a forget entry's link to it retires nothing; the entry's own key still does.
+    asked = user_corrections.without_head_links(facts + resolved, state.served_heads, rows)
+    forget_keys = forget_targets(asked, candidates, keep) | linked_old
     # A replacement's own key is retired only when a live row holds it (the
     # old version); otherwise the "retire" would be a no-op reported as forgotten.
-    rows = {str(r.get("memory_key") or "") for r in candidates}
     forget_keys -= {k for k in keep if k not in rows}
     if forget_keys:
         state.forgotten = await _retire_forgotten(state, forget_keys)

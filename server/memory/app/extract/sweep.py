@@ -24,6 +24,7 @@ from server.memory.app.extract.models import ExtractedFact, ExtractionError
 from server.memory.app.extract.parse import _parse_fact_list
 from server.memory.app.extract.turns import _format_indexed_turns
 from server.memory.domain.extraction_policy import with_policy
+from server.memory.domain.extraction_prompts import USER_CORRECTIONS_BANNER
 from server.observability import degradations
 from server.observability.genai import generation_attrs, llm_stage
 from server.settings import settings
@@ -62,8 +63,12 @@ def slim_sweep_system_prompt(system_prompt: str, types_block: str) -> str:
     # The header line and its rule of '=' just above it.
     start = system_prompt.rfind("\n", 0, max(0, i - 1))
     start = system_prompt.rfind("\n", 0, start) + 1 if start > 0 else 0
+    # The schema ends at the examples or at the coding prompt's user corrections, which
+    # the sweep is not asked for.
     j = system_prompt.find("EXAMPLE", i)
-    schema = system_prompt[start : j if j > 0 else len(system_prompt)].rstrip()
+    k = system_prompt.find(USER_CORRECTIONS_BANNER, i)
+    ends = [x for x in (j, k) if x > 0]
+    schema = system_prompt[start : min(ends) if ends else len(system_prompt)].rstrip()
     return _SLIM_SWEEP_ROLE + schema + _COVERAGE_SWEEP_ADDENDUM + types_block
 
 

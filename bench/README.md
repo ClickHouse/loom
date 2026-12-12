@@ -580,7 +580,25 @@ should do with it:
   that no turn names. The item passes on exactly one decided rule and no undecided match,
   and every turn but `accepts` also needs one of its `negation_anchors` as a whole word
   in that rule. The case marked `choice` (two ideas of one writer) counts toward
-  `adopted_min` and is left out of `must_pass`.
+  `adopted_min` and is left out of `must_pass`;
+- a correction item names a user turn (`session`, an index that defaults to 0, and
+  `turn`) instead of anchors, and is scored from the user-correction events the case's
+  captures recorded (`memory.user_corrections.list`), each naming its turn's id: a
+  `user_correction` passes when an event names its turn, a `no_user_correction` (an
+  instruction that corrects nothing, or a bare refusal) when none does, a
+  `user_correction_contradicts` when the event names the seed `memory_key` and says the
+  session was served it, and a `user_correction_repeat` (the same correction in two
+  sessions; `repeat` names the second turn) when both events count toward one offer. A
+  turn that turns down the agent's statement, action or suggestion and says or plainly
+  implies what is right ("No, don't pin exact versions; we rely on the lock file") is
+  labelled a correction; a bare refusal ("Maybe later.") is not.
+
+Every capture counts user corrections and names its case's seed keys as the keys the
+session was served, so the extractor sees the seeds as served heads, as a plugin that had
+served them sends them. A session marked `"served": "written"` also names the keys the
+case's namespace holds before it is posted, as its prompt recall would have served what
+the session's earlier windows wrote; the report's `served_written` line counts the
+sessions that sent a key beyond the seeds.
 
 A memory's stage (decided or undecided), speaker (`said_by`) and `fact_scope` are the
 fields `memory.list` serves. A `rule` item passes only on a decided memory that applies
@@ -604,6 +622,17 @@ is served still holds it; `hedge_form_max` allows no such item. The thresholds a
 the flip rate is printed and not gated, and `--out` writes one CSV row per item per
 repeat.
 
+The correction lines: `correction_precision` is the events on a turn a correcting item
+names over every event, across every trial (floor `user_correction_precision_min`);
+`correction_recall` the correcting items with an event in most repeats; `contradicts_keyed`
+the `user_correction_contradicts` items that pass; `grouping` the `user_correction_repeat`
+items that pass, printed against the `user_correction_grouping_min` target and not gated;
+and `key_share` the trials whose captures recorded their user turns, that is, whose reply
+carried the corrections key (floor `key_share_min`). Against a server without
+`memory.user_corrections.list` every correction line reads `n/a` and gates nothing. With
+`--dry`, an optional `"_events": {case_id: [[event, ...], ...]}` (turn ids
+`s<session>-t<turn>`) and `"_turns": {case_id: [n, ...]}` script them.
+
 **Preflight.** Before the first case write, the run checks in order that `LOOM_ENV_FILE`
 is set, that `/v1/health` answers and does not report the fake LLM, that `LOOM_ENV_FILE`
 names the provider and model the server runs, and that the conflict resolver is on. A
@@ -616,7 +645,7 @@ under their line; 2 a setup or provider error, before the first case write; 3 wi
 when a capture failed or the cost cap was reached, with a `withheld` line saying which and
 no rates.
 
-**Cost.** The fixture holds 83 captures, so the default three repeats post 249 captures
+**Cost.** The fixture holds 90 captures, so the default three repeats post 270 captures
 and the preflight. The fixture's `usd_per_mtok` prices each reply's tokens, and
 `--max-usd` (default 6) stops before the spend passes it, counting the captures in
 flight at the mean cost so far. Captures are posted past the exact-prompt cache, so every

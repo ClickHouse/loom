@@ -3817,6 +3817,44 @@ ENGINE = SummingMergeTree
 ORDER BY (org, namespace, memory_id)
 SETTINGS allow_dimensions_outside_sorting_key = 1, index_granularity = 8192, non_replicated_deduplication_window = 1000, deduplicate_merge_projection_mode = 'rebuild', lightweight_mutation_projection_mode = 'rebuild';
 
+-- loom.memory_user_corrections
+CREATE TABLE IF NOT EXISTS loom.memory_user_corrections
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `run_id` String DEFAULT '',
+    `kind` Enum8('turn' = 1, 'correction' = 2, 'decline' = 3, 'accept' = 4),
+    `author` String,
+    `group_key` String DEFAULT '',
+    `event_id` String,
+    `observed_at` DateTime64(3),
+    `subject` String DEFAULT '',
+    `claim` String DEFAULT '',
+    `instruction` String DEFAULT '',
+    `excerpt` String DEFAULT '',
+    `msg_id` String DEFAULT '',
+    `evidence_id` String DEFAULT '',
+    `memory_key` String DEFAULT '',
+    `memory_sha256` String DEFAULT '',
+    `served` UInt8 DEFAULT 0,
+    `stated_key` String DEFAULT '',
+    `repo_tag` String DEFAULT '',
+    `actor` String DEFAULT '',
+    `source_class` LowCardinality(String) DEFAULT 'derived',
+    `dismissed` UInt8 DEFAULT 0,
+    `dismissed_by` String DEFAULT '',
+    `version` UInt64,
+    INDEX memory_key_bloom_idx memory_key TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX user_id_bloom_idx user_id TYPE bloom_filter(0.01) GRANULARITY 4
+)
+ENGINE = ReplacingMergeTree(version)
+PARTITION BY toYYYYMM(observed_at)
+ORDER BY (org, namespace, kind, author, event_id)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
 -- loom.memory_vector_state
 CREATE TABLE IF NOT EXISTS loom.memory_vector_state
 (
@@ -4287,7 +4325,8 @@ CREATE TABLE IF NOT EXISTS loom.namespaces
     `captured_conflict_policy` LowCardinality(String) DEFAULT 'manual_review',
     `captured_conflict_confidence` Float64 DEFAULT 0.98,
     `review_policy` LowCardinality(String) DEFAULT '',
-    `conversation_logging_set_at` UInt64 DEFAULT 0
+    `conversation_logging_set_at` UInt64 DEFAULT 0,
+    `user_corrections` Nullable(Bool) DEFAULT NULL
 )
 ENGINE = ReplacingMergeTree(updated_at)
 PARTITION BY org
