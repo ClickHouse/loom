@@ -196,11 +196,13 @@ async def handle_memory_update_by_id(input: MemoryUpdateByIdInput) -> MemoryUpda
 async def revise_fetched_row(
     input: MemoryUpdateByIdInput, existing: MemoryRow, *, op: str
 ) -> MemoryUpdateByIdOutput:
-    """memory.update_by_id's write of `input` over `existing`, a head its caller read and
-    authorized itself: the whole revision path (lock, expiry, `if_match_sha256`, conflict
-    check, blacklist, review commit check, audit). `input` carries no value."""
+    """memory.update_by_id's write of `input` over `existing`, a head its caller read,
+    authorized and decided the revision on: the whole revision path (lock, expiry,
+    `if_match_sha256`, conflict check, blacklist, review commit check, audit), refused
+    (409 PRECONDITION_FAILED) when the head read under the key's lock is another version.
+    `input` carries no value."""
     with _value_carried(False):
-        return await _update_live_row(input, existing, get_client(), op=op)
+        return await _update_live_row(input, existing, get_client(), op=op, same_head=True)
 
 
 @contextmanager
@@ -827,11 +829,14 @@ async def _update_live_row(
     if_match_files: Sequence[str] = (),
     files: Sequence[str] | None = None,
     owed_ok: bool = False,
+    same_head: bool = False,
 ) -> MemoryUpdateByIdOutput:
     """A conditional update re-reads the head under the key's write lock, and a
     pipeline's (always conditional) is refused there over a head it may not revise, or
-    whose `files` are not `if_match_files`. `owed_ok`: as `revise_as_pipeline`'s."""
-    if not input.if_match_sha256:
+    whose `files` are not `if_match_files`. With `same_head` the update is conditional on
+    `existing`'s version: a revision since, of the tags alone included (which keeps the
+    content hash), refuses it. `owed_ok`: as `revise_as_pipeline`'s."""
+    if not (input.if_match_sha256 or same_head):
         return await _write_revision(input, existing, ch, op=op, pipeline=pipeline)
     import server.memory.store as memory_repo
 
@@ -853,6 +858,11 @@ async def _update_live_row(
         )
         if head is None:
             return MemoryUpdateByIdOutput(updated=False)
+        if same_head and head.version != existing.version:
+            raise PreconditionFailedError(
+                "the memory changed since it was read",
+                current_sha256=served_content_sha256(head.value),
+            )
         if pipeline:
             _refuse_stood_behind(head)
             _refuse_refiled(head, if_match_files)

@@ -2702,8 +2702,9 @@ person. Tags match as stored, case-sensitively.
 - **Explicit reads.** `memory.search`, `memory.get`, `memory.list` and `loom_search` with
   `include_scoped` serve every row with `fact_scope`, `fact_branch` and
   `fact_scope_label` (`served_label.scope_label`, computed where the line is known:
-  `serve_line.mark_hits` on search hits, naming another person's row by the writer its
-  head read gave, `person_label` on a person row, whose owner only the server can tell).
+  `serve_line.mark_hits` on search hits, judged on the stored tags `fact_scope` came
+  from and naming another person's row by the writer its head read gave, `person_label`
+  on a person row, whose owner only the server can tell).
   The wire leaves the three fields out on a row that applies everywhere. A printed line
   carries one label: out of date wins, then the scope, then undecided. `memory.list`
   takes `applies` (`fact_scope.applies_sql`, positive `has` terms the `tags_skip` index
@@ -2712,10 +2713,12 @@ person. Tags match as stored, case-sensitively.
   is a Revise: it writes a new version without the scope tags through
   `update.revise_fetched_row`, the revision path `memory.update_by_id` takes (the
   `if_match_sha256` check, the lock, the expiry, the conflict check, the blacklist, the
-  review rule, the audit row), conditional on the head it read (`if_match_sha256`
-  defaults to that head's hash), and keeps the row's `char_limit` and its provenance tags
+  review rule, the audit row), conditional on the version of the head it read (a
+  revision since answers 409 `PRECONDITION_FAILED`, one of the tags alone included, which
+  keeps the content hash), and keeps the row's `char_limit` and its provenance tags
   (`fact_scope.kept_tags`).
-  `undo` reads the two newest versions and writes the older one's tags back only while
+  `undo` reads the two newest versions with the head's reach, not through
+  `memory.history` (it serves no text), and writes the older one's tags back only while
   they differ in scope tags alone. A row named by id is found through
   `namespace_for_id` with the writer role and by key through `row_reach`; a row the
   caller cannot write answers `not_found`, as a missing one does.

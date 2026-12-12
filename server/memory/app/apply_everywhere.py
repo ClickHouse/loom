@@ -4,10 +4,11 @@ everywhere (Revise), and the undo that gives it back the scope the last one remo
 Both write a new version through memory.update_by_id's revision path, which checks
 `if_match_sha256`, the lock, the expiry, conflicts (a pinned everywhere memory the new
 version contradicts refuses it, 409 PINNED_CONFLICT), the blacklist and the namespace's
-review rule, and writes the hash-only audit row. The write is conditional on the head the
-answer was decided on, and keeps the row's char cap. The version drops the scope tags and
-keeps the provenance (`fact_scope.kept_tags`). An undo writes the previous version's tags
-back, only while the two newest versions differ in their scope tags alone.
+review rule, and writes the hash-only audit row. The write is conditional on the version
+the answer was decided on (a change since, of the tags alone included, answers 409), and
+keeps the row's char cap. The version drops the scope tags and keeps the provenance
+(`fact_scope.kept_tags`). An undo writes the previous version's tags back, only while the
+two newest versions differ in their scope tags alone.
 """
 
 from __future__ import annotations
@@ -15,9 +16,8 @@ from __future__ import annotations
 import server.memory.store as memory_repo
 from server.auth.authz import row_reach
 from server.auth.fail_closed import note_answered_unverified
-from server.core.ch import get_client
+from server.core.ch import get_client, sequential_reads
 from server.core.errors import ValidationError
-from server.core.hashing import served_content_sha256
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import (
     MemoryApplyEverywhereInput,
@@ -26,9 +26,8 @@ from server.memory.api.models_crud import (
     MemoryUpdateByIdOutput,
     MemoryUpdateInput,
 )
-from server.memory.api.models_temporal import MemoryHistoryInput
-from server.memory.app.curation import handle_memory_history
 from server.memory.app.id_namespace import namespace_for_id
+from server.memory.app.search import pg_validation
 from server.memory.app.update import (
     ambiguous_key,
     live_rows_for_key,
@@ -36,6 +35,7 @@ from server.memory.app.update import (
     revised_tags,
 )
 from server.memory.domain import fact_scope
+from server.memory.store import pg_memory
 from server.memory.store.rows import MemoryRow
 from server.operations.base import Role
 
@@ -85,19 +85,24 @@ async def _resolve(input: MemoryApplyEverywhereInput) -> MemoryRow | None:
 async def _undo_tags(head: MemoryRow) -> list[str] | str:
     """The tags an undo writes back, or why there is no undo: the history's newest version
     is not the head yet (`history_behind`), or the head is not an apply everywhere of the
-    version before it (`nothing_to_undo`)."""
-    history = await handle_memory_history(
-        MemoryHistoryInput(
-            org=head.org,
-            namespace=head.namespace,
-            agent=head.agent,
-            user_id=head.user_id,
-            session_id=head.session_id,
-            memory_key=head.memory_key,
+    version before it (`nothing_to_undo`). The two versions are read with the head's reach
+    (`WHOLE_NAMESPACE`), not through memory.history, whose read scope, guards and audit are
+    for the text it serves: an undo serves none."""
+    # Under the Postgres authority, once ClickHouse holds the namespace's committed rows.
+    await pg_validation.admit(head.org, [head.namespace], owed=pg_memory.MEMORY_ROW, stamps=False)
+    with sequential_reads():  # the versions decide a write
+        rows = await memory_repo.list_history(
+            memory_repo.Identity(
+                org=head.org,
+                namespace=head.namespace,
+                agent=head.agent,
+                user_id=head.user_id,
+                session_id=head.session_id,
+            ),
+            head.memory_key,
             limit=2,
+            scope=WHOLE_NAMESPACE,
         )
-    )
-    rows = history.rows
     if not rows or rows[0].version != head.version:
         return "history_behind"
     newest, before = rows[0], rows[1] if len(rows) > 1 else None
@@ -107,7 +112,7 @@ async def _undo_tags(head: MemoryRow) -> list[str] | str:
         or not fact_scope.is_scoped(before.tags)
         or sorted(revised_tags(fact_scope.kept_tags(before.tags)))
         != sorted(revised_tags(newest.tags))
-        or before.content_sha256 != newest.content_sha256
+        or before.value != newest.value  # the stored text the content hash is taken of
     ):
         return "nothing_to_undo"
     return list(before.tags)
@@ -174,9 +179,7 @@ async def handle_memory_apply_everywhere(
             org=input.org,
             memory_id=str(head.memory_id),
             tags=tags,
-            # The head the answer was decided on: the revision runs under the key's write
-            # lock, and a change since answers 409.
-            if_match_sha256=input.if_match_sha256 or served_content_sha256(head.value),
+            if_match_sha256=input.if_match_sha256,
             char_limit=head.char_limit,  # None would drop the row's cap
         ),
         head,

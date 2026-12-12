@@ -2132,6 +2132,7 @@ def test_apply_everywhere_other_org_reads_not_found(control_plane_url, seed, tok
         "namespace": "",
         "scope_before": "",
         "scope_after": "",
+        "fact_branch": "",
         "new_version": None,
         "content_sha256": "",
         "conflict_verdict": None,

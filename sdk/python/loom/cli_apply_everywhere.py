@@ -127,9 +127,16 @@ async def _candidates(agent: Any, args: argparse.Namespace, target: str) -> list
     exact = [r for r in rows if r.get("memory_key") == target]
     if exact or len(rows) == 1:
         return exact or rows
+    # The search stays in the named namespace: the op applies the hit's key there.
     found = await agent.transport.post(
         "/v1/memory.search",
-        {**scope, **_narrowed(args), "query": target, "top_k": SEARCH_TOP_K},
+        {
+            **scope,
+            **_narrowed(args),
+            "query": target,
+            "top_k": SEARCH_TOP_K,
+            "namespace_scope": "this",
+        },
     )
     hits = [
         h

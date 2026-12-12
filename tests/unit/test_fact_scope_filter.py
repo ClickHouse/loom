@@ -242,6 +242,20 @@ def test_memory_search_keeps_and_labels() -> None:
     assert not {"fact_scope", "fact_branch", "fact_scope_label"} & set(hits[0].model_dump())
 
 
+def test_label_is_judged_on_the_tags_the_scope_came_from() -> None:
+    """A hit whose leg read no tags takes its scope from the head read, and its label is
+    judged on those tags, never on the wire `tags` (empty unless asked for): another
+    session's row reads as such."""
+    hit = _hit("other_session", None, "s-other", created_at="2026-12-12T09:00:00")
+    attach_stage(hit, {"tags": ["scope:session"]})
+    serve_line.mark_hits([hit], LINE)
+    assert not hit.tags
+    assert (hit.fact_scope, hit.fact_scope_label) == (
+        "session",
+        "(applies to: session of 12 Dec)",
+    )
+
+
 def _selected(row: dict[str, Any]) -> Any:
     """The score listing's answer: `row` with only the columns its statement selects."""
 

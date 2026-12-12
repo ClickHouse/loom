@@ -268,6 +268,7 @@ async def test_apply_and_undo_history(client, me) -> None:
         "namespace": me["namespace"],
         "scope_before": "session",
         "scope_after": "everywhere",
+        "fact_branch": "",
         "new_version": 0,
         "content_sha256": "",
         "conflict_verdict": applied["conflict_verdict"],

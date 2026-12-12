@@ -627,6 +627,9 @@ class _MemorySearchHit(BaseModel):
     # person's person-scoped row is labelled with its name (`serve_line.mark_hits`).
     # None = no head was read.
     _row_actor: str | None = None
+    # The stored tags `fact_scope` was read from (the head's, else `_row_tags`), private:
+    # the scope label is judged on them (`serve_line.mark_hits`). None = none were read.
+    _scope_tags: tuple[str, ...] | None = None
     # Private, what `pg_validation` checks. The set chunk whose passage the hit shows.
     _row_chunk: ChunkRef | None = None
     # Private: the version of the stored row the hit's text came from, where that is not
@@ -854,11 +857,12 @@ class _MemorySearchHit(BaseModel):
     # captures and decisions.
     stage: MemoryStage = ""
     # Where the row applies (`fact_scope`): `session`, `branch` or `person` for a row kept
-    # for one session, branch or person, else `everywhere`; with the branch of a branch
-    # row, and the label a printed line carries, such as `(this session only)`. Only on a
-    # scoped hit.
+    # for one session, branch or person, else `everywhere`. Only on a scoped hit.
     fact_scope: FactScope = "everywhere"
+    # The branch a branch row is kept for; only on a branch hit.
     fact_branch: str = ""
+    # The scope label a printed line carries, such as `(this session only)`; only on a
+    # scoped hit.
     fact_scope_label: str = ""
     # For a digest hit (source="summary"): the memory keys it compressed;
     # empty for every other row.

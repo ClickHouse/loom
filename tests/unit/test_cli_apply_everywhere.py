@@ -221,7 +221,9 @@ def test_several_list_exit_2(
         "",
     ]
     assert "memory.apply_everywhere" not in wire.sent
-    assert wire.sent["memory.search"][0]["top_k"] == 5
+    searched = wire.sent["memory.search"][0]
+    # Only the named namespace: a hit of another would apply a same-key row of this one.
+    assert (searched["top_k"], searched["namespace_scope"]) == (5, "this")
 
 
 def test_no_match_exit_1(

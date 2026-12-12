@@ -1,16 +1,18 @@
 """memory.apply_everywhere: a memory kept for one session, branch or person is revised to a
-version without its scope tags, through memory.update_by_id's revision path, and an undo
-writes the previous version's tags back while the two newest versions differ in them
-alone. The table is the in-process `MemoryStore`."""
+version without its scope tags, through memory.update_by_id's revision path, conditional on
+the version it was decided on, and an undo writes the previous version's tags back while
+the two newest versions differ in them alone. The table is the in-process `MemoryStore`."""
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from fastapi import HTTPException
 
+import server.memory.store as memory_repo
+from server.core.errors import PreconditionFailedError
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import (
     MemoryApplyEverywhereInput,
     MemorySetInput,
@@ -20,6 +22,7 @@ from server.memory.app import apply_everywhere as ae
 from server.memory.app import update as update_mod
 from server.memory.app import write as write_mod
 from server.memory.domain.conflicts import ConflictResult
+from server.memory.store.history import HistoryVersion
 from tests.unit.memory_store import MemoryStore, wire_memory_store
 
 ORG, NS, KEY = "acme", "shop", "port_now"
@@ -33,23 +36,22 @@ def store(monkeypatch: pytest.MonkeyPatch) -> MemoryStore:
     wire_memory_store(monkeypatch, store)
     monkeypatch.setattr(ae, "live_rows_for_key", store.live_rows_for_key)
 
-    async def history(input: Any) -> SimpleNamespace:
-        """memory.history's two newest versions of the key, from the store's versions."""
-        head = store.head(memory_key=input.memory_key, agent=input.agent)
-        versions = store.history(str(head["memory_id"])) if head else []
-        newest = sorted(versions, key=lambda r: -int(r["version"]))[: input.limit]
-        return SimpleNamespace(
-            rows=[
-                SimpleNamespace(
-                    version=int(r["version"]),
-                    tags=list(r["tags"]),
-                    content_sha256=r["content_sha256"],
-                )
-                for r in newest
-            ]
-        )
+    async def list_history(
+        identity: memory_repo.Identity, memory_key: str, *, limit: int, scope: Any
+    ) -> list[HistoryVersion]:
+        """The identity's newest versions of the key, from the store's rows. An undo reads
+        them with the head's reach, whatever the caller's read scope."""
+        assert scope is WHOLE_NAMESPACE
+        ident = ("org", "namespace", "agent", "user_id", "session_id")
+        rows = [
+            r
+            for r in store.versions
+            if r["memory_key"] == memory_key and all(r[f] == getattr(identity, f) for f in ident)
+        ]
+        newest = sorted(rows, key=lambda r: -int(r["version"]))[:limit]
+        return [HistoryVersion.from_row(r) for r in newest]
 
-    monkeypatch.setattr(ae, "handle_memory_history", history)
+    monkeypatch.setattr(memory_repo, "list_history", list_history)
     return store
 
 
@@ -157,11 +159,36 @@ async def test_apply_holds_the_head_it_read(
         return head
 
     monkeypatch.setattr(ae, "_resolve", raced)
-    with pytest.raises(HTTPException) as e:
+    with pytest.raises(PreconditionFailedError):
         await _apply(memory_id)
-    assert (e.value.status_code, e.value.detail["code"]) == (409, "PRECONDITION_FAILED")
     head = _head(store)
     assert head["tags"] == SCOPED and "8082" in str(head["value"])
+
+
+@pytest.mark.parametrize("undo", [False, True])
+async def test_a_tags_only_change_since_the_decision_answers_409(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, undo: bool
+) -> None:
+    """A revision of the tags alone keeps the content hash, so the write is conditional on
+    the version the answer was decided on: a tag added between the decision and the write
+    answers 409 and stays, for an apply and for an undo."""
+    memory_id = await _seed(SCOPED)
+    if undo:
+        await _apply(memory_id)
+    revise = ae.revise_fetched_row
+
+    async def raced(input: MemoryUpdateByIdInput, existing: Any, *, op: str) -> Any:
+        await update_mod.handle_memory_update_by_id(
+            MemoryUpdateByIdInput(org=ORG, memory_id=memory_id, tags=[*existing.tags, "urgent"])
+        )
+        return await revise(input, existing, op=op)
+
+    monkeypatch.setattr(ae, "revise_fetched_row", raced)
+    written = len(store.versions) + 1  # the raced revision
+    with pytest.raises(PreconditionFailedError) as e:
+        await _apply(memory_id, undo=undo)
+    assert (e.value.status_code, e.value.code) == (409, "PRECONDITION_FAILED")
+    assert "urgent" in _head(store)["tags"] and len(store.versions) == written
 
 
 async def test_undo_refuses_after_edit(store: MemoryStore) -> None:
@@ -180,10 +207,10 @@ async def test_history_behind(store: MemoryStore, monkeypatch: pytest.MonkeyPatc
     memory_id = await _seed(SCOPED)
     await _apply(memory_id)
 
-    async def lagging(input: Any) -> SimpleNamespace:
-        return SimpleNamespace(rows=[SimpleNamespace(version=1, tags=SCOPED, content_sha256="")])
+    async def lagging(*_: Any, **__: Any) -> list[HistoryVersion]:
+        return [HistoryVersion.from_row({"version": 1, "tags": SCOPED})]
 
-    monkeypatch.setattr(ae, "handle_memory_history", lagging)
+    monkeypatch.setattr(memory_repo, "list_history", lagging)
     out = await _apply(memory_id, undo=True)
     assert (out.applied, out.reason) == (False, "history_behind")
 

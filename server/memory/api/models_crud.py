@@ -324,11 +324,13 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem):
     # undecided by its tags (memory_stage.adopted_tags(tags, ("user",))). [] for any other row.
     kept_tags: list[str] = Field(default_factory=list)
     # Where the row applies, from its tags (`fact_scope`): `session`, `branch` or `person`
-    # for a row kept for one session, branch or person; the branch of a branch row; and,
-    # on a person row, whose it is (`(applies to you)`). Left out on a row that applies
+    # for a row kept for one session, branch or person. Left out on a row that applies
     # everywhere.
     fact_scope: FactScope = "everywhere"
+    # The branch a branch row is kept for; left out on any other row.
     fact_branch: str = ""
+    # Whose a person row is: `(applies to you)` for the caller's, else `(applies to
+    # <writer>)`; left out on any other row.
     fact_scope_label: str = ""
     # Lock in force (memory.lock). '' = unlocked or lapsed.
     lock_mode: str = ""
@@ -1043,10 +1045,13 @@ class _MemoryListEntry(ProjectedRow, PastTimeItem):
     # `memory_type`, `pinned` and `verification`. `stage` rides every projected entry.
     said_by: SaidBy = ""
     stage: MemoryStage = ""
-    # Where the row applies, as on memory.get; derived from `tags`, except the person
-    # label, which the list sets. Each rides only when the row is scoped.
+    # Where the row applies, from `tags`, as on memory.get; left out on a row that
+    # applies everywhere.
     fact_scope: FactScope = "everywhere"
+    # The branch a branch row is kept for, from `tags`; left out on any other row.
     fact_branch: str = ""
+    # Whose a person row is, as on memory.get, which the list sets; left out on any other
+    # row.
     fact_scope_label: str = ""
     evidence_count: int = 1
     recall_count: int = 0

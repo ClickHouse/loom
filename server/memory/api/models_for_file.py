@@ -146,6 +146,7 @@ class _MemoryForFileHit(BaseModel):
     event: EventFlag | None = None
     # Where the row applies, from its tags, as on memory.get; only on a scoped row.
     fact_scope: FactScope = "everywhere"
+    # The branch a branch row is kept for; only on a branch row.
     fact_branch: str = ""
 
     @model_validator(mode="after")
