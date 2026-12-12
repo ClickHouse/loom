@@ -336,7 +336,7 @@ _BINDING_WORDS = {
 }
 
 
-def _grammar(path: str) -> str | None:
+def grammar_for(path: str) -> str | None:
     """The tree-sitter grammar of `path` by the language the index parses it as; None
     for one without."""
     grammar = _GRAMMARS.get(language(path))
@@ -363,7 +363,7 @@ def edit_pattern(name: str, path: str) -> str | None:
         pattern += (
             f"|{edge}({_SCOPE_WORDS})[^[:alnum:]_{{(]({between}[^[:alnum:]_{{(])?({named}){end}"
         )
-        if binding := _BINDING_WORDS.get(_grammar(path) or ""):
+        if binding := _BINDING_WORDS.get(grammar_for(path) or ""):
             pattern += f"|{edge}({binding})[[:space:]]+({named}){end}"
     return pattern
 
@@ -385,7 +385,9 @@ def fingerprint_version() -> str:
 
 
 @lru_cache(maxsize=8)
-def _parser(grammar: str) -> Any:
+def parser_for(grammar: str) -> Any:
+    """The tree-sitter parser of a grammar `grammar_for` names, built once; ImportError
+    when the grammar's package is not installed. Parse through `bounded_parse.parse`."""
     import importlib
 
     import tree_sitter
@@ -416,11 +418,11 @@ class Declarations:
     def parse(cls, path: str, source: bytes, tree: Any = None) -> Declarations | None:
         """`source`'s declarations; `tree`, the index's parse of the same bytes, is reused
         when it was made with this grammar."""
-        grammar = _grammar(path)
+        grammar = grammar_for(path)
         if grammar is None:
             return None
         try:
-            parser = _parser(grammar)
+            parser = parser_for(grammar)
             if tree is None or getattr(tree, "language", None) != parser.language:
                 tree = bounded_parse.parse(parser, source)
             return cls(source, tree.root_node, grammar)
