@@ -274,6 +274,7 @@ func fileSizeError(op string, status int, requestID string) *Error {
 func (c *clientTransport) fileRequest(
 	ctx context.Context, op, method string, query url.Values, body []byte, success int, limit int64,
 ) ([]byte, *ResponseMetadata, error) {
+	ctx = context.WithValue(ctx, authAttemptsKey{}, &authAttempts{})
 	retry, err := c.requestRetryPolicy(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", op, err)
@@ -317,6 +318,7 @@ func (c *clientTransport) fileOnce(
 	ctx context.Context, op, method string, query url.Values, body []byte, success int, limit int64,
 	requestID, key string, sent int,
 ) (_ []byte, _ *ResponseMetadata, result error) {
+	ctx, attempts := withAuthAttempts(ctx, sent)
 	redirects := &redirectState{}
 	defer func() {
 		if e, ok := result.(*Error); ok {
@@ -328,9 +330,10 @@ func (c *clientTransport) fileOnce(
 					(failedDial(e.cause) || ambiguousNetwork(e.cause))
 			}
 			// An unread receipt or redirected refusal cannot exclude storage of the upload.
-			if method == http.MethodPost && (e.cause != nil && !failedDial(e.cause) ||
-				redirects.followed || requestMayHaveRun(e) || e.Status == http.StatusRequestTimeout ||
-				e.Status >= 300 && e.Status < 400) {
+			if method == http.MethodPost && !e.authFailure &&
+				(e.cause != nil && !failedDial(e.cause) ||
+					redirects.followed || requestMayHaveRun(e) || e.Status == http.StatusRequestTimeout ||
+					e.Status >= 300 && e.Status < 400) {
 				e.Retryable = false
 			}
 		}
@@ -368,7 +371,7 @@ func (c *clientTransport) fileOnce(
 	if resp.StatusCode != success {
 		return nil, nil, fileResponseError(op, resp, raw, requestID)
 	}
-	return raw, responseMetadata(resp, requestID, rate, sent), nil
+	return raw, responseMetadata(resp, requestID, rate, attempts.sent-1), nil
 }
 
 func fileResponseError(op string, resp *http.Response, raw []byte, requestID string) *Error {
