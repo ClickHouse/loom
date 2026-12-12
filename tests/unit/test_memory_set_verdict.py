@@ -512,3 +512,109 @@ async def test_only_a_stored_write_is_judged_against_the_scan_ceiling(monkeypatc
     )
     assert (await write_mod.handle_memory_set(_input())).noop
     assert flagged == [("test", "personal")]
+
+
+# --- the restate probe: the replaced value's restatements (`restates`) ---------
+
+_OWN_ID = "55555555-5555-5555-5555-555555555555"
+
+
+class _CountingEmbedder(_Embedder):
+    """Each provider request recorded."""
+
+    def __init__(self) -> None:
+        self.requests: list[list[str]] = []
+
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        self.requests.append(list(texts))
+        return [[float(i), 0.0, 0.0, 1.0] for i in range(len(texts))]
+
+
+def _revise(monkeypatch: pytest.MonkeyPatch, **cfg: Any) -> tuple[_CountingEmbedder, list[Any]]:
+    """`_wire` with a live row of `release_day` under the key, a counting embedder, the
+    write config `cfg` when given, and the restate probes the write ran."""
+    from server.memory.app import restates
+    from server.memory.domain.conflicts import WriteConfig
+
+    _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    head = _existing_row().model_copy(
+        update={"memory_id": _OWN_ID, "memory_key": "release_day", "content_sha256": "sha-t"}
+    )
+
+    async def by_key(*_: Any, **__: Any) -> MemoryRow | None:
+        return head
+
+    monkeypatch.setattr("server.memory.store.get_by_key", by_key)
+    embedder = _CountingEmbedder()
+    monkeypatch.setattr(mem_handlers, "get_embedder", lambda: embedder)
+    monkeypatch.setattr(set_commit, "get_embedder", lambda: embedder)
+    if cfg:
+
+        async def prefetch(*_: Any) -> WriteConfig:
+            return WriteConfig(**cfg)
+
+        monkeypatch.setattr(cf, "prefetch_write_config", prefetch)
+    probes: list[Any] = []
+
+    async def flag(probe: Any, **_: Any) -> list[str]:
+        probes.append(probe)
+        return []
+
+    monkeypatch.setattr(restates, "flag_restaters", flag)
+    return embedder, probes
+
+
+@pytest.mark.asyncio
+async def test_a_revision_embeds_the_replaced_value_in_the_same_request(monkeypatch) -> None:
+    embedder, probes = _revise(monkeypatch)
+    out = await write_mod.handle_memory_set(_input())
+    assert out.memory_id == _OWN_ID
+    (request,) = embedder.requests  # value, key, then the replaced value
+    assert len(request) == 3 and "Thursday" in request[0] and "Tuesday" in request[-1]
+    (probe,) = probes
+    assert (probe.successor_id, probe.successor_key, probe.op) == (
+        _OWN_ID,
+        "release_day",
+        "memory.set",
+    )
+    assert probe.new_value == '"Deploys happen on Thursday"' and probe.retired_sha == "sha-t"
+    assert probe.retired_embedding == [2.0, 0.0, 0.0, 1.0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["new_key", "dry_run", "proposal"])
+async def test_a_new_key_dry_run_or_proposal_embeds_no_replaced_value(
+    monkeypatch, case: str
+) -> None:
+    embedder, probes = _revise(monkeypatch)
+    if case == "new_key":
+
+        async def no_head(*_: Any, **__: Any) -> None:
+            return None
+
+        monkeypatch.setattr("server.memory.store.get_by_key", no_head)
+    await write_mod.handle_memory_set(
+        _input(dry_run=case == "dry_run", proposed=case == "proposal")
+    )
+    assert embedder.requests and all(len(r) <= 2 for r in embedder.requests)
+    assert all("Tuesday" not in text for r in embedder.requests for text in r)
+    assert probes == []
+
+
+@pytest.mark.asyncio
+async def test_a_retyped_set_probes_the_new_type(monkeypatch) -> None:
+    _, probes = _revise(monkeypatch)
+    await write_mod.handle_memory_set(_input(memory_type="preference"))
+    (probe,) = probes
+    assert probe.memory_type == "preference"
+
+
+@pytest.mark.asyncio
+async def test_the_probe_reuses_the_write_config(monkeypatch) -> None:
+    from server.memory.domain.conflicts import WriteConfig
+
+    cfg = {"threshold": 0.8, "policy": "auto_reinforce", "allowlisted": {}}
+    _, probes = _revise(monkeypatch, memory_type="semantic", **cfg)
+    await write_mod.handle_memory_set(_input())
+    (probe,) = probes
+    assert probe.cfg == WriteConfig(memory_type="semantic", **cfg)

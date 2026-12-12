@@ -1,0 +1,164 @@
+import { renderHook, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { AuditEntry, ConflictRow } from "../../api";
+import { NO_RESTATES, RESTATES_EVENT, restateNoteOf, restateOf, restatesFrom, useRestates } from "./restates";
+
+vi.mock("../../api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../api")>();
+  return { ...actual, listAuditLog: vi.fn() };
+});
+
+import { listAuditLog } from "../../api";
+
+// The Review queue's reading of `memory.restates_flagged` audit rows: which flag is a
+// restater's newest, and when the row is decided as a restatement (allow or contract,
+// against the row that replaced the value) or keeps the generic decisions with a note.
+
+const S = "s-replaced-the-value";
+const T = "t-another-memory";
+const R = "r-restates-the-old-value";
+const SHA = "a".repeat(64);
+
+type Item = { memory_id?: unknown; value_sha256?: unknown; version?: unknown; was_conflicted?: unknown };
+
+function event(successor: string, key: string, flagged: Item[], already: Item[] = []): AuditEntry {
+  const subject = { memory_id: successor, memory_key: key, count: flagged.length, flagged, already };
+  return {
+    ts: "2026-11-01T10:00:00Z",
+    event_type: RESTATES_EVENT,
+    actor: "process:loom",
+    subject: JSON.stringify(subject),
+    request_id: "rq",
+  };
+}
+
+const item = (over: Item = {}): Item => ({
+  memory_id: R,
+  value_sha256: SHA,
+  version: 7,
+  was_conflicted: false,
+  ...over,
+});
+
+function row(memory_id: string, conflict_with: string[], over: Partial<ConflictRow> = {}): ConflictRow {
+  return {
+    memory_id,
+    memory_key: `${memory_id}-key`,
+    memory_type: "semantic",
+    value: "v",
+    version: 7,
+    pinned: false,
+    created_at: "2026-11-01T10:00:00Z",
+    conflict_with,
+    content_sha256: SHA,
+    ...over,
+  };
+}
+
+describe("restatesFrom", () => {
+  it("keeps each restater's newest flag", () => {
+    const newer = event(S, "staging_deploy_day", [item({ version: 9 })]);
+    const older = event("s-older", "older_key", [item({ version: 4 })]);
+    const r = restatesFrom([newer, older]);
+    expect(r.get(R)).toEqual({
+      successorId: S,
+      successorKey: "staging_deploy_day",
+      restaterSha: SHA,
+      version: 9,
+      wasConflicted: false,
+    });
+  });
+
+  it("reads flagged items only, and skips one without its version or prior state", () => {
+    const r = restatesFrom([
+      event(
+        S,
+        "k",
+        [item({ memory_id: "no-version", version: undefined }), item({ memory_id: "no-state", was_conflicted: "no" })],
+        [item()],
+      ),
+    ]);
+    expect(r.size).toBe(0);
+  });
+
+  it("skips an event whose subject is not one", () => {
+    const broken = { ...event(S, "k", [item()]), subject: "not json" };
+    expect(restatesFrom([broken]).size).toBe(0);
+  });
+});
+
+describe("restateNoteOf and restateOf", () => {
+  const restates = restatesFrom([event(S, "staging_deploy_day", [item()])]);
+
+  it("a row flagged against the replacing row, at the flagged text and version, is a restate", () => {
+    const r = row(R, [S]);
+    expect(restateNoteOf(r, restates)?.successorId).toBe(S);
+    expect(restateOf(r, restates, [r])?.successorKey).toBe("staging_deploy_day");
+  });
+
+  it("needs the link and the unchanged hash for the note", () => {
+    expect(restateNoteOf(row(R, [T]), restates)).toBeNull();
+    expect(restateNoteOf(row(R, [S], { content_sha256: "b".repeat(64) }), restates)).toBeNull();
+    expect(restateNoteOf(row("unflagged", [S]), restates)).toBeNull();
+  });
+
+  it("a restater that awaited another decision is a note, not a restate", () => {
+    const awaited = restatesFrom([event(S, "staging_deploy_day", [item({ was_conflicted: true })])]);
+    const r = row(R, [T, S]);
+    expect(restateNoteOf(r, awaited)).not.toBeNull();
+    expect(restateOf(r, awaited, [r])).toBeNull();
+  });
+
+  it("a restater written since its flag is a note, not a restate", () => {
+    const r = row(R, [S], { version: 8 });
+    expect(restateNoteOf(r, restates)).not.toBeNull();
+    expect(restateOf(r, restates, [r])).toBeNull();
+  });
+
+  it("a loaded peer that names the row back makes it a note", () => {
+    // R and T were settled once and still name each other; T awaits a decision again.
+    const r = row(R, [T, S]);
+    const t = row(T, [R, "u-third"]);
+    expect(restateOf(r, restates, [r, t])).toBeNull();
+    expect(restateNoteOf(r, restates)).not.toBeNull();
+  });
+
+  it("a successor with its own conflict leaves a restate row", () => {
+    const r = row(R, [S]);
+    const s = row(S, [T]);
+    expect(restateOf(r, restates, [r, s])?.successorId).toBe(S);
+  });
+
+  it("a restater revised since its flag is no restate", () => {
+    const r = row(R, [], { version: 8, content_sha256: "c".repeat(64) });
+    expect(restateNoteOf(r, restates)).toBeNull();
+    expect(restateOf(r, restates, [r])).toBeNull();
+  });
+});
+
+describe("useRestates", () => {
+  beforeEach(() => {
+    vi.mocked(listAuditLog).mockReset();
+  });
+
+  it("reads the namespace's restate rows once", async () => {
+    vi.mocked(listAuditLog).mockResolvedValue({ rows: [event(S, "staging_deploy_day", [item()])] });
+    const { result } = renderHook(() => useRestates("acme", "ops", 0));
+    await waitFor(() => expect(result.current.get(R)?.successorId).toBe(S));
+    expect(listAuditLog).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(listAuditLog).mock.calls[0][0]).toEqual({ org: "acme", namespace: "ops" });
+    expect(vi.mocked(listAuditLog).mock.calls[0][1]).toMatchObject({
+      limit: 500,
+      event_type: RESTATES_EVENT,
+      fields: ["ts", "subject"],
+    });
+  });
+
+  it("gives NO_RESTATES when the read fails", async () => {
+    vi.mocked(listAuditLog).mockRejectedValue(new Error("403"));
+    const { result } = renderHook(() => useRestates("acme", "ops", 0));
+    await waitFor(() => expect(listAuditLog).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(result.current).toBe(NO_RESTATES);
+  });
+});

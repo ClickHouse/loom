@@ -28,7 +28,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.core.ch import get_client
 from server.core.errors import AuthInsufficientError, IdentityIncompleteError
@@ -1130,6 +1130,80 @@ def judged_write(
         lambda row: str(getattr(row, "content_sha256", "") or "") != sha,
         lambda row: {"version": int(row.version) + 1},
     )
+
+
+class FlaggedRestater(NamedTuple):
+    """A restater `mark_restaters` wrote: the hash `conflicts.list` serves for its value,
+    whether it already awaited a decision against another row, and the version written."""
+
+    value_sha256: str
+    was_conflicted: bool
+    version: int
+
+
+class MarkedRestaters(NamedTuple):
+    # Restater id -> what its new version records.
+    flagged: dict[str, FlaggedRestater]
+    # Restaters flagged against the successor before: not written again.
+    already: list[str]
+
+
+async def mark_restaters(
+    *,
+    org: str,
+    namespace: str,
+    successor_id: str,
+    successor_sha: str,
+    peer_values: Mapping[str, str],
+) -> MarkedRestaters:
+    """Flag each restater in `peer_values` (id -> the value it was judged by) `conflicted`
+    against the row that replaced the value it restates, one-sided: the restater names the
+    successor, and the successor is never written, so a resolve of the restater decides it
+    alone (`conflicts_ops._sides`). A restater that is retired, pinned, holds another value
+    by now, or is already flagged against the successor is left as it is; nothing is
+    written once the successor no longer holds `successor_sha`. Each restater lands at its
+    read version + 1. Ids are recorded in dicts: `skip` and `change` may run again."""
+    import server.memory.store as memory_repo
+
+    flagged: dict[str, FlaggedRestater] = {}
+    already: dict[str, None] = {}
+
+    def skip(row: Any) -> bool:
+        if row.status not in ("active", "conflicted") or row.pinned:
+            return True
+        mid = str(row.memory_id)
+        if memory_repo.stored_value_text(row) != peer_values.get(mid):
+            return True  # revised since it was judged
+        if row.status == "conflicted" and successor_id in map(str, row.conflict_with):
+            already[mid] = None
+            return True
+        return False
+
+    def change(row: Any) -> dict[str, Any]:
+        version = int(row.version) + 1
+        flagged[str(row.memory_id)] = FlaggedRestater(
+            sha256_value_json(memory_repo.stored_value_text(row)),
+            row.status == "conflicted",
+            version,
+        )
+        named = [*map(str, row.conflict_with), successor_id]
+        return {
+            "status": "conflicted",
+            "conflict_with": list(dict.fromkeys(named)),
+            "version": version,
+        }
+
+    written = await memory_repo.write_versions_by_ids(
+        org,
+        list(peer_values),
+        change,
+        namespace=namespace,
+        skip=skip,
+        strong=True,
+        judged=True,
+        guard_sha256={successor_id: successor_sha},
+    )
+    return MarkedRestaters(flagged if written else {}, list(already))
 
 
 async def peer_rows(

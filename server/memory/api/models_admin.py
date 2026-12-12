@@ -348,6 +348,10 @@ class MemoryHealthOutput(BaseModel):
     staleness: MemoryHealthStaleness = Field(default_factory=MemoryHealthStaleness)
     # Summed value length of the live rows and its chars/4 token estimate.
     footprint: MemoryHealthFootprint = Field(default_factory=MemoryHealthFootprint)
+    # Live conflicted rows in the caller's read scope, restatements of a replaced value
+    # included: the number the session primer's conflicts line shows, from the same cached
+    # count. Null when the count could not be read, or from a server that does not report it.
+    conflicted: int | None = None
 
 
 # ============================================================

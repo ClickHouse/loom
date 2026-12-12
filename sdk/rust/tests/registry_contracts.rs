@@ -3547,6 +3547,11 @@ fn memory_health() {
         .unwrap(),
         "memory.health:footprint"
     );
+    assert_eq!(
+        encoded["conflicted"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.health:conflicted"
+    );
 }
 #[test]
 fn memory_reindex() {

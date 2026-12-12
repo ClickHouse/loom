@@ -12,7 +12,8 @@ newest inside the reader's scope), which may not be an active one.
 Beside the scan it counts the out-of-date memories, those naming a PR or issue as
 unfinished that merged or closed since, and the coverage of the repositories they name
 (`staleness.event_*`, `event_ref_reads.event_staleness`); `events_only` reports those
-alone.
+alone. It also reports the conflicted rows in the caller's read scope, from the cached
+count the Review queue badge reads (`conflicted`).
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from typing import Any
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.memory.api.models_admin import MemoryHealthInput, MemoryHealthOutput
+from server.memory.app.conflicts_ops import conflicted_count
 from server.memory.app.event_ref_reads import event_staleness
 from server.memory.domain.request_repo import current_request_repo
 from server.observability import degradations
@@ -250,9 +252,11 @@ async def _event_fields(org: str, namespace: str) -> dict[str, Any]:
 
 
 async def handle_memory_health(input: MemoryHealthInput) -> MemoryHealthOutput:
-    rows, events = await asyncio.gather(
-        _live_rows(input), _event_fields(input.org, input.namespace)
+    rows, events, conflicted = await asyncio.gather(
+        _live_rows(input),
+        _event_fields(input.org, input.namespace),
+        conflicted_count(input.org, input.namespace),
     )
     report = summarise(rows, silent_after_days=input.silent_after_days, top_k=input.top_k)
     report["staleness"].update(events)
-    return MemoryHealthOutput(**report)
+    return MemoryHealthOutput(**report, conflicted=conflicted)

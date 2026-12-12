@@ -43,6 +43,7 @@ from server.memory.app import (
     capture_review,
     graph_write_marks,
     pg_admission,
+    restates,
     scan_ceiling,
     suite_holds,
     webhooks,
@@ -1710,8 +1711,10 @@ async def _bulk_phases(
         # Before the calls it pays for: a vector the coded table cannot take fails the batch.
         await codes_state.refuse_width("memory_embeddings", embedder.dim)
 
+    # The live values the batch revises ride its embed request, for the restate probe.
+    retired = [] if dry_run else restates.bulk_retired_texts(state)
     emb_idx_of, value_vectors, entity_embeddings = await _bulk_embed_rows(
-        input, state, embedder, entity_resolution, _bulk_clock
+        input, state, embedder, entity_resolution, _bulk_clock, retired=retired
     )
 
     # Under Postgres, the peers of every row the captured watermark counts as published,
@@ -1842,6 +1845,7 @@ async def _bulk_follow_ups(
         intra_pairs + same_key_pairs,
         clock,
     )
+    await restates.flag_bulk(input, state, plan, embedder, clock, same_key_pairs)
 
 
 async def _bulk_announce(state: _BulkWriteState) -> None:
