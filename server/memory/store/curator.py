@@ -194,9 +194,9 @@ _USAGE_LABELLED_SQL = """
     LIMIT 1
 """
 
-# A range of the sort key (org, namespace, memory_id, ts) for each id. The table has no
-# TTL, so the time bound is what keeps the read from the whole history of a pin. A
-# retracted label subtracts its count.
+# A range of the sort key (org, namespace, memory_id, ts) for each id; the time bound keeps
+# the read from the whole history of a pin, inside what a usage retention keeps (at least
+# 31 days). A retracted label subtracts its count.
 _USED_SQL = """
     SELECT toString(memory_id) AS id, sum(event_count) AS used
     FROM loom.memory_usage_events

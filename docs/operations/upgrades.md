@@ -1207,7 +1207,24 @@ newer build serves alone and the setting is raised
 index takes the same step before a rollback to a build without it: set
 `memory_vector_index_max_namespaces_per_org` to `0`, then run
 `SELECT count() FROM loom.memory_vectors` until it answers 0, with the
-`memory_vector_index` worker running (rule 173). Before rolling back to a build that
+`memory_vector_index` worker running (rule 173). Before rolling back to a build without
+`LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` while it is above 0, set it to 0 on every
+running process and wait until the table carries no TTL (rule 216):
+
+```sql
+SELECT position(engine_full, ' TTL ') > 0 AS has_ttl FROM system.tables
+WHERE database = 'loom' AND name = 'memory_usage_events'
+```
+
+Then delete the rows the readers had left out, with `<days>` the value it had, and roll
+back once the delete has finished:
+
+```sql
+DELETE FROM loom.memory_usage_events
+WHERE credited_at < now() - INTERVAL (<days> - 1) DAY
+```
+
+Before rolling back to a build that
 cannot read a local embedder saved in Admin › Models, reset the model settings to the
 environment (Admin › Models, or `POST /v1/admin/models/reset`), once any model change in
 progress has finished: a queued, validating, rebuilding or failed change refuses the

@@ -1252,6 +1252,7 @@
  "retention_hold_restamp_interval_s": 21600,
  "retention_memory_days": 0,
  "retention_memory_embeddings_days": 0,
+ "retention_memory_usage_events_days": 0,
  "retention_patch_fold_age_s": 604800,
  "retention_reconcile_enabled": true,
  "retention_reconcile_interval_seconds": 300,

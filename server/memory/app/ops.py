@@ -44,6 +44,7 @@ from server.memory.store import ReindexPosition, categories
 from server.memory.store.lifecycle import reject_by_identity
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.rows import identity_key
+from server.memory.store.usage import rejection_count
 from server.observability.run_context import current_ledger_run, ledger_run_for
 
 log = logging.getLogger(__name__)
@@ -150,15 +151,10 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
                 ],
                 settings={"async_insert": 0, "wait_for_async_insert": 1},
             )
-            cnt = await ch.query_one(
-                "SELECT sum(event_count) AS n FROM loom.memory_usage_events "
-                "WHERE org = {org:String} AND namespace = {ns:String} "
-                "AND memory_id = {mid:String} AND event_type = 'rejection'",
-                params={"org": input.org, "ns": input.namespace, "mid": memory_id},
-            )
+            rejections = await rejection_count(input.org, input.namespace, memory_id, ch=ch)
             # A locked memory, or a definition's namespace-wide row, is not quarantined; the
             # reject skips every copy that is either.
-            if int((cnt or {}).get("n") or 0) >= threshold and not refuses_retirement(row):
+            if rejections >= threshold and not refuses_retirement(row):
                 # The row resolved above, as the authority holds it.
                 try:
                     rejected = await reject_by_identity(
@@ -167,7 +163,7 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
                         row.agent,
                         row.user_id,
                         row.memory_key,
-                        f"auto-quarantine: {int((cnt or {}).get('n') or 0)} negative outcomes",
+                        f"auto-quarantine: {rejections} negative outcomes",
                         skip=refuses_retirement,
                         ch=ch,
                     )

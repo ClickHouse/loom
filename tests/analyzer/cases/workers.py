@@ -32,7 +32,11 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import sensitivity_sweep_sql as sweep_sql
     from server.memory.store.sweeps import entity_vectors_live_sql
     from server.memory.workers.orphan_vector_reconcile import orphan_identities_sql
-    from server.memory.workers.usage_fold import ACTED_STATEMENT, IDENTITY_STATEMENT
+    from server.memory.workers.usage_fold import (
+        ACTED_STATEMENT,
+        FOLDED_FOR_STATEMENT,
+        IDENTITY_STATEMENT,
+    )
 
     scoped = c["scoped"]
     # a bound on no column, on one key, and past (or up to the end of) one agent
@@ -76,6 +80,7 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
         orphan_identities_sql(),
         ACTED_STATEMENT,
         IDENTITY_STATEMENT,
+        FOLDED_FOR_STATEMENT,
         RECOUNT_SQL,
     ):
         await ch.query_all(sql, {})

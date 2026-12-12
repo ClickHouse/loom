@@ -4226,6 +4226,24 @@ full stop covers it.
      `tests/unit/test_code_status_ops.py` checks the recompute, and the mixed-version gate
      does not check this rule.
 
+216. **A retention on the usage events** (`LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS`, off
+     by default, and migration `203_usage_events_retention.sql`, which records that the
+     table had no TTL): N-1 sums `loom.memory_usage_events` over its whole history, so
+     the setting is raised above 0 only once no N-1 process serves. A rollback below N
+     first sets it to 0 on every running N process and waits until `system.tables` shows
+     no TTL on the table, which the N leader's reconcile pass removes within one
+     interval. A manual `REMOVE TTL` is not enough: while any N process holds the
+     setting, its leader installs the TTL again. It then deletes the rows N's readers had
+     left out, `DELETE FROM loom.memory_usage_events WHERE credited_at < <bound>` with
+     the bound now less N - 1 days, and only then rolls back. A credit and its
+     compensations share `credited_at`, so the delete takes whole credits, and N-1's
+     reads equal N's at that moment. While the delete runs, `run.retract_credit`
+     answers 503. N-1 neither reads nor writes `loom.retention_tables`'s row for the
+     table. The procedure is in [upgrades](../operations/upgrades.md#rollback);
+     `tests/unit/test_retention_overrides.py` checks that the TTL comes back while the
+     setting is above 0, and the mixed-version gate does not check this rule
+     ([the usage ledger](../features/memory/retention-and-erasure.md#the-usage-ledger)).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
