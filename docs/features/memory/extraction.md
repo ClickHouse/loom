@@ -90,9 +90,9 @@ not count: that fact is compared. An `append_only` namespace skips this read.
 
 A fact the text says ended (`valid_to`) takes no stand-in start on or after that end: not
 the cited turn's time, the call's `valid_at`, the fact's `temporal_anchor` or the
-observation date. With none before the end, the row, its triples and its edges keep no
-`valid_at`: the fact held from an unknown time until that end. A start the extractor
-stated is kept, as is a foresight row's.
+observation date. With none before the end, the row keeps no `valid_at`, nor its edges
+and triples a `valid_from`: the fact held from an unknown time until that end. A start
+the extractor stated is kept, as is a foresight row's.
 
 **Coding captures** are requests whose `extra_tags` carry `source:claude-code`,
 `source:codex` or `source:cursor` (the plugins tag every capture), or a trajectory replay
@@ -123,8 +123,8 @@ day. The prompt asks for no `valid_at`, `temporal_confidence`, occurrence record
 of the latest timestamped turn the fact cites, when the fact's `temporal_anchor` names no
 other day or time of day; else from the call's own
 `valid_at`; else from the fact's `temporal_anchor` when that is not in the future; else
-from the observation date. From the work, only knowledge about the codebase
-that a later session in the repository can reuse without reading the code again is kept:
+from the observation date. From the work, only knowledge about the codebase that a later
+session in the repository can reuse without reading the code again is kept:
 
 - how a behaviour is reached across definitions or files, as one claim for the whole path;
 - a relation between definitions that reading one of them does not show;

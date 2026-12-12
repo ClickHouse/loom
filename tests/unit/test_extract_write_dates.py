@@ -156,6 +156,12 @@ async def test_extracted_fact_that_ended_before_it_was_said_keeps_no_start(
                 "valid_at": "2026-03-01",
                 "valid_to": "2026-03-01",
             },
+            {
+                "key": "k6",
+                "value": "Billing ran on the old ledger from 2026-02-01 until 2026-06-01.",
+                "temporal_anchor": "2026-02-01T00:00:00",
+                "valid_to": "2026-06-01",
+            },
         ],
     )
     await _step_bulk_write(state, {})
@@ -167,6 +173,13 @@ async def test_extracted_fact_that_ended_before_it_was_said_keeps_no_start(
     assert windows["k4"] == (datetime(2026, 12, 12), datetime(2026, 12, 12))
     # A start the extractor stated is kept, even on the end: the row never holds.
     assert windows["k5"] == (datetime(2026, 3, 1), datetime(2026, 3, 1))
+    # The call's default on or after the end gives way to the anchor before it.
+    state.valid_at = datetime(2026, 12, 1)
+    captured.clear()
+    await _step_bulk_write(state, {})
+    windows = {e.memory_key: (e.valid_at, e.valid_to) for e in captured[0].entries}
+    assert windows["k2"] == (None, datetime(2026, 3, 1))
+    assert windows["k6"] == (datetime(2026, 2, 1), datetime(2026, 6, 1))
 
 
 # ----------------------------------------------------------------------

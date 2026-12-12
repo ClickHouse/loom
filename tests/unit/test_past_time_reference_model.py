@@ -130,7 +130,9 @@ def _history(rng: random.Random) -> list[Row]:
                 )
             )
             clock += rng.randrange(2, 50)
-            head = replace(head, version=clock, valid_at=end, source_trace="")
+            # The copy's start moves to the span's end, or stays as an older build left it.
+            moved = rng.choice((end, end, head.valid_at))
+            head = replace(head, version=clock, valid_at=moved, source_trace="")
         else:
             assert head is not None
             # Stamped from the row it marks, whenever it is written.
@@ -218,21 +220,20 @@ def _model(
     head: Row | None = None
     said: tuple[str, Row] | None = None  # what the key says about `asked` so far
     last_delete: int | None = None
-    # Every version since the last delete, down to the key's first, held from an unknown
-    # time; a bounded read may have left an older one unread.
-    from_first = not truncated
+    below: Row | None = None  # the version under this one, since the last delete
     for row in seen:
         if row.tombstoned_at is not None:
-            head, said, last_delete, from_first = None, None, row.version, True
+            head, said, last_delete, below = None, None, row.version, None
             continue
         head = row
         if asked is None:
             continue
         start = start_of(row)[0]
-        unknown = start == datetime.min and not row.source_trace.startswith("amend:")
-        from_first = from_first and unknown
-        if unknown and not from_first:
-            start = row.valid_to or start
+        amend = row.source_trace.startswith("amend:")
+        if not amend and below is not None and below.source_trace.startswith("amend:"):
+            # The head's copy over a correction: from the span's end at the earliest.
+            start = max(start, below.valid_to or start)
+        below = row
         if row.source_trace.startswith("amend:"):
             if row.valid_to is not None and start <= asked < row.valid_to:
                 said = ("holds", row)

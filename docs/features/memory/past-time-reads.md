@@ -31,12 +31,10 @@ page.
 its stated `valid_at` when it has one, else the event date it carries, else the time of
 the key's first write, each stand-in only when it is before the version's `valid_to`. A
 version with no stated start whose event date and first write fall on or after its
-`valid_to` held from an unknown time until that end, with a null `valid_from`. Such
-versions in a row down to the key's first, a status change among them, answer at any
-date before their ends. Any other starts at its end, so the versions below it still
-answer for earlier dates. Send both to ask what Loom
-believed at `known_as_of` about the date `as_of`. `version` cannot be combined
-with either. `stated_dates_only: true` makes an `as_of` read count only versions with a
+`valid_to` held from an unknown time until that end, with a null `valid_from`: it reads
+as a version stated to hold from the earliest time, so it answers at any date before
+its end. Send both to ask what Loom believed at `known_as_of` about the date `as_of`.
+`version` cannot be combined with either. `stated_dates_only: true` makes an `as_of` read count only versions with a
 stated `valid_at`.
 
 ```bash
@@ -95,14 +93,14 @@ January the span 5 to 15 January is amended to B:
 | 3 January       | 21 January                     | A                       |
 | 17 January      | 21 January                     | A                       |
 
-When the span ends after the current text's start, that start moves to the end of the
-span: here the current text states `valid_at` 15 January after the amend, and the
-version recorded on 10 January still answers for the dates before the span. A span that
-ends at or before the current text's start leaves it alone, as does a current text that
-held from an unknown time until its end. A second correction inside
-the first answers for its own span, and the first answers around it. A redacted
-correction answers `redacted`, and an erasure that reaches the key removes its
-corrections with it.
+When the span ends after the current text's start, or the current text held from an
+unknown time until its end, that start moves to the end of the span: here the current
+text states `valid_at` 15 January after the amend, and the version recorded on 10
+January still answers for the dates before the span. A span that ends at or before the
+current text's start leaves it alone. A copy that holds from before the span's end
+answers from the span's end. A second correction inside the first answers for its own
+span, and the first answers around it. A redacted correction answers `redacted`, and an
+erasure that reaches the key removes its corrections with it.
 
 ## Coverage
 

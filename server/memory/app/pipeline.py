@@ -12,6 +12,7 @@ import asyncio
 import logging
 import time
 from collections import Counter
+from datetime import datetime
 from typing import Any
 
 from server.core.datetimes import parse_iso_dt
@@ -1020,6 +1021,23 @@ async def _file_agent_rules(state: WorkflowState) -> None:
     state.learning_candidates = await file_assistant_rules(state, agent_rules)
 
 
+def _stand_in_start(
+    fact: dict[str, Any], state: WorkflowState, end: datetime | None
+) -> datetime | None:
+    """The start of a fact the extractor gave none: the call's `valid_at`, else (with an
+    observation date) the fact's `temporal_anchor` when it is not in the future, since a
+    plan holds from when it was stated, else the observation date. The first of them
+    before the end the text gave: all fall on or after it for a fact that ended before
+    it was said. A foresight end, set later, is not tested: "until tonight" ends at
+    midnight of the day it was said."""
+    fallbacks = [state.valid_at]
+    obs_dt = parse_iso_dt(state.observation_date)
+    if obs_dt is not None:
+        anchor_dt = parse_iso_dt(fact.get("temporal_anchor"))
+        fallbacks.append(anchor_dt if anchor_dt is not None and anchor_dt <= obs_dt else obs_dt)
+    return next((f for f in fallbacks if start_before_end(f, end) is not None), None)
+
+
 async def _step_bulk_write(
     state: WorkflowState,
     config: dict[str, Any],
@@ -1128,25 +1146,10 @@ async def _step_bulk_write(
             trace = f"{trace}|prompt={prompt_version}"
         if verdict in ("UNCERTAIN", "CORRECT"):
             trace = f"{trace}|verdict={verdict.lower()}"
-        # valid_at precedence: extractor value, then per-call default, then
-        # the fact's own temporal_anchor (only if non-future — a fact about a
-        # plan is true from when it was stated, not the planned date), then
-        # observation_date. NULL when no observation_date was given, and for a fact
-        # that ended on or before the fallback (below).
         fact_valid_to = parse_iso_dt(fact.get("valid_to"))
-        fact_valid_at = parse_iso_dt(fact.get("valid_at"))
-        if fact_valid_at is None:
-            fallback = state.valid_at
-            obs_dt = parse_iso_dt(state.observation_date)
-            if fallback is None and obs_dt is not None:
-                anchor_dt = parse_iso_dt(fact.get("temporal_anchor"))
-                fallback = anchor_dt if anchor_dt is not None and anchor_dt <= obs_dt else obs_dt
-            # A fact the text says ended keeps no stand-in start on or after that end:
-            # the call's default, the anchor of the change and the observation date all
-            # fall there for a fact that ended before it was said. A start the extractor
-            # stated is kept, and a foresight end, set below, is not tested: "until
-            # tonight" ends at midnight of the day it was said.
-            fact_valid_at = start_before_end(fallback, fact_valid_to)
+        fact_valid_at = parse_iso_dt(fact.get("valid_at")) or _stand_in_start(
+            fact, state, fact_valid_to
+        )
         # Type the fact from its extracted tags so the memory_type axis is
         # informative (preference boosting, decision recall, per-type quotas)
         # instead of collapsing to "semantic". Both "preference" and "decision"

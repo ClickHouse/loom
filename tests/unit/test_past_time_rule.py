@@ -269,22 +269,25 @@ def test_an_ended_revision_reaches_back_only_to_the_keys_first_write() -> None:
     ]
 
 
-def test_a_later_version_with_no_known_start_leaves_earlier_dates_to_the_versions_below() -> None:
-    """Only a key's first version that held from an unknown time answers at any date
-    before its end. A later one starts at its end, so the versions below it still answer
-    before it, and none resumes after it. Fails when a later version answers before its
-    end, ahead of an older version's stated start or over a correction."""
+def test_a_later_version_with_no_known_start_answers_before_its_end() -> None:
+    """A revision that held from an unknown time reads as one stated to hold from the
+    earliest time: it answers at any date before its end, ahead of an older version's
+    stated start, as a revision stated from an earlier date does, and no older version
+    resumes after its end. Fails when it answers nothing before its end, so the key's
+    newest belief is not served there."""
     older = Row(k(20), "A", created_at=day(20), valid_at=day(5))
     ended = Row(k(21), "B", created_at=day(20), temporal_anchor=day(15), valid_to=day(15))
     got = [text(ask([older, ended], k(22), day(d))) for d in (2, 7, 15)]
-    assert got == ["no_recorded_assertion", "A", "ended"]
-    assert ask([older, ended], k(22), day(15)).valid_from is None
+    assert got == ["B", "B", "ended"]
+    assert ask([older, ended], k(22), day(7)).valid_from is None
+    early = replace(ended, valid_at=day(1))
+    assert [text(ask([older, early], k(22), day(d))) for d in (2, 7, 15)] == got
     unknown = Row(k(10), "A", created_at=day(20), temporal_anchor=day(15), valid_to=day(15))
     fix = Row(k(20), "B", valid_at=day(5), valid_to=day(10), source_trace="amend:1")
-    copy = replace(unknown, version=k(20) + 40)
+    copy = replace(unknown, version=k(20) + 2, valid_at=day(10))
     later = Row(k(22), "C", created_at=day(20), valid_to=day(8))
     got = [text(ask([unknown, fix, copy, later], k(23), day(d))) for d in (3, 7, 9)]
-    assert got == ["A", "B", "ended"]
+    assert got == ["C", "C", "ended"]
 
 
 def test_a_status_change_on_a_fact_that_ended_with_no_start_answers_before_its_end() -> None:
@@ -301,31 +304,26 @@ def test_a_status_change_on_a_fact_that_ended_with_no_start_answers_before_its_e
     moved_end = replace(first, version=k(11), value="B", temporal_anchor=day(25), valid_to=day(25))
     got = [text(ask([first, moved_end], k(12), day(d))) for d in (3, 20, 25)]
     assert got == ["B", "B", "ended"]
-    # A page-cut read may have left an older version unread: the copy starts at its end.
-    cut = ask([rejected], k(12), day(3), truncated=True)
-    assert (cut.verdict, cut.cut) == ("no_recorded_assertion", True)
 
 
 def test_an_amend_of_a_head_with_no_known_start_changes_only_its_span() -> None:
-    """The copy above a correction of a head with no known start keeps that unknown
-    start, which, above the correction, starts at its end: the correction answers inside
-    its span and nothing outside it changes. Fails when the copy starts at the span's
-    end, which answers for dates the head did not, or hides an earlier correction."""
+    """`memory.amend` moves the copy of a head with no known start to the span's end, and
+    a copy an older build left unmoved reads from there too, so only the span's answers
+    change. Fails when the copy answers inside the span and hides the correction."""
     older = Row(k(20), "A", created_at=day(20), valid_at=day(5))
     ended = Row(k(21), "B", created_at=day(20), valid_to=day(15))
     fix = Row(k(22), "C", valid_at=day(1), valid_to=day(3), source_trace="amend:1")
-    copy = replace(ended, version=k(22) + 40)
-    assert text(ask([older, ended], k(23), day(4))) == "no_recorded_assertion"
-    assert text(ask([older, ended, fix, copy], k(23), day(4))) == "no_recorded_assertion"
-    assert text(ask([older, ended, fix, copy], k(23), day(2))) == "C"
-    head = Row(k(10), "A", created_at=day(20), temporal_anchor=day(15), valid_to=day(15))
-    fix1 = Row(k(20), "B", valid_at=day(8), valid_to=day(12), source_trace="amend:1")
-    copy1 = replace(head, version=k(20) + 40)
-    rev = Row(k(21), "C", created_at=day(20), valid_to=day(15))
-    fix2 = Row(k(22), "D", valid_at=day(3), valid_to=day(6), source_trace="amend:2")
-    copy2 = replace(rev, version=k(22) + 40)
-    rows = [head, fix1, copy1, rev, fix2, copy2]
-    assert [text(ask(rows, k(23), day(d))) for d in (1, 4, 10, 13)] == ["A", "D", "B", "A"]
+    days = (2, 4, 14)
+    assert [text(ask([older, ended], k(23), day(d))) for d in days] == ["B", "B", "B"]
+    for copy_start in (day(3), None):
+        copy = replace(ended, version=k(22) + 2, valid_at=copy_start)
+        got = [text(ask([older, ended, fix, copy], k(23), day(d))) for d in days]
+        assert got == ["C", "B", "B"]
+    # A head an older build started at its anchor, read here from the key's first write.
+    head = Row(k(10), "A", created_at=day(1), temporal_anchor=day(15), valid_to=day(15))
+    fix = Row(k(20), "B", valid_at=day(5), valid_to=day(10), source_trace="amend:1")
+    copy = replace(head, version=k(20) + 2)
+    assert [text(ask([head, fix, copy], k(21), day(d))) for d in (3, 7, 12)] == ["A", "B", "A"]
 
 
 def test_an_unmoved_copy_of_an_ended_head_lets_its_correction_answer() -> None:

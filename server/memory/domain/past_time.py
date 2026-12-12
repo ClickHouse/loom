@@ -10,11 +10,10 @@ or before V decides: it answers while V is before its end, and after its end the
 is that the content had ended, so an older version never resumes. A version that starts
 after V is skipped, so the version it replaced still answers for the dates before it. A
 version with no stated start whose anchor and first write are not before its end held
-from an unknown time until that end. Consecutive such versions down to the key's first
-are one claim restated (a status change copies the version it changes): each answers
-at any date before its end. Any other one starts at its end, so the versions below it
-answer before it. A bounded correction (`source_trace` starting `amend:`) decides only
-inside its own span.
+from an unknown time until that end: it reads as one stated to hold from the earliest
+time, so it answers at any date before its end. A bounded correction (`source_trace`
+starting `amend:`) decides only inside its own span, and the head's copy written above
+it holds from the span's end at the earliest.
 
 Pure: no I/O, and no store type. A caller passes rows of any type with the columns of
 `HeldVersion`.
@@ -124,7 +123,7 @@ def world_start(row: HeldVersion) -> tuple[datetime | None, StartBasis]:
     return None, stand_ins[0][1]
 
 
-def start_before_end[T: datetime](start: T | None, end: datetime | None) -> T | None:
+def start_before_end(start: datetime | None, end: datetime | None) -> datetime | None:
     """`start`, or None when it is not before `end`."""
     if start is None or end is None or as_aware_utc(start) < as_aware_utc(end):
         return start
@@ -254,15 +253,6 @@ def decide[R: HeldVersion](
         return state(head, last_delete)
 
     asked = as_aware_utc(world)
-    # Per version: it and every version below it, down to the key's first, held from an
-    # unknown time. A page-cut read may have left an older version unread.
-    from_first: list[bool] = []
-    unknown_below = not (truncated and last_delete is None)
-    for row in reversed(live):
-        unknown = world_start(row)[0] is None and not is_correction(row.source_trace)
-        unknown_below = unknown_below and unknown
-        from_first.append(unknown_below)
-    from_first.reverse()
     for i, row in enumerate(live):
         start = world_start(row)[0]
         end = None if row.valid_to is None else as_aware_utc(row.valid_to)
@@ -270,8 +260,12 @@ def decide[R: HeldVersion](
             if end is not None and (start is None or start <= asked) and asked < end:
                 return state(row, last_delete)
             continue
-        if start is None and not from_first[i]:
-            start = end
+        below = live[i + 1] if i + 1 < len(live) else None
+        if below is not None and is_correction(below.source_trace) and below.valid_to is not None:
+            # The copy `memory.amend` writes two stamps above a correction holds from the
+            # span's end at the earliest, whatever start the build that wrote it gave it.
+            span_end = as_aware_utc(below.valid_to)
+            start = span_end if start is None or start < span_end else start
         if start is not None and start > asked:
             continue
         if end is not None and asked >= end:

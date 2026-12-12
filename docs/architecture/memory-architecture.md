@@ -2013,9 +2013,11 @@ nothing written.
   head's own `actor` and `source_class`. The head is re-emitted because the newest
   version of a key is its head in `loom.memory` and for every read with no time field:
   without the copy the correction would become the current text. When the span ends
-  after the head's world start, the copy states `valid_at` at the span's end, and the
-  search document, which copies `valid_at`, is re-emitted at the copy's version with no
-  embedding call.
+  after the head's world start, or the head has none, the copy states `valid_at` at the
+  span's end, and the search document, which copies `valid_at`, is re-emitted at the
+  copy's version with no embedding call. A read of the past starts the version above a
+  correction no earlier than the span's end, whatever start the build that wrote it gave
+  it.
 
 Both stamps are drawn in one microsecond (`rows.amend_versions`), the unit a record
 time is asked in, so no `known_as_of` holds the correction without the copy; the stamp
