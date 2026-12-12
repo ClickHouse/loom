@@ -191,7 +191,8 @@ async def test_an_orphan_written_again_before_the_delete_keeps_its_links(monkeyp
     await steps_graph.delete_orphan_row_links(
         "o", "namespace", ["ns"], verified_at=datetime(2026, 1, 1), ch=ch
     )
-    assert deleted == [[_ROW], [_ROW]]  # one DELETE per row-link table
+    # one DELETE per table the re-verify checks: the row links and the event refs
+    assert deleted == [[_ROW]] * len(steps_graph.ORPHAN_LINK_TABLES)
 
 
 async def test_the_edge_undo_binds_parameters_only() -> None:
