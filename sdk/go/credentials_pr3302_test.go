@@ -16,6 +16,103 @@ import (
 	"time"
 )
 
+func TestCredentialWaitTimeoutPreservesRetryabilityDuringRefresh(t *testing.T) {
+	for _, test := range []struct{ route, state string }{
+		{"json", "in progress"}, {"upload", "in progress"}, {"download", "in progress"},
+		{"json", "malformed"}, {"json", "missing"},
+	} {
+		t.Run(test.route+"/"+test.state, func(t *testing.T) {
+			path := credentialHome(t)
+			var operations atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				operations.Add(1)
+				if r.Header.Get("Authorization") != "Bearer rotated-access" {
+					t.Error("request did not use the completed refresh")
+				}
+				if test.route == "upload" {
+					w.WriteHeader(201)
+					_ = json.NewEncoder(w).Encode(fileReceipt([]byte("document")))
+				} else if test.route == "download" {
+					_, _ = io.WriteString(w, "document")
+				} else {
+					_, _ = io.WriteString(w, `{}`)
+				}
+			}))
+			defer server.Close()
+			saveTestSession(t, path, server.URL, 30)
+			data, err := readCredentialFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(data.profiles["work"], &fields); err != nil {
+				t.Fatal(err)
+			}
+			fields["refresh_token"] = json.RawMessage(`""`)
+			data.profiles["work"], _ = json.Marshal(fields)
+			if test.state == "missing" {
+				delete(data.profiles, "work")
+			}
+			data.fields["profiles"], _ = json.Marshal(data.profiles)
+			pending, _ := json.Marshal(data.fields)
+			if test.state == "malformed" {
+				pending = []byte(`{`)
+			}
+			claim, err := acquireCredentialClaim(context.Background(),
+				filepath.Join(filepath.Dir(path), ".credentials.lock.d.breaking"), "write", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer claim.close()
+			retry := DefaultRetryPolicy()
+			retry.MaxAttempts = 1
+			client := New(Config{Profile: "work", Org: "org", Namespace: "docs", Retry: &retry})
+			var reads atomic.Int32
+			// Publish the peer's pending credentials after the locked reread.
+			// The existing two-second reservation timeout reaches the same
+			// fallback as the ninety-second credentials-lock timeout.
+			client.auth.now = func() time.Time {
+				if reads.Add(1) == 2 {
+					if err := os.WriteFile(path, pending, 0600); err != nil {
+						t.Error(err)
+					}
+				}
+				return time.Now()
+			}
+			err = callCredentialRoute(WithRequestID(context.Background(), "waiting-request"), client, test.route)
+			var failure *Error
+			if !errors.As(err, &failure) || operations.Load() != 0 {
+				t.Fatalf("operations=%d error=%v", operations.Load(), err)
+			}
+			if test.state != "in progress" {
+				if failure.Code != "AUTH_INVALID" || failure.Retryable {
+					t.Fatalf("invalid profile error=%v", err)
+				}
+				return
+			}
+			if failure.Code != "AUTH_UNAVAILABLE" || !failure.Retryable || failure.authTerminal ||
+				!errors.Is(err, context.DeadlineExceeded) || failure.RequestID != "waiting-request" {
+				t.Errorf("wait timeout error=%v", err)
+			}
+			claim.close()
+			saveTestSession(t, path, server.URL, 3600)
+			completed, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			completed = []byte(strings.ReplaceAll(strings.ReplaceAll(string(completed),
+				"old-access", "rotated-access"), "old-refresh", "rotated-refresh"))
+			if err := os.WriteFile(path, completed, 0600); err != nil {
+				t.Fatal(err)
+			}
+			client.auth.now = time.Now
+			if err := callCredentialRoute(context.Background(), client, test.route); err != nil || operations.Load() != 1 {
+				t.Fatalf("completed refresh: operations=%d error=%v", operations.Load(), err)
+			}
+		})
+	}
+}
+
 func TestCredentialRefreshLatencyDoesNotExtendExpiry(t *testing.T) {
 	for _, route := range []string{"json", "upload", "download"} {
 		t.Run(route, func(t *testing.T) {

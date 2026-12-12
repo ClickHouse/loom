@@ -200,8 +200,13 @@ func (s *storedSession) token(ctx context.Context, refused string) (string, erro
 		var failure *Error
 		if errors.As(answer.err, &failure) && failure.Code == "AUTH_UNAVAILABLE" &&
 			!failure.authTerminal {
-			_, latest, readErr := s.read()
+			data, latest, readErr := s.read()
 			if readErr != nil {
+				// The owner can still be exchanging while this caller's
+				// lock wait expires. Preserve the retryable wait failure.
+				if data != nil {
+					return "", answer.err
+				}
 				return "", readErr
 			}
 			if latest.AccessToken != refused && latest.ExpiresAt > float64(s.now().UnixNano())/1e9 {
