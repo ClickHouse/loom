@@ -2294,7 +2294,10 @@ async def test_a_hit_made_from_a_chunk_is_judged_by_its_row_and_its_chunk(
     from server.settings import settings
 
     monkeypatch.setattr(settings, "storage_authority", "postgres")
-    live = {("n", "a", "u", "s1", "long", "", 7), ("n", "a", "u", "s1", "long", "semantic", 7)}
+    live = {
+        ("n", "a", "u", "s1", "long", "", 7, ""),
+        ("n", "a", "u", "s1", "long", "semantic", 7, ""),
+    }
     asked: list[Any] = []
 
     async def _live(org: str, ids: list[Any]) -> set[Any]:
@@ -2345,6 +2348,47 @@ async def test_a_hit_made_from_a_chunk_is_judged_by_its_row_and_its_chunk(
         ("s1", "long", "semantic"),
         ("s2", "long", ""),
     ]
+
+
+async def test_a_hit_is_judged_by_the_content_hash_its_document_carries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hit's document hash goes to the authority with its version, so the document of
+    a commit the authority lost is refused though the journal holds an older revision
+    under its version. A hit showing a chunk's passage is judged by the chunk, and a
+    value that is no content hash is not sent."""
+    from server.memory.app.search import pg_validation
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    head, lost = "a" * 64, "b" * 64
+    asked: list[Any] = []
+
+    async def _live(org: str, ids: list[Any]) -> set[Any]:
+        asked.extend(ids)
+        return {i for i in ids if i[7] != lost}
+
+    async def _heads(org: str, ids: list[Any]) -> dict[Any, Any]:
+        return {i: [("the long value", "semantic")] for i in ids}
+
+    monkeypatch.setattr(pg_memory, "live_versions", _live)
+    monkeypatch.setattr(pg_memory, "chunk_heads", _heads)
+    monkeypatch.setattr(
+        pg_validation, "set_chunk_identities", lambda v, t, k, at_least=0: {(0, "sha")}
+    )
+    hits = [_hit(key) for key in ("held", "lost", "unhashed", "placeholder", "lifted")]
+    hits[0]._row_content_sha256 = head
+    hits[1]._row_content_sha256 = lost
+    hits[3]._row_content_sha256 = "0"
+    hits[4]._row_content_sha256, hits[4]._row_chunk = lost, ("a", "u", 0, "sha")
+    assert await pg_validation.stale_flags("o", "n", hits) == [False, True, False, False, False]
+    assert {i[4]: i[7] for i in asked} == {
+        "held": head,
+        "lost": lost,
+        "unhashed": "",
+        "placeholder": "",
+        "lifted": "",
+    }
 
 
 def test_a_parked_page_keeps_what_its_hits_are_checked_by(monkeypatch: pytest.MonkeyPatch) -> None:

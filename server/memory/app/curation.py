@@ -521,8 +521,8 @@ async def _lost_versions(
 ) -> list[tuple[str, int]]:
     """The (memory_id, version) of each of `rows`, read from ClickHouse's history, that
     the Postgres authority's journal does not hold: a commit a failover lost, which the
-    history lists no more than a read of the key serves it. None on the ClickHouse
-    authority."""
+    history lists no more than a read of the key serves it. No version is lost on the
+    ClickHouse authority."""
     from server.core import pg
     from server.memory.store import pg_memory
 
@@ -578,7 +578,9 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
             rows = await memory_repo.list_history(
                 identity,
                 input.memory_key,
-                limit=reach + 1,
+                # A read after lost versions were found takes as many more rows: a run
+                # of them longer than the page is passed in a few reads, not one per page.
+                limit=min(reach + 1 + len(lost), _HISTORY_READ_MAX + 1),
                 scope=request_scope(),
                 after_ns=after_ns,
                 through_ns=through_ns,

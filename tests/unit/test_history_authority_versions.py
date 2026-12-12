@@ -108,6 +108,46 @@ async def test_the_history_reads_again_without_a_lost_version(
     assert out.next_cursor is None
 
 
+async def test_a_run_of_lost_versions_longer_than_the_page_is_read_in_widening_passes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ClickHouse holds 600 versions above the one the journal holds, and the page asks
+    for one row: each pass that finds lost versions reads as many more rows as it has
+    found, up to the widest read the guards make, so the passes do not grow with the
+    lost versions divided by the page size."""
+    held = 3
+    stored = [*range(1000, 400, -1), held]
+    asked: list[int] = []
+
+    async def _list(*_: Any, limit: int, without: Any = (), **__: Any) -> list[HistoryVersion]:
+        asked.append(limit)
+        gone = {version for _, version in without}
+        return [_version(v) for v in stored if v not in gone][:limit]
+
+    async def _held(*_: Any) -> set[tuple[str, int]]:
+        return {(_MID, held)}
+
+    async def _admit(*_: Any, **__: Any) -> bool:
+        return False
+
+    async def _guard(*_: Any) -> HistoryGuard:
+        return HistoryGuard("k", frozenset(), {}, frozenset())
+
+    async def _no_audit(*_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_validation, "admit", _admit)
+    monkeypatch.setattr(memory_repo, "list_history", _list)
+    monkeypatch.setattr(pg_memory, "held_revisions", _held)
+    monkeypatch.setattr(curation, "history_guard", _guard)
+    monkeypatch.setattr(curation, "_audit_high_history", _no_audit)
+    out = await curation.handle_memory_history(_INPUT.model_copy(update={"limit": 1}))
+    widest = curation._HISTORY_READ_MAX + 1
+    assert asked == [2, 4, 8, 16, 32, 64, 128, 256, widest, widest]
+    assert [r.version for r in out.rows] == [held] and out.next_cursor is None
+
+
 class _CH:
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []

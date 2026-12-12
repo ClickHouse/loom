@@ -1804,7 +1804,7 @@ async def test_a_postgres_down_at_the_citation_read_leaves_the_findings_uncited(
     async def down(*_: object, **__: object) -> dict[Any, Any]:
         raise pg.PostgresUnavailableError()
 
-    async def held(_org: str, _namespace: str, keys: list[str]) -> set[str]:
+    async def held(_org: str, _namespace: str, keys: list[str], **_: object) -> set[str]:
         return set(keys)  # the sample judgement, before the citation read, was answered
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
@@ -1951,8 +1951,10 @@ async def test_the_authority_judges_sample_keys_only_under_postgres(
     from server.memory.app import finding_evidence
     from server.memory.store import pg_memory
 
-    async def _live_keys(org: str, namespace: str, keys: list[str]) -> set[str]:
-        return {(org, namespace, tuple(keys))}  # type: ignore[arg-type]
+    async def _live_keys(
+        org: str, namespace: str, keys: list[str], *, deleted: bool = False
+    ) -> set[str]:
+        return {(org, namespace, tuple(keys), deleted)}  # type: ignore[arg-type]
 
     monkeypatch.setattr(pg_memory, "live_keys", _live_keys)
     monkeypatch.setattr(pg, "enabled", lambda: False)
@@ -1962,5 +1964,43 @@ async def test_the_authority_judges_sample_keys_only_under_postgres(
     churn = _finding(out, "version_churn")
     assert [s["memory_key"] for s in churn.samples] == ["kept", "gone"] and churn.samples_complete
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    # One statement for the batch: each key once, in a stable order.
-    assert await finding_evidence.keys_held("o", "ns", ["b", "a", "b"]) == {("o", "ns", ("a", "b"))}
+    # One statement for the batch: each key once, in a stable order, a deleted head counted.
+    held = await finding_evidence.keys_held("o", "ns", ["b", "a", "b"])
+    assert held == {("o", "ns", ("a", "b"), True)}
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_the_sample_of_a_deleted_key_is_listed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A key deleted after many rewrites still has a head under the authority, a
+    tombstone: `version_churn` samples it as it does on ClickHouse, and leaves out only
+    the key the authority holds no head under."""
+    from server.core import pg
+    from server.memory.app.search import pg_validation
+    from server.memory.store import pg_memory
+
+    tombstoned = {"kept": False, "deleted": True}  # the authority's heads; none of `gone`
+
+    async def _live_keys(
+        _org: str, _namespace: str, keys: list[str], *, deleted: bool = False
+    ) -> set[str]:
+        return {k for k in keys if k in tombstoned and (deleted or not tombstoned[k])}
+
+    async def _published(*_: object) -> bool:
+        return False
+
+    async def _uncited(*_: object, **__: object) -> None:
+        return None
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_validation, "admit", _published)
+    monkeypatch.setattr(pg_memory, "live_keys", _live_keys)
+    monkeypatch.setattr(na, "attach_evidence", _uncited)
+    out, _ = await _run(
+        monkeypatch, {M_LIVE: _live(10, 1), M_VER: _churn_rows(["deleted", "kept", "gone"])}
+    )
+    churn = _finding(out, "version_churn")
+    assert [s["memory_key"] for s in churn.samples] == ["deleted", "kept"]
+    assert (churn.count, churn.samples_complete) == (27, False)
+    assert out.skipped == []

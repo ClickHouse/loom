@@ -15,8 +15,8 @@ to run is reported in `skipped` and the rest still return. Samples carry keys an
 only, never a value. Under Postgres the checks start once ClickHouse holds what the
 namespace committed (`pg_validation.published_reads`; as for a search, the wait may publish
 another writer's lapsed deliveries), a sample read from the memory tables is listed only
-while the authority holds a live head under its key (`drop_unheld_samples`), and a sample
-is cited only while the authority serves its row at the version read.
+while the authority holds a head under its key (`drop_unheld_samples`), and a sample is
+cited only while the authority serves its row at the version read.
 
 There is no query-shape check: the ledger keeps no query text
 (`server/observability/event_args.py` replaces every free-text argument with
@@ -1105,8 +1105,8 @@ _LEDGER_SAMPLED = frozenset({"exact_key_store"})
 
 async def drop_unheld_samples(audit: _Audit) -> None:
     """Under the Postgres authority, leave out each sample read from the memory tables
-    whose key the authority holds no live head under: one statement judges the samples
-    of every finding. A finding that loses a sample keeps its count, which is
+    whose key the authority holds no head under, live or deleted: one statement judges
+    the samples of every finding. A finding that loses a sample keeps its count, which is
     ClickHouse's, and says its samples do not list every match. A judgement that cannot
     be read leaves out every such sample and is recorded as skipped."""
     judged = [f for f in audit.findings if f.code not in _LEDGER_SAMPLED]

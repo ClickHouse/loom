@@ -2579,26 +2579,30 @@ async def chunk_heads(
 
 
 async def live_versions(
-    org: str, ids: Sequence[tuple[str, str, str, str, str, str, int]]
-) -> set[tuple[str, str, str, str, str, str, int]]:
-    """Of these (namespace, agent, user_id, session_id, memory_key, memory_type, version)
-    of search documents, the ones whose key has a live head of that type ('': any)
-    showing the document's content: the revision a document was built from is the newest
-    at or below its version (a writer lifts a document's version above a delete's), and
-    a change of tags, confidence or expiry writes a revision with the same content. A
-    version of 0 (a leg that did not read it) matches no revision: refused."""
+    org: str, ids: Sequence[tuple[str, str, str, str, str, str, int, str]]
+) -> set[tuple[str, str, str, str, str, str, int, str]]:
+    """Of these (namespace, agent, user_id, session_id, memory_key, memory_type, version,
+    content_sha256) of search documents, the ones whose key has a live head of that type
+    ('': any) showing the document's content: the revision a document was built from is
+    the newest at or below its version (a writer lifts a document's version above a
+    delete's), and a change of tags, confidence or expiry writes a revision with the same
+    content. A document that carries its row's content hash ('': none read) is also
+    refused unless the head holds that hash: the document of a commit a failover lost
+    sits above a revision the journal still holds. A version of 0 (a leg that did not
+    read it) matches no revision: refused."""
     if not ids:
         return set()
     rows = await pg.fetch(
         "SELECT h.namespace, h.agent, h.user_id, h.session_id, h.memory_key, h.memory_type, "
-        "h.version FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], "
-        "$7::text[], $8::bigint[]) "
-        "AS h(namespace, agent, user_id, session_id, memory_key, memory_type, version) "
+        "h.version, h.content_sha256 FROM unnest($2::text[], $3::text[], $4::text[], "
+        "$5::text[], $6::text[], $7::text[], $8::bigint[], $9::text[]) AS h(namespace, agent, "
+        "user_id, session_id, memory_key, memory_type, version, content_sha256) "
         "JOIN loom.memory_current c ON c.org = $1 AND c.namespace = h.namespace "
         "AND c.agent = h.agent AND c.user_id = h.user_id AND c.session_id = h.session_id "
         "AND c.memory_key = h.memory_key"
         f"{_live_sql(include_tombstoned=False, include_expired=False)}{_SERVABLE} "
         "AND (h.memory_type = '' OR c.row->>'memory_type' = h.memory_type) "
+        "AND (h.content_sha256 = '' OR c.content_sha256 = h.content_sha256) "
         "WHERE c.content_sha256 = (SELECT r.content_sha256 "
         "  FROM loom.memory_revisions r WHERE r.org = c.org AND r.memory_id = c.memory_id "
         "  AND r.namespace = c.namespace AND r.user_id = c.user_id "
@@ -2609,6 +2613,7 @@ async def live_versions(
         org,
         *[[i[k] for i in ids] for k in range(6)],
         [int(i[6]) for i in ids],
+        [i[7] for i in ids],
     )
     return {
         (
@@ -2619,6 +2624,7 @@ async def live_versions(
             r["memory_key"],
             r["memory_type"],
             int(r["version"]),
+            r["content_sha256"],
         )
         for r in rows
     }
@@ -2797,14 +2803,20 @@ async def unpublished_keepers(
     return [dict(r) for r in rows]
 
 
-async def live_keys(org: str, namespace: str, keys: Sequence[str]) -> set[str]:
-    """Which of `keys` have a live head in `namespace`, in any identity."""
+async def live_keys(
+    org: str, namespace: str, keys: Sequence[str], *, deleted: bool = False
+) -> set[str]:
+    """Which of `keys` have a live head in `namespace`, in any identity; with `deleted`,
+    a head of any kind, a deleted one too. Each key is one probe that ends at its first
+    such head, so a key every identity of the namespace holds reads one of them."""
     wanted = [k for k in keys if not pg.unstorable(k)]  # no head holds one Postgres cannot store
     if not wanted or pg.unstorable((org, namespace)):
         return set()
+    live = "" if deleted else " AND c.row->>'tombstoned_at' IS NULL"
     rows = await pg.fetch(
-        "SELECT DISTINCT memory_key FROM loom.memory_current WHERE org = $1 AND namespace = $2 "
-        "AND memory_key = ANY($3::text[]) AND row->>'tombstoned_at' IS NULL",
+        "SELECT w.memory_key FROM unnest($3::text[]) AS w(memory_key) WHERE EXISTS ("
+        "SELECT 1 FROM loom.memory_current c WHERE c.org = $1 AND c.namespace = $2 "
+        f"AND c.memory_key = w.memory_key{live})",
         org,
         namespace,
         wanted,

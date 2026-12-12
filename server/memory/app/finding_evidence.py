@@ -64,10 +64,11 @@ async def revisions_for(
 
 
 async def keys_held(org: str, namespace: str, keys: Iterable[str]) -> set[str] | None:
-    """Which of `keys` the Postgres authority holds a live head under, in any identity,
-    in one statement; None on the ClickHouse authority, whose samples are its own rows.
-    A key ClickHouse matched that has none is deleted there, or was written by a commit
-    the authority no longer holds (one a failover lost)."""
+    """Which of `keys` the Postgres authority holds a head under, live or deleted, in
+    any identity, in one statement; None on the ClickHouse authority, whose samples are
+    its own rows. A key ClickHouse matched that has none was written by a commit the
+    authority no longer holds (one a failover lost): a deleted key keeps its tombstone
+    as a head, and a check that samples history lists it."""
     if not pg.enabled():
         return None
-    return await pg_memory.live_keys(org, namespace, sorted(set(keys)))
+    return await pg_memory.live_keys(org, namespace, sorted(set(keys)), deleted=True)

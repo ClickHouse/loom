@@ -656,3 +656,59 @@ async def test_held_revisions_sends_nothing_it_cannot_store(fake: _PG) -> None:
     assert await pg_memory.held_revisions("o", "n", "k", [(mid, NUL, "u", "s", 1)]) == set()
     assert await pg_memory.held_revisions("o", "n", "k", [("no-uuid", "a", "u", "s", 1)]) == set()
     assert fake.calls == []
+
+
+async def test_live_versions_judge_a_document_by_the_content_hash_it_carries(fake: _PG) -> None:
+    """A search document that carries its row's content hash is live only while the head
+    holds that content: the document of a commit a failover lost carries another hash
+    than the head the authority kept, whatever the journal holds under its version. A
+    document with no hash is judged by the journal alone."""
+    sha = "ab" * 32
+    hashed = ("n", "a", "u", "s", "k", "semantic", 7, sha)
+    bare = ("n", "a", "u", "s", "k2", "", 9, "")
+    names = "namespace agent user_id session_id memory_key memory_type version content_sha256"
+    fake.rows = [dict(zip(names.split(), hashed, strict=True))]
+    assert await pg_memory.live_versions("o", [hashed, bare]) == {hashed}
+    sql, args = fake.only()
+    assert args == (
+        "o",
+        ["n", "n"],
+        ["a", "a"],
+        ["u", "u"],
+        ["s", "s"],
+        ["k", "k2"],
+        ["semantic", ""],
+        [7, 9],
+        [sha, ""],
+    )
+    assert "AND (h.content_sha256 = '' OR c.content_sha256 = h.content_sha256)" in sql
+    # The journal still says which revision a document of that version was built from.
+    assert "AND r.version <= h.version ORDER BY r.version DESC LIMIT 1" in sql
+    fake.calls.clear()
+    assert await pg_memory.live_versions("o", []) == set()
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize(
+    ("deleted", "test"),
+    [(False, " AND c.row->>'tombstoned_at' IS NULL"), (True, "")],
+)
+async def test_live_keys_stop_at_the_first_head_of_each_key(
+    fake: _PG, deleted: bool, test: str
+) -> None:
+    """One probe per key that ends at its first head, live by default and of any kind
+    when a deleted head counts: a key every identity of the namespace holds costs one
+    index entry, not one head per identity."""
+    fake.rows = [{"memory_key": "a"}]
+    assert await pg_memory.live_keys("o", "n", ["a", "b", NUL], deleted=deleted) == {"a"}
+    sql, args = fake.only()
+    assert args == ("o", "n", ["a", "b"])
+    assert sql == (
+        "SELECT w.memory_key FROM unnest($3::text[]) AS w(memory_key) WHERE EXISTS ("
+        "SELECT 1 FROM loom.memory_current c WHERE c.org = $1 AND c.namespace = $2 "
+        f"AND c.memory_key = w.memory_key{test})"
+    )
+    fake.calls.clear()
+    assert await pg_memory.live_keys("o", "n", [NUL], deleted=deleted) == set()
+    assert await pg_memory.live_keys(NUL, "n", ["a"], deleted=deleted) == set()
+    assert fake.calls == []
