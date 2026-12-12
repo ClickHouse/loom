@@ -250,13 +250,16 @@ class StatusMixin(CodeRepoBase):
             """,
             p,
         )
-        # The source languages read as text, by extension (`lang_text._ext` lower-cases)
+        # The source languages read as text, by extension (`lang_text._ext` lower-cases).
+        # The filter repeats the extension expression: a WHERE that names the `ext` alias
+        # would resolve to it ahead of any column, which `test_sql_alias_shadow` refuses.
         text_exts = await self._ch.query_all(
             """
             SELECT lower(extract(path, {ext_re:String})) AS ext, count() AS files
             FROM loom.code_files FINAL
             WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
-              AND lang = {text_lang:String} AND ext IN {exts:Array(String)}
+              AND lang = {text_lang:String}
+              AND lower(extract(path, {ext_re:String})) IN {exts:Array(String)}
             GROUP BY ext
             ORDER BY files DESC, ext
             LIMIT {max_exts:UInt32}

@@ -127,8 +127,9 @@ export const PAGE_OP_MIN_ROLE = {
   // A run's grade, and a session brief's Delete.
   "run.grade": "writer",
   "session.brief_delete": "writer",
-  // Health's Namespace tab reads on open for a role that reaches it; its Repairs tab shows
-  // every role the repairs, unavailable to one below admin.
+  // Health's Namespace tab and the Memories page's Out of date chip read on open for a role
+  // that reaches it; Health's Repairs tab shows every role the repairs, unavailable to one
+  // below admin.
   "memory.health": "viewer",
   "memory.sweep_expired": "admin",
   // Settings → Structure.

@@ -364,6 +364,18 @@ def test_a_repositorys_failing_tier_does_not_make_the_server_warn() -> None:
     assert grade == "PASS" and "status ok" in detail
 
 
+def test_session_search_gaps_are_warn_lines_naming_the_operator() -> None:
+    from server.knowledge.domain.session_refs import GAP_EXTRACTION_OFF, GAP_NO_EMBEDDER
+
+    assert dc.session_gap_checks({"extraction_queue_enabled": True, "fake_embedding": False}) == []
+    # a server that does not answer the field shows no gap
+    assert dc.session_gap_checks({}) == []
+    assert dc.session_gap_checks({"extraction_queue_enabled": False, "fake_embedding": True}) == [
+        ("client:session_search", "WARN", GAP_EXTRACTION_OFF),
+        ("client:session_search", "WARN", GAP_NO_EMBEDDER),
+    ]
+
+
 # ---- client wiring ----
 
 

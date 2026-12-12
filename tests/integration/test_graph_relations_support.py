@@ -655,11 +655,12 @@ async def _rows_stating(
     *,
     every: int = 1,
     linked: bool = True,
+    to_alice: tuple[str, ...] = (),
 ) -> None:
-    """One row a relation of `alice`: its (object, relation, `co_occur`, whether the row
-    is tombstoned). The i-th row's id is the number `i * every + 1` and its hash the
-    number `i * every`. With `linked` each relation is linked to its row at the row's
-    value."""
+    """One row a relation of `alice`: its (other end, relation, `co_occur`, whether the
+    row is tombstoned). `alice` is the subject, or the object of a relation named in
+    `to_alice`. The i-th row's id is the number `i * every + 1` and its hash the number
+    `i * every`. With `linked` each relation is linked to its row at the row's value."""
     now = naive_utc_now()
     scope = {"org": org, "namespace": namespace}
     rows = [
@@ -667,7 +668,12 @@ async def _rows_stating(
         for i, (*_, gone) in enumerate(stated)
     ]
     await ch.execute(_VERSIONS_SQL, params={"org": org, "ns": namespace, "rows": rows})
-    fact = [{"subject": "alice", "relation": verb, "object": thing} for thing, verb, *_ in stated]
+    fact = [
+        {"subject": thing, "relation": verb, "object": "alice"}
+        if verb in to_alice
+        else {"subject": "alice", "relation": verb, "object": thing}
+        for thing, verb, *_ in stated
+    ]
     if linked:
         await ch.insert(
             "loom.entity_triple_rows",
@@ -747,9 +753,9 @@ async def test_the_neighbours_of_an_entity_are_tested_from_its_strongest(
     def stated(n: int, weight: int, gone: bool, verb: str = "own") -> tuple[str, str, int, bool]:
         return (f"thing{n:02d}", verb, weight, gone)
 
-    # One neighbour is asked for, so the read ranks two (neighbour, role) rows and tests
-    # the relations of the eight strongest neighbours. Here the two strongest lost
-    # their rows and the six after them are live: one read.
+    # One neighbour is asked for, so the read tests the relations of the four strongest
+    # neighbours. Here the two strongest lost their rows and the two after them are
+    # live: one read.
     await _rows_stating(ch, org, "near", [stated(n, 20 - n, n < 2) for n in range(12)])
     assert await strongest("near") == ([("thing02", 18)], [])
     # Equal weights rank by name, in the window and in the answer.
@@ -770,6 +776,87 @@ async def test_the_neighbours_of_an_entity_are_tested_from_its_strongest(
     rest = [stated(n, 20 - n, n < 8) for n in range(2, 12)]
     await _rows_stating(ch, org, "weakened", [*weakened, *rest])
     assert await strongest("weakened") == ([("thing08", 12)], ["facts.related"])
+
+
+async def _neighbours(org: str, namespace: str, top_k: int = 1) -> list[tuple[str, int, str]]:
+    """The (neighbour, `co_occur`, `role`) rows `facts.related` answers for `alice`."""
+    from server.memory.api.models_facts import FactsRelatedInput
+    from server.memory.app.facts import handle_facts_related
+
+    out = await handle_facts_related(
+        FactsRelatedInput(org=org, namespace=namespace, entity="alice", top_k=top_k)
+    )
+    return [(r.entity, r.co_occur, r.role) for r in out.related]
+
+
+def _before_the_sweep(swept: dict[str, str], org: str, namespace: str) -> None:
+    """The relink worker's first sweep stands at `namespace`: it has not gone past it."""
+    from server.memory.app import graph_support
+
+    swept["cursor"] = Cursor(0, org, namespace).text()
+    graph_support.forget()
+
+
+async def test_a_neighbour_on_both_sides_is_ranked_by_the_sum_of_both(
+    org, ch, swept, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when `facts.related` ranks each side of a neighbour apart and cuts the rows
+    # before it sums the two: bob, whose one side outweighs either side of ann, is
+    # answered in place of ann, whose two sides outweigh bob.
+    from server.observability import metrics
+
+    again: list[str] = []
+    monkeypatch.setattr(metrics, "record_graph_support_reread", lambda *, op: again.append(op))
+
+    async def strongest(namespace: str) -> tuple[list[tuple[str, int, str]], list[str]]:
+        again.clear()
+        return await _neighbours(org, namespace), list(again)
+
+    # `alice own bob` 5, `alice like ann` 4, `ann know alice` 3.
+    three = [("bob", "own", 5, False), ("ann", "like", 4, False), ("ann", "know", 3, False)]
+    ann = [("ann", 7, "both")]
+
+    # Every row is live: the window answers.
+    await _rows_stating(ch, org, "live", three, to_alice=("know",))
+    assert await strongest("live") == (ann, [])
+    # Eight stronger neighbours lost their rows, so none of the window's four keeps its
+    # place: the read is made again, once, with every relation tested.
+    gone = [(f"thing{n:02d}", "own", 20 - n, True) for n in range(8)]
+    await _rows_stating(ch, org, "retired", [*gone, *three], to_alice=("know",))
+    assert await strongest("retired") == (ann, ["facts.related"])
+    # The sweep has not gone past this namespace, whose relations no link names: the
+    # read tests none.
+    await _rows_stating(ch, org, "unswept", three, to_alice=("know",), linked=False)
+    _before_the_sweep(swept, org, "unswept")
+    assert await strongest("unswept") == (ann, [])
+
+
+async def test_the_first_neighbour_is_the_first_of_a_longer_answer(org, ch, swept) -> None:
+    # Fails when the cut falls between the two sides of a neighbour: a read of one
+    # neighbour answers ann with the sum and the `role` of its stronger side, which is
+    # not the first row of a read of three.
+    stated = [
+        ("ann", "like", 5, False),
+        ("ann", "know", 1, False),
+        ("bob", "own", 3, False),
+        ("cara", "own", 2, False),
+    ]
+    three = [("ann", 6, "both"), ("bob", 3, "object"), ("cara", 2, "object")]
+    await _rows_stating(ch, org, "linked", stated, to_alice=("know",))
+    assert await _neighbours(org, "linked", 3) == three
+    assert await _neighbours(org, "linked", 1) == three[:1]
+    await _rows_stating(ch, org, "unlinked", stated, to_alice=("know",), linked=False)
+    _before_the_sweep(swept, org, "unlinked")
+    assert await _neighbours(org, "unlinked", 3) == three
+    assert await _neighbours(org, "unlinked", 1) == three[:1]
+
+
+async def test_a_neighbour_one_side_of_which_lost_its_row_keeps_the_other_alone(org, ch) -> None:
+    # Fails when a neighbour is given the sum or the `both` of a relation no live row
+    # states: `alice like ann` lost its row, so ann is the subject of what is left.
+    stated = [("ann", "like", 4, True), ("ann", "know", 3, False), ("bob", "own", 2, False)]
+    await _rows_stating(ch, org, "one-side", stated, to_alice=("know",))
+    assert await _neighbours(org, "one-side", 2) == [("ann", 3, "subject"), ("bob", 2, "object")]
 
 
 async def _rows_read(ch: Any, tag: str) -> int:

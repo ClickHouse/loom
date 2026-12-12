@@ -6377,6 +6377,11 @@ fn conversation_search() {
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "conversation.search:lexical_truncated"
     );
+    assert_eq!(
+        encoded["empty_note"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "conversation.search:empty_note"
+    );
 }
 #[test]
 fn conversation_search_saved_messages() {
@@ -6743,6 +6748,11 @@ fn learnings_review() {
         encoded["knowledge_source_uri"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "learnings.review:knowledge_source_uri"
+    );
+    assert_eq!(
+        encoded["report_id"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "learnings.review:report_id"
     );
 }
 #[test]

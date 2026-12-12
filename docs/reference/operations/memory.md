@@ -1606,7 +1606,7 @@ List memory keys under this identity, optionally filtered.
 | --- | --- | --- |
 | `entries` | `list[_MemoryListEntry]` | The matching rows in the requested order; empty on an `unchanged` poll. |
 | `truncated` | `bool` | true when more rows matched than `limit`, or, on a list at another time, when the page ended before the end of the scope |
-| `rows_read` | `int` | Rows this page read from `offset` before the authority dropped any: the next page's offset is `offset + rows_read`, which `len(entries)` understates when rows were dropped. |
+| `rows_read` | `int` | Rows this page read from `offset`, those left out included: the next page's offset is `offset + rows_read`, which `len(entries)` understates when the authority dropped a row or a row's listed version was gone before its value was read. |
 | `total` | `int` | Total rows matching this scope (ignores `limit`), so callers can show "N of TOTAL". 0 on an `unchanged` poll, which carries no counts. |
 | `today` | `int` | Of `total`, how many were created since UTC midnight today — the true "today" count (not the truncated page count the day-group headers show). |
 | `namespace_version` | `str` | The namespace's newest memory version (any agent, any status — every write moves it). |
@@ -1959,23 +1959,23 @@ Resolve a memory's origin for user-facing provenance.
 
 Search the raw conversation turns behind this namespace's memories — the messages `memory.set_from_messages` extracted from — by text and by time.
 
-`POST /v1/memory.recall` · MCP `loom_memory_recall` · role `viewer` · read
+`POST /v1/memory.recall` · not served over MCP · role `viewer` · read
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
+| `agent` | `str` | required | `*` or `-` reads every agent the caller may read; any other value, that agent's turns. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
-| `query` | `str` | `''` | Text to match in turns: lowercased tokens of 2+ characters, stop words dropped, at most 32 kept; empty reads by time window or thread alone. |
+| `query` | `str` | `''` | Text to match in turns: lowercased tokens of 3+ characters, stop words dropped, at most 32 kept; empty reads by time window or thread alone. |
 | `since` | `datetime \| None` | `None` | Inclusive lower bound on the turn's observed time; `None` = unbounded. |
 | `until` | `datetime \| None` | `None` | Inclusive upper bound on the turn's observed time; `None` = unbounded. |
 | `thread` | `str` | `''` | Restrict to one conversation (the session_id the turns were ingested under). |
-| `role` | `Literal['', 'user', 'assistant']` | `''` | Only turns of this speaker role; empty returns turns of every role. |
+| `role` | `Literal['', 'user', 'assistant']` | `''` | Only turns of this speaker (user or assistant); empty returns both. |
 | `match` | `Literal['all', 'any']` | `'all'` | `all`: a turn must carry every query token; `any`: at least one of them. |
-| `order` | `Literal['auto', 'recent', 'relevance']` | `'auto'` | `recent` = newest first, `relevance` = most matched tokens first, `auto` = relevance with a query, else recent. |
+| `order` | `Literal['auto', 'recent', 'relevance']` | `'auto'` | `recent` = newest first, `relevance` = best BM25 score first, `auto` = relevance with a query, else recent. |
 | `top_k` | `int` | `20` | At most this many turns per page. |
 | `cursor` | `str` | `''` | `next_cursor` of the previous page in newest-first order; empty starts at the top. |
 | `offset` | `int` | `0` | Turns to skip in relevance order; pass the previous page's `next_offset`. |
@@ -1985,7 +1985,7 @@ Search the raw conversation turns behind this namespace's memories — the messa
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `turns` | `list[_RecallTurn]` | The matching turns of this page, each with content cut to `max_chars`. |
-| `total_matched` | `int` | Turns matching the filter in the whole namespace scope, not just this page: "showing 20 of 124". |
+| `total_matched` | `int` | Turns matching the filter in the whole namespace scope, not just this page, each counted once: "showing 20 of 124". |
 | `returned` | `int` | Number of turns in this page. |
 | `has_more` | `bool` | True when another page exists after this one. |
 | `next_cursor` | `str` | Newest-first paging token; empty when exhausted or in relevance order. |
@@ -2172,7 +2172,7 @@ Find memories sharing entities with the source memory.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `results` | `list[_MemoryRelatedHit]` | Live memories sharing entities with the source (the source excluded), by overlap. |
+| `results` | `list[_MemoryRelatedHit]` | Live memories sharing entities with the source (the source excluded), by overlap, without a match whose listed version was gone before its excerpt was read. |
 | `source_entities` | `list[str]` | The entities on the source row; empty when it is missing or has none. |
 | `reason` | `str` | Reason code when results=[] for a precondition (not an empty result set): "source_not_found" \| "source_has_no_entities". |
 

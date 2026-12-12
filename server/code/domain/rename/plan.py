@@ -120,7 +120,7 @@ class Plan:
                 edits_count=_value(d["e"], int),
             )
         except (KeyError, IndexError, TypeError) as e:
-            raise ValueError(f"not a rename plan payload: {e!r}") from e
+            raise ValueError("not a rename plan payload") from e
 
 
 def _flat(f: FilePlan, rep_at: Mapping[str, int]) -> list[int]:

@@ -20,7 +20,9 @@ leaves one row when two are filed at once. An open missing-knowledge report is a
 question too, with gap recording off: one a shared document answers gets one private
 draft that names the report and holds none of its words, one no document answers gets
 none, a pass stopped after its write and two passes at once leave one draft, and fifty
-open reports cost a pass ten questions and its limit of calls.
+open reports cost a pass ten questions and its limit of calls. Accepting a report's
+draft answers the report's id and leaves the report open; the resolve that names the
+accepted fact closes it.
 
 The tick runs in-process, as the supervisor would call it, on the store the server
 under test writes to. It reads every namespace of the store that set a mode, so each
@@ -1908,3 +1910,82 @@ async def test_fifty_missing_reports_cost_the_pass_its_call_limit(
     shown = [p for p in model.prompts if case["problem"] in p]
     assert len(set(shown)) == len(shown) == 10
     assert _report_drafts(ch_client, org, team) == []
+
+
+async def test_accepting_a_report_s_draft_then_resolving_closes_the_report(
+    org: _Org, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A person accepts the draft of a report, then resolves the report with the fact,
+    as the review's answer says. Fails when the acceptance alone closes the report or
+    names another one, when the reference the list serves for the draft (its key and
+    agent) is refused, or when the resolved report does not hold that reference with
+    the fact's revision."""
+    case = CASES[3]
+    model = _ByReport({case["problem"]: _scripted(case)})
+    _drafting(monkeypatch, model)
+    team, report = await _reported(org, case)
+    assert (await worker.run_pass())["failed"] == 0
+
+    alice = mint_test_token(
+        org=org.org, namespaces=[team], roles=["admin"], subject="alice", is_service_account=False
+    )
+
+    async def as_alice(op: str, **body: Any) -> dict[str, Any]:
+        r = await org.client.post(
+            f"/v1/{op}",
+            json={"org": org.org, "namespace": team, **body},
+            headers={"Authorization": f"Bearer {alice}"},
+        )
+        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:400]}"
+        return dict(r.json())
+
+    (draft,) = (await as_alice("learnings.list"))["rows"]
+    assert draft["source_resource_id"] == f"report:{report}"
+    assert (draft["memory_key"], draft["agent"]) == (
+        curator_questions.report_draft_key(report),
+        PASS_AGENT,
+    )
+    reviewed = await as_alice(
+        "learnings.review",
+        candidate_id=draft["candidate_id"],
+        decision="promote",
+        approved_sha256=draft["content_sha256"],
+    )
+    assert (reviewed["new_status"], reviewed["report_id"]) == ("promoted", report)
+    # The acceptance wrote the fact and left the report as it was.
+    fact = await org.call(
+        "memory.get", namespace=team, agent=draft["agent"], memory_key=draft["memory_key"]
+    )
+    assert fact["value"] == case["scripted"]["value"]
+    read = (await as_alice("knowledge.reports.get", report_id=report))["report"]
+    assert (read["state"], read["resolution_kind"]) == ("open", "")
+
+    # The second call, with the reference the list served and no revision.
+    resolved = await as_alice(
+        "knowledge.reports.update",
+        report_id=reviewed["report_id"],
+        action="resolve",
+        resolution_kind="memory",
+        resolution_key=draft["memory_key"],
+        resolution_agent=draft["agent"],
+        expected_version=read["version"],
+    )
+    assert resolved["state"] == "resolved"
+    closed = (await as_alice("knowledge.reports.get", report_id=report))["report"]
+    assert closed["state"] == "resolved"
+    assert (closed["resolution_kind"], closed["resolution_key"], closed["resolution_agent"]) == (
+        "memory",
+        draft["memory_key"],
+        PASS_AGENT,
+    )
+    assert closed["resolution_revision"] == fact["version_text"]
+    # A repeat of the review names the report again and changes nothing of it.
+    again = await as_alice(
+        "learnings.review",
+        candidate_id=draft["candidate_id"],
+        decision="promote",
+        approved_sha256=draft["content_sha256"],
+    )
+    assert (again["new_status"], again["report_id"]) == ("promoted", report)
+    after = (await as_alice("knowledge.reports.get", report_id=report))["report"]
+    assert (after["state"], after["version"]) == ("resolved", closed["version"])

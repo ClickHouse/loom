@@ -2278,7 +2278,7 @@ commands below with one `--run` a server and turn, each naming its server with
 ([entity graph](../features/entity-graph.md#factslist)). They make the two reads a hop
 over pairs makes, for triples: the links of the triples under test, by triple, and the
 rows those links name. `facts.list` by subject tests the triples the entity has,
-`facts.related` the triples of the entity's strongest `8 × top_k` neighbour rows and
+`facts.related` the triples of the entity's strongest `4 × top_k` neighbours and
 every triple of the entity when those are short, a labeled hop tests each parent's first
 `4 × top_k_per_hop` triples, and an unfiltered `facts.list` tests the strongest
 `4 × (limit + 1)` triples of the namespace, then the strongest `50 × (limit + 1)` when

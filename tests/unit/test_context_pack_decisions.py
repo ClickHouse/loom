@@ -200,7 +200,7 @@ def test_only_sections_skips_every_other_plane(monkeypatch: pytest.MonkeyPatch) 
         ("server.memory.app.stack.handle_memory_stack", "memory_stack"),
         ("server.memory.app.profile.handle_profile_render", "profile"),
         ("server.knowledge.app.knowledge_search.handle_knowledge_search", "knowledge"),
-        ("server.knowledge.app.conversations.handle_conversation_search", "conversations"),
+        ("server.knowledge.app.session_search.search", "conversations"),
     ):
         install_pack_target(monkeypatch, target, _tracking(name))
     monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search_stub([_FACT]))

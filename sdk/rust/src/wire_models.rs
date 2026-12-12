@@ -2986,6 +2986,12 @@ pub struct ContextPackInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub history_cue: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub include_runs: Option<bool>,
     #[serde(
         default,
@@ -3067,6 +3073,7 @@ impl ContextPackInput {
             mode: None,
             include_knowledge: None,
             include_conversations: None,
+            history_cue: None,
             include_runs: None,
             runs_limit: None,
             include_chunks: None,
@@ -3156,6 +3163,10 @@ impl ContextPackInput {
     }
     pub fn include_conversations(mut self, include_conversations: bool) -> Self {
         self.include_conversations = Some(include_conversations);
+        self
+    }
+    pub fn history_cue(mut self, history_cue: bool) -> Self {
+        self.history_cue = Some(history_cue);
         self
     }
     pub fn include_runs(mut self, include_runs: bool) -> Self {
@@ -21784,6 +21795,8 @@ pub struct ConversationSearchOutput {
     pub namespaces_skipped: Vec<String>,
     #[serde(default = "default_conversation_search_output_lexical_truncated")]
     pub lexical_truncated: bool,
+    #[serde(default = "default_conversation_search_output_empty_note")]
+    pub empty_note: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -21888,6 +21901,12 @@ pub struct ConversationSearchInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub repo: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub mine: Option<bool>,
@@ -21951,6 +21970,7 @@ impl ConversationSearchInput {
             order: None,
             since: None,
             until: None,
+            repo: None,
             mine: None,
             thread_id: None,
             run_id: None,
@@ -22011,6 +22031,14 @@ impl ConversationSearchInput {
     }
     pub fn until_null(mut self) -> Self {
         self.until = Some(None);
+        self
+    }
+    pub fn repo(mut self, repo: impl Into<String>) -> Self {
+        self.repo = Some(Some(repo.into()));
+        self
+    }
+    pub fn repo_null(mut self) -> Self {
+        self.repo = Some(None);
         self
     }
     pub fn mine(mut self, mine: bool) -> Self {
@@ -35506,6 +35534,8 @@ pub struct KnowledgeSourceWorker {
     pub last_synced_at: Option<String>,
     #[serde(default = "default_knowledge_source_worker_requested_at")]
     pub requested_at: Option<String>,
+    #[serde(default = "default_knowledge_source_worker_hinted_at")]
+    pub hinted_at: Option<String>,
     #[serde(default = "default_knowledge_source_worker_resources")]
     pub resources: Option<Vec<String>>,
     #[serde(default = "default_knowledge_source_worker_source_id")]
@@ -40724,6 +40754,8 @@ pub struct LearningsReviewOutput {
     #[serde(default = "default_learnings_review_output_knowledge_source_uri")]
     pub knowledge_source_uri: String,
     pub decided_at: String,
+    #[serde(default = "default_learnings_review_output_report_id")]
+    pub report_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -83634,6 +83666,9 @@ fn default_conversation_search_output_namespaces_skipped() -> Vec<String> {
 fn default_conversation_search_output_lexical_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_conversation_search_output_empty_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_conversation_set_logging_output_set_at() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -85726,6 +85761,9 @@ fn default_knowledge_source_worker_last_synced_at() -> Option<String> {
 fn default_knowledge_source_worker_requested_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_worker_hinted_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_worker_resources() -> Option<Vec<String>> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -86418,6 +86456,9 @@ fn default_learnings_review_output_promoted_to_knowledge() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_learnings_review_output_knowledge_source_uri() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_learnings_review_output_report_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_aggregate_row_group() -> std::collections::HashMap<String, String> {
