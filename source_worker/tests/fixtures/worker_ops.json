@@ -74,6 +74,13 @@
               "default": "",
               "type": "string"
             },
+            "excluded": {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 1000,
+              "type": "array"
+            },
             "full": {
               "type": "boolean"
             },
@@ -172,6 +179,11 @@
       "$defs": {
         "KnowledgeSourceWorkerCounts": {
           "properties": {
+            "absent": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
             "failed": {
               "default": 0,
               "minimum": 0,
@@ -295,6 +307,10 @@
     },
     "output": {
       "properties": {
+        "absent_held": {
+          "default": 0,
+          "type": "integer"
+        },
         "next_due_s": {
           "default": 0,
           "type": "integer"

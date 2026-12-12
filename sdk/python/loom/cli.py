@@ -61,6 +61,8 @@ given: GET without a body, POST with one. `key=value` sends text as it is;
 `key:=json` sends a JSON value (`top_k:=5`, `tags:='["a"]'`, `pinned:=true`).
 `--run-id ID` labels an op call with a run through the `X-Loom-Run-Id` header, so
 the run lists what the call read; it adds nothing to the body and filters nothing.
+`--show-request-id` prints `request-id: <id>` on standard error after the answer:
+the id that names the call in the server's ledger and in a report about a search.
 
 A command declares session protection when its standard output is a terminal and it
 does not run as a workload agent, so the worker source operations answer a person at a
@@ -172,7 +174,9 @@ def _server(args: argparse.Namespace) -> str | None:
     ).rstrip("/")
 
 
-async def _call(args: argparse.Namespace) -> Any:
+async def _call(args: argparse.Namespace) -> tuple[Any, str]:
+    """The answer to print and the call's request id, '' when none is known: asked for
+    only with --show-request-id for an op, the response's `X-Request-Id` for a /path."""
     from loom.agent import Agent
 
     body = args.body
@@ -199,13 +203,17 @@ async def _call(args: argparse.Namespace) -> Any:
                     return label
 
                 agent.transport.before_post = labelled
-            return await agent.call(args.target, body or {})
+            if args.show_request_id:
+                answer = await agent.call_with_meta(args.target, body or {})
+                return answer.data, answer.request_id
+            return await agent.call(args.target, body or {}), ""
         method = args.method or ("POST" if body is not None else "GET")
         resp = await agent.transport.request(method, args.target, json=body)
+        request_id = resp.headers.get("x-request-id", "")
         if "json" in resp.headers.get("content-type", ""):
-            return resp.json()
+            return resp.json(), request_id
         sys.stdout.buffer.write(resp.content)
-        return None
+        return None, request_id
     finally:
         await agent.close()
 
@@ -508,9 +516,13 @@ def _run(args: argparse.Namespace) -> int:
                 )
                 print(f"loom call: {what} (`loom call --list` lists the ops)", file=sys.stderr)
                 return 2
-            result = asyncio.run(_call(args))
+            result, request_id = asyncio.run(_call(args))
             if result is not None:
                 print(json.dumps(result, indent=2, default=str))
+            if args.show_request_id and request_id:
+                # After the answer, and on standard error: a script reads the answer alone.
+                sys.stdout.flush()
+                print(f"request-id: {request_id}", file=sys.stderr)
             if hint := answer_hint(args.target, result):
                 print(hint, file=sys.stderr)
     # A declared command's capsule withholds an answer it cannot observe.
@@ -585,6 +597,11 @@ def main(argv: list[str] | None = None, prog: str = "python -m loom") -> int:
                 "--run-id",
                 type=_run_id,
                 help="label an op call with this run (the X-Loom-Run-Id header)",
+            )
+            p.add_argument(
+                "--show-request-id",
+                action="store_true",
+                help="after the answer, print `request-id: <id>` on standard error",
             )
             p.add_argument("--list", action="store_true", help="list every op and its role")
     _token_parser(sub)

@@ -22,14 +22,16 @@ extracted memory, and a brief never competes with facts in recall.
 
 ### Recording is the owner's choice
 
-`conversation.append` stores a turn only when the namespace has conversation logging
-on. The switch (`conversation_logging_enabled` on `loom.namespaces`) is off by default
-and fails closed: a namespace with no row is not
+`conversation.append` and `conversation.import` store a turn only when the namespace
+has conversation logging on. The switch (`conversation_logging_enabled` on
+`loom.namespaces`) is off by default and fails closed: a namespace with no row is not
 recorded. The owner turns it on with `conversation.set_logging(enabled=true)` (admin) or
 the **Record conversations** switch on the dashboard's Conversations page.
 
-When logging is off the append is accepted and nothing is kept: the response says
+When logging is off the call is accepted and nothing is kept: the response says
 `stored: false, reason: "logging_disabled"`. A client cannot override the owner's choice.
+`loom ingest-transcript` uses these two operations; what it prints when logging is off
+is in [import chat history](../guides/import-chat-history.md#limits).
 If the turn is removed while its embedding runs, append skips the late vector and
 answers `stored: false, reason: "deleted"`.
 
@@ -172,7 +174,9 @@ by user removes saved messages with the rest of that user's conversation rows.
 substring match so the op still answers. Hits show the first
 `LOOM_CONVERSATION_SEARCH_EXCERPT_CHARS` characters of a turn (240 by default); read the turn
 with `conversation.get` or `conversation.list`. The op is hidden from MCP;
-agents get the conversation section of [`loom_search`](./unified-search.md).
+agents get the conversation section of [`loom_search`](./unified-search.md). The steps
+for a coding agent, and what a token narrowed below the namespace receives, are in
+[search your past sessions](./integrations/claude-code.md#search-your-past-sessions).
 
 `memory.recall` is a different read: it searches the turns an extraction read (kept in
 `loom.memory_evidence`), which exist whether or not the conversation plane records. See
@@ -251,7 +255,11 @@ last `LOOM_CONVERSATION_TITLER_WINDOW_HOURS` (168) with at least
 
 `loom ingest-transcript --namespace NS --file session.md` reads a Markdown file with
 alternating `# user` / `# assistant` sections, or a JSON array of `{role, content}`,
-and appends each turn (`--dry-run` counts them; `--thread-id` sets a stable id).
+and appends each turn (`--dry-run` counts them; `--thread-id` sets a stable id). The
+same command imports a Claude or ChatGPT `.zip` export and the session files Claude
+Code and Codex already wrote. Logging has to be on or the turns are not stored. The
+steps, the re-run that skips stored turns, and the 30-day thread list are in
+[import chat history](../guides/import-chat-history.md).
 
 The plugins also hand the session's turns to `memory.set_from_messages(defer=true)` in
 windows of up to 200: before a compaction, at a Stop once 40 turns follow the last window
@@ -393,6 +401,8 @@ provider the turns are still recorded.
 
 ## Related
 
+- [Import chat history](../guides/import-chat-history.md): an export or a local session
+  file onto this plane.
 - [Extraction](./memory/extraction.md) — turning a transcript into memories.
 - [Working memory and profiles](./memory/working-memory-and-profiles.md) — the "where
   was I" scratchpad block the plugins also write.

@@ -421,8 +421,20 @@ tagged as a claim the session's change ended
 ([facts the session's change ended](#facts-the-sessions-change-ended)). A cause that
 holds a code fence or a line that starts with `-` or `+` is not kept either.
 
+When the extractor's reply leaves no record (it wrote none, or none that passed the
+checks), the record is the one [stated without a model](#the-record-without-a-model),
+unless the session already holds a fix record from an earlier capture, deleted or not.
+The stated record has the key of a record that names the same definitions in the same
+files, so it would revise one that states a cause and bring back one its writer deleted.
+When the session's records cannot be read, none is stated, and the capture notes
+`fix_record_unread` among its degraded effects. A deployment that asks no extractor does
+not hold the record back: every record of a session there is a stated one, and a later
+capture of the session revises it.
+
 `loom.verify_durable` is not shown the record: its rules drop a report of an edit, and the
-session's tool calls are what vouch for this one. A capture whose only fact is the record
+session's tool calls are what vouch for this one. `loom.drop_recall_echoes` and
+`loom.drop_session_echoes` keep it too: it names every changed definition, and a session
+often asked Loom for one of them before it changed it. A capture whose only fact is the record
 makes no verifier call. A fact tagged `fix-record` in any other capture, such as a
 trajectory replay, is judged like every fact. The record is written through
 `memory.bulk_set` like every extracted fact, with the capture's actor and source class.
@@ -430,9 +442,10 @@ trajectory replay, is judged like every fact. The record is written through
 #### The record without a model
 
 On a deployment with `LOOM_MEMORY_EXTRACT_SESSION_CAPTURES=false` no extractor is asked
-for the record. When the capture's client named the definitions the change is in (the
-`definitions` of its `changed_files`), the record is stated from them, at most six files
-and four names of each, and from the commands that passed:
+for the record, and on any deployment the extractor may leave none. When the capture's
+client named the definitions the change is in (the `definitions` of its `changed_files`),
+the record is then stated from them, at most six files and four names of each, and from
+the commands that passed:
 
 ```text
 Fixed in `parse_header` and `Parser` in http/parse.py. Tests passed after the change:
@@ -455,8 +468,9 @@ and counted in the `evidence.link` drop ledger as a fallback. It carries the tag
 `fix-record` and `code`, and is checked, keyed and
 [marked](#facts-the-sessions-change-ended) like the record a model writes. A name
 or a path that cannot stand in such a sentence (a space, a backtick) is left out, and a
-record left with no definition is not written. A default deployment does not use the
-names: its extractor writes the record, with the cause.
+record left with no definition is not written. A default deployment uses the names
+only for a session its extractor left no record of: the extractor's record states the
+cause.
 
 #### The record and the code on trunk
 
@@ -841,6 +855,26 @@ whether another principal's batch exists:
   refused: these ops take no `user_id` or `session_id` to complete it.
 - **Auth off.** A call carries no principal and sees the batches queued without one.
 
+### Under the review rule
+
+In a namespace whose `review_policy` is `independent`
+([the review rule](./writing.md#the-review-rule)), an extraction into the
+namespace-wide scope by a writer who is not a person finishes and serves nothing new:
+
+- **Inline.** The call answers 200. Each new fact is stored as a proposal: it is in
+  `written[]` and its key in `proposed[]`. A fact over a key that holds an accepted fact
+  is not written and is listed in `refused[]` with the verdict `review_required`.
+  Evidence links attach to a proposal as to any written fact.
+- **Deferred.** The replay writes as the writer who queued it. A job a service account
+  queued stores proposals and ends `done`: a skipped key is a final answer, never an
+  error and never retried, and the job's written count includes its proposals. The
+  queue keeps no list of refusals: the server log line of the bulk write counts the
+  entries skipped under the rule, and `loom.memory.writes` counts them under the
+  outcome `rejected`. A job a person queued is served as that person's write.
+- **A job delivered twice** leaves one proposal a key: the second delivery restates it.
+- **A typed record** (`record_schema`) is outside the rule: its memory row is stored as
+  a proposal or skipped as above, and the record is written whenever the row is.
+
 ## Operator extraction policy
 
 An org admin can say once what extraction never stores, for the whole org or for one
@@ -946,6 +980,41 @@ chunks and recorded observations keep the turns as sent, and `memory.set` and
 the one model-written part, and they follow the policy). Pair it with the
 [blacklist](./conflicts-and-refusal.md) for exact patterns that must never be written.
 
+## When captures keep task-only instructions
+
+A coding-agent session capture already drops a task-only ask. What the user states
+that holds beyond the session is kept. What the user asks for the task alone is not.
+That rule is in [what a call does](#what-a-call-does). It is the capture prompt plus
+the durable-fact filter on that path. There is no counter of the sentences it dropped.
+
+When a namespace wants a tighter rule, an org admin sets it with `extraction_policy.set`.
+The call's `effective` field is the text an extraction on that namespace is given.
+The policy is an instruction to the model, not a check after the write: a row that
+lands is stored even when it ignores the text. The request and the scopes are in
+[operator extraction policy](#operator-extraction-policy).
+
+```console
+$ loom call extraction_policy.set org=dev scope=namespace namespace=local \
+    policy='Keep a standing rule, a preference, or a fact about the setup. Do not keep an instruction that applies only to the current task.'
+```
+
+`namespace.guide_set` (writer) stores the same convention where the next session can
+read it. Pass `expected_revision` from `namespace.guide_get` (`0` when the namespace
+has no guide yet). A write that lands returns `written: true` and the new `revision`.
+When the guide has moved past `expected_revision` and the new text differs, the call
+returns `conflict: true` and does not write.
+
+A row that landed anyway is removed by key, with the `agent` stored on the row.
+`memory.history` lists the versions. `memory.reject` returns `rejected: true` even
+when no row matched, so read the row back. A call with a different `agent` leaves
+`status` `active`. A call with the row's `agent` sets `status` `rejected`.
+`memory.list` and `memory.search` then leave the key out. `memory.get` still returns
+it, with that status.
+
+```console
+$ loom call memory.reject org=dev namespace=local agent=coder memory_key=always-redis
+```
+
 ## Operations
 
 | Op                              | Role      | Does                                                                             |
@@ -983,10 +1052,13 @@ Field lists: [operations reference](../../reference/operations.md#memory),
 ### Response fields
 
 - `written[]`: key, version, `conflict_verdict`, `peers`.
+- `proposed[]`: the keys among `written[]` stored as a proposal
+  ([under the review rule](#under-the-review-rule)).
 - `refused[]`: the facts not written, each with its `memory_key` and `verdict`:
-  `blacklisted`, `blacklist_unchecked`, `pinned`, `locked`, `rejected`, or `forgotten` for
+  `blacklisted`, `blacklist_unchecked`, `pinned`, `locked`, `rejected`, `forgotten` for
   a value that is, or contains, one its writer deleted
-  ([refusal](./conflicts-and-refusal.md#refusal-the-blacklist)).
+  ([refusal](./conflicts-and-refusal.md#refusal-the-blacklist)), or `review_required`
+  for a key that holds an accepted fact ([under the review rule](#under-the-review-rule)).
 - `tokens_in`, `tokens_out`, `cached_tokens_in`: cost attribution.
 - `segments`, `segmenter` (`whole` or `size`).
 - `forgotten`, `forgotten_keys`, `evidence_ids`.

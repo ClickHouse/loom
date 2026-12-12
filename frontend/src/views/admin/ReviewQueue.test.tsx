@@ -94,6 +94,7 @@ vi.mock("../../api/definitions", () => ({
     unread_names: [],
   })),
   allowBoth: vi.fn(),
+  confirmDisagreement: vi.fn(),
 }));
 // The Curator tab's read, which no other tab makes.
 vi.mock("../../api/curator", () => ({ curatorStatus: vi.fn(async () => ({})) }));

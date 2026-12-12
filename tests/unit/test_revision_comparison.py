@@ -1112,7 +1112,7 @@ def test_result_sets_are_read_for_an_administrator_and_by_the_stored_hashes() ->
 
         gate.return_value = True
         found = asyncio.run(sr.sets_for_contents("o", "n", KEY, {H1, H2}))
-        reads.assert_awaited_once_with("o", "n", [KEY], ch=None)
+        reads.assert_awaited_once_with("o", "n", [KEY], target_kind="memory", ch=None)
         assert found == [groups[0], groups[2]]
         # A record that stored neither hash matches no set, and reads none.
         assert asyncio.run(sr.sets_for_contents("o", "n", KEY, set())) == []
@@ -1398,5 +1398,6 @@ def test_the_op_is_viewer_read_only_experimental_unlisted_and_refused_to_narrowe
     assert not listed_under_all(op) and op.name not in _MCP_HIDDEN_OPS
     # An item's receipts count reads other users made: a narrowed token is refused.
     assert not honours_read_scope(op.name)
-    assert op.name in NOT_IN_DASHBOARD
+    # The Compare button of the dashboard's Served revisions section reads it.
+    assert op.name not in NOT_IN_DASHBOARD
     assert op.budget_p99_ms == 800

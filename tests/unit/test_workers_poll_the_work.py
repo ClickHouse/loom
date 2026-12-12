@@ -1250,12 +1250,9 @@ def test_namespaces_over_cap_is_one_statement_with_the_default_cap_fallback_and_
     )
     assert out == {("o", "a"): True, ("o", "b"): False, ("o", "c"): False, ("o", "d"): False}
     assert len(ch.queries) == 1
-    assert (
-        "sum(upstream_cost_usd) AS spent" in ch.queries[0]
-        and "FROM loom.namespaces FINAL" in ch.queries[0]
-    )
-    assert "(org, namespace) IN {pairs:Array(Tuple(String, String))}" in ch.queries[0]
-    assert "ts > now() - INTERVAL 1 DAY" in ch.queries[0]
+    spend = budget.spend_sql("(org, namespace) IN {pairs:Array(Tuple(String, String))}")
+    assert " ".join(spend.split()) in ch.queries[0]
+    assert "FROM loom.namespaces FINAL" in ch.queries[0]
 
 
 def test_namespaces_over_cap_is_uncapped_when_both_tiers_are_zero_and_fail_open(

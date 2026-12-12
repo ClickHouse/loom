@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from server.core.background import register_deferred_task
+from server.core.logging_config import log_value
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -484,9 +485,20 @@ async def _fenced_boot_migrations(
     if await _provider_configuration_exists(ch):
         await _admitted(ch, discard_failed=False)
     await enroll_before_migrations(ch)
-    async with migrations_fence(ch, wait_s=settings.boot_migrate_lease_wait_s):
+    async with migrations_fence(
+        ch, wait_s=settings.boot_migrate_lease_wait_s, on_wait=_boot_waits_on
+    ):
         pass
     return run_boot_migrations_if_enabled(migrate, enabled=True, pending=pending)
+
+
+def _boot_waits_on(holder: str) -> None:
+    logging.getLogger(__name__).warning(
+        "the provider configuration lock is held by %s (one whose process "
+        "ended: `loom provider-lock clear --holder %s`)",
+        log_value(holder),
+        log_value(holder),
+    )
 
 
 MIGRATIONS_REFUSED = (
@@ -548,7 +560,11 @@ async def _admitted(ch: Any, *, discard_failed: bool) -> dict[str, Any] | None:
 
 @asynccontextmanager
 async def migrations_fence(
-    ch: Any, *, wait_s: float, discard_failed: bool = False
+    ch: Any,
+    *,
+    wait_s: float,
+    discard_failed: bool = False,
+    on_wait: Callable[[str], None] | None = None,
 ) -> AsyncIterator[Fenced | None]:
     """Hold the provider configuration lock with no model change pending, so none can
     start or advance until the block ends; refuse while one is pending, failed included.
@@ -556,13 +572,14 @@ async def migrations_fence(
     retry would publish a copy without the rows the migration wrote. `discard_failed`
     lets a change that failed before publication through, for the caller to discard
     under the same lock once the files ran: nothing can retry it in between. Yields
-    None, holding nothing, on a database that predates provider configuration."""
+    None, holding nothing, on a database that predates provider configuration.
+    `on_wait` hears each holder the lock waits on."""
     if not await _provider_configuration_exists(ch):
         yield None
         return
     from server.insights.store.provider_lock import configuration_lock
 
-    async with configuration_lock(wait_s=wait_s) as lock:
+    async with configuration_lock(wait_s=wait_s, on_wait=on_wait) as lock:
         yield Fenced(lock, await _admitted(ch, discard_failed=discard_failed))
 
 

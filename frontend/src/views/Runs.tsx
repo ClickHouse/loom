@@ -45,6 +45,7 @@ import { RowSkeleton, TableSkeleton } from "../components/Skeleton";
 import { ScopeBadge } from "../components/ScopeBadge";
 import { displayAgent, listTime, parseChTime, relativeTime, truncate } from "../lib/format";
 import { fmtDuration } from "../lib/duration";
+import { usd } from "../lib/usd";
 import { errorLine } from "../lib/errorWords";
 import { useRowNav } from "../lib/useRowNav";
 import { PageContainer } from "../layout/PageContainer";
@@ -231,13 +232,6 @@ export const EMPTY_WHY = {
   budget: "the budget the agent set when it started the run; a signal for the agent, never a stop",
   unpriced: "turns from a model the price table does not know: they cost 0, so they never count toward the budget",
 } as const;
-
-/** Dollars to the 6 places cost and budgets are kept to, so a spend just past its budget
- * never reads as at it: "$2.50", "$1.000004". */
-function usd(amount: number): string {
-  const text = amount.toLocaleString("en-US", { minimumFractionDigits: 6, maximumFractionDigits: 6 });
-  return `$${text.replace(/0{1,4}$/, "")}`;
-}
 
 /** The budget run.begin set and the time used against it, e.g. "$1.00 · 30m 0s · 42s
  * elapsed"; "—" when it set none. Read off run.get: run.list rows are projected and do

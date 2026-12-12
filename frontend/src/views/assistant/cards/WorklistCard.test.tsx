@@ -10,13 +10,14 @@ import type {
   WorklistKind,
   WorklistNotListed,
 } from "../../../api";
+import type { CorrectionRow } from "../../../api/corrections";
 import { ApiError } from "../../../lib/errors";
 import { resetNamespaceRoleCache } from "../../../lib/namespaceRole";
 import { useStore } from "../../../lib/state";
 import { axeViolations } from "../../../test/axe";
 import { InsightsHarness, resetInsights } from "../../../test/insights";
 import { useChat, type Turn } from "../chatStore";
-import { cardLine } from "./cardStore";
+import { cardLine, readCard } from "./cardStore";
 import { storedCard, type TurnCard } from "./types";
 
 // The worklist starter's card: `namespace.worklist` for the current org and namespace with
@@ -24,8 +25,9 @@ import { storedCard, type TurnCard } from "./types";
 // writer and how often its key was recalled; a conflict or stale row opens the memory
 // drawer under its writer's identity, a proposal opens its address in the Review queue.
 // A waiting thing that is not a memory row is an entry, drawn by its label, state and age;
-// a kind the answer did not read for the caller is one line with no number. The card
-// settles nothing.
+// a kind the answer did not read for the caller is one line with no number. Where the
+// answer lists the correction kind, the card's read also reads the newest correction and
+// keeps it with the card. The card settles nothing.
 
 const kind = (name: string, total: number, over: Partial<WorklistKind> = {}): WorklistKind => ({
   kind: name,
@@ -120,6 +122,26 @@ const draft = (name: string, revision: number): WorklistEntry =>
     label: name,
   });
 
+/** An answer the curator drafted, as the `curator_draft` kind lists it: its ref is the
+ *  candidate, its label the draft's key, and it carries no text. */
+const drafted = (key: string, candidate: string): WorklistEntry =>
+  entry({
+    kind: "curator_draft",
+    target_kind: "memory",
+    target_key: key,
+    agent: "curator",
+    ref: candidate,
+    revision: null,
+    state: "pending",
+    label: key,
+  });
+
+/** A fact whose cited document changed or is gone, as the `evidence_changed` kind lists it. */
+const cited = (id: string, state: string | undefined, over: Partial<WorklistItem> = {}): WorklistItem =>
+  item({ kind: "evidence_changed", memory_id: id, memory_key: `refunds/${id}`, agent: "docs-agent", state, ...over });
+
+const CHANGED_KIND = { settle_op: "memory.update_by_id", settle_role: "writer" };
+
 /** An open problem report, as the `report` kind lists it: its label is the report's
  *  kind as the wire spells it, and it names a target only when the answer serves one. */
 const report = (ref: string, over: Partial<WorklistEntry> = {}): WorklistEntry =>
@@ -134,6 +156,43 @@ const report = (ref: string, over: Partial<WorklistEntry> = {}): WorklistEntry =
     label: "incorrect",
     ...over,
   });
+
+/** A correction that waits, as the `correction` kind lists it: named by its id, with a
+ *  label only for a plan applied in part. */
+const correction = (ref: string, over: Partial<WorklistEntry> = {}): WorklistEntry =>
+  entry({
+    kind: "correction",
+    target_kind: "correction",
+    target_key: ref,
+    agent: "-",
+    ref,
+    revision: null,
+    state: "interrupted",
+    label: "",
+    ...over,
+  });
+
+const CORRECTIONS = (total: number) =>
+  kind("correction", total, { settle_op: "knowledge.corrections.apply", listing_role: "writer" });
+
+/** The newest correction as `knowledge.corrections.list` serves it. */
+const listed = (over: Partial<CorrectionRow> = {}): CorrectionRow => ({
+  correction_id: "cor-00000000000000000009-01",
+  state: "closed",
+  result: "awaiting_review",
+  plan_state: "partly_applied",
+  plan_items: 3,
+  applied_items: 1,
+  opened_by: "human:ada",
+  attempt: 1,
+  cost_usd: 0.12,
+  interrupted: false,
+  opened_at: "2026-09-18T08:00:00",
+  updated_at: "2026-09-19T07:00:00",
+  ...over,
+});
+
+const lastLine = (card: HTMLElement) => card.querySelector("[data-last-correction]");
 
 const withheld = (name: string): WorklistNotListed => ({ kind: name, cause: "role", listing_role: "admin", code: "" });
 const unread = (name: string): WorklistNotListed => ({
@@ -183,7 +242,9 @@ vi.mock("../../../api", async (importOriginal) => {
     getRevisionRuns: vi.fn(),
   };
 });
+vi.mock("../../../api/corrections", () => ({ listCorrections: vi.fn(async () => ({ items: [] })) }));
 import { getRevisionRuns, namespaceWorklist } from "../../../api";
+import { listCorrections } from "../../../api/corrections";
 import { ServedRevisions } from "../../../flows/ServedRevisions";
 
 const GRADED_COVERS =
@@ -243,7 +304,8 @@ const person: WhoAmI = {
 
 const STARTER = "What waits for a decision here?";
 const ADMIN_LINE = "A namespace admin resolves conflicts and decides proposals in the Review queue.";
-const CLOSING = "Learnings and duplicates are decided in the Review queue and are not listed here.";
+const CLOSING =
+  "Learnings other than drafted answers and duplicates are decided in the Review queue and are not listed here.";
 const ABSENT = "The worklist is not available on this deployment yet.";
 
 /** Choose the worklist starter; the card, once its read landed. */
@@ -867,8 +929,131 @@ describe("Assistant: the worklist card", () => {
 
   it("no longer says definitions are not listed", async () => {
     const card = await openWorklist();
-    expect(card).toHaveTextContent("Learnings and duplicates are decided in the Review queue and are not listed here.");
+    expect(card).toHaveTextContent(CLOSING);
     expect(card).not.toHaveTextContent(/definitions are decided/);
+  });
+
+  // Fails when the closing line still says no learning is listed: a drafted answer is one.
+  it("says learnings other than drafted answers are not listed", async () => {
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [...WORKLIST.kinds, kind("curator_draft", 1, { settle_op: "learnings.review", listing_role: "admin" })],
+      entries: [drafted("faq/refund-window", "cand-1")],
+    });
+    expect(rowsOf(card, "Drafted answers")).toHaveLength(1);
+    expect(card).toHaveTextContent(
+      "Learnings other than drafted answers and duplicates are decided in the Review queue and are not listed here.",
+    );
+    expect(card).not.toHaveTextContent(/(^|[^a-z] )Learnings and duplicates/);
+    // A role below the kind's is told so, by the section's label.
+    cleanup();
+    resetInsights();
+    const withheldCard = await openWorklist({ ...WORKLIST, not_listed: [withheld("curator_draft")] });
+    expect(
+      within(withheldCard).getByText("Drafted answers: not shown to your role (needs admin)."),
+    ).toBeInTheDocument();
+  });
+
+  // Fails when a drafted answer opens nothing, the Learnings tab without its candidate, or
+  // another candidate, when its state reads as the wire's word, or when the row shows more
+  // than the draft's key.
+  it("opens a drafted answer at its candidate", async () => {
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [...WORKLIST.kinds, kind("curator_draft", 2, { settle_op: "learnings.review", listing_role: "admin" })],
+      entries: [drafted("faq/refund-window", "cand-1"), drafted("faq/vpn-setup", "cand-2")],
+    });
+    const [first, second] = rowsOf(card, "Drafted answers");
+    expect(first).toHaveTextContent("Waiting for review · waiting since");
+    expect(first).not.toHaveTextContent(/pending/i);
+    // The key is the label and the address: it shows once.
+    expect(first.textContent?.match(/faq\/refund-window/g)).toHaveLength(1);
+    await userEvent.click(
+      within(second).getByRole("button", { name: "Open the drafted answer faq/vpn-setup in the Review queue" }),
+    );
+    expect(navigate).toHaveBeenLastCalledWith("admin:review_queue", {
+      query: { tab: "learnings", candidate: "cand-2" },
+    });
+    await userEvent.click(
+      within(first).getByRole("button", { name: "Open the drafted answer faq/refund-window in the Review queue" }),
+    );
+    expect(navigate).toHaveBeenLastCalledWith("admin:review_queue", {
+      query: { tab: "learnings", candidate: "cand-1" },
+    });
+    expect(useStore.getState().inspectedMemoryKey).toBeNull();
+    expect(await axeViolations(card)).toEqual([]);
+    // The header moved to another namespace: the key is text.
+    act(() => useStore.setState({ identity: { org: "dev", namespace: "other", agent: "loom-ui" } }));
+    expect(within(first).queryByRole("button")).toBeNull();
+    expect(first).toHaveTextContent("faq/refund-window");
+  });
+
+  // Fails when a state reads as its wire word, does not start the line of the row's own
+  // facts, or shows on a row that carries none.
+  it("shows the state of changed evidence in words", async () => {
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [...WORKLIST.kinds, kind("evidence_changed", 4, CHANGED_KIND)],
+      items: [
+        ...WORKLIST.items,
+        cited("changed", "source_changed", { used_count: 2 }),
+        cited("gone", "source_gone"),
+        cited("later", "source_moved"),
+        cited("older", undefined),
+      ],
+    });
+    const [changed, gone, later, older] = rowsOf(card, "Evidence changed").map(linesOf);
+    expect(changed).toHaveLength(1);
+    expect(changed[0]).toMatch(/^Source changed · Recalled 12× by 3 agents in the last 30 days · used 2×, harm 0× /);
+    expect(gone[0]).toMatch(/^Source gone · Recalled 12× /);
+    // A state a later server answers shows as its own words.
+    expect(later[0]).toMatch(/^Source moved · Recalled 12× /);
+    // An answer without the field, as a server a release behind sends, shows no state.
+    expect(older[0]).toMatch(/^Recalled 12× /);
+    // A row of another kind carries no state.
+    expect(linesOf(rowsOf(card, "Conflicts")[0])[0]).toMatch(/^Recalled 12× /);
+    expect(card).not.toHaveTextContent(/source_(changed|gone|moved)/);
+    cleanup();
+    resetInsights();
+    // Where the window's numbers have a line of their own, the state starts the row's.
+    const lined = await openWorklist(
+      evidence(
+        { kind: "evidence_changed", state: "source_gone" },
+        { kinds: [kind("evidence_changed", 1, CHANGED_KIND)] },
+      ),
+    );
+    const lines = linesOf(rowsOf(lined, "Evidence changed")[0]);
+    expect(lines.filter((line) => line.includes("Source gone"))).toEqual([
+      expect.stringMatching(/^Source gone · used 4×, harm 1× \(this row, all time\) · last written /),
+    ]);
+    expect(lines.find((line) => line.startsWith("Served"))).not.toMatch(/Source gone/);
+  });
+
+  // Fails when a changed-evidence row opens nothing, the Review queue, or a copy of the
+  // key under another writer.
+  it("a changed-evidence row opens the drawer under the writer's identity", async () => {
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [...WORKLIST.kinds, kind("evidence_changed", 2, CHANGED_KIND)],
+      items: [
+        ...WORKLIST.items,
+        cited("a", "source_changed", { memory_key: "refunds/window" }),
+        cited("b", "source_gone", { memory_key: "refunds/window", agent: "billing-bot" }),
+      ],
+    });
+    const [, second] = rowsOf(card, "Evidence changed");
+    await userEvent.click(within(second).getByRole("button", { name: "Open memory refunds/window" }));
+    expect(useStore.getState()).toMatchObject({
+      inspectedMemoryKey: "refunds/window",
+      inspectedAgent: "billing-bot",
+      inspectedOwner: { user_id: "-", session_id: "-" },
+    });
+    expect(navigate).not.toHaveBeenCalled();
+    expect(await axeViolations(card)).toEqual([]);
   });
 
   // Fails when a draft opens the Review queue, another namespace's skill, the skill's
@@ -1241,6 +1426,206 @@ describe("Assistant: the worklist card", () => {
         "stored in this namespace.",
     );
     expect(legend.join(" ")).not.toMatch(/undefined|null/);
+  });
+
+  // Fails when the row does not navigate to the Review queue with `tab: "corrections"` and
+  // the id, or when the row shows its id twice.
+  it("opens the correction's record", async () => {
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [...WORKLIST.kinds, CORRECTIONS(1)],
+      entries: [correction("cor-00000000000000000001-01")],
+    });
+    const [row] = rowsOf(card, "Corrections");
+    await userEvent.click(
+      within(row).getByRole("button", { name: "Open the correction cor-00000000000000000001-01 in the Review queue" }),
+    );
+    expect(navigate).toHaveBeenLastCalledWith("admin:review_queue", {
+      query: { tab: "corrections", correction: "cor-00000000000000000001-01" },
+    });
+    expect(row.textContent?.split("cor-00000000000000000001-01")).toHaveLength(2);
+    expect(await axeViolations(card)).toEqual([]);
+  });
+
+  // Fails when a row shows a wire word of a correction's state, leaves out a partly
+  // applied plan's counts, or shows a label where the entry holds none.
+  it("shows a correction's state in the Corrections tab's words", async () => {
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [...WORKLIST.kinds, CORRECTIONS(4)],
+      entries: [
+        correction("cor-1"),
+        correction("cor-2", { state: "awaiting_review" }),
+        correction("cor-3", { state: "partly_applied", label: "2 of 5 plan items applied" }),
+        // A state a later server answers shows as its own word.
+        correction("cor-4", { state: "on_hold" }),
+      ],
+    });
+    const [stopped, awaiting, partly, later] = rowsOf(card, "Corrections");
+    expect(within(stopped).getByRole("button")).toHaveTextContent(/^cor-1$/);
+    expect(linesOf(stopped)).toEqual([expect.stringMatching(/^Interrupted · waiting since /)]);
+    expect(linesOf(awaiting)).toEqual([expect.stringMatching(/^Awaiting review · waiting since /)]);
+    expect(linesOf(partly)).toEqual([
+      expect.stringMatching(/^Partly published · 2 of 5 plan items applied · waiting since /),
+    ]);
+    expect(linesOf(later)).toEqual([expect.stringMatching(/^on_hold · waiting since /)]);
+    // No revision number, no agent and no steward: a correction has none.
+    expect(stopped).not.toHaveTextContent(/revision|Steward/);
+    expect(section(card, "Corrections")).toHaveTextContent("4 corrections");
+  });
+
+  // Fails when the list is called for an answer whose `not_listed` holds the kind, or for
+  // an answer without the kind, or is not called with a limit of one for an answer that
+  // lists the kind.
+  it("shows the last correction only when the kind is listed", async () => {
+    const hidden = await openWorklist({
+      ...WORKLIST,
+      not_listed: [{ kind: "correction", cause: "role", listing_role: "writer", code: "" }],
+    });
+    expect(within(hidden).getByText("Corrections: not shown to your role (needs writer).")).toBeInTheDocument();
+    expect(lastLine(hidden)).toBeNull();
+    cleanup();
+    resetInsights();
+    // An older server's answer holds no such kind.
+    const older = await openWorklist();
+    expect(lastLine(older)).toBeNull();
+    expect(listCorrections).not.toHaveBeenCalled();
+    cleanup();
+    resetInsights();
+
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    vi.mocked(listCorrections).mockResolvedValueOnce({ items: [listed()] });
+    const card = await openWorklist({ ...WORKLIST, kinds: [...WORKLIST.kinds, CORRECTIONS(0)] });
+    expect(listCorrections).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(listCorrections).mock.calls[0][0]).toEqual({ org: "dev", namespace: "team-alerts" });
+    expect(vi.mocked(listCorrections).mock.calls[0][1]).toMatchObject({ ask: {}, limit: 1 });
+    // Nothing of the kind waits: no section, and the line stands under the sections.
+    expect(within(card).queryByRole("heading", { name: "Corrections" })).toBeNull();
+    const line = lastLine(card) as HTMLElement;
+    expect(line.textContent).toMatch(
+      /^Last correction: Plan ready, Partly published · 1 of 3 published · \$0\.1200 · changed /,
+    );
+    // The link's name holds its visible text, the outcome.
+    await userEvent.click(
+      within(line).getByRole("button", {
+        name: "Plan ready, Partly published: open the correction cor-00000000000000000009-01 in the Review queue",
+      }),
+    );
+    expect(navigate).toHaveBeenLastCalledWith("admin:review_queue", {
+      query: { tab: "corrections", correction: "cor-00000000000000000009-01" },
+    });
+    // The card keeps the row with the worklist's answer.
+    const kept = useChat.getState().turns[0].card as TurnCard;
+    expect(kept.data).toMatchObject({ last_correction: listed() });
+    expect(await axeViolations(card)).toEqual([]);
+    cleanup();
+    resetInsights();
+
+    // An interrupted correction, with nothing published and no cost.
+    vi.mocked(listCorrections).mockResolvedValueOnce({
+      items: [listed({ state: "open", result: "", plan_state: "", applied_items: 0, cost_usd: 0, interrupted: true })],
+    });
+    const stopped = await openWorklist({ ...WORKLIST, kinds: [...WORKLIST.kinds, CORRECTIONS(1)] });
+    expect(lastLine(stopped)?.textContent).toMatch(/^Last correction: Interrupted · changed /);
+  });
+
+  // Fails when an empty list shows no line, or shows a correction.
+  it("says no correction has run", async () => {
+    const empty = {
+      ...WORKLIST,
+      kinds: [...WORKLIST.kinds.map((k) => ({ ...k, total: 0 })), CORRECTIONS(0)],
+      items: [],
+    };
+    const card = await openWorklist(empty);
+    expect(within(card).getByRole("status")).toHaveTextContent("Nothing waits for a decision in this namespace.");
+    expect(lastLine(card)).toHaveTextContent(/^No correction has run\.$/);
+    expect(within(card).queryByRole("heading", { name: "Corrections" })).toBeNull();
+    expect((useChat.getState().turns[0].card as TurnCard).data).toMatchObject({ last_correction: null });
+  });
+
+  // Fails when a caller who is not an admin of the namespace, whose list holds their own
+  // corrections only, reads the words for the namespace's.
+  it("says your last correction to a caller who is not an admin", async () => {
+    useStore.setState({ myNamespaces: [row("team-alerts", "writer")] });
+    resetNamespaceRoleCache();
+    vi.mocked(listCorrections).mockResolvedValueOnce({
+      items: [listed({ result: "no_correction_needed", plan_state: "", applied_items: 0, cost_usd: 0 })],
+    });
+    const card = await openWorklist({ ...WORKLIST, kinds: [...WORKLIST.kinds, CORRECTIONS(0)] });
+    expect(lastLine(card)?.textContent).toMatch(/^Your last correction: No correction needed · changed /);
+    cleanup();
+    resetInsights();
+    const none = await openWorklist({ ...WORKLIST, kinds: [...WORKLIST.kinds, CORRECTIONS(0)] });
+    expect(lastLine(none)).toHaveTextContent(/^You have opened no correction\.$/);
+  });
+
+  // Fails when a second request is sent for a stored card, or when the stored card does
+  // not show the correction it was read with.
+  it("a restored card shows the last correction it was read with", async () => {
+    const data = { ...WORKLIST, kinds: [...WORKLIST.kinds, CORRECTIONS(0)], last_correction: listed() };
+    const stored = storedCard({ op: "namespace.worklist", args: {}, data, readAt: 1 });
+    expect(stored.data).toEqual(data);
+    const turn: Turn = { id: "w1", question: STARTER, answer: "", state: "card", card: stored, at: 1 };
+    useChat.setState({ id: "c1", namespace: "team-alerts", turns: [turn] });
+    render(<InsightsHarness />);
+    const card = await screen.findByTestId("assistant-card");
+    expect(lastLine(card)?.textContent).toMatch(/^Last correction: Plan ready, Partly published · 1 of 3 published/);
+    expect(section(card, "Conflicts")).toBeInTheDocument();
+    expect(namespaceWorklist).not.toHaveBeenCalled();
+    expect(listCorrections).not.toHaveBeenCalled();
+  });
+
+  // Fails when a failed read of the newest correction fails the card, hides a section, or
+  // shows a correction.
+  it("keeps the list when the last correction cannot be read", async () => {
+    vi.mocked(listCorrections).mockRejectedValueOnce(new Error("upstream timed out"));
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [...WORKLIST.kinds, CORRECTIONS(1)],
+      entries: [correction("cor-1")],
+    });
+    expect(lastLine(card)).toHaveTextContent(/^Last correction: could not be read\.$/);
+    expect(rowsOf(card, "Conflicts")).toHaveLength(2);
+    expect(rowsOf(card, "Corrections")).toHaveLength(1);
+    expect(within(card).queryByTestId("assistant-card-refused")).toBeNull();
+    expect(within(card).queryByRole("alert")).toBeNull();
+  });
+
+  // The card is given a reason in place of its read while the newest correction is still
+  // being read. Fails when the stopped read lands on the card: the reason is gone and the
+  // card says the last correction could not be read.
+  it("a read stopped while the last correction is read changes nothing", async () => {
+    const turn: Turn = {
+      id: "w1",
+      question: STARTER,
+      answer: "",
+      state: "card",
+      card: { op: "namespace.worklist", args: {} },
+      at: 1,
+    };
+    useChat.setState({ id: "c1", namespace: "team-alerts", turns: [turn] });
+    vi.mocked(namespaceWorklist).mockResolvedValueOnce({ ...WORKLIST, kinds: [...WORKLIST.kinds, CORRECTIONS(1)] });
+    // The second request ends as a stopped request does: it rejects when its signal aborts.
+    vi.mocked(listCorrections).mockImplementationOnce(
+      (_scope, opts) =>
+        new Promise((_, reject) =>
+          opts.signal?.addEventListener("abort", () => reject(new DOMException("stopped", "AbortError"))),
+        ),
+    );
+    readCard("w1", null);
+    await waitFor(() => expect(listCorrections).toHaveBeenCalledTimes(1));
+    const reason = "Your token is limited to one user or session; the worklist needs a token for the whole namespace.";
+    readCard("w1", reason);
+    await act(async () => {
+      await new Promise((landed) => setTimeout(landed, 0));
+    });
+    const card = useChat.getState().turns[0].card as TurnCard;
+    expect(card.error).toBe(reason);
+    expect(card.data).toBeUndefined();
+    expect(card.busy).toBe(false);
   });
 
   // The drawer's read rejects after the link is used. Fails when the card's rows are gone

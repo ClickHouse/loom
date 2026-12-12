@@ -4,6 +4,7 @@
     "status": "passed",
     "qualified": null,
     "case": "two-source",
+    "transport": "http",
     "stages_selected": [],
     "run": {
       "id": "<id>",
@@ -159,6 +160,7 @@
         "run_id": "<run_id>"
       }
     },
+    "reach": { "role": "reporter" },
     "links": [],
     "observations": {},
     "coverage": {
@@ -214,7 +216,7 @@
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": true,
-        "needs": "curation_pass"
+        "needs": "--case correction"
       },
       "revision_receipts": {
         "kind": "criterion",
@@ -232,19 +234,19 @@
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": true,
-        "needs": "curation_pass"
+        "needs": "--case correction"
       },
       "stale_source_refusal": {
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": true,
-        "needs": "curation_pass"
+        "needs": "--case correction"
       },
       "duplicate_publication_guard": {
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": true,
-        "needs": "curation_pass"
+        "needs": "--case correction"
       },
       "real_agent_run": {
         "kind": "criterion",
@@ -256,7 +258,7 @@
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "mcp_client"
+        "needs": "--case correction"
       },
       "two_source_report": {
         "kind": "criterion",
@@ -267,13 +269,13 @@
         "kind": "extension",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "skill_stage"
+        "needs": "--case correction"
       },
       "stewardship": {
         "kind": "extension",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "stewardship_stage"
+        "needs": "--case correction"
       },
       "source_schema_check": {
         "kind": "extension",
@@ -296,7 +298,7 @@
         "kind": "extension",
         "exercised": false,
         "gates_qualified": false,
-        "needs": "dispute_case"
+        "needs": "--case dispute"
       },
       "use_guidance": {
         "kind": "extension",

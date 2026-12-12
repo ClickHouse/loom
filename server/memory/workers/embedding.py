@@ -13,7 +13,8 @@ stubs are hidden until filled.
 A row whose embed raises deterministically (content-policy, token limit)
 accrues `embed_attempts` and retries; after `max_attempts` it's poisoned
 (`embed_failed_at` set, skipped by the query filter) so one bad row can't
-stall the batch.
+stall the batch. A key the provider refuses (401) is not a row's failure: the
+writer's rows wait `inference_refusal_cooldown_seconds` with no attempt spent.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import server.memory.store as memory_repo
+from server.clients._http_errors import CredentialsRefused, refused_credentials, refused_key
 from server.core import org_registry
 from server.core.datetimes import utc_now
 from server.core.hashing import hash_text
@@ -285,6 +287,15 @@ async def _embed_rows(
         except customer.GROUP_HOLDS as e:
             _hold([rows[i] for i in positions], writers, hold_seconds(e))
             embedded = [(None, HELD)] * len(positions)
+        except CredentialsRefused as e:
+            from server.settings import settings
+
+            # The key, not a row: an attempt spent per row would poison every one of
+            # them before an operator fixes it.
+            log.warning("embedding worker: the provider refused the key (%s)", e.args[0])
+            pass_context.note_failure(e, "embed")
+            _hold(group, writers, settings.inference_refusal_cooldown_seconds)
+            embedded = [(None, HELD)] * len(positions)
         for i, one in zip(positions, embedded, strict=True):
             out[i] = one
     return out
@@ -340,6 +351,8 @@ async def _embed_batch(embedder: Any, texts: list[str]) -> list[tuple[list[float
         except customer.HOLDS:
             raise  # the org is switched off, or may be: no row's attempt is spent
         except Exception as e:  # noqa: BLE001 — batch failure falls back to per-row
+            if refused := refused_key(e):
+                raise CredentialsRefused(refused) from None
             log.info(
                 "embedding worker: batch of %d failed (%s: %s); isolating per row",
                 len(texts),
@@ -357,7 +370,10 @@ async def _embed_batch(embedder: Any, texts: list[str]) -> list[tuple[list[float
         except customer.HOLDS:
             raise
         except Exception as e:  # noqa: BLE001 — per-row isolation is the point
-            out.append((None, f"{type(e).__name__}: {e}"[:512]))
+            if refused := refused_key(e):
+                raise CredentialsRefused(refused) from None
+            # A 403 as its status and code: the provider's message can quote the key.
+            out.append((None, refused_credentials(e) or f"{type(e).__name__}: {e}"[:512]))
     return out
 
 

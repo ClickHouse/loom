@@ -94,7 +94,7 @@ are on `agent.account` and `agent.deployment`.
 | Review queue (conflicts)          | `conflicts.list`, `conflicts.resolve`, `learnings.review`                                                                                                                                                                        | `agent.conflicts.list()`, `.resolve(...)`                                                                                                                |
 | Review queue (merge duplicates)   | `loom memory consolidate --out`, then `--apply` ([chosen clusters](#merge-chosen-near-duplicates)); `memory.consolidate`, `memory.consolidate_apply`                                                                             | `agent.client.memory.consolidate(...)`, `.consolidate_apply(...)`                                                                                        |
 | Review queue (proposals)          | `loom proposals list` (`--all` reads every page), `show <key>` with citations, `accept`, `reject` ([proposals](../features/memory/writing.md#deciding-proposals-from-a-script))                                                  | `agent.client.memory.proposals(...)`, `.proposal_decide(...)`                                                                                            |
-| Review queue (definitions)        | `memory.definitions.list`, `memory.definitions.disputes`; a definition's team or product: `memory.set` with `applies_to` in its value                                                                                            | `agent.client.memory.definitions_list()`, `.definitions_disputes()`                                                                                      |
+| Review queue (definitions)        | `memory.definitions.list`, `memory.definitions.disputes`; a definition's scope: `memory.get`, then `memory.set` with its `applies_to`; a correction: `knowledge.reports.submit` with the claim's key, version and content hash   | `agent.client.memory.definitions_list()`, `.definitions_disputes()`                                                                                      |
 | Review queue (allow both)         | `conflicts.resolve` with `decision=allow`, both definitions' ids and both content hashes                                                                                                                                         | `agent.client.conflicts.resolve(...)`                                                                                                                    |
 | Confirm a definition dispute      | `conflicts.resolve` with `decision=confirm`, both ids, both content hashes and a reason; `conflicts.allowlist_remove` with the two keys withdraws it                                                                             | `agent.client.conflicts.resolve(...)`, `agent.conflicts.allowlist_remove(...)`                                                                           |
 | Review queue (drafted answers)    | `curator.status`, `learnings.list`, `learnings.review approved_sha256=<hash>` ([drafted answers](../architecture/curator.md#drafted-answers))                                                                                    | `agent.learnings.list(...)`, `.review(..., approved_sha256=...)`, as a signed-in person                                                                  |
@@ -330,6 +330,8 @@ $ loom call knowledge.reports.update report_id=<id> related:='["<other id>"]'
 $ loom call knowledge.reports.evidence report_id=<id> evidence:='["run:<run id>"]'
 $ loom call knowledge.reports.update report_id=<id> action=resolve resolution_revision=<revision>
 $ loom call knowledge.reports.update report_id=<id> action=resolve resolution_kind=memory resolution_key=<key> resolution_agent=<agent>
+$ loom call memory.search query='…' --show-request-id
+$ loom call knowledge.reports.submit kind=missing problem='…' search:='{"request_id":"<id>","op":"memory.search","abstain_code":"<code>"}'
 ```
 
 In order: the open reports, the reports you took, the reports you filed, one report with
@@ -337,8 +339,12 @@ its words, take it, release it, dismiss it, ask its reporter for evidence, reope
 a related report, add evidence as its reporter, resolve it with the published revision
 that corrected the target, and resolve a report with no target by naming the memory that
 now holds the knowledge (`resolution_kind=shared` with the key alone names the shared
-copy, `resolution_kind=document` with the source URI a document). The states, the
-actions and who reads what are in
+copy, `resolution_kind=document` with the source URI a document). The last two file a
+report after a search that found nothing usable: `--show-request-id` prints the
+search's request id on stderr as `request-id: <id>`, and the report names that id and
+the `abstain_code` the answer carried
+([the search a report names](../architecture/knowledge-reports.md#the-search-a-report-names)).
+The states, the actions and who reads what are in
 [knowledge reports](../architecture/knowledge-reports.md).
 
 ## What a namespace needs from a person
@@ -555,6 +561,8 @@ conflict: 12 waiting, settled by admin (conflicts.resolve)
   The row contradicts another live row of the namespace; both stay marked as conflicted until the pair is settled. An admin of the namespace settles it; in an agent's own namespace that agent settles it too.
 definition_dispute: 1 waiting, settled by writer (memory.update_by_id)
   Two or more current definitions of one name in the namespace disagree and none is preferred, so a reader is served one of them or told to ask. A writer revises the definition that is wrong; an admin can instead record that both apply.
+evidence_changed: 1 waiting, settled by writer (memory.update_by_id)
+  The fact cites a document whose title or text has changed since it was cited, or that was deleted. Read the document and save the fact's text, changed or not: the save stands behind the text as it is now.
 report: 2 waiting, settled by admin (knowledge.reports.update)
   Someone reported that knowledge is missing, incorrect or outdated, and the report is open, taken or waits for evidence. A namespace admin takes it, then resolves it with the revision that corrected the target or dismisses it with a reason.
 stale_verification: 0 waiting, settled by writer (memory.verify)
@@ -563,8 +571,12 @@ review: 2 waiting, settled by writer (stewardship.review)
   The item is under stewardship and its review needs a person: no review is recorded, the content changed since the last one, the last one asked for a correction or for evidence, the review ran out, or the item is unavailable. A signed-in person who can write the namespace records a review; an agent's token cannot. An unavailable item leaves the list when it is live again or an admin ends its stewardship.
 proposal: 3 waiting, settled by admin (memory.proposal_decide)
   The row was written as a proposal and waits for a person to accept or reject it. Its served count holds the reads of every live copy of its key; 0 means no read returned the key, and a read returns a proposal only when it asks for proposals.
+curator_draft: 2 waiting, settled by admin (learnings.review)
+  The curator drafted an answer to a repeated question from a shared document. It is a candidate, not a fact, and no reader is served it until an admin accepts or rejects it.
 skill_draft: 1 waiting, settled by admin (skill.decide)
   A saved revision of one of the namespace's skills is a draft: no reader is served it until an admin publishes it or sends it back.
+correction: 1 waiting, settled by admin (knowledge.corrections.apply)
+  The correction stopped before it ended, or ended with a change plan that waits for review. A signed-in admin of the namespace who did not prepare the plan accepts it; the correction's opener or an admin rejects it, or cancels a correction that stopped.
 $ loom worklist --namespace support --kind conflict --limit 2
 ...
 conflict: 2 of 12 listed
@@ -939,6 +951,16 @@ $ loom call knowledge.suites.results memory_key=billing/refund-window content_sh
 An answered submit exits 0 whatever the state, so a job checks `.state`, as the first
 command does. In Python the calls are `.suites_submit_results({...})` and
 `.suites_results({...})`.
+
+For a document the suite covers, the job reads the revision's hash with `knowledge.get`
+and names the document by its address, `source_uri`, in place of `memory_key`
+([read the results of a document](../features/regression-suites.md#read-the-results-of-a-document)):
+
+```console
+$ loom call knowledge.get source_uri=https://docs.example.com/policies/refunds | jq -r .content_sha256
+$ loom call knowledge.suites.submit_results --data @document-results.json | jq -e '.state == "satisfied"'
+$ loom call knowledge.suites.results source_uri=https://docs.example.com/policies/refunds content_sha256=<hash>
+```
 
 A writer files a draft case for the suite that covers a memory key, and an administrator
 dismisses the drafts not worth keeping

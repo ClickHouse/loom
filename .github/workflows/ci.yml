@@ -895,16 +895,19 @@ jobs:
   # tests, the tenant-isolation gates against an auth-on server, the usage meter's
   # cases against a server enforcing the history policy, and the analyzer corpus.
   integration:
-    name: pytest integration ${{ matrix.part == 'isolation' && 'isolation gates' || format('part {0} of 6', matrix.part) }}
+    name: pytest integration ${{ matrix.part == 'isolation' && 'isolation gates' || format('part {0} of 8', matrix.part) }}
     needs: [validate-ref, clickhouse]
     runs-on: ubuntu-latest
+    # A numbered part's files weigh about 32 minutes in tests/shard_weights.json, before
+    # the setup and, in part 1, the native client steps; a part runs up to a quarter over
+    # its weight.
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        # The part count, 6, is also in this job's name, its LOOM_TEST_SHARD, the docs
+        # The part count, 8, is also in this job's name, its LOOM_TEST_SHARD, the docs
         # bullet on parts (docs/development/testing.md) and the loom-investigate-ci row.
-        part: ["1", "2", "3", "4", "5", "6", isolation]
+        part: ["1", "2", "3", "4", "5", "6", "7", "8", isolation]
     env:
       LOOM_CLICKHOUSE_IMAGE: ${{ needs.clickhouse.outputs.image }}
       LOOM_CH_HOST: localhost
@@ -1069,7 +1072,7 @@ jobs:
         if: matrix.part != 'isolation'
         env:
           SHARD_PART: ${{ matrix.part }}
-          LOOM_TEST_SHARD: ${{ matrix.part }}/6
+          LOOM_TEST_SHARD: ${{ matrix.part }}/8
         run: >-
           pytest tests/integration -q --durations=20
           --ignore=tests/integration/test_mirror_checked_search_http.py
@@ -1316,8 +1319,8 @@ jobs:
     name: pytest integration (Postgres ${{ matrix.postgres }}, ${{ matrix.profile == 'storage' && format('storage part {0} of 4', matrix.part) || matrix.profile }})
     needs: [validate-ref, clickhouse]
     runs-on: ubuntu-latest
-    # The isolation profile takes about half of it. A storage part's files weigh about a
-    # quarter of it in tests/shard_weights_postgres.json, before the setup, the reconcile
+    # The isolation profile takes about half of it. A storage part's files weigh about
+    # 27 minutes in tests/shard_weights_postgres.json, before the setup, the reconcile
     # drills and, in part 1, the durability drills.
     timeout-minutes: 90
     strategy:
@@ -1491,6 +1494,7 @@ jobs:
           tests/integration/test_memory_import.py
           tests/integration/test_cross_principal_leakage.py
           tests/integration/test_memory_get.py
+          tests/integration/test_structured_value_strings.py
           tests/integration/test_served_reads.py
           tests/integration/test_read_receipts.py
           tests/integration/test_stewardship.py
@@ -1591,6 +1595,9 @@ jobs:
           tests/integration/test_marked_rollup_migration_native.py
           tests/integration/test_marked_durable_folds_native.py
           tests/integration/test_marked_sql_surface_native.py
+          tests/integration/test_past_time_scenarios.py
+          tests/integration/test_past_time_questions.py
+          tests/integration/test_past_time_faults.py::test_a_delivery_that_has_not_cleared_refuses_the_read
       # Also after a failure: the part's seconds per test file. The shard-weights job
       # merges the Postgres 18 parts'.
       - name: Upload this part's test times

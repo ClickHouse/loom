@@ -182,6 +182,11 @@ day. They can remain longer, especially when no new session starts. The log of w
 tool calls the plugin redirected or let through (no prompt or file content) stays until
 you remove it (`LOOM_SHUNT_LOG=off` stops it).
 
+Under `~/.loom/state/` the plugin keeps one small file for each notice shown once and each
+attention line shown weekly, per server, org and namespace: when it was shown, with a
+count or a version. It holds no prompt or memory content
+([needs attention at session start](#needs-attention-at-session-start)).
+
 In a checkout that configures pytest, one more file in that directory, mode 0600, holds
 the result of the session's last pytest run as pytest writes it (test names, failure
 messages and tracebacks): the plugin adds its result-file option to `PYTEST_ADDOPTS` for
@@ -1230,6 +1235,43 @@ sends them itself and returns when the run's close is answered, about half a sec
 against a server that answers at once; `CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS` raises
 the client's budget for a slower one
 ([headless sessions](../../guides/headless-bots.md#the-plugin-loaded-by-path)).
+
+### Needs attention at session start
+
+Where the memory plane runs, the SessionStart primer ends with at most one
+`## Loom: needs attention` section, and a session start shows you at most one notice.
+The section holds at most three lines of at most 40 tokens each (a trailing link apart)
+and 150 tokens in all; what does not fit is counted in one `Also waiting:` line. It
+counts inside `LOOM_CONTEXT_TOKEN_BUDGET`: a primer that would go over loses whole lines
+from the end of the memory primer, and nothing else is cut. A primer already over the
+budget without the section, as when `context.pack` serves the other namespaces' section
+on top of it, loses only the section's size.
+
+| Line                                                                                                              | When                                                            | How often                                |
+| ----------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- | ---------------------------------------- |
+| `<n> memories in <namespace> conflict; if a recalled memory looks contradictory, tell the user and link <queue>.` | `conflicts.list` counts conflicted memory rows in the namespace | once a week, sooner when the count rises |
+| `unavailable: session search over extracted turns — …; the Loom operator sets LOOM_EXTRACTION_QUEUE_ENABLED=true` | the server's `/v1/health` says its extraction worker is off     | once a week                              |
+| `unavailable: session search by meaning — …; the Loom operator sets LOOM_EMBEDDING_MODEL`                         | the server's `/v1/health` says it runs the fake embedder        | once a week                              |
+
+The notice is the first of these that is due:
+
+- **A token that writes as itself.** A Standard dashboard token, or a token from
+  `loom mint-token` without `--user-token`, in the namespace its creator owns finds only
+  the sessions it wrote there while recording is off. Once on this machine you see:
+  "Loom: this token writes as itself, so in _namespace_ it finds only the sessions it
+  wrote. Create a "My coding agent" token (Settings → Tokens) and use it here to find all
+  of yours." A server whose `namespace.get` does not answer `own_with_personal_token`
+  never shows it.
+- **Conflicted memory rows.** "Loom memory review needed: _n_ conflicted rows need
+  attention. Review the namespace queue: _link_", at most once a day unless the count
+  changes.
+
+Claude Code shows the notice above the session. Under Codex or a hand-wired client it is
+the section's first line, `Tell the user once: …`, for the agent to pass on. The once and
+weekly markers are files under `~/.loom/state/` (directory mode 0700), so a reboot or a
+cleared temp directory does not show them again; remove one there to see its line or
+notice again. `LOOM_INJECT_CONTEXT=false` turns the section and the notice off with the
+primer.
 
 ### What a prompt gets
 
@@ -2708,9 +2750,42 @@ common payload field names, and read the client name from their third argument
 that can only export a transcript, see
 [transcript capture hooks](index.md#transcript-capture-hooks).
 
+## Search your past sessions
+
+The plugin stores chat turns with `conversation.append`, and only when conversation
+logging is on for the namespace. An old session that was never recorded is not
+searchable until you import it
+([import chat history](../../guides/import-chat-history.md)).
+
+1. An admin turns logging on with `conversation.set_logging` (`enabled` true) or the
+   **Record conversations** switch. `conversation.threads` then lists the session.
+   While the switch is off, `conversation.append` answers `stored: false` and
+   `reason` `logging_disabled`.
+2. Ask the agent what an earlier session decided. It calls `loom_search`. The
+   `conversations` section of that result is `conversation.search`: cosine similarity
+   on the turn embeddings, and a substring match only when the embedder is down.
+   A hit is an excerpt, the first 240 characters unless
+   `LOOM_CONVERSATION_SEARCH_EXCERPT_CHARS` is changed. Read the whole turn with
+   `conversation.get` through `loom_op`
+   (`{"op": "conversation.get", "arguments": {"thread_id": "<id>", "include_messages": true, ...}}`).
+   `conversation.get` is not on the default tool list.
+3. Pass `agent` `*` on `conversation.threads` and `conversation.search` when the
+   turns were written by another agent, including `ingest-cli` from an import.
+
+A token whose read scope is narrower than the namespace does not receive those hits
+through `loom_search`. `search.query` with a token minted `--read-scope own_user` and
+`--read-user-id` set returned `conversations.results` `[]`. The same token calling
+`conversation.search` is refused: `AUTH_INSUFFICIENT`, because the op cannot keep its
+answer inside that token's read scope. `search.query` with `--read-scope own_session`,
+or `own_user` without a pinned user id, returns `IDENTITY_INCOMPLETE`: `search.query`
+takes no `user_id` or `session_id`, so the scope cannot be filled in. Ranking, the
+excerpt and the fallback are in
+[reading and searching](../conversations-and-sessions.md#reading-and-searching).
+
 ## Related
 
 - [Codex plugin](codex.md): the same scripts with Codex wiring.
+- [Import chat history](../../guides/import-chat-history.md).
 - [MCP clients](mcp-clients.md): connecting without the plugin.
 - [Agent integration guide](../../guides/agent-integration.md).
 - [Operations reference](../../reference/operations.md): every op the hooks call.

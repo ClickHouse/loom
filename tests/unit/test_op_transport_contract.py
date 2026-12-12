@@ -87,9 +87,9 @@ _BODIES: dict[str, dict[str, Any]] = {
     "code.outcome": {"action": "opened_file", "trace_run_id": "r"},
     "code.scip_ingest": {"batch_id": "00000000-0000-4000-8000-000000000001"},
     "knowledge.synthesize": {"source_uris": ["doc://a"]},
-    # A content hash is 64 lower-case hex characters.
-    "knowledge.suites.submit_results": {"content_sha256": "a" * 64},
-    "knowledge.suites.results": {"content_sha256": "a" * 64},
+    # A content hash is 64 lower-case hex characters, and a result names one target.
+    "knowledge.suites.submit_results": {"memory_key": "k", "content_sha256": "a" * 64},
+    "knowledge.suites.results": {"memory_key": "k", "content_sha256": "a" * 64},
     # A draft's id is `draft-` and 12 hex characters, as the server issues it.
     "knowledge.suites.dismiss_drafts": {"case_ids": ["draft-0123456789ab"]},
     "stewardship.review": {"if_match_sha256": "a" * 64},
@@ -135,7 +135,12 @@ _BODIES: dict[str, dict[str, Any]] = {
         "connection_id": "00000000-0000-4000-8000-000000000004",
         "connection_generation": "1",
     },
-    # A listing names the caller's own account on a profile.
+    # A capability read and a listing name the caller's own account on a profile.
+    "knowledge.source.worker_capabilities": {
+        "worker_id": "00000000-0000-4000-8000-000000000003",
+        "profile_digest": "a" * 64,
+        "connection_id": "00000000-0000-4000-8000-000000000004",
+    },
     "knowledge.source.worker_resources": {
         "worker_id": "00000000-0000-4000-8000-000000000003",
         "profile_digest": "a" * 64,

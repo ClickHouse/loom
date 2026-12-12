@@ -917,14 +917,11 @@ def test_hop_sql_rank_by_co_occur_is_the_plain_statement_and_specificity_joins_d
     return `degree` so the hub policy needs no second read."""
     from server.memory.store.fact_graph import _traverse_hop_sql
 
-    base = _traverse_hop_sql(typed=False, relation_predicate="", validity_predicate="")
-    same = _traverse_hop_sql(
-        typed=False, relation_predicate="", validity_predicate="", rank_by="co_occur"
-    )
+    plain = {"relation_predicate": "", "validity_predicate": ""}
+    base = _traverse_hop_sql(typed=False, **plain)
+    same = _traverse_hop_sql(typed=False, **plain, rank_by="co_occur")
     assert base == same and "JOIN" not in base and "ORDER BY src, pair_co_occur DESC, dst" in base
-    spec = _traverse_hop_sql(
-        typed=False, relation_predicate="", validity_predicate="", rank_by="specificity"
-    )
+    spec = _traverse_hop_sql(typed=False, **plain, rank_by="specificity")
     assert "LEFT JOIN" in spec and "FROM loom.entity_degree" in spec
     assert "toFloat64(p.pair_co_occur) / greatest(degree, pair_co_occur) AS rank_score" in spec
     assert "ORDER BY src, rank_score DESC, pair_co_occur DESC, dst" in spec
@@ -932,9 +929,7 @@ def test_hop_sql_rank_by_co_occur_is_the_plain_statement_and_specificity_joins_d
         "SELECT src, dst, relation, direction, pair_co_occur, provenance, degree"
     )
     assert "LIMIT {top_k_per_hop:UInt32} BY src" in spec
-    cos = _traverse_hop_sql(
-        typed=True, relation_predicate="", validity_predicate="", rank_by="cosine"
-    )
+    cos = _traverse_hop_sql(typed=True, **plain, rank_by="cosine")
     assert "/ sqrt(greatest(degree, pair_co_occur)) AS rank_score" in cos
     assert "FROM loom.entity_triples" in cos, "the typed edge set gets the same join"
 
@@ -1088,3 +1083,113 @@ async def test_a_name_with_no_canonical_form_matches_nothing(
             )
             assert listed.rows == [], field
     assert ch.query_all_calls == []  # nothing to match, so nothing is asked
+
+
+def _graph_reads(ch: StubCH) -> list[str]:
+    """The statements a walk or a path sent for a frontier."""
+    return [sql for sql, params in ch.query_all_calls if "frontier" in params]
+
+
+@pytest.mark.asyncio
+async def test_a_typed_walk_and_a_typed_path_never_read_the_relink_switch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when a walk with `labeled` or `relations`, or a typed path, reads the relink
+    # worker's cursor before it knows it reads triples: a cursor that cannot be read
+    # would fail a read the support test never applies to.
+    from server.memory.api.models_facts import FactsPathInput, FactsTraverseInput
+    from server.memory.app import facts as facts_handlers
+    from server.memory.app import graph_support
+
+    async def read(org: str, namespace: str) -> bool:
+        raise AssertionError("the switch was read")
+
+    monkeypatch.setattr(graph_support, "applies", read)
+    scope = {"org": "o", "namespace": "n"}
+    typed: tuple[dict[str, Any], ...] = ({"labeled": True}, {"relations": ["works_at"]})
+    for how in typed:
+        ch = StubCH()
+        monkeypatch.setattr(facts_handlers, "get_client", lambda ch=ch: ch)
+        await facts_handlers.handle_facts_traverse(
+            FactsTraverseInput(**scope, seed_entity="alice", **how)
+        )
+        walked = len(_graph_reads(ch))
+        await facts_handlers.handle_facts_path(
+            FactsPathInput(**scope, entity_a="alice", entity_b="bob", **how)
+        )
+        reads = _graph_reads(ch)
+        assert 0 < walked < len(reads)
+        assert all("loom.entity_triples" in sql and "entity_edge_rows" not in sql for sql in reads)
+
+
+@pytest.mark.asyncio
+@pytest.mark.relink_cursor
+async def test_a_walk_and_a_path_over_pairs_test_support_once_the_sweep_has_passed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when a walk or a path over pairs sends no support test in a namespace the
+    # relink worker's cursor says a sweep that keys links has gone past, or sends one
+    # in a namespace the sweep has not reached.
+    from server.memory.api.models_facts import FactsPathInput, FactsTraverseInput
+    from server.memory.app import facts as facts_handlers
+    from server.memory.domain.graph_relink import WORKER, Cursor
+    from server.workers import status_store
+
+    cursor_reads: list[str] = []
+
+    async def cursor_rows(worker: str, **_: Any) -> list[str]:
+        cursor_reads.append(worker)
+        return [Cursor(0, "o", "p").text()]  # the first sweep is in namespace p
+
+    monkeypatch.setattr(status_store, "read_resume_cursors", cursor_rows)
+
+    async def graph_reads(namespace: str) -> list[str]:
+        ch = StubCH()
+        monkeypatch.setattr(facts_handlers, "get_client", lambda: ch)
+        scope = {"org": "o", "namespace": namespace}
+        await facts_handlers.handle_facts_traverse(FactsTraverseInput(**scope, seed_entity="alice"))
+        walked = len(_graph_reads(ch))
+        await facts_handlers.handle_facts_path(
+            FactsPathInput(**scope, entity_a="alice", entity_b="bob")
+        )
+        reads = _graph_reads(ch)
+        assert 0 < walked < len(reads)
+        return reads
+
+    assert all("loom.entity_edge_rows" in sql for sql in await graph_reads("n"))
+    assert not any("loom.entity_edge_rows" in sql for sql in await graph_reads("q"))
+    assert cursor_reads and set(cursor_reads) == {WORKER}
+
+
+@pytest.mark.asyncio
+async def test_a_short_read_is_made_again_with_every_pair_tested_and_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when a windowed hop or frontier that says a parent may have supported pairs
+    # past its window is served as read, when one that says nothing is read twice, or
+    # when the second read is not counted.
+    from server.memory.app import facts as facts_handlers
+    from server.observability import metrics
+
+    counted: list[str] = []
+    monkeypatch.setattr(metrics, "record_graph_support_reread", lambda *, op: counted.append(op))
+
+    class Reads(StubCH):
+        def __init__(self, windowed: list[dict[str, Any]]) -> None:
+            super().__init__()
+            self.answers = {"windowed": windowed, "whole": [{"src": "a", "dst": "c"}]}
+
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None):
+            await super().query_all(sql, params)
+            return self.answers[sql]
+
+    kept = [{"src": "a", "dst": "b", "short": 0}]
+    ch = Reads(kept)
+    rows = await facts_handlers._supported_rows(ch, "facts.traverse", "windowed", "whole", {"k": 1})
+    assert (rows, counted) == (kept, [])
+    assert ch.query_all_calls == [("windowed", {"k": 1})]
+
+    ch = Reads([*kept, {"src": "d", "dst": "e", "short": 1}])
+    rows = await facts_handlers._supported_rows(ch, "facts.path", "windowed", "whole", {"k": 1})
+    assert (rows, counted) == ([{"src": "a", "dst": "c"}], ["facts.path"])
+    assert ch.query_all_calls == [("windowed", {"k": 1}), ("whole", {"k": 1})]

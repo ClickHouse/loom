@@ -18,34 +18,8 @@ from server.knowledge.api.models_worker_setup import (
 )
 from server.knowledge.app.mcp_worker_approval import WorkerSetupRefused, require_worker_writer
 from server.knowledge.app.mcp_worker_read import WorkerAccountScope, WorkerReadRefused
-from server.knowledge.app.mcp_worker_routes import WorkerRoutes
 from server.knowledge.app.mcp_worker_runtime import current_routes
-from server.knowledge.app.mcp_worker_setup_source import SetupRefused, approved_account
-
-
-async def _account(
-    input: WorkerResourcesInput, owner: str, routes: WorkerRoutes
-) -> WorkerAccountScope:
-    """`owner`'s own account under the collection's approval, as one read found it."""
-    approval, _, state = await approved_account(
-        input.org,
-        input.namespace,
-        input.worker_id,
-        input.profile_digest,
-        input.connection_id,
-        owner,
-        routes,
-    )
-    return WorkerAccountScope(
-        input.worker_id,
-        input.org,
-        input.namespace,
-        owner,
-        input.connection_id,
-        state.generation,
-        input.profile_digest,
-        approval.generation,
-    )
+from server.knowledge.app.mcp_worker_setup_source import SetupRefused, account_scope
 
 
 async def handle_worker_resources(input: WorkerResourcesInput) -> WorkerResourcesOutput:
@@ -63,12 +37,12 @@ async def handle_worker_resources(input: WorkerResourcesInput) -> WorkerResource
             channel = routes.get(input.worker_id) if routes is not None else None
             if routes is None or channel is None:
                 return WorkerResourcesOutput(status="unavailable")
-            account = await _account(input, owner, routes)
+            account = await account_scope(input, owner, routes)
 
             async def current() -> WorkerAccountScope:
                 # The caller check again, then the account of whoever it finds.
                 again = await require_worker_writer(auth, input.org, input.namespace)
-                return await _account(input, again, routes)
+                return await account_scope(input, again, routes)
 
             page = await channel.resources(
                 account, query=input.query, cursor=input.cursor, require_current=current
