@@ -51,9 +51,10 @@ REVIEWER, CURATOR, REPORTER = "reviewer", "curator", "reporter"
 ROLES = (REVIEWER, CURATOR, REPORTER)
 AGENTS = {role: f"kf-{role}" for role in ROLES}
 # One attempt per call: a call that reached its handler is never resent, so a write that
-# is not idempotent is stored once. A call a rate limit refused is the one the SDK sends
-# again (`pacing`): the limiter answers 429 before the handler runs, so nothing was
-# written, and the SDK waits the time the refusal names, inside its bound for one call.
+# is not idempotent is stored once. A call answered 429 is the one the SDK sends again
+# (`pacing`): the rate limiter, or a server process at one of its in-flight limits,
+# answers before the handler runs, so nothing was written, and the SDK waits the time
+# the refusal names, inside its bound for one call.
 OPTIONS: dict[str, Any] = {
     "auto_run": False,
     "mentor_brief": False,

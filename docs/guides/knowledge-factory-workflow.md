@@ -187,10 +187,10 @@ of the curator.
 
 An operation the connection does not route, which `loom_op` answers with `UNKNOWN_OP`,
 and a deployment without the `/mcp` endpoint end the stage `unavailable`. Any other
-refusal ends it `failed`. So does a JSON-RPC error frame, after which the server may
-have acted: a write is not sent again. Preflight asks the deployment for the stage's
-operations and fields beside the loop's, so a build without one ends the run
-`unavailable` before any write.
+refusal ends it `failed`, a rate limit's once its waits are spent ([Limits](#limits)).
+So does a JSON-RPC error frame, after which the server may have acted: a write is not
+sent again. Preflight asks the deployment for the stage's operations and fields beside
+the loop's, so a build without one ends the run `unavailable` before any write.
 
 Every case accepts the flag. A case without an MCP stage, such as `two-source`, records
 `transport: "mcp"` and sends nothing to `/mcp`. With the flag the case `dispute` reads
@@ -635,8 +635,10 @@ On each surface:
 - **A call a rate limit refuses is sent again** after the wait the refusal names, for
   up to 15 seconds of waits a call. Loom answers 429 `RATE_LIMITED`, over MCP a tool
   result with that code, before the call runs, so the refused call wrote nothing. A
-  refusal that outlasts the waits fails its stage. No other refusal, and no call that
-  got no usable answer, is sent again.
+  refusal that outlasts the waits fails its stage. The SDK waits out a 429
+  `SERVER_BUSY` the same way: a server process at one of its in-flight limits
+  answers it before the call runs. No other refusal, and no call that got no usable
+  answer, is sent again.
 - **A publication that gets no usable answer is settled by reads**, never by sending it
   again: no response, a 5xx, or a 2xx whose body is not the server's JSON. After the
   first `memory.promote` the example reads the definitions list, the source row and
