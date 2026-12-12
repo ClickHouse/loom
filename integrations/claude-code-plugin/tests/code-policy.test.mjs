@@ -313,11 +313,16 @@ test("the tracker answers an issue search once per query with no event, and stan
     const first = await judgeTracker(shellCall(dir, command), search, ample());
     assert.equal(first.action, "deny");
     assert.match(first.text, /^loom-code-shunt: this GitHub search is answered by Loom's tracker record/);
-    assert.deepEqual(first.events, []);
+    assert.deepEqual([first.events, first.scope], [[], { org: "o", namespace: "code-x" }]);
     const again = await judgeTracker(shellCall(dir, command), search, ample());
     assert.deepEqual([again.action, again.events], ["allow", []]);
     assert.equal(seen.filter((s) => s.url === "/v1/tracker.duplicate_check").length, 1);
     assert.equal(log(), "", "an issue search is no code read: nothing is logged");
+  });
+  // A record that gives no verdict lets the search run.
+  await inSession({}, {}, async ({ dir }) => {
+    const v = await judgeTracker(shellCall(dir, command), ghIssueSearchInCommand(command), ample());
+    assert.deepEqual(v, { action: "allow", events: [] });
   });
   for (const env of [{ LOOM_TRACKER_SHUNT: "off" }, { LOOM_MODE: "code" }]) {
     await inSession(TRACKER, env, async ({ dir, seen }) => {

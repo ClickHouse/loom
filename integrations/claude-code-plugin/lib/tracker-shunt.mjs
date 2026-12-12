@@ -57,7 +57,6 @@ export async function judgeTracker(call, search, ctx) {
   const key = `qa:${crypto.createHash("sha1").update(String(search.query)).digest("hex").slice(0, 16)}`;
   const counts = readCapCounts(sessionId);
   if (capBudgetSpent(counts, key, TRACKER_SEARCH_DENIALS_PER_QUERY)) return ALLOW;
-  const scope = { org: repo.org || "", namespace: repo.namespace };
   try {
     // `gh … --repo ClickHouse/ClickHouse` from a loom checkout asks
     // ClickHouse's tracker; the check and the hint name the namespace of the
@@ -94,14 +93,14 @@ export async function judgeTracker(call, search, ctx) {
         action: "deny",
         text: denyGhSearchWithAnswer({ namespace: target.namespace }, answer),
         events: [],
-        scope,
+        scope: { org: repo.org || "", namespace: repo.namespace },
       };
     }
   } catch {
     /* the search runs */
   }
   // A search the record could not answer runs.
-  return { ...ALLOW, scope };
+  return ALLOW;
 }
 
 /** The repository a gh search asks about when it is not the checkout's own:

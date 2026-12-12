@@ -42,8 +42,17 @@ test("Claude Code's Read, Grep and Bash payloads are the policy's calls; any oth
     kind: "shell",
     shell: { command: 'gh issue list --search "merge hangs"', cwd: CWD },
   });
-  for (const other of [{ tool_name: "Edit", tool_input: { file_path: "a" } }, { tool_name: "" }, {}]) {
-    assert.equal(parse(other), null);
+  // Only Claude Code's own field names are read: another client's spelling of a call is no call.
+  const others = [
+    { tool_name: "Edit", tool_input: { file_path: "a" } },
+    { tool_name: "" },
+    {},
+    { toolName: "Read", toolInput: { file_path: "a" } },
+    { tool: "Grep", input: { pattern: "x" } },
+    { sessionId: "s", toolName: "Bash", toolInput: { command: "cat a" } },
+  ];
+  for (const other of others) {
+    assert.equal(parse(other), null, JSON.stringify(other));
   }
 });
 
@@ -121,7 +130,15 @@ test("the entry prints the policy's verdict, and the allow output for a payload 
       const r = await runEntry(copy.entry, ["PreToolUse", name], payload("claude-code", "read", CWD));
       assert.match(r.stdout, /judged claude-code read/, name);
     }
-    for (const input of ["", "not json", "[1,2]", '"text"', JSON.stringify({ tool_name: "Edit" })]) {
+    const unread = [
+      "",
+      "not json",
+      "[1,2]",
+      '"text"',
+      JSON.stringify({ tool_name: "Edit" }),
+      JSON.stringify({ toolName: "Read", toolInput: { file_path: "a" } }),
+    ];
+    for (const input of unread) {
       const r = await runEntry(copy.entry, ["PreToolUse"], input);
       assert.deepEqual([r.status, r.stdout, r.stderr], [0, ALLOW_BY_CLIENT["claude-code"], ""], input);
     }
