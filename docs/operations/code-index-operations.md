@@ -1650,13 +1650,15 @@ Deleting the marks instead would let the module's old edges read as current.
 The TypeScript and Go workers stamp their watermark with the time two seconds before the
 second they read the branch head they build, not with the time they write it. A file the
 fast tier writes while the build runs has a row newer than that stamp, so it reads stale
-against the build. A row older than the stamp holds a change the build contains: the fast
-tier writes a file's row only after it fetched the commit that changed the file. A later
-pass that finds the branch head in the entry's mirror unchanged moves the stamp to its
-own start, and those files read current again; one that cannot read the mirror moves no
-stamp. The Python and C++ workers, and `code_scip_apply` for an uploaded batch, stamp
-the watermark when they write it, so on those tiers a file the fast tier writes
-while a build runs can read current against that build.
+against the build. A row older than the stamp holds a change the build contains when the
+fast tier and the build read one mirror: the fast tier writes a file's row only after it
+fetched the commit that changed the file. A later pass that finds the tier current moves
+the stamp to its own start when every file row newer than the stamp was indexed at the
+commit the tier built, and those files read current again; a newer row of another commit,
+from a fast tier whose mirror is ahead of this one, keeps them stale until the tier builds
+again. The Python and C++ workers, and `code_scip_apply` for an uploaded batch, stamp the
+watermark when they write it, so on those tiers a file the fast tier writes while a build
+runs can read current against that build.
 
 A Go producer that uploads (`run_go_monorepo_delta.sh` in upload mode, under `entry-lock
 --tier go`) sends a batch per module it builds, and each batch moves `scip_commit_go`.

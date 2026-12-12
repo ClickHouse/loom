@@ -99,32 +99,32 @@ _STAMP = "stamp"  # restamp_current passes it through as it is
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("newer_row", "branch", "head", "restamped"),
+    ("newer", "other", "restamped"),
     [
-        (True, "main", "target", True),
-        (False, "main", "target", False),  # nothing reads stale by age: no write
-        (True, "main", "moved", False),  # the branch moved since the pass read it
-        (True, "main", None, False),  # the mirror cannot answer
-        (True, "", "target", False),  # no branch: the target is `git_head`
+        (True, False, True),
+        (False, False, False),  # nothing reads stale by age: no write
+        (True, True, False),  # a newer row holds another commit
     ],
-    ids=["current", "nothing-stale", "moved", "unreadable", "no-branch"],
+    ids=["target-rows", "nothing-stale", "another-commit"],
 )
-async def test_a_current_pass_restamps_only_while_the_mirror_still_names_its_target(
-    tmp_path: Path, newer_row: bool, branch: str, head: str | None, restamped: bool
+async def test_a_current_pass_restamps_only_rows_its_target_holds(
+    newer: bool, other: bool, restamped: bool
 ) -> None:
-    """A row written before the pass's stamp holds a change of a commit the mirror had,
-    so it is in the target only while the mirror's head, read after the stamp, is the
-    target; `git_head` moves after the rows of its commit, so it vouches for none."""
+    """A row written before the pass's stamp and indexed at the target holds what the
+    build compiled. A newer row indexed at another commit, which a fast tier on another
+    host may write from a mirror ahead of this one, keeps the stamp where it is."""
     from server.code.app.index import compiler_tier
 
-    bare, first, target = _mirror(tmp_path)
-    if head == "moved":
-        target = first
-    elif head is None:
-        bare = tmp_path / "missing.git"
+    target = "t" * 40
     repo = _repo(target)
-    repo.paths_written_after.return_value = ["a/x.go"] if newer_row else []
-    cfg = repo_config(org="org", namespace="code-go", git_branch=branch, git_dir=str(bare))
+
+    async def written_after(*a: Any, limit: int, other_than: str = "") -> list[str]:
+        assert a == ("org", "code-go", "scip_commit_go", (".go",)) and limit == 1
+        assert other_than in ("", target)
+        return ["a/x.go"] if newer and (other or not other_than) else []
+
+    repo.paths_written_after.side_effect = written_after
+    cfg = repo_config(org="org", namespace="code-go")
     await compiler_tier.restamp_current(repo, cfg, "go", "scip_commit_go", target, _STAMP)  # type: ignore[arg-type]
     if restamped:
         repo.set_state.assert_awaited_once_with(
@@ -132,9 +132,6 @@ async def test_a_current_pass_restamps_only_while_the_mirror_still_names_its_tar
         )
     else:
         repo.set_state.assert_not_awaited()
-    if branch:
-        args = repo.paths_written_after.await_args
-        assert args.args[:3] == ("org", "code-go", "scip_commit_go") and args.kwargs == {"limit": 1}
 
 
 def test_the_stamp_is_the_margin_before_this_second(monkeypatch: pytest.MonkeyPatch) -> None:

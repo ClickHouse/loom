@@ -619,23 +619,16 @@ async def restamp_current(
 ) -> None:
     """A pass that finds its tier current at `target` moves the watermark's stamp to
     `stamp` (`target_stamp`) when the tier has a file row newer than the watermark's
-    stamp and the entry's mirror, read after `stamp`, still has `target` at its branch
-    head: every row written before `stamp` then holds a change the target contains. So
-    a file the fast tier wrote while the last build ran reads current one pass later.
-    `git_head`, the target when the mirror cannot answer, moves after the rows it
-    covers, so it vouches for none."""
-    from server.code.app.index import gitrepo
-
-    if not cfg.git_branch or not await repo.paths_written_after(
-        cfg.org, cfg.namespace, watermark, SUFFIXES[producer], limit=1
-    ):
+    stamp and every such row was indexed at `target` (`indexed_commit`): it holds the
+    content the build compiled. So a file the fast tier wrote from the target while the
+    last build ran reads current one pass later. A newer row of another commit, from a
+    fast tier on another host whose mirror is ahead of this one, keeps them all stale."""
+    key = (cfg.org, cfg.namespace, watermark, SUFFIXES[producer])
+    if not await repo.paths_written_after(*key, limit=1):
         return
-    try:
-        head = await gitrepo.head_sha(cfg.git_dir, cfg.git_branch)
-    except (gitrepo.GitError, OSError):
+    if await repo.paths_written_after(*key, limit=1, other_than=target):
         return
-    if head == target:
-        await repo.set_state(cfg.org, cfg.namespace, watermark, target, updated_at=stamp)
+    await repo.set_state(cfg.org, cfg.namespace, watermark, target, updated_at=stamp)
 
 
 async def compiler_target(repo: CodeRepo, cfg: RepoConfig) -> str:

@@ -40,13 +40,16 @@ def _ago(minutes: int) -> datetime:
     return datetime.now(UTC).replace(tzinfo=None, microsecond=0) - timedelta(minutes=minutes)
 
 
-def _fast_tier_writes(ch_client: Any, org: str, ns: str, paths: list[str], at: datetime) -> None:
-    """The fast tier's row of each file, written when its bytes changed at `at`. The raw
-    client reads a naive datetime as the host's local time, so it gets `at` marked UTC."""
+def _fast_tier_writes(
+    ch_client: Any, org: str, ns: str, paths: list[str], at: datetime, commit: str = ""
+) -> None:
+    """The fast tier's row of each file, indexed at `commit` and written when its bytes
+    changed at `at`. The raw client reads a naive datetime as the host's local time, so
+    it gets `at` marked UTC."""
     ch_client.insert(
         "loom.code_files",
-        [[org, ns, p, at.replace(tzinfo=UTC)] for p in paths],
-        column_names=["org", "namespace", "path", "created_at"],
+        [[org, ns, p, at.replace(tzinfo=UTC), commit] for p in paths],
+        column_names=["org", "namespace", "path", "created_at", "indexed_commit"],
     )
 
 
@@ -579,10 +582,12 @@ async def _native_build_meets_a_fast_tier_write(
     ns: str,
     worker: Any,
     path: str,
+    written: str,
 ) -> tuple[CodeRepo, Any]:
     """A namespace that runs only `worker`'s tier, built at `1`. The branch moves to `2`,
-    and while the native build of `2` runs, the fast tier writes `path`'s row again (it
-    indexes a later commit). The mirror reports `2` as the branch head to every read."""
+    and while the native build of `2` runs, the fast tier writes `path`'s row again,
+    indexed at `written`. This host's mirror reports `2` as the branch head to every
+    read; a row of a later commit comes from a fast tier whose mirror is ahead."""
     from server.code.app.index import gitrepo
 
     repo = await _repo()
@@ -598,7 +603,7 @@ async def _native_build_meets_a_fast_tier_write(
     def build(out: Path) -> None:
         delta = {"delta_version": 1, "commit": C2, "files": [_go_file(path).model_dump()]}
         out.write_text(json.dumps(delta))
-        _fast_tier_writes(ch_client, org, ns, [path], _ago(5))  # the build took 10 minutes
+        _fast_tier_writes(ch_client, org, ns, [path], _ago(5), written)  # a 10-minute build
 
     if tier == "go":
 
@@ -631,22 +636,23 @@ _RESULTS = {"go": "CodeScipGoDeltaResult", "typescript": "CodeScipTsDeltaResult"
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("written", [C2, C3], ids=["target", "later"])
 @pytest.mark.parametrize("tier", ["go", "typescript"])
 async def test_a_file_the_fast_tier_writes_while_a_native_build_runs_reads_stale_against_it(
-    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tier: str
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tier: str, written: str
 ) -> None:
-    """The build's edges for the file are those of `2`; the row may hold a later commit's
-    bytes, so the file reads stale until a pass whose branch head, read after its own
-    stamp, is still `2`: every row written before that stamp holds a change `2` contains."""
+    """The build's edges for the file are those of `2`, and the row may hold a later
+    commit's bytes, so the file reads stale. A pass that finds the tier current at `2`
+    makes it current only if the row was indexed at `2`."""
     from server.code.workers import scip_ts_delta as ts_worker
 
     worker = go_worker if tier == "go" else ts_worker
     path = GO_A if tier == "go" else TS
     org, ns = unique_org(f"scip-{tier}-native"), f"code-{tier}-native"
     repo, cfg = await _native_build_meets_a_fast_tier_write(
-        ch_client, monkeypatch, tmp_path, org, ns, worker, path
+        ch_client, monkeypatch, tmp_path, org, ns, worker, path, written
     )
     assert await repo.scip_stale_paths(org, ns, [path]) == {path}
     # the next pass finds the tier current at `2`, and stamps it with its own start
     await worker._run_repo(repo, cfg, getattr(worker, _RESULTS[tier])())
-    assert await repo.scip_stale_paths(org, ns, [path]) == set()
+    assert await repo.scip_stale_paths(org, ns, [path]) == (set() if written == C2 else {path})

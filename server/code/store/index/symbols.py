@@ -610,13 +610,13 @@ class SymbolsMixin(CodeRepoBase):
 
     async def scip_stale_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
         """Paths a compiler-tier edge may not be read from as current: the fast tier
-        wrote the file's row after the tier that owns the file last ran (its watermark,
-        `path_watermark_key`; an unset or cleared one is no run), deleted the file, or
-        holds no row for it, or a compiler tier marked it (a `SCIP_STALE_PREFIX` row, under
-        any tier): its last delta for the file skipped its document, or the Go watermark
-        moved past a change to the file without applying it.
+        wrote the file's row after the time the watermark of the tier that owns the file
+        holds to (`path_watermark_key`; an unset or cleared one is no run), deleted the
+        file, or holds no row for it, or a compiler tier marked it (a `SCIP_STALE_PREFIX`
+        row, under any tier): its last delta for the file skipped its document, or the Go
+        watermark moved past a change to the file without applying it.
         The fast tier writes a file row when the file's bytes change, so a row newer than
-        the watermark is content the compiler tier has not seen; a deleted or unknown file
+        that time is content the compiler tier's build may not have seen; a deleted or unknown file
         is a tree the compiler tier's rows no longer describe; a marked file holds the rows
         of its earlier state, until this build applies the file again or builds its Go
         module from the base it was marked at (`_marks_in_force`).
@@ -669,6 +669,7 @@ class SymbolsMixin(CodeRepoBase):
         limit: int,
         after: str = "",
         since: datetime | None = None,
+        other_than: str = "",
     ) -> list[str]:
         """The live paths ending in one of `suffixes` in any case (`owns_path`'s test)
         whose `code_files` row is newer than the time `watermark_key` holds to (its
@@ -677,7 +678,7 @@ class SymbolsMixin(CodeRepoBase):
         tier writes the row when the file changes, and when it indexes the file again (a
         heal). At most `limit`, in path order from past `after`: the last path of a full
         page is the next page's `after`. With `since`, only the rows written at or after
-        it."""
+        it; with `other_than`, only the rows indexed at another commit (`indexed_commit`)."""
         rows = await self._ch.query_all(
             f"""
             SELECT path
@@ -693,6 +694,7 @@ class SymbolsMixin(CodeRepoBase):
                   WHERE org = {{org:String}} AND namespace = {{ns:String}}
                     AND state_key = {{key:String}} AND state_value != '')
               {"AND created_at >= {since:DateTime}" if since is not None else ""}
+              {"AND indexed_commit != {other_than:String}" if other_than else ""}
             ORDER BY path
             LIMIT {{limit:UInt32}}
             """,
@@ -704,6 +706,7 @@ class SymbolsMixin(CodeRepoBase):
                 "after": after,
                 "limit": limit,
                 **({"since": since} if since is not None else {}),
+                **({"other_than": other_than} if other_than else {}),
             },
         )
         return [str(r["path"]) for r in rows]
