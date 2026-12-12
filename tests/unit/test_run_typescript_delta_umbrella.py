@@ -847,13 +847,77 @@ def test_an_alias_change_in_a_config_the_root_tsconfig_extends_converts_the_whol
     assert convert_args[convert_args.index("--base") + 1] == base
 
 
+def test_deleting_a_config_the_root_tsconfig_still_extends_converts_the_whole_index(
+    tmp_path: Path,
+) -> None:
+    """The window deletes `config/base.json`, which held the alias, and leaves the
+    `extends` entry that names it: the pass runs the indexer, which cannot load the
+    tsconfig and fails the pass, instead of taking the no-change exit that moves the
+    watermark. The fake indexer here does not read the config."""
+    repo = _root_repo(tmp_path)
+    for rel, text in {
+        "src/lib/one.ts": "export function f() {}\n",
+        "src/a.ts": 'import { f } from "@lib";\nf();\n',
+        "tsconfig.json": json.dumps({"extends": "./config/base.json", "include": ["src"]}),
+        "config/base.json": json.dumps(
+            {"compilerOptions": {"baseUrl": "..", "paths": {"@lib": ["src/lib/one.ts"]}}}
+        ),
+    }.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text)
+    base = _commit(repo, "alias in a base config")
+    (repo / "config/base.json").unlink()
+    head = _commit(repo, "drop the base config")
+    log = _run(tmp_path, repo, base, head)
+    assert len(_runs(log)) == 1 and _project_args(_runs(log)[0]) == []
+    assert (tmp_path / "delta.json").is_file()
+    assert "--changed-files" not in _convert_args(log)
+
+
+def test_a_jsconfig_change_of_a_member_named_by_it_reindexes_that_member(
+    tmp_path: Path,
+) -> None:
+    """An umbrella member named by its jsconfig.json, which scip-typescript reads as that
+    project's config: a `paths` alias moved there selects the member and converts its
+    whole index, though no TypeScript file changed."""
+    repo = _repo(tmp_path)
+    (repo / "tsconfig.json").write_text(
+        json.dumps(
+            {
+                "files": [],
+                "references": [{"path": "packages/web/jsconfig.json"}, {"path": "packages/lib"}],
+            }
+        )
+    )
+    alias = {"compilerOptions": {"baseUrl": ".", "paths": {"@x": ["src/one.js"]}}}
+    for rel, text in {
+        "packages/web/jsconfig.json": json.dumps({**alias, "include": ["src"]}),
+        "packages/web/src/one.js": "export function f() {}\n",
+        "packages/web/src/two.js": "export function f() {}\n",
+        "packages/web/src/a.js": 'import { f } from "@x";\nf();\n',
+    }.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text)
+    base = _commit(repo, "web alias to one")
+    alias["compilerOptions"]["paths"] = {"@x": ["src/two.js"]}
+    (repo / "packages/web/jsconfig.json").write_text(json.dumps({**alias, "include": ["src"]}))
+    head = _commit(repo, "web alias to two")
+    log = _run(tmp_path, repo, base, head)
+    assert _targets(_runs(log)) == ["packages/web/jsconfig.json"]
+    assert (tmp_path / "delta.json").is_file()
+    assert "--changed-files" not in _convert_args(log)
+
+
+@pytest.mark.parametrize("change", ["edit", "delete"])
 @pytest.mark.parametrize("layout", ["umbrella", "workspace"])
 def test_a_change_to_a_config_a_member_extends_converts_every_member(
-    tmp_path: Path, layout: str
+    tmp_path: Path, layout: str, change: str
 ) -> None:
     """A member's tsconfig extends `config/base.json`, under an umbrella root or in a
     pnpm workspace with no root tsconfig. Moving a resolution option there changes only
-    that file: every member's index is converted whole, as for a shared root config."""
+    that file: every member's index is converted whole, as for a shared root config.
+    Deleting it runs every member too, where the real indexer fails the member that
+    still extends it."""
     repo = _repo(tmp_path)
     if layout == "workspace":
         (repo / "tsconfig.json").unlink()
@@ -864,7 +928,12 @@ def test_a_change_to_a_config_a_member_extends_converts_every_member(
     (repo / "config").mkdir()
     (repo / "config/base.json").write_text('{"compilerOptions": {"moduleResolution": "node"}}')
     base = _commit(repo, "base config")
-    (repo / "config/base.json").write_text('{"compilerOptions": {"moduleResolution": "bundler"}}')
+    if change == "delete":
+        (repo / "config/base.json").unlink()
+    else:
+        (repo / "config/base.json").write_text(
+            '{"compilerOptions": {"moduleResolution": "bundler"}}'
+        )
     head = _commit(repo, "resolve as a bundler")
     log = _run(tmp_path, repo, base, head)
     runs = _runs(log)

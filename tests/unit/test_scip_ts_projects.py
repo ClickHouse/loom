@@ -542,6 +542,39 @@ def test_the_configs_a_tracked_tsconfig_extends_skip_one_whose_extends_is_no_nam
     assert _MOD.extended_configs(tmp_path) == {"config/a.json", "config/b.json", "c.json"}
 
 
+def test_a_jsconfig_and_the_configs_it_extends_count_as_configs(tmp_path: Path) -> None:
+    """scip-typescript reads a project named by its jsconfig.json, and TypeScript resolves
+    its imports through it as through a tsconfig."""
+    _write(tmp_path, "web/jsconfig.json", json.dumps({"extends": "../config/js.json"}))
+    _write(tmp_path, "config/js.json", "{}")
+    subprocess.run(["git", "-C", str(tmp_path), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "-A"], check=True)
+    assert _MOD.is_project_config_change("web/jsconfig.json")
+    assert _MOD.is_project_config_change("web/jsconfig.app.json")
+    assert not _MOD.is_project_config_change("web/config.json")
+    assert _MOD.extended_configs(tmp_path) == {"config/js.json"}
+
+
+@pytest.mark.parametrize("spec", ["./config/base.json", "./config/base"])
+def test_a_config_a_tsconfig_still_extends_after_it_was_deleted_counts(
+    tmp_path: Path, spec: str
+) -> None:
+    """The window deletes the base config and leaves the extends entry that names it: the
+    paths the entry could name count, so the deletion changes a config."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"extends": spec}))
+    subprocess.run(["git", "-C", str(tmp_path), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "-A"], check=True)
+    assert "config/base.json" in _MOD.extended_configs(tmp_path)
+    deleted = tmp_path / "deleted.txt"
+    deleted.write_bytes(b"config/base.json\0")
+    out = subprocess.run(
+        [sys.executable, str(_SCRIPT), "has-config", "--checkout", str(tmp_path)]
+        + ["--deleted-file-list", str(deleted)],
+        capture_output=True,
+    )
+    assert out.returncode == 0, out.stderr
+
+
 def test_a_config_check_that_cannot_list_the_tsconfigs_exits_2_not_1(tmp_path: Path) -> None:
     """1 answers "no config changed", so a check that cannot answer says otherwise."""
     changed = tmp_path / "changed.txt"

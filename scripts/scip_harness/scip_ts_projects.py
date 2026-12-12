@@ -265,18 +265,23 @@ def _walk_references(checkout: Path, root: str, seen: set[str]) -> Iterator[tupl
         yield root, bool(references)
 
 
+def _extends_candidates(config: Path, spec: str) -> list[Path]:
+    """The files an `extends` entry can name, in the order TypeScript tries them: a
+    relative path, or a config under node_modules by its path."""
+    if spec.startswith(".") or os.path.isabs(spec):
+        path = Path(os.path.normpath(os.path.join(config.parent, spec)))
+        return [path, path.with_name(path.name + ".json")]
+    candidates = []
+    for parent in (config.parent, *config.parent.parents):
+        base = parent / "node_modules" / spec
+        candidates += [base, base.with_name(base.name + ".json"), base / "tsconfig.json"]
+    return candidates
+
+
 def _extended_config(config: Path, spec: str) -> Path | None:
     """The file an `extends` entry names, found as TypeScript finds a relative
     path or a config under node_modules by its path; None otherwise."""
-    if spec.startswith(".") or os.path.isabs(spec):
-        path = Path(os.path.normpath(os.path.join(config.parent, spec)))
-        candidates = [path, path.with_name(path.name + ".json")]
-    else:
-        candidates = []
-        for parent in (config.parent, *config.parent.parents):
-            base = parent / "node_modules" / spec
-            candidates += [base, base.with_name(base.name + ".json"), base / "tsconfig.json"]
-    return next((path for path in candidates if path.is_file()), None)
+    return next((path for path in _extends_candidates(config, spec) if path.is_file()), None)
 
 
 def _files_stay_in(config: Path, directory: Path, seen: set[Path] | None = None) -> bool:
@@ -506,21 +511,23 @@ def is_shared_change(relpath: str) -> bool:
 
 
 def is_project_config_change(relpath: str) -> bool:
-    """A package manifest, lockfile, or tsconfig that can change resolution."""
+    """A package manifest, lockfile, tsconfig or jsconfig that can change resolution."""
     name = Path(posix_path(relpath)).name
     if name in LOCKFILE_NAMES or name in ROOT_SHARED_NAMES:
         return True
-    return name.startswith("tsconfig") and name.endswith(".json")
+    return name.startswith(("tsconfig", "jsconfig")) and name.endswith(".json")
 
 
 def extended_configs(checkout: Path) -> set[str]:
-    """The checkout-relative paths of the configs a tracked `tsconfig*.json` extends, at
-    any depth: a `paths` alias in one moves an import as one in a tsconfig does, whatever
-    the file is named. A config outside the checkout, or one that cannot be found or
-    read, adds nothing."""
+    """The checkout-relative paths of the configs a tracked `tsconfig*.json` or
+    `jsconfig*.json` extends, at any depth: a `paths` alias in one moves an import as one
+    in a tsconfig does, whatever the file is named. A config outside the checkout, or one
+    that cannot be read, adds nothing. One the checkout no longer holds adds each path the
+    entry could name, so a window that deletes it changes a config."""
     root = checkout.resolve()
     listed = subprocess.run(
-        ["git", "-C", str(checkout), "ls-files", "-z", "--", ":(glob)**/tsconfig*.json"],
+        ["git", "-C", str(checkout), "ls-files", "-z", "--"]
+        + [":(glob)**/tsconfig*.json", ":(glob)**/jsconfig*.json"],
         check=True,
         capture_output=True,
     ).stdout
@@ -539,12 +546,15 @@ def extended_configs(checkout: Path) -> set[str]:
         extends = data.get("extends") or []
         specs = [extends] if isinstance(extends, str) else extends
         for spec in specs if isinstance(specs, list) else []:
-            base = _extended_config(config, spec) if isinstance(spec, str) else None
-            if base is None:
+            if not isinstance(spec, str):
                 continue
-            if base.resolve().is_relative_to(root):
-                found.add(base.resolve().relative_to(root).as_posix())
-            todo.append(base)
+            candidates = _extends_candidates(config, spec)
+            base = next((path for path in candidates if path.is_file()), None)
+            for path in candidates if base is None else [base]:
+                if path.resolve().is_relative_to(root):
+                    found.add(path.resolve().relative_to(root).as_posix())
+            if base is not None:
+                todo.append(base)
     return found
 
 
@@ -557,7 +567,8 @@ def select_projects_for_delta(
     projects: list[str], changed_paths: list[str], extended: frozenset[str] = frozenset()
 ) -> list[str]:
     """Projects to index for this window. Shared config/lockfile changes, and changes
-    to a config a tsconfig extends (`extended`), keep the full set. A TypeScript path
+    to a config a tsconfig or jsconfig extends or extended before it was deleted
+    (`extended`), keep the full set. A TypeScript path
     that no named project owns keeps the full set when the window also selects a
     project or changes a manifest or lockfile, and selects none when the window holds
     nothing else: the merge would drop it from every member's index.
@@ -636,8 +647,8 @@ def main(argv: list[str] | None = None) -> int:
 
     config = sub.add_parser(
         "has-config",
-        help="exit 0 if the window contains a package manifest, lockfile, or tsconfig, "
-        "or a config a tsconfig extends",
+        help="exit 0 if the window contains a package manifest, lockfile, tsconfig or "
+        "jsconfig, or a config one of them extends",
     )
     config.add_argument("--checkout", type=Path)
     config.add_argument("--changed-file-list", type=Path)

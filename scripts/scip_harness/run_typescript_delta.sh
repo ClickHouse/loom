@@ -10,15 +10,16 @@
 #   DELTA_OUT     DELTA_OUT=/path/delta.json run_typescript_delta.sh <checkout> <base|--full> <head>
 #                 the in-server worker's mode: index, convert, write the JSON
 #                 delta; no upload, no watermark read. Exits 0 with no file
-#                 when no TypeScript file changed and no manifest, lockfile or
-#                 tsconfig asked for a reindex.
+#                 when no TypeScript file changed and no manifest, lockfile,
+#                 tsconfig or jsconfig asked for a reindex.
 #
 # scip-typescript has no per-file mode, so a named or discovered project is
 # indexed as a whole. A delta still bounds the converted output with
 # --changed-files, and only the projects that contain those files are indexed
 # unless a shared config or lockfile changed. A window that changes a manifest,
-# lockfile or tsconfig of one project, or of a selected member, converts the
-# whole index instead.
+# lockfile, tsconfig or jsconfig of one project, or of a selected member, or a
+# config one of them extends, converts the whole index instead; one that deletes a
+# config a tsconfig still extends runs the indexer, which cannot load that tsconfig.
 #
 # Env: LOOM_API_KEY (writer; upload mode), SCIP_TYPESCRIPT (bin; `npm i -g
 #      @sourcegraph/scip-typescript@0.4.0`, node 22 or 24), PYTHON (venv python),
@@ -416,8 +417,8 @@ if [[ "$BASE" != "--full" ]]; then
   if [[ ${#PROJECTS[@]} -eq 0 ]]; then
     # No member list (one project, or a pnpm or yarn workspace root): a tsconfig `paths`
     # alias, a manifest's `exports` or a lockfile can retarget an import of an unchanged
-    # file, so a window that changes one, or a config a tsconfig extends, converts the
-    # whole index.
+    # file, so a window that changes one, or a config a tsconfig or jsconfig extends,
+    # converts the whole index (deleting a config one still extends fails the indexer).
     if has_config; then
       CONFIG_ONLY_REBUILD=1
     fi
@@ -431,8 +432,8 @@ if [[ "$BASE" != "--full" ]]; then
       # package.json or TypeScript file). Do not keep the full member set.
       PROJECTS=()
     fi
-    # A package manifest, lockfile, or tsconfig in a selected member (or a
-    # shared root config, or a config a tsconfig extends) can change resolution.
+    # A package manifest, lockfile, tsconfig or jsconfig in a selected member (or a
+    # shared root config, or a config one of them extends) can change resolution.
     # Convert the full selected indexes; keep TypeScript deletions so removed files
     # still drop out of the compiler rows. An unowned config does not rebuild anyone.
     if [[ ${#PROJECTS[@]} -gt 0 ]] && has_config; then
