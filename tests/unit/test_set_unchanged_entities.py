@@ -1,6 +1,6 @@
 """A `memory.set` that keeps its key's text and sends no `entities` takes the head's
-entities, so the entity extractor does not send the same text to its model again. One that
-changes the text, sends `entities` or makes a row 'high' that was not stores what it did
+entities, so the entity extractor does not send the same text to its model again. A 'high'
+write takes them too. One that changes the text or sends `entities` stores what it did
 before, and the parse-failure mark is not carried. CH-free: the version row is built by
 memory.set's phase 6."""
 
@@ -75,16 +75,10 @@ def test_a_set_that_sends_entities_stores_its_own() -> None:
     assert row["entities"] == ["service-1"]
 
 
-def test_a_set_that_makes_the_row_high_takes_none() -> None:
-    """The extractor may have tagged a row that was not 'high', and a 'high' row keeps only
-    the entities its writer declares: a name the model read is not carried."""
-    row = _set_row(_head(["alice", "staging cluster"]), TEXT, sensitivity="high")
-    assert row["entities"] == []
-
-
-def test_a_high_set_of_a_high_heads_text_takes_its_entities() -> None:
-    """The extractor never tags a 'high' row: its entities are its writer's."""
-    head = _head(["alice", "staging cluster"], sensitivity="high")
+@pytest.mark.parametrize("was", ["", "high"])
+def test_a_high_set_of_the_heads_text_takes_its_entities(was: str) -> None:
+    """As `memory.update` and the sensitivity sweep keep them on a row they make 'high'."""
+    head = _head(["alice", "staging cluster"], sensitivity=was)
     row = _set_row(head, TEXT, sensitivity="high", tags=["reviewed"])
     assert row["entities"] == ["alice", "staging cluster"]
 

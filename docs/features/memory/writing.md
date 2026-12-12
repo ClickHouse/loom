@@ -444,8 +444,8 @@ recorded by then) from the version history, with what the answer covers
 - `entities` are stored lowercased, so `entity_filter`, the entity graph and
   `memory.timeline` find the row at once. Without them the `entity_extractor` worker
   fills them later. A `memory.set` that sends none and repeats the value the row holds
-  keeps the row's entities, so the worker reads only changed text; the cases that keep
-  none are in [entities on a revision](../entity-graph.md#entities-on-a-revision).
+  keeps the row's entities, so the worker reads only changed text; the one case that
+  keeps none is in [entities on a revision](../entity-graph.md#entities-on-a-revision).
 - `files` names up to 32 repository files the fact is about; `memory.for_file` serves it
   before an edit. Unset, files are detected from the value. The coding plugins' file block
   asks the session's namespace for rows that carry one of the checkout's `repo:<id>` tags

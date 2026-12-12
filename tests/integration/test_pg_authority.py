@@ -4459,13 +4459,13 @@ async def test_the_entity_pass_follows_the_text_it_read(
 @pytest.mark.parametrize(
     ("tagged", "kept"), [(["vault"], ["vault"]), ([PARSE_FAILED_SENTINEL], [])]
 )
-async def test_a_set_of_the_same_text_keeps_the_heads_entities(
+async def test_a_set_of_the_same_text_carries_the_heads_entities_but_not_a_parse_failure(
     call: Any, pg_conn: Any, org: str, tagged: list[str], kept: list[str]
 ) -> None:
     """A set that repeats the head's text with no entities takes the head's, read from the
-    authority's head, so the entity pass does not send the same text to its model again. The
-    parse-failure mark is left for the entity pass to try again, and a set of other text
-    takes none."""
+    authority's head, so the entity pass does not send the same text to its model again. It
+    does not carry the parse-failure mark, which leaves the row to the entity pass to try
+    again, and a set of other text takes none."""
     from server.core import pg
     from server.core.ch import get_client
     from server.memory.store import entities
@@ -4498,8 +4498,8 @@ async def test_a_set_of_the_same_text_keeps_the_heads_entities(
 async def test_a_high_set_of_a_high_rows_text_keeps_its_entities(
     call: Any, pg_conn: Any, org: str
 ) -> None:
-    """A 'high' row's entities are its writer's, as the entity pass never tags one: a 'high'
-    set of its text that sends none keeps them, read from the authority's head."""
+    """A 'high' set of a 'high' row's text that sends no entities keeps them, read from the
+    authority's head."""
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     high = {"sensitivity": "high"}
     first = await call("memory.set", _set(ns, "k", "the vault code", entities=["Vault"], **high))

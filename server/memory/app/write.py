@@ -528,16 +528,11 @@ async def _set_check_if_match(w: _SetWrite) -> None:
 
 def _head_entities(w: _SetWrite) -> list[str]:
     """The entities a write that sends none takes from the head it replaces when it keeps
-    the head's text, so the entity worker does not tag the same text again. Two cases take
-    none. A write that makes a row 'high' that was not: the worker may have tagged it, and a
-    'high' row keeps only the names its writer declared. The parse-failure mark: it is about
-    the model's replies, not the text, and an empty list lets the worker try again."""
+    the head's text, as a revision that keeps its value does, so the entity worker does not
+    tag the same text again. The parse-failure mark is not taken: it is about the model's
+    replies, not the text, and an empty list lets the worker try again."""
     existing = w.existing
-    if (
-        existing is None
-        or existing.content_sha256 != w.new_sha
-        or (w.effective_sensitivity == "high" and existing.sensitivity != "high")
-    ):
+    if existing is None or existing.content_sha256 != w.new_sha:
         return []
     return [e for e in existing.entities if e != PARSE_FAILED_SENTINEL]
 

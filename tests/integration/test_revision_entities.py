@@ -490,8 +490,8 @@ async def test_a_set_of_the_same_value_leaves_a_parse_failure_to_the_worker(ch, 
 
 
 async def test_a_high_set_of_a_high_rows_value_keeps_its_entities_and_pairs(ch, org) -> None:
-    """A 'high' row's entities are its writer's: a 'high' set of its value that sends none
-    keeps them, and the drop it owes keeps their pair."""
+    """A 'high' set of a 'high' row's value that sends no entities keeps them, and the drop
+    it owes keeps their pair."""
     text = "Orion ships with Vega"
     memory_id = await _written(ch, org, text, ["Orion", "Vega"], sensitivity="high")
     first = await _head(ch, org, memory_id)
@@ -505,15 +505,23 @@ async def test_a_high_set_of_a_high_rows_value_keeps_its_entities_and_pairs(ch, 
     assert await _open_edge_pairs(ch, org) == _pairs("orion", "vega")
 
 
-async def test_a_set_that_makes_a_row_high_keeps_none_of_its_entities(ch, org) -> None:
-    """The worker may have tagged a row that was not 'high', and a 'high' row keeps only
-    what its writer declares."""
-    memory_id = await _written(ch, org, "Orion ships with Vega", [])
+async def test_a_set_that_makes_a_row_high_keeps_its_entities_and_drops_the_mined_pairs(
+    ch, org
+) -> None:
+    """As `memory.update` and the sensitivity sweep do: the row keeps the worker's tags,
+    and the drop it owes ends the pairs mined from its text and keeps the tags' pair."""
+    text = "Orion ships with Vega and Lyra"
+    memory_id = await _written(ch, org, text, [])
     await _tagged(ch, org, memory_id, ["orion", "vega"])
+    first = await _head(ch, org, memory_id)
+    assert ("lyra", "orion") in await _links(ch, org, memory_id, first["sha"])
 
-    await _written(ch, org, "Orion ships with Vega", [], sensitivity="high")
+    await _written(ch, org, text, [], sensitivity="high")
 
-    assert (await _head(ch, org, memory_id))["entities"] == []
+    head = await _head(ch, org, memory_id)
+    assert head["sha"] == first["sha"] and head["entities"] == ["orion", "vega"]
+    assert await _links(ch, org, memory_id, head["sha"]) == _pairs("orion", "vega")
+    assert await _open_edge_pairs(ch, org) == _pairs("orion", "vega")
 
 
 async def test_a_set_of_the_same_value_keeps_the_entities_it_sends(ch, org) -> None:
