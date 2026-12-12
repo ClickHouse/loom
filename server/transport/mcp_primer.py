@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import logging
 import re
-import time
 import uuid
 from typing import Any
 
@@ -163,10 +162,10 @@ async def _render_primer_and_emit(
     request_id = str(uuid.uuid4())
     begin_call()  # a batch's earlier entry leaves nothing on this row
     bind_request(op_name, request_id)
-    started = request_work.request_began(time.perf_counter())
+    started = request_work.request_began()
     defaults = await _caller_defaults(auth, client_name)
     primer = await _loom_primer_text(auth, toolset=toolset, schema_profile=schema_profile)
-    latency_ms = int((time.perf_counter() - started) * 1000)
+    latency_ms = request_work.ms_since(started)
     try:
         _emit_mcp_event(
             op_name=op_name,

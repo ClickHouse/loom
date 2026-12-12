@@ -292,15 +292,19 @@ Each request row also carries its service-level columns:
   read-only, else `read`.
 - `status_class`: `ok`; `client` for a 4xx refusal or a retried idempotency key still
   running; `server` otherwise.
-- `budget_ms`: the latency budget the request was held to. A budget of 0 (an override that
-  forces violations) makes every successful request slow.
+- `budget_ms`: the latency budget the request was held to, its gates' own waits added (see
+  below). A budget of 0 (an override that forces violations) makes every successful request
+  slow.
 
 A request's `latency_ms`, which its budget and its `budget.violated` row are judged on, runs
 from the outermost ASGI layer, where the server first holds the request, to the handler's
-return: middleware, the body read, the gates and the handler all count. In an MCP batch the
-first entry carries the time before the batch, and a later entry's time starts when the
-batch reaches it. A refusal before the handler is recorded at 0 ms. The wait before the
-outermost layer, while the event loop is busy, is `loom.event_loop.lag_ms`.
+return: middleware, the body read, the gates and the handler all count. The gates' waits
+that the op's usual call does not make, the restricted-access audit row and the history
+policy's reads, are added to its `budget_ms` as well, so they do not count against the op.
+In an MCP batch the first entry that runs carries the time before the batch, and a later
+entry's time starts when the batch reaches it. A refusal before the handler is recorded at
+0 ms. The wait before the outermost layer, while the event loop is busy, is
+`loom.event_loop.lag_ms`.
 
 A call that names no org or namespace is recorded under the ones the gate admitted it
 against (a code op's default is the deployment's code namespace), so the row is that

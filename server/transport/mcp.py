@@ -454,6 +454,7 @@ async def _dispatch_batch(
     from server.transport.mcp_ledger import one_refusal_row_each
 
     responses: list[dict[str, Any]] = []
+    dispatched = False
     with one_refusal_row_each():
         for i, req in enumerate(payload):
             private = private_op_name(req) if len(payload) > 1 and isinstance(req, dict) else None
@@ -464,10 +465,11 @@ async def _dispatch_batch(
                     req_id = _TRANSPORT_ERROR_ID if invalid_private_request_id(req) else req["id"]
                     responses.append(_err(req_id, INVALID_REQUEST, _SEND_ALONE))
                 continue
-            if i:
-                # The first entry carries the wait before the batch; a later one is timed
-                # from when the batch reaches it.
+            if dispatched:
+                # The first entry that runs carries the time before the batch; a later one
+                # is timed from when the batch reaches it.
                 request_work.restart_request_clock()
+            dispatched = True
             request_work.begin()
             method = str(req.get("method", "") or "") if isinstance(req, dict) else ""
             with request_tail.publication_group() as publication:

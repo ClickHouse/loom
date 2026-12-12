@@ -116,9 +116,9 @@ def bind_request(op_name: str, request_id: str) -> None:
 
 def sli_columns(op_name: str, transport: str) -> dict[str, Any]:
     """The ledger row's SLI columns for a call of `op_name` (`emit_agent_event`
-    keywords): its transport, its SLO class and the budget it is held to."""
+    keywords): its transport, its SLO class and the budget it is judged by."""
     from server.observability import sli
-    from server.observability.budgets import effective_budget_ms
+    from server.observability.budgets import judged_budget_ms
     from server.operations.base import Role
     from server.operations.registry import OPERATIONS_BY_NAME
 
@@ -132,7 +132,7 @@ def sli_columns(op_name: str, transport: str) -> dict[str, Any]:
             writes=not op.read_only,
             admin=op.required_role >= Role.ADMIN,
         ),
-        "budget_ms": effective_budget_ms(op.name, op.budget_p99_ms),
+        "budget_ms": judged_budget_ms(op.name, op.budget_p99_ms),
     }
 
 

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 import uuid
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
@@ -513,7 +512,7 @@ async def _call_tool(
             **sli_columns(op.name, "mcp"),
         ):
             # Timed from the request's start, so the gates before the handler count.
-            began = request_work.request_began(time.perf_counter())
+            began = request_work.request_began()
             try:
                 with (
                     _handler_starts(op, input_obj),
@@ -534,9 +533,9 @@ async def _call_tool(
                     mcp_session_id,
                     rl_ns=rl_ns,
                     rl_org=rl_org,
-                    elapsed_ms=int((time.perf_counter() - began) * 1000),
+                    elapsed_ms=request_work.ms_since(began),
                 )
-            elapsed_ms = int((time.perf_counter() - began) * 1000)
+            elapsed_ms = request_work.ms_since(began)
             mentor_hint = _emit_success(
                 op, arguments, elapsed_ms, request_id, result, mcp_session_id, namer
             )
@@ -974,7 +973,6 @@ async def _idempotency_gate(
     rows. The validated input is hashed as HTTP hashes it; a run the session
     stamped is not part of what the caller asked."""
     req_id, op, arguments, request_id = call.req_id, call.op, call.arguments, call.request_id
-    began = request_work.request_began(time.perf_counter())
     replay = await gates.idempotency_check(
         op,
         call.auth,
@@ -1016,7 +1014,7 @@ async def _idempotency_gate(
             op.output_model, replay.hit.body, lean_result(replay.hit.body, arguments)
         )
         # Timed from the request's start, as a handler's run is.
-        elapsed_ms = int((time.perf_counter() - began) * 1000)
+        elapsed_ms = request_work.ms_since(request_work.request_began())
         request_work.mark_replayed()  # no handler ran: the usage meter bills it once
         ratelimit.keep_charge()  # a stored answer replayed spends the early charge
         _emit_mcp_event(

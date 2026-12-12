@@ -60,6 +60,7 @@ detail, an `isError` tool result); the decisions in between are made here, once:
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -75,7 +76,7 @@ from server.code.app.common import (
     plane_namespace_for,
     plane_org_for,
 )
-from server.core import fail_open
+from server.core import fail_open, request_work
 from server.core.errors import IdentityIncompleteError
 from server.core.logging_config import log_value
 from server.core.naming import RESERVED_REFUSED, is_reserved_name, present
@@ -505,19 +506,22 @@ def _note_admitted(target: Target) -> None:
 
 
 async def admitted(op: Operation, auth: AuthInfo | None, target: Target, *, transport: str) -> None:
-    """What an admitted call leaves, once `authorize` and the namespace rate tier pass:
-    one `namespace.restricted_access` audit row when the target is restricted, then the
+    """What an admitted call leaves, once `authorize` and the namespace rate tier pass: one
+    `namespace.restricted_access` audit row when the target is restricted, then the
     first-write registration of the namespace the request names (best-effort, so an
     unauthorized or rate-limited write registers nothing; it reads `register_namespace`,
-    which is set even for an op that skips the namespace check). Nothing with auth off."""
+    which is set even for an op that skips the namespace check). Nothing with auth off. The
+    audit row's wait is one the op's usual call does not make (`note_gate_wait`)."""
     if auth is None:
         return
     from server.identity.app.namespace_autoregister import maybe_autoregister
     from server.identity.app.restricted_access import note_restricted_access
 
+    began = time.perf_counter()
     await note_restricted_access(
         auth, op=op.name, org=target.org, namespace=target.namespace, transport=transport
     )
+    request_work.note_gate_wait(began)
     await maybe_autoregister(op, org=target.org, namespace=target.register_namespace, auth=auth)
 
 
@@ -528,7 +532,8 @@ async def policy(
     on the identity the handler reads: the authorized org, the namespace the
     request names, and the validated input's agent / user / session. Raises
     PolicyForbiddenError when an enforcing rule denies; a no-op with
-    `LOOM_POLICY_MODE=off` or no rule."""
+    `LOOM_POLICY_MODE=off` or no rule. Its reads are a wait the op's usual call does not
+    make (`note_gate_wait`)."""
     from server.identity.app.policy_gate import gate
 
     identity = {
@@ -536,7 +541,9 @@ async def policy(
         "namespace": target.register_namespace or "-",
         **{k: str(getattr(input_obj, k, None) or "-") for k in ("agent", "user_id", "session_id")},
     }
+    began = time.perf_counter()
     await gate(op, identity, raw_args, request_id=request_id)
+    request_work.note_gate_wait(began)
 
 
 def read_scope(op: Operation, auth: AuthInfo | None, input_obj: Any) -> Any:

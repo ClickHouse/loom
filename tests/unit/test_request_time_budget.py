@@ -13,15 +13,17 @@ import pytest
 import server.transport._common as common
 import server.transport.mcp_outcome as mcp_outcome
 from server.core import request_work
-from server.observability import loop_lag, metrics_gauges
+from server.observability import budgets, ledger, loop_lag, metrics_gauges
 from server.settings.catalog import OP_BUDGETS_P99_MS
+from server.transport import gates, mcp_call
 from server.transport import http as http_mod
 from server.transport import mcp as mcp_mod
-from server.transport import mcp_call
 from server.transport.request_scope import HTTPApplication
 from tests.unit.mcp_probe import FLAT_PATH, FLAT_TOOL, serve_probe
 
 _DELAY_S = 0.06
+# The probe serves with `gates.admitted` stubbed; the gate-wait tests put it back.
+_ADMITTED = gates.admitted
 
 
 class _Delay:
@@ -96,6 +98,77 @@ async def test_a_wait_before_an_mcp_call_counts_in_its_budget(rows: dict[str, An
     assert rows["violations"] == [latency]
 
 
+def test_a_restricted_access_audit_wait_does_not_count_against_the_op(
+    rows: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The audit row of a restricted namespace is a wait the op's usual call does not
+    make: it counts in the request's latency, and its budget gains it."""
+    from fastapi.testclient import TestClient
+
+    async def _audited(*_: Any, **__: Any) -> bool:
+        await asyncio.sleep(_DELAY_S)
+        return True
+
+    async def _registered(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(gates, "admitted", _ADMITTED)
+    monkeypatch.setattr("server.identity.app.restricted_access.note_restricted_access", _audited)
+    monkeypatch.setattr(
+        "server.identity.app.namespace_autoregister.maybe_autoregister", _registered
+    )
+    app = HTTPApplication()
+    app.include_router(http_mod.build_router())
+    r = TestClient(app).post(
+        FLAT_PATH, json={"org": "acme", "namespace": "n"}, headers={"Authorization": "Bearer alice"}
+    )
+    assert r.status_code == 200, r.text
+    (latency,) = rows["latency"]
+    assert latency >= _DELAY_S * 1000
+    assert rows["violations"] == []
+
+
+async def test_a_history_policy_wait_does_not_count_against_the_op(
+    rows: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _policy(*_: Any, **__: Any) -> None:
+        await asyncio.sleep(_DELAY_S)
+
+    monkeypatch.setattr("server.identity.app.policy_gate.gate", _policy)
+    params = {"name": FLAT_TOOL, "arguments": {"org": "acme", "namespace": "n"}}
+    with request_work.http_owner({}):
+        out = await mcp_call._call_tool(1, params, auth=rows["tokens"]["alice"])
+    assert out["result"]["isError"] is False, out
+    (latency,) = rows["latency"]
+    assert latency >= _DELAY_S * 1000
+    assert rows["violations"] == []
+
+
+async def test_the_ledger_budget_gains_the_gates_waits() -> None:
+    request_work.begin()  # in this test's own task, so the bag goes with it
+    budget = common.sli_columns("memory.get", "mcp")["budget_ms"]
+    request_work.note_gate_wait(time.perf_counter() - _DELAY_S)
+    assert common.sli_columns("memory.get", "mcp")["budget_ms"] >= budget + _DELAY_S * 1000
+    # An override of 0 still makes every request slow.
+    assert budgets.judged_budget_ms("memory.get", 0) == 0
+
+
+async def test_an_interrupted_call_is_timed_from_the_requests_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[int] = []
+    monkeypatch.setattr(ledger, "emit_agent_event", lambda **kw: seen.append(kw["latency_ms"]))
+    with request_work.http_owner({}), pytest.raises(RuntimeError):
+        await asyncio.sleep(_DELAY_S)
+        request_work.begin().mirror_marked = True  # owes its row
+        with ledger.required_call_exit(
+            op_name="knowledge.download", identity={}, request_id="r", run_id="", transport="http"
+        ):
+            raise RuntimeError("the client went away")
+    (latency,) = seen
+    assert latency >= _DELAY_S * 1000
+
+
 async def test_a_later_batch_entry_is_timed_from_its_own_start() -> None:
     """The first entry carries the wait before the batch; a later one does not carry the
     entries before it."""
@@ -103,7 +176,7 @@ async def test_a_later_batch_entry_is_timed_from_its_own_start() -> None:
 
     async def dispatch(req: dict[str, Any]) -> dict[str, Any]:
         await asyncio.sleep(0.2 if req["id"] == 1 else 0)
-        seen.append(time.perf_counter() - request_work.request_began(0.0))
+        seen.append(time.perf_counter() - request_work.request_began())
         return {"jsonrpc": "2.0", "id": req["id"], "result": {}}
 
     batch = [{"jsonrpc": "2.0", "id": i, "method": "ping"} for i in (1, 2)]
@@ -115,20 +188,42 @@ async def test_a_later_batch_entry_is_timed_from_its_own_start() -> None:
     assert second < 0.2
 
 
+async def test_the_first_entry_that_runs_carries_the_time_before_the_batch() -> None:
+    """An entry refused for its framing runs nothing, so the one after it is the first."""
+    seen: list[float] = []
+
+    async def dispatch(req: dict[str, Any]) -> dict[str, Any]:
+        seen.append(time.perf_counter() - request_work.request_began())
+        return {"jsonrpc": "2.0", "id": req["id"], "result": {}}
+
+    live = {"name": "loom_op", "arguments": {"op": "knowledge.source.live", "arguments": {}}}
+    batch = [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": live},
+        {"jsonrpc": "2.0", "id": 2, "method": "ping"},
+    ]
+    with request_work.http_owner({}):
+        await asyncio.sleep(_DELAY_S)
+        answers = await mcp_mod._dispatch_batch(batch, dispatch)
+    assert [a["id"] for a in answers] == [1, 2] and "error" in answers[0]
+    (ran,) = seen
+    assert ran >= _DELAY_S
+
+
 def test_a_request_made_inside_another_counts_from_its_own_start() -> None:
     """The assistant calls its tools through the app in process: each tool call is a
     request of its own, not part of the answer that made it."""
     with request_work.http_owner({}):
-        outer = request_work.request_began(0.0)
+        outer = request_work.request_began()
         with request_work.http_owner({}):
-            assert request_work.request_began(0.0) > outer
-        assert request_work.request_began(0.0) == outer
+            assert request_work.request_began() > outer
+        assert request_work.request_began() == outer
 
 
-def test_outside_an_http_request_the_callers_own_start_counts() -> None:
-    assert request_work.request_began(12.5) == 12.5
+def test_outside_an_http_request_the_time_starts_now() -> None:
+    before = time.perf_counter()
+    assert request_work.request_began() >= before
     request_work.restart_request_clock()  # no HTTP request: nothing to restart
-    assert request_work.request_began(12.5) == 12.5
+    assert request_work.request_began() >= before
 
 
 def _hold_the_loop(seconds: float) -> None:

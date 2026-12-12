@@ -201,11 +201,10 @@ def _resolve_personal(
 
 
 def server_timing_header(elapsed_ms: int, handler_ms: int | None = None) -> str:
-    """`Server-Timing` for this request: `app` is its time from the outermost ASGI
-    layer, which its budget counts; `handler` the handler's own part of it; `ch` is
-    the ClickHouse time the work bag summed
-    from every statement's summary, with the statement count and bytes read
-    in its description; `pg` is the time of the statements on pooled Postgres
+    """`Server-Timing` for this request: `app` is its time from the outermost ASGI layer,
+    which its budget counts; `handler` the handler's own part of it; `ch` is the ClickHouse
+    time the work bag summed from every statement's summary, with the statement count and
+    bytes read in its description; `pg` is the time of the statements on pooled Postgres
     connections, with their count. Absent bag → `app` (and `handler`) alone. Never
     raises."""
     parts = [f"app;dur={int(elapsed_ms)}"]
@@ -234,10 +233,6 @@ def _stamp_timing(response: Response, elapsed_ms: int, handler_ms: int | None = 
     """`Server-Timing` on a successful answer, which the browser's network
     panel renders and the SDKs read (`server_timing_header`)."""
     response.headers["Server-Timing"] = server_timing_header(elapsed_ms, handler_ms)
-
-
-def _ms_since(began: float) -> int:
-    return int((time.perf_counter() - began) * 1000)
 
 
 @dataclass(slots=True)
@@ -361,7 +356,6 @@ async def _idempotency_gate(
     whose first request still runs a retryable 503; a stored answer replays
     with its headers."""
     request_id, raw_body = call.request_id, call.raw_body
-    began = request_work.request_began(time.perf_counter())
     replay = await gates.idempotency_check(
         op, call.auth, target, request.headers.get("Idempotency-Key") or "", payload
     )
@@ -395,7 +389,7 @@ async def _idempotency_gate(
             response.headers[hk] = hv
         response.headers["X-Idempotent-Replay"] = "true"
         # Timed from the request's start, as a handler's run is.
-        elapsed_ms = _ms_since(began)
+        elapsed_ms = request_work.ms_since(request_work.request_began())
         request_work.mark_replayed()  # no handler ran: the usage meter bills it once
         _emit_event(op, request_id, raw_body, elapsed_ms, success=True, error_code="")
     return replay
@@ -720,13 +714,13 @@ async def _run_handler(op: Operation, payload: Any, call: _HttpCall) -> tuple[An
     outermost ASGI layer (what its budget and ledger row count) and the handler's."""
     request_id, raw_body, identity = call.request_id, call.raw_body, call.identity
     start = time.perf_counter()
-    began = request_work.request_began(start)
+    began = request_work.request_began()
     ratelimit.keep_charge()  # the handler runs: the early charge is spent
     try:
         with llm_free.serving(op):
             result = await op.handler(payload)
     except HTTPException as he:
-        elapsed_ms = _ms_since(began)
+        elapsed_ms = request_work.ms_since(began)
         _emit_event(
             op,
             request_id,
@@ -743,7 +737,7 @@ async def _run_handler(op: Operation, payload: Any, call: _HttpCall) -> tuple[An
         raise HTTPException(he.status_code, detail=detail, headers=he.headers) from he
     except LoomServerError as le:
         le = await gates.handler_refusal(op, le, call.auth)
-        elapsed_ms = _ms_since(began)
+        elapsed_ms = request_work.ms_since(began)
         _emit_event(
             op,
             request_id,
@@ -758,7 +752,7 @@ async def _run_handler(op: Operation, payload: Any, call: _HttpCall) -> tuple[An
         detail = handler_failure_detail(le.to_detail(), le.status_code, op.idempotent)
         raise HTTPException(status_code=le.status_code, detail=detail, headers=le.headers()) from le
     except Exception as e:
-        elapsed_ms = _ms_since(began)
+        elapsed_ms = request_work.ms_since(began)
         # Full traceback at ERROR — the response carries only the request
         # id, so without this a handler bug is undiagnosable from the logs.
         log.exception(
@@ -786,7 +780,7 @@ async def _run_handler(op: Operation, payload: Any, call: _HttpCall) -> tuple[An
                 "request_id": request_id,
             },
         ) from e
-    return result, _ms_since(began), _ms_since(start)
+    return result, request_work.ms_since(began), request_work.ms_since(start)
 
 
 async def _finish_success(
@@ -1136,9 +1130,9 @@ async def me_route_measured(request: Request, call_next: Any) -> Response:
     begin_request()
     set_current_consumer("")
     set_current_traffic_class("")
-    began = request_work.request_began(time.perf_counter())
+    began = request_work.request_began()
     response: Response = await call_next(request)
-    elapsed_ms = _ms_since(began)
+    elapsed_ms = request_work.ms_since(began)
     response.headers["X-Request-Id"] = request_id
     _stamp_timing(response, elapsed_ms)
     subject, org = getattr(request.state, "loom_caller", ("", "")) or ("", "")
