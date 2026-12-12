@@ -16,7 +16,7 @@ import tempfile
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
-from unittest import TestCase
+from unittest import TestCase, mock
 
 from examples.software_factory.harbor import corrections, launch
 from examples.software_factory.harbor import corrections_report as report
@@ -524,6 +524,29 @@ class Series(TestCase):
         no_loom = [r for r in study.ledger() if r["arm"] == "no-loom"]
         self.assertEqual([r["loom_provider_cost_usd"] for r in no_loom], [0.0, 0.0])
         self.assertIsNone(no_loom[0]["captured_batches"])
+
+    def test_billing_waits_for_extraction_rows(self):
+        # The worker's rows arrive after the first read: the bill waits until two reads agree.
+        study = Study(self.root / "late", tasks=TASKS[:1])
+        arrived, reads = study.loader, []
+
+        def late(protocol, binding):
+            reads.append(binding)
+            return arrived(protocol, binding) if len(reads) > 1 else {"events": []}
+
+        study.loader = late
+        study.go()
+        proof = json.loads((study.output / "provider-costs.json").read_text())["attempts"]["1"]
+        self.assertEqual((proof["proof_status"], len(reads)), ("known", 3))
+        # Rows that never arrive leave that attempt's billing unknown; the run goes on.
+        missing = Study(self.root / "missing", tasks=TASKS[:1])
+        missing.loader = lambda protocol, binding: {"events": [], "memory_rows_written": 0}
+        with mock.patch.object(corrections, "BILL_TIMEOUT_S", 0):
+            missing.go()
+        proof = json.loads((missing.output / "provider-costs.json").read_text())["attempts"]["1"]
+        self.assertEqual(
+            (proof["proof_status"], proof["reason"]), ("unknown", "ExtractionRowsMissing")
+        )
 
     def test_verifier_failure_keeps_completed_attempt(self):
         study = Study(self.root)
