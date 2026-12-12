@@ -16,7 +16,7 @@ from datetime import datetime
 from typing import Any
 
 from server.core.ch import statement_ceilings
-from server.core.ch_errors import error_code
+from server.core.ch_errors import TOO_MANY_ROWS_CODE, error_code
 from server.core.ch_params import chunks
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
@@ -31,8 +31,6 @@ TABLE = "loom.memory_instruction_refs"
 # Rows `refs_for_repo` reads for one repository: far above any real repository, and a
 # bound on a read every sync and every hide of the repository makes.
 REFS_PER_REPO = 5_000
-# ClickHouse's error code for a read past its row ceiling.
-_TOO_MANY_ROWS_CODE = 158
 
 
 class LocateTooBroad(Exception):
@@ -140,7 +138,7 @@ async def locate_repo_keys(
         with statement_ceilings(max_rows_to_read=ceiling):
             rows = await (ch or _default_client()).query_all(sql, params)
     except Exception as e:
-        if error_code(e) == _TOO_MANY_ROWS_CODE:
+        if error_code(e) == TOO_MANY_ROWS_CODE:
             raise LocateTooBroad from e
         raise
     return [

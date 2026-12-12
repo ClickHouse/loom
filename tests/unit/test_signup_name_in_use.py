@@ -284,6 +284,7 @@ def test_the_lookup_leaves_out_only_the_tables_it_names() -> None:
         "loom.memory_code_link_queue",  # a week-long queue, not ordered by org
         "loom.llm_response_cache",  # a week-long cache, not ordered by org
         "loom.memory_code_links",  # beside loom.memory rows
+        "loom.memory_event_refs",  # beside loom.memory rows
         "loom.blob_uploads",  # beside loom.document_blobs rows
         "loom.memory_usage_events",  # a request's use of a memory, beside loom.memory rows
         "loom.code_answers",  # its own predicate: an answer cache quoting loom.memory rows
