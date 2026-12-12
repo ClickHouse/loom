@@ -5,8 +5,17 @@ tombstone / move mirrors of a live row.
 
 from __future__ import annotations
 
+import logging
+import math
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager
+from datetime import datetime
 from typing import Any
+from urllib.parse import quote
 
+from clickhouse_connect.driver.exceptions import DatabaseError
+
+from server.code.domain.index.compiler_tiers import owns_path
 from server.code.domain.index.state import SCIP_STALE_PREFIX, IndexState, StateEntry
 from server.code.store.index.rows import (
     _TABLE_COLS,
@@ -14,10 +23,54 @@ from server.code.store.index.rows import (
     _mirror_row,
 )
 from server.core.ch import own_write_reads
+from server.core.ch_errors import (
+    clickhouse_answers,
+    error_code,
+    is_passing_state,
+    is_transient_network_error,
+)
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now as _now
+from server.core.errors import BackendTimeoutError, BackendUnavailableError, caller_text
 from server.core.repo_base import _CHClient, _default_client
 from server.core.versions import next_version
+
+logger = logging.getLogger(__name__)
+
+# How long a Go file row's insert, or a Go upload's batch, waits for its namespace's
+# Go-rows fence before it is held (`GoRowsHeld`; the batch stays pending): a batch holds
+# the fence for a few statements, each other Go-row insert of the namespace (a backfill's
+# workers take turns) for its send, an insert the server did not answer for its lifetime.
+# not a setting: the next pass retries what it holds
+GO_ROWS_FENCE_WAIT_S = 30.0
+
+
+class GoRowsHeld(BackendUnavailableError):
+    """A Go file row's insert could not take its namespace's Go-rows fence: an insert the
+    server did not answer left it to expire (`lease_writes: fences left to expire` in
+    the log), a Go upload's batch or the namespace's other Go-row inserts held it past
+    `GO_ROWS_FENCE_WAIT_S`, or the lease store did not answer, as a Go batch then waits
+    too; or the insert, admitted, failed as a later one may not (`_passes`). The fast
+    tier holds the entry for the pass, with no failure, as it does for a held model
+    call."""
+
+
+def go_rows_fence(
+    namespaces: list[tuple[str, str]], *, ch: Any = None
+) -> AbstractAsyncContextManager[Callable[[bool], None]]:
+    """The Go-rows fence of each `(org, namespace)`: a `lease_writes` fence, so of the fast
+    tier's insert of a live Go file row and a Go upload's batch between its watermark's
+    stamp and its write (`code_scip_apply`), one runs at a time, and an insert the server
+    has not answered keeps the batch out until it can no longer land."""
+    from server.core import lease_writes
+
+    names = [f"code_go_rows:{quote(org, safe='')}/{quote(ns, safe='')}" for org, ns in namespaces]
+    return lease_writes.fenced_many(names, ch=ch, wait_s=GO_ROWS_FENCE_WAIT_S)
+
+
+def _is_live_go(row: dict[str, Any]) -> bool:
+    """A live Go file's row; a tombstone never reads current, so it needs no fence."""
+    return row.get("tombstoned_at") is None and owns_path("go", str(row.get("path") or ""))
 
 
 class CodeRepoBase:
@@ -57,7 +110,74 @@ class CodeRepoBase:
             for target, part in twin_rows(rows).items():
                 await self._ch.insert(target, part)
             return
+        if table == "code_files" and any(_is_live_go(r) for r in rows):
+            await self._insert_go_file_rows(rows)
+            return
         await self._ch.insert(f"loom.{table}", rows)
+
+    async def _insert_go_file_rows(self, rows: list[dict[str, Any]]) -> None:
+        """`rows` hold a live Go file's row: each such row is stamped, and the rows
+        inserted, inside the Go-rows fence of each namespace they name (`go_rows_fence`),
+        which a Go upload's batch holds from the second it takes it until it moves the
+        watermark, stamped `CLOCK_MARGIN` before that second (`scip_apply`). So a Go row
+        lands before the batch's last read of the files to mark, or is stamped after the
+        watermark while the hosts' clocks agree within a second, however long ago the fast
+        tier built it. An insert the server has not answered (`claim_writes`: cut off, or
+        cancelled) leaves the fence to expire, after the time it could still land; one the
+        server answered, or that never left, releases it. An admitted insert that fails as
+        a later one may not (`_passes`: a deadline, no answer, a server state that clears)
+        is held as well, so the round that sent it writes nothing more and a bootstrap
+        slice keeps its cursor; ClickHouse refusing the rows raises as it is."""
+        from server.core import rmt_carry
+        from server.core.lease_writes import FenceUnavailableError
+        from server.core.leases import LeaseUnavailable
+
+        go = sorted({(str(r["org"]), str(r["namespace"])) for r in rows if _is_live_go(r)})
+        names = ", ".join(f"{org}/{ns}" for org, ns in go)
+        try:
+            async with go_rows_fence(go, ch=self._ch) as uncertain:
+                now = _now()
+                rows = [{**r, "created_at": now} if _is_live_go(r) else r for r in rows]
+                # no deadline of its own: the fence bounds the send
+                with rmt_carry.claim_writes(math.inf) as unanswered:
+                    try:
+                        await self._ch.insert("loom.code_files", rows)
+                    except BaseException:
+                        # an insert that returned holds every row; a late copy of an
+                        # attempt it dropped and retried carries the same rows and stamp
+                        uncertain(bool(unanswered))
+                        raise
+        except (FenceUnavailableError, LeaseUnavailable) as e:
+            logger.warning("code_files: the Go-rows fence of %s is held: %s", names, e)
+            raise GoRowsHeld(f"the Go-rows fence of {names} is held: {caller_text(e)}") from e
+        except Exception as e:
+            if not await self._passes(e):
+                raise
+            logger.warning("code_files: the Go-row insert of %s is held: %s", names, e)
+            raise GoRowsHeld(f"the Go-row insert of {names} failed: {caller_text(e)}") from e
+
+    async def _passes(self, error: Exception) -> bool:
+        """An insert failure the same insert may not meet later: a deadline (the fence's
+        own or the statement's), a server state that clears by itself, or a failure that
+        is not ClickHouse's own answer (a dropped connection, the client's reconnect
+        giving up on one, a proxy's status) while ClickHouse does not answer a probe on
+        this client. While it answers, the request may be the cause."""
+        cause = error.__cause__
+        if (
+            isinstance(error, BackendUnavailableError)
+            and isinstance(cause, Exception)
+            and is_transient_network_error(cause)
+        ):
+            error = cause  # the client gave up on a dropped connection
+        if isinstance(
+            error, TimeoutError | BackendTimeoutError | BackendUnavailableError
+        ) or is_passing_state(error):
+            return True
+        if isinstance(error, DatabaseError):
+            answered = error.code is not None or error_code(error) is not None
+        else:
+            answered = not is_transient_network_error(error)
+        return not answered and not await clickhouse_answers(self._ch)
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return await self.get_state_or_none(org, ns, key) or ""
@@ -74,6 +194,23 @@ class CodeRepoBase:
             {"org": org, "ns": ns, "key": key},
         )
         return str(row["state_value"] or "") if row else None
+
+    async def get_state_entry(self, org: str, ns: str, key: str) -> StateEntry | None:
+        """The `key` row's value, detail and stamp, None when the namespace has no such
+        row."""
+        row = await self._ch.query_one(
+            """
+            SELECT state_value, detail, updated_at FROM loom.code_index_state FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND state_key = {key:String}
+            """,
+            {"org": org, "ns": ns, "key": key},
+        )
+        if row is None:
+            return None
+        return StateEntry(
+            value=row["state_value"], detail=row["detail"], updated_at=row["updated_at"]
+        )
 
     async def state_generation(self, org: str, ns: str) -> int:
         """The sum of the versions of the namespace's live state rows, one per key, 0
@@ -187,13 +324,24 @@ class CodeRepoBase:
             )
         return out
 
-    async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
+    async def set_state(
+        self,
+        org: str,
+        ns: str,
+        key: str,
+        value: str,
+        detail: str = "",
+        *,
+        updated_at: datetime | None = None,
+    ) -> None:
         """Write the `key` row at a version past that key's newest row, on ClickHouse's
         clock (`next_version`). Workers on several hosts write one namespace's state, and
         a row written on a clock behind its key's newest would neither move
         `state_generation` nor, under FINAL, replace that row. The floor is the key's
         alone: a previous build still writes on its own clock, and another key's row
-        ahead of it must not put this build's rows past that build's next write."""
+        ahead of it must not put this build's rows past that build's next write.
+        `updated_at` stamps a watermark with the time its reads hold to instead of the
+        write's: `scip_stale_paths` reads a file row newer than it stale."""
         version = await next_version(
             self._ch, "loom.code_index_state", {"org": org, "namespace": ns, "state_key": key}
         )
@@ -206,7 +354,7 @@ class CodeRepoBase:
                     "state_key": key,
                     "state_value": value,
                     "detail": detail,
-                    "updated_at": _now(),
+                    "updated_at": updated_at or _now(),
                     "version": version,
                 }
             ],

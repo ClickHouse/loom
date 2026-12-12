@@ -62,6 +62,7 @@ from server.code.domain.extract.lang_reference import (
 from server.code.domain.extract.lang_sql_model import SQL_LANG
 from server.code.domain.extract.treesitter import ParsedFile, lang_for_path
 from server.code.store.index import CodeRepo, build_row
+from server.code.store.index.base import GoRowsHeld
 from server.llm import customer
 
 if TYPE_CHECKING:
@@ -471,6 +472,8 @@ async def read_capped(
                 embedding_model=embedding_model,
                 denylist=denylist,
             )
+        except GoRowsHeld:
+            raise  # a held Go-row write holds the entry, not one file
         except Exception as err:  # noqa: BLE001 — per-file, keep going
             logger.warning("%s: recording oversize %s failed: %s", git_dir, path, err)
             return None, False

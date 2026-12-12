@@ -1,10 +1,11 @@
 """A staleness read for a round of long paths stays inside one ClickHouse form field.
 
-`scip_stale_paths` binds the asked paths and, per path, a mark under each of the four
-tiers: 800 strings for a 200-path round. ClickHouse refuses a bound HTTP form field over
-`http_max_field_value_size` (128 KiB by default), and the driver sends every parameter
-longer than 4 KiB as such a field, so an unbounded read fails the whole statement — and
-what answers it falls open to "every asked path is stale" for every walk of that size.
+`scip_stale_paths` binds the asked paths, each path's watermark key and, per path, a
+mark under each of the four tiers: 1,200 strings for a 200-path round. ClickHouse
+refuses a bound HTTP form field over `http_max_field_value_size` (128 KiB by default),
+and the driver sends every parameter longer than 4 KiB as such a field, so an unbounded
+read fails the whole statement — and what answers it falls open to "every asked path is
+stale" for every walk of that size.
 
 Measured on the round below, before the split: the path list renders 39,200 bytes and
 the mark list 171,000.
@@ -17,7 +18,7 @@ from typing import Any
 import pytest
 from clickhouse_connect.driver.binding import format_bind_value
 
-from server.code.domain.index.compiler_tiers import TIERS
+from server.code.domain.index.compiler_tiers import TIERS, path_watermark_key
 from server.code.store.index import CodeRepo
 
 # The server's refusal, and the budget the statement is written to: half of it, for the
@@ -26,11 +27,13 @@ SERVER_FIELD_LIMIT = 128 * 1024
 FIELD_BUDGET = 64 * 1024
 ROUND = 200
 PATH_BYTES = 192
+# a suffix of each tier in turn, so the paths of one statement read different watermarks
+ONE_SUFFIX_PER_TIER = (".cpp", ".ts", ".go", ".py")
 
 
 def _path(i: int, width: int = PATH_BYTES) -> str:
     """A distinct path of exactly `width` bytes."""
-    head, tail = f"src/mod{i:04d}/", f"{i:04d}"
+    head, tail = f"src/mod{i:04d}/", f"{i:04d}{ONE_SUFFIX_PER_TIER[i % len(ONE_SUFFIX_PER_TIER)]}"
     return head + "d" * (width - len(head) - len(tail)) + tail
 
 
@@ -65,6 +68,7 @@ async def test_a_round_of_long_paths_never_renders_a_field_past_the_bound() -> N
     paths = [_path(i) for i in range(ROUND)]
     assert len(set(paths)) == ROUND
     assert all(len(p.encode()) == PATH_BYTES for p in paths)
+    assert {path_watermark_key(p) for p in paths} == {t.watermark_key for t in TIERS}
     fresh = set(paths[::7])
     ch = _FieldBoundCH(fresh)
 
@@ -76,8 +80,9 @@ async def test_a_round_of_long_paths_never_renders_a_field_past_the_bound() -> N
         for name, value in params.items():
             assert len(format_bind_value(value).encode()) <= FIELD_BUDGET, name
         asked = {str(p) for p in params["paths"]}
-        # The two lists are one statement's: a path's mark cannot be bound apart from
-        # the path, or this statement reads it fresh.
+        # The lists are one statement's: a path's key or mark cannot be bound apart from
+        # the path, or this statement reads it against another tier, or fresh.
+        assert params["watermarks"] == [path_watermark_key(p) for p in params["paths"]]
         assert {str(m) for m in params["marks"]} == {
             f"scip_stale:{t.producer}:{p}" for t in TIERS for p in asked
         }

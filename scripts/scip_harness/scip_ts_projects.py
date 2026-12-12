@@ -29,6 +29,7 @@ import contextlib
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 from collections.abc import Iterator
@@ -264,18 +265,23 @@ def _walk_references(checkout: Path, root: str, seen: set[str]) -> Iterator[tupl
         yield root, bool(references)
 
 
+def _extends_candidates(config: Path, spec: str) -> list[Path]:
+    """The files an `extends` entry can name, in the order TypeScript tries them: a
+    relative path, or a config under node_modules by its path."""
+    if spec.startswith(".") or os.path.isabs(spec):
+        path = Path(os.path.normpath(os.path.join(config.parent, spec)))
+        return [path, path.with_name(path.name + ".json")]
+    candidates = []
+    for parent in (config.parent, *config.parent.parents):
+        base = parent / "node_modules" / spec
+        candidates += [base, base.with_name(base.name + ".json"), base / "tsconfig.json"]
+    return candidates
+
+
 def _extended_config(config: Path, spec: str) -> Path | None:
     """The file an `extends` entry names, found as TypeScript finds a relative
     path or a config under node_modules by its path; None otherwise."""
-    if spec.startswith(".") or os.path.isabs(spec):
-        path = Path(os.path.normpath(os.path.join(config.parent, spec)))
-        candidates = [path, path.with_name(path.name + ".json")]
-    else:
-        candidates = []
-        for parent in (config.parent, *config.parent.parents):
-            base = parent / "node_modules" / spec
-            candidates += [base, base.with_name(base.name + ".json"), base / "tsconfig.json"]
-    return next((path for path in candidates if path.is_file()), None)
+    return next((path for path in _extends_candidates(config, spec) if path.is_file()), None)
 
 
 def _files_stay_in(config: Path, directory: Path, seen: set[Path] | None = None) -> bool:
@@ -488,8 +494,9 @@ def project_owns(project: str, relpath: str) -> bool:
 
 
 def is_typescript_path(relpath: str) -> bool:
-    name = posix_path(relpath)
-    return name.endswith(TS_SUFFIXES)
+    """A suffix of `TS_SUFFIXES` in any case, as the delta window lists the file and the
+    tier's watermark vouches for it (`compiler_tiers.owns_path`)."""
+    return posix_path(relpath).lower().endswith(TS_SUFFIXES)
 
 
 def is_shared_change(relpath: str) -> bool:
@@ -505,11 +512,51 @@ def is_shared_change(relpath: str) -> bool:
 
 
 def is_project_config_change(relpath: str) -> bool:
-    """A package manifest, lockfile, or tsconfig that can change resolution."""
+    """A package manifest, lockfile, tsconfig or jsconfig that can change resolution."""
     name = Path(posix_path(relpath)).name
     if name in LOCKFILE_NAMES or name in ROOT_SHARED_NAMES:
         return True
-    return name.startswith("tsconfig") and name.endswith(".json")
+    return name.startswith(("tsconfig", "jsconfig")) and name.endswith(".json")
+
+
+def extended_configs(checkout: Path) -> set[str]:
+    """The checkout-relative paths of the configs a tracked `tsconfig*.json` or
+    `jsconfig*.json` extends, at any depth: a `paths` alias in one moves an import as one
+    in a tsconfig does, whatever the file is named. A config outside the checkout, or one
+    that cannot be read, adds nothing. One the checkout no longer holds adds each path the
+    entry could name, so a window that deletes it changes a config."""
+    root = checkout.resolve()
+    listed = subprocess.run(
+        ["git", "-C", str(checkout), "ls-files", "-z", "--"]
+        + [":(glob)**/tsconfig*.json", ":(glob)**/jsconfig*.json"],
+        check=True,
+        capture_output=True,
+    ).stdout
+    todo = [checkout / os.fsdecode(name) for name in listed.split(b"\0") if name]
+    found: set[str] = set()
+    seen: set[Path] = set()
+    while todo:
+        config = todo.pop()
+        if config in seen:
+            continue
+        seen.add(config)
+        try:
+            data = load_tsconfig(config)
+        except (OSError, ValueError):
+            continue
+        extends = data.get("extends") or []
+        specs = [extends] if isinstance(extends, str) else extends
+        for spec in specs if isinstance(specs, list) else []:
+            if not isinstance(spec, str):
+                continue
+            candidates = _extends_candidates(config, spec)
+            base = next((path for path in candidates if path.is_file()), None)
+            for path in candidates if base is None else [base]:
+                if path.resolve().is_relative_to(root):
+                    found.add(path.resolve().relative_to(root).as_posix())
+            if base is not None:
+                todo.append(base)
+    return found
 
 
 def is_index_trigger(relpath: str) -> bool:
@@ -517,19 +564,22 @@ def is_index_trigger(relpath: str) -> bool:
     return is_typescript_path(relpath) or is_project_config_change(relpath)
 
 
-def select_projects_for_delta(projects: list[str], changed_paths: list[str]) -> list[str]:
-    """Projects to index for this window. Shared config/lockfile changes keep
-    the full set. A TypeScript path that no named project owns keeps the full
-    set when the window also selects a project or changes a manifest or
-    lockfile, and selects none when the window holds nothing else: the merge
-    would drop it from every member's index.
+def select_projects_for_delta(
+    projects: list[str], changed_paths: list[str], extended: frozenset[str] = frozenset()
+) -> list[str]:
+    """Projects to index for this window. Shared config/lockfile changes, and changes
+    to a config a tsconfig or jsconfig extends, or still names after it was deleted
+    (`extended`), keep the full set. A TypeScript path
+    that no named project owns keeps the full set when the window also selects a
+    project or changes a manifest or lockfile, and selects none when the window holds
+    nothing else: the merge would drop it from every member's index.
 
     A non-TypeScript, non-config change inside a member (a README, for
     example) does not select that member.
     """
     if not projects:
         return []
-    if any(is_shared_change(path) for path in changed_paths):
+    if any(is_shared_change(path) or posix_path(path) in extended for path in changed_paths):
         return list(projects)
     selected = [
         project
@@ -571,6 +621,7 @@ def main(argv: list[str] | None = None) -> int:
     discover.add_argument("checkout", type=Path)
 
     filt = sub.add_parser("filter", help="narrow projects to the delta's changed paths")
+    filt.add_argument("--checkout", type=Path)
     filt.add_argument("--changed-file-list", type=Path)
     filt.add_argument("--deleted-file-list", type=Path)
     filt.add_argument("projects", nargs="*")
@@ -597,8 +648,10 @@ def main(argv: list[str] | None = None) -> int:
 
     config = sub.add_parser(
         "has-config",
-        help="exit 0 if the window contains a package manifest, lockfile, or tsconfig",
+        help="exit 0 if the window contains a package manifest, lockfile, tsconfig or "
+        "jsconfig, or a config one of them extends",
     )
+    config.add_argument("--checkout", type=Path)
     config.add_argument("--changed-file-list", type=Path)
     config.add_argument("--deleted-file-list", type=Path)
 
@@ -616,10 +669,20 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if any(is_shared_change(path) for path in changed) else 1
     elif args.cmd == "has-config":
         changed = _read_lines(args.changed_file_list) + _read_lines(args.deleted_file_list)
-        return 0 if any(is_project_config_change(path) for path in changed) else 1
+        try:
+            extended = extended_configs(args.checkout) if args.checkout else set()
+        except Exception as e:  # noqa: BLE001 — exit 1 would read as "no config changed"
+            print(f"has-config: cannot follow the tsconfig extends chains: {e}", file=sys.stderr)
+            return 2
+        return (
+            0
+            if any(is_project_config_change(p) or posix_path(p) in extended for p in changed)
+            else 1
+        )
     else:
         changed = _read_lines(args.changed_file_list) + _read_lines(args.deleted_file_list)
-        projects = select_projects_for_delta(list(args.projects), changed)
+        extended = frozenset(extended_configs(args.checkout)) if args.checkout else frozenset()
+        projects = select_projects_for_delta(list(args.projects), changed, extended)
     # One NUL-terminated path per record: a member directory is a path, so a space, a
     # tab or a newline in it is a byte of the name, not a record break. The shell loads
     # the list with `mapfile -t -d ''`.

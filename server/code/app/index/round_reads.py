@@ -45,6 +45,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from server.code.store.index.base import GoRowsHeld
 from server.code.store.index.symbols import NameCandidates
 
 logger = logging.getLogger("loom.code_index.round_reads")
@@ -143,6 +144,10 @@ class RoundReads:
         # table queued behind it. The flush raises in whichever file's read or write
         # started it, so only this count says how much the round lost.
         self.unwritten: dict[str, int] = {}
+        # The hold that ended a flush (`GoRowsHeld`: a held Go-row write). Its rows are
+        # dropped and the round has not landed, whichever file's handler caught it, so
+        # every later flush, the round's last one too (`__aexit__`), raises it at once.
+        self._held: GoRowsHeld | None = None
         # A flush in progress still counts as buffered: its paths are not yet
         # durable, so a concurrent reader (the dependents' tasks) waits on the
         # lock rather than read around it.
@@ -211,15 +216,28 @@ class RoundReads:
     async def __aenter__(self) -> RoundReads:
         return self
 
-    async def __aexit__(self, *exc: object) -> None:
-        """A round's owner writes what the round buffered, whether it finished or raised."""
-        await self.flush()
+    async def __aexit__(self, exc_type: object, *exc: object) -> None:
+        """The round's last write, whether it finished or raised. A round that finished
+        raises a hold any of its writes met: the round has not landed, and its owner holds
+        the entry for the pass. A round that raised keeps its own error, a cancellation
+        included, and a hold its last write meets is left in `unwritten`."""
+        try:
+            await self.flush()
+        except GoRowsHeld:
+            if exc_type is None:
+                raise
 
     async def flush(self) -> None:
         """Write the buffered rows, one INSERT per table in first-write order;
         returns once every earlier flush is durable too. An INSERT that raises ends the
         flush: its rows and the tables behind it are dropped and counted in `unwritten`."""
         async with self._flush_lock:
+            if self._held is not None:  # the round is held: it writes nothing more
+                for table, rows in self._pending.items():
+                    self.unwritten[table] = self.unwritten.get(table, 0) + len(rows)
+                self._pending, self._pending_paths, self._pending_rows = {}, set(), 0
+                self._pending_keys = _BufferedKeys()
+                raise GoRowsHeld(f"a write of this round was held: {self._held}")
             pending, self._pending = self._pending, {}
             self._inflight_paths, self._pending_paths = self._pending_paths, set()
             self._inflight_keys, self._pending_keys = self._pending_keys, _BufferedKeys()
@@ -229,6 +247,9 @@ class RoundReads:
                 for table, rows in pending.items():
                     await self._repo.insert_rows(table, rows)
                     written += 1
+            except GoRowsHeld as e:
+                self._held = self._held or e
+                raise
             finally:
                 self._inflight_paths = set()
                 self._inflight_keys = _BufferedKeys()

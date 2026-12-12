@@ -642,7 +642,8 @@ class CodeCallersOutput(_LessonsOut):
     # calls through factories), scip_stale_files (a compiler-tier edge
     # served from a file changed since that tier last ran, or one it skipped; a seed in
     # such a file; for callees past one hop, a symbol the walk expanded that is defined
-    # in such a file; for callers, any file the namespace holds marked skipped),
+    # in such a file; for callers, any file the namespace holds marked stale: a skipped
+    # document, or a changed Go file the Go watermark moved past without applying it),
     # truncated (the walk stopped short of the graph)}.
     epistemic: str = "lower_bound"
     # Why `epistemic` is `lower_bound`, from the set above; empty when it is `exact`.
@@ -789,7 +790,8 @@ class CodeImpactOutput(_LessonsOut):
     # treesitter_only_files, external_calls, ctor_edges_absent (a
     # constructor seed with no edge in an index that may lack constructor
     # calls through factories), scip_stale_files (a file the namespace holds
-    # marked skipped may hold a caller), truncated (the walk or its page stopped short
+    # marked stale, a skipped document or a changed Go file the Go watermark moved past
+    # without applying it, may hold a caller), truncated (the walk or its page stopped short
     # of the graph), unmapped_changes (diff shape: a changed source line sits in
     # no function and is placed on no definition, such as module-level code, a class
     # body line that is no member line, a file with no definition, or a line the diff

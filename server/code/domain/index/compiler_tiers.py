@@ -11,6 +11,7 @@ it; the status handler and the UI's Health tab read it.
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any, NamedTuple
 
 from server.code.domain.index.state import IndexState
@@ -62,6 +63,10 @@ TIERS: tuple[TierSpec, ...] = (
 )
 WATERMARK_KEYS: tuple[str, ...] = tuple(t.watermark_key for t in TIERS)
 
+# How far a watermark's stamp sits before the second its reads hold to: `created_at`
+# keeps whole seconds, and another host's clock may be up to a second behind this one.
+CLOCK_MARGIN = timedelta(seconds=2)
+
 # The source files each producer emits documents for. An entry can run more than one
 # tier (Python and TypeScript in one repository); compiler rows carry no producer
 # column, so a full run retires only the live paths its own producer could have emitted
@@ -90,6 +95,12 @@ SUFFIXES: dict[str, tuple[str, ...]] = {
 def owns_path(producer: str, path: str) -> bool:
     """Whether `producer` could have emitted a compiler document for `path`."""
     return path.lower().endswith(SUFFIXES.get(normalize_producer(producer), ()))
+
+
+def path_watermark_key(path: str) -> str:
+    """The watermark of the tier that owns `path`: its compiler rows are as current as
+    that tier's last run. A file no tier owns keeps the C++ key."""
+    return next((t.watermark_key for t in TIERS if owns_path(t.producer, path)), "scip_commit")
 
 
 def normalize_producer(producer: str) -> str:
@@ -168,5 +179,6 @@ __all__ = [
     "state_value",
     "normalize_producer",
     "owns_path",
+    "path_watermark_key",
     "primary_producer",
 ]

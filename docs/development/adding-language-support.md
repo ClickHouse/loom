@@ -120,6 +120,10 @@ A compiler tier pays off when fast-tier edges are ambiguous (overloads, dynamic 
    `code.scip_ingest` instead, and the `code_scip_apply` worker applies complete batches.
 3. A watermark key in `code_scip_apply`'s `watermark_key_for` and a `TierSpec` row, so
    `code.index_status` and the dashboard report the tier.
+4. A `SUFFIXES` entry. Freshness (`scip_stale_paths`) reads each of those files against
+   the tier's watermark, and a full run retires only those files. The harness's delta
+   window must take every one of the suffixes, in upper or lower case as `owns_path`
+   reads them: a change it skips would advance the watermark unread.
 
 Compiler-tier rows carry `tier='scip'`. Reads merge them with the fast tier by qualified name, preferring the compiler tier. Files the indexer skips, and commits before their delta lands, still read from the fast tier.
 

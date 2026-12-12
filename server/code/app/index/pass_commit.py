@@ -226,7 +226,7 @@ async def _ingest_commit_files(
                 llm=llm if describe else None,
                 embed_reuse_from=embed_reuse_from,
             )
-        try:
+        async with reads:  # the round's buffered rows land, or its hold is raised
             await _ingest_round_files(
                 reads,
                 org,
@@ -247,8 +247,6 @@ async def _ingest_commit_files(
                 changed_symbols=changed_symbols,
                 file_stats=file_stats,
             )
-        finally:
-            await reads.flush()  # The round's buffered rows
         result.read_hits += reads.hits
         result.read_misses += reads.misses
         done += len(round_entries)

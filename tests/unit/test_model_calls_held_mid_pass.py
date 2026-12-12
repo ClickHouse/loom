@@ -1,7 +1,9 @@
 """A model call the switch holds mid-pass (`customer.HOLDS`: the org switched off
 after the job selected its work, or the switch unread) is no failure: each
 job leaves the row as it was, for the pass after the org is back, with no
-error, no attempt, no backoff stamp and no verdict that reads as judged."""
+error, no attempt, no backoff stamp and no verdict that reads as judged. A round's
+file handler takes a Go file row's write whose Go-rows fence is held (`GoRowsHeld`) as
+it takes a held call."""
 
 from __future__ import annotations
 
@@ -13,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from server.code.store.index.base import GoRowsHeld
 from server.llm import customer
 
 HELD = [
@@ -20,6 +23,11 @@ HELD = [
     customer.SwitchUnread("the model-call switch could not be read"),
 ]
 held = pytest.mark.parametrize("error", HELD, ids=lambda e: type(e).__name__)
+held_or_fenced = pytest.mark.parametrize(
+    "error",
+    [*HELD, GoRowsHeld("the Go-rows fence of acme/code-a is held")],
+    ids=lambda e: type(e).__name__,
+)
 
 
 def _raise(error: Exception) -> Any:
@@ -628,7 +636,7 @@ def test_code_ingest_lets_a_held_embed_or_description_through(error) -> None:
         asyncio.run(describe._describe_chunk.__wrapped__(llm, chunk))
 
 
-@held
+@held_or_fenced
 def test_a_bootstrap_slice_held_at_a_file_leaves_its_cursor(monkeypatch, error) -> None:
     from server.code.app.index import bootstrap as bs
     from server.settings import settings
@@ -801,11 +809,11 @@ async def _held_and_a_slow_peer(error: Exception, run: Any) -> bool:
             raise
 
     with pytest.raises(type(error)):
-        await run(one)
+        await asyncio.wait_for(run(one), 10)  # a peer left running never ends
     return cancelled
 
 
-@held
+@held_or_fenced
 def test_a_held_file_cancels_its_peers_in_a_heal_round(monkeypatch, error) -> None:
     from server.code.app.index import reconcile
     from server.settings import settings

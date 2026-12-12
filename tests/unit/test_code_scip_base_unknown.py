@@ -42,6 +42,7 @@ def _repo() -> AsyncMock:
         return {"git_head": "b" * 40, "scip_commit_py": "a" * 40}.get(key, "")
 
     repo.get_state.side_effect = get_state
+    repo.get_state_entry.return_value = None  # no upload wrote the watermark
     return repo
 
 
@@ -120,6 +121,7 @@ async def test_a_go_window_with_an_unknown_base_never_advances_the_watermark(
         return {"git_head": head, go_w.WATERMARK: "d" * 40}.get(key, "")
 
     repo.get_state.side_effect = get_state
+    repo.get_state_entry.return_value = None  # no upload wrote the watermark
 
     with pytest.raises(shared.BaseUnknown):
         await go_w._run_repo(

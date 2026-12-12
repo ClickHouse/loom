@@ -34,10 +34,10 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
+from server.code.app.index.holds import INGEST_HOLDS
 from server.code.domain.extract.extractor_stamp import STAGES
 from server.core.background import gather_or_cancel
 from server.core.errors import caller_text
-from server.llm import customer
 
 if TYPE_CHECKING:
     from server.code.app.index.dependents import DependentsResult
@@ -482,8 +482,8 @@ async def heal(
     statements (`RoundReads`). `stop_after` (a monotonic instant) is checked before
     every round: past it no further round starts, the in-flight one finishes, and the
     result says how many paths were attempted and that it is partial — the caller's
-    cursor advances by `attempted`. A held model call (`customer.HOLDS`) raises
-    instead, its round's peers cancelled, so the caller's cursor stays.
+    cursor advances by `attempted`. A held model call or Go-row write (`INGEST_HOLDS`)
+    raises instead, its round's peers cancelled, so the caller's cursor stays.
 
     Once a file's rows may have been written, the heal records `name_table` on its way
     out, when it raises too, so every caller (the server's reconcile and re-chunk, and
@@ -626,8 +626,8 @@ async def _heal_rounds(
                     parsed=reads.parsed.get(path),
                     **scoped,
                 )
-            except customer.HOLDS:
-                raise  # the org's model calls are held: the caller keeps its cursor
+            except INGEST_HOLDS:
+                raise  # a held model call or Go-row write: the caller keeps its cursor
             except Exception as e:  # noqa: BLE001 — per-file
                 out.errors += 1
                 logger.warning("reconcile heal: %s failed: %s", path, e)
@@ -640,7 +640,7 @@ async def _heal_rounds(
             break
         out.rounds += 1
         out.attempted += len(batch)
-        found = dict(await asyncio.gather(*(_source(p) for p in batch)))
+        found = dict(await gather_or_cancel(*(_source(p) for p in batch)))
         sources = {p: src for p, src in found.items() if src is not None}
         no_source = [p for p in batch if p not in sources and p not in oversize]
         out.skipped_paths.extend(no_source)

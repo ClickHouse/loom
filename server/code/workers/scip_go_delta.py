@@ -21,7 +21,10 @@ path the checkout lacks) is skipped by the runner and named in the pass
 outcome, never fatal to the pass; it fails the tier's health record (kind `module`)
 until a run builds again. One that fails only for a dependency this host cannot
 fetch (a private repository) is noted instead (state `unavailable`), not failed.
-The watermark moves on without either. A module that failed is kept under
+The watermark moves on without either, and without a module whose delta is held; each
+such module's changed files that the tier holds rows for are marked stale until a delta
+of the module applies them, or a later run from the same base builds the module
+(`_mark_unbuilt`). A module that failed is kept under
 `scip_commit_go_retry` with the base of the window it failed in, and every later
 pass runs it again from that base until it builds, whether or not the branch moved;
 a module noted `unavailable` runs again when a window changes it, or with a module
@@ -67,8 +70,10 @@ from server.code.app.index.compiler_tier import (
     passthrough_env,
     refusal_held,
     resolve_checkout,
+    restamp_current,
     run_harness,
     run_tier,
+    target_stamp,
 )
 from server.code.app.index.gitrepo import (
     UNQUOTED_PATHS,
@@ -80,14 +85,19 @@ from server.code.app.index.gitrepo import (
 from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.sandbox import tool_mounts
 from server.code.app.index.tier_health import error_text, note_unavailable
+from server.code.domain.index.compiler_tiers import SUFFIXES, owns_path
+from server.code.domain.index.state import SCIP_STALE_PREFIX
 from server.code.domain.index.tier_health import (
     REFUSAL_HELD,
 )
+from server.core.ch import own_write_reads
 from server.core.datetimes import utc_now
 from server.core.paths import SCIP_HARNESS_DIR
 from server.settings import settings
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from server.code.domain.index.repos import RepoConfig
     from server.code.domain.index.tier_health import TierHealth
     from server.code.store.index import CodeRepo
@@ -100,6 +110,9 @@ WATERMARK = "scip_commit_go"
 # module dir -> the base of the window it failed in ("" for a full run), as JSON
 RETRY = f"{WATERMARK}_retry"
 _MODULE_FILES = ("go.mod", "go.sum")
+# A mark `_mark_unbuilt` writes holds this and the base of the run that did not build the
+# file's module; a delta that skips a document marks it with the delta's commit instead.
+_UNBUILT = "unbuilt:"
 
 
 @dataclass
@@ -153,17 +166,33 @@ def modules_for_window(changed: list[str], module_dirs: list[str]) -> list[str]:
     """The module directories a window's changed paths fall under: the
     nearest `go.mod` directory above each path (the module index rule), '.'
     for the root module; pure, sorted, deduplicated."""
-    dirs = sorted({d.strip("/") for d in module_dirs}, key=len, reverse=True)
+    dirs = _longest_first(module_dirs)
     out: set[str] = set()
     for path in changed:
-        base = path.rsplit(".", 1)[-1]
-        if not (path.endswith(".go") or posixpath.basename(path) in _MODULE_FILES) and base != "go":
-            continue
-        for d in dirs:
-            if d == "" or path.startswith(d + "/"):
-                out.add(d or ".")
-                break
+        # the suffix in upper or lower case, as the freshness read assigns a file its tier
+        if owns_path("go", path) or posixpath.basename(path) in _MODULE_FILES:
+            if module := _module_of(path, dirs):
+                out.add(module)
     return sorted(out)
+
+
+def module_files(paths: Iterable[str], module_dirs: list[str], modules: set[str]) -> list[str]:
+    """The Go files among `paths` whose module (`modules_for_window`'s rule) is one of
+    `modules`; pure, sorted, deduplicated."""
+    dirs = _longest_first(module_dirs)
+    return sorted({p for p in paths if owns_path("go", p) and _module_of(p, dirs) in modules})
+
+
+def _longest_first(module_dirs: list[str]) -> list[str]:
+    return sorted({d.strip("/") for d in module_dirs}, key=len, reverse=True)
+
+
+def _module_of(path: str, dirs: list[str]) -> str | None:
+    """The nearest of `dirs` (longest first) above `path`, '.' for the root module."""
+    for d in dirs:
+        if d == "" or path.startswith(d + "/"):
+            return d or "."
+    return None
 
 
 async def _module_dirs(checkout: Path) -> list[str]:
@@ -185,10 +214,12 @@ async def _module_dirs(checkout: Path) -> list[str]:
     return sorted({posixpath.dirname(p) for p in nul_fields(out.decode("utf-8", "replace"))})
 
 
-async def _changed_paths(checkout: Path, base: str, head: str) -> list[str]:
-    """Paths changed in `base..head`. A base the checkout cannot resolve is
-    `BaseUnknown` (the next run indexes in full); any other git failure
-    raises, so an empty answer never advances the watermark past a window."""
+async def _changed_paths(
+    checkout: Path, base: str, head: str, *, deleted_only: bool = False
+) -> list[str]:
+    """Paths changed in `base..head` (with `deleted_only`, those it deletes). A base the
+    checkout cannot resolve is `BaseUnknown` (the next run indexes in full); any other
+    git failure raises, so an empty answer never advances the watermark past a window."""
     proc = await asyncio.create_subprocess_exec(
         "git",
         *UNQUOTED_PATHS,
@@ -198,6 +229,7 @@ async def _changed_paths(checkout: Path, base: str, head: str) -> list[str]:
         "--name-only",
         "-z",
         "--no-renames",
+        *(["--diff-filter=D"] if deleted_only else []),
         "--end-of-options",
         base,
         head,
@@ -284,17 +316,61 @@ async def _known_retry(
     return kept
 
 
+async def _uploaded(repo: CodeRepo, cfg: RepoConfig, scip_commit: str) -> tuple[bool, bool]:
+    """Whether an upload's batch wrote the watermark `_run_repo` read as `scip_commit` (its
+    detail names the batch, which no native write of a commit gives it), and whether a Go
+    file's fast-tier row is newer than that batch's. A Go upload sends a batch per module
+    it builds, and a batch marks only the files whose rows it read (`code_scip_apply`), so
+    a file of a module it did not build, written after it, can hold a change no build
+    compiled, which no window from `scip_commit` lists."""
+    entry = await repo.get_state_entry(cfg.org, cfg.namespace, WATERMARK)
+    if not (scip_commit and entry and entry.get("value") == scip_commit and entry.get("detail")):
+        return False, False
+    key = (cfg.org, cfg.namespace, WATERMARK, SUFFIXES[PRODUCER])
+    return True, bool(await repo.paths_written_after(*key, limit=1))
+
+
+async def _retire_deleted(
+    repo: CodeRepo, cfg: RepoConfig, checkout: Path, base: str, target: str
+) -> None:
+    """Tombstone the compiler rows of the Go files `base..target` deletes, if `base` is a
+    commit before it. A full run lists no deletion (`run_go_monorepo_delta.sh` takes them
+    in window mode only), and a pass that runs in full from an upload's watermark still
+    owes that window's. A base this checkout does not hold leaves them, as a full run after
+    a cleared watermark does."""
+    from server.code.app.index.scip_delta import ScipDelta, apply_delta
+
+    if not base or base == target:
+        return
+    try:
+        deleted = await _changed_paths(checkout, base, target, deleted_only=True)
+    except BaseUnknown:
+        logger.warning(
+            "code_scip_go_delta: %s: base %s unknown; its deletions are not retired",
+            cfg.namespace,
+            base[:12],
+        )
+        return
+    if gone := [p for p in deleted if owns_path(PRODUCER, p)]:
+        delta = ScipDelta(commit=target, deleted_files=gone)
+        await apply_delta(repo, cfg.org, cfg.namespace, delta, tier=PRODUCER)
+
+
 async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResult) -> bool:
     """False when `run_tier` must keep the tier's record: the pass built nothing while a
     module failure or an `unavailable` note stands, it just noted one, or a held run's
     record reads as it should (`_record_pass`; a pass held whole writes it too). True
     otherwise."""
+    stamp = target_stamp()  # before the target: a file row written while it builds is stale
     target = await compiler_target(repo, cfg)
     if not target:
         result.skipped.append(f"{cfg.namespace}: git_head not seeded")
         return False
     scip_commit = await repo.get_state(cfg.org, cfg.namespace, WATERMARK) or ""
     retry = await _retry(repo, cfg)
+    uploaded, written = await _uploaded(repo, cfg, scip_commit)
+    # a full run from an upload's watermark still retires the deletions of its window
+    deleted_from = scip_commit if uploaded else ""
     if not retry and await _unnamed_module_failure(repo, cfg):
         # A module failure kept from before failed modules were retried names no module:
         # every module runs again, whether or not the branch has moved. The watermark is
@@ -302,8 +378,17 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
         if scip_commit:
             await repo.set_state(cfg.org, cfg.namespace, WATERMARK, "", detail="module failure")
         scip_commit = ""
-    elif target == scip_commit and not retry:
+    elif target == scip_commit and not retry and not written:
+        if not uploaded:  # an upload's batch vouches only for the modules it holds
+            await restamp_current(repo, cfg, PRODUCER, WATERMARK, target, stamp)
         return not await _kept_when_nothing_built(repo, cfg)  # compiler tier is current
+    elif uploaded:
+        # An upload's batch moved the watermark for the modules it holds, and a module it
+        # did not build can hold a change no build compiled, now or in a row the fast tier
+        # writes later. Once a file was written after it, the branch moved past it, or a
+        # module is owed a retry, every module runs, as a first run does, so the watermark
+        # this pass writes vouches for the whole target.
+        scip_commit = ""
     shape = _delta_shape(cfg)
     # A pass of one run is held whole; one with retries holds each run apart (`_build`).
     if (not scip_commit or not retry) and await refusal_held(
@@ -331,6 +416,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
         timeout_s=fetch_s,
     )
     retry = await _known_retry(repo, cfg, checkout, retry)
+    await _retire_deleted(repo, cfg, checkout, deleted_from, target)
 
     # base -> the modules to run from it; [] is every module. A module still to retry
     # runs from the base it failed at, which covers any later window that touched it.
@@ -347,7 +433,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
                 runs.setdefault(scip_commit, []).extend(window)
         if not runs:
             logger.info("code_scip_go_delta: %s no Go change in window", cfg.namespace)
-            await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target)
+            await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target, updated_at=stamp)
             return not await _kept_when_nothing_built(repo, cfg)
 
     broken, unreachable, held, still_failing, applied = await _build(
@@ -358,7 +444,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
     if still_failing or retry:
         value = json.dumps(still_failing, sort_keys=True) if still_failing else ""
         await repo.set_state(cfg.org, cfg.namespace, RETRY, value)
-    await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target)
+    await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target, updated_at=stamp)
     result.deltas_applied += 1
     logger.info(
         "code_scip_go_delta: %s %s..%s: %d module deltas",
@@ -424,11 +510,13 @@ async def _build(
     shape: dict[str, object],
     result: CodeScipGoDeltaResult,
 ) -> tuple[list[str], list[str], list[str], dict[str, str], int]:
-    """Run the harness once per base in `runs` and apply each module's delta. Returns
-    the module failure lines (masked) that fail the tier, those whose dependency cannot
-    be fetched here, a line per module of a held run (`refusal_held`), the modules to
-    run again with the base each ran from (their dirs as printed), and the number of
-    deltas applied."""
+    """Run the harness once per base in `runs` and apply each module's delta, ending the
+    unbuilt marks of the modules each run built (`_end_unbuilt`), then mark the files of
+    every module no run built (`_mark_unbuilt`), which `_run_repo` needs written before
+    the watermark. Returns the module failure lines (masked) that fail the tier, those
+    whose dependency cannot be fetched here, a line per module of a held run
+    (`refusal_held`), the modules to run again with the base each ran from (their dirs
+    as printed), and the number of deltas applied."""
     from server.code.app.index.scip_delta import apply_delta
 
     failed: list[str] = []
@@ -436,10 +524,13 @@ async def _build(
     held: list[str] = []
     still_failing: dict[str, str] = {}
     unfetched: dict[str, str] = {}
+    # base -> the modules its run did not build: failed, unreachable, held (`_mark_unbuilt`)
+    unbuilt: dict[str, set[str]] = {}
     applied = 0
     for base, modules in sorted(runs.items()):
         if modules and await refusal_held(repo, cfg, WATERMARK, base, target, result, shape):
             still_failing.update(dict.fromkeys(modules, base))  # still owed from that base
+            unbuilt[base] = set(modules)
             held.extend(
                 f"{m}: delta refused at {target[:12]}; {REFUSAL_HELD}" for m in sorted(modules)
             )
@@ -464,7 +555,11 @@ async def _build(
             broken_dirs, unreachable_dirs = log.module_dirs()
             still_failing.update((m, base) for m in broken_dirs if m in selected)
             unfetched.update((m, base) for m in unreachable_dirs if m in selected)
-            if foreign := len({*broken_dirs, *unreachable_dirs} - selected):
+            skipped_dirs = {*broken_dirs, *unreachable_dirs}
+            not_built = skipped_dirs & selected
+            if not_built:
+                unbuilt[base] = not_built
+            if foreign := len(skipped_dirs - selected):
                 logger.warning(
                     "code_scip_go_delta: %s: %d module names in the harness output are not "
                     "modules of this run; not retried",
@@ -484,11 +579,63 @@ async def _build(
                     stats.model_dump(),
                 )
             applied += len(paths)
+            await _end_unbuilt(repo, cfg, checkout, base, selected - not_built)
     # A failed or held module's record names the unreachable ones too: they run again
     # with it, so a retry that builds it alone cannot clear their note.
     if held or failed:
         still_failing.update(unfetched)
+    for base, names in sorted(unbuilt.items()):
+        await _mark_unbuilt(repo, cfg, checkout, base, target, names)
     return sorted(failed), sorted(unreachable_lines), held, still_failing, applied
+
+
+async def _mark_unbuilt(
+    repo: CodeRepo, cfg: RepoConfig, checkout: Path, base: str, target: str, modules: set[str]
+) -> None:
+    """Mark stale (`SCIP_STALE_PREFIX`) the Go files of `modules`, which the run from
+    `base` did not build, that the tier holds rows for and the run changed (in a full
+    run, every one). The watermark moves to `target` past those changes while the rows
+    still describe the module's last build. A delta of the module that applies a file
+    empties its mark (`apply_delta`), and so does a later run from `base` that builds the
+    module (`_end_unbuilt`). A file with no rows has no edge to read as current, and a
+    mark in force stands: a skipped document's mark ends only when its file is applied."""
+    dirs = await _module_dirs(checkout)
+    if base:
+        changed = module_files(await _changed_paths(checkout, base, target), dirs, modules)
+        to_mark = set(await repo.scip_covered_paths(cfg.org, cfg.namespace, changed))
+    else:
+        live = await repo.live_scip_paths(cfg.org, cfg.namespace)
+        to_mark = set(module_files(live, dirs, modules))
+    if to_mark:
+        # a skipped document's mark this read missed would be overwritten with an unbuilt
+        # one, which the module's next build ends before any delta applies the file
+        with own_write_reads():
+            to_mark -= await repo.scip_stale_marks(cfg.org, cfg.namespace, PRODUCER)
+    if to_mark:
+        marks = dict.fromkeys(
+            (f"{SCIP_STALE_PREFIX}{PRODUCER}:{p}" for p in sorted(to_mark)), _UNBUILT + base
+        )
+        await repo.set_states(cfg.org, cfg.namespace, marks)
+
+
+async def _end_unbuilt(
+    repo: CodeRepo, cfg: RepoConfig, checkout: Path, base: str, built: set[str]
+) -> None:
+    """Empty the marks `_mark_unbuilt` wrote from `base` for the files of `built`, which a
+    run from that base has just built. Each marked file this run did not apply holds what
+    it held at `base`, which the module's rows describe: a window that reverts a change
+    to a module that would not build names none of its files."""
+    if not built:
+        return
+    # The run's apply may have just marked a file it skipped over one of these: a read
+    # that missed that write would end the skipped document's mark.
+    with own_write_reads():
+        marked = await repo.scip_stale_marks(
+            cfg.org, cfg.namespace, PRODUCER, value=_UNBUILT + base
+        )
+    if marked and (ended := module_files(marked, await _module_dirs(checkout), built)):
+        keys = (f"{SCIP_STALE_PREFIX}{PRODUCER}:{p}" for p in ended)
+        await repo.set_states(cfg.org, cfg.namespace, dict.fromkeys(keys, ""))
 
 
 def _bin_dirs() -> list[str]:
@@ -604,4 +751,11 @@ async def _run_harness(
     return printed
 
 
-__all__ = ["PRODUCER", "WATERMARK", "CodeScipGoDeltaResult", "modules_for_window", "run_pass"]
+__all__ = [
+    "PRODUCER",
+    "WATERMARK",
+    "CodeScipGoDeltaResult",
+    "module_files",
+    "modules_for_window",
+    "run_pass",
+]

@@ -13,9 +13,11 @@ import pytest
 
 from server.code.app import index_status
 from server.code.domain.index.compiler_tiers import (
+    SUFFIXES,
     TIERS,
     compiler_tiers,
     normalize_producer,
+    path_watermark_key,
     primary_producer,
 )
 from server.code.domain.index.repos import RepoConfig
@@ -38,6 +40,14 @@ def test_every_tier_reads_the_key_its_producer_advances() -> None:
     # a key nobody writes
     for t in TIERS:
         assert watermark_key_for(t.tool) == t.watermark_key, t.producer
+
+
+def test_a_file_reads_the_watermark_of_the_tier_that_owns_its_suffix() -> None:
+    # `scip_stale_paths` compares the file's row with this key's last run
+    for t in TIERS:
+        for suffix in SUFFIXES[t.producer]:
+            assert path_watermark_key(f"src/a{suffix.upper()}") == t.watermark_key, suffix
+    assert path_watermark_key("docs/README.md") == "scip_commit"
 
 
 def test_normalize_producer_folds_tool_names() -> None:

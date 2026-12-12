@@ -151,12 +151,21 @@ class _StateRepo:
 
     def __init__(self) -> None:
         self.state: dict[str, str] = {}
+        self.detail: dict[str, str] = {}
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return self.state.get(key, "")
 
-    async def set_state(self, org: str, ns: str, key: str, value: str, *, detail: str = "") -> None:
+    async def get_state_entry(self, org: str, ns: str, key: str) -> dict[str, str] | None:
+        if key not in self.state:
+            return None
+        return {"value": self.state[key], "detail": self.detail.get(key, "")}
+
+    async def set_state(
+        self, org: str, ns: str, key: str, value: str, *, detail: str = "", updated_at: Any = None
+    ) -> None:
         self.state[key] = value
+        self.detail[key] = detail
 
 
 def _printing_tool(directory: Path, name: str) -> Path:
@@ -526,6 +535,19 @@ class _DictRepo(_StateRepo):
     def __init__(self, **state: str) -> None:
         super().__init__()
         self.state.update(state)
+
+    async def scip_stale_marks(
+        self, org: str, ns: str, tier: str | None = None, *, value: str = ""
+    ) -> set[str]:
+        prefix = f"scip_stale:{tier}:" if tier else "scip_stale:"
+        return {
+            k.removeprefix(prefix)
+            for k, v in self.state.items()
+            if k.startswith(prefix) and v and (not value or v == value)
+        }
+
+    async def set_states(self, org: str, ns: str, values: dict[str, str]) -> None:
+        self.state.update(values)
 
 
 def _go_tier(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str, script: str) -> Any:

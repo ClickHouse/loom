@@ -742,7 +742,15 @@ memory the workers process has. The full index of such a tree takes about an hou
   It checks the locked checksums only when their cache key matches the shipped Yarn's
   (`10c0`), and recomputes them otherwise. Plain scripts without a package manifest need no
   install. Dependency manifest/lockfile changes trigger a refresh before the next index; a
-  failed or interrupted install is retried without advancing the compiler watermark.
+  failed or interrupted install is retried without advancing the compiler watermark. A
+  window that changes a `tsconfig*.json` or `jsconfig*.json`, a config one of them extends
+  (under any name), a package manifest or a lockfile converts the whole index of the
+  project (of each selected member, under an umbrella root; of every member when the
+  changed config is an extended one), since a `paths` alias or a package's `exports` can
+  retarget an import in a file that did not change. A window that deletes a config a
+  tsconfig still extends runs the indexer too, which cannot load that tsconfig: one
+  project's pass fails instead of moving the watermark past the change, and under an
+  umbrella root the member that extends it fails, so its files read stale.
   Downloads need network access to the repository's package registry. A private package
   registry, incompatible lockfile or generated types requiring a build can still need
   project-specific configuration. `workers.status` names the failed installer and its exit
@@ -1614,7 +1622,8 @@ Go tier indexes the rest and records the tier `unavailable`, kind
 tier's user a git credential for that host; Go says the same of a path or version that
 is wrong or gone). The note is written once, counts no passes, is never a
 `code_tier_failing` problem and is not in `as_of.failing_tiers`, so an agent's code
-answer does not flag those modules. It reflects the last run that built modules: a pass
+answer does not flag the tier; a changed file of such a module that holds compiler rows
+is marked stale (below). It reflects the last run that built modules: a pass
 that builds nothing leaves it, and the next run that builds without such a failure
 clears it, so it comes back when a module that still cannot fetch its dependency next
 changes. Under `entry-lock --tier go`, which sees only its command's exit and output, a
@@ -1629,7 +1638,102 @@ delta refused from a retried module's base holds that module's run only: the win
 modules still run and the watermark moves on. Each refused run is held at its target; a
 pass with several holds runs the rest. A held module is still owed, and the
 unreachable modules of its pass stay owed with it, running again on every pass until it
-builds. Every pass writes the record its own modules give, whatever record it finds: a
+builds. The watermark moves past the changes of a module the pass did not build (failed,
+unreachable or held), so each changed Go file of that module that holds compiler rows
+(in a full run, each file of the module that does) is marked stale, as a skipped document
+is, and answers name it in `scip_stale_files`. The mark ends when a delta of the module
+applies the file, or when a later run from the same base builds the module (a retry,
+including one whose window reverted the change). An unreachable module that no failed or
+held module keeps owed is not retried, so once its dependency can be fetched, the files
+it left marked stay so until each changes again or a full run of the tier applies it.
+The next pass runs in full once the watermark is gone:
+`DELETE FROM loom.code_index_state WHERE org = '<org>' AND namespace = '<namespace>' AND state_key = 'scip_commit_go'`.
+Deleting the marks instead would let the module's old edges read as current.
+
+The TypeScript and Go workers stamp their watermark with the time two seconds before the
+second they read the branch head they build, not with the time they write it. A file the
+fast tier writes while the build runs has a row newer than that stamp, so it reads stale
+against the build. A row older than the stamp holds a change the build contains when the
+fast tier and the build read one mirror: the fast tier writes a file's row only after it
+fetched the commit that changed the file. A later pass that finds the tier current moves
+the stamp forward to its own start when every file row newer than the stamp was indexed at
+the commit the tier built, and those files read current again; a newer row of another
+commit, from a fast tier whose mirror is ahead of this one, keeps them stale until the tier
+builds again. The Python and C++ workers, and `code_scip_apply` for an uploaded batch,
+stamp the watermark when they write it, so on those tiers a file the fast tier writes while
+a build runs can read current against that build.
+
+On an entry that both the native Go worker and Go uploads feed, a batch moves
+`scip_commit_go` for the modules it holds, and a file of another module that the fast tier
+writes after the batch reads stale by its row's age. No window from the batch's commit
+lists that file, so the next native pass indexes every module, as a first run does, once a
+file was written after the batch, the branch moved past it or a module is owed a retry, and
+retires the Go files the branch deleted since the batch's commit; until then it leaves the
+batch's watermark as it is. In such a full run a module this host cannot build, such as one
+whose private dependency only the uploading producer can fetch, has every file with
+compiler rows marked stale until its next batch applies. Feed one entry's Go tier from one
+source to avoid both: when a producer uploads it, name the entry's tiers in `scip_producer`
+and `scip_extra_producers` without `go`, since an entry that names none runs the Go tier
+for its `go.mod`.
+
+A Go producer that uploads (`run_go_monorepo_delta.sh` in upload mode, under `entry-lock
+--tier go`) sends a batch per module it builds, and each batch moves `scip_commit_go`.
+Before it moves, `code_scip_apply` marks stale, at the batch's commit, each Go file that
+holds compiler rows and is not in the batch, if the fast tier wrote the file's row after
+the time the watermark holds to (it changed, or the fast tier indexed it again): a file
+of a module the producer could not build, or of one whose batch has not applied yet.
+Such a file already reads stale, and the mark keeps it so after the batch moves the
+watermark.
+
+A file an earlier batch of the upload applied, whose row the fast tier wrote again since
+(it indexed the upload's commit after that batch, or healed the file), is marked as well
+and reads stale until its module's next batch. So is a changed file that its module's
+batch leaves out, such as one a build constraint now excludes, which keeps its compiler
+rows: it reads stale until a delta applies it or the file is deleted. The mark ends when
+a delta applies the file, so a module whose dependency cannot be fetched keeps those
+files marked until an upload builds it. A repair that re-ingests every Go file (`loom
+code backfill --paths-file` over them) has the next upload's first batch mark every Go
+file with compiler rows outside its module. An upload runs every module in full, so its
+later batches end those marks, except for a module that `MODULES` or `MODULES_FILE`
+leaves out, whose files stay marked until an upload runs it.
+
+The fast tier stamps a live Go file's row and inserts it inside the namespace's Go-rows
+fence, however long before that it built the row. A batch then:
+
+1. takes the same fence and gives it up at once, so every Go row inserted before has
+   landed or can no longer land;
+2. reads the files to mark, a page of 50,000 paths at a time, outside the fence;
+3. takes the fence again, reads only the rows stamped since it first took it, which the
+   first read may have missed, and writes the watermark, holding to two seconds before
+   the second it took the fence in again, before it gives the fence up.
+
+So a row the batch's reads miss reads newer than the watermark, while the hosts' clocks
+agree within a second. ClickHouse still scans every file row of the namespace for the
+read in the fence, as no index prunes by `created_at` or suffix.
+
+The fence admits one holder at a time, so the fast tier's own Go-row inserts of a
+namespace take turns too, such as those of the workers of `loom code backfill --workers`.
+A batch that cannot take the fence within 30 seconds, or whose work in it runs past the
+fence's deadline, stays pending, with the namespace's later Go batches, and the next pass
+applies them again (`batches_held` in the pass's outcome). An insert that failed while the
+server had not answered it leaves the fence to expire (`lease_writes: fences left to
+expire` in the log), and for that lifetime the namespace's Go batches wait; one that
+landed on the client's retry releases it.
+
+The fast tier holds the entry for the pass, as it does for a held model call, with its
+watermark unmoved and no tier failure (`loom code backfill` stops at the batch, its cursor
+kept, and `loom code reconcile --heal` at its batch, its record kept), when its Go-row
+insert cannot take the fence within 30 seconds (it logs `code_files: the Go-rows fence of
+<org>/<namespace> is held`), or when an insert the fence admitted fails as a later one may
+not: past the fence's or the statement's deadline, with no answer from ClickHouse (a
+dropped connection, the client giving up on one after its reconnect, or a proxy's own
+status counts only while ClickHouse does not answer a probe), or on a server state that
+clears by itself (it logs `code_files: the Go-row insert of <org>/<namespace> is held`).
+The round writes nothing more (the rows of an insert ClickHouse did not answer may still
+land), and a bootstrap slice keeps its cursor and indexes the slice again. ClickHouse
+refusing the rows fails the files.
+
+Every pass writes the record its own modules give, whatever record it finds: a
 module that failed to build in that pass makes it `module`, since its cause is only in
 that pass's output; else a held run makes it `file_refused`, whose fix names the cap to
 raise; else an unreachable module makes it `unavailable`; else it is ok. The record

@@ -6,11 +6,12 @@ harness over those only, an unbuildable module is named, not fatal."""
 from __future__ import annotations
 
 import json
+import subprocess
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import ANY, AsyncMock, patch
 
 import pytest
 
@@ -41,7 +42,12 @@ def _repo(git_head: str, scip_commit_go: str) -> AsyncMock:
     async def get_state(org, ns, key):
         return {"git_head": git_head, "scip_commit_go": scip_commit_go}.get(key, "")
 
+    async def get_state_entry(org, ns, key):
+        value = await get_state(org, ns, key)
+        return {"value": value, "detail": ""} if value else None
+
     repo.get_state.side_effect = get_state
+    repo.get_state_entry.side_effect = get_state_entry
     return repo
 
 
@@ -81,6 +87,23 @@ def test_modules_for_window_maps_paths_to_their_nearest_module() -> None:
     assert w.modules_for_window(changed, mods) == [".", "lib", "svc", "svc/internal/tool"]
     assert w.modules_for_window(["docs/x.md", "svc/ui/App.vue"], mods) == []
     assert w.modules_for_window(["other/x.go"], ["svc"]) == []  # no module above it
+    # a `.GO` file reads against the Go watermark (`owns_path`), so its module runs
+    assert w.modules_for_window(["svc/x.GO", "lib/y.Go"], mods) == ["lib", "svc"]
+
+
+def test_module_files_names_the_go_files_of_the_modules_asked_for() -> None:
+    mods = ["", "svc", "svc/internal/tool", "lib"]
+    paths = [
+        "svc/main.go",
+        "svc/internal/tool/x.go",
+        "svc/go.sum",
+        "svc/README.md",
+        "lib/y.Go",
+        "cmd/root.go",
+    ]
+    assert w.module_files(paths, mods, {"svc"}) == ["svc/main.go"]
+    assert w.module_files(paths, mods, {".", "lib"}) == ["cmd/root.go", "lib/y.Go"]
+    assert w.module_files(paths, ["svc"], {"."}) == []  # no module above it
 
 
 def test_watermark_key_and_registry_field() -> None:
@@ -175,7 +198,7 @@ async def test_first_run_is_full_over_every_module_and_applies_each_delta(monkey
     assert git_kwargs[1]["timeout_s"] == 7777.0
     assert sorted(applied) == ["lib/a.go", "svc/a.go"]
     assert res.modules_skipped == ["code-go: experiments/broken: go mod download failed: x"]
-    repo.set_state.assert_any_await("org", "code-go", "scip_commit_go", "b" * 40)
+    repo.set_state.assert_any_await("org", "code-go", "scip_commit_go", "b" * 40, updated_at=ANY)
     # the module that would not build fails the tier's record; the pass is no error
     _org, _ns, key, value = repo.set_state.await_args.args[:4]
     assert key == "tier_health:go" and '"state": "failing"' in value
@@ -210,7 +233,7 @@ async def test_a_window_runs_only_the_modules_it_touched(monkeypatch, tmp_path: 
         res = await w.run_pass()
     assert harness_calls == [("a" * 40, ["svc"])]
     assert res.deltas_applied == 1 and res.modules_indexed == 0 and not res.errors
-    repo.set_state.assert_any_await("org", "code-go", "scip_commit_go", "b" * 40)
+    repo.set_state.assert_any_await("org", "code-go", "scip_commit_go", "b" * 40, updated_at=ANY)
 
 
 @pytest.mark.asyncio
@@ -241,7 +264,7 @@ async def test_no_go_change_in_window_advances_the_watermark_without_the_harness
     with p1, p2:
         res = await w.run_pass()
     assert res.deltas_applied == 0 and not res.errors
-    repo.set_state.assert_any_await("org", "code-go", "scip_commit_go", "b" * 40)
+    repo.set_state.assert_any_await("org", "code-go", "scip_commit_go", "b" * 40, updated_at=ANY)
 
 
 @pytest.mark.asyncio
@@ -279,7 +302,7 @@ async def test_a_changed_generated_rule_releases_a_refused_delta(monkeypatch, tm
     async def get_state(org, ns, key):
         return state.get(key, "")
 
-    async def set_state(org, ns, key, value, detail=""):
+    async def set_state(org, ns, key, value, detail="", updated_at=None):
         state[key] = value
 
     repo.get_state.side_effect = get_state
@@ -386,16 +409,7 @@ async def test_a_pass_that_builds_nothing_keeps_a_module_failure_and_clears_any_
         "scip_commit_go": "b" * 40,  # current: nothing to build
         "tier_health:go": tier_health.failed(None, "go", error, t0).to_json(),
     }
-    repo = AsyncMock()
-
-    async def get_state(org, ns, key):
-        return state.get(key, "")
-
-    async def set_state(org, ns, key, value, detail=""):
-        state[key] = value
-
-    repo.get_state.side_effect = get_state
-    repo.set_state.side_effect = set_state
+    repo = _stateful_repo(state)
     p1, p2 = _patched(repo, [_Cfg()])
     with p1, p2:
         await w.run_pass()
@@ -430,18 +444,26 @@ _PRIVATE = (
 )
 
 
-def _stateful_repo(state: dict[str, str]) -> AsyncMock:
+def _stateful_repo(state: dict[str, str], details: dict[str, str] | None = None) -> AsyncMock:
     repo = AsyncMock()
+    repo.details = {} if details is None else details
 
     async def get_state(org, ns, key):
         return state.get(key, "")
 
-    async def set_state(org, ns, key, value, detail=""):
+    async def get_state_entry(org, ns, key):
+        if key not in state:
+            return None
+        return {"value": state[key], "detail": repo.details.get(key, "")}
+
+    async def set_state(org, ns, key, value, detail="", updated_at=None):
         state[key] = value
+        repo.details[key] = detail
         writes.append(key)
 
     writes: list[str] = []
     repo.get_state.side_effect = get_state
+    repo.get_state_entry.side_effect = get_state_entry
     repo.set_state.side_effect = set_state
     repo.writes = writes
     return repo
@@ -755,6 +777,161 @@ async def test_a_module_that_cannot_be_fetched_runs_again_with_a_module_that_fai
     assert len(calls) == 2
 
 
+async def _marking_pass(
+    monkeypatch, tmp_path: Path, state: dict[str, str], svc: str, rows: set[str]
+) -> tuple[AsyncMock, list[str]]:
+    """One pass over `lib`, `svc` and `svc/sub` that changed `_CHANGED`, the tier holding
+    compiler rows for `rows` and its marks in `state`; `svc` builds (`ok`), has no Go
+    change in its window (`unchanged`), fails (`broken`), cannot fetch a dependency
+    (`unavailable`) or is a retry from `a` whose run is held (`held`). The repository,
+    and the state keys and marks in the order written."""
+    logs = {
+        "ok": "done svc\n",
+        "unchanged": "skip svc (no Go change in window)\n",
+        "broken": "skip svc: scip-go failed: x\n",
+        "unavailable": _PRIVATE + "\n",
+    }
+
+    async def fake_harness(co, base, head, out_dir, modules, cfg):
+        ran = modules or ["lib", "svc", "svc/sub"]  # a full run: every module
+        return Unmasked("".join(logs[svc] if m == "svc" else f"done {m}\n" for m in ran).encode())
+
+    async def held(repo, cfg, watermark, base, target, result, shape):
+        return svc == "held" and base == "a" * 40
+
+    async def covered(org, ns, paths):
+        return {p for p in paths if p in rows}
+
+    async def live(org, ns):
+        return set(rows)
+
+    async def marks(org, ns, tier, *, value=""):
+        from server.core.ch import sequential_reads_active
+
+        repo.consistent.append(sequential_reads_active())  # read after this pass's writes
+        prefix = f"scip_stale:{tier}:"
+        return {
+            k.removeprefix(prefix)
+            for k, v in state.items()
+            if k.startswith(prefix) and v and (not value or v == value)
+        }
+
+    async def set_states(org, ns, values):
+        state.update(values)
+        repo.writes.extend(values)
+
+    _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", fake_harness)
+    monkeypatch.setattr(w, "refusal_held", held)
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["lib", "svc", "svc/sub"]))
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=_CHANGED))
+    repo = _stateful_repo(state)
+    repo.consistent = []
+    repo.scip_covered_paths.side_effect = covered
+    repo.live_scip_paths.side_effect = live
+    repo.scip_stale_marks.side_effect = marks
+    repo.set_states.side_effect = set_states
+    p1, p2 = _patched(repo, [_Cfg()])
+    with p1, p2:
+        await w.run_pass()
+    return repo, repo.writes
+
+
+_CHANGED = ["lib/a.go", "svc/old.go", "svc/new.go", "svc/go.sum", "svc/sub/x.go", "src/a.cpp"]
+
+
+def _marks(state: dict[str, str]) -> dict[str, str]:
+    return {k: v for k, v in state.items() if k.startswith("scip_stale:")}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("svc", ["broken", "unavailable", "held"])
+async def test_a_module_the_pass_did_not_build_keeps_its_changed_files_stale(
+    monkeypatch, tmp_path: Path, svc: str
+) -> None:
+    """The watermark moves past `svc`'s changes without its delta: each changed Go file
+    of `svc` with compiler rows is marked stale with its run's base, before the watermark
+    is written. `svc/new.go` has no rows (no edge to read as current), `svc/kept.go`
+    did not change, `svc/sub` is its own module, and the modules that built mark nothing."""
+    state = {"git_head": "c" * 40, "scip_commit_go": "b" * 40}
+    if svc == "held":
+        state["scip_commit_go_retry"] = json.dumps({"svc": "a" * 40})
+    rows = {"lib/a.go", "svc/old.go", "svc/kept.go", "svc/sub/x.go", "src/a.cpp"}
+    repo, writes = await _marking_pass(monkeypatch, tmp_path, state, svc, rows)
+    assert repo.consistent and all(repo.consistent)
+    base = "a" * 40 if svc == "held" else "b" * 40
+    assert _marks(state) == {"scip_stale:go:svc/old.go": f"unbuilt:{base}"}
+    assert writes.index("scip_stale:go:svc/old.go") < writes.index("scip_commit_go")
+    assert state["scip_commit_go"] == "c" * 40
+
+
+@pytest.mark.asyncio
+async def test_a_module_a_full_run_did_not_build_keeps_every_file_with_rows_stale(
+    monkeypatch, tmp_path: Path
+) -> None:
+    state = {"git_head": "c" * 40, "scip_commit_go": ""}
+    rows = {"lib/a.go", "svc/old.go", "svc/kept.go", "svc/sub/x.go", "src/a.cpp", "svc/README.md"}
+    await _marking_pass(monkeypatch, tmp_path, state, "broken", rows)
+    marks = dict.fromkeys(["scip_stale:go:svc/kept.go", "scip_stale:go:svc/old.go"], "unbuilt:")
+    assert _marks(state) == marks
+
+
+@pytest.mark.asyncio
+async def test_a_mark_in_force_stands_when_its_module_does_not_build(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """A file already marked (here a skipped document) keeps its mark: an unbuilt mark
+    in its place would end with the module's next build from that base, before any delta
+    applies the file."""
+    state = {"git_head": "c" * 40, "scip_commit_go": "b" * 40, "scip_stale:go:svc/old.go": "1" * 40}
+    await _marking_pass(monkeypatch, tmp_path, state, "broken", {"svc/old.go", "svc/new.go"})
+    assert _marks(state) == {
+        "scip_stale:go:svc/old.go": "1" * 40,
+        "scip_stale:go:svc/new.go": f"unbuilt:{'b' * 40}",
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("svc", "base"),
+    [("ok", "a" * 40), ("unchanged", "a" * 40), ("ok", "")],
+    ids=["builds", "no Go change", "full run builds"],
+)
+async def test_a_retry_that_builds_its_module_ends_the_marks_of_its_base(
+    monkeypatch, tmp_path: Path, svc: str, base: str
+) -> None:
+    """`svc` runs again from `base` and builds, or finds no Go change (its window reverted
+    the change it failed on): the marks of `svc`'s files written from `base` end, whether
+    or not its delta named them. A full run that did not build `svc` retries it from `""`,
+    with the marks it wrote from there. A mark from another base, of another module, or
+    of a skipped document stands."""
+    stands = {
+        "scip_stale:go:svc/gone.go": f"unbuilt:{'b' * 40}",
+        "scip_stale:go:svc/sub/x.go": f"unbuilt:{base}",
+        "scip_stale:go:svc/skip.go": "1" * 40,
+    }
+    state = {
+        "git_head": "c" * 40,
+        "scip_commit_go": "c" * 40,
+        "scip_commit_go_retry": json.dumps({"svc": base}),
+        "scip_stale:go:svc/old.go": f"unbuilt:{base}",
+        **stands,
+    }
+    repo, _ = await _marking_pass(monkeypatch, tmp_path, state, svc, {"svc/old.go"})
+    assert repo.consistent and all(repo.consistent)
+    assert _marks(state) == {"scip_stale:go:svc/old.go": "", **stands}
+    assert state["scip_commit_go_retry"] == ""
+
+
+@pytest.mark.asyncio
+async def test_a_pass_that_builds_every_module_marks_nothing(monkeypatch, tmp_path: Path) -> None:
+    state = {"git_head": "c" * 40, "scip_commit_go": "b" * 40}
+    repo, _ = await _marking_pass(monkeypatch, tmp_path, state, "ok", {"svc/old.go"})
+    assert not repo.set_states.await_count and not _marks(state)
+    assert state["scip_commit_go"] == "c" * 40
+
+
 @pytest.mark.asyncio
 async def test_a_refused_retry_holds_its_own_run_not_the_window(
     monkeypatch, tmp_path: Path
@@ -976,6 +1153,7 @@ async def test_a_held_retry_fails_a_record_another_writer_cleared(
     monkeypatch.setattr(w, "git", AsyncMock())
     monkeypatch.setattr(w, "_run_harness", fake_harness)
     monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["svc"]))
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=[]))  # the held window
     p1, p2 = _patched(_stateful_repo(state), [_Cfg()])
     with p1, p2:
         await w.run_pass()  # the retry's delta is refused: its run is held from now on
@@ -1380,3 +1558,127 @@ async def test_a_stored_retry_map_names_the_root_module_as_a_dot(
     with p1, p2:
         await w.run_pass()
     assert calls == [("a" * 40, "b" * 40, ["."])]
+
+
+_B, _T = "b" * 40, "t" * 40
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("entry", "read", "rows", "facts"),
+    [
+        ({"value": _B, "detail": "batch-1"}, _B, ["a/x.go"], (True, True)),
+        ({"value": _B, "detail": "batch-1"}, _B, [], (True, False)),
+        ({"value": _B, "detail": ""}, _B, ["a/x.go"], (False, False)),  # a native write
+        ({"value": _T, "detail": "batch-1"}, _B, ["a/x.go"], (False, False)),  # it moved
+        ({"value": "", "detail": "base unknown"}, "", ["a/x.go"], (False, False)),  # cleared
+        (None, _B, ["a/x.go"], (False, False)),
+    ],
+    ids=["upload-written-after", "upload", "native", "moved", "cleared", "none"],
+)
+async def test_only_a_batch_s_watermark_reads_as_an_upload_s(
+    entry: dict[str, str] | None, read: str, rows: list[str], facts: tuple[bool, bool]
+) -> None:
+    repo = AsyncMock()
+    repo.get_state_entry.return_value = entry
+
+    async def written_after(org, ns, key, suffixes, *, limit: int) -> list[str]:
+        assert (org, ns, key, suffixes, limit) == ("org", "code-go", w.WATERMARK, (".go",), 1)
+        return rows
+
+    repo.paths_written_after.side_effect = written_after
+    assert await w._uploaded(repo, _Cfg(), read) == facts
+    repo.get_state_entry.assert_awaited_once_with("org", "code-go", w.WATERMARK)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("target", "written", "runs"),
+    [
+        (_B, False, []),  # current, nothing written since the batch: left as it is
+        (_B, True, [("--full", [])]),
+        (_T, False, [("--full", [])]),  # the branch moved past the batch
+    ],
+    ids=["current", "current-written", "moved"],
+)
+@pytest.mark.parametrize("unnamed_failure", [False, True], ids=["", "unnamed-failure"])
+async def test_a_native_pass_after_an_upload_s_batch_indexes_every_module(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    target: str,
+    written: bool,
+    runs: list[Any],
+    unnamed_failure: bool,
+) -> None:
+    """The batch held only the modules its producer built, so no window from its commit,
+    and no restamp, can vouch for the others. A module failure the upload recorded with
+    no module named runs every module too, and still retires the window's deletions."""
+    if unnamed_failure:
+        runs = [("--full", [])]
+    _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w, "_unnamed_module_failure", AsyncMock(return_value=unnamed_failure))
+    state = {"git_head": target, w.WATERMARK: _B}
+    repo = _stateful_repo(state, details={w.WATERMARK: "batch-1"})
+    repo.paths_written_after.return_value = ["a/x.go"] if written else []
+    built: list[tuple[str, list[str]]] = []
+
+    async def fake_harness(co, base, head, out_dir, modules, cfg):
+        built.append((base, modules))
+        return Unmasked(b"done a\n")
+
+    async def changed(co, base, head, *, deleted_only: bool = False) -> list[str]:
+        assert (base, head, deleted_only) == (_B, _T, True)  # only the window's deletions
+        return ["a/gone.go", "a/README.md"]
+
+    restamp, applied = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", fake_harness)
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["a"]))
+    monkeypatch.setattr(w, "restamp_current", restamp)
+    monkeypatch.setattr(w, "_changed_paths", changed)
+    monkeypatch.setattr("server.code.app.index.scip_delta.apply_delta", applied)
+    await w._run_repo(repo, _Cfg(git_branch=""), w.CodeScipGoDeltaResult())
+    assert built == runs
+    restamp.assert_not_awaited()
+    assert state[w.WATERMARK] == (_B if not runs else target)
+    assert repo.details[w.WATERMARK] == ("batch-1" if not runs else "")
+    # the full run past the batch still retires the files the window deletes
+    deletions = [c.args[3].deleted_files for c in applied.await_args_list]
+    assert deletions == ([["a/gone.go"]] if target == _T else [])
+
+
+@pytest.mark.asyncio
+async def test_a_batch_commit_the_checkout_lacks_leaves_its_deletions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """As a full run after a cleared watermark leaves them: the full run still runs."""
+    applied = AsyncMock()
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(side_effect=w.BaseUnknown("gone")))
+    monkeypatch.setattr("server.code.app.index.scip_delta.apply_delta", applied)
+    await w._retire_deleted(AsyncMock(), _Cfg(), tmp_path, _B, _T)
+    applied.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_deletions_of_a_window_are_the_paths_it_deletes_or_renames_away(
+    tmp_path: Path,
+) -> None:
+    def git(*args: str) -> str:
+        out = subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True)
+        return out.stdout.decode().strip()
+
+    git("init", "-q")
+    for name in ("a/gone.go", "a/moved.go", "a/kept.go"):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(f"package a // {name}\n")
+    git("add", "-A")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "one")
+    base = git("rev-parse", "HEAD")
+    (tmp_path / "a/gone.go").unlink()
+    (tmp_path / "a/moved.go").rename(tmp_path / "a/new.go")
+    (tmp_path / "a/kept.go").write_text("package a // edited\n")
+    git("add", "-A")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "two")
+    head = git("rev-parse", "HEAD")
+    deleted = await w._changed_paths(tmp_path, base, head, deleted_only=True)
+    assert sorted(deleted) == ["a/gone.go", "a/moved.go"]

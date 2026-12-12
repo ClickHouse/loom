@@ -99,6 +99,22 @@ dir_token() {
   printf '%s' "$out"
 }
 
+# literal_pathspec <var> <text>: set <var> to <text> as a Git pathspec spells it to match
+# character for character ahead of a glob: `\`, `*`, `?`, `[` and `]` are pattern syntax,
+# and a leading `:` opens pathspec magic, so each takes a backslash. It assigns rather
+# than prints, since a command substitution would strip a trailing newline.
+literal_pathspec() {
+  local LC_ALL=C s=$2 out='' c i
+  for ((i = 0; i < ${#s}; i++)); do
+    c=${s:i:1}
+    case $c in
+      [][\\*?:]) out+="\\$c" ;;
+      *) out+=$c ;;
+    esac
+  done
+  printf -v "$1" '%s' "$out"
+}
+
 run_module() {
   # an xargs child: without these a failed conversion would pass as `tail`'s exit
   set -o pipefail
@@ -125,8 +141,12 @@ run_module() {
     window=1
     # A window — the module's changed and deleted Go files
     # between BASE and HEAD (repository-relative; the converter strips the
-    # prefix), so the delta tombstones what the window removed
-    (cd "$CHECKOUT" && window_files "$work" "$BASE" "$HEAD_SHA" "${prefix:+$prefix/}*.go")
+    # prefix), so the delta tombstones what the window removed. The suffix matches in
+    # upper or lower case, as compiler_tiers.owns_path reads it; the module's directory
+    # exactly, whatever characters it holds.
+    local spec
+    literal_pathspec spec "$prefix"
+    (cd "$CHECKOUT" && window_files "$work" "$BASE" "$HEAD_SHA" "${prefix:+$spec/}*.[gG][oO]")
     if [[ ! -s "$work/changed.txt" && ! -s "$work/deleted.txt" ]]; then
       echo "skip $(dir_token "$dir") (no Go change in window)"
       return 0
@@ -149,6 +169,6 @@ run_module() {
   fi
   echo "done $(dir_token "$dir")"
 }
-export -f run_module dir_token git_paths window_files convert_delta
+export -f run_module dir_token literal_pathspec git_paths window_files convert_delta
 export CHECKOUT SCIP_GO PYTHON HARNESS_DIR HEAD_SHA BASE LOOM_BASE_URL ORG NS MIN_GO_FILES DELTA_OUT_DIR LOOM_API_KEY EXCLUDE_GENERATED
 printf '%s\0' "${DIRS[@]}" | xargs -0 -P "$JOBS" -I{} bash -c 'run_module "$@"' _ {}

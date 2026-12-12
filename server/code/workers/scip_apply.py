@@ -9,25 +9,43 @@ crash is idempotent — apply converges on the same live set.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 from dataclasses import dataclass, field
+from datetime import datetime
+from typing import TYPE_CHECKING
 
 import pydantic
 
+from server.code.domain.index.compiler_tiers import CLOCK_MARGIN
 from server.core import org_registry
-from server.core.datetimes import naive_utc_now
-from server.core.errors import ValidationError, caller_text
+from server.core.ch import LateSendError
+from server.core.datetimes import naive_utc_now, naive_utc_now_seconds
+from server.core.errors import BackendUnavailableError, ValidationError, caller_text
+from server.core.lease_writes import FenceUnavailableError
+from server.core.leases import LeaseUnavailable
 from server.workers import pass_context
 from server.workers.status import record_pass
 
+if TYPE_CHECKING:
+    from server.code.app.index.scip_delta import ScipDelta
+    from server.code.store.index import CodeRepo
+    from server.code.store.index.scip_staging import PendingScipBatch
+
 logger = logging.getLogger("loom.workers.code_scip_apply")
+
+# not a setting: a read's buffer; any page marks the same files
+_MARKS_PAGE = 50_000
 
 
 @dataclass
 class CodeScipApplyResult:
     batches_applied: int = 0
     batches_failed: int = 0
+    # a Go batch left pending: it could not take its fence, or its work in the fence ran
+    # past the fence's deadline (`_publish`)
+    batches_held: int = 0
     files: int = 0
     symbols_new: int = 0
     edges_new: int = 0
@@ -64,6 +82,7 @@ async def run_pass() -> CodeScipApplyResult:
         rec.outcome = {
             "batches_applied": result.batches_applied,
             "batches_failed": result.batches_failed,
+            "batches_held": result.batches_held,
             "files": result.files,
             "symbols_new": result.symbols_new,
             "edges_new": result.edges_new,
@@ -84,10 +103,16 @@ async def _run(result: CodeScipApplyResult) -> None:
     batches = []
     if refused is not None:  # None: a shut cell gate, nothing may be taken
         batches = await repo.pending_scip_batches(per_namespace=3, refused=refused)
+    # A watermark whose batch could not publish: the namespace's later batches for it wait
+    # behind it, oldest first, or the older batch would move it back past them next pass.
+    # They still take the namespace's slots, so another tier's batch past them waits too.
+    held: set[tuple[str, str, str]] = set()
     for batch in batches:
         org, ns = str(batch["org"]), str(batch["namespace"])
-        if not org_registry.takes_work(org, refused):
-            continue  # its org is not active on this cell: the batch waits
+        producer = str(batch.get("producer") or "")
+        watermark = (org, ns, watermark_key_for(producer))
+        if not org_registry.takes_work(org, refused) or watermark in held:
+            continue  # its org is not active on this cell, or it is behind a held batch
         batch_id = str(batch["batch_id"])
         commit = _fixed_str(batch.get("commit_sha"))
         try:
@@ -106,30 +131,12 @@ async def _run(result: CodeScipApplyResult) -> None:
                 raise ValidationError(f"the batch is not a SCIP delta (at {where})") from e
             if delta.delta_version not in DELTA_VERSIONS:
                 raise ValidationError(f"unsupported delta_version {delta.delta_version}")
-            stats = await apply_delta(
-                repo, org, ns, delta, tier=tier_for(str(batch.get("producer") or ""))
-            )
-            await repo.upsert_scip_batch(
-                org,
-                ns,
-                batch_id,
-                commit_sha=commit,
-                base_sha=_fixed_str(batch.get("base_sha")),
-                total_parts=int(batch.get("total_parts") or 0),
-                status="applied",
-                producer=str(batch.get("producer") or ""),
-                applied_at=naive_utc_now(),
-                created_at=batch.get("created_at"),
-            )
-            # Producer-scoped watermark: the python tier (scip-python) and
-            # the C++ tier (scip-clang) run on different toolchains and
-            # cadences — a shared key would let a python backfill at an
-            # older commit REGRESS the C++ watermark and re-widen its next
-            # delta window. "scip_commit" stays the C++ key (the freshness
-            # gauge and delta worker read it); python batches advance
-            # "scip_commit_py".
-            producer = str(batch.get("producer") or "")
-            await repo.set_state(org, ns, watermark_key_for(producer), commit, detail=batch_id)
+            tier = tier_for(producer)
+            stats = await apply_delta(repo, org, ns, delta, tier=tier)
+            if not await _publish(repo, batch, delta, tier=tier):
+                held.add(watermark)
+                result.batches_held += 1
+                continue  # pending: the next pass applies it again
             result.batches_applied += 1
             result.files += stats.files
             result.symbols_new += stats.symbols_new
@@ -151,11 +158,110 @@ async def _run(result: CodeScipApplyResult) -> None:
                     # `code.scip_status` returns it: the kind, or Loom's words about the
                     # uploader's batch (`VALIDATION_FAILED: ...`); the text is logged above.
                     error=caller_text(e)[:500],
-                    producer=str(batch.get("producer") or ""),
+                    producer=producer,
                     created_at=batch.get("created_at"),
                 )
             except Exception as mark_err:  # noqa: BLE001 — the batch stays pending; the rest apply
                 logger.warning("code_scip_apply: marking %s failed: %s", batch_id, mark_err)
+
+
+async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *, tier: str) -> bool:
+    """Move the batch's producer's watermark and record the batch applied. A Go batch first takes
+    and releases its namespace's Go-rows fence (`go_rows_fence`), after which every Go
+    row insert admitted before it has landed or can no longer land; it marks the files it
+    does not hold (`_mark_unlisted`); then, inside the fence again, it marks those of the
+    rows stamped since it first took the fence, which the first read may not have seen,
+    and stamps the watermark `CLOCK_MARGIN` before the second it took the fence in: a Go
+    row the fast tier inserts after that is stamped after it (`insert_rows`). False, the
+    batch left pending, when it cannot take the fence or its work in the fence runs past
+    the fence's deadline, before or after the watermark moved: each pass applies its
+    delta again until one records it applied."""
+    from server.code.store.index.base import go_rows_fence
+
+    org, ns, batch_id = str(batch["org"]), str(batch["namespace"]), str(batch["batch_id"])
+    commit, producer = _fixed_str(batch.get("commit_sha")), str(batch.get("producer") or "")
+    holds_to = None
+    try:
+        async with contextlib.AsyncExitStack() as stack:
+            if tier == "go":
+                try:
+                    async with go_rows_fence([(org, ns)]):
+                        settled = naive_utc_now_seconds() - CLOCK_MARGIN
+                    await _mark_unlisted(repo, org, ns, delta)
+                    await stack.enter_async_context(go_rows_fence([(org, ns)]))
+                except (FenceUnavailableError, LeaseUnavailable) as e:
+                    logger.warning("code_scip_apply: batch %s waits for its fence: %s", batch_id, e)
+                    return False
+                holds_to = naive_utc_now_seconds() - CLOCK_MARGIN
+                # a Go row the first read missed was inserted after the fence was first
+                # released, and so stamped at `settled` or later
+                await _mark_unlisted(repo, org, ns, delta, since=settled)
+            # Each producer moves its own tier's watermark: a shared key would let one
+            # tier's batch at an older commit move another's back. It moves first, so a
+            # batch that reads applied has moved it.
+            await repo.set_state(
+                org, ns, watermark_key_for(producer), commit, detail=batch_id, updated_at=holds_to
+            )
+            await repo.upsert_scip_batch(
+                org,
+                ns,
+                batch_id,
+                commit_sha=commit,
+                base_sha=_fixed_str(batch.get("base_sha")),
+                total_parts=int(batch.get("total_parts") or 0),
+                status="applied",
+                producer=producer,
+                applied_at=naive_utc_now(),
+                created_at=batch.get("created_at"),
+            )
+    except BackendUnavailableError as e:
+        # the fence's deadline, or a write in it that started past its send deadline
+        if e.extra.get("operation") != "leased_write" and not isinstance(e, LateSendError):
+            raise
+        # the fence cut its work, most likely the `FINAL` read of the files to mark
+        logger.warning("code_scip_apply: batch %s ran past its fence's deadline: %s", batch_id, e)
+        return False
+    return True
+
+
+async def _mark_unlisted(
+    repo: CodeRepo, org: str, ns: str, delta: ScipDelta, *, since: datetime | None = None
+) -> None:
+    """The Go producer uploads a batch per module it builds (`run_go_monorepo_delta.sh`),
+    so the watermark a batch moves vouches only for the files it lists. Before it moves,
+    mark stale, at the batch's commit, each Go file with compiler rows that the batch does
+    not list and that reads stale by age (`paths_written_after`; with `since`, of the rows
+    written at or after it): a file of a module the producer could not build, or of one
+    whose batch has not applied yet. A delta that applies the file ends the mark, and a
+    mark in force stands. The reads see what the batches before this one wrote, or they
+    would mark the files those applied. A file an earlier batch applied that the fast tier
+    wrote again since is marked too. The paths are read `_MARKS_PAGE` at a time."""
+    from server.code.domain.index.compiler_tiers import SUFFIXES
+    from server.code.domain.index.state import SCIP_STALE_PREFIX
+    from server.core.ch import own_write_reads
+
+    listed = {f.path for f in delta.files} | {*delta.deleted_files, *delta.skipped_files}
+    after = ""
+    while True:
+        with own_write_reads():
+            page = await repo.paths_written_after(
+                org,
+                ns,
+                watermark_key_for("go"),
+                SUFFIXES["go"],
+                limit=_MARKS_PAGE,
+                after=after,
+                since=since,
+            )
+            to_mark = await repo.scip_covered_paths(org, ns, [p for p in page if p not in listed])
+            if to_mark:
+                to_mark -= await repo.scip_stale_marks(org, ns, "go", paths=sorted(to_mark))
+        if to_mark:
+            marks = {f"{SCIP_STALE_PREFIX}go:{p}": delta.commit for p in sorted(to_mark)}
+            await repo.set_states(org, ns, marks)
+        if len(page) < _MARKS_PAGE:
+            return
+        after = page[-1]
 
 
 def _fixed_str(v: object) -> str:

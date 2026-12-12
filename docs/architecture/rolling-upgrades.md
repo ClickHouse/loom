@@ -4203,6 +4203,38 @@ full stop covers it.
      `tests/unit/test_sdk_example_knowledge_factory.py` the example's failed check; the
      mixed-version gate does not check this rule.
 
+214. **A Go module the tier moved past without building** (no migration): N's
+     `code_scip_go_delta` marks each changed file of it that holds compiler rows
+     (`scip_stale:go:<path>`, value `unbuilt:` and the run's base) before it moves
+     `scip_commit_go`, and a later run from that base that builds the module ends the
+     mark, also for a file whose change was reverted, which no apply names. N-1 reads
+     the mark as in force, as it reads any non-empty one, and empties it when it applies
+     the file. A base build older than rule 150 neither reads nor empties any mark, and
+     reads the file as it reads every Go file. Neither base build writes such a mark,
+     nor ends one when it builds the module without applying the file: a file N marked
+     whose change was reverted while the base build ran the module's retry reads stale
+     on N until a delta applies it, and a module the base build moves past is not
+     marked. N's `code_scip_apply` also marks, at the batch's commit, each changed Go
+     file with compiler rows that an uploaded Go batch does not hold, before the batch
+     moves `scip_commit_go`. It takes and gives up the namespace's Go-rows fence
+     (`code_go_rows:<org>/<namespace>`, a `lease_writes` key, no migration) before that
+     read, then inside the fence reads the rows stamped since and writes the watermark,
+     stamped two seconds before the second it took the fence in again, and N's fast
+     tier stamps a live Go file's row and inserts it inside the same fence. N-1's
+     apply worker writes no mark, takes no fence and stamps the watermark when it writes
+     it, so on N a changed file of a module the producer did not upload while N-1
+     applied the batches reads as current until the module's batch applies. N-1's fast
+     tier takes no fence and stamps a row when it builds it, so a Go row it built before
+     an N batch's watermark stamp, and that neither of the batch's reads saw (the read
+     in the fence asks only for rows stamped since the batch first took it), reads as
+     current until its module's batch applies. N's native pass that starts from a
+     watermark an uploaded batch wrote indexes every module once a Go row is newer than
+     the batch, the branch moved or a module is owed a retry, where N-1 runs the window
+     from the batch's commit: while N-1 runs the native passes, a file of a module the
+     batch did not build can read as current with older edges. A rollback leaves the
+     marks, which read stale as above. `tests/integration/test_code_scip_tier_watermark.py`
+     checks N's writes and ends; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

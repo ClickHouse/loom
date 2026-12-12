@@ -31,7 +31,7 @@ while [[ $# -gt 0 ]]; do [[ "$1" == "--output" ]] && : >"$2"; shift; done
 
 _FAKE_PYTHON = """#!/usr/bin/env bash
 case "${1-}" in
-  *scip_merge_indexes.py|*scip_ts_projects.py) exec "$REAL_PYTHON" "$@" ;;
+  *scip_merge_indexes.py|*scip_ts_projects.py|*utf8_paths.py) exec "$REAL_PYTHON" "$@" ;;
 esac
 while [[ $# -gt 0 ]]; do [[ "$1" == "--dry-run" ]] && echo '{}' >"$2"; shift; done
 """

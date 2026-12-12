@@ -43,7 +43,7 @@ class _Repo:
             raise RuntimeError("insert timed out")
         self.upserts.append((ns, batch_id, kw["status"]))
 
-    async def set_state(self, org, ns, key, value, detail=""):
+    async def set_state(self, org, ns, key, value, detail="", *, updated_at=None):
         self.states.append((ns, key, value))
 
 

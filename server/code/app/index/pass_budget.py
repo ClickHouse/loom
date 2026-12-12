@@ -71,8 +71,8 @@ class CodeIngestResult:
     # `walk`, `documents`), so the next pass starts each phase at the entry this one
     # starved; `resume` shows them all, first cut first.
     cuts: dict[str, str] = field(default_factory=dict)
-    # Every (org, namespace) a cut or a held model call stopped this pass before it was
-    # served in full: its parser tier is not known healthy from this pass.
+    # Every (org, namespace) a cut or a hold (`INGEST_HOLDS`) stopped this pass before it
+    # was served in full: its parser tier is not known healthy from this pass.
     unserved: set[tuple[str, str]] = field(default_factory=set)
     budget_s: float = 0.0
     elapsed_s: float = 0.0
@@ -93,7 +93,8 @@ class CodeIngestResult:
             self.tier_outcomes[key] = error
 
     def held(self, cfg: RepoConfig) -> None:
-        """A held model call stopped the entry this pass: no failure, not served."""
+        """A held model call or Go-row write (`INGEST_HOLDS`) stopped the entry this pass: no
+        failure, not served."""
         self.unserved.add((cfg.org, cfg.namespace))
 
     def cut(self, where: str, *, cfg: RepoConfig) -> None:

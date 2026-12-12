@@ -5,7 +5,7 @@
 # Unlike scip-clang there is no per-TU delta mode — scip-python re-indexes
 # the whole python surface (~2min on the ClickHouse corpus) — so this pass
 # runs the full index and lets the converter's --changed-files filter bound
-# the UPLOAD to the window's changed .py files. Watermark: scip_commit_py
+# the UPLOAD to the window's changed .py and .pyi files. Watermark: scip_commit_py
 # (producer-scoped on apply; never touches the C++ scip_commit).
 #
 # Usage: run_python_delta.sh <checkout> <loom_url>
@@ -145,7 +145,9 @@ cd "$CHECKOUT"
 
 if [[ -n "$BASE" ]]; then
   require_base "$BASE"
-  window_files "$WORK" "$BASE" "$HEAD_SHA" '*.py'
+  # every suffix compiler_tiers.SUFFIXES gives this tier, in upper or lower case as
+  # owns_path reads one: its watermark vouches for them
+  window_files "$WORK" "$BASE" "$HEAD_SHA" '*.[pP][yY]' '*.[pP][yY][iI]'
   if [[ ! -s "$WORK/changed.txt" && ! -s "$WORK/deleted.txt" ]]; then
     echo ">> no python changes in $BASE..$HEAD_SHA — advancing watermark via empty delta"
     if [[ -n "${DELTA_OUT:-}" ]]; then exit 0; fi # the worker advances the watermark itself

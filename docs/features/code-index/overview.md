@@ -301,7 +301,8 @@ generated from the same schemas.
 - **`epistemic`.** `code.callers` and `code.impact` answer `exact` when the compiler
   tier covers every seed file, no call site named like a seed was declined, no
   override seed lacks its base, and no file in the namespace is marked stale because the
-  compiler tier skipped its document (it may hold a caller no edge shows). Otherwise
+  compiler tier skipped its document or, for a Go file, moved its watermark past a
+  change to the file without applying it (it may hold a caller no edge shows). Otherwise
   `lower_bound`, with `causes`:
   `unresolved_calls`, `ambiguous_calls`, `dispatch_seeds_missing`,
   `treesitter_only_files`, `external_calls`, `ctor_edges_absent`, `scip_stale_files`,

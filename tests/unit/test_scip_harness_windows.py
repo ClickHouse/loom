@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from server.code.app.index.delta_file import open_delta
+from server.code.domain.index.compiler_tiers import SUFFIXES
 from server.code.domain.index.tier_health import classify
 
 _HARNESS = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness"
@@ -204,6 +205,27 @@ def test_a_delete_only_window_tombstones_without_indexing(tmp_path: Path, tier: 
     delta = w.run(head, [w.path("a")])
     assert delta is not None and not w.indexed
     assert delta["files"] == [] and delta["deleted_files"] == [w.path("b")]
+
+
+@pytest.mark.parametrize(
+    ("tier", "suffix"),
+    [
+        (t, spell(s))
+        for t in sorted(_TIERS)
+        for s in SUFFIXES[t]
+        for spell in (str, str.upper, str.title)
+    ],
+)
+def test_a_window_reads_every_file_its_tier_owns(tmp_path: Path, tier: str, suffix: str) -> None:
+    # the tier's watermark vouches for every file `SUFFIXES` gives it, in upper or lower
+    # case (`owns_path`, `scip_stale_paths`)
+    w = _Window(tmp_path, tier)
+    path = f"src/c{suffix}"
+    (w.repo / path).write_text("x_c = 1\n")
+    head = _commit(w.repo, f"add {path}")
+    delta = w.run(head, [path])
+    assert delta is not None and w.indexed
+    assert [f["path"] for f in delta["files"]] == [path]
 
 
 @pytest.mark.parametrize("tier", sorted(_TIERS))
@@ -612,6 +634,40 @@ def test_a_module_directory_ending_in_a_newline_is_still_indexed(tmp_path: Path)
     assert out.exists(), "the module under a name ending in a newline was skipped"
     delta = json.loads(out.read_text())
     assert [f["path"] for f in delta["files"]] == [f"{module}/x.go"]
+
+
+@pytest.mark.parametrize(
+    ("module", "sibling"),
+    [("svc[old]", "svco"), ("svc*", "svc-new"), ("svc?", "svcs"), ("a\\b", "ab"), (":svc", "svc")],
+    ids=["brackets", "star", "question mark", "backslash", "leading colon"],
+)
+def test_a_module_directory_is_matched_literally_in_its_window(
+    tmp_path: Path, module: str, sibling: str
+) -> None:
+    """The module's window is a Git pathspec: its directory, then a glob for the suffix.
+    A directory holding `[`, `*`, `?` or `\\`, or starting with `:` (pathspec magic), is
+    read as written: the window holds the module's own files and no other directory's.
+    Read as a pattern, the window of `svc[old]` misses `svc[old]/pkg/x.go`, so the run
+    skips the module and the worker advances its watermark past the edit."""
+    w = _Window(tmp_path, "go")
+    for d in (module, sibling):
+        (w.repo / d / "pkg").mkdir(parents=True)
+        (w.repo / d / "go.mod").write_text("module example.com/m\n")
+        (w.repo / d / "pkg" / "x.go").write_text("package pkg\n")
+    w.base = _commit(w.repo, "add the modules")
+    out = tmp_path / "out" / f"{module}.json"
+
+    (w.repo / sibling / "pkg" / "x.go").write_text("package pkg\n\nvar X = 1\n")
+    head = _commit(w.repo, f"edit {sibling}")
+    w.run(head, ["pkg/x.go"])
+    assert not out.exists(), w.output
+
+    (w.repo / module / "pkg" / "x.go").write_text("package pkg\n\nvar X = 1\n")
+    w.base, head = head, _commit(w.repo, f"edit {module}")
+    w.run(head, ["pkg/x.go"])
+    assert out.exists(), w.output
+    delta = json.loads(out.read_text())
+    assert [f["path"] for f in delta["files"]] == [f"{module}/pkg/x.go"]
 
 
 # One name per way a name fails to be UTF-8: a lone continuation byte, a byte no sequence

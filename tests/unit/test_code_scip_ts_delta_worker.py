@@ -9,7 +9,7 @@ import json
 import sys
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import ANY, AsyncMock, patch
 
 import pytest
 
@@ -47,7 +47,12 @@ def _repo(git_head: str, scip_commit_ts: str) -> AsyncMock:
     async def get_state(org, ns, key):
         return {"git_head": git_head, "scip_commit_ts": scip_commit_ts}.get(key, "")
 
+    async def get_state_entry(org, ns, key):
+        value = await get_state(org, ns, key)
+        return {"value": value, "detail": ""} if value else None
+
     repo.get_state.side_effect = get_state
+    repo.get_state_entry.side_effect = get_state_entry
     return repo
 
 
@@ -168,7 +173,7 @@ async def test_first_run_is_full_and_the_delta_is_applied(
     assert git_kwargs[0]["timeout_s"] == 7777.0
     assert git_kwargs[1]["timeout_s"] == 7777.0
     assert applied == ["b" * 40]
-    repo.set_state.assert_any_await("org", "code-ts", "scip_commit_ts", "b" * 40)
+    repo.set_state.assert_any_await("org", "code-ts", "scip_commit_ts", "b" * 40, updated_at=ANY)
 
 
 @pytest.mark.asyncio
@@ -195,7 +200,7 @@ async def test_no_typescript_change_in_window_advances_the_watermark(
     with p1, p2:
         res = await w.run_pass()
     assert res.deltas_applied == 0 and not res.errors
-    repo.set_state.assert_any_await("org", "code-ts", "scip_commit_ts", "b" * 40)
+    repo.set_state.assert_any_await("org", "code-ts", "scip_commit_ts", "b" * 40, updated_at=ANY)
 
 
 def test_registry_and_producer_field():
@@ -241,7 +246,7 @@ async def test_a_lockfile_change_in_the_window_is_named(
     assert len(res.lockfile_changed) == 1 and "automatically" in res.lockfile_changed[0]
     assert prepared.await_args.kwargs["force"] is True
     assert not res.errors
-    repo.set_state.assert_any_await("org", "code-ts", "scip_commit_ts", "b" * 40)
+    repo.set_state.assert_any_await("org", "code-ts", "scip_commit_ts", "b" * 40, updated_at=ANY)
 
 
 def test_lockfile_names_cover_the_four_package_managers():
@@ -315,7 +320,7 @@ async def test_a_full_run_keeps_a_skipped_documents_rows_and_marks_the_file_stal
     repo.set_states.assert_awaited_once_with(
         "org", "code-ts", {"scip_stale:typescript:web/bad.ts": "b" * 40}
     )
-    repo.set_state.assert_any_await("org", "code-ts", "scip_commit_ts", "b" * 40)
+    repo.set_state.assert_any_await("org", "code-ts", "scip_commit_ts", "b" * 40, updated_at=ANY)
 
 
 def test_harness_env_passes_only_the_named_variables(monkeypatch, tmp_path: Path):

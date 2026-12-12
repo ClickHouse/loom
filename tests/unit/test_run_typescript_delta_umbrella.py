@@ -309,6 +309,20 @@ def test_delta_indexes_only_the_project_that_changed(tmp_path: Path) -> None:
     assert _targets(_runs(log)) == ["packages/app"]
 
 
+@pytest.mark.parametrize("named", [False, True], ids=["umbrella", "named"])
+def test_an_upper_case_typescript_suffix_selects_its_project(tmp_path: Path, named: bool) -> None:
+    """The window lists `A.TS`, as the tier's watermark vouches for it in any case, so the
+    project filter reads the same suffix as TypeScript and selects the project that owns
+    it, whether the umbrella root names its members or SCIP_TS_PROJECTS does."""
+    repo = _repo(tmp_path)
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "packages/app/src/A.TS").write_text("export const a = 2;\n")
+    head = _commit(repo, "upper-case suffix")
+    env = {"SCIP_TS_PROJECTS": "packages/app packages/lib"} if named else None
+    log = _run(tmp_path, repo, base, head, env)
+    assert _targets(_runs(log)) == ["packages/app"]
+
+
 def _failed(log: str) -> list[str]:
     return [line.split("\t", 1)[1] for line in log.splitlines() if line.startswith("failed\t")]
 
@@ -761,6 +775,199 @@ def test_regular_root_tsconfig_is_indexed_as_the_workspace_on_a_delta(tmp_path: 
     assert len(runs) == 1
     assert runs[0][0] == "index"
     assert _project_args(runs[0]) == []
+
+
+def _commit(repo: Path, message: str) -> str:
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", message)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize(
+    "config", ["tsconfig.json", "tsconfig.base.json", "package.json", "src/lib/package.json"]
+)
+def test_a_config_change_of_one_project_converts_its_whole_index(
+    tmp_path: Path, config: str
+) -> None:
+    """A root tsconfig's `paths` alias moves from one target to another: `src/a.ts`, which
+    imports through it, did not change, but its call now resolves to the other target. The
+    window holds no TypeScript file, so only the config says the index must be converted
+    whole; a manifest anywhere in the tree (a package's `exports`) is a config too."""
+    repo = _root_repo(tmp_path)
+    for rel, text in {
+        "src/lib/one.ts": "export function f() {}\n",
+        "src/lib/two.ts": "export function f() {}\n",
+        "src/a.ts": 'import { f } from "@lib";\nf();\n',
+        config: "{}\n",
+    }.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text)
+    alias = {"compilerOptions": {"baseUrl": ".", "paths": {"@lib": ["src/lib/one.ts"]}}}
+    (repo / "tsconfig.json").write_text(json.dumps(alias))
+    base = _commit(repo, "alias to one")
+    if config == "tsconfig.json":
+        alias["compilerOptions"]["paths"] = {"@lib": ["src/lib/two.ts"]}
+        (repo / config).write_text(json.dumps(alias))
+    else:
+        (repo / config).write_text('{"name": "moved"}\n')
+    head = _commit(repo, "alias to two")
+    log = _run(tmp_path, repo, base, head)
+    assert len(_runs(log)) == 1 and _project_args(_runs(log)[0]) == []
+    assert (tmp_path / "delta.json").is_file()
+    convert_args = _convert_args(log)
+    assert "--changed-files" not in convert_args
+    assert convert_args[convert_args.index("--base") + 1] == base
+
+
+@pytest.mark.parametrize(
+    ("spec", "path"),
+    [
+        ("./config/base.json", "config/base.json"),
+        ("@repo/tsconfig/base.json", "packages/tsconfig/base.json"),
+    ],
+)
+def test_an_alias_change_in_a_config_the_root_tsconfig_extends_converts_the_whole_index(
+    tmp_path: Path, spec: str, path: str
+) -> None:
+    """The alias lives in a config tsconfig.json extends, under a name no other rule
+    counts as a config, found by a relative path or through a linked workspace package
+    under node_modules. Moving the alias changes only that file."""
+    repo = _root_repo(tmp_path)
+    for rel, text in {
+        "src/lib/one.ts": "export function f() {}\n",
+        "src/lib/two.ts": "export function f() {}\n",
+        "src/a.ts": 'import { f } from "@lib";\nf();\n',
+        ".gitignore": "node_modules/\n",
+        "tsconfig.json": json.dumps({"extends": spec, "include": ["src"]}),
+    }.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text)
+    if spec.startswith("@"):
+        (repo / "node_modules/@repo").mkdir(parents=True)
+        (repo / "node_modules/@repo/tsconfig").symlink_to(repo / Path(path).parent)
+    root = "/".join([".."] * path.count("/"))
+    alias = {"compilerOptions": {"baseUrl": root, "paths": {"@lib": ["src/lib/one.ts"]}}}
+    (repo / path).parent.mkdir(parents=True, exist_ok=True)
+    (repo / path).write_text(json.dumps(alias))
+    base = _commit(repo, "alias to one")
+    alias["compilerOptions"]["paths"] = {"@lib": ["src/lib/two.ts"]}
+    (repo / path).write_text(json.dumps(alias))
+    head = _commit(repo, "alias to two")
+    log = _run(tmp_path, repo, base, head)
+    assert len(_runs(log)) == 1 and _project_args(_runs(log)[0]) == []
+    assert (tmp_path / "delta.json").is_file()
+    convert_args = _convert_args(log)
+    assert "--changed-files" not in convert_args
+    assert convert_args[convert_args.index("--base") + 1] == base
+
+
+def test_deleting_a_config_the_root_tsconfig_still_extends_converts_the_whole_index(
+    tmp_path: Path,
+) -> None:
+    """The window deletes `config/base.json`, which held the alias, and leaves the
+    `extends` entry that names it: the pass runs the indexer, which cannot load the
+    tsconfig and fails the pass, instead of taking the no-change exit that moves the
+    watermark. The fake indexer here does not read the config."""
+    repo = _root_repo(tmp_path)
+    for rel, text in {
+        "src/lib/one.ts": "export function f() {}\n",
+        "src/a.ts": 'import { f } from "@lib";\nf();\n',
+        "tsconfig.json": json.dumps({"extends": "./config/base.json", "include": ["src"]}),
+        "config/base.json": json.dumps(
+            {"compilerOptions": {"baseUrl": "..", "paths": {"@lib": ["src/lib/one.ts"]}}}
+        ),
+    }.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text)
+    base = _commit(repo, "alias in a base config")
+    (repo / "config/base.json").unlink()
+    head = _commit(repo, "drop the base config")
+    log = _run(tmp_path, repo, base, head)
+    assert len(_runs(log)) == 1 and _project_args(_runs(log)[0]) == []
+    assert (tmp_path / "delta.json").is_file()
+    assert "--changed-files" not in _convert_args(log)
+
+
+def test_a_jsconfig_change_of_a_member_named_by_it_reindexes_that_member(
+    tmp_path: Path,
+) -> None:
+    """An umbrella member named by its jsconfig.json, which scip-typescript reads as that
+    project's config: a `paths` alias moved there selects the member and converts its
+    whole index, though no TypeScript file changed."""
+    repo = _repo(tmp_path)
+    (repo / "tsconfig.json").write_text(
+        json.dumps(
+            {
+                "files": [],
+                "references": [{"path": "packages/web/jsconfig.json"}, {"path": "packages/lib"}],
+            }
+        )
+    )
+    alias = {"compilerOptions": {"baseUrl": ".", "paths": {"@x": ["src/one.js"]}}}
+    for rel, text in {
+        "packages/web/jsconfig.json": json.dumps({**alias, "include": ["src"]}),
+        "packages/web/src/one.js": "export function f() {}\n",
+        "packages/web/src/two.js": "export function f() {}\n",
+        "packages/web/src/a.js": 'import { f } from "@x";\nf();\n',
+    }.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text)
+    base = _commit(repo, "web alias to one")
+    alias["compilerOptions"]["paths"] = {"@x": ["src/two.js"]}
+    (repo / "packages/web/jsconfig.json").write_text(json.dumps({**alias, "include": ["src"]}))
+    head = _commit(repo, "web alias to two")
+    log = _run(tmp_path, repo, base, head)
+    assert _targets(_runs(log)) == ["packages/web/jsconfig.json"]
+    assert (tmp_path / "delta.json").is_file()
+    assert "--changed-files" not in _convert_args(log)
+
+
+@pytest.mark.parametrize("change", ["edit", "delete"])
+@pytest.mark.parametrize("layout", ["umbrella", "workspace"])
+def test_a_change_to_a_config_a_member_extends_converts_every_member(
+    tmp_path: Path, layout: str, change: str
+) -> None:
+    """A member's tsconfig extends `config/base.json`, under an umbrella root or in a
+    pnpm workspace with no root tsconfig. Moving a resolution option there changes only
+    that file: every member's index is converted whole, as for a shared root config.
+    Deleting it runs every member too, where the real indexer fails the member that
+    still extends it."""
+    repo = _repo(tmp_path)
+    if layout == "workspace":
+        (repo / "tsconfig.json").unlink()
+        (repo / "pnpm-workspace.yaml").write_text('packages:\n  - "packages/*"\n')
+    (repo / "packages/app/tsconfig.json").write_text(
+        json.dumps({"extends": "../../config/base.json", "include": ["src"]})
+    )
+    (repo / "config").mkdir()
+    (repo / "config/base.json").write_text('{"compilerOptions": {"moduleResolution": "node"}}')
+    base = _commit(repo, "base config")
+    if change == "delete":
+        (repo / "config/base.json").unlink()
+    else:
+        (repo / "config/base.json").write_text(
+            '{"compilerOptions": {"moduleResolution": "bundler"}}'
+        )
+    head = _commit(repo, "resolve as a bundler")
+    log = _run(tmp_path, repo, base, head)
+    runs = _runs(log)
+    if layout == "umbrella":
+        assert _targets(runs) == ["packages/app", "packages/lib"]
+    else:
+        assert len(runs) == 1 and "--pnpm-workspaces" in runs[0]
+    assert (tmp_path / "delta.json").is_file()
+    convert_args = _convert_args(log)
+    assert "--changed-files" not in convert_args
+    assert convert_args[convert_args.index("--base") + 1] == base
+
+
+def test_a_non_config_change_of_one_project_writes_no_delta(tmp_path: Path) -> None:
+    repo = _root_repo(tmp_path)
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "README.md").write_text("hello\n")
+    log = _run(tmp_path, repo, base, _commit(repo, "readme"))
+    assert _runs(log) == []
+    assert not (tmp_path / "delta.json").exists()
 
 
 def test_delta_config_only_reindexes_every_member(tmp_path: Path) -> None:

@@ -30,6 +30,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from server.code.app.index.holds import INGEST_HOLDS
 from server.code.app.index.mirror_locks import (
     fetch_lock,
     lock_file,
@@ -46,7 +47,6 @@ from server.code.domain.index.state import (
 from server.core.background import gather_or_cancel
 from server.core.errors import error_kind
 from server.core.ttl_cache import TtlCache
-from server.llm import customer
 from server.settings import settings
 
 logger = logging.getLogger("loom.code_index.bootstrap")
@@ -642,8 +642,8 @@ async def index_slice(
                 counters["files"] += 1
                 counters["embedded"] += int(getattr(stats, "embedded", 0) or 0)
                 counters["embed_stubs"] += int(getattr(stats, "embed_stubs", 0) or 0)
-            except customer.HOLDS:
-                raise  # the org's model calls are held: the repository waits
+            except INGEST_HOLDS:
+                raise  # a held model call or Go-row write: the repository waits
             except Exception as e:  # noqa: BLE001 — per-file, keep going
                 counters["errors"] += 1
                 logger.warning("bootstrap: %s %s: %s", cfg.label, path, e)
@@ -757,7 +757,7 @@ async def _slice_rounds(
             partial = True
             break
         attempted += len(batch)
-        found = dict(await asyncio.gather(*(source(p) for p in batch)))
+        found = dict(await gather_or_cancel(*(source(p) for p in batch)))
         sources = {p: src for p, src in found.items() if src is not None}
         async with RoundReads(repo, org, ns) as reads:
             if size > 0:

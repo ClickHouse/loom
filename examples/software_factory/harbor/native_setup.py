@@ -158,6 +158,8 @@ async def execute(request):
             result = dataclasses.asdict(await run_pass())
             if result["errors"] or result["batches_failed"]:
                 raise RuntimeError("Native SCIP apply failed")
+            if result["batches_held"]:
+                raise RuntimeError("Native SCIP apply left a batch pending; run it again")
             return result
         if operation == "producer_metadata":
             from server.code.workers.scip_apply import watermark_key_for

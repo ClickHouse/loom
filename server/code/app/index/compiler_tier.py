@@ -17,6 +17,7 @@ import logging
 import os
 import subprocess
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, TypedDict, Unpack
 
@@ -30,9 +31,11 @@ from server.code.app.index.repo_modes import PRIVATE_DIR_MODE, set_repo_dir_mode
 from server.code.app.index.sandbox import JobOptions, run_job, sandbox_available
 from server.code.app.index.untrusted_files import FileRefused
 from server.code.domain.index import tier_health as tier_health_rules
+from server.code.domain.index.compiler_tiers import CLOCK_MARGIN, SUFFIXES
 from server.code.domain.index.repos import checkout_for, externally_indexed
 from server.code.domain.index.tier_health import REFUSAL_HELD
 from server.core import org_registry
+from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import caller_text
 from server.settings import settings
 from server.workers import pass_context
@@ -600,6 +603,38 @@ async def open_tier_delta(
             holds.add(_refusal_hold(base, target, caps, shape))
             await repo.set_state(cfg.org, cfg.namespace, key, json.dumps(sorted(holds)))
         raise
+
+
+def target_stamp() -> datetime:
+    """The `updated_at` of the watermark a pass writes, taken before it reads its target
+    (`compiler_target`): `CLOCK_MARGIN` before this second. The fast tier writes a file's
+    row after it fetched the commit that changed the file into the mirror, so a row
+    written before the pass read the branch head holds a change the target contains, and
+    one written while the pass builds reads stale against it (`scip_stale_paths`)."""
+    return naive_utc_now_seconds() - CLOCK_MARGIN
+
+
+async def restamp_current(
+    repo: CodeRepo, cfg: RepoConfig, producer: str, watermark: str, target: str, stamp: datetime
+) -> None:
+    """A pass that finds its tier current at `target` moves the watermark's stamp forward
+    to `stamp` (`target_stamp`) when the tier has a file row newer than the watermark's
+    stamp and every such row was indexed at `target` (`indexed_commit`): it holds the
+    content the build compiled. So a file the fast tier wrote from the target while the
+    last build ran reads current one pass later. A newer row of another commit, from a
+    fast tier on another host whose mirror is ahead of this one, keeps them all stale.
+    A watermark that moved since the pass read it, or whose stamp is not before `stamp`,
+    stays as it is."""
+    entry = await repo.get_state_entry(cfg.org, cfg.namespace, watermark)
+    stamped = entry.get("updated_at") if entry else None
+    if not entry or entry.get("value") != target or stamped is None or stamped >= stamp:
+        return
+    key = (cfg.org, cfg.namespace, watermark, SUFFIXES[producer])
+    if not await repo.paths_written_after(*key, limit=1):
+        return
+    if await repo.paths_written_after(*key, limit=1, other_than=target):
+        return
+    await repo.set_state(cfg.org, cfg.namespace, watermark, target, updated_at=stamp)
 
 
 async def compiler_target(repo: CodeRepo, cfg: RepoConfig) -> str:
