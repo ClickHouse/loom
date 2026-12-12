@@ -63,6 +63,7 @@ import { AgentBadge } from "./AgentBadge";
 import { AmendPastPeriod } from "./AmendPastPeriod";
 import { ProcedureValue } from "./ProcedureValue";
 import { SkillsLink } from "./SkillsLink";
+import { MemoryDraftStart } from "../views/skills/StartDraft";
 import { type SuiteHold, SuiteHoldNotice, suiteHold } from "./SuiteHoldNotice";
 import { DiffView } from "./DiffView";
 import { RevisionCompare } from "./RevisionCompare";
@@ -1523,10 +1524,11 @@ export function MemoryInspector({
                   <dl className="grid grid-cols-[110px_1fr] gap-y-2 text-sm">
                     <Row label="Type" value={detail.memory_type || "—"} mono />
                     {/* A procedure an agent saved is a memory; the ones packaged as folders
-                        are skills, listed on their own page. */}
+                        are skills, listed on their own page. Its text can start one. */}
                     {detail.memory_type === "procedural" && (
                       <dd className="col-start-2 text-xs text-text-muted">
                         A procedure saved as a memory. <SkillsLink>See the skills this server holds</SkillsLink>
+                        <MemoryDraftStart identity={identity} memoryKey={memoryKey} detail={detail} />
                       </dd>
                     )}
                     {detail.char_limit != null && (

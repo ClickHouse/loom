@@ -31,6 +31,7 @@ import { stateLabel } from "../../lib/stewardship";
 import { isTaskStatus, STATUS_META } from "../../lib/tasks";
 import { useOpReason } from "../../lib/useOpReason";
 import { useRowNav } from "../../lib/useRowNav";
+import { useFindingsDraftStart, usePinnedDraftStart, type DraftStart } from "../skills/StartDraft";
 
 /** Why a section lists nothing, by the server's code. */
 const UNAVAILABLE: Record<string, string> = {
@@ -467,12 +468,16 @@ function Meter({ label, text, used, budget }: { label: string; text: string; use
   );
 }
 
-/** The guide and the pinned facts, each against the startup budget it spends. */
+/** The guide and the pinned facts, each against the startup budget it spends. Its action
+ *  starts a skill draft from the pinned facts: a pinned rule is read by every session, the
+ *  same rule in a skill only by a session whose task fits. */
 function PrimerCard({ primer }: { primer: CuratorPrimer }) {
   const tokens = (used: number, budget: number) => `${fmtInt(used)} of ${fmtInt(budget)} tokens`;
   const facts = `${fmtInt(primer.pinned)} ${primer.pinned === 1 ? "fact" : "facts"}`;
+  const draft = usePinnedDraftStart(useIdentity(), primer.unavailable ? null : primer.pinned);
   return (
-    <Card title="Startup budget">
+    <Card title="Startup budget" actions={draft.control}>
+      {draft.notice}
       <div className="space-y-3">
         {primer.over && <Badge text="Over budget" state="warning" size="sm" />}
         <Meter
@@ -638,7 +643,8 @@ function ReportsLine({ reports }: { reports: CuratorReports }) {
  *  passes: its reported documents and its line are drawn under the findings, also when the
  *  section itself lists nothing. `onServed`, which that card alone passes too, puts
  *  "Served revisions" under each key: it opens the fact on the runs its revisions were served to.
- *  `note` is drawn under the list. A section the answer does not hold draws nothing. */
+ *  `note` is drawn under the list. `draft`, which the "Pins to remove" card alone passes, is
+ *  the card's action and what that action says. A section the answer does not hold draws nothing. */
 function FindingsCard({
   title,
   section,
@@ -647,6 +653,7 @@ function FindingsCard({
   unopened,
   note,
   reports,
+  draft,
 }: {
   title: string;
   section: CuratorFindings | null | undefined;
@@ -655,10 +662,12 @@ function FindingsCard({
   unopened: Unopened | null;
   note?: ReactNode;
   reports?: CuratorReports | null;
+  draft?: DraftStart;
 }) {
   if (!section) return null;
   return (
-    <Card title={title}>
+    <Card title={title} actions={draft?.control}>
+      {draft?.notice}
       {/* What a listed section leaves out, in the server's words. */}
       {section.partial && !section.unavailable && (
         <div className="mb-2">
@@ -753,13 +762,20 @@ function FindingsCard({
   );
 }
 
+/** The pins worth removing, with the start of a skill draft from the facts listed. */
+function PinsToRemoveCard(props: Omit<Parameters<typeof FindingsCard>[0], "title" | "draft">) {
+  const draft = useFindingsDraftStart(useIdentity(), props.section);
+  return <FindingsCard title="Pins to remove" draft={draft} {...props} />;
+}
+
 /**
  * Curator: what in the namespace needs a person, one card per section of the report: the
  * proposal queue in counts, the drafted answers that wait for review, each with the way to
  * its review, the items under stewardship in counts with the weekly reminder,
  * the facts that need a second look, the facts out of date, the startup budget, and the
  * facts to pin or unpin. A finding's key opens the fact in the
- * memory drawer, where it is edited, pinned or unpinned; the panel writes nothing.
+ * memory drawer, where it is edited, pinned or unpinned; the panel changes no memory. The
+ * startup budget and the pins to remove each start a skill draft, which the skill editor saves.
  *
  * A key can be held by more than one agent, user or session, and the drawer reads and
  * writes one of them. So a finding opens by its id: the fact's holder is read first, and
@@ -898,7 +914,7 @@ export function CuratorPanel() {
       />
       {status.primer && <PrimerCard primer={status.primer} />}
       <FindingsCard title="Worth pinning" section={status.pin} {...list} />
-      <FindingsCard title="Pins to remove" section={status.unpin} {...list} />
+      <PinsToRemoveCard section={status.unpin} {...list} />
     </div>
   );
 }
