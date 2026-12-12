@@ -64,7 +64,7 @@ import {
 } from "../lib/mcp-project.mjs";
 import { sweepDurable } from "../lib/durable-state.mjs";
 import { startSession } from "../lib/session-lineage.mjs";
-import { START_LOST_NOTICE, SWITCHES_NOTICE, offStartAnswer } from "../lib/session-switches.mjs";
+import { START_LOST_NOTICE, SWITCHES_NOTICE, appliesSwitches, offStartAnswer } from "../lib/session-switches.mjs";
 import { claudeEndpoint } from "../lib/mcp-endpoint.mjs";
 import { ensureCredential, renderFirstSessionNotice } from "../lib/first-session.mjs";
 import { duplicateNotice } from "../lib/mcp-duplicate.mjs";
@@ -306,6 +306,7 @@ async function main() {
     providedItems,
     sessionId: payload.session_id,
     startWriteLost: view.startWriteLost,
+    switches: appliesSwitches(client),
   });
   // An offer of the repository's rules counts once printed as its own line:
   // it takes the session's question and starts a count-only refresh.
@@ -341,14 +342,14 @@ async function main() {
  *  the conflicts line and review notice, the server's operator gaps, the
  *  namespace's notices, what the providers found, a start that could not
  *  keep an off or copied session's record (`startWriteLost`), and once the
- *  switches. Only Claude Code's plugin shows the person a systemMessage;
- *  under Codex or a hand-wired client the notice is the section's first line.
- *  The rules offer gives way to the session's one question when it is taken
- *  (`offerYields`). */
+ *  switches where the client's wiring applies them (`switches`). Only Claude
+ *  Code's plugin shows the person a systemMessage; under Codex or a
+ *  hand-wired client the notice is the section's first line. The rules offer
+ *  gives way to the session's one question when it is taken (`offerYields`). */
 function attentionFor(
   scope,
   serverUrl,
-  { memory, healthBody, nsState, conflictTotal, providedItems, sessionId, startWriteLost },
+  { memory, healthBody, nsState, conflictTotal, providedItems, sessionId, startWriteLost, switches },
 ) {
   const scopeKey = `${serverUrl}|${scope.org}|${scope.namespace}`;
   const conflicts = conflictsAttention({ count: conflictTotal, serverUrl, namespace: scope.namespace });
@@ -361,7 +362,7 @@ function attentionFor(
       ...(startWriteLost ? [START_LOST_NOTICE] : []),
       ...namespaceNotices(nsState, { namespace: scope.namespace, recordSessions: recordSessions() }),
       ...conflicts.notices,
-      SWITCHES_NOTICE,
+      ...(switches ? [SWITCHES_NOTICE] : []),
     ],
     systemMessage: ownsMcpEntry(),
     scopeKey,

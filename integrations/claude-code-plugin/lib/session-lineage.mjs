@@ -24,9 +24,11 @@ import { readPrivateFile, tmpStatePath } from "./tmp-state.mjs";
 
 const FORK_HEAD_BYTES = 64 * 1024;
 
-/** `$TMPDIR/loom-offhold-<12 hex>.json`: while it exists the session is off. */
+/** `$TMPDIR/loom-offhold-<12 hex>.hold.json`: while it exists the session is
+ *  off. Two extensions, so the stale-state sweep's pattern for other state,
+ *  an older plugin's included, never takes it (lib/tmp-state.mjs). */
 export function offholdPath(sessionId, { tmp = os.tmpdir() } = {}) {
-  return tmpStatePath("offhold", String(sessionId ?? "").toLowerCase(), { tmp });
+  return tmpStatePath("offhold", String(sessionId ?? "").toLowerCase(), { ext: ".hold.json", tmp });
 }
 
 /** A fresh record for `payload`'s session: on, no span, its own lineage. */

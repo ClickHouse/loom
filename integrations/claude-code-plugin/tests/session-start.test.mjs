@@ -619,9 +619,10 @@ function receiptKey(endpoint, session = "s1") {
 }
 
 /** Run the hook for a session in `cwd`; `processCwd` is the hook process's
- *  own folder, which a detached child it starts keeps. */
-function startSession(url, cwd, home, { client, env = {}, source, processCwd = home } = {}) {
-  switchesShown(home);
+ *  own folder, which a detached child it starts keeps; `shown` false leaves
+ *  the switches notice unshown on the machine. */
+function startSession(url, cwd, home, { client, env = {}, source, processCwd = home, shown = true } = {}) {
+  if (shown) switchesShown(home);
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [HOOK, "SessionStart", ...(client ? [client] : [])], {
       cwd: processCwd,
@@ -751,6 +752,18 @@ test("an armed checkout's session start prints the offer once, and its refresh r
   const again = await startSession(loom.url, dir, home, { env, processCwd: os.tmpdir() });
   assert.doesNotMatch(again, /could become rules/);
   assert.deepEqual(offerJobs(home), []);
+});
+
+test("the switches notice is told only where the client's wiring applies a switch", async (t) => {
+  const { home, dir } = checkout(t);
+  const loom = await fakeLoom();
+  t.after(loom.close);
+  const notice = /`loom: off-record`/;
+  // Cline runs the start and the recall, but no prompt hook that applies a switch.
+  assert.doesNotMatch(await startSession(loom.url, dir, home, { client: "cline", shown: false }), notice);
+  assert.match(await startSession(loom.url, dir, home, { client: "codex", shown: false }), notice);
+  // Once per machine: the next start, of any client, says nothing of it.
+  assert.doesNotMatch(await startSession(loom.url, dir, home, { shown: false }), notice);
 });
 
 test("the owned endpoint selects the SessionStart plane even when LOOM_MODE differs", async (t) => {

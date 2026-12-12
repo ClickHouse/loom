@@ -75,7 +75,7 @@ const OFF = { off: true, ever_off: true, spans: [[1, null]] };
 test("a Loom tool call of an off session is denied with the hold text", async (t) => {
   const b = await box(t);
   b.put("s1", OFF);
-  for (const tool of [PLUGIN_TOOL, "mcp__loom__loom_search"]) {
+  for (const tool of [PLUGIN_TOOL, "mcp__loom__loom_search", "mcp__loom-prod__loom_search"]) {
     const { code, stdout } = await b.hold("s1", tool);
     assert.equal(code, 0);
     assert.deepEqual(JSON.parse(stdout), {
@@ -90,8 +90,10 @@ test("an on session, and any other tool, get no answer", async (t) => {
   b.put("on", {});
   b.put("off", OFF);
   assert.equal((await b.hold("on", PLUGIN_TOOL)).stdout, "");
-  assert.equal((await b.hold("off", "mcp__github__create_issue")).stdout, "");
-  assert.equal((await b.hold("off", "Read")).stdout, "");
+  // A server whose name only holds the letters `loom` is not Loom's.
+  for (const tool of ["mcp__github__create_issue", "mcp__bloomberg__get_quote", "mcp__heirloom__list", "Read"]) {
+    assert.equal((await b.hold("off", tool)).stdout, "", tool);
+  }
 });
 
 test("a record that cannot be read denies", async (t) => {

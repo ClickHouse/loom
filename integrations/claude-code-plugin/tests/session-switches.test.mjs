@@ -398,6 +398,26 @@ test("a switch that changes nothing still clears a no-recall bound to an earlier
   }
 });
 
+test("a switch prompt that clears a no-recall writes the record once", (t) => {
+  const b = box(t);
+  b.apply("loom: no-recall fix A", { now: 1000 });
+  const file = durablePath("sessions", "s1", { env: b.env });
+  const rename = fs.renameSync;
+  const writes = [];
+  fs.renameSync = (from, to) => {
+    if (to === file) writes.push(to);
+    return rename(from, to);
+  };
+  try {
+    b.apply("loom: off-record\nfix B", { now: 2000 });
+  } finally {
+    fs.renameSync = rename;
+  }
+  assert.equal(writes.length, 1);
+  assert.equal(b.view().off, true);
+  assert.equal(b.view().noRecall, null);
+});
+
 test("double failure says nothing changed", { skip: WINDOWS || ROOT }, (t) => {
   const b = box(t);
   fs.mkdirSync(b.sessions, { recursive: true });
@@ -409,7 +429,10 @@ test("double failure says nothing changed", { skip: WINDOWS || ROOT }, (t) => {
     "Loom could not record this durably or for this process; nothing changed and this session stays on the record. Check that ~/.loom/state and the temp directory are writable.",
   );
   assert.equal(res.agent, "");
-  assert.equal(res.view.off, false);
+  // The session stays on, but the prompt that carried the switch reads off:
+  // what was typed after it is not sent.
+  assert.equal(b.view().off, false);
+  assert.equal(res.view.off, true);
 });
 
 test("an unwritable record holds the session off through the temp directory", { skip: WINDOWS || ROOT }, (t) => {

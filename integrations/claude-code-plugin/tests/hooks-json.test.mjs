@@ -323,7 +323,8 @@ test("Loom MCP tools are matched by the hold", () => {
     assert.ok(isLoomTool(tool), tool);
     assert.deepEqual(wired("PreToolUse", tool), ["loom-tool-hold"], tool);
   }
-  for (const tool of ["mcp__github__create_issue", "Read", "Bash"]) {
+  for (const tool of ["mcp__github__create_issue", "mcp__bloomberg__get_quote", "mcp__heirloom__x", "Read", "Bash"]) {
+    assert.equal(isLoomTool(tool), false, tool);
     assert.equal(wired("PreToolUse", tool).includes("loom-tool-hold"), false, tool);
   }
   // Codex runs PreToolUse for an MCP tool and honours its deny
@@ -336,7 +337,7 @@ test("Loom MCP tools are matched by the hold", () => {
   for (const tool of ["mcp__loom__loom_search", "mcp__loom-prod__loom_memory_set"]) {
     assert.deepEqual(codexWired(tool), ["loom-tool-hold"], tool);
   }
-  for (const tool of ["mcp__github__create_issue", "shell", "apply_patch"]) {
+  for (const tool of ["mcp__github__create_issue", "mcp__bloomberg__get_quote", "shell", "apply_patch"]) {
     assert.equal(codexWired(tool).includes("loom-tool-hold"), false, tool);
   }
 });

@@ -162,14 +162,14 @@ export const STALE_STATE_MS = 24 * 60 * 60 * 1000;
 /** How long state that may still hold a session off the record is kept. */
 export const OFF_RECORD_KEEP_MS = 90 * 24 * 60 * 60 * 1000;
 // tmpStatePath's names but the code shunt's decision log (a log the user reads, not
-// session state), the MCP project contexts (lib/mcp-project.mjs removes those once
-// their client exits) and the offhold files (sweepOffhold), and the recalled-key and
-// code-trace stashes named by session id.
+// session state) and the MCP project contexts (lib/mcp-project.mjs removes those once
+// their client exits), and the recalled-key and code-trace stashes named by session id.
+// An offhold file's two extensions keep it out of this pattern (sweepOffhold).
 const STATE_FILE_RE =
-  /^loom-(?!shunt-log-|mcp-project-|offhold-)(?:[a-z0-9-]+-[0-9a-f]{12}(?:\.[a-z]+)?|(?:recalled|code-trace)-[\w-]+\.json)$/;
-const OFFHOLD_FILE_RE = /^loom-offhold-[0-9a-f]{12}\.json$/;
+  /^loom-(?!shunt-log-|mcp-project-)(?:[a-z0-9-]+-[0-9a-f]{12}(?:\.[a-z]+)?|(?:recalled|code-trace)-[\w-]+\.json)$/;
+const OFFHOLD_FILE_RE = /^loom-offhold-[0-9a-f]{12}\.hold\.json$/;
 // An offhold's temporary file, left by a process that stopped before its rename.
-const OFFHOLD_TMP_RE = /^loom-offhold-[0-9a-f]{12}\.json\.\d+\.[0-9a-f]{6}\.tmp$/;
+const OFFHOLD_TMP_RE = /^loom-offhold-[0-9a-f]{12}\.hold\.json\.\d+\.[0-9a-f]{6}\.tmp$/;
 
 /** Remove this user's state files in `tmp` untouched for `maxAgeMs`: a session's
  *  journal and cursors outlive it, since SessionEnd hooks run in parallel and none

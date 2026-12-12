@@ -166,7 +166,7 @@ the agent to reply with the answer (`lib/session-switches.mjs`).
   `/clear` of an off session stays off, through the client's MCP project
   context file (`lib/mcp-project.mjs`), which every start publishes. A
   record that cannot be read is off. An off switch whose record cannot be
-  written holds the session off through `$TMPDIR/loom-offhold-<12 hex>.json`
+  written holds the session off through `$TMPDIR/loom-offhold-<12 hex>.hold.json`
   for as long as the temp directory keeps it, and says so.
 - **The send gate.** Every request goes through `requestJson`, which, while
   the hook's session is off, sends only the run's mark: `run.begin` with the

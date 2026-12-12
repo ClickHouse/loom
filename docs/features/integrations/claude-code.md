@@ -198,7 +198,7 @@ days untouched; one that ever went off stays until you remove it. Under Codex,
 `~/.loom/state/hooks/` holds one empty file per hook script and event, and one for the
 last Loom tool call, whose times tell `loom-status` which hooks Codex has run; they stay
 until you remove them. Where a session's record cannot be written,
-`loom-offhold-<hash>.json` in the system temp directory holds the session ID, the
+`loom-offhold-<hash>.hold.json` in the system temp directory holds the session ID, the
 transcript path and the off spans. `loom: on-record` removes it; otherwise the
 stale-state sweep removes it once it is a day old and the transcript it names is gone,
 and always after 90 days.
@@ -266,7 +266,7 @@ reproduction with its queries, symbols and file names.
 ### Off the record
 
 Type a switch as the first line of a prompt, alone or with the prompt after it, on its
-line (`loom: off the record, fix the login bug`) or on the next. Plugin 1.2.262 and later
+line (`loom: off the record, fix the login bug`) or on the next. Plugin 1.2.270 and later
 read them, in Claude Code and in Codex:
 
 | Switch             | What it does                                                                              |
@@ -303,12 +303,16 @@ What off the record does not stop:
 - Claude Code auto memory and Codex memories;
 - another terminal's session, which has a record of its own;
 - an agent that holds its own Loom token and calls Loom outside the plugin;
-- a plugin older than 1.2.262, which does not read the switches;
+- a plugin older than 1.2.270, which does not read the switches;
 - `loom-brief` run where it cannot find its session.
 
-Codex runs a plugin hook only once you trust it (`/hooks`): until the prompt hook is
-trusted a switch does nothing, and until the tool hold is, the agent is only told at each
-prompt not to call Loom tools. `loom-status` warns about a Loom hook Codex has not run.
+Codex runs a plugin hook only once you trust it (`/hooks`). Until the prompt hook is
+trusted, no switch gets an answer: `loom: off-record` takes effect only when the capture at
+the end of the reply finds the line, after what the agent's tool calls sent before then,
+and `loom: on-record` does nothing, so the session stays off until you trust the prompt
+hook and type it again. Until the tool hold is trusted, the agent is only told at each
+prompt not to call Loom tools. The `hooks` row of `loom-status` names a Loom hook Codex has
+not run.
 
 The session's record lives in `~/.loom/state/sessions/`. A session whose record cannot
 be read is off the record. Where the record cannot be written, the switch holds the

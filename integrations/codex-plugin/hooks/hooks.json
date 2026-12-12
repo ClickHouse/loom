@@ -68,7 +68,7 @@
         ]
       },
       {
-        "matcher": "mcp__[a-z0-9_-]*loom[a-z0-9_-]*__.*",
+        "matcher": "mcp__(?:[a-z0-9]+[_-])*loom(?:[_-][a-z0-9]+)*__.*",
         "hooks": [
           {
             "type": "command",

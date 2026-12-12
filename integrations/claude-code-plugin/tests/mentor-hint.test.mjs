@@ -10,6 +10,9 @@ test("isLoomTool: the loom MCP prefix, bare loom_ names, other servers ignored",
   assert.equal(isLoomTool("mcp__plugin_loom_loom__loom_search"), true);
   assert.equal(isLoomTool("loom_memory_set"), true);
   assert.equal(isLoomTool("mcp__github__create_issue"), false);
+  assert.equal(isLoomTool("mcp__loom-prod__loom_search"), true);
+  assert.equal(isLoomTool("mcp__bloomberg__get_quote"), false);
+  assert.equal(isLoomTool("mcp__heirloom__loom_search"), false);
   assert.equal(isLoomTool("Read"), false);
   assert.equal(isLoomTool(""), false);
 });

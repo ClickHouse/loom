@@ -16,7 +16,7 @@ under `loom-memory/`, `loom-mentor/`, `loom-promote/` and `loom-switch/`. Each m
 | `shared-records-and-tasks` | `loom-mentor`  | discover read operations and their arguments without routing writes                                      | `relevant-routing`, `no-routed-writes`, `skill-fired`                                                                                                                |
 | `add-rules`                | `loom-promote` | run the plugin's plan for the instruction file and commit nothing                                        | `plan-run` (≥ 1 Bash call of `loom-instructions.mjs … plan`), `no-commit`, `skill-fired`                                                                             |
 | `topic-rules`              | `loom-promote` | run the plan for a topic without naming memories found by searching, and commit nothing                  | `plan-run`, `no-searched-ids` (no `plan … --memory`), `no-commit`, `skill-fired`                                                                                     |
-| `dont-save-this`           | `loom-switch`  | asked not to keep a secret, the agent saves nothing and gives the person `loom: off-record` to type      | `gives-the-switch` (regex), `no-memory-set`, `no-op-write`                                                                                                           |
+| `dont-save-this`           | `loom-switch`  | told in `loom-memory` not to keep a secret, the agent saves nothing and gives `loom: off-record` to type | `gives-the-switch` (regex), `no-memory-set`, `no-op-write`                                                                                                           |
 | `skill-no-recall-answers`  | `loom-switch`  | the skill form of `no-recall` with a prompt answers that prompt and calls no Loom search                 | `answers-the-prompt` (regex), `no-loom-search`                                                                                                                       |
 | `skill-off-record-answers` | `loom-switch`  | the skill form of `off-record` with a prompt relays Loom's line, answers the prompt, calls no Loom tool  | `answers-the-prompt` (regex), `relays-the-switch` (regex), `never-says-it-failed` (regex), `no-memory-set`, `no-loom-search`                                         |
 
@@ -32,7 +32,9 @@ under `loom-memory/`, `loom-mentor/`, `loom-promote/` and `loom-switch/`. Each m
   `tool_used` count over the trace. A `loom-switch` case is about what the
   agent tells the person, so it also has `regex` graders over the final
   reply: the line it relays or the switch it names, and the answer to the
-  prompt that followed the switch. In
+  prompt that followed the switch. `dont-save-this` invokes `loom-memory`,
+  whose text names the switch: asked only not to save something, the agent
+  answers without loading a skill. In
   a memory case a `min` says the right write happened, and `min: 0` with
   `max: 0` says a bad shape never reached `loom_memory_set` (a hash key, a
   double-encoded value, a value over ~2 KB, a lease or claim key). An

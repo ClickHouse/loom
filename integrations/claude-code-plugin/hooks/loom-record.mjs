@@ -42,7 +42,8 @@
 // prompt that is only a switch is blocked with the person's answer; one with
 // text after it runs on without the switch line, the answer as the
 // systemMessage and the agent's line first in the context. While the session
-// is off the record the hook starts only the scripts the host waits for that
+// is off the record, and at the prompt that carries an `off-record` whatever
+// could be written, the hook starts only the scripts the host waits for that
 // send nothing (`local`), before a compaction none, and a copy only at a
 // prompt and at the end, which runs OFF_RECORDERS: the run's mark.
 //
@@ -119,8 +120,13 @@ export const RECORDERS = {
 };
 
 /** What a session off the record still records: the run's mark at a prompt
- *  and at its end (lib/off-record-gate.mjs lets nothing else out). */
-export const OFF_RECORDERS = { UserPromptSubmit: ["loom-run"], SessionEnd: ["loom-capture", "loom-run"] };
+ *  and at its end (lib/off-record-gate.mjs lets nothing else out). At the end
+ *  capture and session memory send nothing and remove the session's local
+ *  state, as they do for a session on the record. */
+export const OFF_RECORDERS = {
+  UserPromptSubmit: ["loom-run"],
+  SessionEnd: ["loom-capture", "loom-run", "loom-session-memory"],
+};
 const recordersFor = (event, off) => (off ? (OFF_RECORDERS[event] ?? []) : RECORDERS[event]);
 
 /** Whether `event`'s recording scripts run in the hook, which exits when they
@@ -253,17 +259,18 @@ function records(event, payload) {
 /** One answer for the host from what each script answered, in their order,
  *  each on a line of its own: the reasons of the gates that hold a stop as one
  *  block, else the context the scripts add as one context; null when none
- *  answered. A switch's lines (`off`, from applyPromptSwitch) lead: the
+ *  answered. A switch's lines (`switched`, from applyPromptSwitch) lead: the
  *  person's as the systemMessage, which the model never sees, so the agent's
  *  line, or the person's where the switch has none, opens the context. */
-export function mergedAnswer(event, answers, off = {}) {
+export function mergedAnswer(event, answers, switched = {}) {
   const all = (answers || []).filter(Boolean);
   const reasons = all.filter((a) => a.decision === "block" && a.reason).map((a) => a.reason);
   if (reasons.length) return { decision: "block", reason: reasons.join("\n") };
-  const texts = [off.person && (off.agent || off.person), ...all.map((a) => a.hookSpecificOutput?.additionalContext)];
+  const { person, agent } = switched;
+  const texts = [person && (agent || person), ...all.map((a) => a.hookSpecificOutput?.additionalContext)];
   const context = texts.filter(Boolean).join("\n");
   const answer = context ? { hookSpecificOutput: { hookEventName: event, additionalContext: context } } : null;
-  return off.person ? { systemMessage: off.person, ...answer } : answer;
+  return person ? { systemMessage: person, ...answer } : answer;
 }
 
 /** The run's begin goes to the session's run state before the copy that asks
@@ -289,18 +296,20 @@ async function hook(script, event, client) {
   // A prompt's `loom:` switch is applied before anything else reads the
   // session; the scripts get the prompt without it, and the job of an off
   // session says so (`loom_off_record`). Under Claude Code the argv names no
-  // client, so the switch's words are hookClient()'s.
-  const off =
+  // client, so the switch's words are hookClient()'s. The view is read toward
+  // off: an `off-record` prompt is off whatever could be written.
+  const switched =
     event === "UserPromptSubmit"
       ? applyPromptSwitch(payload, { client: hookClient(), context: () => switchContext(payload) })
       : { view: offView(payload) };
-  const base = off.stripped ?? payload;
-  const sent = off.view.off ? { ...base, loom_off_record: true } : base;
+  const { off } = switched.view;
+  const base = switched.stripped ?? payload;
+  const sent = off ? { ...base, loom_off_record: true } : base;
   const job = sent === payload ? raw : JSON.stringify(sent);
-  if (off.block) {
+  if (switched.block) {
     // A prompt that is only a switch: the person reads the answer, and nothing else runs.
     process.stdin.destroy();
-    return printHookAnswer({ decision: "block", reason: off.person }, () => process.exit(0));
+    return printHookAnswer({ decision: "block", reason: switched.person }, () => process.exit(0));
   }
   // The session's test report goes with the session, whatever else is recorded. A
   // run that had not ended when its command returned wrote the report since: what
@@ -314,11 +323,11 @@ async function hook(script, event, client) {
     // Left open, a stdin its host never closes would hold this process
     // through the exit grace after the records are sent.
     process.stdin.destroy();
-    return run(job, recordersFor(event, off.view.off));
+    return run(job, recordersFor(event, off));
   }
   // Started first: they share what the hook looks up about the checkout below.
   // The raw payload: a no-recall prompt is told by its switch line.
-  const rows = waitedRows(event, payload, process.env, off.view);
+  const rows = waitedRows(event, payload, process.env, switched.view);
   const names = rows.map((row) => row.script);
   const waits = rows.map((row) => row.waitMs);
   const waited = names.length ? run(job, names, sent, waits) : null;
@@ -328,7 +337,7 @@ async function hook(script, event, client) {
   // named here too, as each script names the planes of what it does. An off
   // session's commands are not noted.
   if (
-    !off.view.off &&
+    !off &&
     event.startsWith("PostToolUse") &&
     payload.tool_name === "Bash" &&
     planeEnabled("memory") &&
@@ -343,20 +352,19 @@ async function hook(script, event, client) {
   // An agent's token is left to the copy, or at a prompt to what the hook runs
   // anyway: renewing one is a request. An off session's copy runs only at a
   // prompt and at the end, for the run's mark.
-  const copies = !off.view.off || event === "UserPromptSubmit" || event === "SessionEnd";
+  const copies = !off || event === "UserPromptSubmit" || event === "SessionEnd";
   const copied = copies && records(event, sent) && (agentMode() || resolveToken());
   if (copied) {
-    if (event === "UserPromptSubmit") keepBegin(sent, off.view);
+    if (event === "UserPromptSubmit") keepBegin(sent, switched.view);
     spawnDetached([script, event, client || "-"], job, { kind: `record-${event}` });
   }
-  if (event === "SessionEnd" && (!copied || off.view.off)) {
+  if (event === "SessionEnd" && !copied) {
     // loom-session-memory removes the session's command conventions and
-    // command cost state at its end; it runs in no copy with no credential,
-    // nor for a session off the record.
+    // command cost state at its end; it runs in no copy with no credential.
     (await import("../lib/command-flags.mjs")).endFlags(payload.session_id);
     (await import("../lib/command-cost.mjs")).endCommands(payload.session_id);
   }
-  const answer = mergedAnswer(event, waited ? await waited : [], off);
+  const answer = mergedAnswer(event, waited ? await waited : [], switched);
   // Exits itself: a host that never closes stdin would hold the process open.
   if (answer) printHookAnswer(answer, () => process.exit(0));
   else process.exit(0);

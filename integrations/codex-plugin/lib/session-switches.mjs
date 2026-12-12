@@ -533,6 +533,12 @@ export function holdsMcp(client) {
   return client === "claude-code" || client === "codex";
 }
 
+/** Whether `client`'s wiring applies a switch: Claude Code's launcher, and the
+ *  Codex and generic prompt hook. Cline runs none of them. */
+export function appliesSwitches(client) {
+  return client === "claude-code" || client === "codex" || client === "generic";
+}
+
 const CLEARED = { turn: "", at_ms: 0 };
 
 /**
@@ -541,10 +547,12 @@ const CLEARED = { turn: "", at_ms: 0 };
  * is called only for it. Returns {sw, view, person, agent, block, stripped}:
  * the person's and the agent's lines ("" for none), whether a Claude Code
  * hook blocks the prompt (a switch with nothing after it), the payload with
- * the switch line removed, and the session as it now stands. Without a
- * switch, a pending no-recall is bound to this prompt or cleared, and an
- * off session's agent line is A-OFF on every host but Claude Code, the one
- * whose hold surely runs: Codex runs it only once the person trusts it.
+ * the switch line removed, and the session as it now stands, read as
+ * `offView` reads it: the prompt that carries an `off-record` is off
+ * whatever could be written, as the hooks beside a Codex writer read it.
+ * Without a switch, a pending no-recall is bound to this prompt or cleared,
+ * and an off session's agent line is A-OFF on every host but Claude Code,
+ * the one whose hold surely runs: Codex runs it only once the person trusts it.
  */
 export function applyPromptSwitch(
   payload,
@@ -555,19 +563,28 @@ export function applyPromptSwitch(
   const view = sessionView(sid, { env });
   const file = sid ? durablePath("sessions", sid, { env }) : "";
   const key = promptKey(payload);
-  const write = (change) =>
-    updateDurable(file, (rec) => ({ ...(rec ?? newRecord(payload, now, client)), ...change(rec) })).ok;
   const nr = view.noRecall;
+  // At every prompt: a no-recall bound to an earlier prompt is cleared, and a
+  // pending one is bound to a prompt with no switch. It goes in the switch's
+  // own write, which sets its own no_recall over it, or alone where the
+  // prompt writes nothing else.
   const noRecall =
     nr && nr.turn !== "next" && nr.turn !== key
       ? CLEARED
       : nr?.turn === "next" && sw.kind === null
         ? { turn: key, at_ms: now }
         : null;
-  // At every prompt, before its switch: a no-recall bound to an earlier
-  // prompt is cleared, and a pending one is bound to a prompt with no switch.
-  if (sid && noRecall && !view.unreadable) write(() => ({ no_recall: noRecall }));
+  let wrote = false;
+  const write = (change) => {
+    wrote = true;
+    return updateDurable(file, (rec) => ({
+      ...(rec ?? newRecord(payload, now, client)),
+      ...(noRecall && { no_recall: noRecall }),
+      ...change(rec),
+    })).ok;
+  };
   if (!sid || !sw.kind) {
+    if (sid && noRecall && !view.unreadable) write(() => ({}));
     const agent = view.off && client !== "claude-code" ? A_OFF : "";
     return { sw, view, person: "", agent, block: false, stripped: payload };
   }
@@ -609,6 +626,7 @@ export function applyPromptSwitch(
       outcome = sw.rest ? "T-NR" : "T-NR-NEXT";
     else outcome = sw.rest ? "T-NR-PART" : "T-NR-FAIL";
   } else outcome = sw.kind === "help" ? "T-HELP" : "T-REFUSE";
+  if (noRecall && !wrote && !view.unreadable) write(() => ({}));
   const state = view.unreadable
     ? "off the record because ~/.loom/state cannot be read"
     : view.off
@@ -624,7 +642,7 @@ export function applyPromptSwitch(
   };
   return {
     sw,
-    view: sessionView(sid, { env }),
+    view: offView(payload, { env, now }),
     person: confirmationText(outcome, ctx),
     agent: agentLine(outcome),
     block: !sw.rest,

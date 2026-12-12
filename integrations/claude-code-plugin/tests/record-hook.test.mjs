@@ -21,7 +21,7 @@ import { removeSandbox } from "./hook-sandbox.mjs";
 import { RECORDERS, WAITED, mergedAnswer } from "../hooks/loom-record.mjs";
 import { codeStashPath } from "../lib/after-tool.mjs";
 import { placeCache, seedCache } from "./seeded-cache.mjs";
-import { readRunState, writeRunBegun } from "../lib/run-hook.mjs";
+import { readRunState, recalledStashPath, writeRunBegun } from "../lib/run-hook.mjs";
 import { venvPython } from "../lib/test-gate.mjs";
 import { sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 import { JOURNAL_MAX_CHARS, appendTurn, journalPath } from "../lib/turn-journal.mjs";
@@ -1875,6 +1875,41 @@ test("an off-record with rest tells the model it took effect, and sends only the
   }
 });
 
+test("an off-record whose switch could not be written sends nothing typed after it", {
+  skip: process.platform === "win32" || process.getuid?.() === 0,
+}, async () => {
+  const box = sandbox();
+  indexed(box);
+  const loom = await heldLoom({ replies: { "code.search": SEARCH, "context.pack": PACK } });
+  loom.release();
+  const sessions = path.join(box.home, ".loom", "state", "sessions");
+  try {
+    const hookEnv = env(box, loom.url, POINTERS);
+    fs.mkdirSync(sessions, { recursive: true });
+    for (const dir of [sessions, box.tmp]) fs.chmodSync(dir, 0o500);
+    const r = await runLauncher(
+      ["UserPromptSubmit"],
+      hookEnv,
+      payload("UserPromptSubmit", box, { prompt: "loom: off-record\nOFF-SECRET is in config.py" }),
+    );
+    assert.equal(r.code, 0, r.stderr);
+    const double = confirmationText("T-DOUBLE");
+    const answer = JSON.parse(r.stdout);
+    assert.equal(answer.systemMessage, double);
+    assert.equal(answer.hookSpecificOutput.additionalContext, double, "no lookup ran");
+    await new Promise((done) => setTimeout(done, 500));
+    onlyMarks(loom);
+    assert.deepEqual(
+      loom.bodies.filter((b) => b.raw.includes("OFF-SECRET")).map((b) => b.op),
+      [],
+    );
+  } finally {
+    for (const dir of [sessions, box.tmp]) fs.chmodSync(dir, 0o700);
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
 test("a nothing-changed switch with rest gives the model its person line", async () => {
   const box = sandbox();
   const loom = await heldLoom();
@@ -1952,24 +1987,36 @@ test("an off PreCompact runs nothing", async () => {
   }
 });
 
-test("an off SessionEnd in the hook runs the off recorders; the complete carries the mark", async () => {
-  const box = sandbox();
-  offRecord(box);
-  writeRunBegun(SESSION, `cc-${SESSION}`, { tmp: box.tmp });
-  const loom = await heldLoom();
-  loom.release();
-  try {
-    const r = await runHook("SessionEnd", box, loom.url, { LOOM_SESSION_END_WAIT: "on" });
-    assert.equal(r.code, 0, r.stderr);
-    await quiet(box);
-    onlyMarks(loom);
-    assert.ok(loom.ops.includes("run.complete"), loom.ops.join(","));
-    const done = JSON.parse(loom.bodies.find((b) => b.op === "run.complete").raw);
-    assert.equal(done.final_response, "");
-    assert.equal(done.metadata.off_record, true);
-  } finally {
-    await loom.close();
-    await removeSandbox(box);
+test("an off SessionEnd runs the off recorders: the complete carries the mark, and the session's state goes", async () => {
+  for (const wait of ["on", "off"]) {
+    const box = sandbox();
+    offRecord(box);
+    writeRunBegun(SESSION, `cc-${SESSION}`, { tmp: box.tmp });
+    const state = [
+      recalledStashPath(SESSION, box.tmp),
+      sessionStatePath("memory", SESSION, { ext: ".offset", tmp: box.tmp }),
+    ];
+    for (const file of state) fs.writeFileSync(file, "0", { mode: 0o600 });
+    const loom = await heldLoom();
+    loom.release();
+    try {
+      const r = await runHook("SessionEnd", box, loom.url, { LOOM_SESSION_END_WAIT: wait });
+      assert.equal(r.code, 0, r.stderr);
+      await quiet(box);
+      onlyMarks(loom);
+      assert.ok(loom.ops.includes("run.complete"), `${wait}: ${loom.ops.join(",")}`);
+      const done = JSON.parse(loom.bodies.find((b) => b.op === "run.complete").raw);
+      assert.equal(done.final_response, "");
+      assert.equal(done.metadata.off_record, true);
+      assert.deepEqual(
+        state.filter((file) => fs.existsSync(file)),
+        [],
+        `${wait}: the recalled stash and the session-memory cursor are removed`,
+      );
+    } finally {
+      await loom.close();
+      await removeSandbox(box);
+    }
   }
 });
 

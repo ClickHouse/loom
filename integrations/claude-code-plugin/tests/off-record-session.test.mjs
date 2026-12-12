@@ -15,7 +15,7 @@ import { OFF_GOAL, offAllows } from "../lib/off-record-gate.mjs";
 import { newRecord } from "../lib/session-lineage.mjs";
 import { A_OFF, agentLine, confirmationText } from "../lib/session-switches.mjs";
 import { hostEnv, withEnv } from "./host-env.mjs";
-import { runSession } from "./mode-session.mjs";
+import { AGENT_TOKEN, runSession } from "./mode-session.mjs";
 import { switchesShown } from "./shown-notices.mjs";
 
 const PLUGIN = fileURLToPath(new URL("..", import.meta.url));
@@ -106,8 +106,8 @@ function offFromStart({ home, sid }) {
   });
 }
 
-/** Every request was the ledger mark or an agent's token renewal, and the mark was sent. */
-function onlyTheMark(requests, label) {
+/** Every request was the ledger mark or an agent's token renewal. */
+function onlyMarks(requests, label) {
   for (const { op, raw } of requests) {
     if (op === "/oauth/token") continue;
     let body = {};
@@ -119,6 +119,11 @@ function onlyTheMark(requests, label) {
     assert.ok(offAllows(op, body), `${label}: ${op} sent while off: ${String(raw).slice(0, 300)}`);
     assert.equal(raw.includes("Fix f1"), false, `${label}: the prompt left in ${op}`);
   }
+}
+
+/** Every request was the ledger mark or an agent's token renewal, and the mark was sent. */
+function onlyTheMark(requests, label) {
+  onlyMarks(requests, label);
   const begin = requests.find((r) => r.op === "run.begin");
   assert.ok(begin, `${label}: the withheld begin was sent`);
   assert.equal(JSON.parse(begin.raw).goal, OFF_GOAL);
@@ -152,6 +157,129 @@ test("an off-record prompt sends nothing it typed, from the prompt on", async ()
   const cat = codex.requests.findIndex((r) => r.op === "run.begin");
   onlyTheMark(codex.requests.slice(cat), "codex after the switch");
   assert.ok(codex.promptContext.startsWith(agentLine("T-OFF")), codex.promptContext);
+});
+
+test("an agent off the record renews its token for the mark, and sends nothing else", async () => {
+  const agent = { LOOM_CLIENT_ID: "ci", LOOM_WORKLOAD_TOKEN: "workload-proof" };
+  for (const [label, run] of [
+    ["claude-code", { helper: false }],
+    ["codex", { codex: true, owned: false }],
+  ]) {
+    const { requests } = await runSession({ ...run, seed: offFromStart, env: agent });
+    onlyTheMark(requests, `${label} agent`);
+    const renewals = requests.filter((r) => r.op === "/oauth/token");
+    assert.ok(renewals.length > 0, `${label}: the workload token was exchanged`);
+    for (const r of renewals) assert.equal(r.method, "POST", label);
+    for (const r of requests.filter((q) => q.op.startsWith("run."))) {
+      assert.equal(r.auth, `Bearer ${AGENT_TOKEN}`, `${label}: ${r.op} carries the exchanged token`);
+    }
+  }
+});
+
+/** A seed that holds the session off in a record its hooks can read but not write. */
+function offUnwritable(at) {
+  offFromStart(at);
+  fs.chmodSync(path.dirname(durablePath("sessions", at.sid, { env: { HOME: at.home } })), 0o500);
+}
+
+const UNWRITABLE = { skip: process.platform === "win32" || process.getuid?.() === 0 };
+
+test("a Codex on-record that cannot be written sends only the mark, its writer first or last", UNWRITABLE, async () => {
+  for (const writer of ["first", "last"]) {
+    const codex = await runSession({
+      codex: true,
+      owned: false,
+      writer,
+      seed: offUnwritable,
+      prompt: "loom: on-record\nFix f1 in src/app.py.",
+    });
+    onlyTheMark(codex.requests, `codex, writer ${writer}`);
+    assert.ok(codex.promptContext.startsWith(`${agentLine("T-ON-FAIL")}\n`), codex.promptContext);
+  }
+});
+
+test("Codex hooks that read an on-record prompt before its writer stay off", async () => {
+  const prompt = "loom: on-record\nFix f1 in src/app.py.";
+  const lookups = (requests) =>
+    requests.filter((r) => ["code.search", "context.pack"].includes(r.op) && r.raw.includes("Fix f1")).map((r) => r.op);
+  const before = await runSession({ codex: true, owned: false, writer: "last", seed: offFromStart, prompt });
+  assert.deepEqual(lookups(before.requests), [], "no lookup of a prompt read off");
+  assert.equal(JSON.parse(before.requests.find((r) => r.op === "run.begin").raw).goal, OFF_GOAL);
+  // Once its writer has run, the same prompt is looked up.
+  const after = await runSession({ codex: true, owned: false, writer: "first", seed: offFromStart, prompt });
+  assert.deepEqual(lookups(after.requests).sort(), ["code.search", "context.pack"]);
+});
+
+test("no-recall sends no lookup for its prompt or its tool calls, and keeps first-prompt recall", async () => {
+  const prompts = [
+    "loom: no-recall Fix f1 in src/app.py so it returns its index plus one.",
+    "Fix f2 in src/app.py so it returns its index plus two.",
+  ];
+  const LOOKUPS = ["code.search", "context.pack", "memory.for_file"];
+  for (const [label, run] of [
+    ["claude-code", { helper: false }],
+    ["codex", { codex: true, owned: false }],
+  ]) {
+    // The payloads carry no prompt id: the no-recall is bound to its prompt's text.
+    const { rounds } = await runSession({ ...run, prompts, env: { LOOM_PROMPT_RECALL: "first" } });
+    assert.deepEqual(
+      rounds[0].filter((r) => LOOKUPS.includes(r.op)).map((r) => r.op),
+      [],
+      `${label}: the no-recall prompt and its tool calls`,
+    );
+    const next = rounds[1].filter((r) => LOOKUPS.includes(r.op));
+    assert.ok(
+      next.some((r) => r.op === "context.pack" && r.raw.includes("Fix f2")),
+      `${label}: the next prompt is the first recalled`,
+    );
+    assert.ok(
+      next.some((r) => r.op === "memory.for_file"),
+      `${label}: its tool calls get file context`,
+    );
+  }
+});
+
+test("nothing from an off span is sent after on-record: conversation, session memory, working memory, usage", async () => {
+  const prompts = [
+    "loom: off-record\nOFF-SECRET: fix f1 in src/app.py.",
+    "loom: on-record\nFix f2 in src/app.py so it returns its index plus two.",
+  ];
+  // The off prompt, its reply and the ids of its model turns.
+  const OFF_SPAN = ["OFF-SECRET", "f1 now returns", '"msg_0"', '"msg_3"', '"msg_done_0"'];
+  for (const [label, run] of [
+    ["claude-code transcript", { helper: false }],
+    ["claude-code journal", { helper: false, transcript: false }],
+    ["codex transcript", { codex: true, owned: false }],
+    ["codex journal", { codex: true, owned: false, transcript: false }],
+  ]) {
+    const { requests, rounds } = await runSession({ ...run, prompts });
+    onlyMarks(rounds[0], `${label}: the off prompt`);
+    for (const r of requests) {
+      for (const text of OFF_SPAN) assert.equal(r.raw.includes(text), false, `${label}: ${r.op} carried ${text}`);
+    }
+    assert.ok(
+      requests.some((r) => r.op === "conversation.append" && r.raw.includes("Fix f2")),
+      `${label}: the turns after on-record are sent`,
+    );
+    // A session that went off keeps no working-memory note.
+    assert.equal(
+      requests.some((r) => r.op === "working_memory.set"),
+      false,
+      label,
+    );
+    if (label === "claude-code transcript") {
+      assert.ok(
+        requests.some((r) => r.op === "cost.record_turns"),
+        `${label}: usage after on-record`,
+      );
+    }
+    if (label.endsWith("journal")) {
+      assert.ok(
+        requests.some((r) => r.op === "memory.set_from_messages"),
+        `${label}: session memory after on-record`,
+      );
+    }
+  }
 });
 
 test("a Codex prompt's lookups never carry its switch line", async () => {

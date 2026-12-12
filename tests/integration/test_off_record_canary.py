@@ -112,6 +112,8 @@ async def leg(request: pytest.FixtureRequest, control_plane_url: str, tmp_path_f
     plugin = request.param
     org = unique_org("offrec")
     namespace = "canary"
+    # A service account's token, as `mint_test_token` mints it: a module-scoped
+    # fixture cannot request that function-scoped one.
     token = mint_token(
         subject=f"canary-{plugin}",
         org=org,

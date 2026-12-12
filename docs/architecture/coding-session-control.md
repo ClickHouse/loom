@@ -135,7 +135,7 @@ removed after 90 days untouched; one that ever went off is kept, so a later impo
 session's notes can skip what its spans cover.
 
 When the record cannot be written, the switch writes an offhold file,
-`$TMPDIR/loom-offhold-<12 hex>.json`, whole through a temporary file and a rename. While it
+`$TMPDIR/loom-offhold-<12 hex>.hold.json`, whole through a temporary file and a rename. While it
 exists the session reads off, whatever the record says, and its spans are merged in; one
 whose spans cannot be read holds the whole session off. It lasts as long as the temp
 directory, which the confirmation says. The stale-state sweep leaves it for 24 hours,
@@ -173,9 +173,12 @@ response.
 
 The hooks also return early while off, so the gate is a second wall, not the only one.
 Claude Code's launcher runs only `OFF_RECORDERS` (the ledger at a prompt and at the
-session's end) and only the waited scripts that send nothing (`local`). A PreToolUse hook
-on the Loom MCP tools (`hooks/loom-tool-hold.mjs`, wired by both plugins: Codex runs it
-for an MCP tool and honours its deny) denies the agent's own calls, and
+session's end, where capture and session memory also remove the session's local state)
+and only the waited scripts that send nothing (`local`), also at a prompt that carries an
+`off-record` its writer could not record. A PreToolUse hook on the Loom MCP tools
+(`hooks/loom-tool-hold.mjs`, wired by both plugins for a server with `loom` as a word of
+its name: Codex runs it for an MCP tool and honours its deny) denies the agent's own
+calls, and
 `bin/loom-brief.mjs` refuses with exit code 3. Codex runs that hook only once the person
 trusts it and the generic wiring has none, so under both every prompt of an off session
 also tells the agent not to call the tools.
@@ -223,8 +226,13 @@ person's notice and exits.
 
 ### Codex hook trust
 
-Codex runs a plugin hook only once the person trusts it: an untrusted prompt hook never
-applies a switch, and an untrusted tool hold lets the agent call Loom tools while off.
+Codex runs a plugin hook only once the person trusts it. An untrusted prompt hook writes
+and answers no switch, but the hooks beside it still read an `off-record` line (`offView`),
+and the capture at the end of the reply keeps it as a span (`noteLineSpans`): the session
+goes off with no answer, after what its tool calls sent before then. An `on-record` line
+never closes a span, and the capture hooks return while the session is off, so it stays
+off until the prompt hook is trusted and `loom: on-record` is typed again: the safe side.
+An untrusted tool hold lets the agent call Loom tools while off.
 Each Codex hook touches a marker per script and event under `~/.loom/state/hooks/`;
 `loom-status` compares the markers of the scripts one event starts together and warns
 about one that has not run since its neighbours did. The tool hold runs only before a
