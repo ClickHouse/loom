@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import importlib
 from types import SimpleNamespace
 from typing import Any
@@ -172,3 +173,51 @@ async def test_the_fan_out_authorization_and_the_gate_share_the_one_check(
     await search_fanout.authorize("o", ["code-a", "code-b"])
     await gates.refuse_unpublished(_op("code.search"), _input())
     assert asked == [("o", ["code-a", "code-b"]), ("o", ["code-feat"])]
+
+
+def _recording_grep(ran: list[Any]) -> Any:
+    """The real `code.grep` operation, its handler replaced by one that records a call."""
+    from server.operations.registry import ALL_OPERATIONS
+
+    op = next(o for o in ALL_OPERATIONS if o.name == "code.grep")
+
+    async def handler(inp: Any) -> Any:
+        ran.append(inp)
+        return op.output_model.model_construct()
+
+    return dataclasses.replace(op, handler=handler)
+
+
+async def test_the_http_transport_refuses_a_seeding_namespace_before_the_handler(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`http._run_handler` is the HTTP call's one way to the handler: it passes the gate."""
+    from fastapi import HTTPException
+
+    from server.transport import http
+
+    _world(monkeypatch, {"seed_cursor": {"value": "copy"}})
+    monkeypatch.setattr(http, "_emit_event", lambda *a, **k: None)
+    ran: list[Any] = []
+    op = _recording_grep(ran)
+    payload = op.input_model.model_construct(org="o", namespace="code-feat")
+    with pytest.raises(HTTPException) as refused:
+        await http._run_handler(op, payload, http._HttpCall(request_id="r"))
+    assert refused.value.status_code == 503
+    assert "code-feat" in str(refused.value.detail)
+    assert ran == []
+
+
+async def test_the_mcp_transport_refuses_a_seeding_namespace_before_the_handler(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`mcp_call._handle` is the MCP call's one way to the handler: it passes the gate."""
+    from server.transport import mcp_call
+
+    _world(monkeypatch, {"seed_cursor": {"value": "copy"}})
+    ran: list[Any] = []
+    op = _recording_grep(ran)
+    payload = op.input_model.model_construct(org="o", namespace="code-feat")
+    with pytest.raises(BackendUnavailableError, match="code-feat"):
+        await mcp_call._handle(op, payload)
+    assert ran == []

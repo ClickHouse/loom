@@ -2065,8 +2065,9 @@ settings:
   # so more is not faster. [restart]
   # code_ingest_dependents_concurrency: 4
 
-  # Size cap of the dependents re-extraction overflow queue; paths past it are dropped
-  # and counted. [restart]
+  # Size cap of the dependents re-extraction overflow queue. A commit drops the paths
+  # past it and counts them; a build from a base queues what has room, and the branch
+  # takes the full build for the rest. [restart]
   # code_ingest_dependents_pending_max: 5000
 
   # Closure repair: a bare function name the commit added with exactly ONE live
