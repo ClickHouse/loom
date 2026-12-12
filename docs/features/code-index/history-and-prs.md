@@ -1108,8 +1108,11 @@ the same repository that change a definition `namespace` changes against the sam
 `against`; a candidate the caller cannot read, or that has no index yet, is skipped and
 named in `overlaps_skipped`. At most 16 readable candidates are compared; an unreadable one
 takes no slot. Each list is cut at `limit`
-(default 100, at most 500) with its total beside it; there is no continuation, so narrow a
-large answer with `path_prefix`. A side that holds more than 200,000 files under the prefix
+(default 100, at most 500). Only the file lists (`files_added_total`, `files_removed_total`,
+`files_changed_total`) and the definition lists (`definitions_total`, and each overlap's own
+`definitions_total`) carry a total; `overlaps` and `overlaps_skipped` carry none, and
+`truncated` is true when any list, those two included, was cut. There is no continuation,
+so narrow a large answer with `path_prefix`. A side that holds more than 200,000 files under the prefix
 refuses and asks for a narrower one, and the definitions of at most the first 2,000
 differing paths are read (`definitions_complete` says when more differ).
 
