@@ -916,8 +916,8 @@ async def delete_code_links_by_namespace(
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    """Hard-delete a namespace's memory-to-code links and queued writes: they carry the
-    memories' keys."""
+    """Hard-delete a namespace's memory-to-code links, instruction-file refs and queued
+    writes: they carry the memories' keys."""
     n = 0
     for table in _CODE_LINK_TABLES:
         n += await count_then_mutate(
@@ -940,7 +940,8 @@ async def delete_code_links_by_user(
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    """Hard-delete a user's memory-to-code links and queued writes across namespaces."""
+    """Hard-delete a user's memory-to-code links, instruction-file refs and queued writes
+    across namespaces."""
     n = 0
     for table in _CODE_LINK_TABLES:
         n += await count_then_mutate(

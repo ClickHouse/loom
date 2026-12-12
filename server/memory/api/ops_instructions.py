@@ -27,14 +27,17 @@ def _sync_audit_subject(
 
 
 # The handler authorizes each namespace it records in, at WRITER, and resolves markers only
-# there: the op names no single namespace for the transport to check (`row_scoped`).
+# there: the op names no single namespace for the transport to check (`row_scoped`). The
+# transport asks only for VIEWER, so a token that reads but writes nowhere (a CI key given
+# viewer) is answered `not_writable` naming the namespace, not refused before the handler.
 memory_instructions_sync = Operation(
     name="memory.instructions_sync",
     input_model=InstructionsSyncInput,
     output_model=InstructionsSyncOutput,
     handler=handle_instructions_sync,
     idempotent=True,
-    required_role=Role.WRITER,
+    required_role=Role.VIEWER,
+    maturity="experimental",
     audit=True,
     writes=True,
     audit_subject=_sync_audit_subject,

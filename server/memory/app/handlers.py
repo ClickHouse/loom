@@ -1749,8 +1749,8 @@ async def handle_memory_touch(
 
 
 def _by_id_output(row: Any, *, sha: str, omit_value: bool, **extra: Any) -> MemoryGetByIdOutput:
-    """The memory.get_by_id answer for one stored row; `extra` carries what only an
-    answer for another time has."""
+    """The memory.get_by_id answer for one stored row; `extra` carries the instruction
+    refs and what only an answer for another time has."""
     return MemoryGetByIdOutput(
         found=True,
         sensitivity=str(getattr(row, "sensitivity", "") or ""),

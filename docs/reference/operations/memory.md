@@ -1401,7 +1401,7 @@ Inspect one user, agent or session of a namespace, read-only.
 
 Record which memories a repository's instruction files carry at one default-branch commit, and the lines a reviewer declined or kept.
 
-`POST /v1/memory.instructions_sync` · MCP `loom_memory_instructions_sync` · role `writer` · idempotent · audited
+`POST /v1/memory.instructions_sync` · MCP `loom_memory_instructions_sync` · role `viewer` · idempotent · audited · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

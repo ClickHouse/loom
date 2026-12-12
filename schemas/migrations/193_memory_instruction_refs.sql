@@ -11,7 +11,8 @@
 -- the default branch (a declined rewrite); every write carries it over.
 -- A 'declined' row with an empty `content_sha8` is an undone decline: every reader skips it.
 -- `loaded_by`: the clients ('claude-code', 'codex') that load a file holding the marker.
--- `version` is server milliseconds, max(now, stored + 1), so a later write always wins.
+-- `version` is server milliseconds, max(now, stored + 1), so a later write always wins; a
+-- watermark row's is its `committed_at` in milliseconds, so the newest commit wins.
 -- The identity columns copy the cited memory's, for erasure (`code_links.delete`).
 -- No memory content: the marker is an id prefix and a hash prefix. No build before this one
 -- reads or writes the table.

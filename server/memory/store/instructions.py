@@ -17,8 +17,11 @@ from typing import Any
 
 from server.core.ch import statement_ceilings
 from server.core.ch_errors import error_code
-from server.core.repo_base import _CHClient, _default_client
+from server.core.ch_params import chunks
+from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
+from server.memory.domain.instruction_lines import NIL_ID
+from server.memory.store.code_links import erasing_orgs
 
 log = logging.getLogger(__name__)
 
@@ -157,11 +160,14 @@ async def locate_repo_keys(
     ]
 
 
+# In sort-key order, so a cut past the cap is the same rows every time, and each namespace
+# that keeps any row keeps its watermark (the all-zero memory id sorts first).
 _REFS_FOR_REPO_SQL = """
 SELECT namespace, memory_id, agent, user_id, session_id, memory_key, repo_name, path,
        content_sha8, state, declined_sha8, loaded_by, commit, committed_at, version
 FROM loom.memory_instruction_refs FINAL
 WHERE org = {org:String} AND repo_id = {repo:String}
+ORDER BY namespace, memory_id
 LIMIT {cap:UInt32}
 """
 
@@ -171,8 +177,8 @@ async def refs_for_repo(
 ) -> dict[tuple[str, str], RefRow]:
     """Every ref of the repository, watermark rows included, keyed by (namespace,
     memory_id). A key-prefix read under `FINAL`. Past `REFS_PER_REPO` rows only the first
-    `REFS_PER_REPO` are returned: a sync then misses some, and the hide serves their
-    memories, the safe direction."""
+    `REFS_PER_REPO` in sort-key order are returned: a sync then misses some, and the hide
+    serves their memories, the safe direction."""
     rows = await (ch or _default_client()).query_all(
         _REFS_FOR_REPO_SQL, {"org": org, "repo": repo_id, "cap": REFS_PER_REPO + 1}
     )
@@ -260,13 +266,55 @@ async def org_has_refs(org: str, *, ch: _CHClient | None = None) -> bool:
 async def insert_refs(
     org: str, repo_id: str, rows: Sequence[RefRow], *, ch: _CHClient | None = None
 ) -> None:
-    """Write `rows` for the repository; `observed_at` takes its default."""
+    """Write `rows` for the repository; `observed_at` takes its default. Where the org had a
+    recent erasure, the refs just written of memories gone from loom.memory are deleted
+    again: a sync that read before the erasure's `code_links.delete` step would otherwise
+    bring back what it removed."""
     if not rows:
         return
-    await (ch or _default_client()).insert(
+    ch = ch or _default_client()
+    await ch.insert(
         TABLE,
         [
             {**asdict(r), "org": org, "repo_id": repo_id, "loaded_by": list(r.loaded_by)}
             for r in rows
         ],
     )
+    await _drop_refs_of_erased(ch, org, repo_id, rows)
+
+
+async def _drop_refs_of_erased(
+    ch: _CHClient, org: str, repo_id: str, rows: Sequence[RefRow]
+) -> None:
+    """Delete the refs `rows` wrote whose memory has no row left in its namespace of
+    loom.memory, when the org has an erasure not finished or finished in the last day
+    (`erasing_orgs`). Only versions up to the newest one written go, so a ref another sync
+    wrote since, at a higher version, stays for that sync's own check. Watermark rows name
+    no memory and stay."""
+    written = {r.key: r.version for r in rows if r.memory_id != NIL_ID}
+    if not written or not await erasing_orgs(ch, [org]):
+        return
+    left = await query_all_sliced(
+        ch,
+        "SELECT DISTINCT namespace, toString(memory_id) AS mid FROM loom.memory "
+        "WHERE org = {org:String} AND namespace IN {nss:Array(String)} "
+        "AND memory_id IN {ids:Array(UUID)}",
+        {
+            "org": org,
+            "nss": sorted({ns for ns, _ in written}),
+            "ids": sorted({mid for _, mid in written}),
+        },
+        "ids",
+    )
+    gone = sorted(written.keys() - {(str(r["namespace"]), str(r["mid"])) for r in left})
+    if not gone:
+        return
+    upto = max(written[key] for key in gone)
+    for part in chunks(gone):
+        await ch.execute(
+            "DELETE FROM loom.memory_instruction_refs WHERE org = {org:String} "
+            "AND repo_id = {repo:String} "
+            "AND (namespace, memory_id) IN {keys:Array(Tuple(String, UUID))} "
+            "AND version <= {upto:UInt64} SETTINGS lightweight_deletes_sync = 2",
+            params={"org": org, "repo": repo_id, "keys": part, "upto": upto},
+        )

@@ -2203,7 +2203,7 @@ The refs are a fact about a repository's tree, not about a memory, so they live 
 own table and a sync writes no memory version, no revision and no webhook event: under
 belief revision a sync changes no belief. Under the Postgres memory authority the table
 stays in ClickHouse, like `loom.memory_code_links`, and the sync reads memory heads
-through `memory_rows_by_identity_keys`, which reads Postgres heads there.
+through `guidance_heads`, which reads Postgres heads there.
 
 - **One row per key.** `ReplacingMergeTree(version)` keyed by
   `(org, repo_id, namespace, memory_id)`. `state` is `present` (a loaded file holds the
@@ -2214,10 +2214,12 @@ through `memory_rows_by_identity_keys`, which reads Postgres heads there.
   line the file still holds at another hash, so the next sync that finds the old line
   does not bring the rewrite back. An undone decline is a row, not a delete: a `declined`
   row with an empty `content_sha8`, which no reader shows.
-- **Versions.** `version = max(now_ms, stored + 1)` from the server's clock, never the
-  commit time, so the later write wins. Every write carries `declined_sha8`, `loaded_by`,
-  the path and the repository name of the row it replaces; an unchanged row is not
-  written again, and an insert holds at most one row per key.
+- **Versions.** A ref's `version = max(now_ms, stored + 1)` from the server's clock,
+  never the commit time, so the later write wins. Every write carries `declined_sha8`,
+  `loaded_by`, the path and the repository name of the row it replaces; an unchanged row
+  is not written again, and an insert holds at most one row per key. A watermark row's
+  version is its commit time in milliseconds, so when two syncs of one namespace at
+  different commits overlap, the newer commit's watermark stays whichever lands last.
 - **Watermark per namespace.** One `synced` row per namespace and repository (memory id
   all zeros, `user_id` `-`) holds the newest commit time a sync applied there. Markers
   apply only in a namespace whose watermark is older than the call's `committed_at`; a
@@ -2228,23 +2230,30 @@ through `memory_rows_by_identity_keys`, which reads Postgres heads there.
   repository first; only markers no ref knows are looked up in `loom.memory`, in one
   statement for the call under a ceiling of 10,000,000 rows read. A lookup past the
   ceiling leaves those markers unmatched and notes a partial answer. A located key is
-  recorded only when its head still has the same memory id, is active and carries the
-  repository's tag.
-- **Reads.** The sync reads the repository's refs under `FINAL` by key prefix, at most
-  5,000. No read filters `state` under `FINAL`: ClickHouse may move that predicate to
+  recorded only when its head is live, still has the same memory id, is active and
+  carries the repository's tag. A ref whose marker the commit holds but that did not
+  resolve (two refs of a restored namespace share its id prefix) is left as it is, never
+  declined.
+- **Reads.** The sync reads the repository's refs under `FINAL` by key prefix in
+  sort-key order, at most 5,000, so a namespace that keeps any row past the cap keeps its
+  watermark. No read filters `state` under `FINAL`: ClickHouse may move that predicate to
   `PREWHERE` and resurrect an older row; every read selects `state` and filters in
   Python. `memory.get` reads the newest row per repository with `argMax` by memory id,
   `namespace` in the predicate (a restored namespace keeps its memory ids); an org that
   holds no ref pays no read, from a per-process cache of whether the org has any. A
   failed read serves the memory without refs and notes a partial answer.
 - **Authorization.** The op names a list of namespaces, so the transport only checks that
-  the token writes somewhere in the org (`row_scoped`); the handler records only in the
-  namespaces where `row_reach` admits the caller at writer, failing closed. A token
+  the token reads somewhere in the org (`row_scoped`, role viewer); the handler records
+  only in the namespaces where `row_reach` admits the caller at writer, failing closed,
+  and answers `not_writable` with a namespace the token reads when it writes none. A token
   narrowed to one user or session is refused (`NARROW_REFUSED_OPS`): a sync writes refs
   for every user's memories in the namespace and moves the namespace's watermark.
 - **Erasure.** The rows carry `memory_key` and `user_id`, so the table is a census
   substrate deleted by `code_links.delete` in namespace and user scope. A user erasure
-  leaves the watermark rows, which hold no memory. The lines stay in the repository:
+  leaves the watermark rows, which hold no memory. In an org with an erasure not finished
+  or finished in the last day, a sync deletes again the refs it just wrote whose memory
+  has no row left in loom.memory, as the code-link writer does: a sync that read before
+  the erasure would otherwise bring them back. The lines stay in the repository:
   Loom deletes only what its writer asked, and the repository is not Loom's.
 - **Rolling upgrade.** The migration is additive. N-1 answers the op with the unknown-op
   error and serves `memory.get` without `instruction_refs`. An erasure N-1 runs misses

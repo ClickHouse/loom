@@ -9,7 +9,6 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -37,6 +36,16 @@ BOTH = ("claude-code", "codex")
 
 def mid(i: int) -> str:
     return f"{i:08x}-aaaa-4bbb-8ccc-dddddddddddd"
+
+
+def head(memory_id: str, *, status: str = "active", tagged: bool = True) -> dict[str, Any]:
+    """A key's head as `guidance_heads` reads it."""
+    return {
+        "memory_id": memory_id,
+        "status": status,
+        "tags": [TAG] if tagged else [],
+        "tombstoned_at": None,
+    }
 
 
 def marker(
@@ -82,9 +91,7 @@ class World:
                 updated_at=datetime(2026, 12, 1, tzinfo=UTC),
             )
         )
-        self.heads[(ORG, ns, "a", "u", "-", f"k{i}")] = SimpleNamespace(
-            memory_id=mid(i), status=status, tags=[TAG] if tagged else []
-        )
+        self.heads[(ORG, ns, "a", "u", "-", f"k{i}")] = head(mid(i), status=status, tagged=tagged)
 
     def ref(self, i: int, ns: str = "P", **kw: Any) -> RefRow:
         row = RefRow(
@@ -144,7 +151,8 @@ class World:
             if r.namespace in namespaces and r.memory_id[:13] in prefixes and repo_tag in r.tags
         ]
 
-    async def read_heads(self, keys: Sequence[tuple[str, ...]], **kw: Any) -> dict[Any, Any]:
+    async def read_heads(self, keys: Sequence[tuple[str, ...]]) -> dict[Any, Any]:
+        """`guidance_heads`: a key's head, a tombstoned one included."""
         return {k: self.heads[k] for k in keys if k in self.heads}
 
     async def row_reach(self, org: str, ns: str, role: Role = Role.VIEWER) -> bool | None:
@@ -166,7 +174,7 @@ class World:
 def world(monkeypatch: pytest.MonkeyPatch) -> World:
     w = World()
     monkeypatch.setattr(instructions, "store", w)
-    monkeypatch.setattr(instructions, "memory_rows_by_identity_keys", w.read_heads)
+    monkeypatch.setattr(instructions, "guidance_heads", w.read_heads)
     monkeypatch.setattr(instructions, "row_reach", w.row_reach)
     monkeypatch.setattr(
         "server.identity.app.namespace_membership.taken_up_memory_namespaces", w.taken
@@ -251,6 +259,24 @@ async def test_watermark_row_written_per_applied_namespace(world: World) -> None
     assert sorted(r.namespace for r in world.inserts[0] if r.memory_id == NIL_ID) == ["P", "Q"]
 
 
+async def test_watermark_version_is_its_commit_time(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two syncs of P overlap: both read no watermark, and the one at the older commit
+    lands last with the later clock. P's watermark stays at the newer commit."""
+    before = world.latest()
+    await sync(commit=C2, committed_at=T2)
+
+    async def read_before(org: str, repo_id: str) -> dict[tuple[str, str], RefRow]:
+        return before
+
+    monkeypatch.setattr(world, "refs_for_repo", read_before)
+    monkeypatch.setattr(instructions.time, "time", ManualClock(t=NOW + 5).time)
+    assert (await sync(commit=C1, committed_at=T1)).applied
+    wm = world.latest()[("P", NIL_ID)]
+    assert (wm.commit, wm.committed_at, wm.version) == (C2, T2, T2 * 1000)
+
+
 async def test_unchanged_present_not_rewritten(world: World) -> None:
     world.memory(1)
     await sync(commit=C1, committed_at=T1, markers=[marker(1)])
@@ -289,8 +315,17 @@ async def test_future_committed_at_refused(world: World) -> None:
 def test_commit_and_its_time_go_together() -> None:
     with pytest.raises(ValueError, match="go together"):
         InstructionsSyncInput(org=ORG, repo=TAG, commit=C1)
-    with pytest.raises(ValueError, match="markers need"):
+    with pytest.raises(ValueError, match="markers need the commit"):
         InstructionsSyncInput(org=ORG, repo=TAG, markers=[marker(1)])
+    # A marker with no path would count as outside the loaded files and decline its ref.
+    with pytest.raises(ValueError, match="markers need the path"):
+        InstructionsSyncInput(
+            org=ORG, repo=TAG, commit=C1, committed_at=T1, markers=[marker(1, path="")]
+        )
+    review = InstructionsSyncInput(
+        org=ORG, repo=TAG, declined=[marker(1, path="")], kept=[marker(2, path="")]
+    )
+    assert (review.declined[0].path, review.kept[0].path) == ("", "")
 
 
 async def test_markers_outside_loaded_paths_unmatched(world: World) -> None:
@@ -346,16 +381,18 @@ async def test_no_locate_when_every_marker_has_a_ref(world: World) -> None:
     assert out.unmatched == 0 and world.locates == []
 
 
-@pytest.mark.parametrize("why", ["conflicted", "untagged", "no_head", "restored"])
+@pytest.mark.parametrize("why", ["conflicted", "untagged", "tombstoned", "no_head", "restored"])
 async def test_resolution_needs_active_tagged_head(world: World, why: str) -> None:
     world.memory(1, status="conflicted" if why == "conflicted" else "active")
     head_key = (ORG, "P", "a", "u", "-", "k1")
     if why == "untagged":
-        world.heads[head_key].tags = []
-    if why == "no_head":  # tombstoned since: the head read leaves it out
+        world.heads[head_key]["tags"] = []
+    if why == "tombstoned":  # deleted since: the head read keeps the tombstone
+        world.heads[head_key]["tombstoned_at"] = datetime(2026, 12, 2, tzinfo=UTC)
+    if why == "no_head":  # erased since
         del world.heads[head_key]
     if why == "restored":  # the key's head is another memory now
-        world.heads[head_key].memory_id = mid(9)
+        world.heads[head_key]["memory_id"] = mid(9)
     out = await sync(commit=C1, committed_at=T1, markers=[marker(1)])
     assert (out.present, out.unmatched) == (0, 1)
 
@@ -363,9 +400,7 @@ async def test_resolution_needs_active_tagged_head(world: World, why: str) -> No
 async def test_a_prefix_two_memories_share_is_unmatched(world: World) -> None:
     world.memory(1)
     world.located.append(replace(world.located[0], memory_key="other"))
-    world.heads[(ORG, "P", "a", "u", "-", "other")] = SimpleNamespace(
-        memory_id=mid(1), status="active", tags=[TAG]
-    )
+    world.heads[(ORG, "P", "a", "u", "-", "other")] = head(mid(1))
     out = await sync(commit=C1, committed_at=T1, markers=[marker(1)])
     assert (out.present, out.unmatched) == (0, 1)
 
@@ -380,6 +415,18 @@ async def test_restored_namespace_rows_apart(world: World) -> None:
     assert out.unmatched == 0
     await sync(commit=C2, committed_at=T2, markers=[])
     assert (world.row(1, "P").state, world.row(1, "Q").state) == ("declined", "present")
+
+
+async def test_a_marker_two_refs_share_declines_neither(world: World) -> None:
+    """A restore keeps memory ids: with refs in P and Q, a sync of both at a commit that
+    still holds the marker resolves it nowhere, and declines neither ref."""
+    world.writable = {"P", "Q"}
+    world.ref(1, "P", state="present")
+    world.ref(1, "Q", state="kept")
+    out = await sync(namespaces=["P", "Q"], commit=C1, committed_at=T1, markers=[marker(1)])
+    assert (out.applied, out.declined, out.unmatched) == (True, 0, 1)
+    assert (world.row(1, "P").state, world.row(1, "Q").state) == ("present", "kept")
+    assert {r.memory_id for r in world.inserts[0]} == {NIL_ID}
 
 
 async def test_markers_of_other_namespaces_not_located(world: World) -> None:
@@ -702,9 +749,12 @@ def test_audit_subject_compact() -> None:
 
 
 def test_the_op_is_a_row_scoped_audited_write() -> None:
+    """The transport asks for VIEWER so that a token that writes nowhere is answered
+    `not_writable`; the handler checks WRITER on each namespace it records in."""
     op = memory_instructions_sync
-    assert (op.required_role, op.audit, op.writes, op.idempotent) == (Role.WRITER, True, True, True)
+    assert (op.required_role, op.audit, op.writes, op.idempotent) == (Role.VIEWER, True, True, True)
     assert op.skip_namespace_authz and op.row_scoped and not op.session_content
+    assert op.maturity == "experimental" and not op.read_only
 
 
 async def test_forget_called(world: World) -> None:

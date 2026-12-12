@@ -46,6 +46,8 @@ async def test_refs_for_repo_reads_the_repository_under_final_without_a_state_fi
     (stmt,) = ch.statements()
     assert "WHERE org = {org:String} AND repo_id = {repo:String}" in stmt.sql
     assert "state =" not in stmt.sql and "PREWHERE" not in stmt.sql
+    # Sort-key order: a cut past the cap keeps each surviving namespace's watermark.
+    assert "ORDER BY namespace, memory_id\nLIMIT" in stmt.sql
     assert stmt.params == {"org": ORG, "repo": REPO, "cap": store.REFS_PER_REPO + 1}
     assert refs == {
         ("P", MID): RefRow(
@@ -118,6 +120,48 @@ async def test_insert_refs_adds_the_org_and_repository() -> None:
     assert inserted["org"] == ORG and inserted["repo_id"] == REPO
     assert inserted["loaded_by"] == ["codex"] and inserted["state"] == "synced"
     assert "observed_at" not in inserted
+
+
+OTHER = "00000002-aaaa-4bbb-8ccc-dddddddddddd"
+
+
+def _written() -> list[RefRow]:
+    return [
+        RefRow(namespace="P", memory_id=MID, version=40),
+        RefRow(namespace="P", memory_id=OTHER, version=41),
+        RefRow(namespace="P", memory_id=NIL_ID, state="synced", version=10_000),
+    ]
+
+
+async def test_insert_refs_reads_nothing_more_without_an_erasure() -> None:
+    ch = RecordingCH().on("loom.erasure_requests", [])
+    await store.insert_refs(ORG, REPO, _written(), ch=ch)
+    (read,) = ch.statements()
+    assert "FROM loom.erasure_requests FINAL" in read.sql and read.params["orgs"] == [ORG]
+    assert len(ch.inserted("loom.memory_instruction_refs")) == 3
+
+
+async def test_insert_refs_drops_the_refs_of_erased_memories_during_an_erasure() -> None:
+    """A sync that read before an erasure's `code_links.delete` step and wrote after it:
+    the refs of memories gone from their namespace are deleted again, up to the newest
+    version written; the watermark row and a live memory's ref stay."""
+    ch = (
+        RecordingCH()
+        .on("loom.erasure_requests", [{"org": ORG}])
+        .on("FROM loom.memory ", [{"namespace": "P", "mid": OTHER}])
+    )
+    await store.insert_refs(ORG, REPO, _written(), ch=ch)
+    (memory_read,) = ch.statements("FROM loom.memory ")
+    assert memory_read.params == {"org": ORG, "nss": ["P"], "ids": sorted([MID, OTHER])}
+    (delete,) = ch.statements("DELETE FROM loom.memory_instruction_refs", kind="execute")
+    assert "lightweight_deletes_sync = 2" in delete.sql
+    assert delete.params == {"org": ORG, "repo": REPO, "keys": [("P", MID)], "upto": 40}
+
+
+async def test_insert_refs_of_watermarks_alone_reads_nothing() -> None:
+    ch = RecordingCH()
+    await store.insert_refs(ORG, REPO, _written()[2:], ch=ch)
+    assert ch.statements() == []
 
 
 async def test_locate_reads_tagged_keys_under_a_row_ceiling() -> None:

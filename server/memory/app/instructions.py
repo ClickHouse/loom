@@ -5,8 +5,9 @@ them with the commit they were read at. Per namespace the token writes, the serv
 commit only when it is newer than that namespace's watermark (its `synced` row): a marker it
 finds becomes `present`, a stored `present` or `kept` ref whose marker is gone becomes
 `declined`, and the watermark moves. Declines, kept marks and undone declines a review sends
-apply whatever the commit. Every write takes the version `max(now_ms, stored + 1)`, so a
-later write always wins, whatever the commit dates say.
+apply whatever the commit. Every ref write takes the version `max(now_ms, stored + 1)`, so a
+later write always wins, whatever the commit dates say. A watermark row's version is its
+commit time in milliseconds, so of two overlapping syncs the newer commit's watermark wins.
 
 A marker resolves against the stored refs of every namespace of the repository first; only
 a marker no ref knows is looked up in `loom.memory`, in the namespaces the call writes. A
@@ -38,7 +39,7 @@ from server.memory.app import instruction_hide
 from server.memory.domain.instruction_lines import NIL_ID, id12, loaded_path, uuid_prefix
 from server.memory.store import instructions as store
 from server.memory.store.instructions import LocateTooBroad, RefRow
-from server.memory.store.reads import memory_rows_by_identity_keys
+from server.memory.store.reads import guidance_heads
 from server.observability import degradations
 from server.operations.base import Role
 
@@ -222,15 +223,16 @@ async def _locate(org: str, tag: str, namespaces: list[str], id12s: list[str]) -
         degradations.partial(_SYNC, "locate_too_broad", e)
         return {}
     keys = {(org, r.namespace, r.agent, r.user_id, r.session_id, r.memory_key): r for r in located}
-    heads = await memory_rows_by_identity_keys(list(keys))
+    heads = await guidance_heads(list(keys))
     hits: dict[str, list[RefRow]] = defaultdict(list)
     for key, r in keys.items():
         head = heads.get(key)
         if (
             head is not None
-            and str(head.memory_id) == r.memory_id
-            and head.status == "active"
-            and tag in head.tags
+            and head.get("tombstoned_at") is None
+            and str(head.get("memory_id")) == r.memory_id
+            and head.get("status") == "active"
+            and tag in (head.get("tags") or ())
         ):
             hits[id12(r.memory_id)].append(
                 RefRow(
@@ -246,8 +248,11 @@ async def _locate(org: str, tag: str, namespaces: list[str], id12s: list[str]) -
 
 
 class _Writes:
-    """The rows one sync writes: one per key, the last write of a key wins. Each takes a
-    version above its stored row's, and names the count of the answer it adds to."""
+    """The rows one sync writes: one per key, the last write of a key wins. Each names the
+    count of the answer it adds to. A ref takes a version above its stored row's; a
+    watermark row takes its commit time in milliseconds, so whichever of two overlapping
+    syncs lands last, the newer commit's watermark is the one `FINAL` keeps (a namespace
+    applies only a commit newer than its watermark, so that version always rises)."""
 
     def __init__(self, stored: dict[Key, RefRow]) -> None:
         self._stored = stored
@@ -261,7 +266,10 @@ class _Writes:
 
     def put(self, row: RefRow, count: str) -> None:
         stored = self._stored.get(row.key)
-        version = max(self._now_ms, stored.version + 1 if stored else 0)
+        if row.memory_id == NIL_ID:
+            version = row.committed_at * 1000
+        else:
+            version = max(self._now_ms, stored.version + 1 if stored else 0)
         self._rows[row.key] = replace(row, version=version)
         self._counts[row.key] = count
 
@@ -406,8 +414,10 @@ def _apply_markers(
     input: InstructionsSyncInput,
 ) -> None:
     """In each namespace that applies the commit: a marker found is present (kept stays kept
-    at the same hash), a present or kept ref whose marker is gone is declined, and the
-    watermark moves."""
+    at the same hash), a present or kept ref whose marker is gone from the commit is
+    declined, and the watermark moves. A ref whose marker the commit holds but that did not
+    resolve (two refs of a restored namespace share its id prefix) stays as it is."""
+    in_commit = {m.id12 for m in markers}
     seen: dict[Key, InstructionMarker] = {}
     for m in sorted(markers, key=lambda m: m.path):  # the first path wins
         hit = resolved.get(m.id12)
@@ -429,7 +439,12 @@ def _apply_markers(
         )
         writes.put(row, state)
     for key, ref in refs.mine.items():
-        if ref.namespace in applies and ref.state in ("present", "kept") and key not in seen:
+        if (
+            ref.namespace in applies
+            and ref.state in ("present", "kept")
+            and key not in seen
+            and id12(ref.memory_id) not in in_commit
+        ):
             row = _row(
                 ref,
                 state="declined",
@@ -493,7 +508,8 @@ def _apply_undeclines(writes: _Writes, refs: _Refs, undeclined: list[str]) -> li
         if ref is None:
             missed.append(p)
             continue
-        current = writes.current(ref.key) or ref
+        current = writes.current(ref.key)
+        assert current is not None  # `ref` is a stored row of this call
         if current.state == "declined":
             writes.put(replace(current, content_sha8="", declined_sha8=""), "undeclined")
         elif current.declined_sha8:
@@ -563,8 +579,8 @@ async def _unwritable(
 async def instruction_refs_of(
     org: str, namespace: str, memory_id: str, sha256: str, *, op: str
 ) -> list[InstructionRef]:
-    """A memory's refs as memory.get and memory.get_by_id show them. None for an org that
-    never synced; none, noted, when the read fails."""
+    """A memory's refs as memory.get and memory.get_by_id show them. Empty for an org that
+    never synced, and empty, noted, when the read fails."""
     try:
         if not await instruction_hide.org_has_refs_cached(org):
             return []
