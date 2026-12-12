@@ -1310,12 +1310,12 @@ async def _adopt(
 def _stand_in_start(
     fact: dict[str, Any], state: WorkflowState, end: datetime | None
 ) -> datetime | None:
-    """The start of a fact the extractor gave none: the call's `valid_at`, else (with an
-    observation date) the fact's `temporal_anchor` when it is not in the future, since a
-    plan holds from when it was stated, else the observation date. The first of them
-    before the end the text gave: all fall on or after it for a fact that ended before
-    it was said. A foresight end, set later, is not tested: "until tonight" ends at
-    midnight of the day it was said."""
+    """The start of a fact the extractor gave none, or one on a later day than its end:
+    the call's `valid_at`, else (with an observation date) the fact's `temporal_anchor`
+    when it is not in the future, since a plan holds from when it was stated, else the
+    observation date. The first of them before the end the text gave: all fall on or
+    after it for a fact that ended before it was said. A foresight end, set later, is
+    not tested: "until tonight" ends at midnight of the day it was said."""
     fallbacks = [state.valid_at]
     obs_dt = parse_iso_dt(state.observation_date)
     if obs_dt is not None:
@@ -1424,9 +1424,15 @@ async def _step_bulk_write(
         if verdict in ("UNCERTAIN", "CORRECT"):
             trace = f"{trace}|verdict={verdict.lower()}"
         fact_valid_to = parse_iso_dt(fact.get("valid_to"))
-        fact_valid_at = parse_iso_dt(fact.get("valid_at")) or _stand_in_start(
-            fact, state, fact_valid_to
-        )
+        # A stated start on a later day than the fact's end (the day it was said, for a
+        # fact that ended before) gives way to a stand-in before that end, or none, as for
+        # a fact that ended before it was said. A start on the end's day stays: the row
+        # then holds at no time either, but without it would hold at every date before
+        # its end. `valid_to` is a date, so the day decides, not the time a start gives.
+        stated = parse_iso_dt(fact.get("valid_at"))
+        if stated and fact_valid_to and stated.date() > fact_valid_to.date():
+            stated = None
+        fact_valid_at = stated or _stand_in_start(fact, state, fact_valid_to)
         # Ownership: a fact about someone other than the user
         # carries `about:other`, so the profile fold leaves it out and the
         # reader sees whose preference it is.

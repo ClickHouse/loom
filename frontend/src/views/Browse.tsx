@@ -7,7 +7,7 @@ import { Select } from "@clickhouse/click-ui/Select";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
 import { browseNamespaces, type BrowseEntry, type MyNamespaceEntry } from "../api";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
-import { joinMembership, leaveMembership, withdrawRequest } from "../lib/waitingRequests";
+import { joinMembership, leaveMembership, withdrawRequest } from "../lib/membership";
 import { joinsThroughCreator } from "../lib/joinActions";
 import { MembersDialog } from "../flows/MembersDialog";
 import { NamespaceSettingsDialog } from "../flows/NamespaceSettingsDialog";

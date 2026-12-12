@@ -390,7 +390,7 @@ server/memory/app/namespace_types.py::get_type_config::1                        
 server/memory/app/observe.py::_coerce_str::1                                           full_answer_fallback
 server/memory/app/ops.py::_open_conflict_for_edge::1                                   write
 server/memory/app/ops.py::_open_conflict_for_edge::2                                   write
-server/memory/app/ops.py::_split_vectors::1                                            noted_by_caller  # returns None for a refused text: handle_memory_reindex counts it in left_out
+server/memory/app/ops.py::_page_vectors.vectors::1                                     noted_by_caller  # returns None for a refused text: handle_memory_reindex counts it in left_out
 server/memory/app/ops.py::handle_memory_link::1                                        write
 server/memory/app/ops.py::handle_memory_outcome::1                                     write
 server/memory/app/ops.py::handle_memory_outcome::2                                     write

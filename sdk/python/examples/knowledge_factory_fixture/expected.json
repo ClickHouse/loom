@@ -224,7 +224,21 @@
       },
       {
         "stage": "evidence",
-        "status": "passed"
+        "status": "passed",
+        "revision_outcomes": {
+          "read": "run.revision_runs: runs_listed, reports",
+          "reported": {
+            "version": "<version>",
+            "run_id": "<run_id>",
+            "grade": "fail",
+            "report_id": "<report_id>"
+          },
+          "published": {
+            "version": "<version>",
+            "run_id": "<run_id>",
+            "grade": "pass"
+          }
+        }
       }
     ],
     "runs": {
@@ -509,6 +523,17 @@
         "exercised": false,
         "gates_qualified": false,
         "needs": "--case two-source --stage revoked-access"
+      },
+      "revision_outcomes": {
+        "kind": "criterion",
+        "exercised": true,
+        "gates_qualified": false
+      },
+      "recurrence": {
+        "kind": "criterion",
+        "exercised": false,
+        "gates_qualified": false,
+        "needs": "--stage recurrence"
       },
       "skills": {
         "kind": "extension",
@@ -1200,6 +1225,34 @@
       },
       {
         "name": "report_names_the_published_revision",
+        "stage": "evidence",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "run_1_listed_failed_under_the_reported_revision",
+        "stage": "evidence",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "reported_revision_names_the_report",
+        "stage": "evidence",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "run_2_listed_passed_under_the_published_revision",
+        "stage": "evidence",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "reported_and_published_revisions_differ",
         "stage": "evidence",
         "passed": true,
         "detail": "",

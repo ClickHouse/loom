@@ -213,6 +213,7 @@ CREATE TABLE IF NOT EXISTS loom.agent_runs
     `budget_usd` Float64 DEFAULT 0,
     `budget_seconds` UInt32 DEFAULT 0,
     `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
+    `used_versions` Array(UInt64) DEFAULT [],
     INDEX run_id_bloom_idx run_id TYPE bloom_filter(0.01) GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(version)

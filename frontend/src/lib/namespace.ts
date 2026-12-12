@@ -1,5 +1,6 @@
 import type { MyNamespaceEntry, WhoAmI } from "../api";
-import { isServiceSubject, parseChTime } from "./format";
+import { isServiceSubject } from "./grantSubject";
+import { parseChTime } from "./chTime";
 import { hasPlatformAdminClaim } from "./role";
 import type { View } from "./state";
 
