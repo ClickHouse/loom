@@ -32,6 +32,7 @@ CLIENT_CALL = (
     "called by a client program (a plugin hook, a bot, a CI job, an import or sync script), "
     "not by a person"
 )
+NEEDS_CHECKOUT = "needs a working tree and the repository's git history"
 
 
 def _named_once(*groups: dict[str, str]) -> dict[str, str]:
@@ -215,6 +216,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "a chat client calls it for the message its user picks, and the user finds saved "
         "messages there",
     ),
+    # ---- a repository's instruction files, read from a checkout
+    dict.fromkeys(("memory.instructions_sync",), NEEDS_CHECKOUT),
     # ---- the dashboard does this through another op
     {
         "grants.share_agent": (
@@ -311,14 +314,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.source.worker_link": (
             "Experimental source worker setup; the dashboard has no team source view yet"
         ),
-        "knowledge.source.worker_preview": (
-            "Experimental source worker setup; the dashboard has no worker source setup view yet"
-        ),
         "knowledge.source.worker_profiles": (
             "Experimental source worker setup; the dashboard has no worker approval view yet"
-        ),
-        "knowledge.source.worker_register": (
-            "Experimental source worker setup; the dashboard has no worker source setup view yet"
         ),
         "knowledge.source.worker_resources": (
             "Experimental source worker setup; the dashboard has no resource picker yet"

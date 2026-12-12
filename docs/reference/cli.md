@@ -424,7 +424,7 @@ python scripts/codegen/docs_reference.py
 | `loom curator` | Report what in a namespace needs a person, ask a model about chosen proposals, set its curator mode and name its reminders inbox (`loom curator --help`). |  |
 | `loom skill` | List and read the server's skills, check a skill folder, save one as a draft, publish, reject, archive or delete it, write a published skill to a folder, report which revisions were fetched, and fork… |  |
 | `loom copy-rule` | Preview a namespace's copy rule or run it to propose each new match, consent to its schedule, and list a namespace's rules (`loom copy-rule --help`). |  |
-| `loom proposals` | List a namespace's pending proposals, read one whole, and accept or reject by the hash of the text that was read (`loom proposals --help`). |  |
+| `loom proposals` | List a namespace's pending proposals, read one whole, accept or reject by the hash of the text that was read, and read or set the namespace's review rule (`loom proposals --help`). |  |
 | `loom history` | Read what a memory key or a namespace held at another time, or what a run was served, with what the answer covers (`loom history --help`). |  |
 | `loom corrections` | List a namespace's corrections, read one, cancel an open one, and accept or reject a change plan (`loom corrections --help`). |  |
 | `loom worklist` | Print what waits for a person's decision in a namespace, by kind, and one kind's rows (`loom worklist --help`). |  |

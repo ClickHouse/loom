@@ -91,6 +91,7 @@ if TYPE_CHECKING:
     from server.knowledge.store.conversations import (
         ConversationEmbeddingRow,
         MessageInsert,
+        StoredEmbedding,
         StoredMessage,
     )
 
@@ -100,6 +101,74 @@ log = logging.getLogger(__name__)
 SaveRefusal = Literal[
     "owner_mismatch", "deleted", "unsupported_role", "embed_failed", "high_sensitivity"
 ]
+
+# Why search never embeds a turn ("" when it does): `ConversationAppendOutput.not_indexed`.
+NeverEmbedded = Literal["", "role", "high_sensitivity"]
+
+
+async def _never_embedded_reason(role: str, content: str) -> NeverEmbedded:
+    """Why search never embeds this turn: "role" for a system or tool turn,
+    "high_sensitivity" for text that reads as high, "" when it embeds it. `reads_high`
+    runs off the event loop: a turn can be megabytes long."""
+    if role not in ("user", "assistant"):
+        return "role"
+    if await asyncio.to_thread(reads_high, content):
+        return "high_sensitivity"
+    return ""
+
+
+class _LiveTurn(NamedTuple):
+    """A live stored turn a re-sent append or import found, as read under the current
+    embedder."""
+
+    message: StoredMessage
+    embedding: StoredEmbedding
+    never_embedded: NeverEmbedded
+
+
+async def _read_duplicate(
+    conversation_repo: Any,
+    input: ConversationAppendInput,
+    msg_id: str,
+    msg_ts: datetime,
+) -> tuple[ConversationAppendOutput, _LiveTurn | None]:
+    """The reply to a re-sent append or import of a msg_id that already landed, judged on
+    the stored turn rather than the re-sent text, and that turn when it is live.
+
+    A turn deleted or erased since answers "deleted", not stored. A live one answers
+    "duplicate" with the vector it holds under the current embedder, checked before its
+    role so a compaction summary reads indexed, then why it has none. The key's one row
+    is this turn's vector unless `key_other_agent` says another agent's different turn
+    wrote it."""
+    with traced("ch.query.conversation_message_state"):
+        message = await conversation_repo.message_state(
+            input.org, input.namespace, input.agent, input.thread_id, msg_id, user_id=input.user_id
+        )
+    if message is None or message.tombstoned:
+        ts = msg_ts if message is None else to_naive_utc(message.ts)
+        return ConversationAppendOutput(msg_id=msg_id, ts=ts, stored=False, reason="deleted"), None
+    with traced("ch.query.conversation_embedding_state"):
+        embedding = await conversation_repo.embedding_state(
+            input.org,
+            input.namespace,
+            input.agent,
+            input.thread_id,
+            msg_id,
+            user_id=message.user_id,
+            embedding_model=get_embedder().model_name,
+            role=message.role,
+            content=message.content,
+        )
+    never_embedded = await _never_embedded_reason(message.role, message.content)
+    has_vector = embedding.key_current > 0 and embedding.key_other_agent == 0
+    reply = ConversationAppendOutput(
+        msg_id=msg_id,
+        ts=to_naive_utc(message.ts),
+        reason="duplicate",
+        indexed=has_vector,
+        not_indexed="" if has_vector else (never_embedded or "embed_failed"),
+    )
+    return reply, _LiveTurn(message, embedding, never_embedded)
 
 
 async def namespace_recording_enabled(org: str, namespace: str) -> bool:
@@ -213,6 +282,7 @@ async def _store_turn_embedding(
                 msg_id=msg_id, ts=msg_ts, stored=False, reason="deleted"
             )
         should_store = True
+        has_vector = embedded.dim > 0
         if guard_existing_vector:
             with traced("ch.query.conversation_embedding_state"):
                 existing = await conversation_repo.embedding_state(
@@ -231,6 +301,9 @@ async def _store_turn_embedding(
             should_store = (
                 existing.current == 0 and existing.key_current == 0 and existing.key_foreign == 0
             )
+            if not should_store:
+                # A concurrent write stored this key's row first: report the vector it holds.
+                has_vector = existing.key_current > 0
             if should_store and existing.version_ts is not None:
                 ver = to_naive_utc(existing.version_ts)
                 if to_naive_utc(msg_row.ts) < ver:
@@ -251,7 +324,12 @@ async def _store_turn_embedding(
                 owner,
                 tables=("loom.conversation_embeddings",),
             )
-    return ConversationAppendOutput(msg_id=msg_id, ts=msg_ts)
+    return ConversationAppendOutput(
+        msg_id=msg_id,
+        ts=msg_ts,
+        indexed=has_vector,
+        not_indexed="" if has_vector else "embed_failed",
+    )
 
 
 async def _replay_import_turn(
@@ -266,39 +344,22 @@ async def _replay_import_turn(
     """Finish any missing embedding when an imported turn already landed (e.g.
     cancelled between message insert and embedding write), using stored content
     and ownership while preserving deletion, retention, and sensitivity checks."""
-    with traced("ch.query.conversation_message_state"):
-        stored = await conversation_repo.message_state(
-            input.org, input.namespace, input.agent, input.thread_id, msg_id, user_id=input.user_id
-        )
-    if stored is None:
-        return ConversationAppendOutput(msg_id=msg_id, ts=msg_ts, reason="duplicate")
+    reply, live = await _read_duplicate(conversation_repo, input, msg_id, msg_ts)
+    if live is None or live.never_embedded:
+        return reply
+    stored, emb = live.message, live.embedding
     stored_ts = to_naive_utc(stored.ts)
-    if stored.tombstoned:
-        return ConversationAppendOutput(msg_id=msg_id, ts=stored_ts, stored=False, reason="deleted")
-    if stored.role not in ("user", "assistant") or await asyncio.to_thread(
-        reads_high, stored.content
-    ):
-        return ConversationAppendOutput(msg_id=msg_id, ts=stored_ts, reason="duplicate")
     if retention_days is None:
         retention_days = await _conversation_retention_days(input.org, input.namespace)
     if retention_days > 0 and stored_ts < now - timedelta(days=retention_days):
-        return ConversationAppendOutput(msg_id=msg_id, ts=stored_ts, reason="duplicate")
-    with traced("ch.query.conversation_embedding_state"):
-        emb = await conversation_repo.embedding_state(
-            input.org,
-            input.namespace,
-            input.agent,
-            input.thread_id,
-            msg_id,
-            user_id=stored.user_id,
-            embedding_model=get_embedder().model_name,
-            role=stored.role,
-            content=stored.content,
-        )
+        # Retention removes this turn, so a missing vector is not finished: no embedding
+        # row may outlive the turn.
+        return reply
     if emb.key_other_agent > 0:
         _raise_embedding_key_conflict(input.thread_id, msg_id)
     if emb.current > 0 or emb.key_current > 0 or emb.key_foreign > 0:
-        return ConversationAppendOutput(msg_id=msg_id, ts=stored_ts, reason="duplicate")
+        # The key already has its row; the reply says whether it holds a vector.
+        return reply
 
     embedded = await _embed_turn(
         stored.content,
@@ -333,7 +394,7 @@ async def _replay_import_turn(
     )
     if not out.stored:
         return out
-    return ConversationAppendOutput(msg_id=msg_id, ts=stored_ts, reason="duplicate")
+    return out.model_copy(update={"reason": "duplicate"})
 
 
 def _resolve_append_ts(ts: datetime | None, now: datetime) -> datetime:
@@ -384,9 +445,7 @@ async def _append_turn(
         retention_days = await _conversation_retention_days(input.org, input.namespace)
         expired = retention_days > 0 and msg_ts < now - timedelta(days=retention_days)
 
-    skip_embed = input.role not in ("user", "assistant") or await asyncio.to_thread(
-        reads_high, input.content
-    )
+    never_embedded = await _never_embedded_reason(input.role, input.content)
     meta = dict(input.metadata)
     if source_class:
         meta["source_class"] = source_class
@@ -420,7 +479,7 @@ async def _append_turn(
                     input.org, input.namespace, input.agent, input.thread_id, msg_id
                 )
             if not already and not expired:
-                if not skip_embed:
+                if not never_embedded:
                     with traced("ch.query.conversation_embedding_state"):
                         existing_emb = await conversation_repo.embedding_state(
                             input.org,
@@ -459,18 +518,21 @@ async def _append_turn(
                 input.org, input.namespace, input.agent, input.thread_id, msg_id
             )
         if already:
-            return ConversationAppendOutput(msg_id=msg_id, ts=msg_ts, reason="duplicate")
+            # A re-sent append writes nothing and repairs nothing; it answers at this
+            # call's time.
+            reply, _ = await _read_duplicate(conversation_repo, input, msg_id, msg_ts)
+            return reply.model_copy(update={"ts": msg_ts})
         if expired:
             return ConversationAppendOutput(
                 msg_id=msg_id, ts=msg_ts, stored=False, reason="deleted"
             )
 
-    if skip_embed:
+    if never_embedded:
         if not once_per_identity:
             await _insert_message_row(
                 conversation_repo, msg_row, input, msg_id, once_per_identity=False
             )
-        return ConversationAppendOutput(msg_id=msg_id, ts=msg_ts)
+        return ConversationAppendOutput(msg_id=msg_id, ts=msg_ts, not_indexed=never_embedded)
 
     if once_per_identity:
         embedded = await _embed_turn(

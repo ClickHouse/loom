@@ -98,6 +98,8 @@ CACHE_NAMES = frozenset(
         "identity.visibility",
         "llm.gateway_held",
         "llm.identity",
+        "memory.instruction_refs_org",
+        "memory.instruction_refs_present",
         "storage.retention_backfills",
         "storage.warm_volume_tables",
         "transport.budget_windows",
