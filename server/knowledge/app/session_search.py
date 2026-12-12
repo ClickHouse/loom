@@ -95,13 +95,19 @@ class SessionPage:
     lexical_truncated: bool = False
 
 
+def leg_window(top_k: int) -> int:
+    """The turns each leg ranks for a page of `top_k`, with spares for the ones the page
+    drops (deleted since, or reading as high)."""
+    return min(4 * top_k + HELD_MARGIN, MAX_WINDOW)
+
+
 async def search(q: SessionQuery) -> SessionPage:
     with traced("session_search", mode=q.mode):
         reach = await session_reach(q.org, q.namespaces)
         everyone, mine_only = reach.split(mine=q.mine)
         if not everyone and not mine_only:
             return SessionPage(hits=[])
-        window = min(4 * q.top_k + HELD_MARGIN, MAX_WINDOW)
+        window = leg_window(q.top_k)
         turns = _turn_filter(q, reach)
         reachable = [ns for ns in q.namespaces if ns in everyone or ns in mine_only]
         words_wanted = q.mode != "semantic" or q.phrase is not None
