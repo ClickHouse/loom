@@ -54018,6 +54018,8 @@ impl MemoryRedactInput {
 #[non_exhaustive]
 pub struct MemoryReindexOutput {
     pub processed: Integer,
+    #[serde(default = "default_memory_reindex_output_next_cursor")]
+    pub next_cursor: Option<String>,
     pub skipped_already_current: Integer,
     pub target_model: String,
     pub target_dim: Integer,
@@ -54050,6 +54052,12 @@ pub struct MemoryReindexInput {
         deserialize_with = "present_value"
     )]
     pub force: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub cursor: Option<Option<String>>,
 }
 impl Default for MemoryReindexInput {
     fn default() -> Self {
@@ -54063,6 +54071,7 @@ impl MemoryReindexInput {
             namespace: None,
             limit: None,
             force: None,
+            cursor: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -54079,6 +54088,14 @@ impl MemoryReindexInput {
     }
     pub fn force(mut self, force: bool) -> Self {
         self.force = Some(force);
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(Some(cursor.into()));
+        self
+    }
+    pub fn cursor_null(mut self) -> Self {
+        self.cursor = Some(None);
         self
     }
     pub async fn send(
@@ -87095,6 +87112,9 @@ fn default_memory_redact_output_precedent_rows_deleted() -> Integer {
 }
 fn default_memory_redact_output_records_deleted() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_reindex_output_next_cursor() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_reject_output_rejected_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

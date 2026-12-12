@@ -21389,6 +21389,7 @@ class MemoryReindexInput(TypedDict, total=False):
     namespace: Required[str]
     limit: NotRequired[int]
     force: NotRequired[bool]
+    cursor: NotRequired[Optional[str]]
 
 
 class MemoryReindexBody(TypedDict, total=False):
@@ -21396,10 +21397,12 @@ class MemoryReindexBody(TypedDict, total=False):
     namespace: NotRequired[str]
     limit: NotRequired[int]
     force: NotRequired[bool]
+    cursor: NotRequired[Optional[str]]
 
 
 class MemoryReindexOutput(TypedDict, total=False):
     processed: Required[int]
+    next_cursor: NotRequired[Optional[str]]
     skipped_already_current: Required[int]
     target_model: Required[str]
     target_dim: Required[int]

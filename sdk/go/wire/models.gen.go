@@ -10823,10 +10823,11 @@ type MemoryRedactOutput struct {
 
 // MemoryReindexInput is the request to memory.reindex.
 type MemoryReindexInput struct {
-	Org       string `json:"org"`
-	Namespace string `json:"namespace"`
-	Limit     *int64 `json:"limit,omitempty"`
-	Force     *bool  `json:"force,omitempty"`
+	Org       string           `json:"org"`
+	Namespace string           `json:"namespace"`
+	Limit     *int64           `json:"limit,omitempty"`
+	Force     *bool            `json:"force,omitempty"`
+	Cursor    Optional[string] `json:"cursor,omitempty"`
 }
 
 // MemoryReindexOutput is the response from memory.reindex.
@@ -10836,6 +10837,7 @@ type MemoryReindexOutput struct {
 	Mirrored              *bool              `json:"mirrored,omitempty"`
 	Degraded              *[]string          `json:"degraded,omitempty"`
 	Processed             int64              `json:"processed"`
+	NextCursor            Optional[string]   `json:"next_cursor,omitempty"`
 	SkippedAlreadyCurrent int64              `json:"skipped_already_current"`
 	TargetModel           string             `json:"target_model"`
 	TargetDim             int64              `json:"target_dim"`

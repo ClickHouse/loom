@@ -331,15 +331,19 @@ class MemoryReindexInput(BaseModel):
     org: str
     namespace: str
     # Max rows per call (bounded to avoid spiking the embedder / holding CH locks).
-    # Caller pages by re-running until processed < limit.
     limit: int = Field(default=200, ge=1, le=2000)
     # Also re-embed rows already matching the current model (force a clean rebuild).
     force: bool = False
+    # The previous call's next_cursor, to go on below the memories it read; omit to
+    # start at the newest memory.
+    cursor: str | None = None
 
 
 class MemoryReindexOutput(BaseModel):
-    # Rows re-embedded in this call; call again until it is below `limit`.
+    # Rows re-embedded in this call.
     processed: int
+    # Pass as cursor to go on; null once the namespace was read to its oldest memory.
+    next_cursor: str | None = None
     # Always 0: rows already on the current model are not read unless `force`.
     skipped_already_current: int
     # The embedding model the rows were re-embedded under (the current one).

@@ -2060,7 +2060,7 @@ Scrub the value of a historical memory row, preserving its audit entry.
 
 ## `memory.reindex`
 
-Re-embed a namespace's memories whose vectors were made by another embedding model (or all of them with `force`).
+Re-embed a namespace's memories with no vector of the current embedding model (another model's, or a stub waiting or marked failed), or all of them with `force`, a page a call.
 
 `POST /v1/memory.reindex` · MCP `loom_memory_reindex` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset
 
@@ -2070,10 +2070,12 @@ Re-embed a namespace's memories whose vectors were made by another embedding mod
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `limit` | `int` | `200` | Max rows per call (bounded to avoid spiking the embedder / holding CH locks). |
 | `force` | `bool` | `False` | Also re-embed rows already matching the current model (force a clean rebuild). |
+| `cursor` | `str \| None` | `None` | The previous call's next_cursor, to go on below the memories it read; omit to start at the newest memory. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `processed` | `int` | Rows re-embedded in this call; call again until it is below `limit`. |
+| `processed` | `int` | Rows re-embedded in this call. |
+| `next_cursor` | `str \| None` | Pass as cursor to go on; null once the namespace was read to its oldest memory. |
 | `skipped_already_current` | `int` | Always 0: rows already on the current model are not read unless `force`. |
 | `target_model` | `str` | The embedding model the rows were re-embedded under (the current one). |
 | `target_dim` | `int` | The vector dimension of that model. |

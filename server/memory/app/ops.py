@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 import logging
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.core import usage_counters
 from server.core.datetimes import naive_utc_now
@@ -45,6 +45,9 @@ from server.memory.store.lifecycle import reject_by_identity
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.rows import identity_key
 from server.observability.run_context import current_ledger_run, ledger_run_for
+
+if TYPE_CHECKING:
+    from server.memory.store import ReindexPosition
 
 log = logging.getLogger(__name__)
 
@@ -320,9 +323,31 @@ async def _recheck_reindexed_heads(
         await memory_repo.retire_copies_under_unembedded_heads(out, ch=ch)
 
 
+def _reindex_cursor(p: ReindexPosition, scope: tuple[str, ...]) -> str:
+    """The bound cursor of a reindex position."""
+    from server.core.cursors import encode_bound_cursor
+
+    at = datetime.fromtimestamp(p.at, UTC)
+    return encode_bound_cursor(scope, at, json.dumps([p.agent, p.user, p.session, p.key]))
+
+
+def _reindex_position(cursor: str, scope: tuple[str, ...]) -> ReindexPosition:
+    """The position a reindex cursor names; one this op did not issue for the org and
+    namespace is the caller's error (422)."""
+    import server.memory.store as memory_repo
+    from server.core.cursors import decode_bound_cursor, not_issued
+
+    at, extra = decode_bound_cursor(cursor, scope)
+    try:
+        agent, user, session, key = (str(v) for v in json.loads(extra))
+    except (ValueError, TypeError):
+        raise not_issued() from None
+    return memory_repo.ReindexPosition(int(at.timestamp()), agent, user, session, key)
+
+
 async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutput:
-    """Re-embed a namespace's memories whose vectors were made by another embedding model (or all of
-    them with `force`)."""
+    """Re-embed a namespace's memories with no vector of the current embedding model (another
+    model's, or a stub waiting or marked failed), or all of them with `force`, a page a call."""
     import server.memory.store as memory_repo
     from server.core.ch import get_client
     from server.embedding import get_embedder
@@ -330,18 +355,23 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
     embedder = get_embedder()
     ch = get_client()
     target_model = embedder.model_name
-    rows = await memory_repo.find_memories_to_reindex(
+    scope = ("memory.reindex", input.org, input.namespace)
+    rows, position = await memory_repo.find_memories_to_reindex(
         input.org,
         input.namespace,
         embedding_model=target_model,
         force=input.force,
         limit=input.limit,
+        after=_reindex_position(input.cursor, scope) if input.cursor else None,
         ch=ch,
     )
+    # By rows read, not admitted: a refused insert must not end or repeat the walk.
+    next_cursor = _reindex_cursor(position, scope) if position else None
 
     if not rows:
         return MemoryReindexOutput(
             processed=0,
+            next_cursor=next_cursor,
             skipped_already_current=0,
             target_model=target_model,
             target_dim=embedder.dim,
@@ -393,6 +423,7 @@ async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutpu
 
     return MemoryReindexOutput(
         processed=len(admitted),
+        next_cursor=next_cursor,
         skipped_already_current=0,
         target_model=target_model,
         target_dim=embedder.dim,
