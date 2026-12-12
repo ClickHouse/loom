@@ -381,8 +381,8 @@ class _Copy:
 
             return issue
 
-        async def get_by_key(identity: Any, key: str, **_: Any) -> Any:
-            return self.heads.get(key)
+        async def heads(keys: list[tuple[str, ...]], **_: Any) -> dict[tuple[str, ...], Any]:
+            return {k: self.heads[k[5]] for k in keys if self.heads.get(k[5]) is not None}
 
         async def held_refusals(ch: Any, org: str, keys: list[tuple[str, ...]]) -> set[Any]:
             return {k for k in keys if k in self.held}
@@ -408,8 +408,9 @@ class _Copy:
             self.issued.append(("blacklist.author", writer_actor(fallback=input_obj.created_by)))
 
         erased = SimpleNamespace(status="completed", residue_count=0, failure_reason="")
-        monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
-        monkeypatch.setattr(handlers, "tombstone_head", issuer("memory.delete"))
+        monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", heads)
+        tombstoned = SimpleNamespace(version=99)
+        monkeypatch.setattr(handlers, "tombstone_head", issuer("memory.delete", tombstoned))
         monkeypatch.setattr(refusals, "held_refusals", held_refusals)
         monkeypatch.setattr(refusals, "insert_clickhouse", issuer("refusals", at=1))
         monkeypatch.setattr(blacklist, "add", issuer("blacklist.add", blacklist_add))
@@ -431,15 +432,32 @@ def _revoked() -> Any:
     return SimpleNamespace(revoked=True)
 
 
+def _versions(redacted_at: datetime | None) -> Any:
+    """The copy's rows of the versions a read asks for, each with `redacted_at`."""
+    return lambda sql, params: [
+        {"mid": m, "version": v, "redacted_at": redacted_at} for m, v in params["pairs"]
+    ]
+
+
+def _grants(granted_at: datetime, revoked_at: datetime | None = None) -> Any:
+    """The copy's grant heads of the (org, namespace, subject) a read asks for."""
+    return lambda sql, params: [
+        {"org": o, "namespace": n, "subject": s, "granted_at": granted_at, "revoked_at": revoked_at}
+        for o, n, s in params["keys"]
+    ]
+
+
 def _copy(ch: RecordingCH | None = None) -> RecordingCH:
     """A restored copy of the same deployment that holds none of the record's entries."""
     ch = _authority(ch or RecordingCH())
     ch.on("FROM loom.blacklist WHERE pattern_id", [])
     ch.on("FROM loom.erasure_requests WHERE id = {id:UUID}", [])
     ch.on("max(last_checkpoint_at)", [])
-    ch.on("AND memory_id = {memory_id:UUID}", [{"redacted_at": None}])
-    granted = {"granted_at": (BEFORE - timedelta(days=1)).replace(tzinfo=None), "revoked_at": None}
-    ch.on("FROM loom.namespace_grants FINAL", [granted])
+    ch.on("AND (memory_id, version) IN", _versions(None))
+    ch.on(
+        "FROM loom.namespace_grants FINAL",
+        _grants((BEFORE - timedelta(days=1)).replace(tzinfo=None)),
+    )
     return ch
 
 
@@ -626,9 +644,9 @@ def test_held_rows_are_skipped_and_a_partly_held_refusal_writes_the_rest(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     ch = RecordingCH()
-    ch.on("FROM loom.blacklist WHERE pattern_id", [{"held": 1}])
+    ch.on("FROM loom.blacklist WHERE pattern_id", [{"pid": _pattern(AFTER)["pattern_id"]}])
     ch.on("FROM loom.erasure_requests WHERE id = {id:UUID}", [_ledger("completed", [])])
-    ch.on("FROM loom.namespace_grants FINAL", [{"granted_at": NOW, "revoked_at": NOW}])
+    ch.on("FROM loom.namespace_grants FINAL", _grants(NOW, NOW))
     copy = _Copy(monkeypatch, _copy(ch))
     copy.held = {("identity", "n", "u1", "value", "0", "a" * 64)}
     path = _record(tmp_path, _refusal(AFTER), _pattern(AFTER), _erasure(AFTER), _revoke(AFTER))
@@ -810,8 +828,8 @@ def test_an_export_applied_to_a_copy_issues_its_entries(
     header, *entries = out.read_text().splitlines()
     held = json.loads(header) | {"erasures_from": _iso(point - timedelta(days=1))}
     out.write_text("\n".join([json.dumps(held), *entries]) + "\n")
-    grant = {"granted_at": datetime(1999, 1, 1), "revoked_at": None}
-    copy = _Copy(monkeypatch, _copy(RecordingCH().on("FROM loom.namespace_grants FINAL", [grant])))
+    grant = _grants(datetime(1999, 1, 1))
+    copy = _Copy(monkeypatch, _copy(RecordingCH().on("FROM loom.namespace_grants FINAL", grant)))
     copy.heads = {"k1": _head(1)}
     assert asyncio.run(restore_carry.apply_record(out, point, apply=True, ch=copy.ch)) == 0
     assert copy.names() == [
@@ -898,8 +916,9 @@ def test_a_carried_sweep_tombstone_keeps_the_sweeps_marker(
     copy.heads = {"k1": _head(1)}
     calls: list[dict[str, Any]] = []
 
-    async def tombstone_head(head: Any, **kwargs: Any) -> None:
+    async def tombstone_head(head: Any, **kwargs: Any) -> Any:
         calls.append(kwargs)
+        return SimpleNamespace(version=11)
 
     monkeypatch.setattr(handlers, "tombstone_head", tombstone_head)
     swept = _delete(AFTER) | {"swept": "blacklist.sweep:p-1"}
@@ -951,7 +970,10 @@ def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
     import server.memory.store as memory_repo
     from server.memory.app import curation
 
-    ch = RecordingCH().on("AND memory_id = {memory_id:UUID}", held)
+    def versions(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"mid": m, "version": v, **h} for m, v in params["pairs"] for h in held]
+
+    ch = RecordingCH().on("AND (memory_id, version) IN", versions)
     copy = _Copy(monkeypatch, _copy(ch))
     calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
 
@@ -968,8 +990,8 @@ def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
     rc = _run(_record(tmp_path, entry), apply=True, ch=copy.ch)
     assert rc == (1 if status.startswith("failed") else 0)
     assert f"v4 at {_iso(AFTER)}: {status}\n" in capsys.readouterr().out
-    (read,) = copy.ch.statements("AND memory_id = {memory_id:UUID}")
-    assert read.params == {"org": "o", "memory_id": entry["memory_id"], "version": 4}
+    (read,) = copy.ch.statements("AND (memory_id, version) IN")
+    assert read.params == {"org": "o", "pairs": [(entry["memory_id"], 4)]}
     if held and not held[0]["redacted_at"] and target:
         ((args, kwargs),) = calls
         assert args[0] == "o" and args[2] == 4
@@ -1024,3 +1046,49 @@ def test_a_carried_erasure_with_a_later_checkpoint_in_the_copy_is_named(
         tzinfo=None
     )
     assert read.params["actor"] == f"process:cli:restore-carry/{_iso(NOW)}"
+
+
+def test_a_batch_of_deletes_reads_the_copy_once_under_sequential_reads(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A store's history of deletes is read against the copy a batch at a time, each
+    read seeing the writes before it; a second delete of a key in one batch reads the
+    tombstone the first wrote."""
+    import server.memory.store as memory_repo
+    from server.core.ch import sequential_reads_active
+
+    copy = _Copy(monkeypatch, _copy())
+    reads: list[tuple[int, bool]] = []
+    head = _head(1)
+
+    async def heads(keys: list[tuple[str, ...]], **kwargs: Any) -> dict[tuple[str, ...], Any]:
+        reads.append((len(keys), sequential_reads_active() and kwargs["sequential"]))
+        return {k: head for k in keys}
+
+    monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", heads)
+    path = _record(tmp_path, _delete(AFTER, "k1", 10), _delete(AFTER, "k1", 20))
+    assert _run(path, apply=True, ch=copy.ch) == 0
+    assert reads == [(2, True)]
+    assert copy.names() == ["memory.delete"]
+    out = capsys.readouterr().out
+    assert "v10 at " in out and out.count(": issued") == 1
+    assert "v20 at " in out and "skipped: deleted in the copy" in out
+
+
+def test_a_read_that_fails_fails_its_batch_and_the_rest_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import server.memory.store as memory_repo
+
+    copy = _Copy(monkeypatch, _copy())
+
+    async def unread(keys: list[tuple[str, ...]], **_: Any) -> Any:
+        raise RuntimeError(f"no answer: {SECRET}")
+
+    monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", unread)
+    path = _record(tmp_path, _delete(AFTER, "k1"), _delete(AFTER, "k2"), _revoke(AFTER))
+    assert _run(path, apply=True, ch=copy.ch) == 1
+    assert copy.names() == ["grants.revoke"]
+    captured = capsys.readouterr()
+    assert captured.out.count(": failed: RuntimeError") == 2 and "2 entries failed" in captured.err
+    assert SECRET not in captured.out + captured.err

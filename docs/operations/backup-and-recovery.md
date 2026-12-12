@@ -551,9 +551,10 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   the grant revocations, each with its time. An erasure requested before those 89 days is
   not in it: restore a backup younger than that less the longest an erasure runs. It
   holds no memory value, but it holds unsalted SHA-256 digests of the deleted values,
-  which give away a short or guessable value to anyone who hashes the candidates, and
-  keys, user ids, erasure scopes and blacklist patterns in clear: keep it as you keep the
-  blacklist, off the machine with the backup.
+  which give away a short or guessable value to anyone who hashes the candidates, and in
+  clear the keys, user ids, erasure scopes, blacklist patterns, grant subjects and the
+  actors and requesters of the removals: keep it as you keep the blacklist, off the
+  machine with the backup.
 - `loom restore-carry apply --file <file> --point <time>` issues again in the restored
   copy each entry the copy lacks, a dry run unless `--apply`. Every entry but an erasure
   is checked against the copy whatever its time: a write lands a while after it draws its
@@ -561,9 +562,11 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   it completed from twice the write limit (`LOOM_CH_TIMEOUT_WRITE_S`) before `--point`
   on. `--point` is the time the backup started, in UTC when it carries no offset; an
   earlier time runs again an erasure that completed in between, which deletes what its
-  user wrote after it. Take it from the backup's own metadata: for a ClickHouse `BACKUP`,
-  `SELECT formatDateTime(start_time, '%FT%TZ', 'UTC') FROM system.backups WHERE id = '<backup id>'`
-  prints it in UTC (the column reads in the server's time zone, with no offset). The dry
+  user wrote after it. Take it from the backup's own record: the backup tool's, or for a
+  ClickHouse `BACKUP`, `system.backup_log` where that log is on (`system.backups` lists
+  only the operations since the server last started).
+  `SELECT formatDateTime(start_time, '%FT%TZ', 'UTC') FROM system.backup_log WHERE id = '<backup id>' AND status = 'BACKUP_CREATED'`
+  prints it in UTC: the column reads in the server's time zone, with no offset. The dry
   run names a carried erasure whose checkpoint in the copy is later than the point. The
   apply refuses a file of another deployment, one cut off or unread, a point later than
   now or older than the erasures the file holds, and a run while a worker reported a pass
@@ -840,9 +843,10 @@ removed since. The restore ends both before any client reaches it:
    loom bot list
    ```
 
-   The record holds no memory value, but it holds keys, user ids, erasure scopes and
-   blacklist patterns in clear. When the current directory is lost, nothing records what
-   was removed since the backup.
+   The record holds no memory value, but it holds digests of the deleted values and, in
+   clear, keys, user ids, erasure scopes, blacklist patterns, grant subjects and actors
+   ([above](#a-backup-from-before-a-delete)). When the current directory is lost,
+   nothing records what was removed since the backup.
 
 2. Move the directory aside, copy the backup to its path with `cp -a`, and put its
    settings back.
