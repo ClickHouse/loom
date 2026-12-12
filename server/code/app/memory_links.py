@@ -544,6 +544,12 @@ async def git_heads(ch: Any | None = None) -> dict[tuple[str, str], str]:
     return (await CodeRepo(ch).state_values_for_keys(["git_head"]))["git_head"]
 
 
+async def item_states(org: str, ns: str, numbers: list[int]) -> dict[int, list[dict[str, Any]]]:
+    """number -> the PR-history mirror's rows of that PR or issue in the trunk `ns`, as
+    they are now (`CodeRepo.item_states`); a number the mirror does not hold is absent."""
+    return await CodeRepo().item_states(org, ns, numbers)
+
+
 _CURSOR_NS = "memory_code_links"
 
 

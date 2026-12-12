@@ -75,7 +75,9 @@ async def test_findings_cite_the_revision_memory_get_serves(
         assert [(e["agent"], e["content_sha256"]) for e in stale["evidence"]] == [
             ("t", upd["content_sha256"])
         ]
-        assert rep["coverage"]["rules_skipped"] == []
+        # the org indexes no repository, so no memory can be out of date by an event
+        assert rep["coverage"]["rules_skipped"] == ["event_stale"]
+        assert rep["skipped"] == ["event_stale: repo_not_indexed"]
 
 
 @pytest.mark.asyncio
