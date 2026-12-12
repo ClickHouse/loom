@@ -87,12 +87,12 @@ test("the namespace state from namespace.get, and its cache only when it holds t
 });
 
 test("the primer states the switch instead of claiming automatic logging", () => {
-  const off = recordingPrimerLine(false, "agent-x");
-  assert.match(
-    off,
-    /conversation recording is off for agent-x \(the owner's Record conversations switch on the dashboard's Conversations page\); turns are not kept/,
+  // Recording off: the turns kept for memories are still searched, so no past session is unreachable.
+  assert.equal(
+    recordingPrimerLine(false, "agent-x"),
+    "# Loom: full transcripts are not recorded for agent-x; turns kept for memories are still searched. " +
+      "Do NOT call loom_conversation_create / loom_conversation_append yourself.",
   );
-  assert.doesNotMatch(off, /automatic/);
   assert.match(recordingPrimerLine(true, "agent-x"), /conversation logging is automatic \(handled by the Stop hook\)/);
   assert.match(
     recordingPrimerLine(null, "agent-x"),

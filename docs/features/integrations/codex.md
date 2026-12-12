@@ -158,8 +158,10 @@ Codex has no install option, so the variables decide
 when unset, which adds the code index's pointers to each prompt where the Loom the session
 talks to holds the checkout's own repository and sends no prompt text to the code index
 elsewhere, `on` or `off`; `LOOM_PROMPT_RECALL` sets the memory recall and
-`LOOM_PROMPT_CONTEXT=off` stops both. `LOOM_PROMPT_PACK=off` is the one line that turns the
-pointers off. Where prompts get pointers the skill writes no block and removes the one it
+`LOOM_PROMPT_CONTEXT=off` stops both. A prompt that asks about past sessions ("why did we",
+"last time") also gets the past-session turns that hold its words, on at most three prompts
+a session, as [under Claude Code](claude-code.md#claude-does-not-call-loom-tools).
+`LOOM_PROMPT_PACK=off` is the one line that turns the pointers off. Where prompts get pointers the skill writes no block and removes the one it
 finds: the pointer block of a search answer says what to do with it. Run the skill again
 after setting or
 unsetting the variable or

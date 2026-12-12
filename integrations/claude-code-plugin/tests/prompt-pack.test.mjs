@@ -21,6 +21,8 @@ import {
   asksForTests,
   checkPointer,
   codeLookup,
+  historyCue,
+  historyQuery,
   issueShaped,
   lookupBody,
   memoryRequested,
@@ -43,6 +45,8 @@ const INTENT = JSON.parse(readFileSync(new URL("./fixtures/search-intent.json", 
 // tests/unit/test_sdk_pointer_block.py and sdk/typescript/src/pointers.test.ts
 // run the same cases.
 const BLOCKS = JSON.parse(readFileSync(new URL("./fixtures/pointer-block.json", import.meta.url), "utf8"));
+// Prompts that ask about past sessions, and prompts that only look like they do.
+const HISTORY_CUES = JSON.parse(readFileSync(new URL("./fixtures/history-cues.json", import.meta.url), "utf8"));
 
 const RES = {
   abstain: false,
@@ -1172,4 +1176,28 @@ test("the cause sentence is the last line of a block built from a high pick, and
   assert.deepEqual(block.pointers, [results[0], results[2]]);
   assert.equal(block.text, `${text(answer("high", undefined, tested))}\n${LABEL} ${cause}`);
   assert.doesNotMatch(block.text, /test_upload2/);
+});
+
+test("a history cue is a prompt about past sessions, and a present-tense question is none", () => {
+  assert.equal(HISTORY_CUES.match.length, 20);
+  assert.equal(HISTORY_CUES.no_match.length, 20);
+  assert.ok(HISTORY_CUES.no_match.includes("why did I get this error"));
+  for (const prompt of HISTORY_CUES.match) assert.equal(historyCue(prompt), true, prompt);
+  for (const prompt of HISTORY_CUES.no_match) assert.equal(historyCue(prompt), false, prompt);
+});
+
+test("a history cue asks memory, so it gets no code pointers", () => {
+  for (const prompt of ["why did we drop Redis from the cache layer", "have we tried pnpm for the workspace"]) {
+    assert.equal(memoryRequested(prompt), true, prompt);
+    assert.equal(codeLookup(prompt), null, prompt);
+  }
+});
+
+test("historyQuery drops every cue phrase and keeps the topic", () => {
+  assert.equal(historyQuery("why did we drop Redis"), "drop Redis");
+  assert.equal(historyQuery("Why did we pin the parser last time?"), "pin the parser ?");
+  assert.equal(historyQuery("Have we ever seen this ECONNRESET error?"), "this ECONNRESET error?");
+  // A prompt without a cue is its search query; one of cue phrases alone has no search words.
+  assert.equal(historyQuery("why does this test fail"), searchQuery("why does this test fail"));
+  assert.equal(historyQuery("why did we, last time?"), "");
 });

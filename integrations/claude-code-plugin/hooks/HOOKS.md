@@ -471,7 +471,9 @@ in.
   (`LOOM_COLLECTIONS_LINE=off`); the setup line (`LOOM_SETUP_LINE=off`); for
   a wiring whose MCP entry may list the
   conversation tools, the recording line, which states the owner's Record
-  conversations switch; and a once-a-day notice when
+  conversations switch (off: `# Loom: full transcripts are not recorded for
+<namespace>; turns kept for memories are still searched.`, then not to call
+  the conversation tools itself); and a once-a-day notice when
   ~/.claude.json also mounts the same server. Outside an indexed checkout the
   code line says why no index is read, as the server answered it: no
   checkout, no remote, no answer in time, a repository this Loom does not
@@ -859,6 +861,24 @@ in.
   option `prompt_recall`) for every prompt, `off` for none, and
   `LOOM_PROMPT_CONTEXT=off` (the option `prompt_context`) for none whatever
   the mode (**What a prompt gets**, above).
+  A prompt with a history cue (`HISTORY_CUE_RE` in `lib/prompt-pack.mjs`: "why
+  did we", "what did we decide about", "last time", "in a previous session",
+  "have we tried" and their kin; "why did I" is none) also asks for
+  `conversations`, the past-session turns that hold its words, with
+  `include_conversations` and `history_cue: true`, on at most three prompts a
+  session, the first included (a counter in the session's tmp state). Its
+  query is the prompt without the cue phrases. Under `first` a later prompt
+  with a cue asks for `conversations` alone; under `on` a cue past the third
+  asks for the memory planes only. A prompt without a cue never asks for past
+  turns, in any mode. The turns are taken when
+  `section_meta.conversations.lexical_hits` is above 0 (the server's
+  word gate, whatever memory's confidence; an older server sends no count and
+  no turns are added), and follow the memory planes inside the same block,
+  under their own tag (`episodic.conversations`): the section's header line,
+  then whole turn lines in the pack's order while the text stays within the
+  cap, none the session has seen (its refs join the seen list). With no room
+  for one turn line the header is left out too. The three-plane cap counts
+  the memory planes only.
   The repository's test cost row, command conventions row and command cost
   row are memories
   of the namespace the pack reads and match every prompt about the
@@ -2419,7 +2439,8 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   scratchpad block.
 - **loom-conversation.** See the guarantees above. It reads at most 8 MB and
   sends at most 50 turns per Stop from its byte cursor; the rest follows at
-  the next Stop. With the owner's Record conversations switch cached off it
+  the next Stop. In a checkout with a remote each append carries
+  `metadata: {"repo": "<id>"}`, the id of the session's `repo:<id>` tag. With the owner's Record conversations switch cached off it
   sends nothing and moves the cursor past the window. Without a parseable
   transcript it posts the turn journal's rows plus `last_assistant_message`.
 - **loom-session-brief.** Reads the transcript from its byte cursor (the

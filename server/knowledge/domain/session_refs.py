@@ -55,8 +55,9 @@ GAP_NO_EMBEDDER = (
     "unavailable: session search by meaning — the server has no embedder; the Loom "
     "operator sets LOOM_EMBEDDING_MODEL"
 )
-# The words of a history cue (the plugin's HISTORY_CUE_RE) of 3 or more bytes: under a cue
-# they say the prompt asks about the past, never what it asks about.
+# The words of a history cue (HISTORY_CUE_RE in the plugin's lib/prompt-pack.mjs, which a
+# unit test reads) of 3 or more bytes: under a cue they say the prompt asks about the past,
+# never what it asks about.
 HISTORY_CUE_WORDS = frozenset(
     {
         "why",

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 
@@ -165,13 +166,13 @@ def test_the_header_names_a_call_an_agent_can_copy() -> None:
 
 
 # The plugin's history cue (HISTORY_CUE_RE), as its prompt hook matches it.
-HISTORY_CUE_RE = (
-    r"\bwhy did we\b|\bwhat did (?:we|i) (?:decide|agree|settle|conclude)(?: on)? about\b"
-    r"|\blast time\b|\bin (?:a|an|the|our) (?:previous|earlier|past|prior|last) "
-    r"(?:session|conversation|chat)\b|\bhave (?:we|i) (?:ever )?(?:seen|tried|discussed)\b"
+PROMPT_PACK = (
+    Path(__file__).resolve().parents[2] / "integrations/claude-code-plugin/lib/prompt-pack.mjs"
 )
 
 
 def test_the_history_cue_words_are_the_cues_indexed_words() -> None:
-    words = re.findall(r"[a-z]+", HISTORY_CUE_RE.replace(r"\b", " ").replace("?:", ""))
+    source = re.search(r"export const HISTORY_CUE_RE =\s*/(.+)/i;", PROMPT_PACK.read_text())
+    assert source, "HISTORY_CUE_RE not found in the plugin"
+    words = re.findall(r"[a-z]+", source[1].replace(r"\b", " ").replace("?:", ""))
     assert HISTORY_CUE_WORDS == {w for w in words if len(w.encode()) >= 3}
