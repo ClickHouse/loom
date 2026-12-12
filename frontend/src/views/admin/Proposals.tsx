@@ -230,6 +230,11 @@ export function ProposalsPanel() {
   // The opinion reads that failed so far: a pass takes the failure off the line only when
   // none failed while it was out, the read after Load more included.
   const failedReads = useRef(0);
+  // The opinion reads asked so far, and per row the number of the read whose answer it
+  // shows: the read after Load more and a read of every row listed can name the same row
+  // while both are out.
+  const opinionReads = useRef(0);
+  const shownRead = useRef(new Map<string, number>());
   // Reads the opinions on `page`'s rows. The read that `leads` is the one whose request the
   // line shows: no other sets it, so the poll does not stop on a read that named other
   // rows. A read that fails, whichever it was, keeps what its rows held and puts its
@@ -243,15 +248,21 @@ export function ProposalsPanel() {
     leads: boolean,
   ): Promise<"open" | "ended" | null> => {
     const ids = page.map((p) => p.memory_id).slice(0, OPINION_IDS_MAX);
-    // The page's rows take what this read answers; the rows of other pages keep theirs.
-    const land = (read: Map<string, OpinionOnProposal>) =>
+    if (!readsOpinions || ids.length === 0) return Promise.resolve(null);
+    const asked = ++opinionReads.current;
+    // The page's rows take what this read answers; the rows of other pages keep theirs,
+    // and so does a row that shows the answer of a read asked after this one.
+    const land = (read: Map<string, OpinionOnProposal>) => {
+      const shown = shownRead.current;
+      const newer = new Set(ids.filter((id) => (shown.get(id) ?? 0) > asked));
+      for (const id of ids) if (!newer.has(id)) shown.set(id, asked);
       setOpinions((held) => {
         const next = new Map(held);
-        for (const id of ids) next.delete(id);
-        for (const [id, opinion] of read) next.set(id, opinion);
+        for (const id of ids) if (!newer.has(id)) next.delete(id);
+        for (const [id, opinion] of read) if (!newer.has(id)) next.set(id, opinion);
         return next;
       });
-    if (!readsOpinions || ids.length === 0) return Promise.resolve(null);
+    };
     return curatorStatus(scope, { limit: 1, sections: ["opinions"], memoryIds: ids, signal })
       .then((r) => {
         if (signal.aborted) return null;
@@ -317,6 +328,7 @@ export function ProposalsPanel() {
     (signal) => {
       if (!readsOpinions || !firstPage?.length) {
         setRequest(NO_REQUEST);
+        shownRead.current.clear();
         return void setOpinions(new Map());
       }
       const all = rows ?? firstPage;
