@@ -185,13 +185,15 @@ _NOW = datetime(2026, 7, 1, 12, 0, 0)
 
 
 class _MemoryStore:
-    """The conversation store calls append and import make, held in memory: message rows
-    and embedding rows, the newest embedding row of a key winning as under FINAL."""
+    """The conversation store calls append and import make, held in memory: message rows,
+    the msg_ids a delete tombstoned, and embedding rows, the newest embedding row of a key
+    winning as under FINAL."""
 
     def __init__(self) -> None:
         self.logging_on = True
         self.retention_days = 0
         self.messages: list = []
+        self.tombstoned: set[str] = set()
         self.embeddings: list[dict] = []
 
     async def namespace_logging_enabled(self, org, ns, **k):
@@ -204,7 +206,9 @@ class _MemoryStore:
             if (m.agent, m.thread_id, m.msg_id) == (agent, thread_id, msg_id)
         ]
 
-    async def message_exists(self, org, ns, agent, thread_id, msg_id, **k):
+    async def message_exists(self, org, ns, agent, thread_id, msg_id, *, live_only=False, **k):
+        if live_only and msg_id in self.tombstoned:
+            return False
         return bool(self._turn(agent, thread_id, msg_id))
 
     async def append(self, row, **k):
@@ -224,7 +228,7 @@ class _MemoryStore:
             run_id=row.run_id,
             ts=row.ts,
             owners=(row.user_id,),
-            tombstoned=False,
+            tombstoned=msg_id in self.tombstoned,
             unsaved=1,
         )
 
@@ -448,3 +452,123 @@ async def test_a_replayed_import_past_retention_reports_its_vector_and_embeds_no
     assert _vector_reply(embedded) == (True, "duplicate", True, "")
     assert len(embedder.texts) == 1
     assert len(store.embeddings) == 1
+
+
+def _vector_row(msg_id: str) -> dict:
+    """An embedding row holding a vector, as compaction writes for its summary turn."""
+    return {
+        "thread_id": "t",
+        "msg_id": msg_id,
+        "embedding_model": "fake",
+        "embedding_dim": 3,
+        "ts": _NOW,
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_resent_append_of_a_deleted_turn_reports_deleted(store, embedder) -> None:
+    """The turn was deleted after it landed, its embedding row still live (another agent
+    holds the shared row): the re-sent append is not a duplicate holding a vector."""
+    from server.knowledge.app import conversations as h
+
+    await h.handle_conversation_append(_turn("the deploy moved to friday"))
+    store.tombstoned.add("m4")
+    out = await h.handle_conversation_append(_turn("the deploy moved to friday"))
+    assert _vector_reply(out) == (False, "deleted", False, "")
+    assert out.ts == _NOW
+    assert (len(store.messages), len(store.embeddings), len(embedder.texts)) == (1, 1, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_resent_append_is_judged_on_the_stored_turn(store, embedder) -> None:
+    """A client that reuses a msg_id with other text gets the answer for the stored turn."""
+    from server.knowledge.app import conversations as h
+
+    await h.handle_conversation_append(_turn("the deploy moved to friday"))
+    out = await h.handle_conversation_append(_turn(f"my key is {OPENAI_KEY}, keep it safe"))
+    assert _vector_reply(out) == (True, "duplicate", True, "")
+    assert embedder.texts == ["the deploy moved to friday"]
+
+
+@pytest.mark.asyncio
+async def test_a_resent_summary_turn_reports_its_vector(store, embedder) -> None:
+    """A compaction summary is a system turn that holds a vector: a duplicate reports the
+    vector before the role, and embeds nothing."""
+    from server.knowledge.app import conversations as h
+
+    await h.handle_conversation_import(_import("compaction summary", role="system"))
+    await h.handle_conversation_append(
+        _turn("compaction summary").model_copy(update={"role": "system"})
+    )
+    store.embeddings += [_vector_row("m1"), _vector_row("m4")]
+
+    imported = await h.handle_conversation_import(_import("compaction summary", role="system"))
+    assert _vector_reply(imported) == (True, "duplicate", True, "")
+    appended = await h.handle_conversation_append(
+        _turn("compaction summary").model_copy(update={"role": "system"})
+    )
+    assert _vector_reply(appended) == (True, "duplicate", True, "")
+    assert (embedder.texts, len(store.embeddings)) == ([], 2)
+
+
+@pytest.mark.asyncio
+async def test_a_replayed_import_whose_rows_were_erased_reports_deleted(
+    store, embedder, monkeypatch
+) -> None:
+    """Erasure removed the turn's rows between the dedupe check and the state read."""
+    from server.knowledge.app import conversations as h
+    from server.knowledge.store import conversations as conversation_repo
+
+    await h.handle_conversation_import(_import())
+
+    async def erased(*a, **k):
+        return None
+
+    monkeypatch.setattr(conversation_repo, "message_state", erased)
+    out = await h.handle_conversation_import(_import())
+    assert _vector_reply(out) == (False, "deleted", False, "")
+    assert (len(store.embeddings), len(embedder.texts)) == (1, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_late_failed_embed_reports_the_vector_a_concurrent_write_stored(
+    store, embedder
+) -> None:
+    """A replay's embed that fails after a concurrent write stored the key's vector writes
+    nothing and reports that vector."""
+    from server.knowledge.app import conversations as h
+    from server.knowledge.store import conversations as conversation_repo
+
+    await h.handle_conversation_import(_import())
+    [row] = store.messages
+    out = await h._store_turn_embedding(
+        conversation_repo,
+        row,
+        _import(),
+        "m1",
+        row.ts,
+        h.EmbeddedTurn("x", [], 0, "fake", "down"),
+        guard_existing_vector=True,
+    )
+    assert _vector_reply(out) == (True, "", True, "")
+    assert [e["embedding_dim"] for e in store.embeddings] == [3]
+
+
+@pytest.mark.asyncio
+async def test_a_duplicate_does_not_report_another_agents_vector(
+    store, embedder, monkeypatch
+) -> None:
+    """The key's one embedding row holds another agent's different turn logged under the
+    same thread_id and msg_id, so this turn has no vector of its own."""
+    from server.knowledge.app import conversations as h
+    from server.knowledge.store import conversations as conversation_repo
+    from server.knowledge.store.conversations import StoredEmbedding
+
+    await h.handle_conversation_append(_turn("the deploy moved to friday"))
+
+    async def other_agents_row(*a, **k):
+        return StoredEmbedding(current=0, unsaved=0, foreign=0, key_current=1, key_other_agent=1)
+
+    monkeypatch.setattr(conversation_repo, "embedding_state", other_agents_row)
+    out = await h.handle_conversation_append(_turn("the deploy moved to friday"))
+    assert _vector_reply(out) == (True, "duplicate", False, "embed_failed")

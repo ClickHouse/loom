@@ -44,7 +44,8 @@ the first append; `conversation.create` only attaches a `title`, `metadata` or `
 up front.
 
 - **Idempotent on `msg_id`.** A turn whose `(thread_id, msg_id)` already landed is not
-  written again (`reason: "duplicate"`). Without a `msg_id` the server derives one from
+  written again (`reason: "duplicate"`), and one deleted since is not written back
+  (`stored: false, reason: "deleted"`). Without a `msg_id` the server derives one from
   a hash of the thread, role and content, so a client that re-logs a turn does not
   double the transcript.
 - **User and assistant turns are embedded**, up to their first 2,048 characters,
@@ -59,9 +60,10 @@ up front.
   does not.
 - **The reply says whether the turn is searchable by vector.** `indexed` is true when
   the turn holds a search vector after the call, written now or already there on a
-  duplicate. A stored turn without one names why in `not_indexed`: `embed_failed`,
-  `high_sensitivity` or `role` (a `system` or `tool` turn). A turn that is not stored
-  is never `indexed`.
+  duplicate; a duplicate is judged on the stored turn, not the re-sent text. A stored
+  turn without one names why in `not_indexed`: `embed_failed` (no vector under the
+  current embedder: the embed raised or did not finish), `high_sensitivity` or `role`
+  (a `system` or `tool` turn). A turn that is not stored is never `indexed`.
 - **A turn that reads as high is not embedded.** A turn whose text holds a high shape (a
   pasted API key, a `password=` assignment, a card number, an SSN or a stated PIN) is
   stored as written but gets no embedding row, and its text is never sent to the embedder.
