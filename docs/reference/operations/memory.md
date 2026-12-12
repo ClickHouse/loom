@@ -2696,8 +2696,8 @@ Return memories about an entity (or matching a tag filter) in strict temporal or
 | `entity` | `str` | `''` | Only memories tagged with this entity, in any spelling a stored node can have for it (`repo` for `repos`); empty = no filter. |
 | `tags` | `list[str]` | *(computed)* | Only memories carrying at least one of these tags; empty = no filter. |
 | `memory_key_prefix` | `str` | `''` | Only memories whose key starts with this; empty = no filter. |
-| `since` | `datetime \| None` | `None` | Inclusive lower bound on the sort key; `None` = unbounded. |
-| `until` | `datetime \| None` | `None` | Inclusive upper bound on the sort key; `None` = unbounded. |
+| `since` | `datetime \| None` | `None` | Inclusive lower bound on each event's time (`valid_at`, else when it was written; an undated fact that ended before it was written, its `valid_to`); `None` = unbounded. |
+| `until` | `datetime \| None` | `None` | Inclusive upper bound on the same time; `None` = unbounded. |
 | `top_k` | `int` | `50` | At most this many events; `total_matching` counts them all. |
 | `order` | `Literal['desc', 'asc']` | `'desc'` | `desc` returns newest first, `asc` oldest first. |
 

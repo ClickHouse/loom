@@ -35,6 +35,12 @@ def cited_turn_iso(indices: list[int] | None, stamps: list[str]) -> str | None:
     return max(cited).replace(" ", "T") + ":00" if cited else None
 
 
+def _start_unless_ended(start: str, valid_to: str | None) -> str | None:
+    """`start`, the day a pass reads off the text, as the fact's `valid_at`; None for a
+    fact that ended on or before it, which held from an unknown time until that end."""
+    return start if start_before_end(parse_iso_dt(start), parse_iso_dt(valid_to)) else None
+
+
 def apply_message_timestamps(
     facts: list[ExtractedFact], messages: list[dict[str, object]]
 ) -> list[ExtractedFact]:
@@ -207,7 +213,7 @@ def _recover_dropped_phrase(f: ExtractedFact, cited: str, said_on: str) -> Extra
     word = "on" if relative_phrase_class(phrase) == "point" else "around"
     valid_at = f.valid_at
     if not valid_at or (valid_at or "")[:10] == said_on:
-        valid_at = resolved + "T00:00:00"
+        valid_at = _start_unless_ended(resolved + "T00:00:00", f.valid_to)
     return replace(
         f,
         temporal_anchor=resolved + "T00:00:00",
@@ -351,7 +357,12 @@ def align_anchor_to_text_date(facts: list[ExtractedFact]) -> list[ExtractedFact]
         if cur_dt is not None and abs((cur_dt - text_dt).days) <= _TEXT_DAY_MAX_GAP:
             out.append(f)
             continue
-        out.append(replace(f, valid_at=f"{day}T00:00:00", temporal_anchor=f"{day}T00:00:00"))
+        start = f"{day}T00:00:00"
+        # A day on or after the fact's end is not its start, and says nothing against a
+        # start the fact already had before that end.
+        kept = f.valid_at and _start_unless_ended(f.valid_at, f.valid_to)
+        valid_at = _start_unless_ended(start, f.valid_to) or kept or None
+        out.append(replace(f, valid_at=valid_at, temporal_anchor=start))
         changed = True
     return out if changed else facts
 

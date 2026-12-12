@@ -311,7 +311,9 @@ results are recorded under, with a **Copy hash** button named for the address. P
 20 files the server lists, the section says how many more are held. The stored revision
 of a held file stays served, and the next sync writes the file once an administrator of
 the namespace recorded passing results for its hash with
-`knowledge.suites.submit_results`. A token narrowed below the namespace is shown no
+`knowledge.suites.submit_results`. A source assigned to a worker subject counts and
+lists the documents a suite holds the same way, and the next listing that names a
+document stores it once results exist. A token narrowed below the namespace is shown no
 state, and a source whose copies are in a mirror shows no held file. See
 [requiring passing results](regression-suites.md#require-passing-results).
 

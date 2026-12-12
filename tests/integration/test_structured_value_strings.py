@@ -363,3 +363,81 @@ async def test_what_the_json_column_drops_is_served_as_before(
     assert json.dumps(got["value"], sort_keys=True) == json.dumps(
         json.loads(rendered), sort_keys=True
     )
+
+
+# Objects the JSON column does not render as written: it renders a whole float as an
+# integer and keeps no null member and no empty object. The column of the last two is
+# `{}`, as for a value that is no object.
+NOT_AS_WRITTEN: dict[str, dict[str, Any]] = {
+    "whole-float": {"score": 1.0},
+    "null-member": {"note": None, "topic": "tide tables"},
+    "empty-object": {"meta": {}, "topic": "tide tables"},
+    "sole-null-member": {"note": None},
+    "sole-empty-object": {"meta": {}},
+}
+
+
+async def _the_clickhouse_authority(control_plane_url: str) -> None:
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=30) as c:
+        authority = str((await c.get("/v1/health")).json().get("storage_authority"))
+    if authority == "postgres":
+        pytest.skip("the embeddings insert reads no JSON column under the Postgres authority")
+
+
+def _live_vectors(ch: Any, me: dict[str, str], key: str) -> list[tuple[int, str]]:
+    """The live embedding rows of `key`: the width of each one's vector and its excerpt."""
+    rows = ch.query(
+        "SELECT embedding_dim, content_excerpt FROM loom.memory_embeddings FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = {key:String} "
+        "AND tombstoned_at IS NULL",
+        parameters={"org": me["org"], "ns": me["namespace"], "key": key},
+    ).result_rows
+    return [(int(r[0]), str(r[1])) for r in rows]
+
+
+async def _found_by_its_text(
+    client: httpx.AsyncClient, me: dict[str, str], ch: Any, key: str, value: dict[str, Any]
+) -> None:
+    """`key` holds one live embedding row, a vector of the text `value` was sent as, and
+    `memory.search` returns the key with that text."""
+    text = json.dumps(value)
+    vectors = await asyncio.to_thread(_live_vectors, ch, me, key)
+    assert [(dim > 0, text in excerpt) for dim, excerpt in vectors] == [(True, True)], vectors
+    found = await _ok(client, me, "memory.search", query=text)
+    hits = [h["content_excerpt"] for h in found["results"] if h["memory_key"] == key]
+    assert hits and all(text in hit for hit in hits), found["results"]
+
+
+@pytest.mark.parametrize("value", list(NOT_AS_WRITTEN.values()), ids=list(NOT_AS_WRITTEN))
+async def test_an_object_the_column_does_not_render_as_written_is_embedded(
+    client: httpx.AsyncClient,
+    me: dict[str, str],
+    ch_client: Any,
+    control_plane_url: str,
+    value: dict[str, Any],
+) -> None:
+    """Fails when the embeddings insert admits a row only under the hash of the object as
+    a read serves it: a write stores the hash of the value sent, so the row of an object
+    with a whole float, or with a null member or an empty object beside another member,
+    is dropped and `memory.search` never returns the memory."""
+    await _the_clickhouse_authority(control_plane_url)
+    await _ok(client, me, "memory.set", memory_key="shape", value=value)
+    await _found_by_its_text(client, me, ch_client, "shape", value)
+
+
+@pytest.mark.parametrize("shape", ["whole-float", "null-member", "empty-object"])
+async def test_such_an_object_replaces_the_search_row_of_the_value_before_it(
+    client: httpx.AsyncClient,
+    me: dict[str, str],
+    ch_client: Any,
+    control_plane_url: str,
+    shape: str,
+) -> None:
+    """Fails when the row of the new value is dropped: nothing then retires the row of
+    the value it replaced, and `memory.search` finds the key by that value's text."""
+    await _the_clickhouse_authority(control_plane_url)
+    before = {"topic": "harbour pilots"}
+    await _ok(client, me, "memory.set", memory_key="shape", value=before)
+    await _found_by_its_text(client, me, ch_client, "shape", before)
+    await _ok(client, me, "memory.set", memory_key="shape", value=NOT_AS_WRITTEN[shape])
+    await _found_by_its_text(client, me, ch_client, "shape", NOT_AS_WRITTEN[shape])

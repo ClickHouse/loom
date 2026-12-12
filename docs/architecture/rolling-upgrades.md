@@ -3917,18 +3917,38 @@ full stop covers it.
      object (an import keeps an object beside a string value) read the column under
      either build: they render such a string of a row N-1 stored in ClickHouse's
      spelling. Such a row holds no embedding row from N-1, whose embeddings insert admits
-     a row only when the hash it stored is the hash of the object in its column. N reads
-     a version written without a new value as it serves the row, the column's object
-     with each string as the row's text holds it, in the embeddings insert, the commit
-     checks and the refusal check: `memory.search` and `context.pack` return the row
-     once N writes its embedding row, as a `memory.set` of its key on N does. A refusal
+     a live row only when the hash the row carries is the hash of the object in its
+     head's column. N's embeddings insert admits a live row only when the hash it carries
+     is the hash of its head's value in one of the two forms a row stores: as a read
+     serves it, the column's object with each string as the row's text holds it, which a
+     verification and a restore store, or as the head's text holds it, which every write
+     stores: `memory.search` and `context.pack` return the row once N writes its
+     embedding row, as a `memory.set` of its key on N does. N takes both hashes from the
+     value the head holds, so it refuses a row over a head that was replaced, deleted or
+     redacted. N reads a version written without a new value as it serves the row in the
+     commit checks and the refusal check. The two forms differ for an object the
+     column does not render as written: one with a whole float or a key that holds a dot,
+     or with a null member or an empty object beside another member. N-1 admits no live
+     embedding row that carries
+     the hash of such an object's text, the hash a write stores. N-1 writes no embedding
+     row for its own write of such an object: `memory.search` and `context.pack` do not
+     return the memory, and N's embedding worker embeds it. Where the object replaced an
+     embedded value, the key keeps that value's embedding row and is found by its text.
+     A live re-emit that N-1 sends over a row N embedded (a status, an expiry, a counter)
+     is refused, so the change is on the memory row and not on its embedding row; a
+     tombstone is admitted. The key's next write on N, or `memory.reindex` with `force`
+     for its namespace, writes the embedding row of its head in both cases. An N-1 worker
+     that takes a stub N queued for such an object embeds it and has its fill refused on
+     each pass, until a worker of N fills it. A refusal
      record of a deleted object is the digest of the object. N-1 takes it of the column's
      object and checks a row by its column. N records the digest of each reading, the
      column's object and the object with each string as the row's text holds it, and its
      check inspects both, so a record of either build refuses a restored or carried
      version of the row on a replica of either build. A rollback
      changes no data: N-1 serves as written the rows
-     whose value N stored and renders its own as before.
+     whose value N stored and renders its own as before. A stub N queued for an
+     object the column does not render as written stays queued: the worker of N-1 embeds
+     it again on each pass and has its fill refused, until the deployment runs N again.
      `tests/integration/test_structured_value_strings.py` checks N's reading,
      `tests/integration/test_carried_version_stored_text.py` the text a version of N
      carries, and the mixed-version gate does not check this rule
@@ -3965,9 +3985,18 @@ full stop covers it.
      requires a suite over a source's documents. A sync turn of N-1 carries the
      `checks_held` record of a source's sync state forward without reading it, and
      writes a held file unchecked when its listing names it; N's next full listing
-     finds that file stored at its revision and drops its record. After a rollback N-1
-     writes covered documents unchecked and the stored requirement applies again once
-     N serves. `tests/unit/test_document_suite_gate.py` checks N's side, and the
+     finds that file stored at its revision and drops its record. A build that does
+     not record an assigned source's held puts answers the same 409, records nothing,
+     carries `checks_held` with its `listed` marks, `checks_held_over` and
+     `checks_held_over_pending` through its commits and state updates, neither sweeps
+     nor clears them when it closes a turn, and serves an assigned source's two fields
+     empty: during a rollout the list can differ by replica, miss a put that build
+     refused and keep an entry a turn it closed should have dropped, and the first
+     full listing completed after the rollout sets it right. After a rollback to that
+     build the record stays stored and unserved, and the worker needs no upgrade for
+     it. After a rollback N-1 writes covered documents unchecked and the stored
+     requirement applies again once N serves.
+     `tests/unit/test_document_suite_gate.py` checks N's side, and the
      mixed-version gate does not check this rule
      ([regression suites](regression-suites.md#rolling-upgrades)).
 

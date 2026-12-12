@@ -1633,9 +1633,11 @@ async def _repair_contradictory_triples(
             new_subject=str(triple["subject"]),
             new_relation=str(triple["relation"]),
             new_object=str(triple["object"]),
-            # An ended triple with no start sits a second before its end, not at its
-            # arrival, so it never closes a value that started before it was said.
-            new_valid_at=conflict_date(triple.get("valid_from"), triple.get("valid_to")),
+            # A triple that had ended with no start sits a second before its end, not at
+            # its arrival, so it never closes a value that began on a later day than that.
+            new_valid_at=conflict_date(
+                triple.get("valid_from"), triple.get("valid_to"), triple.get("seen_at") or at
+            ),
             superseded_at=second,
             declared=declared,
             later_batch_objects=other_values(triple, dated[i + 1 :]),
