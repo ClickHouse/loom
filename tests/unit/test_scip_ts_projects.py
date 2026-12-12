@@ -524,3 +524,31 @@ def test_plan_runs_a_jsconfig_as_it_is(tmp_path: Path) -> None:
         ("web/jsconfig.json", False),
         ("lib", False),
     ]
+
+
+def test_the_configs_a_tracked_tsconfig_extends_skip_one_whose_extends_is_no_name(
+    tmp_path: Path,
+) -> None:
+    """Every tracked tsconfig's chain counts, at any depth; an `extends` that is neither
+    a name nor a list of names, which TypeScript rejects, adds nothing and breaks none."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"extends": "./config/a.json"}))
+    _write(tmp_path, "config/a.json", json.dumps({"extends": "./b.json"}))
+    _write(tmp_path, "config/b.json", "{}")
+    _write(tmp_path, "pkgs/x/tsconfig.build.json", json.dumps({"extends": ["../../c.json", 1]}))
+    _write(tmp_path, "c.json", "{}")
+    _write(tmp_path, "pkgs/y/tsconfig.json", json.dumps({"extends": True}))
+    subprocess.run(["git", "-C", str(tmp_path), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "-A"], check=True)
+    assert _MOD.extended_configs(tmp_path) == {"config/a.json", "config/b.json", "c.json"}
+
+
+def test_a_config_check_that_cannot_list_the_tsconfigs_exits_2_not_1(tmp_path: Path) -> None:
+    """1 answers "no config changed", so a check that cannot answer says otherwise."""
+    changed = tmp_path / "changed.txt"
+    changed.write_bytes(b"README.md\0")
+    out = subprocess.run(
+        [sys.executable, str(_SCRIPT), "has-config", "--checkout", str(tmp_path / "none")]
+        + ["--changed-file-list", str(changed)],
+        capture_output=True,
+    )
+    assert out.returncode == 2 and b"cannot follow the tsconfig extends chains" in out.stderr

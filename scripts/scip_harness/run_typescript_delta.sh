@@ -393,6 +393,15 @@ JSONEOF
 
 cd "$CHECKOUT"
 CONVERT_ARGS=(--index "$WORK/index.scip" --commit "$HEAD_SHA")
+# has_config: whether the window changes a config `scip_ts_projects.py has-config`
+# counts; a check that fails, rather than answering no, fails the run.
+has_config() {
+  local rc=0
+  "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" has-config --checkout "$CHECKOUT" "${filter_args[@]}" || rc=$?
+  ((rc <= 1)) || exit "$rc"
+  return "$rc"
+}
+
 CONFIG_ONLY_REBUILD=0
 if [[ "$BASE" != "--full" ]]; then
   require_base "$BASE"
@@ -409,7 +418,7 @@ if [[ "$BASE" != "--full" ]]; then
     # alias, a manifest's `exports` or a lockfile can retarget an import of an unchanged
     # file, so a window that changes one, or a config a tsconfig extends, converts the
     # whole index.
-    if "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" has-config --checkout "$CHECKOUT" "${filter_args[@]}"; then
+    if has_config; then
       CONFIG_ONLY_REBUILD=1
     fi
   else
@@ -426,8 +435,7 @@ if [[ "$BASE" != "--full" ]]; then
     # shared root config, or a config a tsconfig extends) can change resolution.
     # Convert the full selected indexes; keep TypeScript deletions so removed files
     # still drop out of the compiler rows. An unowned config does not rebuild anyone.
-    if [[ ${#PROJECTS[@]} -gt 0 ]] \
-      && "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" has-config --checkout "$CHECKOUT" "${filter_args[@]}"; then
+    if [[ ${#PROJECTS[@]} -gt 0 ]] && has_config; then
       CONFIG_ONLY_REBUILD=1
     fi
   fi

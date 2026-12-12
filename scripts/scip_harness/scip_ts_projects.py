@@ -537,7 +537,8 @@ def extended_configs(checkout: Path) -> set[str]:
         except (OSError, ValueError):
             continue
         extends = data.get("extends") or []
-        for spec in [extends] if isinstance(extends, str) else extends:
+        specs = [extends] if isinstance(extends, str) else extends
+        for spec in specs if isinstance(specs, list) else []:
             base = _extended_config(config, spec) if isinstance(spec, str) else None
             if base is None:
                 continue
@@ -656,7 +657,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if any(is_shared_change(path) for path in changed) else 1
     elif args.cmd == "has-config":
         changed = _read_lines(args.changed_file_list) + _read_lines(args.deleted_file_list)
-        extended = extended_configs(args.checkout) if args.checkout else set()
+        try:
+            extended = extended_configs(args.checkout) if args.checkout else set()
+        except Exception as e:  # noqa: BLE001 — exit 1 would read as "no config changed"
+            print(f"has-config: cannot follow the tsconfig extends chains: {e}", file=sys.stderr)
+            return 2
         return (
             0
             if any(is_project_config_change(p) or posix_path(p) in extended for p in changed)
