@@ -360,10 +360,11 @@ bench-revision-dry:
 # that stage's interrupted run in its folder. Needs LOOM_ENV_FILE (the server's env file),
 # LOOM_API_KEY (the measurement token) and ANTHROPIC_API_KEY; docs/benchmarks/running.md has the
 # runbook. MAX_SPEND_USD is one cap for the STAGE run (both BEAM runs); without it each run's cap
-# is its own plan's high estimate. On a resume it may only lower the cap the run started with.
-# MODEL and ORG go into the plans (DRY=1); a STAGE run takes them from its plan and checks them
-# only when set. A finished stage runs again after its folder is moved aside (mv OUT/lme OUT/lme.1);
-# BEAM's two folders move together. Once the 500K run has a record, only RESUME=1 starts the 100K run.
+# is its own plan's high estimate (BEAM 100K: plus the 500K spend). On a resume it may only lower
+# the cap the run started with. MODEL and ORG go into the plans (DRY=1); a STAGE run takes them
+# from its plan and checks them only when set. A finished stage runs again after its folder is
+# moved aside (mv OUT/lme OUT/lme.1); BEAM's two folders move together. The 100K run starts only
+# on a healthy 500K record, and once the 500K run has a record, only with RESUME=1.
 # BEAM reads its chats from OUT/beam-data (<scale>/<n>/chat.json), so a resume finds them again.
 RVE_MODEL = $(or $(MODEL),claude-sonnet-5-5)
 RVE_OUT = $(or $(OUT),/tmp/loom_raw_vs_extracted)
@@ -381,6 +382,11 @@ RVE_BEAM = $(BENCH_PYTHON) bench/beam.py $(RVE_BEAM_DATA) $(RVE_RUN_ARGS)
 RVE_CHECK = $(BENCH_PYTHON) -m bench.raw_sessions stage-check
 RVE_100K = $(RVE_BEAM) --plan $(RVE_OUT)/plan-beam-100k.json $(RVE_CAP) \
 	--spent-before $(RVE_OUT)/beam-500k/record.json --out $(RVE_OUT)/beam-100k
+# A harness exit of 0 is not a healthy record (an isolated arm's failed proof exits 0), so the
+# 500K record is checked before every 100K start.
+RVE_AFTER_500K = $(RVE_CHECK) $(RVE_OUT)/beam-500k/record.json || { s=$$?; \
+	echo "stage beam: the 500K run did not end healthy, so 100K does not start; see the stage-check lines above; to run the 500K run again, move beam-500k aside and run STAGE=beam (\"Running a stage again\" in docs/benchmarks/running.md)"; \
+	exit $$s; }; $(RVE_100K)
 bench-raw-vs-extracted:
 	@mkdir -p $(RVE_OUT); \
 	if [ -n "$(DRY)" ]; then \
@@ -402,20 +408,19 @@ bench-raw-vs-extracted:
 	         if [ -f $(RVE_OUT)/beam-500k/record.json ] && [ ! -f $(RVE_OUT)/beam-100k/record.json ]; then \
 	           echo "stage beam: the 500K run finished ($(RVE_OUT)/beam-500k/record.json) and the 100K run did not; start or continue it with make bench-raw-vs-extracted STAGE=beam RESUME=1 OUT=$(RVE_OUT) LOOM_BASE_URL=$(RVE_URL)$(if $(MAX_SPEND_USD), MAX_SPEND_USD=$(MAX_SPEND_USD)); to run both BEAM runs again instead, see \"Running a stage again\" in docs/benchmarks/running.md"; \
 	           exit 2; fi; \
-	         $(RVE_BEAM) --plan $(RVE_OUT)/plan-beam-500k.json $(RVE_CAP) --out $(RVE_OUT)/beam-500k && \
-	         $(RVE_100K) ;; \
+	         $(RVE_BEAM) --plan $(RVE_OUT)/plan-beam-500k.json $(RVE_CAP) --out $(RVE_OUT)/beam-500k || exit $$?; \
+	         $(RVE_AFTER_500K) ;; \
 	  pilot:resume) $(RVE_LME) --resume $(RVE_OUT)/pilot $(RVE_CAP) ;; \
 	  lme:resume)   $(RVE_LME) --resume $(RVE_OUT)/lme $(RVE_CAP) ;; \
 	  beam:resume) \
 	    if [ ! -f $(RVE_OUT)/beam-500k/record.json ]; then \
-	      $(RVE_BEAM) --resume $(RVE_OUT)/beam-500k $(RVE_CAP) && $(RVE_100K); \
+	      $(RVE_BEAM) --resume $(RVE_OUT)/beam-500k $(RVE_CAP) || exit $$?; $(RVE_AFTER_500K); \
 	    elif [ -f $(RVE_OUT)/beam-100k/record.json ]; then \
 	      echo "stage beam: both BEAM runs wrote their records; nothing to resume; to run both again, see \"Running a stage again\" in docs/benchmarks/running.md"; exit 2; \
 	    elif [ -f $(RVE_OUT)/beam-100k/run.json ]; then \
 	      $(RVE_BEAM) --resume $(RVE_OUT)/beam-100k $(RVE_CAP); \
 	    else \
-	      $(RVE_CHECK) $(RVE_OUT)/beam-500k/record.json || { s=$$?; echo "stage beam: the 500K run did not end healthy, so 100K does not start; see the stage-check lines above; to run the 500K run again, move beam-500k aside and run STAGE=beam (\"Running a stage again\" in docs/benchmarks/running.md)"; exit $$s; }; \
-	      $(RVE_100K); fi ;; \
+	      $(RVE_AFTER_500K); fi ;; \
 	  *) echo "set STAGE=pilot|lme|beam (add RESUME=1 to continue an interrupted one), or DRY=1"; exit 2 ;; \
 	esac
 

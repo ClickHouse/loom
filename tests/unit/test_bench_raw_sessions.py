@@ -282,11 +282,32 @@ def test_paid_run_in_make_layout_prints_make_resume(
     run_json = json.loads((tmp_path / "lme" / "run.json").read_text())
     assert run_json["resume_command"] == command
     record = json.loads((tmp_path / "lme" / "record.json").read_text())
-    assert record["spent_before"] == []
+    assert record["spent_before"] == [] and record["base_url"] == BASE
+    # The next stage's command writes out OUT and LOOM_BASE_URL, as the resume command does.
     assert (
-        "next: the BEAM stage (make bench-raw-vs-extracted STAGE=beam), then PYTHONPATH=$PWD "
-        f".venv/bin/python -m bench.raw_sessions decide {tmp_path / 'lme' / 'record.json'} "
+        f"next: the BEAM stage (make bench-raw-vs-extracted STAGE=beam OUT={tmp_path} "
+        f"LOOM_BASE_URL={BASE}), then PYTHONPATH=$PWD .venv/bin/python -m bench.raw_sessions "
+        f"decide {tmp_path / 'lme' / 'record.json'} "
     ) in printed
+    # A BEAM 500K resume starts the 100K run too, so its make form carries the stage cap.
+    beam = dataclasses.replace(FakeAdapter(FakeWorld()), harness="beam", command_args="")
+    big = {"stage": "beam", "scale": "500K"}
+    beam_resume = f"make bench-raw-vs-extracted STAGE=beam RESUME=1 OUT={tmp_path} "
+    beam_resume += f"LOOM_BASE_URL={BASE}"
+    capped = spend_cap(2900.0, 3200.0, [])
+    assert raw_sessions.resume_command(beam, big, BASE, tmp_path / "beam-500k", capped) == (
+        f"{beam_resume} MAX_SPEND_USD=3200"
+    )
+    planned = spend_cap(2900.0, None, [])
+    assert raw_sessions.resume_command(beam, big, BASE, tmp_path / "beam-500k", planned) == (
+        beam_resume
+    )
+    # The 100K run's cap is in its run.json; its resume starts nothing after it.
+    small = {"stage": "beam", "scale": "100K"}
+    seeded = spend_cap(400.0, 3200.0, [("500k/record.json", 2900.0)])
+    assert raw_sessions.resume_command(beam, small, BASE, tmp_path / "beam-100k", seeded) == (
+        beam_resume
+    )
 
 
 def test_ingest_indexes_msg_id_and_orders_ts(
@@ -1516,6 +1537,21 @@ def test_blind_export_and_score(tmp_path: Path, capsys: pytest.CaptureFixture[st
         "blind-score: unreadable input (ValueError: pair p009 is not in blind_pairs.csv and "
         "blind_key.json)"
     )
+    # Both marked wrong, in the other spellings: they agree with the judge on extracted only.
+    grades.write_text("pair_id,answer_1_correct,answer_2_correct\np001, N ,0\n")
+    assert raw_sessions.main(["blind-score", str(pairs), str(key_path), str(grades)]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "blind-score: extracted: the person and the judge agree on 1 of 1 answers (100%)",
+        "blind-score: raw_sessions: the person and the judge agree on 0 of 1 answers (0%)",
+    ]
+    # Any other cell, a blank one included, is no grade: refused, never read as "no".
+    for cell in ("correct", ""):
+        grades.write_text(f"pair_id,answer_1_correct,answer_2_correct\np001,{cell},yes\n")
+        assert raw_sessions.main(["blind-score", str(pairs), str(key_path), str(grades)]) == 2
+        assert capsys.readouterr().out.strip() == (
+            f"blind-score: unreadable input (ValueError: pair p001: answer_1_correct {cell!r}; "
+            "write yes/no or 1/0)"
+        )
 
 
 # ------------------------------------------------------------------ stage check and heartbeat
@@ -1699,6 +1735,7 @@ def _beam_record(
         "items": chats,
         "questions": questions,
         "gate": {"kind": "score", "margin_pp": margin, "repeats": 1},
+        "decision_rules_sha256": raw_sessions.decision_rules_sha256(),
     }
     folder.mkdir(parents=True)
     raw_sessions.append_jsonl(folder / "rows.jsonl", rows)
@@ -1788,6 +1825,12 @@ def test_decide_raw_clearly_worse_names_routing_candidates(tmp_path: Path) -> No
         "candidates (raw − extracted lb > 0): single-session-assistant (lb +100.0 pp)",
     ]
     assert "  evidence by kind" not in "\n".join(lines)  # that line follows row 1 only
+    # The record away from its folder: its rows are missing, its gate was not withheld.
+    moved = raw_sessions.StageRecord(tmp_path / "copy" / "record.json", data)
+    assert raw_sessions.decide(raw_sessions.Evidence(moved))[1].endswith(
+        f"per-type routing candidates: not read (no rows.jsonl beside {moved.path}; pass the "
+        "record in the folder its run wrote)"
+    )
 
 
 def test_decide_scale_gap_reads_both_beam_records(
@@ -1856,7 +1899,8 @@ def test_decide_refuses_record_of_wrong_slot(
         f"decide: {lme} is a LongMemEval-S lme record; --beam-500k takes the BEAM 500K run's record"
     )
     plain = tmp_path / "plain.json"
-    plain.write_text(json.dumps({"profile": "plugin", "with_tools": [], "scored": []}))
+    run = {"toolset": "coding", "profile": "plugin", "with_tools": [], "scored": []}
+    plain.write_text(json.dumps(run))
     assert raw_sessions.main(["decide", str(lme), "--op-planning-listed", str(plain)]) == 2
     assert capsys.readouterr().out.strip() == (
         "decide: --op-planning and --op-planning-listed go together"
@@ -1868,8 +1912,24 @@ def test_decide_refuses_record_of_wrong_slot(
         == 2
     )
     assert capsys.readouterr().out.strip() == (
-        f"decide: {plain} is not a result of op_planning.py plan --profile plugin --with-tool "
-        "conversation.search; --op-planning-listed takes that run's --out file"
+        f"decide: {plain} is not a result of op_planning.py plan --toolset coding --profile "
+        "plugin --with-tool conversation.search; --op-planning-listed takes that run's --out file"
+    )
+    # Another toolset is not the run "Listing wins" reads.
+    listed = tmp_path / "listed.json"
+    listed.write_text(json.dumps({**run, "with_tools": ["conversation.search"]}))
+    plain.write_text(json.dumps({**run, "toolset": "all"}))
+    pair = ["--op-planning", str(plain), "--op-planning-listed", str(listed)]
+    assert raw_sessions.main(["decide", str(lme), *pair]) == 2
+    assert capsys.readouterr().out.startswith(f"decide: {plain} is not a result of ")
+    # The two results must be one paired run, apart from the listed tool.
+    plain.write_text(json.dumps({**run, "model": "a", "max_steps": 4, "task_ids": ["t1"]}))
+    listed_run = {**run, "with_tools": ["conversation.search"], "model": "b", "max_steps": 4}
+    listed.write_text(json.dumps({**listed_run, "task_ids": ["t2"]}))
+    assert raw_sessions.main(["decide", str(lme), *pair]) == 2
+    assert capsys.readouterr().out.strip() == (
+        "decide: --op-planning and --op-planning-listed come from different runs (model a vs "
+        "b; task_ids differ)"
     )
     assert raw_sessions.main(["decide", str(lme)]) == 0
     assert "not decidable: Gap widens with scale" in capsys.readouterr().out
@@ -1903,6 +1963,102 @@ def test_decide_listing_reads_op_planning_on_existing_tasks(tmp_path: Path) -> N
     ) in raw_sessions.decide(lost)
 
 
+def test_decide_unresolved_reads_lme_then_beam(tmp_path: Path) -> None:
+    row = f"decision row: Unresolved ({raw_sessions.METHODOLOGY})"
+    # An unresolved LongMemEval-S gate decides the row without BEAM.
+    evidence = _lme_evidence(tmp_path)
+    evidence.lme.analysis["gate"] = _gate(0.5, -4.0, 5.0, "unresolved")
+    lines = raw_sessions.decide(evidence)
+    assert lines[lines.index(row) + 1] == (
+        "  condition: LongMemEval-S [lb −4.0, ub +5.0] vs −3.0 pp: unresolved"
+    )
+    # A resolved one leaves the row to the BEAM 500K gate, which must be given.
+    assert "not decidable: Unresolved (needs --beam-500k <record>)" in raw_sessions.decide(
+        _lme_evidence(tmp_path)
+    )
+    beam = _beam_record(tmp_path / "beam-500k", "500K", [0.01, -0.02, 0.0, 0.01], "unresolved")
+    _, lb, ub = raw_sessions.interval(beam.analysis["gate"])
+    lines = raw_sessions.decide(_lme_evidence(tmp_path, beam_500k=beam))
+    assert lines[lines.index(row) + 1] == (
+        "  condition: LongMemEval-S [lb −1.2, ub +4.4] vs −3.0 pp: pass | BEAM 500K "
+        f"[lb {raw_sessions.pp(lb)}, ub {raw_sessions.pp(ub)}] vs −5.0 pp: unresolved"
+    )
+    beam.analysis["gate"]["verdict"] = "pass"
+    lines = raw_sessions.decide(_lme_evidence(tmp_path, beam_500k=beam))
+    assert any(line.startswith("not matched: Unresolved (LongMemEval-S [lb") for line in lines)
+
+
+def test_decide_after_beam_skipped_names_no_beam_record(tmp_path: Path) -> None:
+    # stage-check skips BEAM on this record, so no row may ask for a BEAM record.
+    evidence = _lme_evidence(tmp_path)
+    evidence.lme.analysis["gate"] = _gate(-9.0, -12.0, -6.0, "fail")
+    lines = raw_sessions.decide(evidence)
+    assert (
+        "not matched: Unresolved (LongMemEval-S [lb −12.0, ub −6.0] vs −3.0 pp: fail; BEAM skipped)"
+    ) in lines
+    assert "not matched: Gap widens with scale (BEAM skipped)" in lines
+    assert not any("--beam" in line for line in lines)
+    # Both clearly best: BEAM ran, so its record is needed.
+    evidence.lme.analysis["both_clearly_best"] = True
+    assert "not decidable: Unresolved (needs --beam-500k <record>)" in raw_sessions.decide(evidence)
+
+
+def test_decide_surface_loses_value(tmp_path: Path) -> None:
+    evidence = _lme_evidence(tmp_path)
+    evidence.lme.analysis["shipped_minus_both"] = _gate(-9.0, -12.0, -6.0, "fail")
+    lines = raw_sessions.decide(evidence)
+    at = lines.index(f"decision row: Surface loses the value ({raw_sessions.METHODOLOGY})")
+    assert lines[at + 1] == "  condition: shipped − both ub −6.0 < −5.0 pp"
+    assert "surface measured" not in lines[at + 3]  # this row moves no default
+    # An upper bound at the margin is not below it.
+    evidence.lme.analysis["shipped_minus_both"] = _gate(-8.0, -11.0, -5.0, "fail")
+    assert (
+        "not matched: Surface loses the value (shipped − both ub −5.0 ≥ −5.0 pp)"
+        in raw_sessions.decide(evidence)
+    )
+
+
+def test_decide_raw_slower_on_tail(tmp_path: Path) -> None:
+    beam = _beam_record(tmp_path / "beam-500k", "500K", [0.01, -0.02, 0.0, 0.01], "pass")
+    evidence = _lme_evidence(tmp_path, beam_500k=beam)
+    name = "Raw is as good but dearer or slower"
+    row = f"decision row: {name} ({raw_sessions.METHODOLOGY})"
+    raw = evidence.lme.analysis["arms"]["raw_sessions"]
+    # Raw is cheaper here (test_decide_prints_matching_rows); a p95 above 2× is slower.
+    raw["p95s"] = 30.0
+    lines = raw_sessions.decide(evidence)
+    condition = lines[lines.index(row) + 1]
+    assert "| raw cheaper at Q ≤ 10 (" in condition
+    assert condition.endswith("| p95 30.0 s vs 14.2 s (more than 2× extracted)")
+    # Exactly 2× is not slower, so a cheaper raw arm does not match.
+    raw["p95s"] = 28.4
+    lines = raw_sessions.decide(evidence)
+    assert any(
+        line.startswith(f"not matched: {name} (raw cheaper at Q ≤ 10 (")
+        and line.endswith("| p95 28.4 s vs 14.2 s (not more than 2× extracted))")
+        for line in lines
+    )
+    raw["p95s"] = None
+    assert (
+        f"not decidable: {name} (the LongMemEval-S record has no p95 question time)"
+        in raw_sessions.decide(evidence)
+    )
+
+
+def test_decide_refuses_record_planned_under_other_rows(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = _lme_evidence(tmp_path).lme.data
+    data["plan"].update(decision_rules_sha256="a" * 64, git_commit="c0ffee" + "0" * 34)
+    lme = _stage_record(tmp_path / "lme" / "record.json", data)
+    assert raw_sessions.main(["decide", str(lme)]) == 2
+    current = raw_sessions.decision_rules_sha256()
+    assert capsys.readouterr().out.strip() == (
+        f"decide: {lme} was planned under other decision rows (sha256 aaaaaaaaaaaa, this "
+        f"checkout {current[:12]}); decide at the commit its plan names (c0ffee000000)"
+    )
+
+
 def _methodology_tables() -> list[list[list[str]]]:
     """The tables under methodology.md's decision rows heading, each as its body rows."""
     text = (raw_sessions.REPO_ROOT / "docs" / "benchmarks" / "methodology.md").read_text()
@@ -1924,16 +2080,29 @@ def test_decision_rows_match_methodology() -> None:
 
     qa, corrections = _methodology_tables()
     assert qa == [[r.name, r.condition, r.changes] for r in raw_sessions.DECISION_RULES]
+    # The thresholds the conditions compare against are the ones the rows state.
+    rules = {r.name: r.condition for r in raw_sessions.DECISION_RULES}
+    margin = f"{raw_sessions.SHIPPED_MARGIN_PP:.0f} pp".replace("-", "−")
+    assert rules["Raw is as good and cheaper"].endswith(f"at or above {margin}")
+    assert rules["Surface loses the value"].endswith(f"below {margin}")
+    assert f"every Q ≤ {raw_sessions.CHEAPER_UP_TO_Q}," in rules["Raw is as good and cheaper"]
+    assert raw_sessions.SLOWER_P95 == 2.0
+    assert "more than twice extracted's" in rules["Raw is as good but dearer or slower"]
     assert [(name, changes) for name, _, changes in corrections] == [
         (name, changes) for name, (changes, _) in corrections_report.DECISION_ROWS.items()
     ]
     assert corrections_report.METHODOLOGY == raw_sessions.METHODOLOGY
 
 
-def test_plan_pins_decision_rules(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_plan_pins_decision_rules(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     plan_path = _plan(tmp_path, FakeAdapter(FakeWorld()), [make_item("q1"), make_item("q2")])
     plan = json.loads(plan_path.read_text())
     assert plan["decision_rules_sha256"] == raw_sessions.decision_rules_sha256()
+    # The hash covers the thresholds the conditions compare against, not only the text.
+    monkeypatch.setattr(raw_sessions, "SHIPPED_MARGIN_PP", -6.0)
+    assert plan["decision_rules_sha256"] != raw_sessions.decision_rules_sha256()
 
 
 def test_heartbeat_reports_ingest_progress() -> None:
@@ -2356,6 +2525,7 @@ def _golden_record(stage: str) -> dict[str, Any]:
             "model": MODEL,
             "org": "dev",
             "full_context": not pilot,
+            "decision_rules_sha256": raw_sessions.decision_rules_sha256(),
         },
         "analysis": {
             "arms": {a: stats[a] for a in arms},
@@ -2443,6 +2613,7 @@ def _golden_record(stage: str) -> dict[str, Any]:
         },
         "cache_check": 1.0,
         "out": f"/tmp/loom_raw_vs_extracted/{stage}",
+        "base_url": "http://localhost:7777",
         "spent_before": [],
         "transcripts": 10,
     }

@@ -493,7 +493,10 @@ same cap.
 changes and the evidence it read, then the rows it could not decide (a record that lacks
 an input) and the rows that did not match. A row that moves a default also names the
 surface measured. A gate condition reads the verdict in its record, so a few-cluster
-verdict the sign-flip test did not confirm is unresolved here too.
+verdict the sign-flip test did not confirm is unresolved here too. Each plan pins a hash of
+these rows and the thresholds their conditions compare against; a paid run refuses a plan
+written under other rows, and `decide` a record planned under them, so the rows cannot
+change once the results are known.
 
 | Row                                 | Condition                                                                                                                                                                                         | What changes in Loom                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

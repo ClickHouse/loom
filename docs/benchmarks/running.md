@@ -1078,9 +1078,10 @@ PYTHONPATH=$PWD .venv/bin/python bench/beam.py --data-dir /tmp/loom_raw_vs_extra
    the pilot record reads healthy, with one line per failed condition.
 4. `make bench-raw-vs-extracted STAGE=beam` runs BEAM 500K, then BEAM 100K. It
    refuses unless the `lme` record is healthy, and exits 0 with `BEAM skipped` when the
-   `lme` results already decide. Once the 500K run has a record, the 100K run starts or
-   continues only with `STAGE=beam RESUME=1`; a plain `STAGE=beam` then runs nothing and
-   prints that command.
+   `lme` results already decide. The 100K run starts only when the 500K record reads
+   healthy (a 500K run that exits 0 can still fail an arm's proof). Once the 500K run has a
+   record, the 100K run starts or continues only with `STAGE=beam RESUME=1`; a plain
+   `STAGE=beam` then runs nothing and prints that command.
 5. Print the matched decision rows ("Gap widens with scale" needs both BEAM records). When
    BEAM was skipped, pass the `lme` record alone:
 
@@ -1100,8 +1101,8 @@ PYTHONPATH=$PWD .venv/bin/python bench/beam.py --data-dir /tmp/loom_raw_vs_extra
 from its plan, and set again they must match it.
 
 **The cap.** Without `MAX_SPEND_USD`, each run's cap is its own plan's high estimate,
-which the dry run prints: both BEAM runs keep their own, and the 100K run prints the 500K
-spend beside it. `MAX_SPEND_USD=<dollars>` sets one cap for the `STAGE` run, never with
+which the dry run prints; the BEAM 100K run's cap is its plan's high estimate plus what the
+500K run spent. `MAX_SPEND_USD=<dollars>` sets one cap for the `STAGE` run, never with
 `DRY=1`. In the `beam` stage it covers both runs, so leave room for the 100K plan's high
 estimate. A cap that cuts the `full_context` reference short withholds only that
 descriptive row: the stage exits 0 and the next stage may start.
@@ -1112,7 +1113,9 @@ the model and the org come from the stage's plan. The stage's first lines print 
 command, and `<OUT>/<stage folder>/run.json` keeps it.
 
 - The cap of a run that started comes from its `run.json`. `MAX_SPEND_USD` on a resume
-  may lower it, never raise it.
+  may lower it, never raise it. The BEAM 500K resume command of a stage started with
+  `MAX_SPEND_USD` carries that cap, so the 100K run the resume starts counts against it
+  too.
 - The spend so far comes from the folder's `spend.jsonl`. Work the interruption cut short
   (the items in flight, an unfinished judge calibration, `full_context` rows) was paid for
   but left no figure, so the resume counts it at its reserved high figure and runs it
@@ -1202,21 +1205,23 @@ prints its name first on every line it writes (`stage-check: …`, `withheld: �
 | ----------------------------------------------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
 | `longmemeval.py` / `beam.py --answerer agent`               | Ran, with any verdict; a capped `full_context` included | Refused before any item write: preflight, the plan or a missing plan file, flags, an `--out` that holds a run, a resume check | Withheld: the cap stopped it at the calibration or before every gate item ran, the gate was withheld, or the observed-model guard fired | —                                          |
 | `python -m bench.raw_sessions stage-check`                  | Healthy                                                 | A missing or unreadable record (the line names the stage to run or finish)                                                    | Not healthy (the lines say why)                                                                                                         | Healthy, BEAM skipped (`lme` records only) |
-| `python -m bench.raw_sessions decide`                       | Printed                                                 | An unreadable record, or a record in the wrong slot                                                                           | —                                                                                                                                       | —                                          |
+| `python -m bench.raw_sessions decide`                       | Printed                                                 | An unreadable record, a record in the wrong slot or under other decision rows, mismatched op-planning runs                    | —                                                                                                                                       | —                                          |
 | `python -m bench.raw_sessions blind-score`                  | Printed                                                 | Unreadable input                                                                                                              | —                                                                                                                                       | —                                          |
 | `python -m bench.models_used --check-model` / `--pin-model` | No violation / printed                                  | Violations printed / an unknown model                                                                                         | —                                                                                                                                       | —                                          |
 
 The harness exits 1 on its own error. `make bench-raw-vs-extracted` exits 0 when the
 stage ran or BEAM was skipped, and with make's own 2 on any refusal or failure; its last
-line, `make: *** [bench-raw-vs-extracted] Error <n>`, carries the stage's code. That code is
+line, which ends `Error <n>`, carries the stage's code. That code is
 2 for bad variables (no `STAGE`, or `MAX_SPEND_USD` or `RESUME` with `DRY=1`), `RESUME=1`
 with nothing to resume, a plain `STAGE=beam` after a finished 500K run, or a 2 from the
 harness or `stage-check`, and 3 for their 3.
 
-**Blind grading.** Each run writes `blind_pairs.csv`, pairs of answers without their arms,
-and `blind_key.json` beside it. A person grades the pairs in a CSV with the columns
-`pair_id`, `answer_1_correct` and `answer_2_correct`, and `blind-score` prints how often
-they agree with the judge, per arm:
+**Blind grading.** Each LongMemEval-S run (pilot and `lme`) writes `blind_pairs.csv`,
+pairs of answers without their arms, and `blind_key.json` beside it; BEAM's rubric scores
+are not exported for blind grading. A person grades the pairs in a CSV with the columns
+`pair_id`, `answer_1_correct` and `answer_2_correct`, each `yes` or `no` (or `1` or `0`;
+any other cell, a blank one included, is refused), and `blind-score` prints how often they
+agree with the judge, per arm:
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python -m bench.raw_sessions blind-score \

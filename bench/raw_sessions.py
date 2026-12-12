@@ -744,8 +744,8 @@ def check_plan(
             moved = _listing_moves(plan, name, value)
             lines.append(
                 f"plan: {name} at this checkout differs from the plan's{moved}; the prompts, "
-                "tools, loop limits or extraction body changed since the plan was written; write "
-                "the plan again with --dry at this checkout"
+                "tools, loop limits, extraction body or decision rows changed since the plan was "
+                "written; write the plan again with --dry at this checkout"
             )
     return lines
 
@@ -832,12 +832,18 @@ def next_command(adapter: Adapter, base_url: str, plan_path: Path, out: Path) ->
     )
 
 
-def resume_command(adapter: Adapter, plan: Mapping[str, Any], base_url: str, out: Path) -> str:
+def resume_command(
+    adapter: Adapter, plan: Mapping[str, Any], base_url: str, out: Path, cap: SpendCap
+) -> str:
     """The make form when `out` is the make layout's folder for the plan's stage, else the
-    direct form."""
-    if out.name == make_folder(plan):
-        return _make_command(plan, base_url, out.parent, resume=True)
-    return _command(adapter, base_url, f"--resume {shlex.quote(str(out))}")
+    direct form. The make form of a BEAM 500K run started under MAX_SPEND_USD carries that
+    cap: the 100K run the resume starts counts against it too."""
+    if out.name != make_folder(plan):
+        return _command(adapter, base_url, f"--resume {shlex.quote(str(out))}")
+    command = _make_command(plan, base_url, out.parent, resume=True)
+    if out.name == "beam-500k" and cap.source == "max_spend_usd":
+        command += f" MAX_SPEND_USD={str(cap.usd).removesuffix('.0')}"
+    return command
 
 
 def dry_lines(
@@ -3286,15 +3292,23 @@ def _spend_line(record: Mapping[str, Any]) -> str:
 
 def _next_line(record: Mapping[str, Any]) -> str:
     """What comes after this stage: the next stage, then `decide` with every record path
-    this run knows (its own; for BEAM 100K, the --spent-before record, the 500K one)."""
+    this run knows (its own; for BEAM 100K, the --spent-before record, the 500K one). A run
+    in the make layout names the next stage with its OUT and LOOM_BASE_URL."""
     plan = record["plan"]
-    own = shlex.quote(f"{record['out']}/record.json")
+    out = Path(record["out"])
+    own = shlex.quote(f"{out}/record.json")
     lme, beam_500k, beam_100k = "<lme record>", "<BEAM 500K record>", "<BEAM 100K record>"
+
+    def stage(name: str) -> str:
+        if out.name != make_folder(plan):
+            return f"{MAKE_TARGET} STAGE={name}"
+        return _make_command({"stage": name}, record["base_url"], out.parent, resume=False)
+
     if plan["stage"] == "pilot":
-        return f"next: the lme stage ({MAKE_TARGET} STAGE=lme), which reads this record first"
+        return f"next: the lme stage ({stage('lme')}), which reads this record first"
     if plan["stage"] == "lme":
         return (
-            f"next: the BEAM stage ({MAKE_TARGET} STAGE=beam), then {DECIDE_COMMAND} {own} "
+            f"next: the BEAM stage ({stage('beam')}), then {DECIDE_COMMAND} {own} "
             f"--beam-500k {beam_500k} --beam-100k {beam_100k} (without the --beam flags when "
             "BEAM is skipped)"
         )
@@ -3676,7 +3690,19 @@ def _routing_candidates(ev: Evidence) -> tuple[bool, str]:
     return True, f"per-type routing candidates (raw − extracted lb > 0): {found}"
 
 
+def _beam_skipped(ev: Evidence) -> bool:
+    """No BEAM record, and the lme record is one stage-check skips BEAM on: raw clearly
+    worse and both not clearly best."""
+    return (
+        ev.beam_500k is None
+        and _comparison(ev.lme)["verdict"] == "fail"
+        and not ev.lme.analysis["both_clearly_best"]
+    )
+
+
 def _gap_widens(ev: Evidence) -> tuple[bool, str]:
+    if _beam_skipped(ev):
+        return False, "BEAM skipped"
     big = _need(ev.beam_500k, "--beam-500k")
     small = _need(ev.beam_100k, "--beam-100k")
     for record in (big, small):
@@ -3742,6 +3768,8 @@ def _straddles(ev: Evidence) -> tuple[bool, str]:
     g = _comparison(ev.lme)
     if g["verdict"] == "unresolved":
         return True, _verdict_text(ev.lme, g)
+    if _beam_skipped(ev):
+        return False, f"{_verdict_text(ev.lme, g)}; BEAM skipped"
     beam = _need(ev.beam_500k, "--beam-500k")
     b = _comparison(beam)
     texts = f"{_verdict_text(ev.lme, g)} | {_verdict_text(beam, b)}"
@@ -3850,14 +3878,30 @@ DECISION_RULES: tuple[DecisionRule, ...] = (
 
 
 def decision_rules_sha256() -> str:
-    """The rows a plan is decided by: a paid run refuses a plan written under other rows."""
-    return sha256_text(canonical_json([[r.name, r.condition, r.changes] for r in DECISION_RULES]))
+    """The rows a plan is decided by, with the thresholds their conditions compare against:
+    a paid run refuses a plan written under others, and `decide` a record planned under
+    others."""
+    return sha256_text(
+        canonical_json(
+            {
+                "rows": [[r.name, r.condition, r.changes] for r in DECISION_RULES],
+                "cheaper_up_to_q": CHEAPER_UP_TO_Q,
+                "shipped_margin_pp": SHIPPED_MARGIN_PP,
+                "slower_p95": SLOWER_P95,
+                "scale_gap_resamples": SCALE_GAP_RESAMPLES,
+            }
+        )
+    )
 
 
 def gate_deltas(record: StageRecord) -> list[PairedQuestion]:
     """raw_sessions − extracted per question, over the questions the record's gate compared
     and as it compared them: a question enters as its majority label (CORRECT = 1) or as
     its mean score over repeats. Read from the rows and items beside the record."""
+    if not (record.path.parent / "rows.jsonl").exists():
+        raise Undecidable(
+            f"no rows.jsonl beside {record.path}; pass the record in the folder its run wrote"
+        )
     plan = record.data["plan"]
     kind = plan["gate"]["kind"]
     rows = read_jsonl(record.path.parent / "rows.jsonl")
@@ -4016,10 +4060,27 @@ def slot_refusal(record: StageRecord, slot: str) -> str:
     return ""
 
 
+def rules_refusal(record: StageRecord) -> str:
+    """ "" when the record was planned under this checkout's decision rows, else why not:
+    the rows cannot change once the results are known."""
+    plan = record.data["plan"]
+    planned = str(plan.get("decision_rules_sha256") or "none")
+    current = decision_rules_sha256()
+    if planned == current:
+        return ""
+    return (
+        f"decide: {record.path} was planned under other decision rows (sha256 {planned[:12]}, "
+        f"this checkout {current[:12]}); decide at the commit its plan names "
+        f"({str(plan.get('git_commit') or 'none')[:12]})"
+    )
+
+
 def read_op_planning(path: Path, listed: bool) -> tuple[dict[str, Any], str]:
     """An op_planning.py plan result, and "" or the refusal when the file is not the run
-    its flag takes: --profile plugin, with --with-tool conversation.search when `listed`."""
-    run = "op_planning.py plan --profile plugin" + (f" --with-tool {LISTED_OP}" if listed else "")
+    its flag takes: --toolset coding --profile plugin, with --with-tool conversation.search
+    when `listed`."""
+    run = "op_planning.py plan --toolset coding --profile plugin"
+    run += f" --with-tool {LISTED_OP}" if listed else ""
     flag = "--op-planning-listed" if listed else "--op-planning"
     wrong = f"decide: {path} is not a result of {run}; {flag} takes that run's --out file"
     try:
@@ -4029,9 +4090,31 @@ def read_op_planning(path: Path, listed: bool) -> tuple[dict[str, Any], str]:
     if not isinstance(result, dict) or "scored" not in result:
         return {}, wrong
     want = [LISTED_OP] if listed else []
-    if result.get("profile") != "plugin" or list(result.get("with_tools") or []) != want:
+    if (
+        result.get("toolset") != "coding"
+        or result.get("profile") != "plugin"
+        or list(result.get("with_tools") or []) != want
+    ):
         return {}, wrong
     return result, ""
+
+
+def op_planning_mismatch(plain: Mapping[str, Any], listed: Mapping[str, Any]) -> str:
+    """ "" when the two op-planning results differ only in the listed tool, else why not:
+    "Listing wins" compares their tool accuracy as one paired run."""
+    differ = [
+        f"{name} {plain.get(name)} vs {listed.get(name)}"
+        for name in ("model", "max_steps", "first_turn", "code_tools")
+        if plain.get(name) != listed.get(name)
+    ]
+    if plain.get("task_ids") != listed.get("task_ids"):
+        differ.append("task_ids differ")
+    if not differ:
+        return ""
+    return (
+        "decide: --op-planning and --op-planning-listed come from different runs "
+        f"({'; '.join(differ)})"
+    )
 
 
 # ---------------------------------------------------------------- blind export
@@ -4086,10 +4169,14 @@ def blind_export(
     return len(picked)
 
 
+BLIND_GRADES = {"1": True, "yes": True, "y": True, "true": True}
+BLIND_GRADES |= {"0": False, "no": False, "n": False, "false": False}
+
+
 def blind_score(pairs: Path, key: Path, grades: Path) -> list[str]:
     """Per arm, how often the person's grade (`answer_<n>_correct`, yes/no or 1/0) agrees
     with the judge's label of the same answer. Raises ValueError on a grade for a pair
-    the export does not hold."""
+    the export does not hold, or on any other grade (a blank cell is no grade)."""
     with pairs.open(newline="", encoding="utf-8") as f:
         exported = {row["pair_id"] for row in csv.DictReader(f)}
     arms_of_pair = json.loads(key.read_text())
@@ -4102,7 +4189,12 @@ def blind_score(pairs: Path, key: Path, grades: Path) -> list[str]:
                 raise ValueError(f"pair {pair} is not in {pairs.name} and {key.name}")
             k = arms_of_pair[pair]
             for n in ("1", "2"):
-                person = row[f"answer_{n}_correct"].strip().lower() in ("1", "yes", "true", "y")
+                cell = row[f"answer_{n}_correct"]
+                person = BLIND_GRADES.get(cell.strip().lower())
+                if person is None:
+                    raise ValueError(
+                        f"pair {pair}: answer_{n}_correct {cell!r}; write yes/no or 1/0"
+                    )
                 arm = k[f"answer_{n}"]
                 graded[arm] += 1
                 agree[arm] += person == (k[f"judge_{n}"] == "CORRECT")
@@ -4639,7 +4731,7 @@ async def _run_paid(
     if lines:
         return _refuse(lines)
     out, plan = run.out, run.plan
-    command = resume_command(run.adapter, plan, run.base_url, out)
+    command = resume_command(run.adapter, plan, run.base_url, out, run.cap)
     resuming = opened.run_json is not None
     run_json = opened.run_json or _start_folder(run, opened.plan_bytes, seeded, commit, command)
     journal_path = out / "spend.jsonl"
@@ -4884,6 +4976,7 @@ def _finish(
         "plan_sha256": hashlib.sha256((out / "plan.json").read_bytes()).hexdigest(),
         "plan": plan,
         "out": str(out),
+        "base_url": run.base_url,
         "models_used": _snapshot_or_empty(),
         "server_health": run.server_health,
         "retention_days": run.retention_days,
@@ -5036,7 +5129,7 @@ def decide_command(args: argparse.Namespace) -> int:
         except (OSError, ValueError) as e:
             lines.append(f"decide: {path} is not a stage record ({_error_text(e)})")
             continue
-        refusal = slot_refusal(record, slot)
+        refusal = slot_refusal(record, slot) or rules_refusal(record)
         if refusal:
             lines.append(refusal)
         records[slot] = record
@@ -5046,7 +5139,8 @@ def decide_command(args: argparse.Namespace) -> int:
     elif args.op_planning:
         plain, refusal = read_op_planning(Path(args.op_planning), listed=False)
         listed, listed_refusal = read_op_planning(Path(args.op_planning_listed), listed=True)
-        lines += [line for line in (refusal, listed_refusal) if line]
+        mismatch = "" if refusal or listed_refusal else op_planning_mismatch(plain, listed)
+        lines += [line for line in (refusal, listed_refusal, mismatch) if line]
         op_planning = (plain, listed)
     if lines:
         for line in lines:
@@ -5100,7 +5194,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     blind.add_argument("pairs", help="blind_pairs.csv")
     blind.add_argument("key", help="blind_key.json")
-    blind.add_argument("grades", help="CSV: pair_id, answer_1_correct, answer_2_correct")
+    blind.add_argument(
+        "grades", help="CSV: pair_id, answer_1_correct, answer_2_correct (yes/no or 1/0)"
+    )
     args = parser.parse_args(argv)
     if args.command == "stage-check":
         return stage_check_command(Path(args.record))
