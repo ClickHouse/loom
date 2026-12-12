@@ -111,6 +111,35 @@ func TestDecodeKnowledgeReportsAtTheLargestTargetVersion(t *testing.T) {
 	}
 }
 
+func TestKnowledgeReportSearchHitAtTheLargestVersion(t *testing.T) {
+	// A hit's version covers a memory version's range, a ClickHouse UInt64.
+	var got wire.KnowledgeReportsGetOutput
+	body := `{"found":true,"report":{"search":{"request_id":"r1","op":"memory.search",` +
+		`"hits":[{"kind":"memory","key":"k","version":18446744073709551615}]}}}`
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		t.Fatal(err)
+	}
+	report, ok := got.Report.Get()
+	if !ok {
+		t.Fatal("get lost its report")
+	}
+	search, ok := report.Search.Get()
+	if !ok || search.Hits == nil || len(*search.Hits) != 1 {
+		t.Fatal("get lost the search's hit")
+	}
+	if v := (*search.Hits)[0].Version; v == nil || *v != math.MaxUint64 {
+		t.Fatal("get lost the largest hit version")
+	}
+	top := uint64(math.MaxUint64)
+	sent, err := json.Marshal(wire.KnowledgeReportSearchHit{Kind: "memory", Key: "k", Version: &top})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"kind":"memory","key":"k","version":18446744073709551615}`; string(sent) != want {
+		t.Fatalf("hit = %s, want %s", sent, want)
+	}
+}
+
 func TestDecodeProjectedMemoryGetDistinguishesNullAndOmitted(t *testing.T) {
 	var out wire.MemoryGetOutput
 	if err := json.Unmarshal([]byte(`{"found":true,"expires_at":null}`), &out); err != nil {

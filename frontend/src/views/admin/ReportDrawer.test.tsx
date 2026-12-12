@@ -406,6 +406,27 @@ describe("one problem report", () => {
     expect(under(await open(DOCUMENT), "Reported revision")).toHaveTextContent("Revision 3");
   });
 
+  // Fails when the search a report names is not drawn under the reporter's words, or when a
+  // report that names none shows the block.
+  it("shows the search a report names under its words", async () => {
+    const heading = "What the search answered, as the caller reported it";
+    const named = { kind: "missing", target_kind: "", target_key: "", target_agent: "" } as const;
+    const dialog = await open({
+      ...named,
+      search: { request_id: "req-7", op: "memory.search", abstain_code: "no_match", hits: [] },
+    });
+    const block = within(dialog).getByRole("heading", { name: heading });
+    const problem = within(dialog).getByRole("heading", { name: "Problem" });
+    expect(problem.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(dialog).getByText("req-7")).toBeVisible();
+    expect(under(dialog, "Abstain code")).toHaveTextContent("no_match");
+    cleanup();
+    for (const search of [null, undefined]) {
+      expect(within(await open({ ...named, search })).queryByRole("heading", { name: heading })).toBeNull();
+      cleanup();
+    }
+  });
+
   // Fails when a related report does not open in place, or opening it adds a history entry.
   it("opens a related report in the same dialog", async () => {
     vi.mocked(getReport).mockImplementation(async (_id, reportId) => ({

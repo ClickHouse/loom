@@ -1667,7 +1667,9 @@ admin, and for anyone else the reports they filed (under the heading **Reports y
 filed** where the dashboard knows the caller is below admin). It opens on the reports that are open, taken or waiting for evidence, and
 filters by state and by kind; an admin also filters to the reports assigned to them. A
 row opens the report in a dialog: the item and the revision it is about,
-whether that item changed or went away since, the reporter's words, the evidence, the
+whether that item changed or went away since, the reporter's words, the
+[search that found nothing usable](../architecture/knowledge-reports.md#the-search-a-report-names)
+as its caller reported it when the report names one, the evidence, the
 related reports and what a maintainer decided. `/admin/review_queue?tab=reports&report=<id>`
 opens one report, and `/admin/review_queue?tab=reports&key=<target key>`, the key
 percent-encoded, lists the reports about one memory or document. A report that does not

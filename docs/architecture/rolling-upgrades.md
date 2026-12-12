@@ -2164,6 +2164,24 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `UNKNOWN_ARGUMENT` for the three names; the mixed-version gate does not check this
      rule.
 
+     The same holds for **the search a report with no target names** (`search` on
+     `knowledge.reports.submit` and `knowledge.reports.get`; migration
+     `192_knowledge_report_search.sql` adds the `search` column): an N-1 write of a
+     report that holds a search (a take, a link, added evidence) would store the next
+     version without it. So while any live replica, in every deployment sharing the
+     database, has a schema version below 192, or no heartbeat has been read, N answers
+     a submit that sends `search` with 503 and `retry_after_s` 30, before it reads the
+     read record; a submit with no `search` and a repeat of a filed report are not held
+     ([knowledge reports](knowledge-reports.md#rolling-upgrades)). N-1 has no field for
+     the search: it files the report without it and names `search` in `ignored_args`,
+     and a repeat that reaches N returns that report with no search, since a search is
+     stored only with the first filing. After a rollback N-1's `knowledge.reports.get`
+     serves a report without its search, and an N-1 write of that report stores the
+     version without the column, so the search is gone once N serves again.
+     `test_an_older_replica_blocks_a_search_reference` in
+     `tests/unit/test_knowledge_reports.py` checks the gate and that N-1 answers no
+     `UNKNOWN_ARGUMENT` for the name; the mixed-version gate does not check this rule.
+
 122. **Corrections** (`loom.corrections`, migration `150_corrections.sql`): N-1 has no
      op, no reader and no erasure step for the table. So while any live replica, in every
      deployment sharing the database, has a schema version below 150, or no heartbeat has
