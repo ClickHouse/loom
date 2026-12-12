@@ -44,6 +44,7 @@ from server.memory.store import ReindexPosition, categories
 from server.memory.store.lifecycle import reject_by_identity
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.rows import identity_key
+from server.memory.store.usage import USAGE_WINDOW, usage_window_params
 from server.observability.run_context import current_ledger_run, ledger_run_for
 
 log = logging.getLogger(__name__)
@@ -150,11 +151,17 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
                 ],
                 settings={"async_insert": 0, "wait_for_async_insert": 1},
             )
+            # The rejections inside the usage window; nothing compensates one.
             cnt = await ch.query_one(
                 "SELECT sum(event_count) AS n FROM loom.memory_usage_events "
                 "WHERE org = {org:String} AND namespace = {ns:String} "
-                "AND memory_id = {mid:String} AND event_type = 'rejection'",
-                params={"org": input.org, "ns": input.namespace, "mid": memory_id},
+                f"AND memory_id = {{mid:String}} AND event_type = 'rejection' AND {USAGE_WINDOW}",
+                params={
+                    "org": input.org,
+                    "ns": input.namespace,
+                    "mid": memory_id,
+                    **usage_window_params(),
+                },
             )
             # A locked memory, or a definition's namespace-wide row, is not quarantined; the
             # reject skips every copy that is either.

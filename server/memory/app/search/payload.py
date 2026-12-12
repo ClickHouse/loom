@@ -25,6 +25,7 @@ from server.memory.domain.memory_kinds import served_by_its_head
 from server.memory.domain.search_types import is_shared_row
 from server.memory.domain.sensitivity import reads_high, value_reads_high
 from server.memory.domain.trust import live_sha256, row_content_sha256
+from server.memory.store.usage import LABEL_KEPT, USAGE_WINDOW, usage_window_params
 from server.observability import degradations
 
 log = logging.getLogger(__package__)
@@ -84,19 +85,28 @@ def _usage_rows_sql(input: Any) -> tuple[str, dict[str, Any]]:
 
 
 # The usage ledger's sums for those ids: a primary-key read on
-# (org, namespace, memory_id); `recall` (the bulk of the table) is not summed.
-_USAGE_COUNTS_SQL = """
-    SELECT namespace, toString(memory_id) AS mid,
-           sumIf(event_count, event_type = 'used') AS used_count,
-           sumIf(event_count, event_type = 'used_cited') AS used_cited_count,
-           sumIf(event_count, event_type = 'harm') AS harm_count,
-           sumIf(event_count, event_type = 'evidence') AS evidence_count,
-           sumIf(event_count, event_type = 'acted') AS acted_count
-    FROM loom.memory_usage_events
-    WHERE org = {org:String} AND namespace IN {nss:Array(String)}
-      AND memory_id IN {ids:Array(UUID)}
-      AND event_type IN ('used', 'used_cited', 'harm', 'evidence', 'acted')
-    GROUP BY namespace, memory_id
+# (org, namespace, memory_id); `recall` (the bulk of the table) is not summed. Each
+# credit counts inside the usage window while it holds its label, and at least zero: a
+# retention change can take an over-cancel's put-back and keep its compensations.
+_USAGE_COUNTS_SQL = f"""
+    SELECT namespace, mid,
+           sumIf(credit, event_type = 'used') AS used_count,
+           sumIf(credit, event_type = 'used_cited') AS used_cited_count,
+           sumIf(credit, event_type = 'harm') AS harm_count,
+           sumIf(credit, event_type = 'evidence') AS evidence_count,
+           sumIf(credit, event_type = 'acted') AS acted_count
+    FROM (
+        SELECT namespace, toString(memory_id) AS mid, event_type,
+               greatest(sum(event_count), 0) AS credit
+        FROM loom.memory_usage_events
+        WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
+          AND memory_id IN {{ids:Array(UUID)}}
+          AND event_type IN ('used', 'used_cited', 'harm', 'evidence', 'acted')
+          AND {USAGE_WINDOW}
+        GROUP BY namespace, memory_id, event_type, credited_at
+        HAVING {LABEL_KEPT}
+    )
+    GROUP BY namespace, mid
 """
 
 
@@ -155,7 +165,12 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
         if key_of_mid:
             counts = await ch.query_all(
                 _USAGE_COUNTS_SQL,
-                {"org": input.org, "nss": nss, "ids": [m for _ns, m in key_of_mid]},
+                {
+                    "org": input.org,
+                    "nss": nss,
+                    "ids": [m for _ns, m in key_of_mid],
+                    **usage_window_params(),
+                },
             )
             for c in counts:
                 owner = key_of_mid.get((str(c["namespace"]), str(c["mid"])))

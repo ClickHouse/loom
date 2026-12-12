@@ -2053,7 +2053,7 @@ Storage: document originals, per-table retention and warm-tier moves.
 
 ### Retention
 
-Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by server/storage/retention_overrides.py: a retention_*_days setting deletes a table's rows older than that many days, at the first TTL merge of their partition after they expire. A partition takes one at most every merge_with_ttl_timeout: a day on agent_events and agent_events_private, 4 hours by default elsewhere.
+Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by server/storage/retention_overrides.py: a retention_*_days setting deletes a table's rows older than that many days, at the first TTL merge of their partition after they expire. A partition takes one at most every merge_with_ttl_timeout: a day on agent_events, agent_events_private and memory_usage_events, 4 hours by default elsewhere.
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
@@ -2064,6 +2064,7 @@ Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by server/storage
 | `LOOM_RETENTION_CONVERSATIONS_DAYS` | `int` | `0` |  | Days `loom.conversations` rows are kept; 0 = forever. |
 | `LOOM_RETENTION_CHUNKS_DAYS` | `int` | `0` |  | Days `loom.chunks` rows are kept; 0 = forever. |
 | `LOOM_RETENTION_DOCUMENTS_DAYS` | `int` | `0` |  | Days `loom.documents` rows are kept; 0 = forever. The Postgres authority refuses it. |
+| `LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` | `int` | `0` |  | Days `loom.memory_usage_events` rows are kept, for every namespace (a namespace's retention_days does not reach it); 0 = forever, else at least 31. Its readers count only credits of the last N - 1 days, and only while the credit's label is kept; the usage totals keep their whole history. The table drops whole monthly parts, so a row stays up to about N + 32 days. After N is set or lowered, the retention_recalc worker recalculates every partition's expiry, so rows written before also leave. A change of N can leave out or count again credits between the two windows' starts until the larger N has passed, never below zero. |
 | `LOOM_RETENTION_RECONCILE_ENABLED` | `bool` | `True` |  | The supervisor re-applies table TTLs from settings + namespace rows on this timer as metadata changes (materialize_ttl_after_modify = 0). A manual MATERIALIZE TTL recalculates each part's recorded expiry (materialize_ttl_recalculate_only = 1), and rows past it leave at the next TTL merge. Also runs the retention_recalc, retention_restamp and retention_backfill workers. |
 | `LOOM_RETENTION_RECONCILE_INTERVAL_SECONDS` | `int` | `300` |  | Seconds between TTL re-apply passes, and between the passes of those workers. |
 | `LOOM_NAMESPACE_RETENTION_CACHE_TTL_S` | `int` | `60` | live | Seconds a writer keeps a namespace's and its org's retention for the stamps it writes on each row; a change reaches new rows within this time. |

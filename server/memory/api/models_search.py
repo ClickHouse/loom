@@ -140,7 +140,8 @@ class MemorySearchInput(BaseModel):
     # `used_cited_count` (memory.ask's own credit for citing the key),
     # `harm_count`, `evidence_count`, `acted_count` and `pinned`. Off by
     # default (the keys are absent, not zero); on, three keyed point-reads
-    # over the served fact keys, fail-open.
+    # over the served fact keys, fail-open. With retention_memory_usage_events_days
+    # above 0 the counters count credits of its last N - 1 days.
     include_usage: bool = False
     # A `status='duplicate'` row (set-time dedup at 0.97 cosine
     # named its canonical in `duplicate_of`) is not served; its canonical
@@ -688,7 +689,8 @@ class _MemorySearchHit(BaseModel):
     # Reliance counters, present only under `include_usage=true`; absent from the
     # payload otherwise. A chunk / digest / derived hit reads 0 / false.
     # `reinforcement_count` is the folded rank signal the fact leg reads; the others are
-    # the usage ledger's sums for every live row of the key.
+    # the usage ledger's sums for every live row of the key, each credit at least zero,
+    # over the last N - 1 days of retention_memory_usage_events_days when it is above 0.
     reinforcement_count: int | None = None
     used_count: int | None = None
     used_cited_count: int | None = None

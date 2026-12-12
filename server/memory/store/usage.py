@@ -13,19 +13,44 @@ import asyncio
 import itertools
 import logging
 import math
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from server.core import pg
 from server.core.ch_writes import async_insert_settings, encodable_row
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import UNIX_EPOCH, naive_utc_now, to_naive_utc
 from server.core.repo_base import _CHClient, _default_client
 from server.core.shielded import to_its_end
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
 from server.memory.store import pg_memory
 from server.memory.store.key_slices import key_range_where
+from server.settings import settings
 
 log = logging.getLogger(__name__)
+
+# Every statement that sums credits from loom.memory_usage_events counts only those of
+# the last N - 1 days of retention_memory_usage_events_days, by credited_at, which a
+# label's compensations share with it, so they enter and leave the window together. The
+# day short of the TTL covers clocks up to 12 hours apart: a compensation's ts can trail
+# its credit time, and a merging server's now can lead the reader's.
+USAGE_WINDOW = "credited_at >= {usage_from:DateTime}"
+# A credit time's rows count only while they hold its label, the one positive row written
+# at or before it (`usage_credit.compensating_rows` stamps a put-back after it). A change
+# of the window, or a delete, can leave compensations without their label.
+LABEL_KEPT = "countIf(event_count > 0 AND ts <= credited_at) > 0"
+
+
+def usage_window_params(now: datetime | None = None) -> dict[str, datetime]:
+    """`USAGE_WINDOW`'s bound: the epoch with no retention, else `now` (this process's
+    clock by default) less N - 1 days, rounded up to a whole second."""
+    days = settings.retention_memory_usage_events_days
+    if days <= 0:
+        return {"usage_from": to_naive_utc(UNIX_EPOCH)}
+    start = (now or naive_utc_now()) - timedelta(days=days - 1)
+    if start.microsecond:
+        start = start.replace(microsecond=0) + timedelta(seconds=1)
+    return {"usage_from": start}
+
 
 # Usage event kinds. `used` is an AGENT's label — memory.outcome
 # outcome="used" or run.complete memories_used; `used_cited` is memory.ask's
