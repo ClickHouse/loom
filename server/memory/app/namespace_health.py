@@ -26,6 +26,7 @@ from datetime import datetime
 
 from server.core.datetimes import naive_utc_now
 from server.core.errors import caller_text
+from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 from server.settings import settings
 
@@ -51,8 +52,6 @@ HEALTH_SUMMARY_STEPS: tuple[str, ...] = ("summary_live", "summary_ledger")
 
 # The pack block: one line per finding, hard-capped in characters.
 RENDER_CHARS = 400
-# Process cache size cap: (org, namespace) pairs held.
-CACHE_MAX_ENTRIES = 2048
 _TAIL = "Run `namespace.audit` for samples; `loom-optimize` reworks it with redirects."
 
 
@@ -78,22 +77,14 @@ class NamespaceHealth:
         return self.criticals >= 1 or self.warnings >= 2
 
 
-# (org, namespace) -> (expires at on the monotonic clock, health or None, why it is None or "")
-_cache: dict[tuple[str, str], tuple[float, NamespaceHealth | None, str]] = {}
+# (org, namespace) -> (expires at on `clock`, health or None, why it is None or "")
+_cache: TtlCache[tuple[str, str], tuple[float, NamespaceHealth | None, str]] = TtlCache(
+    lambda: settings.namespace_health_ttl_seconds, name="memory.namespace_health", maxsize=2048
+)
 
 
 def reset_cache() -> None:
     _cache.clear()
-
-
-def _cache_put(
-    key: tuple[str, str], expires_at: float, value: NamespaceHealth | None, failure: str = ""
-) -> None:
-    if key not in _cache and len(_cache) >= CACHE_MAX_ENTRIES:
-        # Drop the entry closest to expiry; a bounded dict, not an LRU.
-        oldest = min(_cache, key=lambda k: _cache[k][0])
-        _cache.pop(oldest, None)
-    _cache[key] = (expires_at, value, failure)
 
 
 async def _compute(org: str, namespace: str, window_seconds: int) -> NamespaceHealth | None:
@@ -152,9 +143,11 @@ async def namespace_health(
         except Exception as exc:  # noqa: BLE001 — advisory; the pack must not fail on it
             log.warning("namespace_health %s/%s failed: %s", org, namespace, exc)
             health, failure = None, caller_text(exc)
-        failure_ttl = min(ttl, settings.memory_namespace_health_failure_ttl_s)
-        _cache_put(key, now + (ttl if health is not None else failure_ttl), health, failure)
-        hit = _cache[key]
+        life = ttl
+        if health is None:
+            life = min(ttl, settings.memory_namespace_health_failure_ttl_s)
+        hit = (now + life, health, failure)
+        _cache.put(key, hit, ttl_s=life)
     if hit[2]:
         # every pack served from the remembered failure says so
         degradations.partial("context.pack", "namespace_health_dropped", hit[2])

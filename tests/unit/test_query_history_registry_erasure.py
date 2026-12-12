@@ -326,7 +326,7 @@ async def test_recent_source_keeps_its_open_circuit_when_cache_evicts_an_older_s
     monkeypatch.setattr(remote, "connection", connection)
     query = AsyncMock(return_value=[])
     monkeypatch.setattr(remote, "query", query)
-    monkeypatch.setattr(remote._BREAKERS, "maxsize", 2)
+    monkeypatch.setattr(remote.settings, "knowledge_query_history_max_breakers", 2)
     monkeypatch.setattr(remote.settings, "tracker_circuit_failure_threshold", 1)
     rows = {name: {"source_id": name, "cluster": "", "databases": ["sales"]} for name in "abc"}
     await remote.read_groups(rows["a"])

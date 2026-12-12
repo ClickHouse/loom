@@ -101,7 +101,7 @@ def test_the_term_cap_drops_the_least_recently_read_term(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     repo = _Repo()
-    monkeypatch.setattr(corpus_stats._DF, "maxsize", 2)
+    monkeypatch.setattr(settings, "code_corpus_stats_max_terms", 2)
     with patch.object(settings, "code_corpus_stats_ttl_s", 300):
         _stats(repo, ["retry"], now=0.0)
         _stats(repo, ["upload"], now=1.0)
@@ -111,6 +111,21 @@ def test_the_term_cap_drops_the_least_recently_read_term(
         _stats(repo, ["retry"], now=4.0)
         _stats(repo, ["upload"], now=5.0)  # evicted: read again
         assert repo.calls == [["retry"], ["upload"], ["settings"], ["upload"]]
+
+
+def test_namespace_blocks_are_bounded_and_leave_once_expired(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = _Repo()
+    monkeypatch.setattr(corpus_stats._NS, "maxsize", 2)
+    with patch.object(settings, "code_corpus_stats_ttl_s", 300):
+        for i, ns in enumerate(("a", "b", "c")):
+            _CLOCK.t = float(i)
+            asyncio.run(corpus_stats.stats(repo, "o", ns, ["retry"]))
+        assert corpus_stats.size()[0] == 2
+        _CLOCK.t = 400.0
+        asyncio.run(corpus_stats.stats(repo, "o", "d", ["retry"]))
+        assert corpus_stats.size()[0] == 1
 
 
 def test_an_empty_namespace_is_not_remembered() -> None:

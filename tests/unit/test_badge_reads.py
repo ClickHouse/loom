@@ -204,6 +204,24 @@ def test_the_drop_marks_stay_bounded() -> None:
 
 
 @pytest.mark.asyncio
+async def test_decisions_in_many_namespaces_keep_every_other_cached_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.api.models_conflicts import ConflictsListInput
+    from server.memory.store import conflicts as conflicts_repo
+
+    fake = _FakeConflictsRepo()
+    monkeypatch.setattr(conflicts_repo, "count_review", fake.count_review)
+    monkeypatch.setattr(conflicts_repo, "count_conflict_backlog", fake.count_conflict_backlog)
+    badge = ConflictsListInput(org="acme", namespace="team", count_only=True)
+    await conflicts_mod.handle_conflicts_list(badge)
+    for n in range(1100):
+        conflicts_mod.forget_review_counts("acme", f"ns-{n}")
+    await conflicts_mod.handle_conflicts_list(badge)
+    assert fake.counts == 1, "the team's count is still served from the cache"
+
+
+@pytest.mark.asyncio
 async def test_a_fresh_count_reads_with_sequential_consistency(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

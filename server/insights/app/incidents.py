@@ -56,14 +56,12 @@ _READ_TTL_S = 5.0
 # Each read parses every one of the org's sync states, their documents' maps included.
 # not a setting: a source's sync state changes once a pass (15 minutes by default)
 _SOURCES_TTL_S = 60.0
-# (read, key) -> (what it read, the read's failure or ""), kept its read's TTL, and the lock
-# its polls share while one reads; the key is the org (`""` for the worker streaks), for the
-# sources the org and the caller's collection reach. Each org polling holds an entry for its
-# request counts and one for each collection reach its callers have. A lock the bound drops
-# while it is held lets one more read start beside it.
+# (read, the org, its collection reach for the sources, or "") -> (answer, failure or "").
 _cache: TtlCache[tuple[str, str], tuple[Any, str]] = TtlCache(
     _READ_TTL_S, name="insights.incident_reads", maxsize=1024
 )
+# The same key -> the lock its polls share while one reads. A lock dropped while held lets
+# one more read start beside it.
 _locks: TtlCache[tuple[str, str], asyncio.Lock] = TtlCache(
     math.inf, name="insights.incident_locks", maxsize=1024, fresh_s=_SOURCES_TTL_S
 )

@@ -22,9 +22,8 @@ PASSWORD_PURPOSE = "query_history_sources.password"
 _BREAKERS: TtlCache[str, SourceCircuit] = TtlCache(
     math.inf,
     name="knowledge.query_history_breakers",
-    maxsize=settings.knowledge_query_history_max_breakers,
+    maxsize=lambda: settings.knowledge_query_history_max_breakers,
     fresh_s=RECENT_USE_S,
-    tunable=False,
 )
 
 

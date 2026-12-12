@@ -41,8 +41,8 @@ _cache: TtlCache[tuple[str, tuple[str, ...]], dict[str, str]] = TtlCache(
 # hour; a success ends the streak. (org, namespace) -> (failures in a row,
 # retry_at): until the back-off starts, retry_at is the last failure's time,
 # which is what the overlap check compares; after, the time to try again.
-# An entry expires an hour after its back-off ends, and the least recently
-# read goes first past the size bound.
+# An entry expires an hour after its back-off ends, so a later failure starts a
+# new streak, and the least recently read goes first past the size bound.
 _BACKOFF_AFTER = 3
 _MAX_BACKOFF_S = 3600.0
 _MAX_DOUBLINGS = 6  # 60 s doubled six times passes the hour
@@ -102,8 +102,6 @@ async def _lookup(
         if retry_at > started:
             return None
         now = time.monotonic()
-        if retry_at + _MAX_BACKOFF_S < now:
-            failures = 0  # the last streak ended over an hour ago: this one is new
         failures += 1
         backoff = 0.0
         if failures >= _BACKOFF_AFTER:
@@ -123,9 +121,7 @@ async def _lookup(
         return None
     _failed.pop(where, None)
     spellings = pick_spellings(tokens, rows)
-    left = started + _CACHE_TTL_S - time.monotonic()
-    if left > 0:
-        _cache.put(key, spellings, ttl_s=left)
+    _cache.put(key, spellings, started=started)
     return spellings
 
 

@@ -60,8 +60,12 @@ _count_cache: TtlCache[
 ] = TtlCache(
     lambda: settings.memory_conflicts_count_ttl_s, name="memory.review_counts", maxsize=1024
 )
-# A read whose ticket is at or below its namespace's drop, or the last full reset, caches nothing.
-_counts_dropped_at: dict[tuple[str, str], int] = {}
+# (org, namespace) -> the ticket of its last decision. A read whose ticket is at or below
+# it, or the last full reset, caches nothing. A read slower than the count TTL caches
+# nothing either, so a drop is kept as long.
+_counts_dropped_at: TtlCache[tuple[str, str], int] = TtlCache(
+    lambda: settings.memory_conflicts_count_ttl_s, name="memory.review_drops", maxsize=1024
+)
 _counts_reset_at = 0
 
 
@@ -76,9 +80,7 @@ def reset_conflicts_count_cache() -> None:
 def forget_review_counts(org: str, namespace: str) -> None:
     """Drop the namespace's cached badge counts, one per read scope, after a decision. A count
     of that namespace read before the decision that returns after it is not cached."""
-    if len(_counts_dropped_at) >= 1024:
-        reset_conflicts_count_cache()  # empties the cache too, so no refused read leaves a count
-    _counts_dropped_at[(org, namespace)] = next(_count_tickets)
+    _counts_dropped_at.put((org, namespace), next(_count_tickets))
     _count_cache.pop_where(lambda key, _: key[:2] == (org, namespace))
 
 
@@ -107,9 +109,7 @@ async def _review_counts_cached(
     dropped = max(_counts_reset_at, _counts_dropped_at.get((org, namespace), 0))
     if ticket <= dropped or (hit is not None and hit[1] > ticket):
         return counts  # a decision came after this read began, or a newer read is cached
-    left = settings.memory_conflicts_count_ttl_s - (time.monotonic() - now)
-    if left > 0:
-        _count_cache.put(key, (now, ticket, counts), ttl_s=left)
+    _count_cache.put(key, (now, ticket, counts), started=now)
     return counts
 
 

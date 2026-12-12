@@ -12,10 +12,11 @@ site not listed fails, and so does a listed one that no longer matches.
    starts with a tag saying why it stays small.
 3. Every `TtlCache(` call in server/ is a module-level assignment and passes `name=`
    as a string literal no other call uses, the names are `CACHE_NAMES`, and the ones
-   built with `tunable=False` are `OWN_SETTING_CAPS`.
-4. Hand-written LRUs: `E.popitem(last=False)`, `E.pop(next(iter(E)))` and
-   `del E[next(iter(E))]` outside server/core/ttl_cache.py. `loom.cache.evictions`
-   cannot see them.
+   whose `maxsize` is a lambda (a setting of their own) are `OWN_SETTING_CAPS`.
+4. Hand-written evictions: `E.popitem(last=False)`, `E.pop(next(iter(E)))` and
+   `del E[next(iter(E))]`, and a pop or `del` from E of a key that `min(E, ...)` or a
+   loop over `sorted(E, ...)` picked, outside server/core/ttl_cache.py.
+   `loom.cache.evictions` cannot see them.
 """
 
 from __future__ import annotations
@@ -230,6 +231,8 @@ HAND_WRITTEN_LRU: dict[str, str] = {
     "server/router/app.py::self._placed": "per-org: one placement per org the router routes",
     "server/core/org_quota.py::_hints": "per-org: the orgs seen at a limit; a dropped one is refused at its commit instead",
     "server/memory/app/code_link_pass.py::self": "a parsed-file map built per link pass",
+    "server/insights/app/mentor.py::_cache": "follow-up: evicting a profile drops its _profile_shown set, so the two convert together",
+    "server/tracker/app/dupcheck.py::_RECENT": "follow-up: a draft is matched by word overlap against every entry of its scope, so it is keyed by scope first",
 }
 
 
@@ -324,7 +327,7 @@ def unbounded_maps(rel: str, tree: ast.Module) -> set[str]:
 
 
 def cache_calls(rel: str, tree: ast.Module) -> list[tuple[str, str | None, bool, bool]]:
-    """(where, name literal or None, built at module level, `tunable=False`) of each
+    """(where, name literal or None, built at module level, `maxsize` a lambda) of each
     `TtlCache(` call."""
     top = set()
     for node in tree.body:
@@ -336,13 +339,58 @@ def cache_calls(rel: str, tree: ast.Module) -> list[tuple[str, str | None, bool,
             kw = {k.arg: k.value for k in node.keywords}
             name = kw.get("name")
             literal = name.value if isinstance(name, ast.Constant) else None
-            fixed = isinstance(kw.get("tunable"), ast.Constant) and kw["tunable"].value is False
-            out.append((f"{rel}:{node.lineno}", literal, id(node) in top, fixed))
+            own = isinstance(kw.get("maxsize"), ast.Lambda)
+            out.append((f"{rel}:{node.lineno}", literal, id(node) in top, own))
     return out
+
+
+def _map_of(node: ast.expr) -> str:
+    """`E` of `E`, `E.items()` or `E.keys()`."""
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        node = node.func.value
+    return ast.unparse(node)
+
+
+def _picked_from(node: ast.expr, picked: dict[str, str]) -> str | None:
+    """The map whose oldest entry `node` names: `min(E, ...)`, or a name that `min(E, ...)`
+    or a loop over `sorted(E, ...)` bound in the same function."""
+    if isinstance(node, ast.Name):
+        return picked.get(node.id)
+    if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "min" and node.args:
+        return _map_of(node.args[0])
+    return None
+
+
+def _picked_evictions(rel: str, fn: ast.AST) -> set[str]:
+    """Each map in `fn` that a pop or `del` drops the key `_picked_from` names from."""
+    picked: dict[str, str] = {}
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+            if (held := _picked_from(node.value, {})) is not None:
+                picked[node.targets[0].id] = held
+        if isinstance(node, (ast.For, ast.AsyncFor)) and isinstance(node.target, ast.Name):
+            it = node.iter.value if isinstance(node.iter, ast.Subscript) else node.iter
+            if isinstance(it, ast.Call) and getattr(it.func, "id", "") == "sorted" and it.args:
+                picked[node.target.id] = _map_of(it.args[0])
+    found = set()
+    for node in ast.walk(fn):
+        dropped: list[tuple[ast.expr, ast.expr]] = []
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.args:
+            if node.func.attr == "pop":
+                dropped.append((node.func.value, node.args[0]))
+        if isinstance(node, ast.Delete):
+            dropped += [(t.value, t.slice) for t in node.targets if isinstance(t, ast.Subscript)]
+        for held, key in dropped:
+            if _picked_from(key, picked) == ast.unparse(held):
+                found.add(f"{rel}::{ast.unparse(held)}")
+    return found
 
 
 def hand_written_lrus(rel: str, tree: ast.Module) -> set[str]:
     found = set()
+    for fn in ast.walk(tree):
+        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            found |= _picked_evictions(rel, fn)
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
             held = ast.unparse(node.func.value)
@@ -403,8 +451,8 @@ def test_every_ttl_cache_is_built_once_under_its_own_name() -> None:
         f"CACHE_NAMES lacks {sorted(set(names) - CACHE_NAMES)}, "
         f"names no cache {sorted(CACHE_NAMES - set(names))}"
     )
-    fixed = {name for _, name, _, own in calls if own}
-    assert fixed == OWN_SETTING_CAPS, f"built with tunable=False: {sorted(fixed)}"
+    own = {name for _, name, _, own in calls if own}
+    assert own == OWN_SETTING_CAPS, f"maxsize a lambda: {sorted(own)}"
 
 
 def test_no_hand_written_lru_outside_the_cache() -> None:
@@ -441,7 +489,7 @@ def test_a_planted_unbounded_map_is_found(source: str) -> None:
 
 
 def test_a_planted_ttl_cache_without_a_name_or_inside_a_function_is_found() -> None:
-    source = 'A = TtlCache(1.0)\ndef f():\n    return TtlCache(1.0, name="x", tunable=False)\n'
+    source = 'A = TtlCache(1.0)\ndef f():\n    return TtlCache(1.0, name="x", maxsize=lambda: 2)\n'
     assert [(name, top, own) for _, name, top, own in _walk(source, cache_calls)] == [
         (None, True, False),
         ("x", False, True),
@@ -450,7 +498,13 @@ def test_a_planted_ttl_cache_without_a_name_or_inside_a_function_is_found() -> N
 
 @pytest.mark.parametrize(
     "source",
-    ["def f():\n    X.popitem(last=False)\n", "def f():\n    X.pop(next(iter(X)))\n"],
+    [
+        "def f():\n    X.popitem(last=False)\n",
+        "def f():\n    X.pop(next(iter(X)))\n",
+        "def f():\n    X.pop(min(X, key=lambda k: X[k][0]), None)\n",
+        "def f():\n    old = min(X, key=X.get)\n    del X[old]\n",
+        "def f():\n    for k in sorted(X, key=X.get)[:8]:\n        X.pop(k, None)\n",
+    ],
 )
 def test_a_planted_hand_written_lru_is_found(source: str) -> None:
     assert _walk(source, hand_written_lrus) == {"planted.py::X"}

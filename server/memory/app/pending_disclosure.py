@@ -56,9 +56,7 @@ async def pending_extraction(
             log.debug("pending_extraction count failed (fail-quiet): %s", e)
             n, failure = 0, caller_text(e)
         hit = (n, failure)
-        left = settings.memory_pending_disclosure_ttl_s - (time.monotonic() - started)
-        if left > 0:
-            _cache.put(key, hit, ttl_s=left)
+        _cache.put(key, hit, started=started)
     if hit[1]:
         degradations.partial("memory", "pending_count_unread", hit[1])
     return hit[0]

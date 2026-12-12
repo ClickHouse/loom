@@ -28,20 +28,23 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from server.core.errors import LoomServerError
-from server.core.ttl_cache import RECENT_USE_S, TtlCache
+from server.core.ttl_cache import TtlCache
 from server.memory.domain import memory_stage
 from server.memory.store import embeddings, pg_memory
 from server.memory.store.rows import IdentityKey, KeyInNamespace, identity_key, key_in_namespace
 from server.settings import settings
 
+# A vector is read only for a commit that lands during another write's check, so one not put
+# or read for this long is not missed when the bound drops it.
+# not a setting: it defines what loom.cache.evictions counts for these vectors
+_CHECK_S = 60.0
 # The vectors this process's writes committed, by (key, version); the least recently read
 # goes past the setting's bound.
 _recent: TtlCache[tuple[*IdentityKey, int], list[float]] = TtlCache(
     math.inf,
     name="memory.admission_vectors",
-    maxsize=settings.pg_admission_recent_vectors,
-    fresh_s=RECENT_USE_S,
-    tunable=False,
+    maxsize=lambda: settings.pg_admission_recent_vectors,
+    fresh_s=_CHECK_S,
 )
 # Stored vectors are lower precision than these: a row this close to the reach is
 # measured on ClickHouse's copy, as a fresh check would measure it.

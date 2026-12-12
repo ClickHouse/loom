@@ -39,6 +39,7 @@ from typing import Any
 
 from server.core.background import create_deferred_task
 from server.core.diagnostics import public_diagnostics
+from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.insights.app.mentor_rules import (
     CALL_RULES,
     GETS,
@@ -69,17 +70,17 @@ FAILURE_TTL_SECONDS = 300
 # The `skipped` label of the repository fact: a profile missing it is kept briefly.
 REPOS_FACT = "repos"
 CACHE_MAX_ENTRIES = 4096
-# Per-session state for the per-call channel: which codes were shown, how
-# many hints went out, and how often each key was set.
-SESSION_TTL_SECONDS = 6 * 3600
-SESSION_MAX_ENTRIES = 8192
 
 # ---------------------------------------------------------------------------
 # Caches
 # ---------------------------------------------------------------------------
 
 _cache: dict[tuple[str, str, str, int], tuple[float, MentorProfile | None]] = {}
-_sessions: dict[str, dict[str, Any]] = {}
+# Session key -> the per-call channel's state: the codes shown, the hints sent, how often
+# each key was set, and when the session ends on `clock`.
+_sessions: TtlCache[str, dict[str, Any]] = TtlCache(
+    6 * 3600.0, name="insights.mentor_sessions", maxsize=8192, fresh_s=RECENT_USE_S
+)
 _inflight: dict[tuple[str, str, str], asyncio.Task[Any]] = {}
 # Warm-ups `warm_profile` did not start because `warm_up_limit()` were in flight.
 _not_started = 0
@@ -178,13 +179,8 @@ def _session(session_key: str, *, clock: Callable[[], float]) -> dict[str, Any]:
     now = clock()
     st = _sessions.get(session_key)
     if st is None or st["expires"] <= now:
-        if len(_sessions) >= SESSION_MAX_ENTRIES:
-            for k in sorted(_sessions, key=lambda k: _sessions[k]["expires"])[
-                : SESSION_MAX_ENTRIES // 8
-            ]:
-                _sessions.pop(k, None)
-        st = {"shown": set(), "count": 0, "set_keys": {}, "expires": now + SESSION_TTL_SECONDS}
-        _sessions[session_key] = st
+        st = {"shown": set(), "count": 0, "set_keys": {}, "expires": now + _sessions.ttl_s}
+        _sessions.put(session_key, st)
     return st
 
 

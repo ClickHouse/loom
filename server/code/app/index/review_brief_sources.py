@@ -110,11 +110,8 @@ async def mirror_merge_facts(
             if pr_number_of(subject) == n:
                 facts = await _commit_facts(git_dir, sha, subject, body)
                 break
-    if facts is None:
-        ttl = settings.code_review_brief_mirror_miss_ttl_s
-        _mirror_cache.put(key, (now(), facts), ttl_s=ttl, fresh_s=ttl)
-    else:
-        _mirror_cache.put(key, (now(), facts))
+    miss_ttl = settings.code_review_brief_mirror_miss_ttl_s if facts is None else None
+    _mirror_cache.put(key, (now(), facts), ttl_s=miss_ttl)
     return facts
 
 

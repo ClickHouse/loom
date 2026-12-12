@@ -5,7 +5,6 @@ TTL from its read's start keeps it no longer than that."""
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
 from typing import Any
 
 import pytest
@@ -13,9 +12,8 @@ from pydantic import ValidationError
 
 from server.code.app import index_status
 from server.code.app.index import bootstrap, gitrepo
-from server.code.store import index as cr
 from server.core import ttl_cache
-from server.memory.app import coverage_sweep_gate, extraction_queue, pending_disclosure
+from server.memory.app import coverage_sweep_gate
 from server.memory.app import namespace_retrieval_defaults as retrieval_defaults
 from server.observability import capture_consent
 from server.settings import Settings, settings
@@ -35,7 +33,7 @@ class _Cfg:
 def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
     """One manual clock for the caches and the modules that stamp a read's start."""
     c = ManualClock(t=10_000.0)
-    for mod in (ttl_cache, bootstrap, pending_disclosure, coverage_sweep_gate, capture_consent):
+    for mod in (ttl_cache, bootstrap, coverage_sweep_gate, capture_consent):
         monkeypatch.setattr(mod, "time", c)
     return c
 
@@ -128,64 +126,6 @@ async def test_a_lag_pair_read_again_stays_and_the_least_recent_is_counted_again
     assert counted == ["a", "b", "c", "b"]
 
 
-@pytest.mark.asyncio
-async def test_a_kept_summary_failure_leaves_the_other_summarys_entry(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    reads: list[str] = []
-
-    async def stats(self: Any, org: str, ns: str) -> tuple[int, datetime | None]:
-        reads.append("stats")
-        raise TimeoutError("count timed out")
-
-    async def risk(self: Any, org: str, ns: str) -> tuple[int, datetime | None]:
-        reads.append("risk")
-        return 7, None
-
-    monkeypatch.setattr(cr.CodeRepo, "symbol_stats_summary", stats)
-    monkeypatch.setattr(cr.CodeRepo, "unit_risk_summary", risk)
-    assert await index_status.unit_risk_summary_cached("o", "n") == (7, "")
-    assert await index_status.symbol_stats_summary_cached("o", "n") == (0, "")
-    assert index_status._SYMBOL_STATS_CACHE is not index_status._UNIT_RISK_CACHE
-    for _ in range(2):
-        assert await index_status.unit_risk_summary_cached("o", "n") == (7, "")
-        assert await index_status.symbol_stats_summary_cached("o", "n") == (0, "")
-    assert reads == ["risk", "stats"]
-
-
-@pytest.mark.asyncio
-async def test_a_pending_count_is_kept_its_ttl_from_its_reads_start(
-    monkeypatch: pytest.MonkeyPatch, clock: ManualClock
-) -> None:
-    counts: list[float] = []
-    took = [2.0]
-
-    async def pending_count(**_kw: Any) -> int:
-        counts.append(clock.t)
-        clock.advance(took[0])
-        return 4
-
-    monkeypatch.setattr(extraction_queue, "pending_count", pending_count)
-    monkeypatch.setattr(settings, "memory_pending_disclosure_ttl_s", 5.0)
-
-    async def read() -> int:
-        return await pending_disclosure.pending_extraction(
-            org="o", namespace="n", agent=None, user_id=None
-        )
-
-    started = clock.t
-    assert await read() == 4
-    clock.t = started + 4.9
-    assert await read() == 4 and len(counts) == 1
-    clock.t = started + 5.0
-    assert await read() == 4 and len(counts) == 2
-    # a read slower than the TTL is not kept
-    pending_disclosure.reset_cache()
-    took[0] = 6.0
-    assert await read() == 4
-    assert await read() == 4 and len(counts) == 4
-
-
 _OVERRIDE_CACHES = [
     (coverage_sweep_gate, coverage_sweep_gate.resolve),
     (capture_consent, capture_consent.resolve),
@@ -255,3 +195,17 @@ async def test_retrieval_defaults_read_again_stay_past_the_bound(
 def test_a_cache_size_setting_of_zero_stops_startup(field: str) -> None:
     with pytest.raises(ValidationError, match=field):
         Settings(**{field: 0})
+
+
+def test_an_admission_vector_counts_as_evicted_only_inside_a_check(
+    monkeypatch: pytest.MonkeyPatch, clock: ManualClock
+) -> None:
+    from server.memory.app import pg_admission
+
+    monkeypatch.setattr(settings, "pg_admission_recent_vectors", 1)
+    evicted = pg_admission._recent.evicted
+    pg_admission.remember(("o", "n", "a", "u", "s", "k0"), 1, [0.0])
+    clock.advance(pg_admission._CHECK_S)
+    pg_admission.remember(("o", "n", "a", "u", "s", "k1"), 1, [1.0])  # drops k0, a minute unread
+    pg_admission.remember(("o", "n", "a", "u", "s", "k2"), 1, [2.0])  # drops k1, just put
+    assert pg_admission._recent.evicted - evicted == 1

@@ -39,9 +39,23 @@ def test_a_put_may_name_its_own_ttl(clock: list[float]) -> None:
 
 def test_a_stored_none_is_told_apart_with_a_default(clock: list[float]) -> None:
     c: TtlCache[str, int | None] = TtlCache(10.0, name="test")
-    miss = object()
     c.put("k", None)
-    assert c.get("k", miss) is None and c.get("absent", miss) is miss
+    assert c.get("k", ttl_cache.MISS) is None and c.get("absent", ttl_cache.MISS) is ttl_cache.MISS
+
+
+def test_a_put_from_a_reads_start_keeps_the_time_left(clock: list[float]) -> None:
+    c: TtlCache[str, int] = TtlCache(10.0, name="test")
+    started = clock[0]
+    clock[0] += 4
+    c.put("a", 1, started=started)
+    clock[0] += 5.9
+    assert c.get("a") == 1
+    clock[0] += 0.1
+    assert c.get("a") is None
+    started = clock[0]
+    clock[0] += 10  # a read as slow as the TTL is not kept
+    c.put("b", 2, started=started)
+    assert "b" not in c and len(c) == 0
 
 
 def test_the_least_recently_used_entry_goes_past_the_bound(clock: list[float]) -> None:
@@ -84,6 +98,19 @@ def test_a_cache_with_no_expiry_keeps_its_entry(clock: list[float]) -> None:
 def test_a_cache_with_no_expiry_must_name_its_freshness() -> None:
     with pytest.raises(ValueError, match="fresh_s"):
         TtlCache(math.inf, name="test")
+
+
+def test_a_ttl_setting_of_inf_never_expires_and_counts_recent_use(clock: list[float]) -> None:
+    """`inf` in a TTL setting means never expire; a drop counts within RECENT_USE_S of use."""
+    c: TtlCache[str, int] = TtlCache(lambda: math.inf, name="test", maxsize=1)
+    c.put("idle", 1)
+    clock[0] += ttl_cache.RECENT_USE_S + 1
+    assert "idle" in c
+    clock[0] += ttl_cache.RECENT_USE_S + 1
+    c.put("used", 1)  # drops "idle", unused for over RECENT_USE_S
+    assert c.evicted == 0
+    c.put("next", 1)  # drops "used" right after its put
+    assert c.evicted == 1
 
 
 def test_pop_returns_the_live_value_or_the_default(clock: list[float]) -> None:
@@ -211,11 +238,18 @@ def test_a_name_no_cache_has_is_logged_and_ignored(monkeypatch, caplog) -> None:
     ]
 
 
-def test_a_cache_sized_by_its_own_setting_keeps_that_size(monkeypatch) -> None:
+def test_a_cache_sized_by_its_own_setting_reads_it_at_each_put(monkeypatch, clock) -> None:
     from server.settings import settings
 
     monkeypatch.setattr(settings, "process_cache_entries", '{"test.own": 7}')
-    assert TtlCache(10.0, name="test.own", maxsize=2, tunable=False).maxsize == 2
+    size = [2]
+    c: TtlCache[str, int] = TtlCache(10.0, name="test.own", maxsize=lambda: size[0])
+    for key in "abc":
+        c.put(key, 1)
+    assert c.maxsize == 2 and len(c) == 2
+    size[0] = 1
+    c.put("d", 1)
+    assert len(c) == 1 and "d" in c
 
 
 def test_a_name_of_a_cache_sized_by_its_own_setting_is_logged_and_ignored(

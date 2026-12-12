@@ -255,9 +255,7 @@ class SourceBase:
         ttl = float(ttl_s) if ttl_s else float(settings.tracker_live_cache_ttl_s)
         if not rows:
             ttl = min(ttl, 60.0)  # an unknown number may land within minutes
-        left = ttl - (time.monotonic() - started)
-        if left > 0:
-            _cache.put(key, rows, ttl_s=left)
+        _cache.put(key, rows, ttl_s=ttl, started=started)
         return rows
 
     async def _resolve_ids(

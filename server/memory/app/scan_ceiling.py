@@ -43,10 +43,12 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 # (org, namespace) -> (counted at on the monotonic clock, vector rows). A count past its TTL
-# still answers while it is counted again, so an entry has no expiry. The bound is the live
-# `namespace_scan_size_max_namespaces`, which `refresh` sets before each put.
+# still answers while it is counted again, so an entry has no expiry.
 _counts: TtlCache[tuple[str, str], tuple[float, int]] = TtlCache(
-    math.inf, name="memory.scan_counts", maxsize=1, fresh_s=RECENT_USE_S, tunable=False
+    math.inf,
+    name="memory.scan_counts",
+    maxsize=lambda: settings.namespace_scan_size_max_namespaces,
+    fresh_s=RECENT_USE_S,
 )
 # The refreshes running, one per (org, namespace).
 _refreshing: dict[tuple[str, str], asyncio.Task[None]] = {}
@@ -81,7 +83,6 @@ async def refresh(org: str, namespace: str) -> None:
 
 
 def _keep(key: tuple[str, str], rows: int) -> None:
-    _counts.maxsize = settings.namespace_scan_size_max_namespaces
     _counts.put(key, (time.monotonic(), rows))
 
 

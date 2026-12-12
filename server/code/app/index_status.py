@@ -39,7 +39,7 @@ from server.code.domain.event_coverage import coverage_cause, coverage_for
 from server.code.domain.index import repo_documents
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.state import IndexState, shown_detail
-from server.code.store.index import CodeRepo
+from server.code.store.index import CodeRepo, counts_kept_s
 from server.core.background import create_deferred_task
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.observability import degradations
@@ -786,8 +786,8 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
     return st
 
 
-# (when read, rows, stamp, the failed read's kind or ""), kept the TTL read at the put (a
-# failure `PROBE_ERROR_TTL_S`); the TTL is live, so a reader checks the age too.
+# (org, ns) -> (read at, rows, stamp, the failed read's kind or ""). The TTL is live, so a
+# reader checks the age too.
 _Summary = tuple[float, int, str, str]
 _SYMBOL_STATS_CACHE: TtlCache[tuple[str, str], _Summary] = TtlCache(
     lambda: settings.code_status_symbol_stats_ttl_s, name="code.symbol_stats", maxsize=256
@@ -1070,16 +1070,11 @@ def gaps_from_counts(model: Any, c: dict[str, int]) -> Any:
     )
 
 
-# (fingerprint, read_at, coverage, gap counts or None when their read failed, that failure's
-# text when this process saw it or ""), kept the longer counts max age read at the put (a
-# failed gap read `PROBE_ERROR_TTL_S`); a reader checks the age for the state.
+# (org, ns) -> (fingerprint, read at, coverage, gap counts or None when their read failed,
+# that failure's text or ""). A failed gap read is kept `PROBE_ERROR_TTL_S`.
 _CoverageEntry = tuple[str, float, dict[str, Any], dict[str, int] | None, str]
 _coverage_cache: TtlCache[tuple[str, str], _CoverageEntry] = TtlCache(
-    lambda: max(
-        settings.code_status_building_counts_ttl_s, settings.code_status_steady_counts_ttl_s
-    ),
-    name="code.coverage",
-    maxsize=256,
+    counts_kept_s, name="code.coverage", maxsize=256
 )
 
 

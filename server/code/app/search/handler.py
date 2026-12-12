@@ -939,9 +939,7 @@ async def _user_recent_dirs(org: str, user_id: str) -> list[str]:
             logger.debug("code.search: recent-dirs lookup failed: %s", e)
             failure = caller_text(e)
         cached = (dirs[:50], failure)
-        left = _RECENT_DIR_CACHE.ttl_s - (time.monotonic() - started)
-        if left > 0:
-            _RECENT_DIR_CACHE.put(key, cached, ttl_s=left)
+        _RECENT_DIR_CACHE.put(key, cached, started=started)
     if cached[1]:
         degradations.partial("code_index", "personalization_dropped", cached[1])
     return cached[0]

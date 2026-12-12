@@ -29,7 +29,7 @@ import logging
 import time
 from typing import Any
 
-from server.core.ttl_cache import TtlCache
+from server.core.ttl_cache import MISS, TtlCache
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -40,8 +40,8 @@ log = logging.getLogger(__name__)
 # longer starts to feel like the setting is ignored.
 _TTL_S = 60.0
 
-# (org, namespace) -> (consent | None,), kept _TTL_S from its read's start
-_cache: TtlCache[tuple[str, str], tuple[bool | None]] = TtlCache(
+# (org, namespace) -> consent or None, kept _TTL_S from its read's start
+_cache: TtlCache[tuple[str, str], bool | None] = TtlCache(
     _TTL_S, name="observability.capture_consent", maxsize=5000
 )
 
@@ -75,15 +75,13 @@ async def resolve(org: str, namespace: str) -> str:
         return global_default()
 
     key = (org, namespace)
-    hit = _cache.get(key)
-    if hit is not None:
-        return _level_for(hit[0])
+    hit = _cache.get(key, MISS)
+    if hit is not MISS:
+        return _level_for(hit)
 
     started = time.monotonic()
     override = await _load(org, namespace)
-    left = _TTL_S - (time.monotonic() - started)
-    if left > 0:
-        _cache.put(key, (override,), ttl_s=left)
+    _cache.put(key, override, started=started)
     return _level_for(override)
 
 

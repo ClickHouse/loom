@@ -9,12 +9,12 @@ token's aggregate states, a granule of object storage per token on a cold cache)
 idf and avgdl.
 
 This module keeps them in the process for `settings.code_corpus_stats_ttl_s`
-seconds: the namespace block (N, avgdl) per (org, namespace) and the df per
-(org, namespace, term), a term the corpus does not know cached as 0 so it
+seconds from their read's start: the namespace block (N, avgdl) per (org, namespace) and
+the df per (org, namespace, term), a term the corpus does not know cached as 0 so it
 is not asked for again. A search reads only the terms it has not seen; a
 search whose terms are all known opens the lexical leg with no statistics
 read at all, and says so in `retrieval_work.corpus_stats_cached`. Bounded
-(`code_corpus_stats_max_terms`, least recently read term out); TTL 0 bypasses the cache.
+(`code_corpus_stats_max_terms` terms, least recently read out); TTL 0 bypasses the cache.
 Per process: each web worker warms its own.
 """
 
@@ -29,17 +29,18 @@ from server.settings import settings
 hits = 0
 misses = 0
 
-# (org, namespace) -> (expires_at, n_chunks, avgdl)
-_NS: dict[tuple[str, str], tuple[float, int, float]] = {}
-
 
 def _ttl_s() -> float:
     return float(settings.code_corpus_stats_ttl_s)
 
 
+# (org, namespace) -> (n_chunks, avgdl)
+_NS: TtlCache[tuple[str, str], tuple[int, float]] = TtlCache(
+    _ttl_s, name="code.corpus_namespaces", maxsize=10_000
+)
 # (org, namespace, term) -> df, expiring with its namespace block
 _DF: TtlCache[tuple[str, str, str], int] = TtlCache(
-    _ttl_s, name="code.corpus_df", maxsize=settings.code_corpus_stats_max_terms, tunable=False
+    _ttl_s, name="code.corpus_df", maxsize=lambda: settings.code_corpus_stats_max_terms
 )
 
 
@@ -71,11 +72,11 @@ async def stats(
         elif hit > 0:
             df[term] = hit
     block = _NS.get((org, ns))
-    if not missing and block is not None and block[0] > t:
+    if not missing and block is not None:
         hits += 1
         if work is not None:
             work["corpus_stats_cached"] = 1
-        return df, block[1], block[2]
+        return df, block[0], block[1]
     misses += 1
     probe = missing or [tokens[0]]
     got, n_chunks, avgdl = await repo.code_corpus_stats(org, ns, probe)
@@ -91,12 +92,9 @@ async def stats(
     # a namespace with nothing indexed yet is not a fact worth keeping: its
     # first pass changes N every second
     if n_chunks > 0:
-        expires = t + ttl
-        left = expires - time.monotonic()
-        if left > 0:
-            for term in probe:
-                _DF.put((org, ns, term), int(got.get(term, 0)), ttl_s=left)
-        _NS[(org, ns)] = (expires, n_chunks, avgdl)
+        for term in probe:
+            _DF.put((org, ns, term), int(got.get(term, 0)), started=t)
+        _NS.put((org, ns), (n_chunks, avgdl), started=t)
     return df, n_chunks, avgdl
 
 

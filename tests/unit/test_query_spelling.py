@@ -622,7 +622,9 @@ def test_a_namespace_whose_streak_ended_long_ago_starts_a_new_one(monkeypatch):
     clock = [1000.0]
     monkeypatch.setattr(app.time, "monotonic", lambda: clock[0])
     _lookup_returns(monkeypatch, TimeoutError())
-    app._failed.put(("o", "ns"), (4, clock[0] - app._MAX_BACKOFF_S - 1))  # ended over an hour ago
+    for _ in range(app._BACKOFF_AFTER):
+        assert asyncio.run(_spellings(_input())) is None
+    clock[0] = _streak()[1] + app._MAX_BACKOFF_S  # an hour after its back-off ended
     assert asyncio.run(_spellings(_input())) is None
     # The count restarts: one failure, no back-off yet.
     assert _streak() == (1, clock[0])

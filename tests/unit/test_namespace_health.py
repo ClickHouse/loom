@@ -203,10 +203,10 @@ def test_lookup_failure_returns_none_never_raises_and_is_held_briefly(
 
 def test_cache_is_size_capped(monkeypatch: pytest.MonkeyPatch) -> None:
     _wire(monkeypatch, _WELL)
-    monkeypatch.setattr(nh, "CACHE_MAX_ENTRIES", 3)
+    monkeypatch.setattr(nh._cache, "maxsize", 3)
     for i in range(5):
         asyncio.run(nh.namespace_health("o", f"ns{i}"))
-    assert len(nh._cache) == 3
+    assert len(nh._cache) == 3 and ("o", "ns0") not in nh._cache
 
 
 def test_healthy_namespace_renders_nothing(monkeypatch: pytest.MonkeyPatch) -> None:

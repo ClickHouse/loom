@@ -291,8 +291,6 @@ server/insights/app/agents.py::_FIRST_SEEN_LOOKBACK_DAYS
 server/insights/app/mentor.py::CACHE_MAX_ENTRIES
 server/insights/app/mentor.py::FAILURE_TTL_SECONDS
 server/insights/app/mentor.py::PACK_MAX_HINTS
-server/insights/app/mentor.py::SESSION_MAX_ENTRIES
-server/insights/app/mentor.py::SESSION_TTL_SECONDS
 server/insights/app/mentor.py::WINDOW_SECONDS_DEFAULT
 server/insights/app/mentor_brief.py::ADOPTION_ROW_CAP
 server/insights/app/mentor_brief.py::TOP_WRITERS_LIMIT
@@ -379,7 +377,6 @@ server/memory/app/graph_write_marks.py::_POLL_S
 server/memory/app/graph_write_marks.py::_RETRY_S
 server/memory/app/loom_search/answer_first.py::MAX_CHUNKS_BEHIND_FACT
 server/memory/app/loom_search/tracker_leg.py::TRACKER_LEG_TOP_K
-server/memory/app/namespace_health.py::CACHE_MAX_ENTRIES
 server/memory/app/namespace_rollback.py::_INSERT_BATCH
 server/memory/app/observe.py::_ERROR_LIMIT
 server/memory/app/observe.py::_INPUT_LIMIT
@@ -549,8 +546,6 @@ server/transport/mcp_runs.py::CHECK_INTERVAL_S
 server/transport/mcp_runs.py::SESSION_RUN_CAP
 server/transport/mcp_schemas.py::COMPACT_DESCRIPTION_MAX_CHARS
 server/transport/mcp_schemas.py::COMPACT_FIELD_DESCRIPTION_MAX_CHARS
-server/transport/mcp_tools.py::_INSTRUCTED_CAP
-server/transport/mcp_tools.py::_INSTRUCTED_TTL_S
 server/workers/child.py::ALIVE_WINDOW_S
 server/workers/child.py::MAX_FAILED_STARTS
 server/workers/child.py::MIN_UPTIME_S

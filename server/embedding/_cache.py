@@ -53,10 +53,9 @@ def batch_key(model: str, text: str, org: str) -> str:
 # key -> vector, sized by its own setting (0 keeps nothing), with this process's hits and
 # misses beside it.
 _cache: TtlCache[str, list[float]] = TtlCache(
-    settings.embedding_cache_ttl_s,
+    lambda: settings.embedding_cache_ttl_s,
     name="embedding.vectors",
-    maxsize=settings.embedding_cache_size,
-    tunable=False,
+    maxsize=lambda: settings.embedding_cache_size,
 )
 hits = 0
 misses = 0

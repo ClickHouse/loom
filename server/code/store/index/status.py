@@ -21,14 +21,15 @@ from server.settings import settings
 logger = logging.getLogger(__name__)
 
 
-# (org, ns) -> (state fingerprint, monotonic time, counts), kept the longer counts max age
-# read at the put; a reader checks the age it was given. See CodeRepo.table_counts.
+def counts_kept_s() -> float:
+    """How long a namespace's counts are kept: the longer of the two max ages, since a
+    reader checks the one for the namespace's stage."""
+    return max(settings.code_status_building_counts_ttl_s, settings.code_status_steady_counts_ttl_s)
+
+
+# (org, ns) -> (state fingerprint, read at, counts). See CodeRepo.table_counts.
 _COUNTS_CACHE: TtlCache[tuple[str, str], tuple[str, float, dict[str, int]]] = TtlCache(
-    lambda: max(
-        settings.code_status_building_counts_ttl_s, settings.code_status_steady_counts_ttl_s
-    ),
-    name="code.table_counts",
-    maxsize=256,
+    counts_kept_s, name="code.table_counts", maxsize=256
 )
 
 

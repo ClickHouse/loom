@@ -26,7 +26,7 @@ from server.code.domain.extract.bounded_parse import ParseTimeout
 from server.code.domain.extract.edges_treesitter import HeaderDecls, remainder_ctor_sites
 from server.code.domain.extract.lane_units import ancestor_dirs
 from server.code.domain.extract.treesitter import _INCLUDE_RE, ParsedFile
-from server.core.ttl_cache import RECENT_USE_S, TtlCache
+from server.core.ttl_cache import MISS, RECENT_USE_S, TtlCache
 from server.settings import settings
 
 logger = logging.getLogger("loom.code_index.ingest")
@@ -110,8 +110,9 @@ async def _header_text(repo: Any, org: str, ns: str, path: str) -> tuple[str | N
     """(text, read from the database?) — None when the index holds no live
     chunk of the path."""
     key = (org, ns, path)
-    if key in _header_cache:  # no expiry: the entry is still there for the get
-        return _header_cache.get(key), False
+    hit = _header_cache.get(key, MISS)
+    if hit is not MISS:
+        return hit, False
     rows = await repo.chunks_of_path(org, ns, path, limit=2000)
     text = header_text_of_chunks(rows) if rows else None
     _header_cache.put(key, text)

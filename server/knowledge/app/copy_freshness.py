@@ -147,10 +147,9 @@ async def _read_and_keep(org: str, namespaces: list[str], ch: Any) -> _Stamps:
     began = time.monotonic()
     try:
         found = await _read(org, namespaces, ch)
-        left = STAMP_CACHE_SECONDS - (time.monotonic() - began)
         for namespace in namespaces:
-            if _reading.get((org, namespace)) is mine and left > 0:
-                _cache.put((org, namespace), found[namespace], ttl_s=left)
+            if _reading.get((org, namespace)) is mine:
+                _cache.put((org, namespace), found[namespace], started=began)
         return found
     finally:
         for namespace in namespaces:
