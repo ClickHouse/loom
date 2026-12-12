@@ -489,12 +489,8 @@ _PARSERS = {
 _LANE_INCLUDE_LANGS: frozenset[str] = frozenset(
     {"tla", "tla_config", "flatbuffers", "cmake", "doc"}
 )
-# The languages this build reads with a parser, which `code.coverage` reports at the `fast`
-# tier. A lane joins it by joining `_PARSERS`. `fast_tier_langs` adds SQL while statement
-# records are on, since `parse_sql` then reads every SQL file. It does not add `config` while
-# host islands are on: they read only the host files among the config files (Dockerfile,
-# Makefile, Jenkinsfile, CI YAML), so `config` reports `text_search_only` and its row counts
-# their symbols.
+# The languages a parser reads, which `code.coverage` reports at the `fast` tier; a lane joins
+# it by joining `_PARSERS`.
 FAST_TIER_LANGS: frozenset[str] = frozenset(_PARSERS)
 
 # The lanes cut on their symbol spans and bound by their reference sites (`lane_units`):
@@ -617,7 +613,10 @@ def _statement_records_on() -> bool:
 
 def fast_tier_langs() -> frozenset[str]:
     """The languages `code.coverage` reports at the `fast` tier: `FAST_TIER_LANGS`, and SQL
-    while statement records are on."""
+    while statement records are on, since `parse_sql` then reads every SQL file. It does not
+    add `config` while host islands are on: they read only the host files among the config
+    files (Dockerfile, Makefile, Jenkinsfile, CI YAML), so `config` reports `text_search_only`
+    and its row counts their symbols."""
     if _statement_records_on():
         return FAST_TIER_LANGS | {SQL_LANG}
     return FAST_TIER_LANGS

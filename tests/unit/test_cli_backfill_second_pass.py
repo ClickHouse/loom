@@ -105,9 +105,9 @@ def _harness(
         return "f" * 40
 
     async def _paths(
-        _cfg: object, _args: object, _head: str, paths_file: str
+        _cfg: object, args: argparse.Namespace, _head: str
     ) -> tuple[list[str], list[str] | None]:
-        return list(paths), None if paths_file else list(paths)
+        return list(paths), None if getattr(args, "paths_file", "") else list(paths)
 
     async def _batch(_repo: Any, _org: str, _ns: str, chunk: list[str], **k: Any) -> str:
         if chunk[0] == plan["fail_batch"]:

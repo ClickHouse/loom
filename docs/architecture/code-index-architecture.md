@@ -366,8 +366,8 @@ are present, `fast` for a language `ingest_parse.fast_tier_langs()` returns
 they give symbols only to the host files among the config files, and its row counts them.
 `text_languages` names the source languages step 7 reads as text, by extension
 (`lang_text.TEXT_SOURCE_LANGUAGES`), from a `text_exts` count published with the coverage
-row. An extension of `lang_text.LANE_EXTENSIONS` whose lane this build parses still has
-rows from before the lane; they are listed as "(not re-read yet)" until
+row. Text rows of an extension in `lang_text.LANE_EXTENSIONS` whose lane this build parses
+predate the lane; they are listed as "(not re-read yet)" until
 `loom code backfill --languages` re-reads them.
 
 The parser comes from `ingest_parse._PARSERS`. A failure of that parse, including a missing

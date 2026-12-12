@@ -88,13 +88,13 @@ async def test_the_run_takes_every_file_of_its_languages_under_the_prefixes(
     run = argparse.Namespace(limit=0, languages=("csharp",))
     # the extension is read lower-cased; a path outside the prefixes is not indexed; a
     # repair says nothing about the files it leaves out, so nothing is retired
-    assert await code_backfill._backfill_paths(cfg, run, "c" * 40, "") == (
+    assert await code_backfill._backfill_paths(cfg, run, "c" * 40) == (
         ["src/Billing/Invoice.cs", "src/Billing/Tax.CS"],
         None,
     )
     assert "repair mode: 2 files of csharp at the tip" in capsys.readouterr().out
     run = argparse.Namespace(limit=0, languages=("csharp", "kotlin"))
-    paths, _ = await code_backfill._backfill_paths(cfg, run, "c" * 40, "")
+    paths, _ = await code_backfill._backfill_paths(cfg, run, "c" * 40)
     assert sorted(paths) == [
         "app/Main.kt",
         "app/build.gradle.kts",

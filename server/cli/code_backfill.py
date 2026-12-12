@@ -465,7 +465,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     head = await _backfill_head(git_dir, cfg, args)
     prefixes = cfg.path_prefixes
     repair = _is_repair(args)
-    paths, tree = await _backfill_paths(cfg, args, head, getattr(args, "paths_file", ""))
+    paths, tree = await _backfill_paths(cfg, args, head)
     print(
         f"backfill: {cfg.org}/{cfg.namespace} branch={cfg.git_branch} "
         f"{len(paths)} files at {head[:12]} (prefixes {prefixes}"
@@ -701,7 +701,7 @@ def _is_repair(args: argparse.Namespace) -> bool:
 
 
 async def _backfill_paths(
-    cfg: Any, args: argparse.Namespace, head: str, paths_file: str
+    cfg: Any, args: argparse.Namespace, head: str
 ) -> tuple[list[str], list[str] | None]:
     """The paths the run indexes, headers first, and the commit's whole listing when
     the run walks all of it: None for a `--paths-file` or `--languages` repair and a
@@ -711,7 +711,7 @@ async def _backfill_paths(
 
     tree = None
     prefixes = cfg.path_prefixes
-    if paths_file:
+    if paths_file := getattr(args, "paths_file", ""):
         listed = await asyncio.to_thread(pathlib.Path(paths_file).read_text, "utf-8")
         wanted = [ln.strip() for ln in listed.splitlines() if ln.strip()]
         paths = [p for p in wanted if p.startswith(prefixes)]
