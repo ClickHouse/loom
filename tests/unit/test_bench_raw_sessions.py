@@ -812,7 +812,7 @@ def test_shipped_stage_runs_hooks_listing_and_mcp(
         assert (r["tool_search_calls"], r["calls"], r["tool_errors"]) == (1, 1, 0)
         assert r["calls_by_tool"] == {TOOL_SEARCH: 1, PREFIX + "loom_search": 1}
         assert r["hooks"]["UserPromptSubmit"]["refs"] == [f"session:{r['item']}-a#1"]
-        assert r["evidence_touched"]
+        assert r["evidence_touched"] and r["first_search_gold"] is True
     # One fresh home per question, removed after its loop; the hooks ran in the item's
     # namespace with the question as the prompt.
     homes = {env.home for env, _, _ in hooks}
@@ -851,6 +851,19 @@ def test_shipped_stage_runs_hooks_listing_and_mcp(
     assert a["arms"]["shipped"]["delivery"]["first_turn_loom_call"] == 1.0
     assert "shipped       hook: recall block on 100% of questions" in printed
     assert "listing (2 items × 1): shipped_listed − shipped" in printed
+
+
+def test_shipped_refusal_of_forced_field_fails_proof(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], hooks: list[Any]
+) -> None:
+    """A server that refuses the scope the dispatcher forces withholds the shipped arm by
+    name, however few calls it refused."""
+    world = FakeWorld()
+    world.mcp_refused = {"loom_search": "namespace_scope"}
+    code, printed, world, out = _shipped_stage(tmp_path, capsys, world, listing_ab=False)
+    proof = json.loads((out / "record.json").read_text())["analysis"]["proofs"]["shipped"]
+    assert not proof["passed"], printed
+    assert proof["detail"] == "tool_errors: the server refused the forced field namespace_scope"
 
 
 def test_listing_that_differs_from_plan_names_moved_tools(
@@ -1229,6 +1242,21 @@ def test_long_gold_turn_marked_truncated() -> None:
 def test_hit_kind_split(keys: list[str], kind: str) -> None:
     trace = [_entry(memory_keys=keys)]
     assert raw_sessions.decompose(_state(), _Q, "extracted", trace)["evidence_by_kind"] == kind
+
+
+@pytest.mark.parametrize(
+    ("hit", "gold"),
+    [
+        ({"memory_keys": ["fact-1"]}, True),
+        ({"chunk_sessions": ["s1"]}, True),
+        ({"memory_keys": ["fact-9"]}, False),
+    ],
+)
+def test_shipped_first_search_is_loom_search(hit: dict[str, Any], gold: bool) -> None:
+    """`loom_search` is search.query: a shipped loop's first search is read from it."""
+    trace = [_entry(op="search.query", matches={}, **hit)]
+    d = raw_sessions.decompose(_state(), _Q, "shipped", trace)
+    assert d["first_search_gold"] is gold and d["first_search_gold_match"] == ""
 
 
 # ------------------------------------------------------------------ gates and analysis

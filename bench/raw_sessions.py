@@ -152,7 +152,8 @@ STAGES = ("pilot", "lme")
 RAW_BUILD_OPS = frozenset(
     {"conversation.create", "conversation.import", "conversation.set_logging"}
 )
-SEARCH_OPS = ("memory.search", "conversation.search")
+# The search ops a loop's first search is read from; search.query serves `loom_search`.
+SEARCH_OPS = ("memory.search", "conversation.search", "search.query")
 MATCH_ORDER = ("lexical", "semantic", "both")  # conversation.search's `match` per hit
 EMBEDDED_EXCERPT_CHARS = 2048  # a turn's prefix that gets a vector; the lexical leg reads all
 TOOL_ERROR_LIMIT = 0.02  # an arm with more of its Loom calls erroring is withheld

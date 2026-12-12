@@ -5,8 +5,8 @@ search, where the plugin's hook context and the MCP instructions sit, the reques
 headers and how tool results are rendered. This script records those from a real
 Claude Code run, so the bench copies them and never writes them by hand.
 
-It runs `claude -p "<question>"` once, with the plugin loaded from this checkout,
-against two local stubs, and no request leaves the machine:
+It runs `claude -p "<question>"` with the plugin loaded from this checkout, against
+two local stubs, and no request leaves the machine:
 
 * an Anthropic stub (`ANTHROPIC_BASE_URL`) that saves every request, the API key
   removed, and answers from a script: a `ToolSearch` call selecting a tool the
@@ -17,7 +17,9 @@ against two local stubs, and no request leaves the machine:
 A `node` shim first on `PATH` (the hooks' command lines start with `node`) notes the
 `CLAUDE_*` and `LOOM_*` variable names each hook was started with, and the values of
 the plugin's option variables other than the token. The run's working directory is an
-empty folder named `work`, as the bench's hook homes are.
+empty folder named `work`, as the bench's hook homes are. A second run loads only a
+plugin of the recorder's whose hooks print more than Claude Code shows whole, and
+records the preview Claude Code puts in their place.
 
     PYTHONPATH=$PWD .venv/bin/python bench/record_claude_code_request.py \\
         --loom-url http://localhost:7790 --namespace <a namespace holding a few memories> \\
@@ -42,7 +44,7 @@ import sys
 import tempfile
 import threading
 import urllib.parse
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -179,7 +181,12 @@ def _sse(content: list[dict[str, Any]], model: str, message_id: str) -> bytes:
     return "".join(f"event: {e}\ndata: {json.dumps(d)}\n\n" for e, d in events).encode()
 
 
-def anthropic_stub(capture: Capture) -> type[BaseHTTPRequestHandler]:
+Script = Callable[[Capture, dict[str, Any]], list[dict[str, Any]]]
+
+
+def anthropic_stub(
+    capture: Capture, script: Script = _scripted_reply
+) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args: Any) -> None:
             pass
@@ -201,7 +208,7 @@ def anthropic_stub(capture: Capture) -> type[BaseHTTPRequestHandler]:
             }
             with capture.lock:
                 capture.model_requests.append({"path": self.path, "headers": headers, "body": body})
-                content = _scripted_reply(capture, body)
+                content = script(capture, body)
                 capture.replies.append({"content": content})
                 message_id = f"msg_record_{len(capture.replies)}"
             model = str(body.get("model") or "")
@@ -449,6 +456,105 @@ def _hook_env(raw: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
+# Two hook texts over the 10,000 characters Claude Code shows whole: one with no newline,
+# one with a newline past the first 1,000 characters, where Claude Code ends its preview.
+PREVIEW_TEXTS = {
+    "SessionStart": "a" * 12_000,
+    "UserPromptSubmit": "b" * 1_500 + "\n" + "c" * 10_000,
+}
+PREVIEW_HOOK = """import json, pathlib, sys
+sys.stdin.read()
+event = sys.argv[1]
+text = json.loads((pathlib.Path(__file__).parent / "texts.json").read_text())[event]
+print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}))
+"""
+PERSISTED_RE = re.compile(
+    r"(<persisted-output>\n.*?\n\n[^\n]*\n)([abc\n]*)(\n\.\.\.\n</persisted-output>)", re.S
+)
+
+
+def _message_text(request: Mapping[str, Any]) -> str:
+    """Every text block of a model request's messages, joined."""
+    return "\n\n".join(
+        b.get("text") or ""
+        for m in request["body"]["messages"]
+        for b in (m["content"] if isinstance(m["content"], list) else [{"text": m["content"]}])
+    )
+
+
+def record_hook_preview(claude: str, env: Mapping[str, str], root: Path) -> dict[str, Any]:
+    """How Claude Code shows a hook text over its limit: a second run with only a plugin of
+    the recorder's whose hooks print PREVIEW_TEXTS, against a stub that answers "ok". The
+    pointer text before the preview has the size, the paths and the event as markers."""
+    plugin = root / "preview-plugin"
+    (plugin / ".claude-plugin").mkdir(parents=True)
+    (plugin / "hooks").mkdir()
+    manifest = {"name": "loom-record-preview", "version": "0.0.0", "description": "recorder"}
+    (plugin / ".claude-plugin" / "plugin.json").write_text(json.dumps(manifest))
+    (plugin / "texts.json").write_text(json.dumps(PREVIEW_TEXTS))
+    (plugin / "hook.py").write_text(PREVIEW_HOOK)
+    hooks = {
+        event: [
+            {
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": sys.executable,
+                        "args": [str(plugin / "hook.py"), event],
+                    }
+                ]
+            }
+        ]
+        for event in PREVIEW_TEXTS
+    }
+    (plugin / "hooks" / "hooks.json").write_text(json.dumps({"hooks": hooks}))
+    home = root / "preview-home"
+    work = home / "work"
+    for d in (work, home / ".claude", home / "tmp"):
+        d.mkdir(parents=True)
+    capture = Capture()
+    stub = _serve(anthropic_stub(capture, lambda _capture, _body: [{"type": "text", "text": "ok"}]))
+    run_env = {
+        **env,
+        "HOME": str(home),
+        "TMPDIR": str(home / "tmp"),
+        "CLAUDE_CONFIG_DIR": str(home / ".claude"),
+        "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{stub.server_address[1]}",
+    }
+    cmd = [claude, "-p", QUESTION, "--plugin-dir", str(plugin), "--output-format", "json"]
+    cmd.append("--dangerously-skip-permissions")
+    subprocess.run(
+        cmd, cwd=work, env=run_env, capture_output=True, text=True, timeout=600, check=True
+    )
+    stub.shutdown()
+    request, text = next(
+        ((r, t) for r in capture.model_requests if PERSISTED_RE.search(t := _message_text(r))),
+        (None, ""),
+    )
+    if request is None:
+        raise SystemExit("record: no request showed a hook preview")
+    project = re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath(work))
+    session_id = request["headers"].get("x-claude-code-session-id", "")
+    swaps = [(project, "<project>"), (str(home), "<home>")] + (
+        [(session_id, "<session_id>")] if session_id else []
+    )
+    out: dict[str, Any] = {"kept_chars": {}, "size": {}}
+    for match in PERSISTED_RE.finditer(text):
+        head, kept, closing = match.groups()
+        event = next(e for e in PREVIEW_TEXTS if f"-{e}-" in head)
+        size = re.search(r"\((\d+(?:\.\d+)?KB)\)", head)
+        if size is None:
+            raise SystemExit("record: the hook preview names no size")
+        out["kept_chars"][event] = len(kept)
+        out["size"][event] = size.group(1)
+        if event == "SessionStart":
+            head = head.replace(f"({size.group(1)})", "(<size>)").replace(f"-{event}-", "-<event>-")
+            out["head"], out["closing"] = _scrub(head, swaps), closing
+    if set(out["kept_chars"]) != set(PREVIEW_TEXTS):
+        raise SystemExit(f"record: hook previews seen for {sorted(out['kept_chars'])} only")
+    return out
+
+
 def freeze(raw: Mapping[str, Any]) -> dict[str, Any]:
     """The committed fixture: Claude Code's Loom surface, its own parts as sizes and names."""
     from server.operations.registry import OPERATIONS_BY_NAME
@@ -635,6 +741,7 @@ def main() -> int:
         print(f"record: claude exited {done.returncode}: {done.stderr[-2000:]}", file=sys.stderr)
         return 1
     fixture = freeze(raw)
+    fixture["hook_preview"] = record_hook_preview(args.claude, env, root)
     text = json.dumps(fixture, indent=1, ensure_ascii=False) + "\n"
     private = (token, "/Users/", str(root), socket.gethostname(), socket.getfqdn())
     leaked = [s for s in private if s in text]

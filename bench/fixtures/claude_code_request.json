@@ -1435,5 +1435,17 @@
     "infos": 14
    }
   }
- ]
+ ],
+ "hook_preview": {
+  "kept_chars": {
+   "SessionStart": 2000,
+   "UserPromptSubmit": 1500
+  },
+  "size": {
+   "SessionStart": "11.7KB",
+   "UserPromptSubmit": "11.2KB"
+  },
+  "head": "<persisted-output>\nOutput too large (<size>). Full output saved to: <home>/.claude/projects/<project>/<session_id>/tool-results/hook-64312550-39e9-4ca7-9aec-bea24985e59f-<event>-d6e65bf0b52940a8c7fe4a06b8db28d1-additionalContext.txt\n\nPreview (first 2KB):\n",
+  "closing": "\n...\n</persisted-output>"
+ }
 }

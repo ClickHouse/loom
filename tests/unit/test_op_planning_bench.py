@@ -594,3 +594,21 @@ def test_plan_dry_lists_the_plugin_profile_with_an_added_tool(
         t["name"] for t in B.load_tools("coding", "plugin", with_tools=["conversation.search"])
     }
     assert added - plugin == {"loom_conversation_search"}
+
+
+def test_history_tasks_accept_conversation_search_alt(settings_override) -> None:
+    """On the plugin listing with conversation.search added, a history task scores a
+    `loom_conversation_search` call with the task's required args, and no other tool."""
+    settings_override(mcp_toolset="coding")
+    tools = B.load_tools("coding", "plugin", with_tools=["conversation.search"])
+    schemas = {t["name"]: t["input_schema"] for t in tools}
+    history = [t for t in B.load_tasks(FIXTURE) if t.get("cohort") == "history"]
+    assert len(history) == 8
+    for task in history:
+        (gold,) = task["gold"]
+        args = {a: "release freeze" for a in gold["required"]}
+        alt = {"name": "loom_conversation_search", "input": args}
+        assert B.score_task(task, [alt], schemas)["sma"] is True, task["id"]
+        other = {"name": "loom_memory_get", "input": {"memory_key": "k"}}
+        scored = B.score_task(task, [other], schemas)
+        assert scored["sma"] is False and scored["tool_acc"] == 0.0, task["id"]

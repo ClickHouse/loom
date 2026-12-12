@@ -31,8 +31,6 @@ from bench.agent_arms import (
     HARNESS_FIELDS,
     HOOK_VARIABLES_LEFT_OUT,
     ISOLATED_OPS,
-    PLUGIN_ENDPOINT,
-    PLUGIN_HEADERS,
     SHIPPED_SYSTEM_PROMPT,
     WRITE_REFUSAL,
     HookEnv,
@@ -50,6 +48,7 @@ from bench.agent_arms import (
     fresh_home,
     hit_kinds,
     hook_commands,
+    hook_preview,
     hook_variables,
     listed_descriptor,
     listing_diff,
@@ -61,6 +60,7 @@ from bench.agent_arms import (
     tool_search_result,
 )
 from bench.agent_loop import BUDGET_MESSAGE, TOOL_SEARCH, LoopLimits, ToolOutcome, run_loop
+from bench.record_claude_code_request import PREVIEW_TEXTS
 from server.llm import traits
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport.lean_results import SINGLE_CHANNEL_AGENTS, keep_coverage, mcp_op_result
@@ -374,7 +374,8 @@ class _Mcp:
         self.requests: list[tuple[str, dict[str, str], dict[str, Any]]] = []
 
     def handle(self, request: httpx.Request) -> httpx.Response:
-        assert request.url.path + "?" + request.url.query.decode() == PLUGIN_ENDPOINT
+        assert request.url.path == "/mcp"
+        assert request.url.query.decode() == FIXTURE["mcp"]["endpoint_query"]
         headers = dict(request.headers)
         if request.method == "DELETE":
             self.requests.append(("DELETE", headers, {}))
@@ -435,7 +436,10 @@ def test_mcp_session_keeps_session_id_and_reads_sse() -> None:
     for h in (first, *later):
         assert h["authorization"] == "Bearer token"
         assert h["accept"] == "application/json, text/event-stream"
-        assert all(h[k.lower()] == v for k, v in PLUGIN_HEADERS.items())
+        # The plugin's headers, as recorded: a re-recording that changes them moves these.
+        assert {k: v for k, v in h.items() if k.startswith("x-loom-")} == {
+            k: v for k, v in FIXTURE["mcp"]["headers"].items() if k.startswith("x-loom-")
+        }
     init = mcp.requests[0][2]
     assert init["clientInfo"] == {**FIXTURE["mcp"]["initialize"]["clientInfo"], "name": "lme-bench"}
     assert init["protocolVersion"] == FIXTURE["mcp"]["initialize"]["protocolVersion"]
@@ -482,7 +486,9 @@ def test_mcp_result_uses_structured_content() -> None:
     failed = {"content": [{"type": "text", "text": "namespace is not readable"}], "isError": True}
     out, _ = _dispatch(_Mcp({"loom_search": failed}), PREFIX + "loom_search", {"query": "x"})
     assert out.is_error and out.text == "namespace is not readable"
-    assert out.trace["error_code"] == "isError" and out.trace["forced_field_refused"] is True
+    # A message that names a forced field is no validation refusal of it.
+    assert out.trace["error_code"] == "isError" and out.trace["refused_fields"] == []
+    assert out.trace["forced_field_refused"] is False
 
 
 def test_mcp_dispatcher_forces_namespace_and_scope() -> None:
@@ -502,6 +508,46 @@ def test_mcp_dispatcher_forces_namespace_and_scope() -> None:
         "op": "memory.get",
         "arguments": {"memory_key": "k", "namespace": "lme-1"},
     }
+
+
+def _refusal(op: str, field: str) -> dict[str, Any]:
+    """The server's MCP answer to arguments that failed validation (`arg_feedback`)."""
+    error = {"type": "literal_error", "loc": [field], "msg": "Input should be 'this'"}
+    text = f"{op}: invalid arguments.\n{field}: Input should be 'this'\nrequired: query"
+    data = {"code": "VALIDATION_FAILED", "errors": [error], "op": op}
+    return {"content": [{"type": "text", "text": text}], "isError": True, "structuredContent": data}
+
+
+def test_mcp_refusal_of_a_forced_field_is_named() -> None:
+    mcp = _Mcp({"loom_search": _refusal("search.query", "namespace_scope")})
+    out, _ = _dispatch(mcp, PREFIX + "loom_search", {"query": "tea"})
+    assert out.is_error and out.trace["refused_fields"] == ["namespace_scope"]
+    assert out.trace["forced_field_refused"] is True
+    # A field the model chose is the model's error.
+    mcp = _Mcp({"loom_search": _refusal("search.query", "top_k")})
+    out, _ = _dispatch(mcp, PREFIX + "loom_search", {"query": "tea", "top_k": -1})
+    assert out.trace["refused_fields"] == ["top_k"] and out.trace["forced_field_refused"] is False
+
+
+def test_loom_op_arguments_not_an_object_sent_as_is() -> None:
+    """A model that writes `arguments` as a JSON string gets the server's refusal, as in
+    Claude Code: nothing is forced into a call the server would not run."""
+    refused = {
+        "content": [{"type": "text", "text": "loom_op 'arguments' must be a JSON object"}],
+        "isError": True,
+        "structuredContent": {"code": "VALIDATION_FAILED", "error": "must be a JSON object"},
+    }
+    mcp = _Mcp({"loom_op": refused})
+    args = {"op": "search.query", "arguments": '{"query": "tea"}'}
+    out, _ = _dispatch(mcp, PREFIX + "loom_op", args)
+    assert _sent_calls(mcp) == [{"name": "loom_op", "arguments": args}]
+    assert out.is_error and out.op == "search.query"
+    assert out.trace["forced_field_refused"] is False
+    # No `arguments` is an empty object to the server, so the namespace is still forced.
+    mcp = _Mcp()
+    _dispatch(mcp, PREFIX + "loom_op", {"op": "search.query"})
+    sent = _sent_calls(mcp)[0]["arguments"]
+    assert sent["arguments"] == {"namespace": "lme-1", "namespace_scope": "this"}
 
 
 def test_mcp_dispatcher_refuses_writes() -> None:
@@ -746,11 +792,32 @@ def test_hook_timeout_yields_empty_block(tmp_path: Path, monkeypatch: pytest.Mon
 
 
 def test_long_hook_output_previewed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Claude Code saves a hook text over 10,000 characters to a file and shows the
+    recorded pointer line with a 2,000-character preview in its place."""
     _fake_plugin(
         tmp_path / "plugin", monkeypatch, "head -c 12000 /dev/zero | tr '\\0' x", timeout=10
     )
-    out = _session_start(fresh_home(tmp_path, "h"))
-    assert len(out.text) == 12000 and out.previewed and not out.timed_out
+    home = fresh_home(tmp_path, "h")
+    out = _session_start(home)
+    assert out.previewed and not out.timed_out
+    pointer, rest = out.text.split("Preview (first 2KB):\n")
+    assert pointer.startswith("<persisted-output>\nOutput too large (11.7KB). Full output ")
+    assert f"saved to: {home}/.claude/projects/" in pointer
+    assert "-sess-1/" not in pointer and "/sess-1/tool-results/hook-" in pointer
+    assert "-SessionStart-" in pointer and "<" not in pointer.removeprefix("<persisted-output>")
+    assert rest == "x" * 2000 + FIXTURE["hook_preview"]["closing"]
+
+
+def test_hook_preview_matches_recording(tmp_path: Path) -> None:
+    """The recorder's long hook texts come out as Claude Code showed them: the kept part's
+    length (a newline past half ends it) and the size in the pointer."""
+    recorded = FIXTURE["hook_preview"]
+    for event, text in PREVIEW_TEXTS.items():
+        shown = hook_preview(text, _env(tmp_path), event)
+        kept = shown.split("Preview (first 2KB):\n")[1].removesuffix(recorded["closing"])
+        assert len(kept) == recorded["kept_chars"][event], event
+        assert f"({recorded['size'][event]})" in shown, event
+    assert hook_preview("short\n", _env(tmp_path), "SessionStart") == "short\n"
 
 
 def test_hook_answer_keeps_additional_context_only(

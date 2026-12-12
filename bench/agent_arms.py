@@ -243,8 +243,12 @@ def _refused_fields(response: httpx.Response) -> list[str]:
         detail = response.json().get("detail")
     except (ValueError, AttributeError):
         return []
-    errors = detail.get("errors") if isinstance(detail, dict) else detail
-    fields = []
+    return _loc_fields(detail.get("errors") if isinstance(detail, dict) else detail)
+
+
+def _loc_fields(errors: Any) -> list[str]:
+    """The field names of pydantic validation errors' `loc` entries, each once."""
+    fields: list[str] = []
     for err in errors if isinstance(errors, list) else []:
         loc = [p for p in (err.get("loc") or []) if isinstance(p, str) and p != "body"]
         if loc and loc[0] not in fields:
@@ -300,18 +304,13 @@ def hit_kinds(op: str, result: Any) -> Counter[str]:
 # Code's tool search, and the context the plugin's SessionStart and UserPromptSubmit
 # hooks add. Everything Claude Code itself decides (the tool search tool, where the hook
 # context and the MCP instructions sit, the request headers, how a tool result is
-# rendered, the hooks' environment) is read from a recording of a real Claude Code run,
-# `bench/fixtures/claude_code_request.json` (`bench/record_claude_code_request.py`).
+# rendered, the hooks' environment, how a long hook text is cut) is read from a recording
+# of a real Claude Code run, `bench/fixtures/claude_code_request.json`
+# (`bench/record_claude_code_request.py`).
 
 REPO = Path(__file__).resolve().parents[1]
 FIXTURE_PATH = REPO / "bench" / "fixtures" / "claude_code_request.json"
 PLUGIN_ROOT = REPO / "integrations" / "claude-code-plugin"
-PLUGIN_ENDPOINT = "/mcp?toolset=coding&schema_profile=plugin"  # lib/mcp-endpoint.mjs
-PLUGIN_HEADERS = {  # bin/loom-mcp-headers.mjs: the loading header and the tool-call headers
-    "X-Loom-Tool-Loading": "on-demand",
-    "X-Loom-Call-Origin": "tool",
-    "X-Loom-Caller-Type": "agent",
-}
 # Names no tool: whether the model reaches for Loom is what the shipped arms measure.
 SHIPPED_SYSTEM_PROMPT = (
     "Answer the user's question in one or two sentences. If you do not know, say that "
@@ -321,6 +320,7 @@ WRITE_REFUSAL = "This session is read-only: nothing was saved."
 TOOL_SEARCH_DESCRIPTION_CHARS = 4096  # the part of a description a keyword search reads
 EVENT_TIMEOUT_S = {"SessionStart": 600.0, "UserPromptSubmit": 30.0}  # Claude Code's defaults
 HOOK_PREVIEW_CHARS = 10_000  # Claude Code shows a longer hook text as a preview
+HOOK_PREVIEW_KEPT = 2_000  # the preview's length, ended at a newline past half of it
 # Variables Claude Code gave the hooks that the runner leaves out: a secret and process
 # handles of the recorded Claude Code process, which no other run can reuse.
 HOOK_VARIABLES_LEFT_OUT = frozenset(
@@ -505,7 +505,12 @@ class McpSession:
 
     def __init__(self, client: httpx.AsyncClient, base_url: str, token: str, *, name: str) -> None:
         self.client = client
-        self.url = base_url.rstrip("/") + PLUGIN_ENDPOINT
+        recorded = claude_code()["mcp"]
+        self.url = f"{base_url.rstrip('/')}/mcp?{recorded['endpoint_query']}"
+        # The plugin's own headers (its loading header and the tool-call headers).
+        self.plugin_headers = {
+            k: v for k, v in recorded["headers"].items() if k.lower().startswith("x-loom-")
+        }
         self.token = token
         self.name = name  # clientInfo.name: the server reads it as the caller's agent
         self.session_id = ""
@@ -552,7 +557,7 @@ class McpSession:
 
     def _headers(self) -> dict[str, str]:
         headers = {
-            **PLUGIN_HEADERS,
+            **self.plugin_headers,
             "Accept": "application/json, text/event-stream",
             "Authorization": f"Bearer {self.token}",
         }
@@ -606,8 +611,13 @@ class McpDispatcher:
             trace["write_refused"] = True
             return ToolOutcome(WRITE_REFUSAL, is_error=True, op=op_name, trace=trace)
         sent = dict(args)
-        if op is not None:
-            forced = self._forced(op, target if isinstance(target, dict) else {}, trace)
+        forced_fields: list[str] = []
+        # The server reads an empty `arguments` as none; a `loom_op` whose `arguments` is
+        # any other non-object goes as sent, and the server refuses it.
+        target = target or {}
+        if op is not None and isinstance(target, dict):
+            forced = self._forced(op, target, trace)
+            forced_fields = [f for f in SHIPPED_FORCED if f in op.input_model.model_fields]
             if tool == "loom_op":
                 sent["arguments"] = forced
             else:
@@ -628,6 +638,13 @@ class McpDispatcher:
                 if c.get("type") == "text"
             )
             if result.get("isError"):
+                # A validation refusal names its fields; one the dispatcher forced is the
+                # harness's fault, never the model's.
+                errors = structured.get("errors") if isinstance(structured, dict) else None
+                trace["refused_fields"] = _loc_fields(errors)
+                trace["forced_field_refused"] = bool(
+                    set(trace["refused_fields"]) & set(forced_fields)
+                )
                 return self._error(op_name, "isError", text, trace)
             return ToolOutcome(text, is_error=False, op=op_name, trace=trace)
         return ToolOutcome(as_claude_code_json(structured), is_error=False, op=op_name, trace=trace)
@@ -646,7 +663,6 @@ class McpDispatcher:
     def _error(self, op: str, code: str, text: str, trace: dict[str, Any]) -> ToolOutcome:
         excerpt = text[:ERROR_EXCERPT_CHARS]
         trace.update(error_code=code, excerpt=excerpt)
-        trace["forced_field_refused"] = any(f in excerpt for f in SHIPPED_FORCED)
         return ToolOutcome(excerpt or f"{op or 'call'} failed", is_error=True, op=op, trace=trace)
 
 
@@ -803,13 +819,37 @@ async def run_event(
                 for argv, timeout in hook_commands(event)
             )
         )
-    text = "\n".join(t for t, _ in outs if t)
+    texts = [t for t, _ in outs if t]
     return HookOutput(
-        text=text,
+        text="\n".join(hook_preview(t, env, event) for t in texts),
         ms=round((time.perf_counter() - start) * 1000),
         timed_out=any(late for _, late in outs),
-        previewed=len(text) > HOOK_PREVIEW_CHARS,
+        previewed=any(len(t) > HOOK_PREVIEW_CHARS for t in texts),
     )
+
+
+def hook_preview(text: str, env: HookEnv, event: str) -> str:
+    """One hook's text as Claude Code shows it: whole up to HOOK_PREVIEW_CHARS, else the
+    recorded pointer to the file it saved the text in, then the text's first
+    HOOK_PREVIEW_KEPT characters, ended at the last newline when that is past half."""
+    if len(text) <= HOOK_PREVIEW_CHARS:
+        return text
+    recorded = claude_code()["hook_preview"]
+    kept = text[:HOOK_PREVIEW_KEPT]
+    newline = kept.rfind("\n")
+    if newline > HOOK_PREVIEW_KEPT // 2:
+        kept = kept[:newline]
+    fill = {
+        "<size>": f"{len(text) / 1024:.1f}KB",
+        "<home>": str(env.home),
+        "<project>": re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath(env.work)),
+        "<session_id>": env.session_id,
+        "<event>": event,
+    }
+    head = str(recorded["head"])
+    for marker, real in fill.items():
+        head = head.replace(marker, real)
+    return f"{head}{kept}{recorded['closing']}"
 
 
 async def _run_hook(

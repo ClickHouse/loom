@@ -165,6 +165,7 @@ class FakeWorld:
         self.server_model = server_model
         self.yields = yields  # each request yields to the event loop, as a network call does
         self.mcp_errors: set[str] = set()  # MCP tools that answer isError
+        self.mcp_refused: dict[str, str] = {}  # MCP tool -> the field its validation refuses
         self.anthropic_headers: list[dict[str, str]] = []
         self.refuse_tool_references = False  # count_tokens answers 400 to a tool_reference
 
@@ -315,6 +316,17 @@ class FakeWorld:
     def _mcp_call(self, tool: str, args: dict[str, Any]) -> dict[str, Any]:
         if tool in self.mcp_errors:
             return {"content": [{"type": "text", "text": f"{tool} failed"}], "isError": True}
+        if tool in self.mcp_refused:
+            # The server's answer to arguments that failed validation (`arg_feedback`).
+            field = self.mcp_refused[tool]
+            error = {"type": "literal_error", "loc": [field], "msg": "Input should be 'this'"}
+            data = {"code": "VALIDATION_FAILED", "errors": [error]}
+            text = f"{tool}: invalid arguments.\n{field}: Input should be 'this'"
+            return {
+                "content": [{"type": "text", "text": text}],
+                "isError": True,
+                "structuredContent": data,
+            }
         op = "conversation.search" if tool == CONVERSATION_SEARCH else "search.query"
         self.received[args["namespace"]][op] += 1
         hits = self._conversation_search({"namespace": args["namespace"], "top_k": 5})["hits"]
