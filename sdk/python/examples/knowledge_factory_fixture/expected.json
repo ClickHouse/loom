@@ -102,13 +102,20 @@
       {
         "stage": "report",
         "status": "passed",
-        "revision": {
+        "reported": {
           "kind": "memory",
           "namespace": "<namespace>",
           "key": "definition/active-account",
           "version": "<version>",
           "sha256": "<sha256>",
           "read": "memory.get before the report"
+        },
+        "served": {
+          "kind": "memory",
+          "namespace": "<namespace>",
+          "key": "definition/active-account",
+          "version": "<version>",
+          "read": "run.reliance: the newest version the run was served"
         },
         "handoff": {
           "report_id": "<report_id>",
@@ -118,7 +125,17 @@
             "key": "definition/active-account",
             "version": "<version>"
           }
-        }
+        },
+        "personal_request": {
+          "reports": {
+            "team": { "before": 0, "after": 1 },
+            "own": { "before": 0, "after": 0 }
+          },
+          "reader_writes_in_the_team_namespace": ["reflection:run_1"],
+          "found_in_the_team_namespace": false,
+          "covers": "reports and memory rows"
+        },
+        "not_made": []
       },
       {
         "stage": "investigation",
@@ -685,6 +702,13 @@
         "request_id": ""
       },
       {
+        "name": "no_report_before_the_problem_turn",
+        "stage": "report",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
         "name": "report_filed_open",
         "stage": "report",
         "passed": true,
@@ -721,6 +745,34 @@
       },
       {
         "name": "report_unchanged_by_the_refused_resolve",
+        "stage": "report",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "one_report_after_the_problem_turn",
+        "stage": "report",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "audit_log_shows_the_setup_write",
+        "stage": "report",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "reader_wrote_only_its_reflection_to_the_team",
+        "stage": "report",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "personal_request_absent_from_the_team_namespace",
         "stage": "report",
         "passed": true,
         "detail": "",

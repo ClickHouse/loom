@@ -206,6 +206,7 @@ type AuditListInput struct {
 	Org       string             `json:"org"`
 	Namespace Optional[string]   `json:"namespace,omitempty"`
 	EventType Optional[string]   `json:"event_type,omitempty"`
+	Actor     Optional[[]string] `json:"actor,omitempty"`
 	Since     Optional[string]   `json:"since,omitempty"`
 	Limit     *int64             `json:"limit,omitempty"`
 	Cursor    Optional[string]   `json:"cursor,omitempty"`

@@ -4190,7 +4190,20 @@ full stop covers it.
      N. A rollback leaves the indexes, the table and its views in place, and N-1 keeps
      feeding them.
 
-213. **A chunk's postings** (`loom.chunk_terms`, its view `loom.chunk_terms_mv` and
+213. **`audit.list` filters by actor** (no migration): `actor` takes 1 to 20 exact
+     actors, and N answers the rows of any of them inside the caller's scope. N-1 does
+     not know the field: it serves the page unfiltered and names `actor` in
+     `ignored_args`, so while both builds serve, a page can hold other actors' rows. A
+     caller that relies on the filter reads `ignored_args` on every page and treats a
+     page that names `actor` as unfiltered: the knowledge factory example fails its
+     check on such a page and never reads it as proof that a principal wrote nothing.
+     The filter is sent again with every cursor, and a cursor one build issued pages
+     on the other (rule 4).
+     `tests/unit/test_audit_repo.py` checks the filter and
+     `tests/unit/test_sdk_example_knowledge_factory.py` the example's failed check; the
+     mixed-version gate does not check this rule.
+
+214. **A chunk's postings** (`loom.chunk_terms`, its view `loom.chunk_terms_mv` and
      `loom.chunk_supersessions.version_id`, migration `202_chunk_terms.sql`): once the
      migration ran, the view writes the postings of every chunk either build inserts.
      N sends `deduplicate_blocks_in_dependent_materialized_views = 1` with a chunk
@@ -4207,9 +4220,10 @@ full stop covers it.
      its postings stay. They stay until an erasure N runs over their namespace or their
      writer. N deletes a chunk row only once a count finds no term row of its chunk, in
      a delete that names every row of that chunk, and N-1 deletes neither kind, so that
-     erasure finds a writer's postings by their chunk rows. A saga N-1 left `in_progress` runs `chunk_terms.erase` when N resumes it,
-     since the step is not in its `steps_completed`. After a rollback the view keeps
-     filling the table and N-1 deletes nothing from it.
+     erasure finds a writer's postings by their chunk rows. A saga N-1 left
+     `in_progress` runs `chunk_terms.erase` when N resumes it, since the step is not in
+     its `steps_completed`. After a rollback the view keeps filling the table and N-1
+     deletes nothing from it.
      `tests/integration/test_chunk_terms_ch.py` checks the view's writes and N's erasure,
      `tests/unit/test_chunk_terms_writes.py` the order of N's deletes, and the
      mixed-version gate does not check this rule.
