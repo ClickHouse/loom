@@ -800,6 +800,7 @@ async def apply_refines(
     reason: str = "",
     follows: list[Follow] | None = None,
     refused: list[str] | None = None,
+    by_decision: bool = False,
 ) -> int:
     """The `refines` verdict, after the new row is in: every non-pinned peer
     the new row replaces is superseded (status, superseded_by = the new row,
@@ -818,7 +819,10 @@ async def apply_refines(
 
     A peer whose standing is above the new row's (`server.memory.domain.standing`) is
     not retired: the pair is flagged for review and recorded
-    (`auto_resolution.refuse_outranked`), and its id is added to `refused`."""
+    (`auto_resolution.refuse_outranked`), and its id is added to `refused`. With
+    `by_decision` (a writer's keep in review of the rows it was shown it replaces),
+    standing is not read: no row outranks a writer's decision. A pin, a lock or a
+    definition still refuses."""
     from server.core.ch import sequential_reads
     from server.memory.store import get_by_id, supersede_duplicates
 
@@ -867,11 +871,18 @@ async def apply_refines(
             refuse_outranked,
             settle_retirements,
         )
+        from server.memory.domain import standing
         from server.memory.domain.lock import refuses_cross_key_retirement
 
-        # A peer whose standing is above the new row's is left live and sent to review.
-        behind = await row_standing.behind(
-            org, namespace, victims, ch=ch, known=[] if new_row is None else [new_row]
+        # A peer whose standing is above the new row's is left live and sent to review,
+        # unless its writer decided the retirement itself. Each victim is named: the
+        # tracker judges an unnamed one against the lowest standing, which any row outranks.
+        behind = (
+            dict.fromkeys((str(v["memory_id"]) for v in victims), standing.DECIDED)
+            if by_decision
+            else await row_standing.behind(
+                org, namespace, victims, ch=ch, known=[] if new_row is None else [new_row]
+            )
         )
         tracker = RetirementTracker(
             lambda row: (

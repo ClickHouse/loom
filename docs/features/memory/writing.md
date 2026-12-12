@@ -1023,6 +1023,16 @@ later extraction by the same identity found its exact text again, which is folde
 it ([held for the writer's review](./extraction.md#held-for-the-writers-review)); 0
 when the usage counts could not be read.
 
+On every page in a namespace that is the caller's own, `mine` or not, a session memory
+names the rows its keep replaces: its writer's live rows at the key it was captured over
+and its sibling keys ([held for the writer's review](./extraction.md#held-for-the-writers-review)).
+`replaces` holds at most 5, each with its id, hash and the first 400 characters of its text
+(neither for a `high` row), its `kept_tags`, and `by_edit` for a pinned, locked or
+definition row, which the keep flags and only an edit replaces; `replaces_total` counts
+them all. `flagged_total` counts the other peers a keep flags as conflicting beside it.
+Every other row's `flagged_total` is the length of its `conflict_with`, and its
+`replaces` is empty. A row outside the caller's read scope is left out of both.
+
 ```console
 $ loom call memory.proposals memory_keys:='["deploy_window"]'
 {

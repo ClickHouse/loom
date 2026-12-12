@@ -75,16 +75,16 @@ async def connected() -> AsyncIterator[None]:
 
 
 async def _capture(
-    space: _Space, session: str, *, defer: bool = False
+    space: _Space, session: str, *, defer: bool = False, said: str = SAID
 ) -> MemorySetFromMessagesOutput:
-    """`SAID` captured from `session` with `proposed`, as the space's agent writes it."""
+    """`said` captured from `session` with `proposed`, as the space's agent writes it."""
     request = MemorySetFromMessagesInput(
         **space.scope,
         agent="a",
         session_id=session,
         proposed=True,
         defer=defer,
-        messages=[{"role": "user", "content": SAID}],
+        messages=[{"role": "user", "content": said}],
     )
     with pipeline_actor(WRITER):
         return await handle_memory_set_from_messages(request)
@@ -190,3 +190,97 @@ def test_a_capture_waits_unseen_by_all_but_its_writer(space: _Space) -> None:
         badge = space.call("conflicts.list", {"count_only": True, "fresh": True}, token)
         assert badge["proposals"] == seen, badge
     assert keys(space.other) == keys(space.admin) == {"plain"}
+
+
+def _hold(space: _Space, text: str, *, pinned: bool = False) -> str:
+    """The writer's live fact under `KEPT` from an earlier session; returns its id."""
+    body = {"agent": "a", "memory_key": KEPT, "value": text, "session_id": "s0"}
+    wrote = space.call("memory.pin" if pinned else "memory.set", body, space.agent)
+    return str(wrote["memory_id"])
+
+
+async def _rows(space: _Space, *ids: str) -> dict[str, dict[str, Any]]:
+    """The stored head of each id: its status, what superseded it and its pin."""
+    rows = await get_client().query_all(
+        "SELECT toString(memory_id) AS id, status, toString(superseded_by) AS by, pinned"
+        " FROM loom.memory FINAL WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND toString(memory_id) IN {ids:Array(String)}",
+        params={"org": space.org, "ns": space.scope["namespace"], "ids": list(ids)},
+    )
+    return {r["id"]: r for r in rows}
+
+
+def _siblings(waiting: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    return {k: p for k, p in waiting.items() if re.fullmatch(rf"{KEPT}_r[0-9a-f]{{6}}", k)}
+
+
+@needs_own
+async def test_a_capture_over_a_held_key_waits_beside_it_and_its_keep_replaces_it(
+    notes: None, space: _Space, connected: None
+) -> None:
+    """Fails when a capture over a key that holds its writer's fact is refused or written
+    over it, when the waiting row loses its cited turn, when the listing does not name the
+    row a keep replaces, or when the keep leaves the old row served beside the new one."""
+    old = _hold(space, "deploys run on Mondays")
+    out = await _capture(space, "s1")
+    assert out.refused == [], out
+    [(sibling, row)] = _siblings(_waiting(space, 2)).items()
+    assert sorted(out.proposed) == sorted([sibling, DROPPED]), out
+    assert [r["memory_id"] for r in row["replaces"]] == [old], row
+    assert (row["replaces_total"], row["flagged_total"]) == (1, 0), row
+    assert row["replaces"][0]["value_preview"] == "deploys run on Mondays", row
+
+    # The waiting row keeps the turn the extractor cited for it.
+    links = await get_client().query_all(
+        "SELECT support_type FROM loom.memory_belief_sources FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = {key:String}",
+        params={"org": space.org, "ns": space.scope["namespace"], "key": sibling},
+    )
+    assert [r["support_type"] for r in links] == ["extracted_from"], links
+
+    kept = space.decide("accept", {sibling: row["content_sha256"]}, space.agent)
+    assert kept.status_code == 200 and kept.json()["results"][0]["code"] == "", kept.text[:400]
+    heads = await _rows(space, old, row["memory_id"])
+    assert heads[row["memory_id"]]["status"] == "active", heads
+    assert (heads[old]["status"], heads[old]["by"]) == ("superseded", row["memory_id"]), heads
+
+
+@needs_own
+async def test_two_siblings_kept_in_one_round_leave_one_served(
+    notes: None, space: _Space, connected: None
+) -> None:
+    """Fails when two captures that replace one held row, kept in one call, leave more
+    than one of the three served."""
+    old = _hold(space, "deploys run on Mondays")
+    await _capture(space, "s1", said="Note deploy_day reads deploys run on Tuesdays.")
+    await _capture(space, "s2", said="Note deploy_day reads deploys run on Fridays.")
+    siblings = _siblings(_waiting(space, 2))
+    assert len(siblings) == 2, siblings
+    for row in siblings.values():
+        assert old in [r["memory_id"] for r in row["replaces"]], row
+    hashes = {k: p["content_sha256"] for k, p in siblings.items()}
+    kept = space.decide("accept", hashes, space.agent)
+    assert kept.status_code == 200, kept.text[:400]
+    assert {x["code"] for x in kept.json()["results"]} == {""}, kept.text[:400]
+    first, last = (siblings[k]["memory_id"] for k in sorted(siblings))
+    heads = await _rows(space, old, first, last)
+    statuses = {i: h["status"] for i, h in heads.items()}
+    assert statuses == {old: "superseded", first: "superseded", last: "active"}, statuses
+
+
+@needs_own
+async def test_a_keep_over_a_pinned_row_flags_it_and_lists_it_as_replaced_by_edit(
+    notes: None, space: _Space, connected: None
+) -> None:
+    """Fails when a capture's keep retires its writer's pinned row, when the listing does
+    not say only an edit replaces it, or when the keep leaves two unflagged live rows."""
+    old = _hold(space, "deploys run on Mondays", pinned=True)
+    await _capture(space, "s1", said="Note deploy_day reads deploys run on Tuesdays.")
+    [(sibling, row)] = _siblings(_waiting(space, 1)).items()
+    assert [(r["memory_id"], r["by_edit"]) for r in row["replaces"]] == [(old, True)], row
+    assert (row["replaces_total"], row["flagged_total"]) == (1, 1), row
+    kept = space.decide("accept", {sibling: row["content_sha256"]}, space.agent)
+    assert kept.status_code == 200 and kept.json()["results"][0]["code"] == "", kept.text[:400]
+    heads = await _rows(space, old, row["memory_id"])
+    assert heads[row["memory_id"]]["status"] == "conflicted", heads
+    assert (heads[old]["status"], heads[old]["pinned"]) == ("conflicted", 1), heads

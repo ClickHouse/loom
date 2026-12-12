@@ -511,9 +511,26 @@ def _apply_verdicts(
     if state.review:
         # A substitution a proposal cannot make answers `conflict`, before the insert.
         _answer_conflict(state, plan, stamp_proposals(plan))
+    if state.replaced:
+        _mark_replacements(state, plan)
     state.memory_rows = plan.memory_rows
     state.embedding_rows = plan.embedding_rows
     return plan
+
+
+def _mark_replacements(state: _BulkWriteState, plan: BulkVerdictPlan) -> None:
+    """A capture moved to a sibling key names the held rows it replaces: they join its
+    proposal's conflict mark (after the peers its verdict marked), which records them on
+    the proposal alone until a keep. A row the verdict found a `duplicate` gets no mark:
+    the held row already holds its fact."""
+    marks = dict(plan.conflict_marks)
+    for row in plan.memory_rows:
+        held = state.replaced.get(str(row["memory_key"]))
+        if not held or row.get("status") != "proposed":
+            continue
+        new_id = str(row["memory_id"])
+        marks[new_id] = list(dict.fromkeys([*marks.get(new_id, []), *held]))
+    plan.conflict_marks = list(marks.items())
 
 
 def _version_of(row: Mapping[str, Any]) -> tuple[str, int]:
@@ -1661,6 +1678,7 @@ async def _bulk_review(
         # A capture its writer reviews: session-scoped, so the namespace's rule, which
         # covers the namespace-wide scope alone (`review_policy.applies`), is not read.
         state.review = state.capture = True
+        state.replaced = dict(input._replaces)
         shas = sorted({_content_sha256(entry.value) for entry in input.entries})
         state.rejected_shas = await capture_review.rejected_before(ch, input, shas)
         state.fact_keys = await memory_repo.keys_holding_facts(

@@ -18,7 +18,7 @@ from server.core.datetimes import parse_iso_dt
 from server.core.errors import ValidationError
 from server.core.hashing import hash_text
 from server.identity.app.request_scope import request_scope
-from server.identity.domain.read_scope import ReadFilters
+from server.identity.domain.read_scope import ReadFilters, row_in_read_scope
 from server.knowledge.app import suite_checks
 from server.knowledge.domain import citation_pointer
 from server.memory.api.models_proposals import (
@@ -30,11 +30,13 @@ from server.memory.api.models_proposals import (
     MemoryProposalsOutput,
     ProposalAdviceReason,
     ProposalChecks,
+    ReplacedMemory,
 )
 from server.memory.app import capture_review, proposal_citations, proposal_sources
 from server.memory.app.conflicts_ops import forget_review_counts
 from server.memory.app.provenance import deciding_actor
 from server.memory.domain import memory_stage, proposal_advice
+from server.memory.domain.capture_review import is_capture, split_peers
 from server.memory.domain.delete_marks import copy_rule_of
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.domain.trust import hash_is_set
@@ -285,7 +287,9 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
     # As the sources: the keys that hold the same text are read for the rows this answer
     # returns, across the caller's scope and not the page or the listing's filter.
     await _name_same_text(ch, input.org, input.namespace, page, scope, visible_to)
-    await _keep_visible_conflicts(ch, input.org, input.namespace, page, scope)
+    # A capture is shown to anyone but its writer only where the namespace is the
+    # caller's own (`visible_to` None), which is where a keep of it replaces.
+    await _name_peers(ch, input.org, input.namespace, page, rows, scope, own=visible_to is None)
     # Last, from the fields this answer serves: a conflict outside the caller's scope
     # gives no reason, and a row beyond the page is not advised.
     _advise_page(page, usage_read=usage is not None)
@@ -364,6 +368,79 @@ async def _keep_visible_conflicts(
     )
     for p in page:
         p.conflict_with = [i for i in p.conflict_with if i in visible]
+
+
+# The replaced rows a proposal names; `replaces_total` counts them all.
+_REPLACES_SHOWN = 5
+# A replaced row's text is cut as a proposal's own preview is.
+_PREVIEW_CHARS = 400
+
+
+async def _name_peers(
+    ch: Any,
+    org: str,
+    namespace: str,
+    page: list[MemoryProposal],
+    rows: list[dict[str, Any]],
+    scope: ReadFilters,
+    *,
+    own: bool,
+) -> None:
+    """The peers each row of `page` names: its `conflict_with` inside the caller's
+    scope, then what a keep of it replaces and flags (`_name_replaced`)."""
+    await _keep_visible_conflicts(ch, org, namespace, page, scope)
+    await _name_replaced(org, namespace, page, rows, scope, own=own)
+
+
+async def _name_replaced(
+    org: str,
+    namespace: str,
+    page: list[MemoryProposal],
+    rows: list[dict[str, Any]],
+    scope: ReadFilters,
+    *,
+    own: bool,
+) -> None:
+    """Sets `replaces`, `replaces_total` and `flagged_total` on each row of `page`, built
+    from the located `rows` in the same order. Where the namespace is the caller's own
+    (`own`), a capture's peers split as a keep of it splits them (`split_peers`), over one
+    read of their current versions, of which only those inside the caller's read scope
+    are named. Any other row flags its `conflict_with`, as an accept of it does. A read
+    that fails fails the listing: a keep would replace rows the answer did not name."""
+    captures = [r for r in rows if is_capture(r)] if own else []
+    heads = await capture_review.peer_heads(org, namespace, captures)
+    visible = {
+        memory_id: head
+        for memory_id, head in heads.items()
+        if row_in_read_scope(scope, head.user_id, head.session_id)
+    }
+    for p, r in zip(page, rows, strict=True):
+        if not (own and is_capture(r)):
+            p.flagged_total = len(p.conflict_with)
+            continue
+        gone, edit_only, flagged = split_peers(r, visible)
+        roles = [t for t in p.tags if t.startswith(memory_stage.ROLE_PREFIX)]
+        shown = [(h, False) for h in gone] + [(h, True) for h in edit_only]
+        p.replaces = [_replaced(h, roles, by_edit=e) for h, e in shown[:_REPLACES_SHOWN]]
+        p.replaces_total = len(shown)
+        p.flagged_total = len(flagged)
+
+
+def _replaced(head: Any, capture_roles: list[str], *, by_edit: bool) -> ReplacedMemory:
+    """A row a keep replaces, as the listing names it: a `high` row with neither its
+    text nor its hash, so it is never revised in bulk. `kept_tags` are its own tags with
+    the capture's roles, adopted as a keep adopts the capture's."""
+    memory_id = str(head.memory_id)
+    if head.sensitivity == "high":
+        return ReplacedMemory(memory_id=memory_id, by_edit=by_edit)
+    text = head.value if isinstance(head.value, str) else json.dumps(head.value)
+    return ReplacedMemory(
+        memory_id=memory_id,
+        content_sha256=hash_text(head.content_sha256),
+        value_preview=text[:_PREVIEW_CHARS],
+        by_edit=by_edit,
+        kept_tags=memory_stage.adopted_tags([*head.tags, *capture_roles], roles=("user",)),
+    )
 
 
 # The other keys a row names; one more is read, so the row's own key can be dropped.

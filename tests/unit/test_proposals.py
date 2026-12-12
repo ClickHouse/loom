@@ -160,7 +160,7 @@ def repo(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         seen["subjects"].extend(subjects)
 
     async def _flag(
-        org: str, ids: list[str], update: Any, *, ch: Any = None, namespace: str | None = None
+        org: str, ids: list[str], update: Any, *, namespace: str | None = None, **_: Any
     ) -> int:
         seen["flagged"].append((ids, update(_proposal_row("fact", "active"))))
         return len(ids)

@@ -26,7 +26,7 @@ from server.memory.domain.delete_marks import DELETE_VERSION_TRACE
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON, SWEEP_REASON_PREFIX
 from server.memory.domain.identity_columns import IdentityColumn
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
-from server.memory.domain.temporal_sql import served_status_sql, served_statuses
+from server.memory.domain.temporal_sql import LIVE_STATUSES, served_status_sql, served_statuses
 from server.memory.domain.transcript_rows import TRANSCRIPT_ROW_SQL
 from server.memory.store import pg_memory
 from server.memory.store.instructions import REF_STATE_IDS_SQL
@@ -865,31 +865,41 @@ async def keys_holding_facts(
     org: str, namespace: str, keys: Sequence[str], *, ch: _CHClient | None = None
 ) -> set[str]:
     """The keys of `keys` that any identity of the namespace holds as a live, accepted
-    fact (active, conflicted or duplicate). Read with sequential consistency: it gates a
-    write; under Postgres, from the authority's heads. No key issues no statement."""
+    fact (active, conflicted or duplicate), as `fact_ids_by_keys` reads them."""
+    return set(await fact_ids_by_keys(org, namespace, keys, ch=ch))
+
+
+async def fact_ids_by_keys(
+    org: str, namespace: str, keys: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, list[str]]:
+    """Each key of `keys` that any identity of the namespace holds as a live, accepted
+    fact (active, conflicted or duplicate), with the ids of the rows that hold it. Read
+    with sequential consistency: it gates a write; under Postgres, from the authority's
+    heads. No key issues no statement."""
     wanted = sorted(set(keys))
     if not wanted:
-        return set()
+        return {}
     if pg.enabled():
         heads = await pg_memory.live_key_heads(org, namespace, wanted, scope=WHOLE_NAMESPACE)
-        return {
-            str(h["memory_key"])
-            for h in heads
-            if h.get("status") in ("active", "conflicted", "duplicate")
-        }
+        held: dict[str, list[str]] = {}
+        for h in heads:
+            if h.get("status") in LIVE_STATUSES:
+                held.setdefault(str(h["memory_key"]), []).append(str(h["memory_id"]))
+        return held
     rows = await (ch or _default_client()).query_all(
         f"""
-        SELECT DISTINCT memory_key
+        SELECT memory_key, groupArray(toString(memory_id)) AS ids
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL
           AND status IN ('active', 'conflicted', 'duplicate')
+        GROUP BY memory_key
         LIMIT {{n:UInt32}}
         {_SEQUENTIAL if read_your_writes_enabled() else ""}
         """,
         params={"org": org, "ns": namespace, "keys": wanted, "n": len(wanted)},
     )
-    return {str(r["memory_key"]) for r in rows}
+    return {str(r["memory_key"]): [str(i) for i in r["ids"]] for r in rows}
 
 
 async def rows_at_keys(

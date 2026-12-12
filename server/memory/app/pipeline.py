@@ -28,6 +28,7 @@ from server.memory.api.models_bulk import (
     refused_facts,
 )
 from server.memory.api.models_crud import MemoryDeleteInput
+from server.memory.app import capture_review
 from server.memory.app.assistant_learnings import file_assistant_rules
 from server.memory.app.pipeline_state import PipelineStep, StepCallable, WorkflowState
 from server.memory.domain import memory_stage
@@ -1528,9 +1529,15 @@ async def _write_entries(
         "session_id": state.session_id,
     }
     entries, forgotten = await drop_deleted_values(get_client(), scope, entries)
+    replaces: dict[str, list[str]] = {}
+    if state.propose and entries:
+        # Once an extraction, never once a bulk_set pass: a held capture over a key that
+        # holds a fact waits beside it, under a sibling key, naming the rows it replaces.
+        entries, replaces = await capture_review.rekey_held(state, entries)
     if entries:
         bulk_input = MemoryBulkSetInput(**scope, run_id=state.run_id, entries=entries)
         bulk_input._propose = state.propose
+        bulk_input._replaces = replaces
         _record_bulk_out(state, await handle_memory_bulk_set(bulk_input, entity_types=entity_types))
         _note_rejected_before(state)
     state.refused = [f.model_dump() for f in forgotten] + state.refused

@@ -10405,6 +10405,9 @@ export interface MemoryProposal {
   same_text_keys?: string[];
   same_text_total?: number;
   kept_tags?: string[];
+  replaces?: ReplacedMemory[];
+  replaces_total?: number;
+  flagged_total?: number;
 }
 
 export interface ProposalAdviceReason {
@@ -10427,6 +10430,14 @@ export interface ProposalSource {
   kind?: string;
   refs?: string[];
   state?: "readable" | "unavailable" | "none" | "not_recorded" | "";
+}
+
+export interface ReplacedMemory {
+  memory_id: string;
+  content_sha256?: string;
+  value_preview?: string;
+  by_edit?: boolean;
+  kept_tags?: string[];
 }
 
 export interface ProposalPolicy {
