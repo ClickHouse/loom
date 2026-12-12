@@ -90,6 +90,10 @@ class RequestWork:
     # The call was answered from a stored idempotent result: no handler ran, so the usage
     # meter does not bill it again (`server.observability.usage_meter`).
     replayed: bool = False
+    # Milliseconds the gates waited on what the op's budget does not price (the comment
+    # above `OP_BUDGETS_P99_MS` lists them). The budget the request is judged by gains them
+    # (`budgets.judged_budget_ms`).
+    gate_wait_ms: float = 0.0
     # Mutable with the bag: a child leg marks its parent request even when it admits
     # nothing. Diagnostic suppression must not hide this authorization state.
     mirror_marked: bool = False
@@ -121,20 +125,48 @@ _http_owner: contextvars.ContextVar[RequestWork | None] = contextvars.ContextVar
     "loom_http_request_work_owner", default=None
 )
 _HTTP_OWNER_KEY = "loom.request_work_owner"
+# When the request's time began: what its budget and its ledger row's latency count from.
+_request_began: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "loom_request_began", default=None
+)
 
 
 @contextmanager
 def http_owner(scope: MutableMapping[str, Any]) -> Iterator[None]:
-    """Own HTTP marks across middleware tasks and fresh logical operation bags."""
+    """Own HTTP marks across middleware tasks and fresh logical operation bags. The
+    outermost ASGI layer enters it, so the owner's start is the request's start."""
     owner = RequestWork()
     scope[_HTTP_OWNER_KEY] = owner
     owner_token = _http_owner.set(owner)
+    began_token = _request_began.set(owner.began)
     local_token = _current.set(None)
     try:
         yield
     finally:
         _current.reset(local_token)
+        _request_began.reset(began_token)
         _http_owner.reset(owner_token)
+
+
+def request_began() -> float:
+    """The `perf_counter()` a request's budget, its ledger row's `latency_ms` and its
+    `budget.violated` row count from: the outermost ASGI layer's stamp (`http_owner`), or,
+    in an MCP batch, where the last entry that wrote a timed row ended
+    (`restart_request_clock`); now outside an HTTP request."""
+    began = _request_began.get()
+    return time.perf_counter() if began is None else began
+
+
+def ms_since(began: float) -> int:
+    """Whole milliseconds since the `perf_counter()` reading `began`."""
+    return int((time.perf_counter() - began) * 1000)
+
+
+def restart_request_clock() -> None:
+    """Start the time of an MCP batch's next entries now, once an entry's row holds the time
+    so far. Outside an HTTP request there is nothing to restart."""
+    if _request_began.get() is not None:
+        _request_began.set(time.perf_counter())
 
 
 def http_mirror_marked(scope: Mapping[str, Any] | None = None) -> bool:
@@ -168,6 +200,25 @@ def age_s() -> float:
     token check; 0 outside a request."""
     bag = _current.get()
     return time.perf_counter() - bag.began if bag is not None else 0.0
+
+
+@contextmanager
+def gate_wait() -> Iterator[None]:
+    """Count the time inside as a gate's wait the op's budget does not price
+    (`gate_wait_ms`), also when the awaited call raises."""
+    bag, began = _current.get(), time.perf_counter()
+    try:
+        yield
+    finally:
+        if bag is not None:
+            bag.gate_wait_ms += (time.perf_counter() - began) * 1000.0
+
+
+def gate_wait_ms() -> int:
+    """The gates' waits this request made that its op's budget does not price; 0 outside a
+    request."""
+    bag = _current.get()
+    return int(bag.gate_wait_ms) if bag is not None else 0
 
 
 def admitted_scope() -> tuple[str, str] | None:

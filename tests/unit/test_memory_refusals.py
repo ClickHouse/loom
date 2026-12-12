@@ -611,6 +611,93 @@ async def test_embedding_admission_withholds_a_changed_or_deleted_source(monkeyp
     assert await policy._embedding_sources(object(), [vector]) == ([], [])
 
 
+async def _admits(monkeypatch, head, digest: str) -> bool:
+    """Whether the embeddings insert admits a vector row that carries `digest` for the key
+    whose stored head is `head`."""
+    from server.memory.store import refusals as policy
+    from server.memory.store.rows import identity_key
+
+    async def heads(*args, **kwargs):
+        return {identity_key(head): head}
+
+    monkeypatch.setattr("server.memory.store.reads.memory_rows_by_identity_keys", heads)
+    vector = {**head.model_dump(), "content_sha256": digest}
+    admitted, sources = await policy._embedding_sources(object(), [vector])
+    assert (admitted, len(sources)) in (([vector], 1), ([], 0))
+    return bool(admitted)
+
+
+# An object as written and its JSON column's rendering: the column keeps no null member
+# and no empty object, renders a whole float as an integer and nests a key that holds a dot.
+_NOT_KEPT_BY_THE_COLUMN = [
+    ({"score": 1.0}, '{"score":1}'),
+    ({"note": None, "a": "b"}, '{"a":"b"}'),
+    ({"meta": {}, "a": "b"}, '{"a":"b"}'),
+    ({"a.b": "x"}, '{"a":{"b":"x"}}'),
+]
+
+
+@pytest.mark.parametrize(("written", "rendered"), _NOT_KEPT_BY_THE_COLUMN)
+async def test_embedding_admission_accepts_the_hash_of_an_object_as_its_text_holds_it(
+    monkeypatch, written, rendered
+):
+    """Fails when the admission hashes the head's object only as a read serves it: a write
+    stores the hash of the value sent, which for these objects is not the served one's, so
+    their embedding row is dropped and no search leg returns the memory."""
+    import json
+
+    from server.core.hashing import sha256_value
+    from tests.unit.test_memory_verify import _row
+
+    head = _row(value=json.loads(rendered), value_text=json.dumps(written), value_json=rendered)
+    assert sha256_value(written) != sha256_value(head.value)
+    assert await _admits(monkeypatch, head, sha256_value(written))
+
+
+async def test_embedding_admission_accepts_the_hash_of_an_object_as_a_read_serves_it(monkeypatch):
+    """Fails when the admission takes the hash of the head's text alone: a verification
+    stores the hash of the served value on the memory row, which a stub queued after it
+    copies, and a restore puts that hash on the embedding row it writes."""
+    import json
+
+    from server.core.hashing import sha256_value
+    from tests.unit.test_memory_verify import _row
+
+    served = sha256_value({"a": "b"})
+    head = _row(
+        value={"a": "b"},
+        value_text=json.dumps({"note": None, "a": "b"}),
+        value_json='{"a":"b"}',
+        content_sha256=served,
+    )
+    assert await _admits(monkeypatch, head, served)
+
+
+async def test_embedding_admission_withholds_a_vector_of_a_redacted_value(monkeypatch):
+    """Fails when the admission compares with the hash the head stores: a redaction
+    replaces a version's value and keeps its hash, so a late vector of the redacted text
+    carries the head's stored hash."""
+    from server.core.hashing import sha256_value
+    from server.memory.domain.redaction_lineage import REDACTED_VALUE
+    from tests.unit.test_memory_verify import _row
+
+    digest = sha256_value({"note": None, "a": "b"})
+    head = _row(
+        value="[REDACTED]", value_text=REDACTED_VALUE, value_json="{}", content_sha256=digest
+    )
+    assert not await _admits(monkeypatch, head, digest)
+
+
+async def test_embedding_admission_withholds_a_row_over_a_text_the_parser_cannot_read(monkeypatch):
+    """Fails when the hash of the head's text is taken of a text nested past what the
+    parser reads: the insert raises for every row sent with it, where it refused the one."""
+    from tests.unit.test_memory_verify import _row
+
+    deep = "[" * 100_000 + "]" * 100_000
+    head = _row(value={"a": 1}, value_text=deep, value_json='{"a":1}')
+    assert not await _admits(monkeypatch, head, "0" * 64)
+
+
 @pytest.mark.parametrize("entry", ["handler", "queue"])
 async def test_prior_transcript_messages_cannot_bypass_refusal(monkeypatch, entry):
     from server.core.errors import ValidationError
