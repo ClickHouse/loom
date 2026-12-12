@@ -292,6 +292,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "conversation.search_saved_messages": ("sdk_method",),
     "conversation.set_logging": (
         "sdk_method",
+        "plugin_hook",
         "dashboard",
     ),
     "conversation.threads": (
@@ -446,6 +447,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "insights.query": (
         "sdk_method",
         "sdk_example",
+    ),
+    "insights.sql_access": (
+        "sdk_method",
+        "dashboard",
     ),
     "instance.bundle.get_part": (
         "sdk_method",

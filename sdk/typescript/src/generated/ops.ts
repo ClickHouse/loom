@@ -4262,6 +4262,28 @@ export interface InsightsQueryOutput {
   sql_digest?: string;
 }
 
+export interface InsightsSqlAccessInput {
+  org: string;
+  namespace: string;
+}
+
+export interface SqlAccessGrant {
+  user?: string | null;
+  views?: string[] | null;
+  scope: "namespace" | "organization" | "deployment";
+  updated_at: string; // date-time
+}
+
+export interface InsightsSqlAccessOutput {
+  grants?: SqlAccessGrant[];
+  total?: number;
+  truncated?: boolean;
+  views_unread?: boolean;
+  restricted?: boolean;
+  restricted_in_configuration_only?: boolean;
+  statement: string;
+}
+
 export interface InstanceBundleGetPartInput {
   /** The transfer's id. */
   transfer_id: string;
@@ -9262,6 +9284,7 @@ export interface MemoryForFileOutput {
   truncated?: boolean;
   printed?: MemoryForFilePrintedRow[];
   stale_dropped?: number;
+  in_instruction_file_dropped?: number;
   namespaces_skipped?: string[];
 }
 
@@ -9792,6 +9815,8 @@ export interface MemoryListInput {
   tags?: string[];
   tags_every?: boolean;
   contains?: string | null;
+  marker?: string;
+  instruction_state?: "" | "present" | "declined";
   pinned_only?: boolean;
   conflicted_only?: boolean;
   undecided_only?: boolean;
@@ -9843,6 +9868,7 @@ export interface MemoryListEntry {
   actor?: string;
   source_class?: string;
   valid_to?: string | null;
+  instruction_refs?: InstructionRef[];
 }
 
 export interface MemoryListOutput {
@@ -12588,7 +12614,7 @@ export interface OrgCreateInput {
 export interface OrgClaimed {
   /** The org's name. */
   name: string;
-  /** `active`. A state a later build writes is refused by the org's cell like a suspended org (403 `ORG_SUSPENDED`). */
+  /** `active` or `suspended`: a suspended org, or one in a state a later build writes, refuses every call and worker pass (403 `ORG_SUSPENDED`). */
   state: string;
   /** The name shown for the org. */
   display_name: string;
@@ -12610,6 +12636,8 @@ export interface OrgClaimed {
   owner_claim_expires_at: string | null;
   /** When the last owner claim was redeemed (ISO 8601); null while unclaimed. */
   claimed_at: string | null;
+  /** When the org was suspended (ISO 8601); null while it is active. */
+  suspended_at?: string | null;
   /** The one-time owner claim its owner posts at `claim_url` to become org admin. A replayed create answers it again while unredeemed and unexpired; else empty. */
   owner_claim: string;
   /** Where the owner posts the claim. */
@@ -12624,7 +12652,7 @@ export interface OrgGetInput {
 export interface OrgGetOutput {
   /** The org's name. */
   name: string;
-  /** `active`. A state a later build writes is refused by the org's cell like a suspended org (403 `ORG_SUSPENDED`). */
+  /** `active` or `suspended`: a suspended org, or one in a state a later build writes, refuses every call and worker pass (403 `ORG_SUSPENDED`). */
   state: string;
   /** The name shown for the org. */
   display_name: string;
@@ -12646,6 +12674,8 @@ export interface OrgGetOutput {
   owner_claim_expires_at: string | null;
   /** When the last owner claim was redeemed (ISO 8601); null while unclaimed. */
   claimed_at: string | null;
+  /** When the org was suspended (ISO 8601); null while it is active. */
+  suspended_at?: string | null;
 }
 
 export interface OrgListInput {
@@ -12717,6 +12747,8 @@ export interface OrgUpdateInput {
   display_name?: string | null;
   /** Issue a new owner claim, which replaces any unredeemed one; on a claimed org its redeem adds one more org admin. */
   reissue_owner_claim?: boolean;
+  /** `suspended`, which a token acting in the org cannot set (422), refuses every call and worker pass in it, deleting nothing; `active` serves it again. */
+  state?: "active" | "suspended" | null;
   /** A subject an owner claim made org admin: revoked, and its tokens that carry org_admin in this org and were issued before now end, so it signs in again as a writ */
   remove_org_admin?: string;
 }
@@ -15381,6 +15413,7 @@ export type OpName =
   | "inbox.register"
   | "insights.catalog"
   | "insights.query"
+  | "insights.sql_access"
   | "instance.bundle.get_part"
   | "instance.bundle.put_part"
   | "instance.export"
@@ -15860,6 +15893,7 @@ export interface OpMap {
   "inbox.register": { input: InboxRegisterInput; output: InboxRegisterOutput };
   "insights.catalog": { input: InsightsCatalogInput; output: InsightsCatalogOutput };
   "insights.query": { input: InsightsQueryInput; output: InsightsQueryOutput };
+  "insights.sql_access": { input: InsightsSqlAccessInput; output: InsightsSqlAccessOutput };
   "instance.bundle.get_part": { input: InstanceBundleGetPartInput; output: InstanceBundleGetPartOutput };
   "instance.bundle.put_part": { input: InstanceBundlePutPartInput; output: Transfer };
   "instance.export": { input: InstanceExportInput; output: Transfer };
@@ -16293,7 +16327,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "conversation.saved_status", group: "conversation", method: "savedStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: true },
   { name: "conversation.search", group: "conversation", method: "search", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 120, audit: false, readOnly: true },
   { name: "conversation.search_saved_messages", group: "conversation", method: "searchSavedMessages", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
-  { name: "conversation.set_logging", group: "conversation", method: "setLogging", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
+  { name: "conversation.set_logging", group: "conversation", method: "setLogging", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
   { name: "conversation.threads", group: "conversation", method: "threads", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true },
   { name: "conversation.unsave_message", group: "conversation", method: "unsaveMessage", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: false },
   { name: "conversation.update", group: "conversation", method: "update", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
@@ -16339,6 +16373,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "inbox.register", group: "inbox", method: "register", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "insights.catalog", group: "insights", method: "catalog", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 20, audit: false, readOnly: true },
   { name: "insights.query", group: "insights", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true },
+  { name: "insights.sql_access", group: "insights", method: "sqlAccess", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "instance.bundle.get_part", group: "instance", method: "bundleGetPart", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
   { name: "instance.bundle.put_part", group: "instance", method: "bundlePutPart", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
   { name: "instance.export", group: "instance", method: "export", idempotent: false, role: "platform_admin", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },

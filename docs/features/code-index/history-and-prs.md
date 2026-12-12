@@ -1092,8 +1092,9 @@ mirror on the serving process, with a head the mirror lacks, or when git fails o
 of time, it is `unknown` with a `reason`, and the rest of the answer stands. If a head moves, the definition reads disagree, or
 the checks find an unfinished publish, `heads_stable` is false. This applies to both
 sides and to overlap rows. A deletion can retire all of a file's chunks before changing
-its file row. On a compared path, a live file row that still records chunks over an
-entirely tombstoned cohort is evidence of that retirement. Live chunks without a
+its file row. On a compared path, and for an overlap row on every path the diff names,
+a live file row that still records chunks over an entirely tombstoned cohort is evidence
+of that retirement. Live chunks without a
 definition tag also count, including those of a file that has settled on a constant.
 
 The git checks compare captured commits with the pinned head and file blobs with its

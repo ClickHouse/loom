@@ -33,6 +33,7 @@ from clickhouse_connect.driver.external import ExternalData
 from server.core import diagnostics, request_work
 from server.core.ch_class_settings import is_read_statement, traffic_class_settings
 from server.core.ch_errors import (
+    MEMORY_LIMIT_EXCEEDED_CODE,
     QUANTIZED_SETTING,
     TIMEOUT_EXCEEDED_CODE,
     TOO_MANY_BYTES_CODE,
@@ -357,12 +358,11 @@ def reader_user_error() -> str:
 
 # Caps a caller-shaped read hit.
 _CALLER_CAP_CODES = (TOO_MANY_ROWS_CODE, TOO_MANY_BYTES_CODE, TIMEOUT_EXCEEDED_CODE)
-_MEMORY_LIMIT_EXCEEDED = 241
 
 
 def _is_caller_cap(e: BaseException) -> bool:
     code = error_code(e)
-    if code == _MEMORY_LIMIT_EXCEEDED:
+    if code == MEMORY_LIMIT_EXCEEDED_CODE:
         # Only the per-query limit is this request's breadth; the server total
         # or the user's limit is the server or the shared user running short.
         text = str(e)

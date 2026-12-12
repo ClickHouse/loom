@@ -146,6 +146,63 @@ describe("Recent search why-line", () => {
     expect(screen.getByLabelText("Search and filters")).toHaveTextContent("1 match");
     expect(screen.queryByRole("heading", { name: /Results/ })).toBeNull();
   });
+
+  // A marker from an instruction-file line or a rules PR names one memory by its id: it is
+  // listed by the marker, never ranked as words.
+  const MARKER = "loom:0123456789ab.9e1c22ab";
+
+  it("a pasted marker lists its memory", async () => {
+    vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) =>
+      opts?.marker
+        ? { entries: [entry("rules/pnpm")], total: 1, today: 0, truncated: false }
+        : { entries: [entry("coffee_pref"), entry("tea_pref")], total: 2, today: 2, truncated: false },
+    );
+    render(<Recent />);
+    await screen.findByText("coffee_pref");
+    fireEvent.change(screen.getByLabelText("Search memories"), { target: { value: `  ${MARKER} ` } });
+    expect(await screen.findByText("rules/pnpm")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText("coffee_pref")).toBeNull());
+    const opts = vi.mocked(listMemories).mock.calls.at(-1)?.[2];
+    expect(opts).toMatchObject({ marker: MARKER });
+    expect(opts?.contains).toBeUndefined();
+    expect(vi.mocked(listMemories).mock.calls.some(([, , o]) => o?.contains)).toBe(false);
+    expect(searchMemory).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Search and filters")).toHaveTextContent("1 match");
+  });
+
+  it("a marker with no memory shows the namespace text", async () => {
+    vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) =>
+      opts?.marker
+        ? { entries: [], total: 0, today: 0, truncated: false }
+        : { entries: [entry("coffee_pref"), entry("tea_pref")], total: 2, today: 2, truncated: false },
+    );
+    render(<Recent />);
+    await screen.findByText("coffee_pref");
+    fireEvent.change(screen.getByLabelText("Search memories"), { target: { value: MARKER } });
+    expect(await screen.findByText("No memory in alice carries this marker.")).toBeInTheDocument();
+    expect(
+      screen.getByText("It may be in another namespace you can read; switch namespace and paste the marker again."),
+    ).toBeInTheDocument();
+    expect(searchMemory).not.toHaveBeenCalled();
+    // The filtered state's "nothing matches" is not said beside it.
+    expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
+  });
+
+  it("a replica that ignores the marker searches it as words", async () => {
+    vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) => ({
+      entries: [entry("coffee_pref"), entry("tea_pref")],
+      total: 2,
+      today: 2,
+      truncated: false,
+      ...(opts?.marker ? { ignored_args: ["marker"] } : {}),
+    }));
+    render(<Recent />);
+    await screen.findByText("coffee_pref");
+    fireEvent.change(screen.getByLabelText("Search memories"), { target: { value: MARKER } });
+    await waitFor(() => expect(searchMemory).toHaveBeenCalled());
+    expect(vi.mocked(searchMemory).mock.calls.at(-1)?.[1]).toBe(MARKER);
+    expect(screen.queryByText("No memory in alice carries this marker.")).toBeNull();
+  });
 });
 
 describe("Recent search with one key written by two sessions", () => {

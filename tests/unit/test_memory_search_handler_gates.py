@@ -1344,7 +1344,9 @@ async def test_a_moved_memory_is_never_cut_by_a_tier_and_a_date_order_stays(
         for h in pool:
             h._code_ranked_down = h.memory_key == "stale"
 
-    async def recent(hits: list[Any], input: Any, counted: Any) -> tuple[list[Any], int]:
+    async def recent(
+        hits: list[Any], input: Any, counted: Any, *, work: Any
+    ) -> tuple[list[Any], int]:
         # two tier rows ahead of the similarity hits, cut to top_k as the tier window does
         tier = []
         for key in ("r1", "r2"):

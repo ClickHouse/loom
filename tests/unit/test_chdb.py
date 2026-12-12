@@ -14,6 +14,7 @@ import types
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree
 
 import clickhouse_connect
 import pytest
@@ -114,6 +115,12 @@ def test_prepare_persists_the_system_database_once(tmp_path: Path) -> None:
     assert "<query_log>" in Path(options["config-file"]).read_text()
     chdb.prepare(tmp_path)
     assert system_sql.read_text() == first
+
+
+def test_lite_sets_the_merge_and_schedule_pools_to_16(tmp_path: Path) -> None:
+    config = ElementTree.parse(chdb.prepare(tmp_path)["config-file"]).getroot()
+    assert config.findtext("background_pool_size") == "16"
+    assert config.findtext("background_schedule_pool_size") == "16"
 
 
 class _Engine:
@@ -563,6 +570,19 @@ async def _running(client: chdb.AsyncChdbClient, marker: str) -> list[tuple[Any,
         parameters={"m": marker},
     )
     return list(result.result_rows)
+
+
+@_REAL_ENGINE
+def test_the_engine_runs_the_pools_its_config_sets(engine: Path) -> None:
+    rows = (
+        chdb.sync_client()
+        .query(
+            "SELECT name, value FROM system.server_settings "
+            "WHERE name IN ('background_pool_size', 'background_schedule_pool_size')"
+        )
+        .result_rows
+    )
+    assert dict(rows) == {"background_pool_size": "16", "background_schedule_pool_size": "16"}
 
 
 @_REAL_ENGINE

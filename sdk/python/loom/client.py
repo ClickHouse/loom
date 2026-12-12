@@ -1402,6 +1402,15 @@ class InsightsOps:
             "_ops.InsightsQueryOutput", await self._agent.call("insights.query", body, **options)
         )
 
+    async def sql_access(
+        self, body: _ops.InsightsSqlAccessBody | None = None, /, **options: Any
+    ) -> _ops.InsightsSqlAccessOutput:
+        """`insights.sql_access`."""
+        return cast(
+            "_ops.InsightsSqlAccessOutput",
+            await self._agent.call("insights.sql_access", body, **options),
+        )
+
 
 class InstanceOps:
     """The `instance.*` operations."""
