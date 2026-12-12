@@ -128,7 +128,7 @@ async def vector_search(
         WHERE {" AND ".join(where)}
         ORDER BY distance ASC
         LIMIT {{lim:UInt32}}
-        {vector_search_settings(table="loom.conversation_embeddings")}
+        {vector_search_settings(limit=params["lim"], table="loom.conversation_embeddings")}
         """,
         params=params,
     )

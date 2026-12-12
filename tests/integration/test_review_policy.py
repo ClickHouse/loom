@@ -2134,6 +2134,86 @@ async def test_no_route_serves_a_non_persons_new_shared_content(
     assert space.get("facts/owned")["value"] == PERSONS
 
 
+# ------------------------------------ a write the rule and a deletion both refuse
+
+DELETED = (
+    "The quarterly forecast for the northern depot was revised downward after the audit "
+    "found the pallet counts overstated by a fifth in the second week of the month."
+)
+
+
+def _forgotten(r: httpx.Response) -> None:
+    assert r.status_code == 422, f"{r.status_code} {r.text[:400]}"
+    detail = r.json()["detail"]
+    assert detail["code"] == "VALIDATION_FAILED", detail
+    assert detail["reason"] == "forgotten", detail
+
+
+async def _refusal_rows(ch: Any, org: str) -> int:
+    """How many refusal rows the storage authority holds for the org."""
+    if pg.enabled():
+        async with pg.transaction() as conn:
+            held = await conn.fetchval(
+                "SELECT count(*) FROM loom.memory_refusals WHERE org = $1", org
+            )
+        return int(held)
+    rows = await ch.query_all(
+        "SELECT count() AS held FROM loom.memory_refusals WHERE org = {org:String}",
+        params={"org": org},
+    )
+    return int(rows[0]["held"])
+
+
+async def test_a_write_the_rule_forbids_answers_403_when_its_text_is_refused_too(
+    space: _Space, connected: Any
+) -> None:
+    """A person deletes two facts, which refuses their text in the namespace. The text
+    is then sent into the shared scope twice: as the new value of another fact
+    (`memory.update`) and by serving a duplicate that restates a deleted fact
+    (`memory.resolve_orphan_duplicates`). Fails when the service account is answered
+    anything but the review rule's 403 (a commit that tells the refused value first
+    answers it 422 `forgotten`), when a person is not told 422 `forgotten`, or when a
+    refused call stores a row or a refusal."""
+    owned = await asyncio.to_thread(_staged, space)
+    space.turn("off")
+    assert space.set("facts/doomed", DELETED, "alice").status_code == 200
+    await asyncio.to_thread(space.serves, "facts/doomed", DELETED)
+    _canonical, duplicate = await asyncio.to_thread(_duplicate, space)
+    for key in ("facts/doomed", "facts/train"):
+        deleted = space.post("memory.delete", {"agent": AGENT, "memory_key": key}, "alice")
+        assert deleted.status_code == 200, deleted.text
+        await asyncio.to_thread(
+            wait_until,
+            lambda key=key: not space.get(key)["found"],
+            description=f"the deletion of {key}",
+        )
+
+    def _scanned() -> bool:
+        found = _bot(space, "memory.resolve_orphan_duplicates", {"dry_run": True})
+        assert found.status_code == 200, found.text[:400]
+        return bool(found.json()["memory_ids"] == [duplicate["memory_id"]])
+
+    await asyncio.to_thread(
+        wait_until, _scanned, max_wait=15, description="the scan to list the orphan"
+    )
+    await asyncio.to_thread(space.landed)
+    restated = space.get("facts/train-restated")
+    held = await _refusal_rows(connected, space.org)
+    assert held > 0, "the deletions recorded no refusal"
+
+    update = {**OWNED, "value": DELETED}
+    _review_required(_bot(space, "memory.update", update))
+    _review_required(_bot(space, "memory.resolve_orphan_duplicates", {}))
+    _forgotten(_bot(space, "memory.update", update, "alice"))
+    _forgotten(_bot(space, "memory.resolve_orphan_duplicates", {}, "alice"))
+
+    await asyncio.to_thread(space.landed)
+    assert space.get("facts/owned") == owned
+    assert space.get("facts/train-restated") == restated
+    assert restated["status"] == "duplicate", restated
+    assert await _refusal_rows(connected, space.org) == held
+
+
 # ------------------------------------------------------------------ the shared tier
 
 

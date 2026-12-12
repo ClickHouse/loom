@@ -3959,6 +3959,9 @@ taken or waits for evidence, or was not filed because a report in the same words
 closed, and links to the report. It takes the writer role on the namespace that holds the
 item ([how the dashboard files a report](../architecture/knowledge-reports.md#dashboard)).
 
+A search on the dashboard's Recall page that abstained or found nothing offers **Report
+missing knowledge…**, which files a report with no target that names the search.
+
 In the dashboard, the Review queue's [Reports tab](dashboard.md#the-review-queue) opens a
 report with the acts its state allows. An admin takes or releases it, asks its reporter
 for evidence, dismisses or reopens it, each of the three with a reason, and links a
