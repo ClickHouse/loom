@@ -137,23 +137,20 @@ describe("the panel of what a server supports", () => {
     ["timeout", "The source worker did not answer in time", true],
     // A status a later server sends reads as sent, never as an answer.
     ["quarantined", "quarantined", false],
-  ])(
-    "each worker status reads its shared words and a retriable one offers Try again: %s",
-    async (status, words, retry) => {
-      api.workerCapabilities.mockResolvedValueOnce({ ...ANSWER, status }).mockResolvedValue(ANSWER);
-      render(<Harness />);
-      const dialog = await panel();
-      expect(await within(dialog).findByText(words)).toBeInTheDocument();
-      expect(within(dialog).queryAllByRole("term")).toHaveLength(0);
-      if (!retry) {
-        expect(within(dialog).queryByRole("button", { name: "Try again" })).toBeNull();
-        return;
-      }
-      await userEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
-      expect(await within(dialog).findAllByRole("term")).toHaveLength(8);
-      expect(api.workerCapabilities).toHaveBeenCalledTimes(2);
-    },
-  );
+  ])("each worker status reads its words and a retriable one offers Try again: %s", async (status, words, retry) => {
+    api.workerCapabilities.mockResolvedValueOnce({ ...ANSWER, status }).mockResolvedValue(ANSWER);
+    render(<Harness />);
+    const dialog = await panel();
+    expect(await within(dialog).findByText(words)).toBeInTheDocument();
+    expect(within(dialog).queryAllByRole("term")).toHaveLength(0);
+    if (!retry) {
+      expect(within(dialog).queryByRole("button", { name: "Try again" })).toBeNull();
+      return;
+    }
+    await userEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
+    expect(await within(dialog).findAllByRole("term")).toHaveLength(8);
+    expect(api.workerCapabilities).toHaveBeenCalledTimes(2);
+  });
 
   // Fails when a failed request shows a row or nothing, or cannot be asked again.
   it("a failed request shows an error and Try again", async () => {
