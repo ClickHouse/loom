@@ -873,14 +873,21 @@ def sync_of(detail: str) -> dict[str, Any]:
     of_last_turn = isinstance(cut_at, str) and cut_at == state.get("last_synced_at")
     if not of_last_turn or shown.get("cut_reason") not in CUT_REASONS:
         shown.pop("cut_reason", None)
-    held = state.get("checks_held")
-    records = [r for r in held.values() if isinstance(r, dict)] if isinstance(held, dict) else []
-    over = state.get("checks_held_over")
-    if total := len(records) + (over if isinstance(over, int) else 0):
+    records, total = checks_held_in(state)
+    if total:
         records.sort(key=lambda r: str(r.get("source_uri") or ""))
         shown["checks_held"] = [_held_entry(r) for r in records[:CHECKS_HELD_SHOWN]]
         shown["checks_held_total"] = total
     return shown
+
+
+def checks_held_in(state: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
+    """A sync state's records of the files a required regression suite holds, and how
+    many it holds: the recorded ones and those past the record's bound."""
+    held = state.get("checks_held")
+    records = [r for r in held.values() if isinstance(r, dict)] if isinstance(held, dict) else []
+    over = state.get("checks_held_over")
+    return records, len(records) + (over if isinstance(over, int) else 0)
 
 
 def _held_entry(record: dict[str, Any]) -> dict[str, Any]:

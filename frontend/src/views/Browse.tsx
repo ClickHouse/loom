@@ -11,6 +11,7 @@ import { joinMembership, leaveMembership, withdrawRequest } from "../lib/waiting
 import { joinsThroughCreator } from "../lib/joinActions";
 import { MembersDialog } from "../flows/MembersDialog";
 import { NamespaceSettingsDialog } from "../flows/NamespaceSettingsDialog";
+import { SqlAccessDialog } from "../flows/SqlAccessLine";
 import { GuideDialog } from "../flows/GuideDialog";
 import {
   COLLECTION_PREFIX,
@@ -134,6 +135,7 @@ export function Browse() {
   const [manageNs, setManageNs] = useState<string | null>(null);
   const [settingsNs, setSettingsNs] = useState<string | null>(null);
   const [guideNs, setGuideNs] = useState<string | null>(null);
+  const [sqlAccessNs, setSqlAccessNs] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   // Repository names (listed and the caller's own): the hint's count and the search's pointer.
   const [browseRepos, setBrowseRepos] = useState<string[]>([]);
@@ -412,6 +414,7 @@ export function Browse() {
       withdraw: (ns) => void handlers.current.withdraw(ns),
       settings: setSettingsNs,
       guide: setGuideNs,
+      sqlAccess: setSqlAccessNs,
       join: (row) => setJoinDialog({ ns: row.namespace, row }),
       invite: setManageNs,
       leave: (ns) => void handlers.current.leave(ns),
@@ -723,6 +726,15 @@ export function Browse() {
           namespace={settingsNs}
         />
       )}
+      {sqlAccessNs && (
+        <SqlAccessDialog
+          org={identity.org}
+          namespace={sqlAccessNs}
+          onOpenChange={(v) => {
+            if (!v) setSqlAccessNs(null);
+          }}
+        />
+      )}
       {guideNs && (
         <GuideDialog
           open={true}
@@ -762,6 +774,8 @@ interface SpaceActions {
   settings: (ns: string) => void;
   /** The namespace's guide: read it, or edit it as a writer. */
   guide: (ns: string) => void;
+  /** Who reads the namespace through the SQL views, read-only. */
+  sqlAccess: (ns: string) => void;
   /** The join dialog: Join, or Request upgrade for a member. */
   join: (row: BrowseEntry) => void;
   invite: (ns: string) => void;
@@ -830,6 +844,10 @@ const SpaceRow = memo(function SpaceRow({
     // A row whose summary is shown opens the guide from it: one way in, not two.
     ...(canReadGuide && !guideSummary
       ? [{ label: "Guide", icon: "info-in-circle" as const, onSelect: () => actions.guide(namespace) }]
+      : []),
+    // An admin reads it in Settings, with the SQL users' names; any other role, here.
+    ...(canReadGuide && standing !== "admin"
+      ? [{ label: "SQL read access", icon: "database" as const, onSelect: () => actions.sqlAccess(namespace) }]
       : []),
     {
       label: "Copy name",

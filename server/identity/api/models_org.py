@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
-from server.core.org_names import DISPLAY_NAME_MAX_BYTES, OrgOrigin
+from server.core.org_names import DISPLAY_NAME_MAX_BYTES, OrgOrigin, OrgState
 
 _NAME = "The org's name."
 
@@ -14,8 +14,8 @@ _NAME = "The org's name."
 class Org(BaseModel):
     name: str = Field(description=_NAME)
     state: str = Field(
-        description="`active`. A state a later build writes is refused by the org's cell "
-        "like a suspended org (403 `ORG_SUSPENDED`)."
+        description="`active` or `suspended`: a suspended org, or one in a state a later "
+        "build writes, refuses every call and worker pass (403 `ORG_SUSPENDED`)."
     )
     display_name: str = Field(description="The name shown for the org.")
     legacy_name: bool = Field(
@@ -39,6 +39,10 @@ class Org(BaseModel):
     )
     claimed_at: str | None = Field(
         description="When the last owner claim was redeemed (ISO 8601); null while unclaimed."
+    )
+    suspended_at: str | None = Field(
+        default=None,
+        description="When the org was suspended (ISO 8601); null while it is active.",
     )
 
 
@@ -87,6 +91,11 @@ class OrgUpdateInput(BaseModel):
         default=False,
         description="Issue a new owner claim, which replaces any unredeemed one; on a claimed "
         "org its redeem adds one more org admin.",
+    )
+    state: OrgState | None = Field(
+        default=None,
+        description="`suspended`, which a token acting in the org cannot set (422), refuses "
+        "every call and worker pass in it, deleting nothing; `active` serves it again.",
     )
     remove_org_admin: str = Field(
         default="",

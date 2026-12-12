@@ -270,6 +270,9 @@ export interface NamespaceInfo {
   tags: string[];
   active: boolean;
   conversation_logging_enabled?: boolean;
+  /** Whether the namespace is the caller's own, where a writer sets its Record
+   *  conversations switch. A server that does not answer it sends no field. */
+  own?: boolean;
   /** null/undefined = inherit the server default; false = this namespace declined
    *  to have its prompt/completion text captured. */
   capture_generation_io?: boolean | null;

@@ -8,10 +8,12 @@ import re
 from pathlib import Path, PurePosixPath
 
 FILES = ("suite_lock", "scenario_manifest", "memory_catalog")
+# A published evaluation id: the folder name under examples/software_factory/evals.
+EVALUATION_ID = re.compile(r"[a-z][a-z0-9_-]{0,63}")
 
 
 def load_evaluation(root, evaluation):
-    if not isinstance(evaluation, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", evaluation):
+    if not isinstance(evaluation, str) or not EVALUATION_ID.fullmatch(evaluation):
         raise ValueError("Select a published evaluation id")
     root = Path(root).resolve()
     base = root / "examples/software_factory/evals"

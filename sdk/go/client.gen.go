@@ -1223,6 +1223,9 @@ type ErasureStatusOutput = wire.ErasureStatusOutput
 // ErasureStepResult is a model used by Loom operations.
 type ErasureStepResult = wire.ErasureStepResult
 
+// EventCoverage is a model used by Loom operations.
+type EventCoverage = wire.EventCoverage
+
 // EvidenceChunk is a model used by Loom operations.
 type EvidenceChunk = wire.EvidenceChunk
 
@@ -1468,6 +1471,12 @@ type InsightsQueryInput = wire.InsightsQueryInput
 
 // InsightsQueryOutput is the response from insights.query.
 type InsightsQueryOutput = wire.InsightsQueryOutput
+
+// InsightsSQLAccessInput is the request to insights.sql_access.
+type InsightsSQLAccessInput = wire.InsightsSQLAccessInput
+
+// InsightsSQLAccessOutput is the response from insights.sql_access.
+type InsightsSQLAccessOutput = wire.InsightsSQLAccessOutput
 
 // InspectActivity is a model used by Loom operations.
 type InspectActivity = wire.InspectActivity
@@ -3718,6 +3727,9 @@ type RunRevisionRunsRevision = wire.RunRevisionRunsRevision
 
 // RunRow is a model used by Loom operations.
 type RunRow = wire.RunRow
+
+// SQLAccessGrant is a model used by Loom operations.
+type SQLAccessGrant = wire.SQLAccessGrant
 
 // SavedMessageHit is a model used by Loom operations.
 type SavedMessageHit = wire.SavedMessageHit
@@ -6796,6 +6808,19 @@ func (s InsightsService) Query(ctx context.Context, sql string, opts ...Option[I
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[InsightsQueryOutput](s.client, ctx, "insights.query", in)
+}
+
+// SQLAccess calls insights.sql_access.
+// Use WithInput to supply additional request fields.
+func (s InsightsService) SQLAccess(ctx context.Context, opts ...Option[InsightsSQLAccessInput]) (*InsightsSQLAccessOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[InsightsSQLAccessOutput](s.client, ctx, "insights.sql_access", in)
 }
 
 // BundleGetPart calls instance.bundle.get_part.
@@ -11412,6 +11437,7 @@ var operationPolicies = map[string]operationPolicy{
 	"inbox.register":                       {idempotent: true, readOnly: false},
 	"insights.catalog":                     {idempotent: true, readOnly: true},
 	"insights.query":                       {idempotent: true, readOnly: true},
+	"insights.sql_access":                  {idempotent: true, readOnly: true},
 	"instance.bundle.get_part":             {idempotent: true, readOnly: false},
 	"instance.bundle.put_part":             {idempotent: true, readOnly: false},
 	"instance.export":                      {idempotent: false, readOnly: false},

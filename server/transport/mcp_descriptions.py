@@ -805,7 +805,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "default) weighs co-mentions against the neighbour's own degree so "
         "a hop keeps what is about the parent, `co_occur` keeps the most "
         "co-mentioned (the biggest) nodes, `specificity` the rarest. Every "
-        "node carries `path` — the chain from the seed to it — so you can "
+        "node carries `path` — the stored chain to it, from the seed or "
+        "another spelling of it the graph holds — so you can "
         "cite the route, not just the endpoint."
     ),
     "facts.path": (
@@ -2118,12 +2119,13 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "its documents, read-only: extraction rules for the shapes the audit found, "
         "categories for much-used tags, a guide naming the key layout, the chunk size and "
         "stride (a sample of the documents cut again at the current and proposed values, "
-        "in `chunking` and each draft's `preview`) and an extractor route per format that "
-        "failed or lost structure. Each proposal has its real target, current and "
-        "proposed value, supporting rows (key, version, content_sha256) and a count of the "
-        "rows it must keep working for, the agents it affects and the write that would "
-        "apply it with its guard. Nothing is applied; show a proposal to the person to "
-        "approve, never apply it yourself."
+        "in `chunking` and each draft's `preview`), an extractor route per format that "
+        "failed or lost structure, relation verbs for the ontology and, with "
+        "`draft_entity_types` (one model call, admin only), entity types. Each proposal "
+        "has its real target, current and proposed value, supporting rows (key, version, "
+        "content_sha256) and a count of the rows it must keep working for, the agents it "
+        "affects and the write that would apply it with its guard. Nothing is applied; "
+        "show a proposal to the person to approve, never apply it yourself."
     ),
     "namespace.tune_apply": (
         "Apply drafts of the guide and the categories from namespace.tune that a person "
@@ -2717,6 +2719,13 @@ TOOL_DESCRIPTIONS["insights.catalog"] = (
     "meaning, how to read the table correctly (one live row per key, or one row "
     "per event), and the caps a statement runs under. Call it before writing "
     "SQL for `insights.query`."
+)
+TOOL_DESCRIPTIONS["insights.sql_access"] = (
+    "List the SQL users whose `loom sql-access` grant covers this namespace: "
+    "the views each holds, whether the grant names the namespace, its "
+    "organization or the whole deployment, and the answer in one sentence. "
+    "A caller who administers the namespace also gets each user's name. It "
+    "never lists a SQL user's other namespaces, and grants nothing."
 )
 TOOL_DESCRIPTIONS["insights.query"] = (
     "Run one read-only SQL SELECT (or WITH) over the tables `insights.catalog` "

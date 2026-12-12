@@ -195,6 +195,16 @@ export function promptRecallMode(env = process.env) {
   return ON_WORDS.has(v) ? "on" : "off";
 }
 
+/** Whether the person asked for full session transcripts (`record_sessions`):
+ *  LOOM_RECORD_SESSIONS, which `loom install --record-sessions` writes into
+ *  Claude Code's settings, else the plugin option, else `record_sessions` in
+ *  ~/.loom/config.json (Codex has no plugin options); off when none is set.
+ *  It turns recording on once, in an own namespace nobody set it in. */
+export function recordSessions(env = process.env, config = loomConfig()) {
+  const fromFile = config.record_sessions === true;
+  return envSwitch("LOOM_RECORD_SESSIONS", envSwitch("CLAUDE_PLUGIN_OPTION_RECORD_SESSIONS", fromFile, env), env);
+}
+
 /** A recall setting that names no mode, "" when it names one or nothing is
  *  set. `prompt_recall` is free text at install: such a value turns the recall
  *  off, and the status check prints it, so only its first characters: text
@@ -809,6 +819,24 @@ export function runPrefixFor(client) {
   return _RUN_PREFIX[String(client || "")] || "cc";
 }
 
+// The clients whose instruction files the server knows how to read.
+const _INSTRUCTION_CLIENTS = new Set(["claude-code", "codex"]);
+
+/** The headers that tell the server which repository and coding agent a
+ *  request comes from, so it leaves out the memories that repository's
+ *  instruction files already carry for that agent: `X-Loom-Repo: repo:<id>`
+ *  for a scope with a repository, and `X-Loom-Client` beside it for
+ *  `claude-code` or `codex`. {} without a repository. A caller passes the
+ *  scope it resolved: one process can resolve several directories, so the
+ *  headers are never kept anywhere between requests. A server that does not
+ *  read them ignores them. */
+export function repoHeader(scope, client = hookClient()) {
+  if (!scope?.repo) return {};
+  const headers = { "X-Loom-Repo": `repo:${scope.repo.id}` };
+  if (_INSTRUCTION_CLIENTS.has(client)) headers["X-Loom-Client"] = client;
+  return headers;
+}
+
 // --- tool-name and tool-input shapes across clients --------------------------
 // Claude Code names its tools Read / Grep / Bash / Edit / Write and gives a
 // string `command`. Codex runs everything through a shell tool whose input
@@ -1084,12 +1112,13 @@ export async function postBounded(opName, body, opts = {}) {
   return res.status >= 200 && res.status < 300 && res.body && typeof res.body === "object" ? res.body : null;
 }
 
-/** postBounded's answer with its status: 0 for no token, a timeout or a network error. */
-export async function postBoundedResult(opName, body, { token, serverUrl, timeoutMs } = {}) {
+/** postBounded's answer with its status: 0 for no token, a timeout or a network error.
+ *  `headers` are added to this one request (repoHeader). */
+export async function postBoundedResult(opName, body, { token, serverUrl, timeoutMs, headers } = {}) {
   const bearer = token || resolveToken();
   if (!bearer) return { status: 0, body: null };
   const bound = Number(timeoutMs) > 0 ? Number(timeoutMs) : requestTimeoutMs();
-  return requestJson(opUrl(opName, serverUrl), { body, token: bearer, timeoutMs: bound });
+  return requestJson(opUrl(opName, serverUrl), { body, token: bearer, timeoutMs: bound, headers });
 }
 
 // --- diagnostics ------------------------------------------------------------

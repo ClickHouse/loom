@@ -57,16 +57,20 @@ jobs:
     timeout-minutes: 10
     outputs:
       image: ${{ steps.resolve.outputs.image }}
+      oldest_image: ${{ steps.resolve.outputs.oldest_image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # `latest` moves; every job of this run takes the release it names now.
+      # `latest` moves; every job of this run takes the release it names now, and
+      # integration-oldest the newest patch release of the oldest minor Loom runs on.
       # Assigned first: a failed lookup then fails the step instead of writing "image=".
       - id: resolve
         run: |
           image=$(bash dev/clickhouse_release.sh)
+          oldest_image=$(bash dev/clickhouse_release.sh oldest)
           echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "oldest_image=$oldest_image" >> "$GITHUB_OUTPUT"
 
   lint:
     needs: validate-ref
@@ -104,7 +108,7 @@ jobs:
       - name: Install Go formatter for generated contracts
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: false
       - name: generated Go contracts are current
         run: python scripts/codegen/sdk_go_gen.py --check
@@ -948,25 +952,30 @@ jobs:
       LOOM_CODE_ORG: ci
       LOOM_CODE_NAMESPACE: code-ci
       LOOM_CODE_REPO: example/ci
+    # The anchored steps are the ones integration-oldest runs too.
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &integration_checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install Go for SDK live regressions
         if: matrix.part != 'isolation'
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - &integration_python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         id: python
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - &integration_uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
-      - name: Install Loom from uv.lock (dev, code extras)
+      - &integration_install
+        name: Install Loom from uv.lock (dev, code extras)
         env:
           PYTHON_PATH: ${{ steps.python.outputs.python-path }}
         run: |
@@ -975,9 +984,11 @@ jobs:
           # runs its turn against this job's server.
           uv pip install --python "$PWD/.venv/bin/python" --no-deps ./source_worker
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
-      - name: Start ClickHouse (loom config + lemmagen dictionary)
+      - &integration_clickhouse
+        name: Start ClickHouse (loom config + lemmagen dictionary)
         run: bash dev/ci_start_clickhouse.sh
-      - name: Apply migrations
+      - &integration_migrate
+        name: Apply migrations
         id: migrate
         run: python -m server.cli migrate
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -1172,6 +1183,7 @@ jobs:
           pytest -q
           tests/integration/test_cross_principal_leakage.py
           tests/integration/test_conversation_reach.py
+          tests/integration/test_own_namespace_recording.py
           tests/integration/test_assistant_history.py
           tests/integration/test_analysis_isolation.py
           tests/integration/test_read_scope_isolation.py
@@ -1243,6 +1255,70 @@ jobs:
             server-auth.log
             server-policy.log
             extractor.log
+
+  # The integration cases whose behaviour depends on the ClickHouse release
+  # (`-m oldest_clickhouse`), on the newest patch release of the oldest minor Loom runs
+  # on, migrated from empty. The numbered parts above run the same cases on the release
+  # `latest` names. No `make schema-check` here: schemas/schema.sql is the dump of that
+  # release, and the oldest one lacks a table setting and a codec that dump names, so
+  # its own dump differs.
+  integration-oldest:
+    name: pytest integration on the oldest ClickHouse release
+    needs: [validate-ref, clickhouse]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # The posture of the integration job's numbered parts on the other release:
+    # tests/unit/test_ci_clickhouse_pin.py holds the two envs equal but for the image.
+    env:
+      LOOM_CLICKHOUSE_IMAGE: ${{ needs.clickhouse.outputs.oldest_image }}
+      LOOM_CH_HOST: localhost
+      LOOM_CH_PORT: "8123"
+      LOOM_CH_USER: loom
+      LOOM_CH_READER_USER: loom_reader
+      LOOM_CH_PASSWORD: loomdev
+      LOOM_CH_DATABASE: loom
+      LOOM_CH_SECURE: "false"
+      LOOM_AUTH_REQUIRED: "false"
+      LOOM_JWT_SECRET: ci-only-jwt-secret
+      LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS: "1"
+      LOOM_MODEL_CALLS_POLICY_REFRESH_SECONDS: "2"
+      LOOM_BASE_URL: http://localhost:7777
+      LOOM_EMBEDDING_MODEL: fake-ngram-1024
+      LOOM_LLM_PROVIDER: fake
+      LOOM_LATENCY_BUDGET_MULTIPLIER: "10"
+      LOOM_MEMORY_WEBHOOK_ALLOW_HTTP: "true"
+      LOOM_MEMORY_WEBHOOK_PRIVATE_HOSTS: "127.0.0.1"
+      LOOM_MEMORY_WEBHOOK_REFRESH_SECONDS: "1"
+      LOOM_BACKGROUND_WORKERS: "off"
+      LOOM_INSTANCE_LABEL: "ci:integration"
+      LOOM_CODE_ORG: ci
+      LOOM_CODE_NAMESPACE: code-ci
+      LOOM_CODE_REPO: example/ci
+    steps:
+      - *integration_checkout
+      - *integration_python
+      - *integration_uv
+      - *integration_install
+      - *integration_clickhouse
+      - *integration_migrate
+      - name: Boot control plane
+        run: |
+          LOOM_WEB_WORKERS=3 nohup sh scripts/serve.sh > server.log 2>&1 &
+          for _ in $(seq 1 60); do
+            curl -fsS http://localhost:7777/v1/health && exit 0
+            sleep 1
+          done
+          echo "control plane never became healthy"
+          tail -100 server.log
+          exit 1
+      - name: pytest (the cases marked oldest_clickhouse)
+        run: pytest tests/integration -q --durations=20 -m oldest_clickhouse
+      - name: Upload server log on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: server-log-oldest
+          path: server.log
 
   # The seconds per test file of both suites, which the next split balances by when
   # the artifact is committed as tests/shard_weights.json (tests/_shards.py), and those
@@ -1521,6 +1597,7 @@ jobs:
           tests/integration/test_memory_expiry.py
           tests/integration/test_memory_promote.py
           tests/integration/test_memory_search.py
+          tests/integration/test_query_vector_once.py
           tests/integration/test_served_status_fixture.py
           tests/integration/test_memory_apply.py
           tests/integration/test_corrections_apply.py::test_accept_under_the_postgres_authority_publishes_once
