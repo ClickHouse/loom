@@ -43,7 +43,9 @@ edges of the entities its writer declared, never its text.
 
 1. **Entities.** The writer passes `entities` on `memory.set`, or `memory.set_from_messages` extracts them. The
    `entity_extractor` worker (`LOOM_ENTITY_EXTRACT_ENABLED`, on) tags rows written without them, off the write path; it
-   needs a real LLM provider. Entity text is canonicalised the same way on write and read (articles and possessives
+   needs a real LLM provider. It sends up to 20 values of one namespace in one model call and sends a value in a call
+   of its own when the answer leaves it out or garbles it, or when the provider refuses the whole call. Entity text is
+   canonicalised the same way on write and read (articles and possessives
    stripped, head noun singularised, first person mapped to `user`), so "The Billing Service's" and "billing service"
    are one node. The head noun loses a plural ending only when what is left is an English common noun and the name
    does not end in a proper noun, per a noun lexicon derived from WordNet 3.0 that ships with the server: `kits` is
