@@ -7,6 +7,7 @@ import json
 from datetime import datetime
 from typing import Any
 
+from server.core.errors import BackendUnavailableError
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.knowledge.app.conversations import readable_threads
@@ -94,7 +95,7 @@ async def _belief_links(
     return links
 
 
-# Its own function: handle_memory_evidence is at the function-length gate's 50 statements.
+# Its own function, so handle_memory_evidence stays under the function-length gate.
 async def _audit_sensitive_read(input: MemoryEvidenceInput, memory_id: str) -> None:
     """The `memory.sensitive_read` audit row, noted as the "audited" budget shape."""
     note_budget_shape("audited")
@@ -110,9 +111,10 @@ async def _audit_sensitive_read(input: MemoryEvidenceInput, memory_id: str) -> N
 async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOutput:
     """The turns a memory was extracted from, with spans and link scope.
 
-    Two reads, no join under FINAL: the belief-source links for the key, then
-    the evidence rows they point at. Identity-scoped like `memory.provenance`;
-    a key outside the caller's namespace is `found=False`."""
+    No join under FINAL: the belief-source links for the key, the evidence rows
+    they point at, then the live recorded turns of those rows' sessions.
+    Identity-scoped like `memory.provenance`; a key outside the caller's
+    namespace is `found=False`."""
     import server.memory.store as memory_repo
     from server.core.ch import get_client as _get_client
 
@@ -264,9 +266,13 @@ async def handle_memory_provenance(
     thread_title = ""
     if thread_id:
         # A deleted or erased conversation is not retained, and one outside the caller's
-        # read scope is not the caller's to open: neither makes the link live nor hands
-        # back the title.
-        thread_exists = bool(await readable_threads(input.org, input.namespace, [thread_id], scope))
+        # read scope or session reach is not the caller's to open: neither makes the link
+        # live nor hands back the title. An unread directory makes no link live either.
+        try:
+            live = await readable_threads(input.org, input.namespace, [thread_id], scope)
+        except BackendUnavailableError:
+            live = set()
+        thread_exists = bool(live)
         if thread_exists:
             tt = await _get_client().query_one(
                 "SELECT title FROM loom.conversation_threads FINAL "

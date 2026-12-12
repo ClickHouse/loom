@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from server.auth.fanout import namespaces_to_search
+from server.core import ch_params
 from server.core.cursors import decode_cursor as _decode_cursor
 from server.core.cursors import encode_cursor as _encode_cursor
 from server.core.datetimes import naive_utc_now, to_naive_utc
@@ -1242,29 +1243,36 @@ def _conversation_read_scope() -> ReadFilters:
 async def readable_threads(
     org: str, namespace: str, thread_ids: list[str], scope: ReadFilters
 ) -> set[str]:
-    """Those of `thread_ids` whose conversation a caller of `scope` can read in the
-    namespace: a thread with a live message. None under a scope bounded below the
-    namespace, which `conversation.get` refuses. It answers a reader outside the
-    conversation ops that names threads, and refuses nothing: a thread it leaves out
-    reads as one that does not exist."""
+    """Those of `thread_ids` whose conversation a caller of `scope` can open in the
+    namespace: a thread with a live message in the caller's session reach, as
+    `conversation.get` opens one. None under a scope bounded below the namespace. It
+    answers a reader outside the conversation ops that names threads: a thread it leaves
+    out reads as one that does not exist. A namespace directory that cannot be read raises
+    `BackendUnavailableError`, as every reach read does."""
     from server.knowledge.store import conversations as conversation_repo
 
     if scope.narrowed:
         return set()
-    return await conversation_repo.live_threads(org, namespace, thread_ids)
+    reach = await session_reach(org, [namespace])
+    found: set[str] = set()
+    for part in ch_params.chunks(thread_ids):
+        found |= await conversation_repo.live_threads(org, namespace, part, reach=reach)
+    return found
 
 
 async def readable_turns(
     org: str, namespace: str, turns: dict[str, set[str]], scope: ReadFilters
 ) -> dict[str, set[str]]:
     """`readable_threads` for turns: of `turns` ({thread_id: msg_ids}), each thread a caller
-    of `scope` can read in the namespace, with those of its msg_ids that are live. {} under a
-    scope bounded below the namespace."""
+    of `scope` can open in the namespace, with those of its msg_ids that are live and in
+    reach. {} under a scope bounded below the namespace, and for no turns without reading
+    the directory."""
     from server.knowledge.store import conversations as conversation_repo
 
-    if scope.narrowed:
+    if scope.narrowed or not turns:
         return {}
-    return await conversation_repo.live_turns(org, namespace, turns)
+    reach = await session_reach(org, [namespace])
+    return await conversation_repo.live_turns(org, namespace, turns, reach=reach)
 
 
 async def handle_conversation_search(

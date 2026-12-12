@@ -5,6 +5,7 @@ the live run's preflight, deferred polling, cost cap and withheld paths against 
 from __future__ import annotations
 
 import csv
+import dataclasses
 import itertools
 import json
 import subprocess
@@ -759,6 +760,7 @@ def test_dry_rejects_a_script_naming_an_unknown_case(
 # --- the paired gate (--compare) ---------------------------------------------------
 
 TINY_ITEMS = {i["id"]: (c["id"], i["expect"]) for c in tiny_fixture()["cases"] for i in c["items"]}
+TINY_PASS_K = {i["id"] for c in tiny_fixture()["cases"] for i in c["items"] if i.get("tag_decided")}
 
 
 @pytest.fixture
@@ -772,15 +774,15 @@ def item_runs(
     changed: dict[str, str] | None = None, drop: tuple[str, ...] = ()
 ) -> dict[str, cp.ItemRun]:
     """Every tiny-fixture item, passing its three repeats unless `changed` gives them ("110":
-    passed, passed, failed); an item's verdict is its majority."""
+    passed, passed, failed); an item's verdict is pass^k when it is `tag_decided`, else its
+    majority."""
     out = {}
     for item_id, (case_id, expect) in TINY_ITEMS.items():
         if item_id in drop:
             continue
         repeats = tuple(c == "1" for c in (changed or {}).get(item_id, "111"))
-        out[item_id] = cp.ItemRun(
-            item_id, case_id, expect, 2 * sum(repeats) > len(repeats), repeats
-        )
+        passed = all(repeats) if item_id in TINY_PASS_K else 2 * sum(repeats) > len(repeats)
+        out[item_id] = cp.ItemRun(item_id, case_id, expect, passed, repeats)
     return out
 
 
@@ -849,6 +851,16 @@ def test_compare_spares_item_flipping_in_aa(tiny: cp.Fixture) -> None:
     assert not cp.compare_runs(item_runs(), after, item_runs(), tiny)[1]
 
 
+def test_compare_spares_pass_k_item_failing_one_trial(tiny: cp.Fixture) -> None:
+    # idea-pin is tag_decided: one failed trial fails its verdict, and its passing before
+    # repeats always agree, so its after repeats decide whether the regression is noise.
+    lines, ok = cp.compare_runs(item_runs(), item_runs({"idea-pin": "110"}), None, tiny)
+    assert ok
+    assert "false_rule_rate idea-pin (idea) before 3/3 -> after 2/3 noisy" in lines
+    lines, ok = cp.compare_runs(item_runs(), item_runs({"idea-pin": "100"}), None, tiny)
+    assert ok and "false_rule_rate idea-pin (idea) before 3/3 -> after 1/3 tolerated" in lines
+
+
 def test_compare_tolerates_one_item_per_metric(tiny: cp.Fixture) -> None:
     after = item_runs({"rule-protobuf": "000", "rule-code": "000", "swap-yarn": "000"})
     lines, ok = cp.compare_runs(item_runs(), after, None, tiny)
@@ -870,9 +882,13 @@ def test_compare_fails_second_item_in_metric(tiny: cp.Fixture) -> None:
 
 def test_compare_incomparable_fails(tiny: cp.Fixture) -> None:
     whole = item_runs()
+    relabelled = {**whole, "rule-code": dataclasses.replace(whole["rule-code"], expect="rule")}
+    moved = {**whole, "rule-code": dataclasses.replace(whole["rule-code"], case_id="task")}
     for before, after, aa in [
         (whole, item_runs(drop=("rule-code",)), None),
         (whole, item_runs({"rule-protobuf": "11"}), None),
+        (whole, relabelled, None),
+        (whole, moved, None),
         (whole, whole, item_runs(drop=("rule-code",))),
     ]:
         lines, ok = cp.compare_runs(before, after, aa, tiny)
@@ -881,6 +897,12 @@ def test_compare_incomparable_fails(tiny: cp.Fixture) -> None:
     assert cp.compare_runs(whole, item_runs(drop=("swap-yarn",)), None, tiny)[0] == [
         "paired: fail (incomparable swap-yarn)"
     ]
+
+
+def test_aa_needs_compare(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        cp.parse_args(["--aa", "aa.csv"])
+    assert "--aa needs --compare" in capsys.readouterr().err
 
 
 def test_compare_ignores_other_expects(tiny: cp.Fixture) -> None:

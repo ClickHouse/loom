@@ -155,7 +155,8 @@ function ReasoningDisclosure({ text }: { text: string }) {
  * messages, rendered as a chat transcript with role chips, and "Load more" walks the rest
  * via conversation.list. Conversations opens it on a thread row or a search hit; the
  * memory drawer opens it over itself on "View source conversation" (with `actions`, an
- * "Open in Conversations" link). A new `thread` object reads the thread again; null closes.
+ * "Open in Conversations" link), or at a turn from the memory drawer's Evidence. A new
+ * `thread` object reads the thread again; null closes.
  */
 export function ThreadReplayDialog({
   identity,
@@ -178,9 +179,9 @@ export function ThreadReplayDialog({
   const [threadMemories, setThreadMemories] = useState<MemoryListEntry[]>([]);
   // How many memories the thread produced in all: the panel reads the first 20.
   const [threadMemoriesTotal, setThreadMemoriesTotal] = useState(0);
-  // When a thread is opened from a search hit, scroll to + highlight that message.
-  // The turn a search hit names: its id and the start of its text, since two agents' turns
-  // in one thread can share an id.
+  // When a thread is opened at a search hit or at the turn a memory's evidence names, scroll
+  // to + highlight that message. A search hit's turn is its id and the start of its text,
+  // since two agents' turns in one thread can share an id.
   const [highlight, setHighlight] = useState<{ msgId: string; excerpt: string } | null>(null);
   // Cursor for the next page of messages (conversation.list). Null
   // means "no more" — either we've walked to the end or the initial
@@ -270,7 +271,7 @@ export function ThreadReplayDialog({
     return m ? turnId(m) : null;
   }, [highlight, threadDetail]);
 
-  // Scroll to the turn a search hit pointed at, once the thread loads.
+  // Scroll to the turn a search hit or a memory's evidence pointed at, once it loads.
   useEffect(() => {
     if (!highlightedTurn) return;
     const t = setTimeout(
@@ -321,6 +322,9 @@ export function ThreadReplayDialog({
     } catch (e) {
       if (signal.aborted) return;
       toastError("Load more failed", e, { read: true });
+      // A failed read on opening ends the seek, so the replay does not retry on its own;
+      // the note shows, and Load more retries.
+      if (opening) setPagesRead(FOCUS_PAGES);
     } finally {
       if (!signal.aborted) setLoadingMore(false);
     }

@@ -5,17 +5,23 @@ CH-free: the repository lookup and the client are faked."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
 import pytest
 
+from server.core.errors import BackendUnavailableError
+from server.identity.domain.read_scope import ReadFilters
+from server.knowledge.app import conversations as conversations_app
+from server.knowledge.domain.session_reach import NamespaceReach, Reach
 from server.memory import store as memory_repo
 from server.memory.api.models_lifecycle import MemoryEvidenceInput, MemoryEvidenceOutput
 from server.memory.app import ops as _memory_ops
 from server.memory.app.evidence_reads import evidence_scope, handle_memory_evidence
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.operations.registry import ALL_OPERATIONS
+from tests.unit.session_reach_fakes import everyone
 
 
 def test_scope_reads_the_support_type_and_the_legacy_window() -> None:
@@ -47,7 +53,8 @@ class _FakeCH:
         conversations: list[dict[str, Any]] | None = None,
     ) -> None:
         self.links, self.evidence, self.memories = links, evidence, memories or []
-        # loom.conversations: one {thread_id, msg_id} per live message.
+        # loom.conversations of namespace `ns`: one {thread_id, msg_id, writer?} per live
+        # message, written by `w-me` unless it names another writer.
         self.conversations = conversations or []
         self.calls: list[dict[str, Any]] = []
 
@@ -57,20 +64,31 @@ class _FakeCH:
         self.calls.append(dict(params or {}))
         if "FROM loom.conversations" in sql:
             assert params is not None and "tombstoned_at IS NULL" in sql
+            assert "writer IN {reach_writers:Array(String)}" in sql
+            # The reach predicate (`reach_sql`) over namespace `ns`.
+            in_reach = [
+                c
+                for c in self.conversations
+                if c["thread_id"] in params["tids"]
+                and (
+                    "ns" in params["reach_everyone"]
+                    or (
+                        "ns" in params["reach_mine_ns"]
+                        and c.get("writer", "w-me") in params["reach_writers"]
+                    )
+                )
+            ]
             pairs = set(params["pairs"])
-            threads = {
-                c["thread_id"] for c in self.conversations if c["thread_id"] in params["tids"]
-            }
             return [
                 {
                     "thread_id": t,
                     "live_msgs": [
                         c["msg_id"]
-                        for c in self.conversations
+                        for c in in_reach
                         if c["thread_id"] == t and (t, c["msg_id"]) in pairs
                     ],
                 }
-                for t in sorted(threads)
+                for t in sorted({c["thread_id"] for c in in_reach})
             ]
         if "memory_belief_sources" in sql:
             assert ("tombstoned_at IS NULL" in sql or "tomb_latest IS NULL" in sql) and params
@@ -270,12 +288,28 @@ def _turn_ch(conversations: list[dict[str, Any]], **evidence: Any) -> _FakeCH:
     return _FakeCH(links=[link], evidence=[row], conversations=conversations)
 
 
-async def _evidence_item(monkeypatch: pytest.MonkeyPatch, ch: _FakeCH) -> Any:
+def _mine_only(namespace: str) -> Reach:
+    """The reach in a namespace that is not the caller's own and records no conversations:
+    only the turns `w-me` wrote."""
+    ns = NamespaceReach(
+        namespace, everyone=False, own=False, recording=False, not_before_s=0, owner_email=""
+    )
+    return Reach(me="w-me", mine=("w-me",), by_ns={namespace: ns})
+
+
+async def _evidence_item(
+    monkeypatch: pytest.MonkeyPatch, ch: _FakeCH, reach: Callable[[str], Reach] = everyone
+) -> Any:
     async def fake_get_by_key(identity: Any, key: str, **kw: Any) -> Any:
         return _Row()
 
+    async def fake_reach(org: str, namespaces: list[str]) -> Reach:
+        assert org == "o" and namespaces == ["ns"]
+        return reach(*namespaces)
+
     monkeypatch.setattr(memory_repo, "get_by_key", fake_get_by_key)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    monkeypatch.setattr(conversations_app, "session_reach", fake_reach)
     out = await handle_memory_evidence(
         MemoryEvidenceInput(org="o", namespace="ns", agent="a", memory_key="flaky_test")
     )
@@ -328,12 +362,46 @@ async def test_sessionless_row_probes_no_thread(monkeypatch: pytest.MonkeyPatch)
 
 
 @pytest.mark.asyncio
-async def test_narrowed_scope_no_link(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A token bounded below the namespace cannot open Conversations, so no item names one.
-    from server.identity.domain.read_scope import ReadFilters
+async def test_thread_outside_session_reach_no_link(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A shared namespace that records no conversations: the caller opens only the threads
+    # of turns it wrote, as conversation.get does, and an item names nothing else.
+    theirs = [{"thread_id": "s1", "msg_id": "u-1", "writer": "w-them"}]
+    item = await _evidence_item(monkeypatch, _turn_ch(theirs), _mine_only)
+    assert (item.thread_id, item.msg_id, item.recorded) == ("", "", False)
+    assert item.content == "Fix the flaky test in ingest."
+    # One turn of the caller's own opens the thread, but not another writer's turn in it.
+    mixed = [*theirs, {"thread_id": "s1", "msg_id": "a-2"}]
+    item = await _evidence_item(monkeypatch, _turn_ch(mixed), _mine_only)
+    assert (item.thread_id, item.msg_id, item.recorded) == ("s1", "", True)
+
+
+@pytest.mark.asyncio
+async def test_unread_directory_no_link(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Reach cannot be read: no item names a thread, and the excerpts are still served.
+    def unread(_namespace: str) -> Reach:
+        raise BackendUnavailableError("the namespace directory could not be read")
+
+    ch = _turn_ch([{"thread_id": "s1", "msg_id": "u-1"}])
+    item = await _evidence_item(monkeypatch, ch, unread)
+    assert (item.thread_id, item.msg_id, item.recorded) == ("", "", False)
+    assert item.content == "Fix the flaky test in ingest."
+    assert not any("tids" in call for call in ch.calls)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "narrowed",
+    [
+        ReadFilters(scope="own_user", user_id="u1", session_id=None),
+        ReadFilters(scope="own_session", user_id="u1", session_id="s1"),
+    ],
+)
+async def test_narrowed_scope_no_link(
+    monkeypatch: pytest.MonkeyPatch, narrowed: ReadFilters
+) -> None:
+    # A token bounded below the namespace gets no link, and its read sends no probe.
     from server.memory.app import evidence_reads
 
-    narrowed = ReadFilters(scope="user", user_id="u1", session_id=None)
     monkeypatch.setattr(evidence_reads, "request_scope", lambda: narrowed)
     ch = _turn_ch([{"thread_id": "s1", "msg_id": "u-1"}])
     item = await _evidence_item(monkeypatch, ch)

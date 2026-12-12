@@ -176,6 +176,7 @@ class _Message(BaseModel):
     name: str = Field(default="", max_length=80)
     # The turn's id in its recorded conversation (`conversation.append` msg_id, the thread
     # being the request's session_id), so the turn's evidence opens it. Default "": none.
+    # The coding-agent plugin sends none longer than this (`MSG_ID_MAX`, lib/session-memory.mjs).
     msg_id: str = Field(default="", max_length=200)
 
 

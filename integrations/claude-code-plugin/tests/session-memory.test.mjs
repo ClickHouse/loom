@@ -145,6 +145,16 @@ test("a journal capture's turns carry the msg_id the conversation hook records t
   );
 });
 
+test("a msg_id longer than the server takes is left off, and the capture is still sent", () => {
+  const turns = [
+    { role: "user", content: "Fix the flaky test in ingest.", msg_id: "x".repeat(200) },
+    { role: "assistant", content: "Pinned the order of the two writes.", msg_id: "x".repeat(201) },
+  ];
+  const b = sessionMemoryBody(scope, { session_id: "s1" }, turns);
+  assert.equal(b.messages[0].msg_id.length, 200);
+  assert.ok(!("msg_id" in b.messages[1]));
+});
+
 test("too little to remember is null; the tail is kept under the bound", () => {
   assert.equal(sessionMemoryBody(scope, { session_id: "s1" }, [{ role: "user", content: "hi" }]), null);
   assert.equal(

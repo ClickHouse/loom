@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { listConversationMessages, listMemories, type ConversationThreadDetail } from "../api";
 import { listTime } from "../lib/format";
 import { ThreadReplayDialog, threadTitle } from "./ThreadReplayDialog";
+import { toastError } from "./Toast";
 
 // The replay's turns are told apart by a neutral role badge, not by coloured rails; the
 // turn a search hit names takes the active stroke, and the first read is a labelled loader.
@@ -18,6 +19,10 @@ vi.mock("../api", async (importOriginal) => {
   };
 });
 vi.mock("./SessionBriefPanel", () => ({ SessionBriefPanel: () => null }));
+vi.mock("./Toast", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./Toast")>()),
+  toastError: vi.fn(),
+}));
 
 const identity = { org: "dev", namespace: "ns", agent: "loom-ui" };
 const now = new Date().toISOString();
@@ -229,6 +234,19 @@ describe("ThreadReplayDialog opened at a turn", () => {
     expect(listConversationMessages).toHaveBeenCalledTimes(4);
     expect(highlighted()).toEqual([]);
     expect(screen.getByText("turn p5-a")).toBeInTheDocument();
+  });
+
+  it("stops seeking after a failed page read, once, and leaves Load more to retry", async () => {
+    const refusal = new Error("503");
+    vi.mocked(listConversationMessages).mockRejectedValue(refusal);
+    openAt("p3-a", ["p1-a"], "c1");
+    expect(await screen.findByText(NOTE)).toHaveAttribute("role", "status");
+    // Long enough for a retry loop to show itself.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(listConversationMessages).toHaveBeenCalledTimes(1);
+    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(toastError).toHaveBeenCalledWith("Load more failed", refusal, { read: true });
+    expect(screen.getByRole("button", { name: /^Load more/ })).toBeInTheDocument();
   });
 
   it("shows no note when the thread ends without the turn", async () => {

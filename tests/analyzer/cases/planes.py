@@ -583,6 +583,14 @@ async def _session_search(ch: RecordingCH, reach: Any, scope: Any, f: bool) -> N
     await L.thread_titles(ORG, [(NS, "t1")], ch=ch)
 
 
+def _mine_only_reach() -> Any:
+    """A shared namespace with recording off and no retention window."""
+    from server.knowledge.domain.session_reach import NamespaceReach, Reach
+
+    ns = NamespaceReach(NS, False, False, False, 0, "")
+    return Reach(me="human:a@x.io", mine=("human:a@x.io",), by_ns={NS: ns})
+
+
 async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
     from server.knowledge.domain.session_reach import NamespaceReach, Reach
@@ -2107,14 +2115,15 @@ async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.same_text(ch, ORG, NS, ["ab" * 32], scope)
     await store.text_floors(ch, ORG, NS, [(AGENT, "-", "-", "k1", "ab" * 32)])
     await proposals.graded_counts(ch, ORG, NS, ["k1", "k2"], scope, floors={"k1": 1})
-    await conversations.live_threads(ORG, NS, ["t1", "t2"], ch=ch)
+    await conversations.live_threads(ORG, NS, ["t1", "t2"], reach=_mine_only_reach(), ch=ch)
     await learnings.candidate_kinds(ORG, NS, [_UUID], ch=ch)
     await runs.sessions_with_runs(ch, ORG, NS, ["s1", "s2"])
 
 
 async def _memory_evidence_turns(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The evidence rows `memory.evidence` reads with the thread and turn each names, then,
-    under the whole namespace, the live turns of those threads in Conversations."""
+    under the whole namespace, the caller's session reach and the live turns of those
+    threads in it."""
     from server.memory.api.models_lifecycle import MemoryEvidenceInput
     from server.memory.app import evidence_turns
 

@@ -4209,9 +4209,12 @@ full stop covers it.
      it replays included, stores none; N's `memory.evidence` then links such a turn to its
      session alone, or to nothing when the session holds no live recorded turn. N-1's
      `memory.evidence` answers no link fields, and N's dashboard shows those items with
-     no link and no note. A rollback changes no data: N-1 reads no `msg_id` in the
-     metadata. `tests/unit/test_memory_evidence_op.py` checks the link without `msg_id`,
-     and the mixed-version gate does not check this rule.
+     no link and no note. N-1's `memory.provenance` and `memory.proposals` read no
+     session reach, so while both builds serve, an N-1 replica can call a conversation
+     outside the caller's reach live, where N does not. A rollback changes no data: N-1
+     reads no `msg_id` in the metadata. `tests/unit/test_memory_evidence_op.py` and
+     `tests/integration/test_memory_evidence_turns.py` check the link without `msg_id`;
+     the mixed-version gate does not check this rule.
 
 ## What checks them
 

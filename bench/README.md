@@ -629,10 +629,14 @@ PYTHONPATH=$PWD .venv/bin/python bench/capture_precision.py --compare /tmp/cp-be
 `item_passed` column over the items of `false_rule_rate`, `rule_recall`, `code_recall`,
 `replacement` and `adopted`, and leaves other items to their own thresholds:
 
-- an item in one file only, or with another number of repeats, is `incomparable` and fails
-  the gate; with `--aa`, the A/A file is checked against the before file the same way;
-- a regressed item (passed before, fails after) is `noisy` when its before repeats disagree
-  or the `--aa` run, a second run of the before build planned with the other two, flipped it;
+- an item in one file only, or with another case, expect or number of repeats, is
+  `incomparable` and fails the gate; with `--aa`, the A/A file is checked against the before
+  file the same way;
+- a regressed item (passed before, fails after) is `noisy` when its before repeats disagree,
+  when the `--aa` run, a second run of the before build planned with the other two, flipped
+  it, or when it is a `tag_decided` item whose after repeats still pass by majority: such an
+  item passes only when every trial does, so its passing before repeats always agree and
+  cannot show noise;
 - a stable regression of a `must_pass` item or of an item in a seeded case fails the gate;
   any other metric tolerates one stable regression and fails on a second.
 

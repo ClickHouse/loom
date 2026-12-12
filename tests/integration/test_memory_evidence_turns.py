@@ -1,6 +1,6 @@
 """memory.evidence names the recorded turn each evidence row came from: the row's session is
 the conversation's thread and its metadata `msg_id` the turn. A deleted conversation, or a
-session nobody recorded, links nothing.
+session nobody recorded, links nothing; a capture that names no turn links its session alone.
 
 Runs against a real server and ClickHouse (LOOM_BASE_URL), on any LLM provider.
 """
@@ -41,9 +41,27 @@ def _post(base: str, token: str, ns: str, op: str, payload: dict[str, Any]) -> d
     return out
 
 
-def _capture(base: str, token: str, ns: str, session: str) -> str:
-    """The session's turns through extraction, each with its msg_id; a key it wrote."""
-    messages = [{"role": role, "content": text, "msg_id": mid} for mid, role, text in TURNS]
+def _record(base: str, token: str, session: str) -> None:
+    """The session's turns recorded in NS_REC under their msg_ids."""
+    _post(base, token, NS_REC, "conversation.set_logging", {"enabled": True})
+    for mid, role, text in TURNS:
+        stored = _post(
+            base,
+            token,
+            NS_REC,
+            "conversation.append",
+            {"thread_id": session, "msg_id": mid, "role": role, "content": text},
+        )
+        assert stored.get("stored") is True, stored
+
+
+def _capture(base: str, token: str, ns: str, session: str, *, ids: bool = True) -> str:
+    """The session's turns through extraction, each with its msg_id unless `ids` is off; a
+    key it wrote."""
+    messages = [
+        {"role": role, "content": text, **({"msg_id": mid} if ids else {})}
+        for mid, role, text in TURNS
+    ]
     out = _post(
         base, token, ns, "memory.set_from_messages", {"session_id": session, "messages": messages}
     )
@@ -58,20 +76,10 @@ def _links(base: str, token: str, ns: str, session: str, key: str) -> dict[str, 
     return {it["content"]: tuple(it[f] for f in LINK_FIELDS) for it in out["items"]}
 
 
-def test_evidence_opens_the_recorded_turn(control_plane_url: str, token: str) -> None:
-    base, session = control_plane_url, f"sess-{uuid.uuid4().hex[:8]}"
-    _post(base, token, NS_REC, "conversation.set_logging", {"enabled": True})
-    for mid, role, text in TURNS:
-        stored = _post(
-            base,
-            token,
-            NS_REC,
-            "conversation.append",
-            {"thread_id": session, "msg_id": mid, "role": role, "content": text},
-        )
-        assert stored.get("stored") is True, stored
-    key = _capture(base, token, NS_REC, session)
-    want = {text: (session, mid, True) for mid, _, text in TURNS}
+def _linked(
+    base: str, token: str, session: str, key: str, want: dict[str, tuple[Any, ...]]
+) -> dict[str, tuple[Any, ...]]:
+    """Each evidence item's link fields once every item reads as `want` says."""
     seen: dict[str, tuple[Any, ...]] = {}
 
     def linked() -> bool:
@@ -80,6 +88,14 @@ def test_evidence_opens_the_recorded_turn(control_plane_url: str, token: str) ->
 
     wait_until(linked, max_wait=30, interval=0.5)
     assert set(seen) <= set(want), seen
+    return seen
+
+
+def test_evidence_opens_the_recorded_turn(control_plane_url: str, token: str) -> None:
+    base, session = control_plane_url, f"sess-{uuid.uuid4().hex[:8]}"
+    _record(base, token, session)
+    key = _capture(base, token, NS_REC, session)
+    _linked(base, token, session, key, {text: (session, mid, True) for mid, _, text in TURNS})
 
     # A deleted conversation is not the caller's to open: the excerpt alone.
     _post(
@@ -91,6 +107,15 @@ def test_evidence_opens_the_recorded_turn(control_plane_url: str, token: str) ->
     )
     gone = _links(base, token, NS_REC, session, key)
     assert gone and all(link == ("", "", False) for link in gone.values()), gone
+
+
+def test_a_capture_without_msg_id_opens_its_session(control_plane_url: str, token: str) -> None:
+    """A capture whose messages name no turn (an older plugin or SDK caller, or a request
+    an older server extracted) links each item to its recorded session alone."""
+    base, session = control_plane_url, f"sess-{uuid.uuid4().hex[:8]}"
+    _record(base, token, session)
+    key = _capture(base, token, NS_REC, session, ids=False)
+    _linked(base, token, session, key, {text: (session, "", True) for _, _, text in TURNS})
 
 
 def test_unrecorded_session_links_nothing(control_plane_url: str, token: str) -> None:

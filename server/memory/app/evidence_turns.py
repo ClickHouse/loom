@@ -2,20 +2,20 @@
 
 An extracted turn's evidence row holds the request's session_id, which is the thread id a
 plugin records the session under in Conversations, and its metadata `msg_id` names the turn
-in that thread. A link is served only for a live thread the caller can read, and a turn id
-only for a live message, so an item never names a conversation the caller cannot open.
+in that thread. A link is served only for a live thread in the caller's session reach, and
+a turn id only for a live message in it, so an item never names a conversation the caller
+cannot open.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+from server.core.errors import BackendUnavailableError
+from server.core.naming import named
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.knowledge.app.conversations import readable_turns
 from server.memory.api.models_lifecycle import MemoryEvidenceInput
-
-# The identity default of a request with no session: it names no thread.
-_NO_SESSION = ("", "-")
 
 
 async def evidence_rows(
@@ -43,15 +43,20 @@ async def evidence_rows(
     )
     asked: dict[str, set[str]] = {}
     for r in rows:
-        thread = str(r.get("ev_session") or "")
-        if thread not in _NO_SESSION:
-            asked.setdefault(thread, set()).update({str(r.get("turn_id") or "")} - {""})
-    live = await readable_turns(input.org, input.namespace, asked, scope) if asked else {}
+        thread, turn = str(r.get("ev_session") or ""), str(r.get("turn_id") or "")
+        r["thread_id"], r["msg_id"] = thread, turn
+        if named(thread):  # the identity default '-' names no thread
+            turns = asked.setdefault(thread, set())
+            if turn:
+                turns.add(turn)
+    try:
+        live = await readable_turns(input.org, input.namespace, asked, scope)
+    except BackendUnavailableError:  # an unread directory links nothing; the excerpts serve
+        live = {}
     for r in rows:
-        thread = str(r.get("ev_session") or "")
-        turn = str(r.get("turn_id") or "")
+        thread = r["thread_id"]
         r["thread_id"] = thread if thread in live else ""
-        r["msg_id"] = turn if turn in live.get(thread, ()) else ""
+        r["msg_id"] = r["msg_id"] if r["msg_id"] in live.get(thread, ()) else ""
     return {str(r.get("eid")): r for r in rows}
 
 

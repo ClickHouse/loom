@@ -1,7 +1,7 @@
 """The coding-agent plugin's own defaults and its skills' receipt, conflict and
 problem-report text, against the server they talk to.
 
-The plugin holds two of the server's constants on its side, to save a request
+The plugin holds three of the server's constants on its side, to save a request
 the server would refuse or store empty; its `loom-memory` skill tells an agent
 how to read a `memory.set` receipt and how to report a fact that is not its to
 change; its `loom-memory` and `loom-mentor` skills say who settles a
@@ -20,6 +20,7 @@ from typing import get_args
 
 from server.knowledge.api.models_knowledge import KnowledgeGetOutput
 from server.knowledge.api.models_reports import KnowledgeReportSearch
+from server.memory.api.models_bulk import _Message
 from server.memory.api.models_context import ContextPackInput
 from server.memory.api.models_crud import MemoryGetOutput, MemorySetOutput
 from server.operations.base import Role
@@ -98,6 +99,17 @@ def test_the_plugin_budget_bounds_are_the_ops() -> None:
     assert bounds == {"min": ge, "max": le}
     # An unset variable is sent as the fallback, which nothing clamps.
     assert ge <= fallback <= le
+
+
+def test_the_plugin_msg_id_bound_is_the_servers() -> None:
+    """Fails when the capture body keeps a longer `msg_id` than `memory.set_from_messages`
+    takes on a message: the server refuses the whole capture, and every later window of the
+    session carries the same id."""
+    source = (PLUGIN / "lib" / "session-memory.mjs").read_text(encoding="utf-8")
+    constant = re.search(r"const MSG_ID_MAX = (\d+);", source)
+    assert constant, "lib/session-memory.mjs no longer defines MSG_ID_MAX"
+    limits = _Message.model_fields["msg_id"].metadata
+    assert int(constant.group(1)) == next(m.max_length for m in limits if hasattr(m, "max_length"))
 
 
 def _receipt_passages() -> dict[str, str]:

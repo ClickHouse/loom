@@ -371,8 +371,9 @@ on every row from the token and the operation. The `source_class` values are in
 - `source_trace` and a `source_kind` derived from it, with a `source_label` in words;
 - the `source_resource_id` the writer cited;
 - the conversation `thread_id` and `thread_exists` (false when the namespace does not
-  record transcripts, when the transcript is gone, and when the caller's read scope does
-  not read it: a token narrowed to one user or one session reads none);
+  record transcripts, when the transcript is gone, when the caller's read scope does not
+  read it (a token narrowed to one user or one session reads none), and when none of its
+  turns is in the caller's [session reach](../../architecture/security.md#session-reach));
 - the authored links (`memory.link`) touching the row.
 
 The first rule that matches the trace names the kind. The `source` of a listed
@@ -430,9 +431,11 @@ An item also names the recorded turn it came from. A capture may send each messa
 Code and Codex plugins send the transcript row's id, or the turn journal's, which their
 conversation capture records the turn under. The evidence row keeps it in its metadata.
 `thread_id` is the row's `session_id` when that conversation holds a live turn in the
-namespace, `msg_id` is the turn while it is live, and `recorded` says whether there is a
-conversation to open. A token bounded below the namespace gets no link, as
-`conversation.get` refuses it ([conversations](../conversations-and-sessions.md)). In the
+caller's session reach, as `conversation.get` opens one
+([session reach](../../architecture/security.md#session-reach)), `msg_id` is the turn while
+it is live and in reach, and `recorded` says whether there is a conversation to open. A
+token bounded below the namespace gets no link, and neither does a read whose namespace
+directory cannot be read ([conversations](../conversations-and-sessions.md)). In the
 memory drawer's Evidence section, **Open turn** opens the replay at the turn, reading up
 to five pages of turns to reach it, and **Open session** opens the conversation when the
 turn is gone. Otherwise the item says the session is not in Conversations for the reader,

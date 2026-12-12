@@ -18,6 +18,9 @@ const MAX_CONTEXT_TURNS = 20;
 const MAX_MESSAGE_CHARS = 6000; // per turn
 const MAX_TOTAL_CHARS = 120000; // the whole payload's message text
 const MIN_TURNS = 2; // one prompt and one reply, or nothing to remember
+// The longest msg_id the server takes on a message (`_Message.msg_id`): a longer one would
+// refuse the whole capture, so it is left off and the turn's evidence links its session only.
+const MSG_ID_MAX = 200;
 // A session with less user and assistant text than this is not sent: the
 // extraction call's fixed prompt outweighs what it can yield. UTF-8 bytes, not
 // string units, so Japanese or Chinese text is not counted at a third of its size.
@@ -433,7 +436,7 @@ export function sessionMemoryBody(scope, payload, turns, opts = {}) {
   const message = (t) => {
     const m = { role: t.role, content: t.content };
     if (t.timestamp) m.timestamp = t.timestamp;
-    if (t.msg_id) m.msg_id = t.msg_id;
+    if (t.msg_id && t.msg_id.length <= MSG_ID_MAX) m.msg_id = t.msg_id;
     return m;
   };
   const messages = tail.map(message);

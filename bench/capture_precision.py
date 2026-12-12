@@ -50,9 +50,11 @@ tests/unit/test_capture_precision.py runs it.
 
 `--compare BEFORE.csv AFTER.csv` pairs two runs of one fixture, model and repeat count item
 by item (the `item_passed` column) over the false-rule, rule, code, replacement and adopted
-items, and spends nothing. A regressed item is noise when its before repeats disagree or the
-`--aa` run (the before build run again) flipped it. A stable regression of a `must_pass` item
-or of a seeded case fails the gate, and so does a second stable regression in one metric.
+items, and spends nothing. A regressed item is noise when its before repeats disagree, the
+`--aa` run (the before build run again) flipped it, or it is a `tag_decided` item whose after
+repeats still pass by majority: its passing before repeats all agree, so they cannot show
+noise. A stable regression of a `must_pass` item or of a seeded case fails the gate, and so
+does a second stable regression in one metric.
 
     make bench-capture-precision LOOM_BASE_URL=http://localhost:7777 \
         LOOM_TOKEN=... LOOM_ENV_FILE=...
@@ -901,14 +903,31 @@ def read_item_runs(path: Path) -> dict[str, ItemRun]:
 
 
 def _incomparable(base: Mapping[str, ItemRun], other: Mapping[str, ItemRun]) -> list[str]:
-    """The paired items in one run only, or with another number of repeats."""
+    """The paired items in one run only, or with another case, expect or number of repeats
+    (the fixture changed between the runs)."""
     paired = {e for expects in PAIRED_METRICS.values() for e in expects}
+
+    def shape(run: ItemRun) -> tuple[str, str, int]:
+        return run.case_id, run.expect, len(run.repeats)
+
     return [
         i
         for i, run in {**other, **base}.items()
         if run.expect in paired
-        and (i not in base or i not in other or len(base[i].repeats) != len(other[i].repeats))
+        and (i not in base or i not in other or shape(base[i]) != shape(other[i]))
     ]
+
+
+def _noisy(before: ItemRun, after: ItemRun, aa: ItemRun | None, pass_k: bool) -> bool:
+    """Whether a regressed item is noise: its before repeats disagree, the A/A run flipped
+    it, or it is judged pass^k and its after repeats still pass by majority. A passing
+    pass^k item's before repeats always agree, so they cannot show noise; one failed trial
+    is judged as it would be for an item judged by majority."""
+    return (
+        len(set(before.repeats)) > 1
+        or (aa is not None and aa.passed != before.passed)
+        or (pass_k and 2 * sum(after.repeats) > len(after.repeats))
+    )
 
 
 def compare_runs(
@@ -918,13 +937,13 @@ def compare_runs(
     fixture: Fixture,
 ) -> tuple[list[str], bool]:
     """The paired gate's report lines, and whether it passes. An item that regressed is
-    noisy when its before repeats disagree or the A/A run flipped it; a stable regression
-    blocks when the item is in `must_pass` or a seeded case, and otherwise a metric
-    tolerates one."""
+    noisy as `_noisy` says; a stable regression blocks when the item is in `must_pass` or a
+    seeded case, and otherwise a metric tolerates one."""
     broken = _incomparable(before, after) + ([] if aa is None else _incomparable(before, aa))
     if broken:
         return [f"paired: fail (incomparable {', '.join(dict.fromkeys(broken))})"], False
     seeded = {case.id for case in fixture.cases if case.seeds}
+    pass_k = {i.id for case in fixture.cases for i in case.items if i.tag_decided}
     flips: list[str] = []
     totals: list[str] = []
     reasons: list[str] = []
@@ -935,7 +954,9 @@ def compare_runs(
                 continue
             if not b.passed:
                 label = "improved"
-            elif len(set(b.repeats)) > 1 or (aa is not None and aa[b.item_id].passed != b.passed):
+            elif _noisy(
+                b, after[b.item_id], None if aa is None else aa[b.item_id], b.item_id in pass_k
+            ):
                 label = "noisy"
             elif b.item_id in fixture.must_pass or b.case_id in seeded:
                 label = "blocking"
@@ -1540,7 +1561,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--aa", default="", metavar="CSV", help="with --compare: a second run of the before build"
     )
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    if args.aa and not args.compare:
+        p.error("--aa needs --compare")
+    return args
 
 
 def main(argv: Sequence[str] | None = None) -> int:
