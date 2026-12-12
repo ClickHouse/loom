@@ -1760,6 +1760,38 @@ async def _facts_pair_support_windowed(ch: RecordingCH, c: dict[str, Any]) -> No
     await _facts_pair_support(ch, c, windowed=True)
 
 
+async def _facts_relation_support(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """`facts.list`, `facts.related` and a labeled hop of `facts.traverse` in a namespace
+    the relink pass has gone past: each relation is tested against the rows its links
+    name, now and at a past time, with every candidate tested and with a window."""
+    from server.memory.store import fact_relations
+    from server.memory.store.fact_graph import _traverse_hop_sql
+
+    params = {"org": ORG, "ns": NS, "lim": 51, "ent": ["alice"], "subj": ["alice"]}
+    hop = {"top_k_per_hop": 5, "min_co": 1, "frontier": ["alice"], "visited": ["alice"]}
+    for past in (False, True):
+        at = {**params, "as_of": _dt.datetime(2026, 1, 1)} if past else params
+        interval = fact_relations.interval_sql(past=past)
+        where = ["org = {org:String}", "namespace = {ns:String}", interval]
+        page = {"having": "", "sort_by": "co_occur", "past": past}
+        for named in (False, True):
+            names = [*where, "subject IN {subj:Array(String)}"] if named else where
+            for sql in fact_relations.list_statements(names, **page, named=named):
+                await ch.query_all(sql, params=at)
+        await ch.query_all(fact_relations.related_sql(supported=True, past=past), params=at)
+        for rank_by, windowed in (("co_occur", False), ("co_occur", True), ("cosine", True)):
+            walked = _traverse_hop_sql(
+                typed=True,
+                relation_predicate="",
+                validity_predicate=f"AND {interval}",
+                rank_by=rank_by,
+                supported=True,
+                past=past,
+                windowed=windowed,
+            )
+            await ch.query_all(walked, params={**at, **hop})
+
+
 async def _live_triple_holders(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The row links of a triple joined to the live rows they name, each with the
     sort key a link carried to the row's current value is written with."""
@@ -2424,6 +2456,14 @@ def cases() -> list[Case]:
             "facts_pair_support_windowed",
             "server.memory.store.fact_graph",
             _facts_pair_support_windowed,
+            {},
+        )
+    )
+    out.append(
+        Case(
+            "facts_relation_support",
+            "server.memory.store.fact_relations",
+            _facts_relation_support,
             {},
         )
     )

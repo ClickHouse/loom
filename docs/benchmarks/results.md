@@ -2215,6 +2215,23 @@ whose rows lie spread over the sort key of `loom.memory`
 commands below with one `--run` a server and turn, each naming its server with
 `--base-url`.
 
+**Relations read under the support rule.** `facts.list`, `facts.related` and a labeled
+`facts.traverse` keep a triple only while a live row states it
+([entity graph](../features/entity-graph.md#factslist)). They make the two reads a hop
+over pairs makes, for triples: the links of the triples under test, by triple, and the
+rows those links name. `facts.list` by subject and `facts.related` test the triples the
+entity has, a labeled hop tests each parent's first `4 × top_k_per_hop` triples, and an
+unfiltered `facts.list` tests the strongest `4 × (limit + 1)` triples of the namespace,
+then the strongest `50 × (limit + 1)` when those hold fewer than a page. The tables
+above are of runs in which these four reads did not apply the rule, so they do not hold
+them to the bar. Two tests hold what the rule reads. The largest statement of a list by
+subject reads 8,238 rows both in a namespace of 40,000 links and in one of 400,000
+(`test_a_list_by_subject_reads_no_more_link_rows_as_the_namespace_grows`), and an
+unfiltered list stops at its last tested candidate and reports `truncated`
+(`test_a_list_of_the_whole_namespace_tests_a_bounded_run_of_candidates`). The commands
+below hold the four reads to the bar on a machine: `--run` on a server built without the
+rule, then on the server under test with `--baseline`.
+
 Reproduce, on a ClickHouse started for the run, with a server from source with background
 workers off and the fake providers. The support-rule table needs a sweep of the
 `graph_relink` worker that keys links to have gone past the fixtures: until then the rule
