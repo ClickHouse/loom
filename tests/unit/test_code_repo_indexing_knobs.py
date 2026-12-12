@@ -261,7 +261,7 @@ async def test_a_pass_with_nothing_to_ingest_clears_the_cursor_of_the_landed_hea
 ) -> None:
     """A pass stopped after `git_head` named the commit and before it cleared the cursor.
     The next pass has nothing to ingest and clears it, so prose discovery does not wait for
-    another commit. A cursor that names another commit stays."""
+    another commit. A cursor that names a commit the branch dropped goes too."""
     from server.code.app.index import bootstrap, gitrepo, ingest_pass, pass_stream, registry
     from server.code.app.index.pass_budget import CodeIngestResult
     from server.code.store import index as store_index
@@ -287,7 +287,55 @@ async def test_a_pass_with_nothing_to_ingest_clears_the_cursor_of_the_landed_hea
     assert state[pass_stream.SLICE_KEY] == ""
     state[pass_stream.SLICE_KEY] = f"{c}..{d}:5"
     await ingest_pass._run_repo(cfg, CodeIngestResult())
-    assert state[pass_stream.SLICE_KEY] == f"{c}..{d}:5"
+    assert state[pass_stream.SLICE_KEY] == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rewound", [True, False], ids=["rewound", "reset"])
+async def test_a_commit_that_failed_before_its_first_round_and_left_the_branch_leaves_no_cursor(
+    rewound: bool, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Index a, start b, and b fails before its first round, which leaves `a..b:0`. The branch
+    then rewinds to a, or moves to c off a's line (a watermark reset). No commit is in flight,
+    so the next pass clears the cursor and prose discovery stops waiting."""
+    import server.workers.cost_event as cost_event
+    from server.code.app.index import bootstrap, gitrepo, ingest_pass, pass_stream, registry
+    from server.code.app.index.pass_budget import CodeIngestResult
+    from server.code.store import index as store_index
+
+    a, b, c = "a" * 40, "b" * 40, "c" * 40
+    state = {"git_head": a}
+    repo = AsyncMock()
+    repo.get_state.side_effect = lambda org, ns, key: state.get(key, "")
+    repo.get_states.side_effect = lambda org, ns, keys: {k: state.get(k, "") for k in keys}
+    repo.set_state.side_effect = lambda org, ns, key, value, detail="": state.__setitem__(
+        key, value
+    )
+
+    async def fails(*args: Any, **kw: Any) -> None:
+        raise RuntimeError("embedder down")
+
+    monkeypatch.setattr(pass_stream, "_ingest_commit", fails)
+    monkeypatch.setattr(cost_event, "emit_worker_cost_event_for", lambda **kw: None)
+    cfg = _Entry(git_dir=str(tmp_path))
+    stream = pass_stream.CommitStream(cfg, repo, b, a, [b], CodeIngestResult())
+    stream._ctx = {}
+    assert await stream.step() is False
+    assert state[pass_stream.SLICE_KEY] == f"{a}..{b}:0"
+
+    head = a if rewound else c
+    monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
+    monkeypatch.setattr(registry, "ensure_registered", AsyncMock(return_value=False))
+    monkeypatch.setattr(bootstrap, "restrict_if_restricted", AsyncMock())
+    monkeypatch.setattr(ingest_pass, "fetch_entry", AsyncMock(return_value=True))
+    monkeypatch.setattr(ingest_pass.tier_lags, "publish", AsyncMock())
+    monkeypatch.setattr(ingest_pass, "_publish_clone_head", AsyncMock())
+    monkeypatch.setattr(gitrepo, "head_sha", AsyncMock(return_value=head))
+    monkeypatch.setattr(gitrepo, "commits_between", AsyncMock(return_value=[]))
+    monkeypatch.setattr(pi, "publish_tree", AsyncMock())
+    await ingest_pass._run_repo(cfg, CodeIngestResult())
+    assert state["git_head"] == head
+    assert state[pass_stream.SLICE_KEY] == ""
 
 
 @pytest.mark.asyncio

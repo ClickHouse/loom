@@ -843,7 +843,7 @@ async def test_the_pass_gives_the_leg_the_entries_that_hold_the_option(
     monkeypatch.setattr(w, "fetch_entry", fetched)
     monkeypatch.setattr(w, "_publish_clone_head", nothing)
     monkeypatch.setattr(tier_lags, "publish", nothing)
-    monkeypatch.setattr(w, "clear_landed_slice", nothing)
+    monkeypatch.setattr(w, "clear_slice", nothing)
     monkeypatch.setattr(producer_inference, "publish_tree", nothing)
     monkeypatch.setattr(store, "CodeRepo", _Repo)
     world.commit({"README.md": "# Handbook\n\nText.\n"})
