@@ -132,9 +132,10 @@ entities and no relation, is not offered the verbs. A fact may then give some of
 outside the accepted set is not stored and yields an `ontology_warnings` entry. Each typed entity of a row the write
 stores becomes a `loom.entity_type_rows` row, under the entity's name as the row stores it.
 
-- An entity's type is the accepted type the most distinct rows gave it, the first by name on a tie; an entity typed in
-  more than 256 rows is voted on 256 of them, chosen by a hash of the row id among every row that ever gave it an
-  accepted type, so a retired or deleted row takes a place and gives no vote. `facts.list` returns it as `subject_type`
+- An entity's type is the accepted type the most distinct rows gave it, the first by name on a tie. Each row votes once:
+  a row whose value was given two types votes for the first by name. An entity typed in more than 256 rows is voted on
+  256 of them, chosen by a hash of the row id among every row that ever gave it an accepted type, so a retired or
+  deleted row takes a place and gives no vote. `facts.list` returns it as `subject_type`
   and `object_type`, and `facts.related` as `entity_type`; "" when it has none. While the namespace accepts no type, no
   read looks it up.
 - A namespace with no accepted type, or with verbs only, gets the extraction prompt with no entity-types block.
@@ -230,10 +231,21 @@ decides it, whatever a retirement wrote to the graph:
 - A restored row's pairs are walked again, and a proposal's pairs are walked once it is accepted.
 - After a revision the row's pairs are those of the new value.
 
-The test runs on the pairs a hop read, before the per-parent trim, so a parent whose strongest pairs lost their rows
-still yields its weaker ones. A seed whose pairs all lost their rows returns no node, with `truncated: false`. A
-pair's `via_co_occur` still counts a retired row's observations while another row keeps the pair. Under the Postgres
-memory authority the test reads ClickHouse's copy of the row, so a delete shows once it is published.
+A parent whose strongest pairs lost their rows still yields its weaker ones: a hop keeps each parent's first
+`top_k_per_hop` pairs, in rank order, that a live row names. A seed whose pairs all lost their rows returns no node,
+with `truncated: false`. A pair's `via_co_occur` still counts a retired row's observations while another row keeps the
+pair. Under the Postgres memory authority the test reads ClickHouse's copy of the row, so a delete shows once it is
+published.
+
+A hop tests only the pairs a parent can keep. It ranks a parent's pairs, tests the first `4 × top_k_per_hop` of them
+and keeps the first `top_k_per_hop` that pass, which are the pairs a test of every pair would keep whenever the parent
+has no more pairs than that or `top_k_per_hop` of them pass. A parent with more pairs and fewer passing ones may hold
+live pairs further down its rank, so the hop is then read a second time with every pair tested before the trim. A
+`facts.path` frontier does the same, and is also read a second time when a parent's tested pairs cannot tell it
+whether a trim happened. A walk from an entity with thousands of pairs therefore tests a few dozen of them, and the
+answer is the one a test of every pair gives. The second reads are counted by operation in
+`loom.memory.graph.support_rereads` ([telemetry](observability/telemetry.md#retrieval-quality)): they are frequent
+only where most of an entity's strongest pairs belong to rows that are gone.
 
 With `as_of`, a pair's recorded interval is tested at `as_of` and its rows are tested now. An observation with no
 recorded end counts while a live row names the pair now. An observation with a recorded end counts while a row that
@@ -241,9 +253,9 @@ named the pair, at any of its values, is neither deleted nor rejected nor a prop
 pairs are served at no time. A pair that only a value written before rows were linked to pairs named is not served
 at a past time when that value was replaced before the `graph_relink` worker linked its row.
 
-A namespace follows every open pair until the first sweep of the `graph_relink` worker has gone past it
-([workers](../reference/workers.md)), so a deployment that runs no worker never applies the test. The switch is read
-from the worker's newest status row and kept by each process. The row is kept for 30 days: where no worker ran for
+A namespace follows every open pair until a sweep of the `graph_relink` worker that gives each link the key of its
+memory has gone past it ([workers](../reference/workers.md)), so a deployment that runs no worker never applies the
+test. The switch is read from the worker's newest status rows and kept by each process. The row is kept for 30 days: where no worker ran for
 that long, a process started afterwards reads a namespace as before the sweep until the worker's next sweep has gone
 past it. A walk or a path that cannot read that row fails. A walk over typed triples (`labeled`, `relations`) follows
 every open triple.
@@ -253,9 +265,8 @@ arguments, and dropped when the namespace's graph is written. An insert into a g
 a memory write that changes what a row holds: a delete or any other retirement, a rejection, a proposal, a revision
 of the value or of a row that held no pair (an expired one made live again), a touch that extends an expired row, a
 restore, a rollback, a demotion by the expiry sweep and an accepted proposal. A memory write over a live row that
-retires nothing and changes no value records none, so the remembered walks stay. A row that expires, whose validity
-ends or that passes the retention window does so with no write: a remembered walk can serve its pairs until the walk's
-own lifetime ends.
+retires nothing and changes no value records none, so the remembered walks stay. A row that expires or whose
+validity ends does so with no write: a remembered walk can serve its pairs until the walk's own lifetime ends.
 
 **Hubs.** Generic entities ("user", "pr") co-occur with everything. A hub is reported (`hub: true`, listed in `hubs`)
 but not expanded. The seed always expands, so seed from a hub to see its neighbourhood. `hub_share` is the default
@@ -339,13 +350,8 @@ walked in the last `LOOM_ENTITY_COMMUNITIES_WALKED_DAYS` (14). It drops the high
   hold it as a hub.
 - **An erasure reads a pair's owner by key name.** A user's erasure removes the graph links of the keys that user
   holds and of the summaries built from that user's memories. Where another user's memory under the same key name
-  names a pair, a walk no longer follows the pair on that memory's support, until a new value names the pair.
-- **A memory past its retention window supports no pair.** Under a retention window a key's stored versions leave at
-  the key's first write plus the window, and a memory with a later `expires_at` stays until it expires. From the end
-  of the window a walk follows none of the pairs that memory alone names, whether or not its versions were removed
-  yet, and a later write of the key does not bring them back. A key deleted and written again starts a new window.
-  When the window is lengthened or removed, a memory it had passed supports its pairs again only where no merge had
-  removed its versions, or from the next write of its key.
+  names a pair and no other key name links it, the pair is removed with them: no walk reaches it until a new value
+  names the pair.
 - **Validity is valid time.** `as_of` reads when a fact held, not when Loom learned it.
 - **The graph keeps no history.** `as_of` filters the graph as it is projected today: the interval is read at
   `as_of`, and which rows stand behind a pair is read now. An answer to a

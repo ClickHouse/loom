@@ -54,6 +54,7 @@ _CODE_LINKS = (
     ("OTHER", "INSERT"),
     (D, "loom.memory_code_links"),
     (D, "loom.memory_code_link_queue"),
+    (D, "loom.memory_instruction_refs"),
     (D, "loom._migration_lock"),
 )
 

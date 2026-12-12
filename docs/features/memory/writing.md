@@ -218,13 +218,43 @@ and with it off no write is changed or refused by it.
   nothing of its batch: "This namespace requires independent review: a service account
   or a pipeline cannot change shared memory here. Prepare a correction for an admin to
   accept, or have a person make the change."
+- **What is refused before any write.** An op that decides what the shared scope serves
+  answers the same 403 to a writer who is not a person and writes nothing:
+  `memory.promote`, `learnings.review` with `decision: "promote"`, `conflicts.resolve`
+  when the row or a peer it settles is shared, `namespace.guide_set`,
+  `namespace.rollback`, `namespace.restore` into a namespace that exists, and
+  `memory.consolidate` with no `user_id`, whatever its `session_id`: a merge reads every
+  session and writes its summary under none. A dry run of `namespace.rollback` and of
+  `memory.consolidate` is refused too.
 - **What is not.** A rewrite that keeps the text its key serves: a pin, a usage count, an
-  expiry, a lock, a `conflicted` mark, a supersession, a delete.
+  expiry, a lock, a `conflicted` mark, a supersession, a delete. A demotion and a
+  delete stay allowed: they remove shared content and add none. Documents, skills and
+  rows under a `user_id` or a `session_id` are outside the rule.
+
+Every route that can add content to the shared scope, and what it answers a writer who
+is not a person where the rule is on:
+
+| Route                                                                                                                                                                                                                                                              | Answer                                                                                                                                 |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory.set`, `memory.pin` with a value, `memory.import_curated`, `decision.record`, `decision.outcome`, `procedure.add`, `procedure.evolve`, `procedure.revise`, `procedure.fork`, `profile.set`, `profile.append`, `profile.replace`, `run.complete`             | Stored as a proposal; 409 `KEY_HOLDS_FACT` over a key that holds an accepted fact.                                                     |
+| `memory.bulk_set`, `memory.import`, `memory.set_from_messages`, `memory.extraction_retry_mine`                                                                                                                                                                     | Each entry on its own: a proposal, or skipped over a key that holds an accepted fact.                                                  |
+| `memory.update`, `memory.update_by_id`, `memory.amend`, `memory.append_batch`, `memory.move`, `memory.restore`, `memory.copy_to`, `memory.cross_promote`, `memory.consolidate_apply`, `memory.dedup_resolve`, `memory.resolve_orphan_duplicates`, `observe.record` | 403 `review_required` when the write would serve new shared text; nothing of its batch is stored.                                      |
+| `memory.promote`, `learnings.review` with `decision: "promote"`                                                                                                                                                                                                    | 403 `review_required`; the shared tier is unchanged and the candidate stays pending.                                                   |
+| `conflicts.resolve`, `conflicts.bulk_accept`                                                                                                                                                                                                                       | 403 `review_required` when the row or a peer it settles is shared; `conflicts.bulk_accept` answers the pair `failed` with the message. |
+| `namespace.guide_set`, `namespace.tune_apply` for a guide draft                                                                                                                                                                                                    | 403 `review_required` with "This namespace requires independent review: a person saves the guide."; the draft answers `failed`.        |
+| `namespace.rollback`, `namespace.restore` into a namespace that exists, `memory.consolidate` with no `user_id`                                                                                                                                                     | 403 `review_required`; a dry run is refused too.                                                                                       |
+
+A background pass that the rule refuses counts the refusal as `review_required` in its
+result and goes on to its next row: the code-link pass that follows a rename.
 
 The rule is read at every write by a writer who is not a person and is never cached, so
 a write that begins after the rule was turned on is not served through any replica. When
 the rule cannot be read, such a write answers 503 `OVERLOADED` with `retry_after_s: 1`
-and stores nothing, whether the rule is on or off; a person's write is stored.
+and stores nothing, whether the rule is on or off; a person's write is stored. A
+`conflicts.bulk_accept` pair and a `namespace.tune_apply` guide draft answer `failed` in
+place of the 503: the pair with a reason that says to
+[send it again](./conflicts-and-refusal.md#resolving-conflicts), the draft with
+`code: "OVERLOADED"` and the 503's message in `detail`.
 
 ## Racing writers: `if_match_sha256`
 
@@ -299,7 +329,7 @@ key then answers `conflict_verdict: "conflict"`, `peers[0].memory_key:
 | `memory.update`       | Resolves `memory_key` across the namespace when no identity is given (`"-"` counts as none, and `"*"` for `agent`). One live row: updated. None: `updated=false, reason="not_found"`. Several: 409 `AMBIGUOUS_KEY` with `candidates`. Runs the conflict check and keeps a pin. An expired row answers 409 `EXPIRED` unless `revive=true`.                                                                                                                                                           |
 | `memory.update_by_id` | One row by `(org, memory_id)`. The namespace is resolved and checked before the read; a refusal answers `updated=false`, not 403.                                                                                                                                                                                                                                                                                                                                                                   |
 | `memory.delete`       | Writes a tombstone, looking past the caller's identity for the key (`found=false` when no live row exists). `memory.delete_version` instead reads only the caller's exact identity (a concrete agent) and, under the key's write lock, deletes only the version it names, else `tombstoned=false, reason="version_changed"`. Consolidated summaries lose the row: retired when no source survives, else `conflicted`. Permanent refusal blocks restoration and later intake of the removed content. |
-| `memory.move`         | Renames a key, carrying value, type, tags, entities, validity and provenance. The source becomes a redirect (`canonical_key`, `follow=true`) or, with `keep_redirect=false`, a tombstone. See [optimize a namespace](../../guides/optimize-namespace.md).                                                                                                                                                                                                                                           |
+| `memory.move`         | Renames a key, carrying value, type, tags, entities, validity and provenance. The source becomes a redirect (`canonical_key`, `follow=true`) or, with `keep_redirect=false`, a tombstone. The new row is not checked for duplicates or conflicts against the fact it renames. See [optimize a namespace](../../guides/optimize-namespace.md).                                                                                                                                                       |
 | `memory.lock`         | `read_only` refuses value, expiry and deletion changes; `no_delete` refuses tombstone, redact, clear and consolidation. Both refuse `memory.reject` (423 `LOCKED`); a negative-outcome quarantine leaves a locked row as it is, while its negatives keep counting. A writer may lock or tighten (`until`, `ttl_seconds`); `memory.unlock` is admin. `locked=false, reason="not_found"` is not a lock.                                                                                               |
 | `memory.apply`        | A `target` (keys, a filter, a search or previewed `rows`; filter and search need `limit` ≤ 1,000), an `action` (`delete`, `expire`, `lock`, `label`, `demote`), a `reason`, `dry_run` on by default; a write takes `rows` alone. Each row goes through the single-row path; refusals come back as `refused` rows. Idempotent. Refuses `agent="*"`, and an unknown key inside `target` or an action block with a 422 ([unknown fields](../../reference/http-api.md#unknown-and-removed-fields)).     |
 

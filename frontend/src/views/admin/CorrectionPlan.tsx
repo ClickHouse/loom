@@ -15,6 +15,7 @@ import { DiffView } from "../../components/DiffView";
 import { Alert, MetaList, MetaRow, Panel, SectionHeading, Unavailable } from "../../components/ui";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { citationReason, FOUND_NOTE } from "../../lib/citationReasons";
+import { worded } from "../../lib/corrections";
 import { ApiError } from "../../lib/errors";
 import { errorLine } from "../../lib/errorWords";
 import { fmtInt, formatValue } from "../../lib/format";
@@ -69,9 +70,6 @@ export const PLAN_STALE_WARNING =
   "A target or a source changed since this plan was prepared. Accepting will mark it stale and publish nothing.";
 export const PLAN_CHANGED = "The plan changed since you opened it. Read it again before accepting.";
 
-/** A code in words; one this build does not know, as the server sent it. */
-export const worded = (words: Record<string, string>, code: string) =>
-  Object.hasOwn(words, code) ? words[code] : code;
 /** A revision's name: the head of its content hash. */
 const short = (sha256: string) => sha256.slice(0, 12);
 

@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from server.core.naming import NAMESPACE_MAX_LEN
 
@@ -254,6 +254,12 @@ Outcome = Literal["pass", "fail", "unavailable"]
 _ContentSha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 
 
+def _one_target(memory_key: str | None, source_uri: str | None) -> None:
+    """Refuse a result request that names a memory key and a document, or neither."""
+    if (memory_key is None) == (source_uri is None):
+        raise ValueError("name exactly one of memory_key and source_uri")
+
+
 class SuiteCaseOutcome(BaseModel):
     # The case, by its id in the suite's revision.
     case_id: str = Field(pattern=r"^[a-zA-Z0-9_.:-]{1,128}$")
@@ -265,7 +271,8 @@ class SuiteCaseOutcome(BaseModel):
 
 class KnowledgeSuitesSubmitResultsInput(BaseModel):
     """Record how every case of a suite's current revision went for one exact content of
-    a memory key the suite covers. Each call stores one result set; nothing is replaced."""
+    a memory key or a document the suite covers. Each call stores one result set;
+    nothing is replaced."""
 
     org: str
     namespace: str
@@ -273,10 +280,15 @@ class KnowledgeSuitesSubmitResultsInput(BaseModel):
     suite: _SuiteName
     # The revision whose cases were run; it must be the suite's current revision.
     revision: int = Field(ge=1, le=2**32 - 1)
-    # The memory key the candidate content is proposed for; the suite must cover it.
-    memory_key: _MemoryKey
+    # The memory key the candidate content is proposed for, which the suite must cover;
+    # name this or `source_uri`, exactly one.
+    memory_key: _MemoryKey | None = None
+    # The document the candidate content is a revision of, by its `source_uri` exactly as
+    # it is stored, which the suite must cover; name this or `memory_key`, exactly one.
+    source_uri: _SourceUri | None = None
     # The `content_sha256` the server served for the candidate content: 64 lower-case
-    # hex characters.
+    # hex characters. For a document it is the `content_sha256` `knowledge.get` serves
+    # for a stored revision.
     content_sha256: _ContentSha256
     # One entry for every case of the revision, each case once.
     outcomes: list[SuiteCaseOutcome] = Field(min_length=1, max_length=200)
@@ -285,6 +297,11 @@ class KnowledgeSuitesSubmitResultsInput(BaseModel):
     # `trials` and `candidate_read` are the other documented keys. The audit log records
     # the keys, never a value.
     config: dict[str, str] = Field(max_length=16)
+
+    @model_validator(mode="after")
+    def _target(self) -> KnowledgeSuitesSubmitResultsInput:
+        _one_target(self.memory_key, self.source_uri)
+        return self
 
 
 class KnowledgeSuitesSubmitResultsOutput(BaseModel):
@@ -300,10 +317,19 @@ class KnowledgeSuitesSubmitResultsOutput(BaseModel):
 class KnowledgeSuitesResultsInput(BaseModel):
     org: str
     namespace: str
-    # The memory key to read results for.
-    memory_key: _MemoryKey
-    # The `content_sha256` of the content to read results for.
+    # The memory key to read results for; name this or `source_uri`, exactly one.
+    memory_key: _MemoryKey | None = None
+    # The document to read results for, by its `source_uri` exactly as it is stored;
+    # name this or `memory_key`, exactly one.
+    source_uri: _SourceUri | None = None
+    # The `content_sha256` of the content to read results for. For a document it is
+    # the `content_sha256` `knowledge.get` serves for a stored revision.
     content_sha256: _ContentSha256
+
+    @model_validator(mode="after")
+    def _target(self) -> KnowledgeSuitesResultsInput:
+        _one_target(self.memory_key, self.source_uri)
+        return self
 
 
 class SuiteCaseResult(BaseModel):
@@ -321,19 +347,19 @@ class SuiteCaseResult(BaseModel):
 
 
 class KnowledgeSuitesResultsOutput(BaseModel):
-    # False when no suite of the namespace covers the key; every other field is then
-    # empty.
+    # False when no suite of the namespace covers the key or the document; every other
+    # field is then empty.
     covered: bool
-    # The suite that covers the key, and its current revision.
+    # The suite that covers the key or the document, and its current revision.
     suite: str = ""
     revision: int = 0
     # Whether accepting a proposal on this key needs the state `satisfied` for the
     # proposal's content.
     required: bool = False
     # `satisfied`, `failed` and `missing` describe the newest result set for this
-    # content at the current revision; `missing` is also the state when the key has no
-    # result set, and `outdated` when its only sets are for other content or an earlier
-    # revision. Empty when not covered.
+    # content at the current revision; `missing` is also the state when the key or the
+    # document has no result set, and `outdated` when its only sets are for other
+    # content or an earlier revision. Empty when not covered.
     state: Literal["satisfied", "failed", "missing", "outdated", ""] = ""
     # Cases of the deciding set by their outcome with the candidate; zeros without one.
     passed: int = 0

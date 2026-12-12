@@ -224,7 +224,11 @@ admits such a fill only while the head holds the stub's content. A filled row th
 other text keeps it until its key is written again or `memory.reindex` runs with `force`;
 one with no key-axis vector is also given it by `loom reembed --key-only`. A row that keeps
 failing accrues `embed_attempts` and is marked `embed_failed_at` so it cannot stall the
-batch. Every vector leg filters `embedding_dim > 0`.
+batch. A key the provider refuses (401, outside the bearer mode) is no row's failure: the
+writer's rows are held for `LOOM_INFERENCE_REFUSAL_COOLDOWN_SECONDS` with no attempt
+spent, after one call, and the pass records a failed leg with the status and error code,
+never the provider's message, which can quote part of the key. A 403 stays each row's
+failure, stored the same short way. Every vector leg filters `embedding_dim > 0`.
 
 ### Repair walks
 
@@ -893,32 +897,40 @@ unlabeled `facts.traverse` and a `facts.path` over pairs keep a pair only while 
 links it (`loom.entity_edge_rows`) at the value the row holds now and that row is an
 edge holder (`EDGE_HOLDER_SQL`: live, not deleted, not expired, its `valid_to` not
 passed). One fragment (`server/memory/store/graph_support.py`) holds the test. A hop or
-a path frontier reads its pairs from `loom.entity_edges`, then reads the links of
-exactly those pairs through the link table's `by_fact` projection and the current rows
-those links name, and drops the pairs with no such row before it ranks them. Every read
-of the test is by key. `memory_id` is no key of `loom.memory`, so the rows are found
-through their keys: the keys that name the pairs (`loom.entity_edge_memories`, by pair),
-the identities that hold those keys (`loom.memory_versions`, through its `by_key`
-projection) and the rows of those identities by the sort key. Users of one namespace
-share key names and a key link names no identity, so the identities are narrowed to the
-users of the pairs' links. A link names its row's user and no agent or session, so the
-read visits every identity of those users under those key names, across agents and
-sessions, with each stored version. The row read does not grow with other users' holders
-of a key name. The identity read skips them only inside one agent's run of a key name:
-holders under other agents are read and dropped. A write links a pair to its row's key
-whenever it links it to the row, so these are the rows the links name and the other rows
-of the same users under the same key names, which the test on the link drops. A link
-whose row is not found this way supports nothing, in three cases. A user's erasure
-removes key links by key name, so where another user's row under the same key name names
-a pair, that row stops supporting it. A row whose value is older than the versions
-mirror has no stored version, and supports its pairs from its next write. A retention
-window removes a key's versions at its first write plus the window, and a later
-`expires_at` keeps the row. The test drops a row past the window in force, by the test a
-history read applies to a version (`RETAINED_SQL` in `server/memory/store/history.py`),
-so the answer does not turn on what a merge has removed, and a later write of the key
-brings no pair back. When the window is lengthened or removed, a row it had passed
-supports its pairs again only where no merge had removed its versions, or from the next
-write of its key.
+a path frontier reads its pairs from `loom.entity_edges`, then makes two reads beside
+them, each once in the statement, and keeps of each parent the first `top_k_per_hop`
+pairs in rank order that have a holder. The first reads the links of the pairs under
+test through the link table's
+`by_fact` projection. `memory_id` is no key of `loom.memory`, so a link carries the sort
+key of the row it names (`agent`, `user_id`, `session_id`, `memory_key`). The second
+reads the rows those links name from `loom.memory` by that whole sort key, where
+`memory.get` reads them, and keeps a link whose row has the link's id and holds the
+link's value. The rows read are the rows the links name: they do not grow with the
+sessions, agents or users that share a key name, and the test reads neither key links
+nor `loom.memory_versions`. Every write that links a pair or a triple to a row sets the
+key. A link with no key names no row and supports nothing. The relink worker writes
+each link stored without a key again with its row's key
+(`store.graph_relink.key_links`), and the keyed copy replaces the stored one at a merge.
+It leaves a link whose row is gone or is stored under another user, and a pair link of a
+`high` row to a pair the row does not name. The links are not read under `FINAL`, which
+reads no projection, so a link supports while any stored copy carries its row's key. A
+user's erasure removes key links by key name, and a pair's edge with them when no other
+key name links the pair: no walk reaches that pair until a new value names it.
+
+The two reads are made for the pairs a parent can keep, not for every pair the hop
+reached. The statement ranks each parent's pairs as the hop ranks them, takes the first
+`top_k_per_hop * WINDOW` of them (`graph_support.window_sql`; `WINDOW` is 4), tests
+those, and keeps the first `top_k_per_hop` with a holder (`kept_sql`). That is the
+answer of the test on every pair whenever a parent has no pair past its window or has
+`top_k_per_hop` holders inside it. Otherwise the statement returns a row with `short`
+set, counted over the parent's window and not over the rows it keeps, and the handler
+makes the read again with the statement that tests every pair before the rank
+(`facts._supported_rows`). A path frontier also reports whether it trimmed a parent, so
+a parent with pairs past its window is short there unless one holder more than the
+frontier keeps lies inside it. The second reads are counted in
+`loom.memory.graph.support_rereads` by operation. They need most of a parent's strongest
+pairs to belong to rows that are gone; without one, the links and rows a hop reads are
+bounded by the window and not by the pairs of the entity it starts from.
 
 So a delete, an expiry at the second it passes, a rejection, a supersession and an ended
 validity stop a row's pairs with the statements those writes already issue, a pair
@@ -931,10 +943,10 @@ rejected or an unaccepted proposal. A link at no value, which the relink worker 
 for a pair a row's key names and the row does not hold, is no value of the row: another
 row of the key name would stand behind a pair it never named. So a pair that only a
 value written before rows were linked named is not read at a past time when that value
-was replaced before the worker linked its row. A namespace is read this way once the
-relink worker's first sweep has gone past it (`graph_support.applies`, read from the
-worker's newest `loom.worker_status` row and kept per process); before that it follows
-every open pair. A read of that row that fails fails the walk or the path, and the next
+was replaced before the worker linked its row. A namespace is read this way once a
+sweep of the relink worker that keys links has gone past it (`graph_support.applies`,
+read from the furthest of the worker's newest `loom.worker_status` rows and kept per
+process); before that it follows every open pair. A read of that row that fails fails the walk or the path, and the next
 one reads it again: a row that could not be read never answers as before the sweep.
 A pass queues a status row with its cursor, dropped if its insert fails, and the table
 keeps a row for 30 days. A pass whose loop handed it no cursor reads the stored one
@@ -949,6 +961,24 @@ an expiry pass and an accepted proposal record one where they write
 (`graph_write_marks.note_rows`). A write over a live row that retires nothing and
 changes no value records none. Under the Postgres memory authority the test reads the
 published copy of the row.
+
+A delete of row links is the mutation `ALTER TABLE … DELETE` on both link tables: the
+drop of the pairs a row stopped naming (`server/memory/store/edge_row_links.py`) and an
+erasure (`server/erasure/store/steps_graph.py`). The mutation writes each part that
+holds a matching link again without it and builds that part's `by_fact` projection from
+the links left, so a read by fact answers no deleted link on any supported ClickHouse
+release. Loom sends no lightweight `DELETE FROM` to a table that carries a projection
+(`tests/unit/test_clickhouse_mutation_inventory.py`). A lightweight delete keeps the
+link in its part behind a mask. ClickHouse 26.4 to 26.7 build the projection of a
+masked part with the masked links in it, and a later delete that matches only masked
+links of a part does not write the part again; 26.8 to 26.11 leave them out. The
+mutation reads what the lightweight delete reads under the table's
+`lightweight_mutation_projection_mode = 'rebuild'`, every column of each part that
+holds a matching link: on one part of 1,000,000 links, either statement read 1,000,000
+rows to delete the 4,500 links of 100 rows. A link that a lightweight delete removed on
+ClickHouse 26.4 to 26.7 stays in the projection until its part is written again: by a
+merge, by a delete that matches a stored link of the part, or by
+`OPTIMIZE TABLE loom.entity_edge_rows FINAL`.
 
 A `high` row holds the edges of the entities on the row and nothing else of the graph.
 Its value is never mined: `memory.set` and `memory.bulk_set` project only the edges of
@@ -1983,6 +2013,9 @@ namespace); a non-zero count re-opens `documents.tombstone`. The registry is in
 
 The row links (`entity_triple_rows`, `entity_edge_rows`, `entity_type_rows`) carry the
 row's writer as `user_id`, so a user's erasure finds them after the row itself is gone.
+The copy of a triple or pair link the relink worker writes with its row's key carries the
+same `user_id`: one that lands after the erasure's delete is counted by the residue
+census, which runs the step again.
 
 The `chunk_vectors.drop` step follows `chunks.supersede` in both sagas. It removes the
 scope's rows of the index table `loom.chunk_vectors` by dropping partitions: those of
@@ -2175,6 +2208,77 @@ erasure. The ledger check uses the operation's start before its first await. Rem
 credential probes run outside this lease. Successful inserts finish before erasure can
 delete their rows; an insert with an unknown outcome retains its lease until its server
 deadline has passed.
+
+## Instruction-file refs
+
+A repository's instruction files (`AGENTS.md`, `AGENTS.override.md` and `CLAUDE.md` in
+any directory, and the files under `.claude/rules/`) can carry a memory as a line that
+ends in its marker, `loom:<first 12 hex of the memory id>.<first 8 hex of the content hash>`
+(`server/memory/domain/instruction_lines.py`). `loom.memory_instruction_refs` records,
+per repository and namespace, which memories those files carry, which lines a reviewer
+declined or kept, and which clients load each file. `memory.instructions_sync`
+(`server/memory/app/instructions.py`) writes it; `memory.get` and `memory.get_by_id`
+show a memory's refs as `instruction_refs`.
+
+The refs are a fact about a repository's tree, not about a memory, so they live in their
+own table and a sync writes no memory version, no revision and no webhook event: under
+belief revision a sync changes no belief. Under the Postgres memory authority the table
+stays in ClickHouse, like `loom.memory_code_links`, and the sync reads memory heads
+through `guidance_heads`, which reads Postgres heads there.
+
+- **One row per key.** `ReplacingMergeTree(version)` keyed by
+  `(org, repo_id, namespace, memory_id)`. `state` is `present` (a loaded file holds the
+  marker at the default-branch commit), `declined` (a reviewer refused the line) or
+  `kept` (a reviewer kept a line Loom proposed to remove).
+  `content_sha8` comes from the marker, not the memory, so a later edit of the memory
+  shows as a ref that is no longer current. `declined_sha8` holds a refused rewrite of a
+  line the file still holds at another hash, so the next sync that finds the old line
+  does not bring the rewrite back. An undone decline is a row, not a delete: a `declined`
+  row with an empty `content_sha8`, which no reader shows.
+- **Versions.** A ref's `version = max(now_ms, stored + 1)` from the server's clock,
+  never the commit time, so the later write wins. Every write carries `declined_sha8`,
+  `loaded_by`, the path and the repository name of the row it replaces; an unchanged row
+  is not written again, and an insert holds at most one row per key. A watermark row's
+  version is its commit time in milliseconds, so when two syncs of one namespace at
+  different commits overlap, the newer commit's watermark stays whichever lands last.
+- **Watermark per namespace.** One `synced` row per namespace and repository (memory id
+  all zeros, `user_id` `-`) holds the newest commit time a sync applied there. Markers
+  apply only in a namespace whose watermark is older than the call's `committed_at`; a
+  commit time more than a day ahead of the server's clock is refused. A marker missing
+  from a commit a namespace applies turns its `present` row into `declined`. Declines,
+  keeps and undone declines need no commit.
+- **Resolution.** A marker resolves against the stored refs of every namespace of the
+  repository first; only markers no ref knows are looked up in `loom.memory`, in one
+  statement for the call under a ceiling of 10,000,000 rows read. A lookup past the
+  ceiling leaves those markers unmatched and notes a partial answer. A located key is
+  recorded only when its head is live, still has the same memory id, is active and
+  carries the repository's tag. A ref whose marker the commit holds but that did not
+  resolve (two refs of a restored namespace share its id prefix) is left as it is, never
+  declined.
+- **Reads.** The sync reads the repository's refs under `FINAL` by key prefix in
+  sort-key order, at most 5,000, so a namespace that keeps any row past the cap keeps its
+  watermark. No read filters `state` under `FINAL`: ClickHouse may move that predicate to
+  `PREWHERE` and resurrect an older row; every read selects `state` and filters in
+  Python. `memory.get` reads the newest row per repository with `argMax` by memory id,
+  `namespace` in the predicate (a restored namespace keeps its memory ids); an org that
+  holds no ref pays no read, from a per-process cache of whether the org has any. A
+  failed read serves the memory without refs and notes a partial answer.
+- **Authorization.** The op names a list of namespaces, so the transport only checks that
+  the token reads somewhere in the org (`row_scoped`, role viewer); the handler records
+  only in the namespaces where `row_reach` admits the caller at writer, failing closed,
+  and answers `not_writable` with a namespace the token reads when it writes none. A token
+  narrowed to one user or session is refused (`NARROW_REFUSED_OPS`): a sync writes refs
+  for every user's memories in the namespace and moves the namespace's watermark.
+- **Erasure.** The rows carry `memory_key` and `user_id`, so the table is a census
+  substrate deleted by `code_links.delete` in namespace and user scope. A user erasure
+  leaves the watermark rows, which hold no memory. In an org with an erasure not finished
+  or finished in the last day, a sync deletes again the refs it just wrote whose memory
+  has no row left in loom.memory, as the code-link writer does: a sync that read before
+  the erasure would otherwise bring them back. The lines stay in the repository:
+  Loom deletes only what its writer asked, and the repository is not Loom's.
+- **Rolling upgrade.** The migration is additive. N-1 answers the op with the unknown-op
+  error and serves `memory.get` without `instruction_refs`. An erasure N-1 runs misses
+  the table ([rule 203](rolling-upgrades.md#the-rules)).
 
 ## Audit rows
 

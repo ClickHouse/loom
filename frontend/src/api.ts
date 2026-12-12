@@ -1240,6 +1240,8 @@ export interface TokenCreated {
   expires_at: string | null;
   mcp_url: string;
   capture_origin?: "claude-code" | "codex" | null;
+  /** Set by `createToken` for a "My coding agent" token; the server does not send it. */
+  personal?: boolean;
 }
 
 export interface BrowseEntry {
@@ -1406,6 +1408,7 @@ export * from "./api/grants";
 export * from "./api/conflicts";
 export * from "./api/tokens";
 export * from "./api/namespaces";
+export * from "./api/historyCoverage";
 export * from "./api/knowledge";
 export * from "./api/conversations";
 export * from "./api/admin";

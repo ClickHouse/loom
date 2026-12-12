@@ -6,7 +6,11 @@ are server.memory.domain.provenance."""
 from __future__ import annotations
 
 from server.memory.domain import trust
-from server.memory.domain.provenance import pipeline_actor_var, pipeline_capture_origin_var
+from server.memory.domain.provenance import (
+    pipeline_actor_var,
+    pipeline_capture_origin_var,
+    pipeline_session_owner_var,
+)
 
 
 def writer_actor(fallback: str = "") -> str:
@@ -23,6 +27,22 @@ def writer_actor(fallback: str = "") -> str:
     if not subject:
         return pipeline_actor_var.get() or fallback or ""
     return trust.actor_for(subject, is_service_account=bool(auth.is_service_account))
+
+
+def session_owner() -> str:
+    """Whom a raw turn (a conversation row, its embedding, an evidence row) belongs to, as
+    `kind:subject`: the person behind the credential (`person_behind`: a sign-in, a personal
+    token, a root user token) as `human:<subject>`; otherwise `writer_actor()`, the token's
+    own actor. With no auth bound (a deferred replay), the owner the enclosing pipeline
+    stage carries, else `writer_actor()`. Reads no table, so it cannot fail."""
+    from server.auth.context import current_auth
+    from server.auth.own_namespace import person_behind
+
+    auth = current_auth()
+    if auth is None:
+        return pipeline_session_owner_var.get() or writer_actor()
+    person = person_behind(auth)
+    return trust.actor_for(person, is_service_account=False) if person else writer_actor()
 
 
 def capture_origin() -> str:

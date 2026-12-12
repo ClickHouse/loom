@@ -294,6 +294,96 @@ async def test_declaring_a_scope_lapses_the_governed_copy_as_changed(
 
 
 @pytest.mark.asyncio
+async def test_a_period_declared_on_both_sides_turns_a_dispute_into_alternatives(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """A period and a reason are written like a team is, with `memory.set` under the
+    claim's hash. A period on one side leaves the dispute suspected, periods on both
+    sides that share no day make it alternatives, each claim serves the dates and the
+    reason as written, and a scope the read does not accept is stored and reported."""
+    from loom import Agent
+
+    org, ns = _space("dispute-period")
+    tok = mint_test_token(org=org, namespaces=["*"], roles=["admin", "writer"], subject="lead")
+    key, other = "definition/active-user", "definition/active-user-2025"
+    async with Agent(
+        org=org, namespace=ns, agent="analyst", base_url=control_plane_url, api_key=tok
+    ) as a:
+        read = a.client.memory.definitions_disputes
+
+        async def claims() -> tuple[str, dict[str, Any], dict[str, Any]]:
+            (dispute,) = (await read())["disputes"]
+            first, second = dispute["claims"]
+            assert (first["memory_key"], second["memory_key"]) == (key, other)
+            return dispute["state"], first, second
+
+        await _define(a, key, THIRTY)
+        await _define(a, other, NINETY)
+        state, first, second = await claims()
+        assert state == "suspected"
+        assert [(c["applies_to"], c["applies_to_invalid"]) for c in (first, second)] == [
+            ({}, False),
+            ({}, False),
+        ]
+
+        # One side declares the period it held in, with the reason.
+        ended = {"effective_to": "2024-12-31", "note": " Replaced by the 90-day window. "}
+        await _define(
+            a, key, {**THIRTY, "applies_to": ended}, if_match_sha256=first["content_sha256"]
+        )
+        stored = await a.memory.get(key, agent_id="-")
+        assert stored["value"]["applies_to"] == ended, "the value is stored as written"
+        state, one_sided, _ = await claims()
+        assert state == "suspected"
+        assert one_sided["applies_to"] == {
+            "effective_to": "2024-12-31",
+            "note": "Replaced by the 90-day window.",
+        }
+        assert one_sided["version"] > first["version"]
+
+        # The other side starts on the same day: the day is in both periods.
+        same_day = {**NINETY, "applies_to": {"effective_from": "2024-12-31"}}
+        await _define(a, other, same_day, if_match_sha256=second["content_sha256"])
+        state, _, overlapping = await claims()
+        assert state == "suspected"
+        assert overlapping["version"] > second["version"]
+
+        # It starts the day after: the periods share no day.
+        since = {"effective_from": "2025-01-01", "effective_to": ""}
+        next_day = {**NINETY, "applies_to": since}
+        await _define(a, other, next_day, if_match_sha256=overlapping["content_sha256"])
+        state, first, second = await claims()
+        assert state == "alternatives"
+        assert [(c["applies_to"], c["applies_to_invalid"]) for c in (first, second)] == [
+            ({"effective_to": "2024-12-31", "note": "Replaced by the 90-day window."}, False),
+            ({"effective_from": "2025-01-01"}, False),
+        ]
+        assert first["version"] == one_sided["version"]
+        assert second["version"] > overlapping["version"]
+
+        # A period that ends before it starts is stored, declares nothing, and the read
+        # says so.
+        backwards = {"effective_from": "2025-06-01", "effective_to": "2025-01-01"}
+        no_period = {**NINETY, "applies_to": backwards}
+        await _define(a, other, no_period, if_match_sha256=second["content_sha256"])
+        assert (await a.memory.get(other, agent_id="-"))["value"] == no_period
+        state, first, second = await claims()
+        assert state == "suspected"
+        assert (second["applies_to"], second["applies_to_invalid"]) == ({}, True)
+        assert first["applies_to_invalid"] is False
+
+        # A date that is no calendar day, and one not written as ten characters, are
+        # served as written and declare nothing: neither is read as another day.
+        for day in ("2025-02-30", "2025-1-1"):
+            no_day = {**NINETY, "applies_to": {"effective_from": day}}
+            await _define(a, other, no_day, if_match_sha256=second["content_sha256"])
+            assert (await a.memory.get(other, agent_id="-"))["value"] == no_day
+            state, first, second = await claims()
+            assert state == "suspected"
+            assert (second["applies_to"], second["applies_to_invalid"]) == ({}, True)
+
+
+@pytest.mark.asyncio
 async def test_the_locate_and_the_rule_agree_on_odd_name_values(
     control_plane_url: str, mint_test_token
 ) -> None:

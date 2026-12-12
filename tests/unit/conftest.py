@@ -810,11 +810,13 @@ def _no_suite_read(request: pytest.FixtureRequest) -> Iterator[None]:
     serve (`suite_gate.read`). A unit test's client holds no suite, so the read answers
     every pair as covered by none unless a test is marked `suite_gate`. The cover a
     consolidation reads before it asks the model (`suite_holds.required_cover`) is
-    empty under the same rule. No `monkeypatch`: requesting it would set it up ahead of
-    the settings guard."""
+    empty under the same rule, and so is what a document write reads
+    (`suite_checks.for_documents`, through `document_gate.admit`). No `monkeypatch`:
+    requesting it would set it up ahead of the settings guard."""
     if request.node.get_closest_marker("suite_gate"):
         yield
         return
+    from server.knowledge.app import suite_checks
     from server.memory.app import suite_holds
     from server.memory.domain.suite_gate import SuiteAnswer
     from server.memory.store import suite_gate
@@ -825,12 +827,18 @@ def _no_suite_read(request: pytest.FixtureRequest) -> Iterator[None]:
     async def _no_cover(_org: str, _namespace: str, *, ch: Any) -> suite_holds.Cover:
         return suite_holds.Cover()
 
+    async def _no_document_covered(*_args: Any, **_kwargs: Any) -> dict[Any, Any]:
+        return {}
+
     before, cover = suite_gate._reader, suite_holds.required_cover
+    documents = suite_checks.for_documents
     suite_gate.use_reader(_none_covered)
     suite_holds.required_cover = _no_cover  # type: ignore[assignment]
+    suite_checks.for_documents = _no_document_covered  # type: ignore[assignment]
     yield
     suite_gate.use_reader(before)
     suite_holds.required_cover = cover  # type: ignore[assignment]
+    suite_checks.for_documents = documents  # type: ignore[assignment]
 
 
 @pytest.fixture(autouse=True)
@@ -997,7 +1005,7 @@ def _no_overtaken_check(request: pytest.FixtureRequest) -> Iterator[None]:
 @pytest.fixture(autouse=True)
 def _no_relink_cursor(request: pytest.FixtureRequest) -> Iterator[None]:
     """A walk or a path over pairs reads the relink worker's cursor to learn whether
-    the first sweep has gone past its namespace (`server/memory/app/graph_support.py`),
+    a sweep that keys links has gone past its namespace (`server/memory/app/graph_support.py`),
     and fails when the read does. The unit fakes hold no status row, so here no sweep
     has gone past any namespace and the read follows every open pair, unless a test is
     marked `relink_cursor` and answers the read."""

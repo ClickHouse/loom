@@ -1163,7 +1163,7 @@
         "code_embed_recovery_full_scan_seconds": {
           "default": 1800,
           "type": "integer",
-          "description": "The pending scan reads above a version watermark; once per this many seconds it scans from version 0 to catch late rows. 0 = always from 0."
+          "description": "The pending scan reads above a version watermark; once per this many seconds it scans from version 0 to catch late rows. 0 = always from 0. Also the longest an org whose key the provider refused (401) waits before it is asked again (its default when this is 0)."
         },
         "code_embed_recovery_idle_interval_seconds": {
           "default": 120,
@@ -3215,7 +3215,7 @@
           "default": 3600,
           "minimum": 60,
           "type": "integer",
-          "description": "Seconds between sweeps of the graph relink worker, which links each fact a memory holds by its key's link alone to the memory's row (at least 60)."
+          "description": "Seconds between sweeps of the graph relink worker, which links each fact a memory holds by its key's link alone to the memory's row, and gives a row link written without its row's sort key that key (at least 60)."
         },
         "hsts_max_age_seconds": {
           "default": 31536000,
@@ -3313,7 +3313,7 @@
           "default": 600.0,
           "minimum": 0,
           "type": "number",
-          "description": "Seconds a background job leaves the work of an identity the gateway refused (an answer listed under \"refused\") before it calls for it again; 0 calls again at once."
+          "description": "Seconds a background job leaves the work of an identity the gateway refused (an answer listed under \"refused\") before it calls for it again; 0 calls again at once. The memory embedding worker leaves a writer's memories as long when the embedding provider refuses the key (401), with no embedding attempt spent."
         },
         "inference_system_customer": {
           "default": "loom",

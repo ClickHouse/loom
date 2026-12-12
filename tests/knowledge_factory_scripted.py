@@ -3,6 +3,7 @@ the tokens it reads and the helpers that run the example's two commands on it. N
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import copy
 import functools
@@ -19,6 +20,7 @@ import httpx
 import pytest
 
 from server.core.naming import named
+from server.memory.domain.context_layout import dispute_item_line, place_dispute_items
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.knowledge_factory_example import load_example
 
@@ -34,6 +36,7 @@ READS = frozenset(
         "namespace.list_mine",
         "memory.get",
         "memory.definitions.list",
+        "memory.definitions.disputes",
         "memory.lineage",
         "memory.history",
         "knowledge.get",
@@ -129,6 +132,13 @@ def refused_for(reason: str) -> httpx.Response:
     return httpx.Response(422, json=refusal("VALIDATION_FAILED", reason=reason))
 
 
+def rate_limited(wait: int = 1) -> httpx.Response:
+    """A call the rate limiter refused before it ran, as the server answers it: the
+    wait is in the header and in the detail."""
+    detail = refusal("RATE_LIMITED", retry_after_s=wait, category="capacity", retryable=True)
+    return httpx.Response(429, json=detail, headers={"Retry-After": str(wait)})
+
+
 def actor(who: dict[str, Any]) -> str:
     return ("process:" if who["sa"] else "human:") + str(who["sub"])
 
@@ -136,6 +146,8 @@ def actor(who: dict[str, Any]) -> str:
 MCP_PATH = "/mcp"
 # The integers a client that holds numbers as doubles reads whole.
 JS_SAFE = 2**53 - 1
+# The guidance of a definition hit whose dispute was not derived in time.
+UNMARKED = {"next_step": "validate_lead", "reasons": ["dispute_unknown"], "dispute": "unknown"}
 
 
 def lean(value: Any, top: bool = True) -> Any:
@@ -154,6 +166,11 @@ def lean(value: Any, top: bool = True) -> Any:
     if isinstance(value, int) and not isinstance(value, bool) and abs(value) > JS_SAFE:
         return str(value)
     return value
+
+
+def folded(name: str) -> str:
+    """A name as two definitions are compared on it: case and spacing folded."""
+    return " ".join(name.lower().split())
 
 
 def session_run(subject: str, session: str) -> str:
@@ -195,7 +212,8 @@ class ScriptedLoom:
 
     `POST /mcp` answers `initialize` and routes a `tools/call` of `loom_op` or
     `loom_search` to the handler of the op it names, under the same role checks and
-    the same script keys, and frames the answer as the MCP transport does. Such a call
+    the same script keys, and frames the answer as the MCP transport does: the result
+    of `loom_search` carries the text of its memory hits. Such a call
     is in `calls` with its `tool` and its `session`, and each post is in `posts`.
     `script[(stage, "/mcp", n)]` replaces the n-th post of a stage, `initialize`
     included."""
@@ -223,12 +241,16 @@ class ScriptedLoom:
         # A promotion writes the copy, then its search document: this many searches of
         # the shared scope still read the search document of the promotion before.
         self.search_documents_late = 0
+        # This many searches derive no dispute in time: their definition hits read `unknown`.
+        self.marks_late = 0
         self.erasure: dict[str, Any] = {"status": "completed", "residue_count": 0}
         # The hash a review is recorded against in place of the one it names; '' for none.
         self.review_binds = ""
         tables = ("namespaces", "grants", "rows", "shared", "documents", "runs", "reports")
         # A collection by name, and the names of the deleted ones, which are never free.
         tables += ("collections", "deleted", "corrections", "stewardship", "history")
+        # An allow of two definitions, by the namespace and the two keys in order.
+        tables += ("allows",)
         self.state: dict[str, Any] = {name: {} for name in (*tables, "erasures")} | {"audit": []}
         self.before = copy.deepcopy(self.state)
         self.lagging: dict[tuple[str, str], list[Any]] = {}
@@ -339,7 +361,10 @@ class ScriptedLoom:
         status = answer.status_code
         detail = body.get("detail") if isinstance(body.get("detail"), dict) else {}
         frame: dict[str, Any] = {"jsonrpc": "2.0", "id": envelope["id"]}
-        if status == 200:
+        searched = (envelope.get("params") or {}).get("name") == "loom_search"
+        if status == 200 and searched and isinstance(body.get("memory"), dict):
+            frame["result"] = self.search_result(body)
+        elif status == 200:
             frame["result"] = tool_result(lean(body))
         elif status == 404 and not detail:
             frame["result"] = tool_result({"error": "no op", "code": "UNKNOWN_OP"}, error=True)
@@ -349,6 +374,38 @@ class ScriptedLoom:
             data = {**detail, "status": status}
             frame["error"] = {"code": -32000, "message": "tool execution failed", "data": data}
         return httpx.Response(200, json=frame)
+
+    def search_result(self, body: dict[str, Any]) -> dict[str, Any]:
+        """The result of `loom_search`: the answer without its empty values as
+        structured content, and the text of its memory hits as the server prints it,
+        one line a hit with its step, the lead of a hit that is another hit's claim,
+        and under a hit one item per other claim that is no hit."""
+        wrong = self.wrong
+        hits = copy.deepcopy(body["memory"].get("results") or [])
+        for hit in hits if "an MCP search serves another guidance" in wrong else []:
+            if "use_guidance" in hit:
+                hit["use_guidance"]["next_step"] = "inspect_only"
+        disputes = [
+            (hit["memory_key"], (hit.get("use_guidance") or {}).get("definition_dispute"))
+            for hit in hits
+        ]
+        placed = place_dispute_items(disputes)
+        lines = [f"loom_search: {len(hits)} memory hits.", "", "Memory hits:"]
+        for hit, lead, claims in zip(hits, *placed, strict=True):
+            step = (hit.get("use_guidance") or {}).get("next_step")
+            text = f"{lead} " * bool(lead) + hit["content_excerpt"][:200]
+            lines.append(
+                f"  - [{hit['memory_key']}] (ns=-) {text}" + f" [use: {step}]" * bool(step)
+            )
+            lines += [f"      {dispute_item_line(c, body_chars=200, read=False)}" for c in claims]
+        if "the MCP text names a high row" in wrong:
+            rows = self.state["rows"].values()
+            lines += [f"  - [{r['memory_key']}]" for r in rows if r.get("sensitivity") == "high"]
+        for hit in hits if "an MCP hit carries no guidance" in wrong else []:
+            hit.pop("use_guidance", None)
+        structured = lean({**body, "memory": {**body["memory"], "results": hits}})
+        text = [{"type": "text", "text": "\n".join(lines)}]
+        return {"content": text, "structuredContent": structured}
 
     def role(self, who: dict[str, Any], namespace: str) -> int:
         flat = namespace in who["namespaces"] and not who.get("ns_roles")
@@ -468,6 +525,7 @@ class ScriptedLoom:
             status="proposed" if proposed else "active",
             memory_type=body.get("memory_type") or "semantic",
             source_resource_id=body.get("source_resource_id") or "",
+            sensitivity=body.get("sensitivity") or "",
         )
         return 200, {name: row[name] for name in ("memory_key", "content_sha256", "status")}
 
@@ -538,6 +596,186 @@ class ScriptedLoom:
                 listed.append({**names, "lapse_reason": verdict[1]})
         return 200, {"definitions": listed}
 
+    # ---- disputes ----------------------------------------------------------------------
+
+    def definitions(self, namespace: str) -> list[dict[str, Any]]:
+        """The live definitions saved for the whole namespace under a `definition/` key."""
+        rows = self.state["rows"].items()
+        held = [row for key, row in rows if key.startswith(f"{namespace}|-|definition/")]
+        return [r for r in held if (r["memory_type"], r["status"]) == ("definition", "active")]
+
+    def apart(self, first: dict[str, Any], second: dict[str, Any]) -> bool:
+        """Whether two definitions declare different values of one `applies_to` key."""
+        one, other = (row["value"].get("applies_to") or {} for row in (first, second))
+        differ = any(folded(one[key]) != folded(other[key]) for key in one.keys() & other.keys())
+        return differ and "applies_to separates nothing" not in self.wrong
+
+    def dispute(self, namespace: str, keys: tuple[str, ...], names: list[str]) -> dict[str, Any]:
+        """One dispute as the read serves it: its claims by key, the allows recorded for
+        two of them, and its state. An allow is current while both rows hold the hashes
+        it named."""
+        rows = [self.row({"namespace": namespace, "memory_key": key}, agent="-") for key in keys]
+        exceptions, states = [], []
+        for number, first in enumerate(rows):
+            for second in rows[number + 1 :]:
+                if first["value"].get("body") == second["value"].get("body"):
+                    continue
+                pair = (first["memory_key"], second["memory_key"])
+                held = self.state["allows"].get("|".join((namespace, *pair)))
+                hashes = [first["content_sha256"], second["content_sha256"]]
+                current = held is not None and (
+                    held["sha256"] == hashes or "an allow survives an edit" in self.wrong
+                )
+                if held is not None:
+                    shown = {name: held[name] for name in ("allowed_at", "allowed_by", "reason")}
+                    shown.update(memory_key_a=pair[0], memory_key_b=pair[1], current=current)
+                    exceptions.append(shown)
+                apart = self.apart(first, second)
+                states.append("alternatives" if apart else "allowed" if current else "suspected")
+        state = next(s for s in ("suspected", "allowed", "alternatives") if s in states)
+        claims = []
+        for row in rows:
+            value = row["value"]
+            fields = ("memory_key", "memory_id", "version", "content_sha256", "actor")
+            claim = {name: row[name] for name in (*fields, "source_class", "source_resource_id")}
+            claim.update(term=value["term"], aliases=value.get("aliases", []))
+            claim.update(body=value.get("body"), applies_to=value.get("applies_to", {}))
+            claims.append({**claim, "reports": [], "reports_incomplete": False})
+        if state == "allowed" and "an allowed claim lists another hash" in self.wrong:
+            claims[0]["content_sha256"] = "0" * 64
+        served = {"names": names, "claims": claims, "state": state, "exceptions": exceptions}
+        return {**served, "confirmations": []}
+
+    def on_memory_definitions_disputes(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        """The names two or more compared definitions hold with different texts, or the
+        one that holds `term`. A row labelled `high` is not compared: it adds one to
+        `skipped` and nothing else."""
+        wrong, rows = self.wrong, self.definitions(body["namespace"])
+        high = [row for row in rows if row.get("sensitivity") == "high"]
+        compared = rows if "a high row is compared" in wrong else [r for r in rows if r not in high]
+        by_name: dict[str, list[dict[str, Any]]] = {}
+        for row in compared:
+            value = row["value"]
+            for name in {folded(text) for text in (value["term"], *value.get("aliases", []))}:
+                by_name.setdefault(name, []).append(row)
+        groups: dict[tuple[str, ...], list[str]] = {}
+        for name, held in by_name.items():
+            if "a dispute keeps the newer claim alone" in wrong:
+                held = [max(held, key=lambda row: row["version"])]
+            if len({json.dumps(row["value"].get("body")) for row in held}) > 1:
+                groups.setdefault(tuple(sorted(r["memory_key"] for r in held)), []).append(name)
+        term = folded(body["term"]) if body.get("term") else None
+        disputes = [
+            self.dispute(body["namespace"], keys, sorted(names))
+            for keys, names in groups.items()
+            if term is None or term in names
+        ]
+        if disputes and call.get("tool") and "an MCP read lists another hash" in wrong:
+            disputes[0]["claims"][0]["content_sha256"] = "0" * 64
+        skipped = len(rows) - len(compared)
+        skipped *= 0 if "a high row is not counted" in wrong else 1
+        skipped *= 2 if "a high row is counted twice" in wrong else 1
+        counted = len(compared) + (len(high) if "a high row is compared too" in wrong else 0)
+        answer = {"disputes": disputes, "compared": counted, "skipped": skipped, "capped": False}
+        answer.update(unread_names=[], reports_unread=False)
+        for what, field in (("key", "memory_key"), ("hash", "content_sha256"), ("words", "value")):
+            if f"a skipped row's {what} is served" in wrong:
+                answer["skipped_rows"] = [{field: row[field]} for row in high]
+        return 200, answer
+
+    def guidance(self, namespace: str, key: str) -> dict[str, Any] | None:
+        """The use guidance of a search hit of the definition `key`, derived from the
+        state the dispute read answers from: the other compared definitions that hold
+        one of its names with another text, never a row labelled `high`, and the state
+        of their dispute with the allows recorded for it. None for a key that is in no
+        dispute."""
+        wrong = self.wrong
+        rows = self.definitions(namespace)
+        if "a high row is a claim of a hit" not in wrong:
+            rows = [row for row in rows if row.get("sensitivity") != "high"]
+
+        def held(row: dict[str, Any]) -> set[str]:
+            value = row["value"]
+            return {folded(text) for text in (value["term"], *value.get("aliases", []))}
+
+        mine = next((row for row in rows if row["memory_key"] == key), None)
+        others = [
+            row
+            for row in rows
+            if mine is not None
+            and row is not mine
+            and held(row) & held(mine)
+            and row["value"].get("body") != mine["value"].get("body")
+        ]
+        if mine is None or not others:
+            return None
+        claimed = [mine, *others]
+        names = sorted(set().union(*(held(row) for row in claimed)))
+        served = self.dispute(namespace, tuple(sorted(r["memory_key"] for r in claimed)), names)
+        state = served["state"]
+        if served["exceptions"] and "a hit stays allowed after an edit" in wrong:
+            state = "allowed"
+        if "a hit stays unresolved after an allow" in wrong:
+            state = "suspected"
+        fields = ("memory_key", "memory_id", "version", "content_sha256", "actor", "term")
+        listed = [
+            {name: claim[name] for name in (*fields, "applies_to", "body")}
+            for claim in served["claims"]
+            if claim["memory_key"] != key
+        ]
+        if "a hit's other claim holds a stale hash" in wrong:
+            first = self.state["history"][f"{namespace}|-|{listed[0]['memory_key']}"][0]
+            listed[0]["content_sha256"] = first["content_sha256"]
+        changed = {"memory_key": "definition/another", "version": 1, "applies_to": {"team": "Any"}}
+        for name, other in changed.items():
+            if f"a hit's other claim holds another {name}" in wrong:
+                listed[0][name] = other
+        if "a hit leaves the other claim out" in wrong:
+            listed = []
+        unresolved = state == "suspected" and "a suspected hit reads none" not in wrong
+        detail = {"state": state, "names": names, "others": listed, "incomplete": False}
+        detail["applies_to"] = mine["value"].get("applies_to", {})
+        guidance: dict[str, Any] = {
+            "next_step": "clarify_dispute" if unresolved else "validate_lead",
+            "reasons": ["dispute_unresolved"] if unresolved else ["no_attestation"],
+            "dispute": "unresolved" if unresolved else "none",
+        }
+        if "a hit carries no dispute object" not in wrong:
+            guidance["definition_dispute"] = detail
+        return guidance
+
+    def on_conflicts_resolve(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        """An allow of two definitions: an administrator's, of two rows of the namespace,
+        by the content hash of each as it reads now and with a reason. It changes no
+        row. A caller who does not administer the namespace is answered as for an
+        unknown memory."""
+        assert body["decision"] == "allow" and body.get("peer_id"), body
+        namespace = body["namespace"]
+        rows = [self.row_by_id(namespace, body[name]) for name in ("memory_id", "peer_id")]
+        admin = self.role(who, namespace) >= RANK["admin"]
+        if not (admin or "a writer's allow is recorded" in self.wrong) or None in rows:
+            return 200, {"resolved": False, "decision": "allow", "affected_memory_ids": []}
+        if not body.get("reason"):
+            return 422, refusal("VALIDATION_FAILED")
+        held = [row["content_sha256"] for row in rows]
+        if [body.get("approved_sha256"), body.get("peer_approved_sha256")] != held:
+            current = {"current_sha256": held[0], "peer_current_sha256": held[1]}
+            return 409, refusal("PRECONDITION_FAILED", **current)
+        first, second = sorted(rows, key=lambda row: row["memory_key"])
+        if "an allow is recorded for another pair" in self.wrong:
+            others = [r for r in self.definitions(namespace) if r not in rows]
+            first, second = sorted((first, others[0]), key=lambda row: row["memory_key"])
+        self.clock += 1001
+        allow = {"sha256": [first["content_sha256"], second["content_sha256"]]}
+        allow.update(allowed_at=self.now().isoformat(), allowed_by=actor(who))
+        allow["reason"] = body["reason"][:512]
+        self.state["allows"]["|".join((namespace, first["memory_key"], second["memory_key"]))] = (
+            allow
+        )
+        self.audited("conflicts.resolve", who, call)
+        done = {"resolved": True, "decision": "allow", "affected_memory_ids": []}
+        return 200, {**done, "resolved_at": allow["allowed_at"], "total": None, "ignored_args": []}
+
     def on_memory_lineage(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         # A row that no promotion names answers with these fields empty.
         shared = self.state["shared"].get(body["namespace"] + "|" + body["memory_key"], {})
@@ -551,6 +789,9 @@ class ScriptedLoom:
             # the answer holds its version as a number.
             late = self.search_documents_late > 0
             self.search_documents_late -= int(late)
+            if late and len(self.copies) < 2:
+                # The first promotion's search document is not written yet.
+                return 200, {"results": [], "term_leg": "off"}
             copies = self.state["shared"].values()
             hits = [
                 {
@@ -585,12 +826,22 @@ class ScriptedLoom:
         for key, row in self.state["rows"].items():
             text = json.dumps(row["value"])
             ordinary = row["status"] in statuses and row["memory_type"] not in hidden
+            # A row labelled `high` is served by no search.
+            if row.get("sensitivity") == "high" and "a high row is a hit" not in self.wrong:
+                continue
             if not key.startswith(body["namespace"] + "|") or row["memory_key"] in served:
                 continue
             if ordinary and words & set(re.findall(r"[a-z]+", text.lower())):
                 hit = {"memory_key": row["memory_key"], "agent": row["agent"]}
                 hits.append({**hit, "version": row["version"], "content_excerpt": text})
                 read.append(row)
+        # A hit's dispute is derived under a deadline: a late one reads `unknown`.
+        late = self.marks_late > 0
+        self.marks_late -= int(late)
+        for hit in hits:
+            guidance = self.guidance(body["namespace"], hit["memory_key"])
+            if guidance is not None:
+                hit["use_guidance"] = UNMARKED if late else guidance
         for stored in read if "a search writes no receipt" not in self.wrong else []:
             self.receipt(call, stored)
         if call["run"] in self.state["runs"]:
@@ -605,6 +856,10 @@ class ScriptedLoom:
         asked = {"query": body["query"], "namespace": body["namespace"]}
         _, found = self.on_memory_search(who, asked, call)
         hits = [{k: v for k, v in hit.items() if k != "version"} for hit in found["results"]]
+        if "search.query serves another guidance" in self.wrong:
+            for hit in hits:
+                if "use_guidance" in hit:
+                    hit["use_guidance"] = {**hit["use_guidance"], "reasons": ["dispute_unknown"]}
         memory = {"results": hits, "term_leg": found["term_leg"]}
         empty = {name: {"results": []} for name in ("knowledge", "conversations")}
         return 200, {"memory": memory, **empty, "profile": None}
@@ -1275,7 +1530,7 @@ class ScriptedLoom:
         namespace = body["scope_value"]
         if self.role(who, namespace) < RANK["admin"]:
             return 403, refusal("AUTH_INSUFFICIENT")
-        for table in ("rows", "shared", "documents", "history"):
+        for table in ("rows", "shared", "documents", "history", "allows"):
             kept = self.state[table].items()
             self.state[table] = {k: v for k, v in kept if not k.startswith(namespace + "|")}
         for table in ("runs", "reports", "corrections", "stewardship"):
@@ -1320,6 +1575,21 @@ def scripted_server(
     client = functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(loom))
     monkeypatch.setattr(httpx, "AsyncClient", client)
     return loom
+
+
+def recorded_waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The waits a run asks for from here on, in order, none of them slept. A pause of
+    zero, which a poll makes between two reads, is not a wait."""
+    asked: list[float] = []
+    sleep = asyncio.sleep
+
+    async def paused(seconds: float) -> None:
+        if seconds > 0:
+            asked.append(seconds)
+        await sleep(0)
+
+    monkeypatch.setattr(asyncio, "sleep", paused)
+    return asked
 
 
 def follow_stages(example: ModuleType, loom: ScriptedLoom, monkeypatch: pytest.MonkeyPatch) -> None:

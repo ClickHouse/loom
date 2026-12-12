@@ -37,7 +37,7 @@ from server.memory.store.fact_graph import (
     _path_frontier_sql,
     _traverse_hop_sql,
 )
-from server.observability import degradations
+from server.observability import degradations, metrics
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -396,24 +396,28 @@ async def _types_of(ch: Any, input: Any, entities: Collection[str], *, op: str) 
 
 async def _pairs_need_support(org: str, namespace: str) -> bool:
     """Whether a read over co-occurrence pairs follows a pair only while a row stands
-    behind it (`store.graph_support`): once the relink pass has linked the namespace's
-    older values. Before that the namespace reads every open pair. Raises when the
-    pass's cursor cannot be read: the read fails, as on any failed statement."""
+    behind it (`store.graph_support`): once a sweep of the relink pass that keys the
+    namespace's links has gone past it. Before that the namespace reads every open
+    pair. Raises when the pass's cursor cannot be read: the read fails, as on any
+    failed statement."""
     from server.memory.app import graph_support
 
     return await graph_support.applies(org, namespace)
 
 
-async def _support_window(org: str, namespace: str) -> dict[str, int]:
-    """The retention window a read that tests support applies to the rows behind a
-    pair: the `days` of the window in force on the namespace's memory
-    (`past_time.window_days`) and the epoch second `now_s` it is tested at. Empty with
-    no window. A row past the window supports nothing, as its versions have left or are
-    due to."""
-    from server.memory.app import past_time
-
-    days = await past_time.window_days(org, namespace)
-    return {"days": days, "now_s": int(utc_now().timestamp())} if days else {}
+async def _supported_rows(
+    ch: Any, op: str, windowed: str, whole: str, params: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """The rows of one hop or one path frontier under the support test. `windowed` tests
+    only the pairs a parent can keep (`store.graph_support.window_sql`) and is the
+    answer unless a row is `short`: a parent's supported pairs may then lie past its
+    window, and the read is made again by `whole`, which tests every pair before the
+    rank. Those second reads are counted (`loom.memory.graph.support_rereads`)."""
+    rows: list[dict[str, Any]] = await ch.query_all(windowed, params=params)
+    if any(r.get("short") for r in rows):
+        metrics.record_graph_support_reread(op=op)
+        rows = await ch.query_all(whole, params=params)
+    return rows
 
 
 async def _after_own_projections(org: str, ns: str) -> tuple[datetime | None, datetime]:
@@ -521,7 +525,8 @@ async def handle_facts_traverse(input: FactsTraverseInput) -> FactsTraverseOutpu
 
 
 async def _handle_facts_traverse_uncached(input: FactsTraverseInput) -> FactsTraverseOutput:
-    """N-hop entity graph walk, one bounded ClickHouse query per hop.
+    """N-hop entity graph walk, one bounded ClickHouse query per hop; a hop under the
+    support test whose window cannot answer is read a second time (`_supported_rows`).
 
     The walk trims BEFORE it expands. Each hop sends the current frontier (at most
     `top_k_per_hop` entities per parent of the previous hop) as an IN list, aggregates the
@@ -584,22 +589,22 @@ async def _handle_facts_traverse_uncached(input: FactsTraverseInput) -> FactsTra
         relation_predicate = "AND relation IN {rels:Array(String)}"
     typed = bool(input.labeled or input.relations)
     supported = not typed and await _pairs_need_support(input.org, input.namespace)
-    window = await _support_window(input.org, input.namespace) if supported else {}
-    params |= window
-    sql = _traverse_hop_sql(
-        typed=typed,
-        relation_predicate=relation_predicate,
-        validity_predicate=validity_predicate,
-        rank_by=_rank_by_for(input),
-        supported=supported,
-        past=input.as_of is not None,
-        windowed=bool(window),
-    )
+    hop: dict[str, Any] = {
+        "typed": typed,
+        "relation_predicate": relation_predicate,
+        "validity_predicate": validity_predicate,
+        "rank_by": _rank_by_for(input),
+        "supported": supported,
+        "past": input.as_of is not None,
+    }
+    sql = _traverse_hop_sql(**hop)
+    windowed = _traverse_hop_sql(**hop, windowed=True) if supported else ""
 
     async def _hop(frontier: list[str], visited: list[str]) -> list[dict[str, Any]]:
-        return await ch.query_all(
-            sql, params={**params, "frontier": list(frontier), "visited": list(visited)}
-        )
+        at = {**params, "frontier": list(frontier), "visited": list(visited)}
+        if supported:
+            return await _supported_rows(ch, "facts.traverse", windowed, sql, at)
+        return await ch.query_all(sql, params=at)
 
     hub_degree, hub_share = _hub_policy_for(input)
     seed, nodes, truncated, hubs = await _walk(
@@ -917,8 +922,6 @@ async def _path_search(input: FactsPathInput, a_text: str, b_text: str) -> Facts
         params["rels"] = [_query_relation(r) for r in input.relations if r.strip()]
         relation_predicate = "AND relation IN {rels:Array(String)}"
     supported = not typed and await _pairs_need_support(input.org, input.namespace)
-    window = await _support_window(input.org, input.namespace) if supported else {}
-    params |= window
     past = input.as_of is not None
     edge_union = _edge_set_sql(
         typed=typed,
@@ -926,8 +929,11 @@ async def _path_search(input: FactsPathInput, a_text: str, b_text: str) -> Facts
         validity_predicate=validity_predicate,
         open_ended=supported and past,
     )
-    frontier_sql = _path_frontier_sql(
-        edge_union, supported=supported, past=past, windowed=bool(window)
+    frontier_sql = _path_frontier_sql(edge_union, supported=supported, past=past)
+    windowed = (
+        _path_frontier_sql(edge_union, supported=True, past=past, windowed=True)
+        if supported
+        else ""
     )
 
     a = gp.Side(root=a_text)
@@ -938,7 +944,11 @@ async def _path_search(input: FactsPathInput, a_text: str, b_text: str) -> Facts
         side = gp.pick_side(a, b)
         if not side.frontier:
             break
-        rows = await ch.query_all(frontier_sql, params={**params, "frontier": list(side.frontier)})
+        at = {**params, "frontier": list(side.frontier)}
+        if supported:
+            rows = await _supported_rows(ch, "facts.path", windowed, frontier_sql, at)
+        else:
+            rows = await ch.query_all(frontier_sql, params=at)
         if any(int(r.get("degree") or 0) > int(input.top_k_per_hop) for r in rows):
             trimmed = True
         new = gp.absorb(side, rows)
