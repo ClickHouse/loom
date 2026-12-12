@@ -1691,9 +1691,9 @@ answers: it differs from the head only by a stamp made in place, such as an olde
 build's erasure tombstone or an erased original. The source's next commit inserts or
 replaces the head over that row: a commit is refused only by a head newer than what its
 writer read, and of two concurrent first commits the second is refused. A head that owes
-ClickHouse nothing while ClickHouse holds no row at its version (a purge can leave older
-writers' rows), confirmed by a sequentially consistent read (exact on ClickHouse Cloud
-and a single server; a replicated cluster sends every Loom process to one replica,
+ClickHouse nothing while ClickHouse holds no row at its version (an erasure can leave
+older writers' rows), confirmed by a sequentially consistent read (exact on ClickHouse
+Cloud and a single server; a replicated cluster sends every Loom process to one replica,
 [ClickHouse](clickhouse.md)), was purged by such a build; the read deletes it instead of
 serving it. The retention TTL on `loom.documents` (`LOOM_RETENTION_DOCUMENTS_DAYS`, a
 namespace's `retention_days`) would delete ClickHouse's copy alone and leave the text in

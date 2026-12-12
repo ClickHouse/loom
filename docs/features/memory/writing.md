@@ -546,7 +546,7 @@ extraction path (`LOOM_MEMORY_EXTRACT_VALUE_UPDATES`) never runs for an import.
   blocked under another key too; ordinary retirement does not record permanent refusal.
 - **Import does not reverse a tombstone:** explicit deletion and clearing also refuse
   the removed content. `memory.restore` can reverse an automatic tombstone within
-  14 days when no refusal exists. Erasure and purge preserve consent fingerprints,
+  14 days when no refusal exists. Erasure preserves consent fingerprints,
   so removing stored rows does not grant permission to import their content again.
 - **Provenance:** every row is `source_class=imported`, `valid_at` is the source's time
   and `created_at` the import's. An entry with no `source_trace` is traced by its key.

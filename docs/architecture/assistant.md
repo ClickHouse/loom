@@ -257,12 +257,12 @@ configuration keeps `SQL_` and the same entities, and the structure digest a ver
 pins is spelled with `SQL_`. On a `custom_` server each Loom process leaves one refused
 `SQL_loom_probe` in the server's logs.
 
-Each policy also carries its table's live predicate, the one the erasure census counts
+Each policy also carries its table's live predicate, the one every read applies
 (`tombstoned_at IS NULL` on `loom.memory`), and the profile holds `final = 1` and
-`apply_row_policy_after_final = 1` `CONST`. A deletion or an erasure tombstones every
-version of a row, and the row stays in the table until a merge or a purge, so `FINAL`
-picks each key's latest version and the policy then drops it when that version is a
-tombstone: a deleted or erased key is absent, and its earlier versions do not come back.
+`apply_row_policy_after_final = 1` `CONST`. A deletion tombstones every version of a row,
+and the row stays in the table until a merge or an erasure, so `FINAL` picks each key's
+latest version and the policy then drops it when that version is a tombstone: a deleted key
+is absent, and its earlier versions do not come back.
 A second policy, `AS PERMISSIVE USING 1 TO ALL EXCEPT loom_analyst`, on every table the
 analyst has a policy on (the canary and a retired table included), lets every other user,
 Loom's own included, read every row of them, whatever the server's

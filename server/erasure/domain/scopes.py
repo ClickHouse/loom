@@ -9,6 +9,7 @@ reach the namespace its work touches.
 from __future__ import annotations
 
 import json
+from typing import Any
 
 from server.core.naming import is_reserved_name
 
@@ -91,34 +92,24 @@ def may_cover(scope_type: str, scope_value: str, namespace: str) -> bool:
     return names_namespace(scope_type, scope_value, namespace) is not False
 
 
-def _scope_flag(scope_value: str, key: str, default: bool) -> bool:
-    """A flag as stored in a `namespace_list` scope_value object, so a resumed
-    saga (the recovery worker re-reads the ledger row) keeps the requester's
-    choice; `default` for a bare array or a missing key."""
+def _scope_object(scope_value: str) -> dict[str, Any] | None:
+    """A `namespace_list` scope_value written as an object; None for a bare array or
+    text that is not JSON."""
     try:
         parsed = json.loads(scope_value or "")
     except json.JSONDecodeError:
-        return default
-    if isinstance(parsed, dict) and key in parsed:
-        return bool(parsed[key])
-    return default
+        return None
+    return parsed if isinstance(parsed, dict) else None
 
 
 def parse_external_flag(scope_value: str, default: bool = True) -> bool:
-    return _scope_flag(scope_value, "external", default)
+    """The `external` flag a `namespace_list` object stores, so a resumed saga (the
+    recovery worker re-reads the ledger row) keeps the requester's choice; `default`
+    for a bare array or a missing key."""
+    return bool((_scope_object(scope_value) or {}).get("external", default))
 
 
-def parse_purge_flag(scope_value: str, default: bool = False) -> bool:
-    return _scope_flag(scope_value, "purge", default)
-
-
-def applied_purge(scope_type: str, scope_value: str, requested: bool) -> bool:
-    """Whether a saga of this scope deletes rather than tombstones: a user's as requested,
-    a namespace list's from its scope (`requested` when the scope does not say), a
-    single namespace's never. A scope that holds a mirror is purged whatever this says
-    (`saga_steps.erased_scope`)."""
-    if scope_type == "user_id":
-        return requested
-    if scope_type == "namespace_list":
-        return parse_purge_flag(scope_value, default=requested)
-    return False
+def names_purge(scope_value: str) -> bool:
+    """Whether a `namespace_list` object still carries the removed `purge` key, which the
+    request names in `ignored_args`: every erasure deletes."""
+    return "purge" in (_scope_object(scope_value) or {})

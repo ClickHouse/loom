@@ -68,7 +68,7 @@ that person was already shown, and may quote content erased since, until the cha
 or the person deletes it. Sent back as history, such text is never evidence for a later
 answer ([support](../../architecture/assistant.md#support)).
 
-One worker removes data on a timer: `namespace_gc` purges namespaces of
+One worker removes data on a timer: `namespace_gc` erases namespaces of
 `kind = 'bench'` (matched by `LOOM_NAMESPACE_BENCH_PREFIXES` at auto-registration) with
 no write for `LOOM_NAMESPACE_GC_IDLE_HOURS`, through an erasure saga. It never touches
 other kinds. See [namespaces and sharing](../namespaces-and-sharing.md).
@@ -315,16 +315,16 @@ has no warm tier.
 
 `erasure.request` erases one scope everywhere Loom keeps it, and returns once it can show
 nothing in scope is left. To erase everything one user id holds across the org, an org
-admin requests the `user_id` scope, which erases the user's rows in every namespace of the
-org (`purge=true` deletes them rather than tombstoning them; what it leaves is listed
-below). `memory.clear` tombstones one agent's or user's memories in one namespace only
-([delete is not erase](#delete-is-not-erase)).
+admin requests the `user_id` scope, which deletes the user's rows in every namespace of
+the org (what it leaves is listed below). Every erasure deletes the rows it reaches and
+tombstones none. `memory.clear` tombstones one agent's or user's memories in one
+namespace only ([delete is not erase](#delete-is-not-erase)).
 
-| `scope_type`     | `scope_value`                                                               | Who may request it                           |
-| ---------------- | --------------------------------------------------------------------------- | -------------------------------------------- |
-| `user_id`        | The user id, across every namespace of the org                              | An org admin                                 |
-| `namespace`      | One namespace                                                               | An admin of that namespace (or an org admin) |
-| `namespace_list` | A JSON array of 1–500 namespaces, or `{"namespaces": [...], "purge": bool}` | An org admin                                 |
+| `scope_type`     | `scope_value`                                                                  | Who may request it                           |
+| ---------------- | ------------------------------------------------------------------------------ | -------------------------------------------- |
+| `user_id`        | The user id, across every namespace of the org                                 | An org admin                                 |
+| `namespace`      | One namespace                                                                  | An admin of that namespace (or an org admin) |
+| `namespace_list` | A JSON array of 1–500 namespaces, or `{"namespaces": [...], "external": bool}` | An org admin                                 |
 
 The op is callable with a writer token, but the handler requires admin on the target
 (403 `AUTH_INSUFFICIENT` otherwise).
@@ -418,17 +418,24 @@ flowchart TD
   worker's queue lease, so no pass publishes a cursor it read before the erasure: across
   hosts with Keeper, within one process without it. It waits up to 15 minutes for a pass
   to finish; past that the step fails with `LeaseBusy` and `erasure_recovery` retries it.
-- **Tombstone or purge.** By default the soft-delete tables (memory, embeddings, chunks,
-  summaries, links) are tombstoned. Permanent refusal prevents publishing the captured
-  values again, including through `memory.restore`. `purge=true` deletes the rows instead
-  (a lightweight `DELETE FROM` on the wide tables). A scope
-  that holds a namespace that has ever had a mirror is purged whole, every namespace in
-  it, so none of them has such a window ([document
-  sources](../../architecture/document-sources.md#the-mirror)). A user erasure finds
-  what the user's memories fed through their keys, so in a purge its `loom.memory` rows,
-  and the consolidated summaries built from them, are tombstoned first and deleted in
-  `memory.retire`, after every step that reads those keys. Refusal fingerprints are
-  recorded before this content is removed and survive the erasure.
+- **Deleted, never tombstoned.** Every row in scope is deleted, a tombstoned one too. A
+  tombstone would keep the content in its part, in every merge and backup. On the wide
+  tables, and on those partitioned by month, by org or not at all (`loom.memory`,
+  `loom.documents`, `loom.conversations` and the record and link tables among them), the
+  delete is a lightweight `DELETE FROM`: the rows leave every read at once, and their bytes
+  stay in the part, and in every backup taken meanwhile, until a merge rewrites the part or
+  the reclaim worker applies the mask, which it does on a table once its masked rows pass
+  `LOOM_ERASURE_RECLAIM_MIN_DEAD_FRACTION` (0.3) and `LOOM_ERASURE_RECLAIM_MIN_DEAD_BYTES`
+  (1 GiB). A part no merge picks keeps them until then. The other tables take an
+  `ALTER TABLE … DELETE`, whose bytes leave when it finishes: `loom.shared` and
+  `loom.working_memory` among them, partitioned by namespace. A user erasure finds what the
+  user's memories fed through their keys, so its `loom.memory` rows, and the consolidated
+  summaries built from them, are tombstoned first, so no read serves them, and deleted in
+  `memory.retire`, after every step that reads those keys. Refusal fingerprints are recorded
+  before this content is removed and survive the erasure. An erasure an older build
+  completed may have tombstoned its rows instead: `loom erasure-re-verify --purge` counts
+  the rows of each one's scope stamped at or before its census and, with `--resume`, deletes
+  them ([maintenance](../../operations/maintenance.md#erasure)).
 - **The history of shared copies** (`loom.shared_versions`, every row written to
   `loom.shared`): a namespace erasure deletes the namespace's rows, and a user erasure
   the rows of every copy promoted from that user's rows, in `shared_versions.delete`,
@@ -565,11 +572,11 @@ backends. `LOOM_EXTERNAL_ERASURE_TIMEOUT_S` bounds each call. Setup:
 
 ### The residue census
 
-The last step, `verify.residue`, counts live rows in scope in every table the read paths
-touch. Any row left fails the saga; the terminal row carries `residue_count`, `residue`
-(per table), `verified_at` and `census` (every count, below). A resumed saga re-runs the
-step that owns any table the last census found rows in, even if its checkpoint says it
-finished, and always counts again.
+The last step, `verify.residue`, counts the rows in scope, tombstoned ones too, in every
+table the read paths touch. Any row left fails the saga; the terminal row carries
+`residue_count`, `residue` (per table), `verified_at` and `census` (every count, below).
+A resumed saga re-runs the step that owns any table the last census found rows in, even
+if its checkpoint says it finished, and always counts again.
 
 ### The receipt
 
@@ -583,16 +590,12 @@ written by a build that keeps no census. The receipt's fields:
   `loom authority migrate` pre-copy while one exists, `objects.document_originals` for the
   document bucket in a namespace scope, and `provider_rebuild_copies` summed over a
   provider rebuild's copies, 0 when none exists (counted deployment-wide when a copy has
-  no org column). A count is the rows the census counts as residue in this scope: live
-  rows, or every row when the saga purges or the table keeps no tombstone ([the census
+  no org column). A count is every row of the scope, a tombstoned one too ([the census
   rules](../../architecture/memory-architecture.md#erasure-saga)).
   `objects.document_originals` counts a first listing page, so it reads as "at least".
-- `purge`: the scope's delete-or-tombstone mode (a single namespace's is tombstone
-  whatever was asked); a scope that holds a mirror ([document
-  sources](../../architecture/document-sources.md#the-mirror)) is deleted whatever this
-  says. Without purge a tombstoned row keeps its bytes in its part until the table
-  merges; with purge the rows are deleted, and their bytes stay on disk until a merge or
-  the reclaim worker removes them.
+- `purge`: true, as every saga deletes its scope's rows; a lightweight delete's bytes stay
+  on disk until a merge or the reclaim worker removes them (see "Deleted, never tombstoned"
+  above). False on a row an older build wrote, whose saga may have tombstoned them.
 - The subject and the time are the status's `org`, `scope_type`, `scope_value` and
   `verified_at`.
 
@@ -758,7 +761,7 @@ reaches, so the extra cancellation stays.
 
 | Op                | Role                         | Does                                                                                                                                                                                                                                                                                                                                                        |
 | ----------------- | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `erasure.request` | writer (admin on the target) | Run the saga for one scope. `urgency` `normal` or `urgent`; `purge`; `external`.                                                                                                                                                                                                                                                                            |
+| `erasure.request` | writer (admin on the target) | Run the saga for one scope. `urgency` `normal` or `urgent`; `external`. A `purge` field is accepted, unused and named in `ignored_args`.                                                                                                                                                                                                                    |
 | `erasure.status`  | viewer                       | One request's state, current step, failure reason and census. A user's erasure answers only an org admin or platform admin of its org, and names the org's [sources left without a reader](#sources-left-without-a-reader). Not listed in the MCP toolsets.                                                                                                 |
 | `erasure.list`    | viewer                       | Recent requests (filter by `status`), with `steps_completed_count`, `reversals_count`, `residue_count`.                                                                                                                                                                                                                                                     |
 | `erasure.export`  | admin                        | A subject's data as JSON: `memory`, `knowledge`, `conversations` (transcript turns and saved messages), `conversation_threads`, `agent_events`, `audit_log`, each capped by `section_limit` (default 10,000; `truncated` when over), and `conversations` also by `LOOM_ERASURE_EXPORT_CONVERSATION_MAX_BYTES` of text. Includes tombstoned rows by default. |
@@ -779,14 +782,14 @@ async with Agent(org="acme", namespace="support", agent="privacy-desk") as admin
         print(out["failure_reason"], out["residue"])
 ```
 
-The SDK's `request` does not expose `purge` or `external`; send them over HTTP:
+The SDK's `request` does not expose `external`; send it over HTTP:
 
 ```bash
 curl -sX POST "$LOOM_BASE_URL/v1/erasure.request" \
   -H "Authorization: Bearer $LOOM_API_KEY" -H "Content-Type: application/json" \
   -d '{"org":"acme","scope_type":"namespace_list",
        "scope_value":"[\"bench-a\",\"bench-b\"]",
-       "requester":"ops@acme.example","purge":true,"external":false}'
+       "requester":"ops@acme.example","external":false}'
 ```
 
 ### For contributors

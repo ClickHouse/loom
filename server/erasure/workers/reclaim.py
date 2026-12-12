@@ -1,7 +1,7 @@
 """Erasure reclaim worker: the bytes of rows an erasure or the retired-version purge
 deleted leave the disk.
 
-A purge of a wide table is a lightweight `DELETE FROM`
+An erasure's delete of a wide table is a lightweight `DELETE FROM`
 (`LIGHTWEIGHT_PURGE_TABLES`), and so is the delete of a retired chunk version
 (`server/knowledge/workers/retired_purge.py`), on one of those tables: the rows
 leave every read at once through the `_row_exists` mask, and their bytes leave at

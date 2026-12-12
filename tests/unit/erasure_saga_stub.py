@@ -85,7 +85,7 @@ class _TraceCH:
 
 
 def saga_runner(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """`run(scope_type, scope_value, purge=False)`: the saga's trace of (step, statements).
+    """`run(scope_type, scope_value)`: the saga's trace of (step, statements).
     `run.ch.executed` holds every statement, `run.last["out"]` the saga's result."""
     trace: dict[str, list[tuple[str, str]]] = {}
     order: list[str] = []
@@ -116,14 +116,12 @@ def saga_runner(monkeypatch: pytest.MonkeyPatch) -> Any:
 
     monkeypatch.setattr(saga, "_do_step", _traced)
 
-    async def _run(
-        scope_type: str, scope_value: str, purge: bool = False
-    ) -> list[tuple[str, tuple[Any, ...]]]:
+    async def _run(scope_type: str, scope_value: str) -> list[tuple[str, tuple[Any, ...]]]:
         order.clear()
         trace.clear()
         ch.executed.clear()
         inp = ErasureRequestInput(
-            org="o", scope_type=scope_type, scope_value=scope_value, requester="ops", purge=purge
+            org="o", scope_type=scope_type, scope_value=scope_value, requester="ops"
         )
         inp, row, erasure_id, now = await saga.begin_erasure(inp)
         out = await saga.run_saga(
@@ -143,6 +141,6 @@ def saga_runner(monkeypatch: pytest.MonkeyPatch) -> Any:
     return _run
 
 
-def ns_list(purge: bool, external: bool) -> str:
+def ns_list(external: bool) -> str:
     """A namespace_list scope value."""
-    return json.dumps({"namespaces": ["a", "b"], "purge": purge, "external": external})
+    return json.dumps({"namespaces": ["a", "b"], "external": external})

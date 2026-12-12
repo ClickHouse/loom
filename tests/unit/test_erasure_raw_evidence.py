@@ -4,7 +4,7 @@ Every memory.set_from_messages call stores the caller's messages verbatim in
 loom.memory_evidence; a deferred call parks the whole request in
 loom.memory_extraction_queue; loom.memory_chunks holds the memory text
 verbatim. The erasure saga covers all three, so a user erasure does not
-tombstone the memory and leave its source sentences readable. CH-free.
+delete the memory and leave its source sentences readable. CH-free.
 """
 
 from __future__ import annotations
@@ -53,10 +53,12 @@ def test_user_scope_deletes_evidence_and_queue_by_user_id() -> None:
     ch = _StubCH([3, 1])
     n = asyncio.run(memory_steps.delete_raw_evidence_by_user("o", "alice", ch=ch))
     assert n == 4
-    tables = [sql.split("ALTER TABLE")[1].split()[0] for sql, _ in ch.execute_calls]
-    assert tables == ["loom.memory_evidence", "loom.memory_extraction_queue"]
+    (evidence, _), (queue, _) = ch.execute_calls
+    # the wide evidence table by a lightweight delete
+    assert evidence.lstrip().startswith("DELETE FROM loom.memory_evidence")
+    assert " ".join(queue.split()).startswith("ALTER TABLE loom.memory_extraction_queue DELETE")
     for sql, params in ch.execute_calls:
-        assert "DELETE" in sql and "user_id = {uid:String}" in sql
+        assert "user_id = {uid:String}" in sql
         assert params["uid"] == "alice" and params["org"] == "o"
 
 
@@ -73,27 +75,26 @@ def test_namespace_scope_deletes_by_namespace_and_is_idempotent() -> None:
 
 def test_memory_chunks_user_scope_walks_parent_keys() -> None:
     ch = _StubCH([5])
-    n = asyncio.run(memory_steps.tombstone_memory_chunks_by_user("o", "alice", ch=ch))
+    n = asyncio.run(memory_steps.delete_memory_chunks_by_user("o", "alice", ch=ch))
     assert n == 5
     ((read_sql, read_params),) = ch.read_calls
     assert "FROM (SELECT namespace, memory_key FROM loom.memory" in read_sql
     assert read_params == {"org": "o", "uid": "alice"}
     sql, params = ch.execute_calls[0]
-    assert "loom.memory_chunks" in sql
-    assert "UPDATE tombstoned_at" in sql and "SELECT" not in sql
-    assert params["uid"] == "alice" and "now" in params
+    assert sql.lstrip().startswith("DELETE FROM loom.memory_chunks") and "SELECT" not in sql
+    assert params["uid"] == "alice"
     assert params["keys"] == [("ns-a", "user_employer")]
 
 
 def test_memory_chunks_user_scope_is_namespace_qualified() -> None:
     """Extractor keys (`user_employer`) repeat across namespaces: alice's
-    `user_employer` in ns A must not tombstone another user's chunks of
+    `user_employer` in ns A must not delete another user's chunks of
     `user_employer` in ns B. The step and the census match the
     (namespace, parent_memory_key) pair: the census through the user's keys
     subquery, the step through the pairs that subquery returns, so the census
     finds exactly what the step erases."""
     ch = _StubCH([1])
-    asyncio.run(memory_steps.tombstone_memory_chunks_by_user("o", "alice", ch=ch))
+    asyncio.run(memory_steps.delete_memory_chunks_by_user("o", "alice", ch=ch))
     count_sql, _ = ch.query_one_calls[0]
     mutate_sql, _ = ch.execute_calls[0]
     for sql in (count_sql, mutate_sql):
@@ -112,10 +113,11 @@ def test_memory_chunks_user_scope_is_namespace_qualified() -> None:
 
 def test_memory_chunks_namespace_scope() -> None:
     ch = _StubCH([2])
-    asyncio.run(memory_steps.tombstone_memory_chunks_by_namespace("o", "ns", ch=ch))
+    asyncio.run(memory_steps.delete_memory_chunks_by_namespace("o", "ns", ch=ch))
     sql, _ = ch.execute_calls[0]
     assert "loom.memory_chunks" in sql and "namespace = {ns:String}" in sql
-    assert "tombstoned_at IS NULL" in sql
+    # every chunk, a tombstoned one too
+    assert "tombstoned_at" not in sql
 
 
 @pytest.mark.parametrize("scope", ["user_id", "namespace"])

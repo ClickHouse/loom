@@ -34,7 +34,7 @@ def test_focus_tables_are_census_tables_or_the_two_core_ones() -> None:
         assert t in b.FOCUS_TABLES, t
     for pred in b.FOCUS_TABLES.values():
         assert "{tok:String}" in pred or "{ktok:String}" in pred
-    # soft-deleted tables count LIVE rows (a user-scope erasure tombstones)
+    # the soft-delete tables count the rows a read serves
     for t in ("memory", "memory_embeddings", "conversations", "context_blobs"):
         assert "tombstoned_at IS NULL" in b.FOCUS_TABLES[t], t
     # the table the user saga cannot reach (no user axis) is reported, not gated
@@ -148,7 +148,7 @@ def test_behavioral_refuses_a_namespace_it_did_not_mint(monkeypatch, capsys) -> 
     monkeypatch.setattr(b, "_try", _no_wire)
     args = SimpleNamespace(namespace="team-notes", org="o", token="t")
     assert b.behavioral(args) == 2
-    assert "purges" in capsys.readouterr().err
+    assert "erases its namespace" in capsys.readouterr().err
 
 
 def test_writing_modes_need_an_explicit_org(monkeypatch) -> None:

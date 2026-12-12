@@ -21,8 +21,8 @@ cases/               one module per plane; each exposes cases() -> list[Case]
   legs.py            chunk leg stages, lexical union, key-match arm, graph/summary
                      fetches, memory store readers/finders/worker scans, deep evidence
   code.py            CodeRepo: search legs, edges, PR readers, point readers
-  erasure.py         every saga step (namespace / list / user, tombstone / purge,
-                     lightweight / rewrite), census, exports, ledger reads
+  erasure.py         every saga step (namespace / list / user, lightweight /
+                     rewrite), census, exports, ledger reads
   planes.py          handlers through their Input models (`filled` axis fills every
                      optional field with a typed dummy) + the plane repositories
   knowledge_sources.py

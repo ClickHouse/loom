@@ -178,12 +178,10 @@ def erasure_bodies(
     org: str,
     namespaces: list[str],
     *,
-    purge: bool = True,
     batch: int = ERASURE_BATCH,
     requester: str = BENCH_OWNER_EMAIL,
 ) -> list[dict[str, Any]]:
     """The `erasure.request` bodies that erase `namespaces`, `batch` per request.
-    `purge=True` removes the rows from the parts, not only from the readable set.
     `external` is False: bench rows have no traces in external backends, and
     with the server default an unreachable backend fails the whole erasure."""
     step = max(1, int(batch))
@@ -191,9 +189,7 @@ def erasure_bodies(
         {
             "org": org,
             "scope_type": "namespace_list",
-            "scope_value": json.dumps(
-                {"namespaces": namespaces[i : i + step], "purge": bool(purge)}
-            ),
+            "scope_value": json.dumps({"namespaces": namespaces[i : i + step]}),
             "requester": requester,
             "external": False,
         }
@@ -231,7 +227,6 @@ async def erase_bench_namespaces(
     *,
     org: str,
     namespaces: list[str] | None = None,
-    purge: bool = True,
     batch: int = ERASURE_BATCH,
     requester: str = BENCH_OWNER_EMAIL,
 ) -> int:
@@ -240,9 +235,7 @@ async def erase_bench_namespaces(
     logged with the gc command, never raised: a bench never fails on its own
     cleanup."""
     submitted = 0
-    for body in erasure_bodies(
-        org, _names(org, namespaces), purge=purge, batch=batch, requester=requester
-    ):
+    for body in erasure_bodies(org, _names(org, namespaces), batch=batch, requester=requester):
         chunk = _chunk_of(body)
         try:
             await post("/v1/erasure.request", body)
@@ -250,7 +243,7 @@ async def erase_bench_namespaces(
         except Exception as e:  # noqa: BLE001 — cleanup, never the measurement
             _log_refusal(org, chunk, e)
     if submitted:
-        log.info("erased %d bench namespace(s) in %s (purge=%s)", submitted, org, purge)
+        log.info("erased %d bench namespace(s) in %s", submitted, org)
     return submitted
 
 
@@ -259,15 +252,12 @@ def erase_bench_namespaces_sync(
     *,
     org: str,
     namespaces: list[str] | None = None,
-    purge: bool = True,
     batch: int = ERASURE_BATCH,
     requester: str = BENCH_OWNER_EMAIL,
 ) -> int:
     """`erase_bench_namespaces` for a harness with a synchronous POST helper."""
     submitted = 0
-    for body in erasure_bodies(
-        org, _names(org, namespaces), purge=purge, batch=batch, requester=requester
-    ):
+    for body in erasure_bodies(org, _names(org, namespaces), batch=batch, requester=requester):
         chunk = _chunk_of(body)
         try:
             post("/v1/erasure.request", body)
@@ -275,7 +265,7 @@ def erase_bench_namespaces_sync(
         except Exception as e:  # noqa: BLE001 — cleanup, never the measurement
             _log_refusal(org, chunk, e)
     if submitted:
-        log.info("erased %d bench namespace(s) in %s (purge=%s)", submitted, org, purge)
+        log.info("erased %d bench namespace(s) in %s", submitted, org)
     return submitted
 
 

@@ -3,9 +3,8 @@ erasure reached the document, and bringing the ingestions' chunks back.
 
 A delete lists the document's live ingestion in `loom.chunk_supersessions` with the
 same `superseded_at` it stamps on the document row, so that time and the revision the
-chunks record name the rows the delete wrote. An erasure that keeps rows stamps
-`doc_superseded_at` on the chunks and `superseded_at` on the document in place; the
-handler reads its request from the erasure ledger.
+chunks record name the rows the delete wrote. An erasure deletes the document's rows
+and chunks; the handler reads its request from the erasure ledger.
 """
 
 from __future__ import annotations
@@ -106,7 +105,7 @@ async def delete_row(
     org: str, namespace: str, source_uri: str, version: int, *, ch: _CHClient | None = None
 ) -> None:
     """Remove the one document row of this version: a restore's, when it takes itself back
-    under a purge that may cover the document, or a move's copy it takes back."""
+    under an erasure that may cover the document, or a move's copy it takes back."""
     ch = ch or _default_client()
     await ch.execute(
         f"DELETE FROM loom.documents WHERE {_DOC} AND version = {{v:UInt64}}",

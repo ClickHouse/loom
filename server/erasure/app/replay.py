@@ -119,7 +119,6 @@ def _request(
         scope_value=entry["scope_value"],
         requester=str(entry.get("requester") or REPLAY_ACTOR),
         urgency="urgent" if entry.get("urgency") == "urgent" else "normal",
-        purge=bool(entry.get("purge")),
     )
     row = request_row_template(
         erasure_id=str(entry["id"]),
@@ -217,19 +216,17 @@ async def _run_steps(
     """`steps` in order over the erasure's scope, as its saga runs them: each under its
     name in the mutation tag, its failure an `ErasureStepError` naming it."""
     from server.core import namespace_write_marks as marks
-    from server.erasure.domain.scopes import applied_purge, parse_namespace_list
+    from server.erasure.domain.scopes import parse_namespace_list
     from server.erasure.store import mutations as erasure_mutations
 
     # As `run_saga` sets them.
     scope: str | list[str] = input.scope_value
-    purge = applied_purge(input.scope_type, input.scope_value, bool(input.purge))
     if input.scope_type == "namespace_list":
         scope = parse_namespace_list(input.scope_value)
     if input.scope_type == "user_id":
         await marks.bump(input.org, marks.ORG_WIDE, "erasure")
     with (
         erasure_mutations.saga_scope(erasure_id),
-        erasure_mutations.purge_scope(purge),
         erasure_mutations.recorded_scope(row["requested_at"]),
     ):
         for name, step in steps:

@@ -29,7 +29,7 @@ flowchart LR
   that option, `document_count` is null. Only namespaces authorized for the returned
   page are counted, in one grouped query.
   `collection.delete` takes one out of the directory and the tree (its children become
-  top-level) once a purging erasure of it has taken what it holds off disk
+  top-level) once an erasure of it has taken what it holds off disk
   (`namespace.delete` refuses a collection). A
   deleted collection's name is never used again, and no grant reaches it any more. A
   document lives in one collection and follows its grants from the moment it is written;
@@ -440,12 +440,11 @@ and `knowledge.search` returns all of them on each hit and filters on the sessio
 class. A rewrite of the same text keeps them; new text, or a new original, takes the
 writer's.
 
-A user erasure (`scope_type = user_id`) supersedes the documents and chunks that user
-wrote in any namespace of the org (an end-user token, or a token minted with
-`--read-user-id`, stamps its `user_id`), or, with `purge`, deletes every
-version of them from disk, after superseding another writer's versions that one of theirs
-replaced, so none reads as live again. It deletes their uploaded originals that no other
-writer's live document shares (each upload by an end user is recorded in
+A user erasure (`scope_type = user_id`) deletes every version of the documents and chunks
+that user wrote in any namespace of the org (an end-user token, or a token minted with
+`--read-user-id`, stamps its `user_id`), after superseding another writer's versions that
+one of theirs replaced, so none reads as live again. It deletes their uploaded originals
+that no other writer's live document shares (each upload by an end user is recorded in
 `loom.blob_uploads`, because the document version that named it may have been replaced and
 merged away since), revokes and then deletes every grant naming `user:<id>`, blanks their
 id as the issuer of the grants they gave others (those grants stay) and as the maker of

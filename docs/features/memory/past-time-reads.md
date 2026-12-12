@@ -156,8 +156,8 @@ answers `pending` instead of `no_recorded_assertion`.
 
 A read of the past serves nothing its writer removed since.
 
-- **A key with no row today.** An erasure with `purge`, or the retention window, removes
-  the row; its versions are not served. The key answers as one that never existed.
+- **A key with no row today.** An erasure, or the retention window, removes the row; its
+  versions are not served. The key answers as one that never existed.
 - **A key an erasure may reach.** While an erasure of the namespace, of a namespace list
   that names it or of the key's user is unfinished, the key answers as one that never
   existed. So does a key an erasure stamped deleted in place.

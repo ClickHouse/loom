@@ -80,11 +80,11 @@ def test_register_body_registers_the_namespace_as_bench_traffic() -> None:
     assert kept["kind"] == "memory" and kept["traffic_class"] == "bench"
 
 
-def test_erasure_bodies_batch_the_names_into_list_scoped_purges() -> None:
+def test_erasure_bodies_batch_the_names_into_list_scoped_erasures() -> None:
     bodies = erasure_bodies("dev", ["a", "b", "c"], batch=2)
     assert [json.loads(b["scope_value"]) for b in bodies] == [
-        {"namespaces": ["a", "b"], "purge": True},
-        {"namespaces": ["c"], "purge": True},
+        {"namespaces": ["a", "b"]},
+        {"namespaces": ["c"]},
     ]
     assert {b["scope_type"] for b in bodies} == {"namespace_list"}
     assert {b["external"] for b in bodies} == {False}
