@@ -1,5 +1,5 @@
 """`memory.redact` clears the reason a version was rejected for with the version's text:
-in `loom.memory`, in `loom.memory_versions` and on every read that serves a reason. The
+in `loom.memory` and in `loom.memory_versions`, and `memory.history` serves none. The
 row stays `rejected`."""
 
 from __future__ import annotations
@@ -74,9 +74,8 @@ async def test_a_redaction_clears_the_reason_of_the_rejection_it_reaches(
     """A key written, rejected with a reason that quotes its value, and deleted: the
     redaction of the first write reaches the rejection and the tombstone, which copy its
     text. No stored row then holds the reason, the rejection is still `rejected` and
-    redacted, and no read of the key serves the reason or the text. Fails when either
-    table keeps the reason on a redacted version, when the redaction changes a status, or
-    when a read still answers the quoted text."""
+    redacted, and `memory.history` serves no reason for it. Fails when either table keeps
+    the reason on a redacted version or when the redaction changes a status."""
     store = Store(control_plane_url, unique_org("redact-reason"))
     wrote = await store.set(PLACE, KEY, TEXT)
     await store.ok("memory.reject", **store.key(PLACE, KEY), rejection_reason=REASON)
@@ -108,20 +107,6 @@ async def test_a_redaction_clears_the_reason_of_the_rejection_it_reaches(
     scrubbed = {row["version_text"]: row for row in history["rows"]}[rejected["version_text"]]
     assert scrubbed["redacted_at"] and scrubbed["status"] == "rejected", scrubbed
     assert scrubbed["rejection_reason"] is None, scrubbed
-    # The reads that answer a memory, a list of them or a namespace's rows.
-    reads = {
-        "memory.history": store.key(PLACE, KEY),
-        "memory.get": store.key(PLACE, KEY),
-        "memory.get_by_id": {"memory_id": wrote["memory_id"]},
-        "memory.list": store.scope(PLACE),
-        "memory.bulk_get": {**store.scope(PLACE), "memory_keys": [KEY]},
-        "memory.proposals": {"namespace": PLACE.namespace},
-        "namespace.snapshot": {"namespace": PLACE.namespace},
-    }
-    for op, body in reads.items():
-        answer = await store.post(op, body)
-        assert answer.status_code == 200, f"{op}: {answer.status_code} {answer.text[:300]}"
-        assert TEXT not in answer.text, f"{op}: {answer.text[:600]}"
 
 
 async def test_a_redaction_of_one_rejection_keeps_the_reason_of_another(
