@@ -279,6 +279,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "conversation.import": ("sdk_method",),
     "conversation.list": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "conversation.list_saved_messages": ("sdk_method",),
@@ -286,11 +287,13 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "conversation.saved_status": ("sdk_method",),
     "conversation.search": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "conversation.search_saved_messages": ("sdk_method",),
     "conversation.set_logging": (
         "sdk_method",
+        "sdk_example",
         "plugin_hook",
         "dashboard",
     ),
@@ -901,6 +904,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "memory.extraction_retry_mine": ("sdk_method",),
     "memory.extraction_status": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "memory.extraction_status_mine": ("sdk_method",),
