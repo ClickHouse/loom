@@ -56,8 +56,7 @@ describe("the report clients", () => {
   });
 
   // Fails when the fold is sent a filter the list is not, or drops one: its counts would
-  // then be of other reports than the list it opens. Fails when a revision is sent with no
-  // item, which the server refuses.
+  // then be of other reports than the list it opens.
   it("foldReports and listReports send the same filters", async () => {
     const asked: ReportFilters[] = [
       { states: ["open", "taken"], kinds: [], limit: 200 },
@@ -70,7 +69,6 @@ describe("the report clients", () => {
         assignedToMe: true,
         limit: 200,
       },
-      { states: [], kinds: [], targetKey: "", targetVersion: "7", assignedToMe: false, limit: 50 },
     ];
     const lists = await sent(async () => {
       for (const filters of asked) await listReports(SCOPE, filters);
@@ -92,7 +90,6 @@ describe("the report clients", () => {
         target_version: "1765432109876543211",
         assigned_to_me: true,
       },
-      { ...SCOPE, states: [], kinds: [], limit: 50 },
     ]);
   });
 

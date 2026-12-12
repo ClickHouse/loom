@@ -150,7 +150,7 @@ function queueBody(id: Scope, opts: ReportFilters) {
     ...(opts.targetKind ? { target_kind: opts.targetKind } : {}),
     ...(opts.targetKey ? { target_key: opts.targetKey } : {}),
     // The text as served: a number would round a memory version.
-    ...(opts.targetKey && opts.targetVersion ? { target_version: opts.targetVersion } : {}),
+    ...(opts.targetVersion ? { target_version: opts.targetVersion } : {}),
     ...(opts.assignedToMe ? { assigned_to_me: true } : {}),
   };
 }

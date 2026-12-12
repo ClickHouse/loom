@@ -198,8 +198,8 @@ describe("the Reports tab by revision", () => {
   });
 
   // Fails when the kind, the key or the revision is not sent, when a filter in force is
-  // dropped from the call, or when the opened list holds another number of reports than the
-  // row said.
+  // dropped from the call, when the opened list holds another number of reports than the
+  // row said, or when Clear filters leaves the revision in force.
   it("opens the reports of one revision", async () => {
     vi.mocked(foldReports).mockResolvedValue({ targets: [target({ report_count: 3 })] });
     vi.mocked(listReports).mockImplementation(async (_id, opts) =>
@@ -238,6 +238,30 @@ describe("the Reports tab by revision", () => {
     expect(lastList()).toMatchObject({ states: [...OPEN, "resolved"], kinds: ["outdated"] });
     expect(lastList()?.targetKind).toBeUndefined();
     expect(lastList()?.targetKey).toBeUndefined();
+    expect(screen.queryByRole("button", { name: "Remove the revision filter" })).toBeNull();
+    // Clear filters drops the revision too: opened again, its list holds no report.
+    vi.mocked(listReports).mockImplementation(async (_id, opts) => (opts.targetVersion ? { reports: [] } : LIST));
+    await userEvent.click(view("By revision"));
+    await userEvent.click(within(await folded()).getByRole("button", { name: "refund-window" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Clear filters" }));
+    await waitFor(() => expect(lastList()?.targetVersion).toBeUndefined());
+    expect(lastList()).toMatchObject({ states: OPEN, kinds: [] });
+    expect(screen.queryByRole("button", { name: "Remove the revision filter" })).toBeNull();
+  });
+
+  // Fails when an address that names another item leaves the opened revision in force.
+  it("drops the opened revision when the address names another item", async () => {
+    await openFold();
+    await userEvent.click(within(await folded()).getByRole("button", { name: "refund-window" }));
+    await listed();
+    expect(lastList()?.targetVersion).toBe(VERSION);
+    act(() => {
+      window.history.pushState(null, "", `${TAB}&key=other-item`);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await waitFor(() => expect(lastList()).toMatchObject({ targetKey: "other-item" }));
+    expect(lastList()?.targetVersion).toBeUndefined();
+    expect(lastList()?.targetKind).toBeUndefined();
     expect(screen.queryByRole("button", { name: "Remove the revision filter" })).toBeNull();
   });
 
