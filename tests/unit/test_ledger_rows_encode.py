@@ -1,5 +1,5 @@
-"""A ledger row stores a string UTF-8 cannot encode with `?` in its place, and the
-insert that carries the row is written."""
+"""A ledger row stores a string UTF-8 cannot encode with `?` in its place and a count past
+its column's type at the type's maximum, and the insert that carries the row is written."""
 
 from __future__ import annotations
 
