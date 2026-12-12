@@ -349,6 +349,9 @@ class MemorySetFromMessagesOutput(BaseModel):
     # new candidate or this session's support of one (a session restating a rule it
     # already backs counts 0). None is written as a memory.
     learning_candidates: int = 0
+    # Stored undecided memories this capture's user turns decided: each a new version of
+    # that memory (an adoption, memory.history shows both), not a new row.
+    adopted: int = 0
     # Request fields the server did not apply: unknown keys, and `agent_learnings=true`
     # while the deployment setting memory_extract_agent_learnings is off.
     ignored_args: list[str] = Field(default_factory=list)

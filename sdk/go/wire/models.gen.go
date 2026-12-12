@@ -11450,6 +11450,7 @@ type MemorySetFromMessagesOutput struct {
 	AboutOther            *int64              `json:"about_other,omitempty"`
 	PremiseFacts          *int64              `json:"premise_facts,omitempty"`
 	LearningCandidates    *int64              `json:"learning_candidates,omitempty"`
+	Adopted               *int64              `json:"adopted,omitempty"`
 	Segmenter             *string             `json:"segmenter,omitempty"`
 	CachedTokensIn        *int64              `json:"cached_tokens_in,omitempty"`
 	OntologyWarnings      *[]string           `json:"ontology_warnings,omitempty"`
