@@ -311,7 +311,9 @@ results are recorded under, with a **Copy hash** button named for the address. P
 20 files the server lists, the section says how many more are held. The stored revision
 of a held file stays served, and the next sync writes the file once an administrator of
 the namespace recorded passing results for its hash with
-`knowledge.suites.submit_results`. A token narrowed below the namespace is shown no
+`knowledge.suites.submit_results`. A source assigned to a worker subject counts and
+lists the documents a suite holds the same way, and the next listing that names a
+document stores it once results exist. A token narrowed below the namespace is shown no
 state, and a source whose copies are in a mirror shows no held file. See
 [requiring passing results](regression-suites.md#require-passing-results).
 
@@ -1805,8 +1807,11 @@ The Reports tab lists the [problem reports](knowledge.md#knowledge-reports) file
 the namespace's memories and documents, the latest change first: every report for an
 admin, and for anyone else the reports they filed (under the heading **Reports you
 filed** where the dashboard knows the caller is below admin). It opens on the reports that are open, taken or waiting for evidence, and
-filters by state and by kind; an admin also filters to the reports assigned to them. A
-row opens the report in a dialog: the item and the revision it is about,
+filters by state and by kind; an admin also filters to the reports assigned to them.
+**By revision** shows, under the same filters, each reported revision with its counts of
+reports, reporters and runs and the time of its last report, and a row there opens the
+list of that revision's reports. A row of the list opens the report in a dialog: the item
+and the revision it is about,
 whether that item changed or went away since, the reporter's words, the
 [search that found nothing usable](../architecture/knowledge-reports.md#the-search-a-report-names)
 as its caller reported it when the report names one, the evidence, the

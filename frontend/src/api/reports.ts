@@ -98,31 +98,81 @@ export interface ReportList {
   ignored_args?: string[];
 }
 
-/** POST /v1/knowledge.reports.list (viewer): the namespace's reports for an administrator,
- *  the reports the caller filed for anyone else, the latest change first. Every filter runs
- *  on the server, which also decides whose reports the caller reads: no person is named
- *  here, and `assignedToMe` is the token's own person. */
-export async function listReports(
-  id: Scope,
-  opts: {
-    states: ReportState[];
-    kinds: ReportKind[];
-    targetKey?: string;
-    assignedToMe?: boolean;
-    limit: number;
-  } & RequestOpts,
-): Promise<ReportList> {
-  const body = {
+/** One reported revision as the fold answers it: how many reports name it, from how many
+ *  reporters and runs, and when the newest was filed. No words and no person. As on a
+ *  report's row, the version is declared as its decimal text alone. */
+export interface ReportTarget {
+  target_kind: "memory" | "document";
+  /** A memory's key or a document's address; "" for a document the caller may not know of. */
+  target_key?: string;
+  target_version_text?: string;
+  /** The identity of the memory row the reports are about; "" for a document. */
+  target_agent?: string;
+  target_user_id?: string;
+  target_session_id?: string;
+  report_count: number;
+  reporter_count: number;
+  /** The distinct runs the reports name; 0 when none names one. */
+  run_count: number;
+  last_reported_at: string;
+}
+
+export interface ReportFold {
+  targets: ReportTarget[];
+  /** More revisions are reported than were asked for. */
+  truncated?: boolean;
+  /** The inputs the server did not read: `group_by` from a server one release behind,
+   *  whose answer is then no fold. */
+  ignored_args?: string[];
+}
+
+/** The filters of the report queue, for its list and for its fold. */
+export interface ReportFilters {
+  states: ReportState[];
+  kinds: ReportKind[];
+  targetKind?: "memory" | "document";
+  targetKey?: string;
+  /** One revision of `targetKey`, as the decimal text the server served. */
+  targetVersion?: string;
+  assignedToMe?: boolean;
+  limit: number;
+}
+
+/** The body both reads of the queue send, so the fold counts what the list would show. */
+function queueBody(id: Scope, opts: ReportFilters) {
+  return {
     org: id.org,
     namespace: id.namespace,
     // Empty lists every state, and every kind.
     states: opts.states,
     kinds: opts.kinds,
     limit: opts.limit,
+    ...(opts.targetKind ? { target_kind: opts.targetKind } : {}),
     ...(opts.targetKey ? { target_key: opts.targetKey } : {}),
+    // The text as served: a number would round a memory version.
+    ...(opts.targetVersion ? { target_version: opts.targetVersion } : {}),
     ...(opts.assignedToMe ? { assigned_to_me: true } : {}),
   };
-  return post<ReportList>("/v1/knowledge.reports.list", body, opts.signal);
+}
+
+/** POST /v1/knowledge.reports.list (viewer): the namespace's reports for an administrator,
+ *  the reports the caller filed for anyone else, the latest change first. Every filter runs
+ *  on the server, which also decides whose reports the caller reads: no person is named
+ *  here, and `assignedToMe` is the token's own person. */
+export async function listReports(id: Scope, opts: ReportFilters & RequestOpts): Promise<ReportList> {
+  return post<ReportList>("/v1/knowledge.reports.list", queueBody(id, opts), opts.signal);
+}
+
+/** POST /v1/knowledge.reports.list (viewer) with `group_by: ["target"]`: the revisions the
+ *  same reports are about, each with its counts, the one reported last first. The server
+ *  groups, counts, orders and cuts; `targets` is empty when the answer holds none. */
+export async function foldReports(id: Scope, opts: ReportFilters & RequestOpts): Promise<ReportFold> {
+  const answer = await post<Omit<ReportFold, "targets"> & { targets?: ReportTarget[] }>(
+    "/v1/knowledge.reports.list",
+    { ...queueBody(id, opts), group_by: ["target"] },
+    opts.signal,
+  );
+  return { targets: answer.targets ?? [], truncated: answer.truncated, ignored_args: answer.ignored_args };
 }
 
 /** POST /v1/knowledge.reports.get (viewer): one report. `found` is false, with no refusal,

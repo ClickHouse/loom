@@ -7339,6 +7339,21 @@ type KnowledgeReportSearchServed struct {
 	Hits           *[]KnowledgeReportSearchHitServed `json:"hits,omitempty"`
 }
 
+// KnowledgeReportTarget is a model used by Loom operations.
+type KnowledgeReportTarget struct {
+	TargetKind        string  `json:"target_kind"`
+	TargetKey         *string `json:"target_key,omitempty"`
+	TargetVersion     *int64  `json:"target_version,omitempty"`
+	TargetVersionText *string `json:"target_version_text,omitempty"`
+	TargetAgent       *string `json:"target_agent,omitempty"`
+	TargetUserID      *string `json:"target_user_id,omitempty"`
+	TargetSessionID   *string `json:"target_session_id,omitempty"`
+	ReportCount       int64   `json:"report_count"`
+	ReporterCount     int64   `json:"reporter_count"`
+	RunCount          int64   `json:"run_count"`
+	LastReportedAt    string  `json:"last_reported_at"`
+}
+
 // KnowledgeReportsEvidenceInput is the request to knowledge.reports.evidence.
 type KnowledgeReportsEvidenceInput struct {
 	Org       string   `json:"org"`
@@ -7377,27 +7392,30 @@ type KnowledgeReportsGetOutput struct {
 
 // KnowledgeReportsListInput is the request to knowledge.reports.list.
 type KnowledgeReportsListInput struct {
-	Org          string    `json:"org"`
-	Namespace    string    `json:"namespace"`
-	States       *[]string `json:"states,omitempty"`
-	Kinds        *[]string `json:"kinds,omitempty"`
-	TargetKind   *string   `json:"target_kind,omitempty"`
-	TargetKey    *string   `json:"target_key,omitempty"`
-	Assignee     *string   `json:"assignee,omitempty"`
-	Reporter     *string   `json:"reporter,omitempty"`
-	AssignedToMe *bool     `json:"assigned_to_me,omitempty"`
-	FiledByMe    *bool     `json:"filed_by_me,omitempty"`
-	Limit        *int64    `json:"limit,omitempty"`
+	Org           string          `json:"org"`
+	Namespace     string          `json:"namespace"`
+	States        *[]string       `json:"states,omitempty"`
+	Kinds         *[]string       `json:"kinds,omitempty"`
+	TargetKind    *string         `json:"target_kind,omitempty"`
+	TargetKey     *string         `json:"target_key,omitempty"`
+	Assignee      *string         `json:"assignee,omitempty"`
+	Reporter      *string         `json:"reporter,omitempty"`
+	AssignedToMe  *bool           `json:"assigned_to_me,omitempty"`
+	FiledByMe     *bool           `json:"filed_by_me,omitempty"`
+	TargetVersion json.RawMessage `json:"target_version,omitempty"`
+	GroupBy       *[]string       `json:"group_by,omitempty"`
+	Limit         *int64          `json:"limit,omitempty"`
 }
 
 // KnowledgeReportsListOutput is the response from knowledge.reports.list.
 type KnowledgeReportsListOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	Reports     *[]KnowledgeReport `json:"reports,omitempty"`
-	Truncated   *bool              `json:"truncated,omitempty"`
+	IgnoredArgs *[]string                `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string       `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                    `json:"mirrored,omitempty"`
+	Degraded    *[]string                `json:"degraded,omitempty"`
+	Reports     *[]KnowledgeReport       `json:"reports,omitempty"`
+	Targets     *[]KnowledgeReportTarget `json:"targets,omitempty"`
+	Truncated   *bool                    `json:"truncated,omitempty"`
 }
 
 // KnowledgeReportsSubmitInput is the request to knowledge.reports.submit.

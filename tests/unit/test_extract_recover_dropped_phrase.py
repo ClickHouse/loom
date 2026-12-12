@@ -67,6 +67,19 @@ def test_backstop_recovers_the_dropped_span_phrase() -> None:
     )
 
 
+def test_a_recovered_day_on_the_facts_end_is_not_its_start() -> None:
+    """A fact that ended on the day its dropped phrase names anchors there and keeps no
+    start. Fails when the day becomes both its start and its end."""
+    from dataclasses import replace
+
+    ended = replace(
+        _fact('"Joanna shared her book with her writers group and received great feedback."'),
+        valid_to="2022-08-15T00:00:00",
+    )
+    f = _apply_temporal_anchor_backstop([ended], SAID, MSGS)[0]
+    assert (f.valid_at, f.temporal_anchor) == (None, "2022-08-15T00:00:00")
+
+
 def test_backstop_recovers_a_point_phrase_with_on() -> None:
     msgs = [
         {
