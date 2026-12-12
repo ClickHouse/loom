@@ -268,8 +268,8 @@ While a session is off the record, its hooks send nothing it says or does: no ca
 no conversation turn, no recall or file context, no session memory, brief, working-memory
 note or token usage. The run ledger keeps one mark of the session: a `run.begin` whose
 goal reads `(off the record)` and a `run.complete` with no final response, both with
-`metadata.off_record`. In Claude Code the agent's Loom tool calls are denied with a line
-that says nothing was sent; `bin/loom-brief.mjs` refuses with the same line. Nothing from
+`metadata.off_record`. The agent's Loom tool calls are denied with a line that says
+nothing was sent; `bin/loom-brief.mjs` refuses with the same line. Nothing from
 the time a session was off is sent later: a turn timed inside an off span, a turn after an
 `off-record` line, and a compaction summary written after a session first went off are
 left out of every later send. A fork or a `/clear` of a session that is off starts off.
@@ -282,10 +282,8 @@ What off the record does not stop:
 - a plugin older than 1.2.262, which does not read the switches;
 - `loom-brief` run where it cannot find its session.
 
-In Codex the agent's Loom tools are not held: the answer says so, and each prompt of an
-off session tells the agent not to call them. Codex runs a plugin hook only once you trust
-it (`/hooks`): until the prompt hook is trusted a switch does nothing, and
-`loom-status` warns that a Loom hook has not run.
+Codex runs a plugin hook only once you trust it (`/hooks`): until the prompt hook is
+trusted a switch does nothing, and `loom-status` warns that a Loom hook has not run.
 
 The session's record lives in `~/.loom/state/sessions/`. A session whose record cannot
 be read is off the record. Where the record cannot be written, the switch holds the

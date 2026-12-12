@@ -15,6 +15,7 @@ import {
   agentLine,
   applyPromptSwitch,
   confirmationText,
+  holdsMcp,
   isSwitchRow,
   keptObjs,
   keptTurns,
@@ -175,10 +176,10 @@ test("off confirmation text", () => {
     `${head}${held} Claude Code auto memory is not paused.${TAIL}`,
   );
   assert.equal(
-    confirmationText("T-OFF", { client: "codex", holdsMcp: false }),
-    `${head}${notHeld} Codex memories are not paused.${TAIL}`,
+    confirmationText("T-OFF", { client: "codex", holdsMcp: true }),
+    `${head}${held} Codex memories are not paused.${TAIL}`,
   );
-  assert.equal(confirmationText("T-OFF", { client: "", holdsMcp: false }), `${head}${notHeld}${TAIL}`);
+  assert.equal(confirmationText("T-OFF", { client: "generic", holdsMcp: false }), `${head}${notHeld}${TAIL}`);
   assert.equal(
     confirmationText("T-OFF", { client: "claude-code", holdsMcp: true, ...ctx, recording: true }),
     `${head}${held} Earlier turns are already saved: ${URL0}/conversations?namespace=dev&thread=s%201 (memories: ${URL0}/runs?run=r1). Claude Code auto memory is not paused.${TAIL}`,
@@ -262,9 +263,12 @@ test("off-record writes an open span; a second off keeps one span; on-record clo
 });
 
 test("on a host whose tools are not held, every prompt of an off session tells the agent", (t) => {
+  // Claude Code and Codex run the hold before a Loom tool; the generic wiring has none.
+  assert.deepEqual(["claude-code", "codex", "generic", ""].map(holdsMcp), [true, true, false, false]);
   const b = box(t);
-  b.apply("loom: off-record", { client: "codex" });
-  assert.equal(b.apply("fix it", { client: "codex" }).agent, A_OFF);
+  b.apply("loom: off-record", { client: "generic" });
+  assert.equal(b.apply("fix it", { client: "generic" }).agent, A_OFF);
+  assert.equal(b.apply("fix it", { client: "codex" }).agent, "");
   assert.equal(b.apply("fix it", { client: "claude-code" }).agent, "");
 });
 

@@ -1452,12 +1452,11 @@ they had already run; none had the flag on its first <program> run.` The
   this line, word for word, and nothing else" (a prompt that is only a
   switch) or "Start your reply with this line" (one with more text), then
   the person's line. While a session is off on a host whose Loom tools are
-  not held (Codex), every other prompt tells the agent not to call them.
-- **loom-tool-hold.** Claude Code: denies a Loom MCP tool call while the
-  session is off the record, or no session record can be read, with
-  "Off the record: not sent to Loom. …". Not wired under Codex: no Codex
-  session has shown a PreToolUse hook for an MCP tool, and its confirmation
-  says the tools are not held.
+  not held (the generic wiring), every other prompt tells the agent not to
+  call them.
+- **loom-tool-hold.** Claude Code and Codex: denies a Loom MCP tool call
+  while the session is off the record, or no session record can be read,
+  with "Off the record: not sent to Loom. …".
 - **loom-run.** The run ledger. The first prompt opens a run (goal = the
   prompt, run_id = cc-<session_id>, cx- for Codex; when run.begin answers
   another id, it is kept in the session's run state and every hook uses it;

@@ -71,9 +71,10 @@ response.
 The hooks also return early while off, so the gate is a second wall, not the only one.
 Claude Code's launcher runs only `OFF_RECORDERS` (the ledger at a prompt and at the
 session's end) and only the waited scripts that send nothing (`local`). A PreToolUse hook
-on the Loom MCP tools (`hooks/loom-tool-hold.mjs`) denies the agent's own calls, and
-`bin/loom-brief.mjs` refuses with exit code 3. Codex shows no PreToolUse hook for an MCP
-tool, so there the tools are not held and the agent is told not to call them.
+on the Loom MCP tools (`hooks/loom-tool-hold.mjs`, wired by both plugins: Codex runs it
+for an MCP tool and honours its deny) denies the agent's own calls, and
+`bin/loom-brief.mjs` refuses with exit code 3. The generic wiring has no such hook, so
+there every prompt of an off session tells the agent not to call the tools.
 
 ### What is never sent later
 

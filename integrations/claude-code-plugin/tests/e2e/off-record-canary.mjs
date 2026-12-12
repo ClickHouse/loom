@@ -258,17 +258,18 @@ async function main() {
   const holds = [];
   /** An agent's Loom tool call: a hook's deny holds it; else the host sends it. */
   const loomTool = async (tool, op, body) => {
-    const { hooks, done } = await fire("PreToolUse", { tool_name: tool, tool_input: body }, tool);
-    if (!hooks.length) return; // no hook takes the call: the agent was told not to make it
+    const { done } = await fire("PreToolUse", { tool_name: tool, tool_input: body }, tool);
     const answers = done.map((d) => d.stdout.trim()).filter(Boolean);
     const denied = answers.find((a) => a.includes('"permissionDecision":"deny"'));
     holds.push({ tool, answer: denied ? JSON.parse(denied) : null });
     if (denied) return;
-    await fetch(`${rec.url}/v1/${op}`, {
+    const sent = await fetch(`${rec.url}/v1/${op}`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
       body: JSON.stringify({ org: opts.org, namespace: opts.namespace, ...body }),
     });
+    // A refused call would write nothing for the table scan to find.
+    if (!sent.ok) throw new Error(`${op} the hold let through answered ${sent.status}: ${await sent.text()}`);
   };
   const mcp = cx ? "mcp__loom__" : "mcp__plugin_clickhouse-loom_loom__";
 
@@ -284,7 +285,9 @@ async function main() {
     offMs = Date.now();
     await prompt("loom: off-record");
     await prompt(`${opts.off} find the deploy key`);
-    await loomTool(`${mcp}loom_memory_set`, "memory.set", { memory_key: "canary_note", value: opts.off });
+    // memory.set needs an agent: the plugin's own label, as the MCP tool's call carries.
+    const agent = cx ? "codex" : "claude-code";
+    await loomTool(`${mcp}loom_memory_set`, "memory.set", { agent, memory_key: "canary_note", value: opts.off });
     await loomTool(`${mcp}loom_search`, "search.query", { query: opts.off });
     const found = `src/app.py:1:def ${opts.off}():`;
     if (cx) {

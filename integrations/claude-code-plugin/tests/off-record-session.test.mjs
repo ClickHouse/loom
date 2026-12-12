@@ -134,8 +134,8 @@ test("every hook of both plugins sends only the ledger mark while off", async ()
   assert.equal(cc.promptContext, "", "no recall or pointers while off");
   const codex = await runSession({ seed: offFromStart, codex: true, owned: false });
   onlyTheMark(codex.requests, "codex");
-  // Codex cannot hold its Loom tools: every prompt tells the agent not to call them.
-  assert.ok(codex.promptContext.includes(A_OFF), codex.promptContext);
+  // Codex holds its Loom tools as Claude Code does: no prompt tells the agent.
+  assert.equal(codex.promptContext.includes(A_OFF), false, codex.promptContext);
 });
 
 test("an off session sends only the ledger mark with LOOM_SESSION_END_WAIT on", async () => {
@@ -199,7 +199,7 @@ const FIRST = "Start your reply with this line, word for word, then answer the r
 
 test("codex switch output pins both leads", async (t) => {
   const codexSwitch = (prompt) => switchAnswer(CODEX_SWITCH, scratch(t), prompt);
-  const tOff = confirmationText("T-OFF", { client: "codex", holdsMcp: false });
+  const tOff = confirmationText("T-OFF", { client: "codex", holdsMcp: true });
   assert.equal(await codexSwitch("loom: off-record"), `${agentLine("T-OFF")}\n${ONLY}${tOff}`);
   assert.equal(await codexSwitch("loom: off-record\nfix the bug"), `${agentLine("T-OFF")}\n${FIRST}${tOff}`);
   assert.equal(

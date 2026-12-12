@@ -47,10 +47,6 @@ export const SWITCH_FORMS = {
   help: "help",
 };
 
-// Whether Codex runs a PreToolUse hook for an MCP tool, so the tool hold can
-// deny a Loom tool there; until a real session shows it does, a Codex
-// confirmation says the tools are not held.
-const CODEX_HOLDS_MCP = false;
 const PROMPT_READ_MAX = 64 * 1024;
 // A switch row stamped up to this long before the end its hook wrote is that end's own.
 const CLOSE_SKEW_MS = 120000;
@@ -489,10 +485,11 @@ export function noRecallNow(payload, view, event) {
   return Boolean(nr) && nr.turn !== "next";
 }
 
-/** Whether the tool hold can deny the agent's Loom tools on `client`'s host. */
+/** Whether the tool hold can deny the agent's Loom tools on `client`'s host:
+ *  Claude Code and Codex run a PreToolUse hook for an MCP tool and honour its
+ *  deny (tests/e2e/agent-session.mjs --switch); the generic wiring has none. */
 export function holdsMcp(client) {
-  if (client === "claude-code") return true;
-  return client === "codex" ? CODEX_HOLDS_MCP : false;
+  return client === "claude-code" || client === "codex";
 }
 
 const CLEARED = { turn: "", at_ms: 0 };

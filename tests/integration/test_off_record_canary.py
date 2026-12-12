@@ -246,10 +246,8 @@ def test_ledger_mark_reaches_agent_runs(leg: Leg) -> None:
         ch.close()
 
 
-@pytest.mark.parametrize("leg", ["claude-code"], indirect=True)
 def test_tool_hold_denies_loom_tools(leg: Leg) -> None:
-    """Codex wires no hold for its MCP tools (`CODEX_HOLDS_MCP`): its agent is told not
-    to call them, and the canary makes no such call there."""
+    """Both plugins wire the hold on their Loom MCP tools; a call no hook denies is sent."""
     holds = leg.report["holds"]
     assert [h["tool"].rsplit("__", 1)[1] for h in holds] == ["loom_memory_set", "loom_search"]
     for h in holds:

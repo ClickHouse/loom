@@ -151,9 +151,9 @@ A `loom:` switch typed as a prompt's first line steers one session:
 `loom: off-record` keeps the rest of it out of Loom until `loom: on-record`
 (only the run's mark is sent), `loom: no-recall` answers one prompt without
 recall, and `loom: help` says where the session stands. Codex cannot block a
-prompt, so `loom-session-switch` tells the agent to reply with the answer;
-Codex does not hold the agent's Loom tools, so each prompt of an off session
-tells the agent not to call them. Trust the plugin's hooks in `/hooks`: until
+prompt, so `loom-session-switch` tells the agent to reply with the answer,
+and `loom-tool-hold` denies the agent's Loom tool calls while the session is
+off. Trust the plugin's hooks in `/hooks`: until
 the prompt hook runs, a switch does nothing
 ([off the record](../../docs/features/integrations/claude-code.md#off-the-record)).
 

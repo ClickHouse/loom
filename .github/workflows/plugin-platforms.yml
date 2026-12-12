@@ -95,6 +95,15 @@ jobs:
       - name: Codex session
         if: ${{ !cancelled() }}
         run: node integrations/claude-code-plugin/tests/e2e/agent-session.mjs codex --bin "$CODEX_BIN"
+      # `loom: off-record` in a real session: Claude Code blocks the prompt,
+      # Codex tells its model, and on both the tool hold denies the agent's
+      # Loom MCP call until `loom: on-record`.
+      - name: Claude Code session, off the record
+        if: ${{ !cancelled() }}
+        run: node integrations/claude-code-plugin/tests/e2e/agent-session.mjs claude --bin "$CLAUDE_BIN" --switch
+      - name: Codex session, off the record
+        if: ${{ !cancelled() }}
+        run: node integrations/claude-code-plugin/tests/e2e/agent-session.mjs codex --bin "$CODEX_BIN" --switch
       # Claude Code keeps LOOM_API_KEY from a plugin's header helper: the
       # SessionStart hook saves the token where the helper reads it.
       - name: Claude Code session, token in LOOM_API_KEY

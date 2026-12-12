@@ -952,7 +952,7 @@ Ten skills ship with the plugin and load on their triggers:
 
 A `loom:` switch typed as a prompt's first line steers one session:
 `loom: off-record` keeps the rest of it out of Loom until `loom: on-record`
-(only the run's mark is sent, and Claude Code holds the agent's Loom tools),
+(only the run's mark is sent, and the agent's Loom tools are held),
 `loom: no-recall` answers one prompt without recall, and `loom: help` says
 where the session stands. Only the person sets one; the plugin's prompt hook
 applies it ([off the record](../../docs/features/integrations/claude-code.md#off-the-record)).
