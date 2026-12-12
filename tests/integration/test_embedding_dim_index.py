@@ -47,7 +47,7 @@ async def main():
     ch = get_client()
     await ch.connect()
     set_query_tag(sys.argv[1])
-    rows = await find_embedding_stubs(batch_size=100, max_attempts=5, ch=ch)
+    rows = await find_embedding_stubs(batch_size=100, max_attempts=5, exclude_orgs=(), ch=ch)
     print(json.dumps(sorted(r["memory_key"] for r in rows)))
 
 asyncio.run(main())

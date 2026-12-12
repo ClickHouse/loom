@@ -1286,9 +1286,11 @@ async def test_threads_and_category_read_statements_pass_the_analyzer(
     ch_client, monkeypatch
 ) -> None:
     """Conversation.threads with an agent filter (the aggregate
-    alias that shadowed the WHERE predicate, code 184) and the two plain reads
-    behind namespace.list_categories (the correlated ORDER BY subquery, code
-    48) — captured through the stub with their real parameter types."""
+    alias that shadowed the WHERE predicate, code 184), the session reach read
+    it makes first (the namespace directory, with the org's retention as a
+    scalar subquery) and the two plain reads behind namespace.list_categories
+    (the correlated ORDER BY subquery, code 48) — captured through the stub
+    with their real parameter types."""
     from server.identity.api.models_namespace_catalog import NamespaceListCategoriesInput
     from server.identity.app import namespace_catalog as ns_handlers
     from server.knowledge.api.models_conversations import ConversationThreadsInput
@@ -1303,7 +1305,7 @@ async def test_threads_and_category_read_statements_pass_the_analyzer(
         NamespaceListCategoriesInput(org="o", namespace="ns")
     )
     await handle_conversation_threads(ConversationThreadsInput(org="o", namespace="ns", agent="a"))
-    assert len(ch.query_all_calls) == 3, [s[:40] for s, _ in ch.query_all_calls]
+    assert len(ch.query_all_calls) == 4, [s[:40] for s, _ in ch.query_all_calls]
     for sql, params in ch.query_all_calls:
         try:
             ch_client.query(f"EXPLAIN QUERY TREE {sql}", parameters=params)
