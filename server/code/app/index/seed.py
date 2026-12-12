@@ -185,11 +185,15 @@ async def clear(repo: Any, org: str, ns: str) -> None:
     that finds a seeded namespace and builds it in full (an N-1 replica after a rollout)
     computes its rows under the namespace's own name; a seed left armed over those rows
     sends the next ingest of every file it touches into the base's namespace, and each of
-    them is re-chunked (rolling-upgrades rule 4). `seed_from` stays: it records the base."""
-    await repo.set_state(org, ns, CURSOR_KEY, "")
+    them is re-chunked (rolling-upgrades rule 4). `seed_from` stays: it records the base.
+
+    The cursor goes last, and the seed row after the other keys: `id_seed.refresh` finds a
+    namespace to settle by its head, its seed and its cursor, so a write that fails leaves
+    them in place and the next refresh runs the clear again."""
     await repo.set_state(org, ns, CARRIED_FROM_KEY, "")
-    await repo.set_state(org, ns, id_seed.SEED_KEY, "")
     await repo.set_state(org, ns, MARK_KEY, "")
+    await repo.set_state(org, ns, id_seed.SEED_KEY, "")
+    await repo.set_state(org, ns, CURSOR_KEY, "")
     id_seed.remember(org, ns, "")
 
 
