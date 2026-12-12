@@ -60,6 +60,7 @@ from server.settings import settings
 
 if TYPE_CHECKING:
     from server.memory.app.durability_verifier import Decides, VerifyResult
+    from server.memory.store import MemoryRow
 
 log = logging.getLogger(__name__)
 
@@ -912,23 +913,30 @@ async def _step_verify_durable(
     from server.memory.app import durability_verifier
 
     near = await _stored_neighbours(state, facts)
-    # The verifier reads each fact's speaker (`durability_verifier._role` reads `source_role`).
-    shown = [
-        dict(f, source_role=memory_stage.said_by_of(_source_role_tags(state.messages, f)))
-        for f in facts
-    ]
+    # Only a session capture's user turn decides an idea (`_adopts`): a trajectory replay is
+    # shown no speaker and no undecided row. The verifier reads each fact's speaker
+    # (`durability_verifier._role` reads `source_role`).
+    session = _is_session_capture(state)
+    shown = (
+        [
+            dict(f, source_role=memory_stage.said_by_of(_source_role_tags(state.messages, f)))
+            for f in facts
+        ]
+        if session
+        else facts
+    )
     result = await durability_verifier.verify(
         shown,
         clients,
         timeout_s=float(settings.memory_extract_verify_timeout_s),
         # The goal and what the lookups returned
         context=durability_verifier.capture_context(state.messages, state.session_values),
-        session_capture=_is_session_capture(state),
+        session_capture=session,
         stored=[
             [(str(r.memory_id), str(r.value or "")[:STORED_VALUE_CHARS]) for r in rows]
             for rows in near
         ],
-        undecided_ids=await _undecided_ids(state, near),
+        undecided_ids=await _undecided_ids(state, near) if session else frozenset(),
     )
     adopting, kept, dropped = _route_decides(state, result)
     state.adopting = [(_clean(f), memory_id) for f, memory_id in adopting]
@@ -966,6 +974,13 @@ def _adopts(state: WorkflowState, fact: dict[str, Any]) -> bool:
     mem_type, tags = _fact_row(state, fact)
     decided = memory_stage.stage_of(mem_type, tags, person_attested=False) == "decided"
     return decided and memory_stage.said_by_of(tags) in ("user", "mixed")
+
+
+def _restates(state: WorkflowState, fact: dict[str, Any]) -> bool:
+    """Whether a listed fact that cannot adopt re-pitches the idea: one the assistant alone
+    said, or an option again. A fact that cites no turn is neither."""
+    _, tags = _fact_row(state, fact)
+    return memory_stage.said_by_of(tags) == "assistant" or fact.get("stage") == "proposed"
 
 
 def _last_turn(fact: dict[str, Any]) -> int:
@@ -1006,12 +1021,13 @@ def _route_decides(
     for d, ok in routed:
         if adopters.get(d.memory_id) is d:
             continue  # adopts in `_step_bulk_write` (`_adopt`)
-        if ok or d.inherited:
+        if ok or d.inherited or not _restates(state, d.fact):
             # A decision that lost its row to a later turn or yields to its representative,
-            # or a listing inherited from a fold: the verdict it had without Part D.
+            # a listing inherited from a fold, or a fact whose speaker is unknown: the
+            # verdict it had without Part D.
             verdict = d.fallback
         else:
-            # Its own listing and no user turn cited: a restatement of the idea.
+            # Its own listing on the assistant's word or an option: a restatement of the idea.
             verdict = dict(d.fact, _verify=ALREADY_STORED, _stored=d.memory_id)
         if verdict is None:
             kept.append(d.fact)
@@ -1190,6 +1206,7 @@ async def _adopt_one(
     from server.observability.otel import traced
 
     memory_key: str | None = None
+    head: MemoryRow | None = None
     try:
         with traced("extract.adopt"):
             head = await memory_repo.get_by_id(
@@ -1227,11 +1244,42 @@ async def _adopt_one(
         return memory_key  # committed; the delivery worker publishes it: never written twice
     except Exception as e:  # noqa: BLE001 — an adoption must not fail the capture's write
         status = int(getattr(e, "status_code", 0) or 0)
-        reason = "refused" if 400 <= status < 500 else "failed"
-        if reason == "failed":
-            log.warning("adoption of %s failed (non-fatal): %s", memory_id, type(e).__name__)
-        record_drop(state.org, state.namespace, "extract.adopt", reason)
+        if 400 <= status < 500:
+            record_drop(state.org, state.namespace, "extract.adopt", "refused")
+            return None
+        log.warning("adoption of %s failed (non-fatal): %s", memory_id, type(e).__name__)
+        # On ClickHouse a revision raises after its version row is in when its embedding or
+        # its edges fail: the decision landed and is not written a second time.
+        if memory_key and head and await _adoption_landed(state, memory_id, head.version):
+            return memory_key
+        record_drop(state.org, state.namespace, "extract.adopt", "failed")
         return None
+
+
+async def _adoption_landed(state: WorkflowState, memory_id: str, read_version: int) -> bool:
+    """Whether a revision that raised landed anyway: the head read again is newer than the
+    one revised and no longer reads undecided. An unread head answers False, and the
+    decision is written as a new fact."""
+    import server.memory.store as memory_repo
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+
+    try:
+        head = await memory_repo.get_by_id(
+            memory_id,
+            org=state.org,
+            namespace=state.namespace,
+            fresh=True,
+            strong=True,
+            scope=WHOLE_NAMESPACE,
+        )
+    except Exception as e:  # noqa: BLE001 — an unread head writes the decision as a new fact
+        log.warning("adoption: re-read of %s failed: %s", memory_id, type(e).__name__)
+        return False
+    return (
+        head is not None
+        and head.version > read_version
+        and memory_stage.row_stage(head) != "undecided"
+    )
 
 
 async def _adopt(

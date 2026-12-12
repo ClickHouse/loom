@@ -407,6 +407,7 @@ server/memory/app/pg_delivery.py::_publish_namespace::2                         
 server/memory/app/pg_delivery.py::_retire_old_vectors::1                               write
 server/memory/app/pg_delivery.py::deliver_namespace::1                                 write
 server/memory/app/pipeline.py::_adopt_one::1                                           write
+server/memory/app/pipeline.py::_adoption_landed::1                                     write
 server/memory/app/pipeline.py::_conflict_policy::1                                     settings
 server/memory/app/pipeline.py::_reinforce_restated::1                                  write
 server/memory/app/pipeline.py::_review_rule_holds::1                                   fail_closed

@@ -212,7 +212,12 @@ class _World:
         monkeypatch.setattr("server.core.ch.get_client", lambda: None)
 
     async def capture(
-        self, *facts: dict[str, Any], session_id: str = "-", actor: str = ME
+        self,
+        *facts: dict[str, Any],
+        session_id: str = "-",
+        actor: str = ME,
+        extra_tags: Sequence[str] = (CODING, "repo:r1"),
+        extraction_instructions: str = "",
     ) -> WorkflowState:
         """Run the verifier step and the write over `facts` as `actor`."""
         state = WorkflowState(
@@ -222,7 +227,8 @@ class _World:
             user_id="-",
             session_id=session_id,
             messages=[dict(m) for m in MESSAGES],
-            extra_tags=[CODING, "repo:r1"],
+            extra_tags=list(extra_tags),
+            extraction_instructions=extraction_instructions,
             extracted_facts=[dict(f) for f in facts],
         )
         with pipeline_actor(actor):
@@ -266,6 +272,39 @@ async def test_a_rejection_is_adopted_the_same_way(monkeypatch: pytest.MonkeyPat
     assert state.adopted == 1 and world.written == []
 
 
+async def test_a_yes_to_the_assistants_question_adopts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The agent asks about the idea and the user answers "yes": the decision cites both
+    turns, is shown `[mixed]`, and adopts the idea with the roles of both turns."""
+    world = _World(monkeypatch, _answer(1, decides=[(0, 0)]))
+    yes = dict(ACCEPT, source_message_indices=[0, 1])
+    state = await world.capture(yes)
+    (revision,) = world.revisions
+    assert revision["value"] == yes["value"]
+    assert revision["tags"] == memory_stage.adopted_tags(IDEA.tags, ["assistant", "user"])
+    assert state.adopted == 1 and world.written == []
+    assert "0. [mixed] (ci_cache_sidecar)" in world.verifier.calls[0]
+
+
+async def test_a_trajectory_replay_is_shown_no_idea_and_adopts_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An observation replay runs under the writer of the plugin's captures, but its turns
+    are tool actions: no fact is shown a speaker, no stored row is named undecided, and a
+    listing writes the fact and reinforces nothing."""
+    from server.memory.app.trajectory_notes import TRAJECTORY_EXTRACTION_INSTRUCTIONS
+
+    world = _World(monkeypatch, _answer(1, decides=[(0, 0)]))
+    state = await world.capture(
+        ACCEPT,
+        extra_tags=["crystallized", "from_observation"],
+        extraction_instructions=TRAJECTORY_EXTRACTION_INSTRUCTIONS,
+    )
+    (shown,) = world.verifier.calls
+    assert "Undecided (floated earlier" not in shown and "[user]" not in shown
+    assert world.revisions == [] and state.adopted == 0 and not state.adopting
+    assert world.written_keys() == [ACCEPT["key"]] and world.reinforced == []
+
+
 async def test_source_role_never_reaches_a_written_entry(monkeypatch: pytest.MonkeyPatch) -> None:
     world = _World(monkeypatch, _answer(2, decides=[(1, 0)]))
     state = await world.capture(SAID_BY_ASSISTANT, ACCEPT)
@@ -303,6 +342,43 @@ async def test_a_char_limit_refusal_writes_the_decision(monkeypatch: pytest.Monk
     state = await world.capture(ACCEPT)
     assert state.adopted == 0 and world.written_keys() == [ACCEPT["key"]]
     assert ("extract.adopt", "refused", 1) in world.drops
+
+
+@pytest.mark.parametrize("reread", ["landed", "unread"])
+async def test_a_revision_that_raised_after_its_version_landed_is_adopted(
+    monkeypatch: pytest.MonkeyPatch, reread: str
+) -> None:
+    """On ClickHouse the version row is in before the embedding insert or the edges raise:
+    the head read again is newer and decided, so the decision is not written twice. When
+    that read fails too, the decision is written as a new fact."""
+    world = _World(monkeypatch, _answer(1, decides=[(0, 0)]))
+    reads = 0
+
+    async def revise(org: str, namespace: str, memory_id: str, value: str, **kw: Any):
+        world.revisions.append({"memory_id": memory_id, "value": value, **kw})
+        world.heads[memory_id] = IDEA.model_copy(
+            update={"value": value, "tags": kw["tags"], "version": IDEA.version + 1}
+        )
+        raise RuntimeError("embedding insert failed")
+
+    async def get_by_id(memory_id: str, **_kw: Any) -> MemoryRow | None:
+        nonlocal reads
+        reads += 1
+        if reads > 1 and reread == "unread":
+            raise RuntimeError("ClickHouse unreachable")
+        return world.heads.get(memory_id)
+
+    monkeypatch.setattr("server.memory.app.update.revise_as_pipeline", revise)
+    monkeypatch.setattr("server.memory.store.get_by_id", get_by_id)
+    state = await world.capture(ACCEPT)
+    assert len(world.revisions) == 1 and reads == 2
+    if reread == "landed":
+        assert state.adopted == 1 and world.written == []
+        assert state.adopted_links[0][:2] == (IDEA.memory_key, str(IDEA.memory_id))
+        assert not world.drops
+    else:
+        assert state.adopted == 0 and world.written_keys() == [ACCEPT["key"]]
+        assert ("extract.adopt", "failed", 1) in world.drops
 
 
 async def test_publication_pending_counts_adopted(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -394,6 +470,30 @@ async def test_an_assistant_restatement_of_its_idea_never_adopts(
     assert world.revisions == [] and state.adopted == 0 and world.written == []
     assert world.reinforced == [str(IDEA.memory_id)]
     assert ("extract.verify", "already_stored", 1) in world.drops
+
+
+@pytest.mark.parametrize(
+    ("fact", "written"),
+    [
+        # Its speaker unknown: the verdict it had without the listing, here a keep.
+        (dict(ACCEPT, source_message_indices=[]), True),
+        # The user floating the idea again: an option, a restatement.
+        (dict(SAID_BY_ASSISTANT, source_message_indices=[1], stage="proposed"), False),
+    ],
+    ids=["uncited", "option"],
+)
+async def test_a_listed_fact_that_cannot_adopt_restates_only_as_an_option_or_the_assistant(
+    monkeypatch: pytest.MonkeyPatch, fact: dict[str, Any], written: bool
+) -> None:
+    world = _World(monkeypatch, _answer(1, decides=[(0, 0)]))
+    state = await world.capture(fact)
+    assert world.revisions == [] and state.adopted == 0
+    if written:
+        assert world.written_keys() == [fact["key"]] and world.reinforced == []
+        assert not any(reason == "already_stored" for _, reason, _ in world.drops)
+    else:
+        assert world.written == [] and world.reinforced == [str(IDEA.memory_id)]
+        assert ("extract.verify", "already_stored", 1) in world.drops
 
 
 async def test_a_replayed_capture_adopts_nothing_twice(monkeypatch: pytest.MonkeyPatch) -> None:

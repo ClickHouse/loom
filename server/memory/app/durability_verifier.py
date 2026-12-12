@@ -111,8 +111,9 @@ def capture_context(
 
 
 def _role(fact: dict[str, Any]) -> str:
-    """The speaker mark, `[user] ` or `[assistant] `, then `[proposed] ` for an option
-    nobody decided: Part A keeps such a fact, and Part D reads who spoke."""
+    """The speaker mark, `[user] `, `[assistant] ` or `[mixed] ` (it cites a turn of
+    each), then `[proposed] ` for an option nobody decided: Part A keeps such a fact, and
+    Part D reads who spoke."""
     role = str(fact.get("source_role") or "")
     if not role:
         for t in fact.get("tags") or []:
@@ -442,8 +443,9 @@ async def verify(
             at = restated.get(i)
             # Part C: a listing counts only for a memory read for that fact, and not while
             # an earlier kept fact has its key (the write decides between a key's facts).
-            restates = at is not None and near[at] in own[i] and not contested
-            stored_at = near[at] if restates and at is not None else None
+            stored_at = (
+                near[at] if at is not None and near[at] in own[i] and not contested else None
+            )
             plain = _plain(f, drops.get(i), chunk, stored_at)  # the verdict without Part D
             # Part D wins over a non-durable drop: a user's decision of an earlier idea is no
             # narration of this session. A folded fact's listing is its representative's

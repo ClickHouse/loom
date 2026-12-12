@@ -184,18 +184,19 @@ is written. Other captures (a conversation, a trajectory replay) are extracted a
 
 The verifier is told which of the stored memories it is shown read undecided and were
 written by the capture's own writer, under any spelling of that principal: one person
-never adopts another's idea. Each fact is shown with its speaker, `[user]` or
-`[assistant]`, and `[proposed]` for an option. The verifier lists a fact that decides one
-of those memories for the project, never for the task alone; a rejection that keeps a
-decided choice names the rejected idea. A fact a user turn said that is listed against
-the nearest such memory among its own adopts it: the write revises that row into a new
-version of the same row, the decision as its value, without `decision:proposed`, its
-`source_role:` tags joined with the user's, so it reads decided and loads at session
-start. The reply's `adopted` counts these, and the adopting turns are linked as the row's
-evidence. A fact the assistant alone said that is listed against an idea is a
-restatement: it is dropped `already_stored` and the idea gets one `evidence` usage event.
-A capture with no writer identity, an inline call to a server without sign-in, adopts
-nothing.
+never adopts another's idea. Each fact is shown with its speaker, `[user]`, `[assistant]`
+or `[mixed]` (it cites a turn of each), and `[proposed]` for an option. The verifier lists
+a fact marked `[user]` or `[mixed]` that decides one of those memories for the project,
+never for the task alone; a rejection that keeps a decided choice names the rejected idea.
+A fact a user turn said that is listed against the nearest such memory among its own
+adopts it: the write revises that row into a new version of the same row, the decision as
+its value, without `decision:proposed`, its `source_role:` tags joined with the user's, so
+it reads decided and loads at session start. The reply's `adopted` counts these, and the
+adopting turns are linked as the row's evidence. A fact the assistant alone said, or an
+option, that is listed against an idea is a restatement: it is dropped `already_stored`
+and the idea gets one `evidence` usage event. A listed fact that cites no turn keeps the
+verdict it had without the listing. A capture with no writer identity, an inline call to a
+server without sign-in, adopts nothing.
 
 A listing overrides a non-durable drop, since a user's decision of an earlier idea is no
 narration of the session, but never a fold. A paraphrase, or a statement the session
@@ -206,15 +207,15 @@ written once it adopts. Of two facts aimed at one idea, the one citing the lates
 adopts it, the user's last word. The other keeps the verdict it had without the listing,
 as does a fact that only inherited a listing and cannot adopt.
 
-The decision is written as a new fact instead when the row was deleted, revised, pinned,
+The decision is written as a new fact instead when the row was deleted, decided, pinned,
 attested or locked since the verifier read it, when the namespace's
 [review rule](./writing.md#the-review-rule) covers the capture's writer (or the rule
-cannot be read), and when the revision is refused or fails. The revision is refused as a
-pipeline's is ([conflicts](conflicts-and-refusal.md)): next to another memory that would
-make it a duplicate, a merge, a refinement or a conflict, or with a pinned contradiction.
-Beside a peer that only the conflict resolver would judge, it is written, and the
-resolver owes the pair a judgement. A refused or failed adoption is counted under the
-stage `extract.adopt`.
+cannot be read), and when the revision is refused or fails before its version is in. The
+revision is refused as a pipeline's is ([conflicts](conflicts-and-refusal.md)): next to
+another memory that would make it a duplicate, a merge, a refinement or a conflict, or
+with a pinned contradiction. Beside a peer that only the conflict resolver would judge, it
+is written, and the resolver owes the pair a judgement. A refused or failed adoption is
+counted under the stage `extract.adopt`.
 
 ### The fix record
 

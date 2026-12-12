@@ -64,7 +64,10 @@ def test_part_d_lists_a_users_decision_of_a_stored_idea_for_the_project_only() -
     p = " ".join(DURABILITY_VERIFIER_SESSION_PROMPT.split())
     assert "Do four things." in p
     assert "KEEP a fact marked [proposed] that names a concrete option for the project." in p
-    assert "accepts or rejects one of them for the project" in p
+    assert (
+        "list each extracted fact marked [user] or [mixed] (a user turn among its turns) by"
+        " which that turn accepts or rejects one of them for the project" in p
+    )
     assert "whatever A decided" in p
     assert '"s" is always a stored fact named undecided' in p
     assert "for this task, change or spike alone decides nothing: do not list it" in p
