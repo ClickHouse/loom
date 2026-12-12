@@ -547,7 +547,8 @@ def _triple(
     n: int, s: str, r: str, o: str, *, sha: str = "a", inferred: bool = False, ns: str = "ns"
 ) -> str:
     return (
-        "INSERT INTO loom.entity_triple_rows VALUES "
+        "INSERT INTO loom.entity_triple_rows (org, namespace, memory_id, user_id, "
+        "content_sha256, subject, relation, object, inferred) VALUES "
         f"('o', '{ns}', '{_id(n)}', '-', '{sha * 64}', '{s}', '{r}', '{o}', "
         f"{str(inferred).lower()})"
     )
