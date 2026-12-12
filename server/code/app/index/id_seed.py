@@ -67,7 +67,8 @@ async def refresh(repo: Any) -> None:
     warning and leaves the in-memory state as it was: the seeds already loaded stand, and
     a process that has loaded none is still unknown. A write that already landed stays:
     `clear` writes the cursor last, so a failure before it leaves the head, the seed and
-    the cursor in place and the next refresh settles the namespace again."""
+    the cursor in place and the next refresh settles the namespace again. A cursor of
+    `giving_up` is a phase like any other here."""
     from server.code.app.index.seed import CURSOR_KEY as SEED_CURSOR_KEY
     from server.code.app.index.seed import FINISH, clear
 

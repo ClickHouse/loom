@@ -61,6 +61,10 @@ CURSOR_KEY = "seed_cursor"
 CHOOSE, COPY, HEAL, EDGES, DEPENDENTS = "choose", "copy", "heal", "edges", "dependents"
 # The cursor while the build writes its head: the last step before the cursor clears.
 FINISH = "finish"
+# The cursor while a give-up discards the copy: non-empty and not `choose`, so the namespace
+# stays unreadable (`common.seeding`) until the rows are gone, and a call that finds it
+# there runs the give-up again. The give-up clears the cursor as its last write.
+GIVING_UP = "giving_up"
 # The base whose owed state the branch holds: set with the copy, cleared by the build's end
 # or by a give-up (which also removes that state).
 CARRIED_FROM_KEY = "seed_carried_from"
@@ -219,6 +223,10 @@ async def build_step(
         await _give_up(repo, cfg, "a full build is under way")
         return None
     detail = _detail(state, CURSOR_KEY)
+    if phase == GIVING_UP:
+        # A give-up that stopped before its cursor cleared: the discard may not have run.
+        await _give_up(repo, cfg, str(detail.get("full") or "an earlier give-up"))
+        return None
     if phase == CHOOSE:
         base = await _choose(repo, cfg, head, detail)
         if base is None:
@@ -238,7 +246,7 @@ async def build_step(
     if phase == COPY:
         copied = await _copy_phase(repo, cfg, base_ns)
         if copied is not None:
-            return copied
+            return None if copied is _GAVE_UP else copied
         phase, detail = HEAL, {"base": base_ns}
     if phase == HEAL:
         owed = await _heal_phase(repo, cfg, head, detail, result, stop_after)
@@ -282,12 +290,19 @@ async def _access_refusal(cfg: Any, base_ns: str) -> str:
 
 
 async def _give_up(repo: Any, cfg: Any, why: str) -> None:
-    """The branch takes the full build: its seed goes back to its own name."""
+    """The branch takes the full build: its seed goes back to its own name. A build past
+    `choose` first writes the cursor `giving_up`, which keeps the namespace unreadable while
+    the copy goes, and clears the cursor as the last write: a call that dies in between
+    leaves `giving_up`, and the next call runs the give-up again. Every caller returns None
+    to the ingest pass in the same call, so the full build starts at once."""
     from server.code.app.index.bootstrap import CURSOR_KEY as SLICE_KEY
 
     logger.info("seed: %s is built in full: %s", cfg.label, why)
     state = await repo.all_state(cfg.org, cfg.namespace)
     if _value(state, CURSOR_KEY) not in ("", CHOOSE):
+        await repo.set_state(
+            cfg.org, cfg.namespace, CURSOR_KEY, GIVING_UP, detail=json.dumps({"full": why})
+        )
         # The build left the choice, so what it copied is live under the branch and the
         # full build's manifest must not carry it. That holds when a slice cursor is
         # already written too: it is either a writer that took the entry after the copy
@@ -387,9 +402,14 @@ async def _nearest(
     return (best, best_diff, best_total, "") if best else ("", 0, 0, why)
 
 
+# What `_copy_phase` returns once the base no longer qualifies and the give-up has run:
+# the branch takes the full build in the same call.
+_GAVE_UP: dict[str, Any] = {}
+
+
 async def _copy_phase(repo: Any, cfg: Any, base_ns: str) -> dict[str, Any] | None:
     """The copy; None once it holds, else the progress to return (waiting on a lock or
-    on a base that kept moving, or the full build when the base no longer qualifies)."""
+    on a base that kept moving), or `_GAVE_UP` when the base no longer qualifies."""
     from server.code.domain.index.repos import repo_for_namespace
 
     base = repo_for_namespace(cfg.org, base_ns)
@@ -398,7 +418,7 @@ async def _copy_phase(repo: Any, cfg: Any, base_ns: str) -> dict[str, Any] | Non
         return await _progress(repo, cfg, COPY, base_ns, partial=False, waiting=outcome)
     if outcome:
         await _give_up(repo, cfg, outcome)
-        return {"done": 0, "total": 0, "stage": "indexing"}
+        return _GAVE_UP
     from server.code.store.index.rows import version_now
 
     # Taken after the copy's last table, so every copied row is at or below it.
