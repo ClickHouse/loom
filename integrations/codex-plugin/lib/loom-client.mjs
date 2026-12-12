@@ -1065,15 +1065,13 @@ function opUrl(opName, serverUrl) {
  * POST a wire op and RETURN IMMEDIATELY: the request is detached, bounded by
  * requestTimeoutMs() (or a tighter `timeoutMs`), and its outcome ignored. A
  * capture hook never awaits it; its unref'd exit timer (scheduleExit) keeps
- * a slow socket from holding the host. The returned promise settles when the
- * request does, never rejecting, for a caller that must not exit before it
- * (the code hook's decision log); undefined when there is no credential.
+ * a slow socket from holding the host.
  */
 export function postFireAndForget(opName, body, { token, serverUrl, timeoutMs } = {}) {
   const bearer = token || resolveToken();
-  if (!bearer) return undefined; // no credential: do nothing
+  if (!bearer) return; // no credential: do nothing
   const bound = Math.min(Number(timeoutMs) > 0 ? Number(timeoutMs) : requestTimeoutMs(), requestTimeoutMs());
-  return requestJson(opUrl(opName, serverUrl), {
+  void requestJson(opUrl(opName, serverUrl), {
     body,
     token: bearer,
     timeoutMs: bound,

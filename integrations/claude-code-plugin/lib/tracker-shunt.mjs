@@ -16,6 +16,7 @@ import { indexedCheckout, readCapCounts, sessionKey, shuntOn, timeLeft, writeCap
 import { envSwitch, planeEnabled, postBounded, redactSecrets } from "./loom-client.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
 import { repoLookupOutcome } from "./repo-scope.mjs";
+import { SHUNT_CONSUMER } from "./shunt-ledger.mjs";
 
 /** How many times one search query is denied per session before it passes:
  *  the model saw the QA answer once; a repeat is a deliberate GitHub search. */
@@ -61,7 +62,7 @@ export async function judgeTracker(call, search, ctx) {
     if (other) {
       const timeoutMs = timeLeft(ctx.deadline, TRACKER_SEARCH_TIMEOUT_MS);
       const repos =
-        timeoutMs && (await postBounded("code.repos", { consumer: "claude-code-shunt", repo: other }, { timeoutMs }));
+        timeoutMs && (await postBounded("code.repos", { consumer: SHUNT_CONSUMER, repo: other }, { timeoutMs }));
       // `gh` names a GitHub repository: an index of the same owner and name on another host is not it.
       const hit = repos && repoLookupOutcome(repos, other, "", `github.com/${other}`).hit;
       target = hit ? { ...repo, org: hit.org, namespace: hit.namespace } : null;

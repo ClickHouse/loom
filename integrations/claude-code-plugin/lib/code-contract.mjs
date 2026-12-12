@@ -1,7 +1,5 @@
 // The code hook's closed sets. Constants only, with no imports, so an adapter
-// reads them without loading the policy. RAN_LOCALLY_REASONS is the server's
-// SHUNT_PASS_REASONS (tests/unit/test_code_observability.py).
-// lib/code-policy.mjs re-exports them.
+// reads them without loading the policy. lib/code-policy.mjs re-exports them.
 
 /** Every client a code call can come from. */
 export const CLIENT_IDS = Object.freeze([
@@ -23,7 +21,8 @@ export const DECISIONS = Object.freeze(["answered", "ran_locally", "no_full_answ
 // Why a judged call ran locally: a closed set, never a path or free text. It
 // is the `source` of the shunt_pass row the server keeps, so `GROUP BY source`
 // answers "what share of pass tokens is the modified-file rule?". The server
-// holds the same list (server/code/api/models_outcome.py SHUNT_PASS_REASONS).
+// holds the same list (server/code/api/models_outcome.py SHUNT_PASS_REASONS),
+// and tests/unit/test_code_observability.py checks that the two agree.
 export const RAN_LOCALLY_REASONS = Object.freeze([
   "modified", // tracked file differs from HEAD: the index cannot describe it
   "untracked", // file git does not know: never indexed, cannot be shunted

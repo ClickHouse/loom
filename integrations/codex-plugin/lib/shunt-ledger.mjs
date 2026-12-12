@@ -18,12 +18,14 @@ import path from "node:path";
 
 import { RAN_LOCALLY_REASONS } from "./code-contract.mjs";
 import { readSpan } from "./code-shunt.mjs";
-import { envSwitch, postFireAndForget, resolveServerUrl, resolveToken } from "./loom-client.mjs";
+import { envSwitch, postBoundedResult, resolveServerUrl, resolveToken } from "./loom-client.mjs";
 import { readPrivateFile, removeFile, sessionStatePath, tmpStatePath, writePrivateFile } from "./tmp-state.mjs";
 
 export const SHUNT_FLUSH_EVERY = 50;
 /** `source` of a hit row and of a pass line with no known pass reason. */
 export const SHUNT_CLIENT_SOURCE = "claude-code-shunt";
+/** `consumer` of every request the code hook sends. */
+export const SHUNT_CONSUMER = "claude-code-shunt";
 
 /** The tmp-state kind every pending batch of one reporting scope shares: the
  *  server, the token (hashed) and the repository's org/namespace, so a flush
@@ -242,9 +244,9 @@ async function flushPending(scope, pending) {
   if (!text) return;
   const agg = aggregateShuntLog(text);
   const opts = { timeoutMs: FLUSH_TIMEOUT_MS };
-  const fields = { org: scope.org || "", namespace: scope.namespace || "", consumer: SHUNT_CLIENT_SOURCE };
+  const fields = { org: scope.org || "", namespace: scope.namespace || "", consumer: SHUNT_CONSUMER };
   const bodies = [agg.hit, ...agg.passes].filter(Boolean);
-  await Promise.all(bodies.map((body) => postFireAndForget("code.outcome", { ...fields, ...body }, opts)));
+  await Promise.all(bodies.map((body) => postBoundedResult("code.outcome", { ...fields, ...body }, opts)));
 }
 
 /**

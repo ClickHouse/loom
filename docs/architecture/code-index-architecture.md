@@ -1248,10 +1248,12 @@ ancestry checks, and a namespace whose head moved meanwhile reads as unknown.
 ## The code hook
 
 The coding-agent plugins run one code hook, `hooks/loom-code-shunt.mjs`, before a read
-or a search. It refuses a call only with the index's answer: a whole-file read of a file
-over 800 lines with the file's declarations, and a one-file grep for a symbol with its
-definition. Every other code read or search runs (a one-file grep that asks for lines runs
-as a content grep); a GitHub issue search is answered apart (below).
+or a search. It refuses a call only with the index's answer: by default, a whole-file read
+of a file over 800 lines with the file's declarations, and a one-file grep for a symbol with
+its definition. With `LOOM_SHUNT_READ_CAP` set, a ranged read longer than the cap is refused
+with the declarations in its span, at most twice per file per session. Every other code read
+or search runs (a one-file grep that asks for lines runs as a content grep); a GitHub issue
+search is answered apart (below).
 
 The hook is one policy and a thin adapter per client:
 

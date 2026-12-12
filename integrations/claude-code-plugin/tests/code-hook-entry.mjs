@@ -1,5 +1,5 @@
-// Helpers for the adapter tests: the recorded payload fixtures of each
-// client, and the code hook's entry run as its client starts it, either from
+// Helpers for the adapter tests: payload fixtures in each client's documented
+// shape, and the code hook's entry run as its client starts it, either from
 // the plugin or from a temp copy with some of its modules replaced (a crash or
 // a stall injected).
 import fs from "node:fs";
