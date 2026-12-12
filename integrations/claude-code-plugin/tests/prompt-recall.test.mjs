@@ -620,6 +620,34 @@ test("the said part goes when no kept line was said by the assistant alone", () 
   ]);
 });
 
+// The out-of-date part, and the clause a server with sign-in adds where a line names its writer.
+const OUT_OF_DATE_PART =
+  "out of date: names as unfinished a PR or issue that has since merged or closed, so don't rely on it " +
+  "and, once per session, ask the user about all such memories together whether to update, delete or keep each";
+const OUT_OF_DATE_OTHERS = `${OUT_OF_DATE_PART} (a line with by= is a teammate's: tell the user, never change it)`;
+
+test("the out-of-date part stays only while a kept line carries the out-of-date label", () => {
+  const stale = `- [memory:app/auth by=human:ana] (out of date: PR #12 merged 2026-12-09) ${JSON.stringify("Auth waits on #12")}`;
+  const idea = `- [memory:app/idea by=human:ana] (undecided, said=assistant) ${JSON.stringify(IDEA)}`;
+  const pack = memories([
+    ["", legend(UNDECIDED_PART, SAID_WRITER, RULE_PART, OUT_OF_DATE_OTHERS)],
+    ["memory:app/auth", stale],
+    ["memory:app/idea", idea],
+  ]);
+  assert.deepEqual(recalled(renderRecall(pack, []).text), [
+    legend(UNDECIDED_PART, SAID_WRITER, RULE_PART, OUT_OF_DATE_OTHERS),
+    stale,
+    idea,
+  ]);
+  // The out-of-date line was shown before: its part goes, the undecided parts stay.
+  assert.deepEqual(recalled(renderRecall(pack, ["memory:app/auth"]).text), [
+    legend(UNDECIDED_PART, SAID_WRITER, RULE_PART),
+    idea,
+  ]);
+  // Only the out-of-date line is new: only its part is kept.
+  assert.deepEqual(recalled(renderRecall(pack, ["memory:app/idea"]).text), [legend(OUT_OF_DATE_OTHERS), stale]);
+});
+
 test("each part of the label legend is printed once per reply, in the first plane that keeps it", () => {
   const memory = `- [memory:app/test_run_before_commit date=2026-12-09] (undecided, said=assistant) ${JSON.stringify(RUN)}`;
   const decision =

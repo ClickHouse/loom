@@ -4217,13 +4217,22 @@ full stop covers it.
      `tests/unit/test_code_tombstone_file.py` the delete step; the mixed-version gate does
      not check this rule.
 
-215. **A report names versions** (migration `203_run_used_versions.sql`): nothing is
+215. **Coverage text languages** (no migration): N publishes the namespace's text rows per
+     extension as `cov.text_exts` in the shared `coverage` state row. N-1 accepts N's row
+     and ignores the key. N treats a row without `text_exts`, which N-1 publishes, as
+     stale and computes it again once per counts fingerprint, so while both builds serve
+     a namespace the row can be computed again after each N-1 publication. On the wire,
+     `tier` and `text_languages` are added output fields that N-1 clients drop.
+     `tests/unit/test_code_status_ops.py` checks the recompute, and the mixed-version gate
+     does not check this rule.
+
+216. **A report names versions** (migration `203_run_used_versions.sql`): nothing is
      gated. N-1 serves a `run.complete` that carries `used_versions`: it stores the keys,
      ignores the versions and names the field in `ignored_args`. Its argument check has
      no close field for the name, so the call is not refused as a misspelling of
      `memories_used`. The Python run scope's close is such a call.
 
-216. **A run row N-1 writes again stores no versions** (no further migration): the run
+217. **A run row N-1 writes again stores no versions** (no further migration): the run
      ledger is rewritten whole on a grade, a `run.begin` sent again and a close, and it
      is not among the tables whose unknown columns are carried, so N-1's write leaves
      `used_versions` at its default. `run.reliance` on N then reads the item `reported`
@@ -4268,8 +4277,8 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   know the field, which stores the keys and names the field in `ignored_args`, from the
   op and from the Python run scope; a run this build closes with the version it was
   served reads `reported_and_served`, and after a grade by such a base build reads
-  `reported` with an empty `reported_version` (`reported_versions_across`, rules 215 and
-  216; what the run reads is skipped where the base build has no receipt table);
+  `reported` with an empty `reported_version` (`reported_versions_across`, rules 216 and
+  217; what the run reads is skipped where the base build has no receipt table);
 - a promote by each build, and a demote by the base build, are in the history of shared
   copies: after each, this build states where that history starts and lists no gap of
   the shared copies with a count (`shared_history_across`, rule 158);
