@@ -649,6 +649,104 @@ async def test_every_call_of_the_stage_stays_in_the_runs_org_and_named_scopes(
     assert not server.state["runs"]
 
 
+# The first call of each op in the stage, and the two calls of the reader that name the
+# revoked collection after the wait: its second search and its sixth read.
+AFTER_THE_PROBE = [
+    (REVOKED, op, 1) for op in (LIST, GET, BEGIN, RUN_GET, SEARCH, COMPLETE, RELIANCE)
+] + [(REVOKED, SEARCH, 2), (REVOKED, GET, 6)]
+
+
+@pytest.mark.parametrize(
+    "at", AFTER_THE_PROBE, ids=[" ".join(map(str, at[1:])) for at in AFTER_THE_PROBE]
+)
+async def test_an_op_of_the_stage_missing_after_a_passing_probe_ends_unavailable_at_the_stage(
+    kf: ModuleType, server: TwoSourceLoom, tmp_path: Path, at: tuple[str, str, int]
+) -> None:
+    path = tmp_path / "result.json"
+    server.script[at] = not_routed()
+    code, result = await run_stage(kf, path)
+    entry = stage(result, REVOKED)
+    # A read of the revoked collection that the build does not route is no refusal of
+    # the reader: it is not counted in the wait and not compared with the curator's.
+    assert code == 4 and (result["status"], entry["status"]) == ("unavailable", "unavailable")
+    assert entry["detail"].startswith(f"{at[1]} as ") and entry["detail"].endswith("404")
+    assert "http" not in entry
+    # The file lists every collection the run created, for `cleanup`.
+    assert set(server.state["collections"]) <= set(result["run"]["collections"])
+    assert await clean(kf, server, path) == 0
+    assert not server.state["collections"] and not server.state["documents"]
+
+
+async def test_the_stage_passes_when_the_first_read_after_each_write_lags(
+    kf: ModuleType, server: TwoSourceLoom, tmp_path: Path
+) -> None:
+    def revoke_lags(loom: TwoSourceLoom) -> None:
+        # The reader's list still shows the revoked collection once, and the first
+        # reliance read that is admitted lists no receipt yet.
+        loom.lag(REPORTER, LIST, 1)
+        loom.receipts_late = 1
+
+    def run_lags(loom: TwoSourceLoom) -> None:
+        # A reader's first read of a run it opened or closed holds the run as it was.
+        loom.lag(loom.calls[-1]["subject"], RUN_GET, 1)
+
+    server.script[(REVOKED, REVOKE, 1)] = revoke_lags
+    for number in (1, 2):
+        server.script[(REVOKED, BEGIN, number)] = run_lags
+        server.script[(REVOKED, COMPLETE, number)] = run_lags
+    # Each reader's labelled search and the reviewer's first reliance read reach a
+    # process that does not hold the caller's grants yet. The curator's labelled search
+    # is the fourth: the reader's was sent twice before its search that is refused.
+    for number in (1, 4):
+        server.script[(REVOKED, SEARCH, number)] = coded(403, "AUTH_INSUFFICIENT")
+    server.script[(REVOKED, RELIANCE, 1)] = coded(403, "AUTH_INSUFFICIENT")
+    code, result = await run_stage(kf, tmp_path / "result.json")
+    assert code == 0 and stage(result, REVOKED)["status"] == "passed"
+    assert all(reads == 0 for _, reads in server.lagging.values())
+    # One more call for each lag: two reads of each run after each of its writes, each
+    # reader's search sent twice beside its refused one, the reader's list read twice,
+    # and the refused and the empty reliance reads beside the two that list.
+    assert len(staged(server, RUN_GET)) == 8 and len(staged(server, SEARCH)) == 6
+    assert len([call for call in staged(server, LIST) if call["subject"] == REPORTER]) == 2
+    assert len(staged(server, RELIANCE)) == 4
+    # No write is sent a second time for a read that lagged.
+    assert (len(staged(server, BEGIN)), len(staged(server, COMPLETE))) == (2, 2)
+    assert len(staged(server, REVOKE)) == 1
+
+
+@pytest.mark.parametrize("number", [1, 2], ids=RUNS)
+async def test_a_run_begin_of_the_stage_that_got_no_usable_answer_fails_it_and_is_never_resent(
+    kf: ModuleType, server: TwoSourceLoom, tmp_path: Path, number: int
+) -> None:
+    path = tmp_path / "result.json"
+    server.script[(REVOKED, BEGIN, number)] = lost
+    code, result = await run_stage(kf, path)
+    entry = stage(result, REVOKED)
+    assert code == 1 and entry["status"] == "failed"
+    assert entry["detail"].startswith(f"run.begin as {('reporter', 'curator')[number - 1]}")
+    # No run id was read: no second `run.begin` of that reader, and no run recorded for it.
+    assert len(staged(server, BEGIN)) == number and RUNS[number - 1] not in result["runs"]
+    assert await clean(kf, server, path) == 0 and not server.state["runs"]
+
+
+@pytest.mark.parametrize("number", [1, 2], ids=RUNS)
+@pytest.mark.parametrize("closed", [True, False], ids=["the run closed", "the run did not close"])
+async def test_a_run_complete_of_the_stage_that_got_no_usable_answer_is_settled_by_run_get(
+    kf: ModuleType, server: TwoSourceLoom, tmp_path: Path, number: int, closed: bool
+) -> None:
+    # After the server acted, or before it did: no answer arrives either way.
+    error = httpx.ReadError("the connection closed before the response")
+    server.script[(REVOKED, COMPLETE, number)] = lost if closed else error
+    code, result = await run_stage(kf, tmp_path / "result.json")
+    name = f"{RUNS[number - 1]}_run_completed_with_the_report"
+    settled = next(check for check in result["checks"] if check["name"] == name)
+    # Each reader's `run.complete` is sent once, whatever became of its answer.
+    assert len(staged(server, COMPLETE)) == 2 and settled["passed"] is closed
+    assert settled["detail"].startswith("run.complete got no usable answer")
+    assert (code, stage(result, REVOKED)["status"]) == ((0, "passed") if closed else (1, "failed"))
+    assert failed(result) == (set() if closed else {name})
+
+
 async def test_no_token_reaches_the_result_or_a_stream_with_the_stage(
     kf: ModuleType, server: TwoSourceLoom, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

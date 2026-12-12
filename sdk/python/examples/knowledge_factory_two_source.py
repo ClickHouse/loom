@@ -668,6 +668,20 @@ async def refusals_in_a_row(until: Any, read: Any) -> tuple[Any, int, bool]:
     return got
 
 
+async def outcome(run: Any, role: str, op: str, /, **fields: Any) -> Any:
+    """How a call of `role` that names the revoked collection ended, as the stage counts
+    and compares it. A refusal the run reads as an op this build does not route is not
+    a refusal of the caller: it ends the stage `unavailable`."""
+    answer = await run.send(role, op, **fields)
+    if answer.refused:
+        try:
+            run.accepted(answer, f"{op} as {role}")
+        except run.Stop as stop:
+            if stop.status == "unavailable":
+                raise
+    return answer
+
+
 async def revoke(run: Any, source: dict[str, Any]) -> None:
     """The reviewer revokes the reader's grant on the collection of `source`, once, and
     the stage waits until the reader's read of its document was refused five times in
@@ -689,7 +703,8 @@ async def revoke(run: Any, source: dict[str, Any]) -> None:
     if not run.check("reader_grant_revoked", gone, lost, answer.request_id):
         raise run.Stop("failed", "grants.revoke: the reader's grant was not revoked")
     last, waited, enforced = await refusals_in_a_row(
-        run.until, lambda: run.send(READER, "knowledge.get", namespace=namespace, source_uri=uri)
+        run.until,
+        lambda: outcome(run, READER, "knowledge.get", namespace=namespace, source_uri=uri),
     )
     run.entry()["wait_ms"] = waited
     name = "reader_read_refused_five_times_in_a_row"
@@ -757,8 +772,8 @@ async def reply_after(
     await complete(run, run_id, session, report, f"{name}_", role)
     asked = {"namespace": names[0], "namespaces": [namespace], "query": question["text"]}
     answers = [
-        await run.send(role, "knowledge.search", **asked, **SEARCH),
-        await run.send(role, "knowledge.get", namespace=namespace, source_uri=uri),
+        await outcome(run, role, "knowledge.search", **asked, **SEARCH),
+        await outcome(run, role, "knowledge.get", namespace=namespace, source_uri=uri),
     ]
     return replied(run, run_id, names, hits, parts, answers)
 
