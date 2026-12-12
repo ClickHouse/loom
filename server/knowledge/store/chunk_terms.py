@@ -7,6 +7,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 
+from server.core.ch import class_timeout_s, statement_timeout
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.chunk_terms import TERM_ROWS, version_id_sql
 
@@ -56,10 +57,15 @@ async def delete_versions(
         "SETTINGS lightweight_deletes_sync = 2",
         params=params,
     )
-    left = await ch.query_one(
-        f"SELECT count() AS term_rows FROM loom.chunk_terms WHERE {_TERM_ROWS_OF_VERSIONS}",
-        params=params,
-    )
+    # The sort key orders a namespace's rows by term, so the count reads every term range
+    # of the namespace: it takes the DDL class's deadline, as the delete it reads back
+    # does, where the read deadline would stop the caller on a large namespace. With
+    # `ch_timeout_ddl_s` 0 the scope sets nothing and the read deadline stands.
+    with statement_timeout(class_timeout_s("ddl")):
+        left = await ch.query_one(
+            f"SELECT count() AS term_rows FROM loom.chunk_terms WHERE {_TERM_ROWS_OF_VERSIONS}",
+            params=params,
+        )
     if left and int(left["term_rows"]):
         log.warning(
             "knowledge: %d term rows of loom.chunk_terms are stored after their delete; "

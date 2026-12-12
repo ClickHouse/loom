@@ -1858,12 +1858,18 @@ instance transfer's stored bundle and older versions.
   its census find a chunk's words by. Every delete therefore reads its term rows back:
   after the delete of term rows it counts the term rows of the same predicate, and it
   deletes the chunk rows only when the count is zero. The count reads the namespace's
-  term ranges once, as the delete does. The second delete names every row of the
-  predicate, not the chunk rows alone. A mutation reaches the parts stored when it is
+  term ranges once, as the delete does, so it runs under the delete's deadline,
+  `LOOM_CH_TIMEOUT_DDL_S`, and under the read deadline when that is 0. The second
+  delete names every row of the predicate, not the chunk rows alone. A mutation
+  reaches the parts stored when it is
   created, so a chunk written after the first delete has its term rows in a part that
   delete never reaches: written before the count, the count finds them and the chunk
   rows stay; written after it, the second delete removes them with their chunk row;
   written after the second delete, both kinds stay and the census counts the chunk row.
+  One case leaves term rows with no chunk row: a second delete removed after it reached
+  the part that holds the chunk row of a chunk written after the count, and before a
+  part that holds term rows of that chunk. An erasure of their namespace deletes those
+  term rows, and an erasure of their writer does not find them.
   The second delete reads the namespace's term ranges as the first does. A delete of
   term rows that did not apply leaves
   the chunk rows in place: the wait on `system.mutations` returns for a mutation that

@@ -16,7 +16,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core import object_store
 from server.core.background import gather_or_cancel
-from server.core.ch import sequential_reads
+from server.core.ch import class_timeout_s, sequential_reads, statement_timeout
 from server.core.ch_errors import error_code
 from server.core.ch_params import chunks, chunks_multi, fits, rendered_width
 from server.core.datetimes import naive_utc_now
@@ -550,9 +550,14 @@ async def _term_rows_left(where: str, params: dict[str, Any], *, ch: _CHClient) 
     and until then the census counts them. The delete that follows names both kinds of
     row: a chunk written after this count has its term rows in no earlier delete, and a
     delete of chunk rows alone would leave them."""
-    row = await ch.query_one(
-        f"SELECT count() AS term_rows FROM loom.chunk_terms WHERE {where}", params=params
-    )
+    # The sort key orders a namespace's rows by term, so the count reads every term range
+    # of the namespace: it takes the DDL class's deadline, as the delete it reads back
+    # does, where the read deadline would fail the step on a large namespace. With
+    # `ch_timeout_ddl_s` 0 the scope sets nothing and the read deadline stands.
+    with statement_timeout(class_timeout_s("ddl")):
+        row = await ch.query_one(
+            f"SELECT count() AS term_rows FROM loom.chunk_terms WHERE {where}", params=params
+        )
     left = int((row or {}).get("term_rows") or 0)
     if left:
         log.warning(

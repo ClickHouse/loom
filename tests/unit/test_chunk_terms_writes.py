@@ -14,13 +14,15 @@ from typing import Any
 
 import pytest
 
+from server.core.ch import class_timeout_s
 from server.core.ch_writes import mirrored_insert_settings
 from server.erasure.app.saga_steps import NAMESPACE_STEPS, USER_STEPS
 from server.erasure.store import census, mutations, steps_memory
 from server.erasure.store.mutations import LIGHTWEIGHT_PURGE_TABLES, purge_scope
 from server.knowledge.store import chunks as chunks_repo
+from server.settings import settings
 from tests.unit import clickhouse_local
-from tests.unit.erasure_saga_stub import saga_runner
+from tests.unit.erasure_saga_stub import _TraceCH, saga_runner
 from tests.unit.test_chunk_terms_view import _chunk, _chunks_table, _statements
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -303,6 +305,44 @@ async def test_the_erase_step_deletes_term_rows_then_chunk_rows(
     assert deletes[1] == deletes[0].replace(" AND term != ''", "")
     assert all(sql.startswith("DELETE FROM loom.chunk_terms WHERE") for sql in deletes)
     assert all("org = {org:String}" in sql and "SELECT" not in sql for sql in deletes)
+
+
+class _CountDeadlines(_TraceCH):
+    """The saga's stub, keeping the deadline each count of term rows left was sent under."""
+
+    def __init__(self) -> None:
+        super().__init__({})
+        self.deadlines: list[float] = []
+
+    async def query_one(self, sql: str, params: Any = None, **kw: Any) -> Any:
+        if "count() AS term_rows" in sql:
+            self.deadlines.append(class_timeout_s("read"))
+        return await super().query_one(sql, params, **kw)
+
+
+async def test_the_count_of_term_rows_left_runs_under_its_delete_s_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a path counts the term rows its delete left under the read deadline.
+    The sort key orders a namespace's rows by term, so the count reads every term range
+    of the namespace, as the delete before it does. Cut at the read deadline it raises:
+    a user's erasure stops at the same count on every run, and a write's delete of its
+    own versions stops before its caller's next step. The user step, the namespace step
+    and `delete_versions` each send theirs under the DDL class's deadline."""
+
+    async def deadlines() -> list[float]:
+        ch = _CountDeadlines()
+        assert await steps_memory.delete_chunk_terms_by_user("o", "alice", ch=ch) == 1  # type: ignore[arg-type]
+        await steps_memory.delete_chunk_terms_by_namespace("o", "n", ch=ch)  # type: ignore[arg-type]
+        await chunks_repo.delete_versions("o", "n", [("guide/setup", 41)], ch=ch)  # type: ignore[arg-type]
+        return ch.deadlines
+
+    monkeypatch.setattr(settings, "ch_timeout_read_s", 30.0)
+    monkeypatch.setattr(settings, "ch_timeout_ddl_s", 300.0)
+    assert await deadlines() == [300.0, 300.0, 300.0]
+    # With the DDL deadline off the scope sets nothing, and the read deadline stands.
+    monkeypatch.setattr(settings, "ch_timeout_ddl_s", 0.0)
+    assert await deadlines() == [30.0, 30.0, 30.0]
 
 
 def _only_postings(monkeypatch: pytest.MonkeyPatch) -> None:
