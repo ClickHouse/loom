@@ -272,6 +272,46 @@ async def test_a_strict_judge_raises_a_failed_write(
 
 
 @pytest.mark.asyncio
+async def test_a_strict_retry_retires_the_vectors_a_summarys_tombstone_left(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A strict call whose summary tombstone landed and whose retire of the summary's
+    vectors raised leaves it out of the live read: the next strict call retires them."""
+    from server.core.ch import sequential_reads_active
+
+    summary = _head("m1", "s:x", ["k1"])
+    ch = _CH()
+    ch.all_answers.extend([_scan(summary), []])  # no source of the summary is live
+    out = _wire(monkeypatch, summary)
+
+    async def _refused(items, *, ch, bare=False):
+        raise RuntimeError("ClickHouse refused the retire")
+
+    monkeypatch.setattr(lifecycle, "retire_vectors_for_keys", _refused)
+    with pytest.raises(RuntimeError, match="refused the retire"):
+        await memory_repo.downgrade_consolidated_dependents("o", "ns", "k1", ch=ch, strict=True)
+    (tomb,) = out.rows
+    assert tomb["tombstoned_at"] is not None
+
+    retired: list[tuple[Any, int]] = []
+
+    async def _retire(items, *, ch, bare=False):
+        assert bare and sequential_reads_active(), "retired with no text, read strongly"
+        retired.extend(items)
+        return len(items)
+
+    monkeypatch.setattr(lifecycle, "retire_vectors_for_keys", _retire)
+    cols = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
+    head = {c: getattr(summary, c) for c in cols} | {"version": tomb["version"]}
+    ch.all_answers.extend([[], [head]])  # the live read finds none; the tombstoned head
+    got = await memory_repo.downgrade_consolidated_dependents("o", "ns", "k1", ch=ch, strict=True)
+    assert got == (0, 0) and retired == [(identity_key(summary), tomb["version"])]
+    sql, params = ch.calls[-1]
+    assert "tombstoned_at IS NOT NULL AND redacted_at IS NULL" in sql
+    assert params["srctag"] == "src:k1" and "select_sequential_consistency = 1" in sql
+
+
+@pytest.mark.asyncio
 async def test_a_failed_vector_copy_still_counts_the_rows_committed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

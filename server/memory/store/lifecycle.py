@@ -779,7 +779,9 @@ async def downgrade_consolidated_dependents(
     from other sources is left. Under Postgres a batch whose head moved since its read (a
     delete of another of its sources, judging it at once) is read and judged again.
     Returns (tombstoned, downgraded), the rows written. Best effort, a failed write logged,
-    unless `strict` (`loom restore-carry`, whose next run finishes the delete): it raises."""
+    unless `strict` (`loom restore-carry`, under the ClickHouse authority, whose next run
+    finishes the delete): it raises, and it retires what an earlier strict call left
+    (`retire_tombstoned_dependents`)."""
     ch = ch or _default_client()
     written: set[IdentityKey] = set()
     tombstoned = downgraded = 0
@@ -793,7 +795,35 @@ async def downgrade_consolidated_dependents(
             break
     else:
         _log.warning("summaries of %s kept changing; some are left as they were", source_key)
+    if strict:
+        await retire_tombstoned_dependents(org, namespace, source_key, ch=ch)
     return tombstoned, downgraded
+
+
+async def retire_tombstoned_dependents(
+    org: str, namespace: str, source_key: str, *, ch: _CHClient
+) -> None:
+    """Retire the vectors of each tombstoned summary built from `source_key`, below its
+    tombstone's version: a strict call that raised once a summary's tombstone landed left
+    them, and `consolidated_dependents_of` reads live summaries only. A summary whose
+    vectors are retired already gets no write; a redacted one's are its purge's
+    (`_write_dependents`). Read on ClickHouse, the authority `loom restore-carry` runs
+    under."""
+    rows = await ch.query_all(
+        f"""
+        SELECT org, namespace, agent, user_id, session_id, memory_key, version
+        FROM loom.memory FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND has(tags, 'consolidated') AND has(tags, {{srctag:String}})
+          AND tombstoned_at IS NOT NULL AND redacted_at IS NULL
+        {_SEQUENTIAL}
+        """,
+        params={"org": org, "ns": namespace, "srctag": f"src:{source_key}"},
+    )
+    if rows:
+        with sequential_reads():
+            retired = [(identity_key(r), int(r["version"])) for r in rows]
+            await retire_vectors_for_keys(retired, ch=ch, bare=True)
 
 
 async def _judge_dependents(

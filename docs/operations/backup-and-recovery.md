@@ -648,9 +648,8 @@ of `memory.redact`, `blacklist.add`, `erasure.request` or `grants.revoke` for ea
 those. A later apply of the file trusts a tombstone by its row written since. A failed
 write of the rows derived from a deleted value (its vectors, chunks, run ledger,
 decision record or summaries), which `memory.delete` logs and passes, fails the entry,
-and the next run finishes it; the vectors of a summary the delete tombstoned are left,
-once its row landed, to the orphan-vector worker of the started deployment. While an
-entry of a sweep fails, each run finishes the sweep's other tombstones again, and lists
+and the next run finishes it, the vectors of a summary the delete tombstoned included.
+While an entry of a sweep fails, each run finishes the sweep's other tombstones again, and lists
 each as issued. Its deletes and redactions announce no webhook event: receivers heard of
 each when the store made it. A completed erasure run again announces `memory.erased`
 under its first event id, which a receiver drops as a repeat. A version an earlier
