@@ -174,14 +174,7 @@ def test_node_ids_order_graph_nodes_by_path_line_label_then_key() -> None:
         MNode("a1", "same", path="a.py", line=2),
     ]
     ids, _ = node_ids(nodes)
-    assert [k for k, _ in sorted(ids.items(), key=lambda kv: int(kv[1][1:]))] == [
-        "a1",
-        "a2",
-        "b",
-        "c",
-        "d",
-        "e",
-    ]
+    assert ids == {"a1": "n1", "a2": "n2", "b": "n3", "c": "n4", "d": "n5", "e": "n6"}
 
 
 def test_the_more_node_takes_the_id_after_the_last_graph_node() -> None:

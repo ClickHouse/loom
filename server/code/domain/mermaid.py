@@ -103,8 +103,8 @@ _ENTITIES: Mapping[str, str] = MappingProxyType(
 # no label can match.
 _MANGLED = re.compile(r"(?:style|classDef).*:\S*#.*;")
 _WITH_COLON: Mapping[str, str] = MappingProxyType({**_ENTITIES, ":": "#58;"})
-_PLAIN = (_ENTITIES, str.maketrans(dict(_ENTITIES)))
-_COLON = (_WITH_COLON, str.maketrans(dict(_WITH_COLON)))
+_PLAIN_TABLE = str.maketrans(dict(_ENTITIES))
+_COLON_TABLE = str.maketrans(dict(_WITH_COLON))
 _CONTROLS = str.maketrans(dict.fromkeys([*range(0x20), 0x7F], " "))
 _ENTITY = re.compile("|".join(map(re.escape, _WITH_COLON.values())))
 _DECODED = {entity: char for char, entity in _WITH_COLON.items()}
@@ -126,13 +126,13 @@ def escape_label(
     clean = text.translate(_CONTROLS).strip()
     if not clean:
         return "?"
-    entities, table = _COLON if "style" in clean or "classDef" in clean else _PLAIN
+    table = _COLON_TABLE if "style" in clean or "classDef" in clean else _PLAIN_TABLE
     escaped = clean.translate(table)
     if len(clean) <= limit and utf16_len(escaped) <= escaped_limit:
         return escaped
     room, kept = escaped_limit - 1, 0  # "…" takes one unit
     for char in clean[: limit - 1]:
-        room -= utf16_len(entities.get(char, char))
+        room -= utf16_len(char.translate(table))
         if room < 0:
             break
         kept += 1

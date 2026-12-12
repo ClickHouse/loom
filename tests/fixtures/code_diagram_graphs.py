@@ -3,8 +3,8 @@
 `tests/unit/test_code_mermaid.py` renders each entry of `GRAPHS` and compares it with
 `tests/fixtures/code_diagram/<name>.mmd` byte for byte; the dashboard's vitest parses every
 golden with Mermaid itself. The graphs have the shapes the diagram kinds draw: directories
-for `module`, symbols with `path:line` for `calls`, plus adversarial labels and the largest
-graph the caps allow.
+for `module`, symbols with `path:line` for `calls`, plus adversarial text as every node
+label, subgraph title and edge label, and the largest graph the caps allow.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from server.code.domain.mermaid import (
     render_flowchart,
 )
 
-# Text a label must survive: Mermaid keywords and edge syntax, quotes, entities, markup,
+# Text a label must survive: Mermaid keywords, edge and class syntax, quotes, entities, markup,
 # directives, the characters the builder escapes, control characters, CJK and emoji.
 ADVERSARIAL_LABELS = (
     "end",
@@ -43,6 +43,7 @@ ADVERSARIAL_LABELS = (
     "style n1 fill:#f00",
     "style::Builder<T>",
     "x --> y",
+    "a:::b",
     "[brackets] (parens) {braces}",
     "50% off",
 )
@@ -218,6 +219,8 @@ GRAPHS: dict[str, FixtureGraph] = {
         ),
         comment="code.diagram calls at 1a2b3c4",
     ),
+    # Each label names a node, the subgraph that holds it and the edge leaving it; the
+    # `%%{init}` subgraph nests in the `"quoted"` one.
     "labels_adversarial": FixtureGraph(
         tuple(
             MNode(
@@ -225,19 +228,18 @@ GRAPHS: dict[str, FixtureGraph] = {
                 label=label,
                 path=f"adversarial/{i:02d}.py",
                 line=i + 1,
-                group=f"sg{i % 3}" if i % 4 else "",
+                group=f"sg{i:02d}",
                 cls="touched" if i == 0 else "",
             )
             for i, label in enumerate(ADVERSARIAL_LABELS)
         ),
         tuple(
-            MEdge(f"k{i:02d}", f"k{i + 1:02d}", label if len(label) <= 12 else "")
+            MEdge(f"k{i:02d}", f"k{i + 1:02d}", label)
             for i, label in enumerate(ADVERSARIAL_LABELS[:-1])
         ),
-        (
-            MSubgraph("sg0", ADVERSARIAL_LABELS[0]),
-            MSubgraph("sg1", ADVERSARIAL_LABELS[2]),
-            MSubgraph("sg2", ADVERSARIAL_LABELS[6], parent="sg1"),
+        tuple(
+            MSubgraph(f"sg{i:02d}", label, parent="sg02" if i == 6 else "")
+            for i, label in enumerate(ADVERSARIAL_LABELS)
         ),
         comment="code.diagram calls at 1a2b3c4",
     ),
