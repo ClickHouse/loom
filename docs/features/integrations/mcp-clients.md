@@ -245,10 +245,12 @@ output_token_limit = 25000
 output_token_limit = 25000
 ```
 
-A table already in the file stays as it is; when the file cannot be parsed, the command
-prints the tables to add by hand. The command also prints the equivalent TOML block with
-these tables, writes `url` and `token` to `~/.loom/config.json` for the plugin's hooks, and
-prints the plugin install commands.
+A table already in the file stays as it is. When the file cannot be parsed, and after a
+`codex mcp add` line it prints instead of running, the command prints the tables to add by
+hand; `--dry-run` lists them. The command also prints the equivalent TOML block with these
+tables, writes `url` and `token` to `~/.loom/config.json` for the plugin's hooks, and prints
+the plugin install commands. The dashboard's token dialog shows the same tables under its
+`codex mcp add` line.
 With the plugin installed, read [codex.md](codex.md#the-server) first: an entry under the
 same name replaces the plugin's. Without the plugin, add the
 [agent instructions](agent-instructions.md) block to `AGENTS.md`; the memory, code and

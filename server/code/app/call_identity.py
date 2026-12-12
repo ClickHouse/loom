@@ -37,10 +37,10 @@ def code_call_identity(*, body_client: str = "", body_session: str = "") -> Call
 
 
 def _client(body_client: str) -> str:
-    if body_client in CLIENT_IDS:
-        return body_client
-    if (declared := invocation.declared("client")) in CLIENT_IDS:
-        return declared
+    # Any letter case, as `request_repo.parse_request_client` reads the same header.
+    for named in (body_client, invocation.declared("client")):
+        if (client := named.lower()) in CLIENT_IDS:
+            return client
     if invocation.declared("origin") == "hook":
         return "unknown"  # a hook too old to name its client
     if invocation.declared("transport") == "mcp":

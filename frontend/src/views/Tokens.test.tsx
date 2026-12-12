@@ -7,6 +7,7 @@ import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { invalidateShared } from "../lib/sharedReads";
 import { Setup } from "./Setup";
 import { QuickConnect } from "./Tokens";
+import { codexToolTables } from "../lib/clients";
 
 // One token form: what it reads (everything you belong to, or only the ticked
 // namespaces), where it saves, a name and an expiry; one result dialog for every tool.
@@ -618,6 +619,21 @@ describe("the token form", () => {
     expect(screen.getByTestId("claude-code-recommended")).toBeInTheDocument();
     expect(screen.getByTestId("claude-code-recommended")).toHaveTextContent(
       "server_url=http://loom.test/mcp?toolset=coding&schema_profile=plugin",
+    );
+  });
+
+  it("the Codex setup follows codex mcp add with the output limit tables to append", async () => {
+    vi.mocked(createToken).mockResolvedValueOnce(created());
+    render(<Setup />);
+    await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
+    await create();
+    await pickOption(/^Connect/, /^Codex$/);
+    const command = await screen.findByText(/^codex mcp add loom /, undefined, WAIT);
+    const tables = screen.getByText(/^\[mcp_servers\.loom\.tools\.loom_code_read\]/);
+    expect(tables.textContent).toBe(codexToolTables().trimStart());
+    expect(command.compareDocumentPosition(tables) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText(/^Then append these tables to/)).toHaveTextContent(
+      "Then append these tables to ~/.codex/config.toml: codex mcp add sets no output limit",
     );
   });
 

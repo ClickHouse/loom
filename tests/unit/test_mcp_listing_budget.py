@@ -559,9 +559,9 @@ def test_roster_sizes_derive_from_the_registry():
 
 # The most the coding and compact listings may reach: the working ceilings below
 # rise toward these as tools land, never past them. They sit 600 and 200 tokens over
-# the working ceilings of the listings whose `loom_op` and `loom_code_read` carry the
-# reply size hint.
-CODING_CEILING_END = 10_424
+# the ceilings of 9,800 and 3,700 the listings had before the reply size hint, whose
+# 24 coding tokens count inside the 600.
+CODING_CEILING_END = 10_400
 COMPACT_CEILING_END = 3_900
 CODING_CEILING = 9_824
 COMPACT_CEILING = 3_700

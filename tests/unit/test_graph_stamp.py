@@ -8,7 +8,6 @@ from typing import Any
 
 import pytest
 
-from server.code.app.index import reconcile
 from server.code.domain.index import state
 from server.code.domain.index.compiler_tiers import WATERMARK_KEYS
 from server.code.domain.index.graph_stamp import STAMP_KEYS, graph_stamp
@@ -33,8 +32,8 @@ def test_the_stamp_keys_are_the_head_the_tier_watermarks_and_the_name_table():
     assert len(set(STAMP_KEYS)) == len(STAMP_KEYS)
 
 
-def test_the_name_table_key_has_one_source():
-    assert reconcile.NAME_TABLE_KEY is state.NAME_TABLE_KEY
+def test_the_name_table_state_key_is_name_table():
+    # the key existing `code_index_state` rows carry
     assert state.NAME_TABLE_KEY == "name_table"
 
 
