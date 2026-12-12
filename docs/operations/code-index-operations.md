@@ -1654,8 +1654,8 @@ against the build. A row older than the stamp holds a change the build contains:
 tier writes a file's row only after it fetched the commit that changed the file. A later
 pass that finds the branch head in the entry's mirror unchanged moves the stamp to its
 own start, and those files read current again; one that cannot read the mirror moves no
-stamp. The Python and C++ workers, and `code_scip_apply` for an uploaded batch, still
-stamp the watermark when they write it, so on those tiers a file the fast tier writes
+stamp. The Python and C++ workers, and `code_scip_apply` for an uploaded batch, stamp
+the watermark when they write it, so on those tiers a file the fast tier writes
 while a build runs can read current against that build.
 
 A Go producer that uploads (`run_go_monorepo_delta.sh` in upload mode, under `entry-lock
