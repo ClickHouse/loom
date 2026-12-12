@@ -104,6 +104,14 @@ def _store(*, patterns: bool = True) -> RecordingCH:
         ],
     )
     ch.on("content_sha256 IN ('', '0')", [])
+    redacted = {
+        "namespace": "n",
+        "memory_id": "m-0",
+        "version": 2,
+        "redaction_reason": "leak|human:erin",
+        "redacted_at": "2000-01-01T00:00:00Z",
+    }
+    ch.on("redacted_at IS NOT NULL", [redacted])
     ch.on(
         "FROM loom.memory_versions",
         [
@@ -165,16 +173,18 @@ def test_the_export_writes_every_kind_owner_only_without_a_value(
     exported = datetime.fromisoformat(header["exported_at"])
     assert exported - datetime.fromisoformat(header["erasures_from"]) == timedelta(days=89)
     *entries, end = entries
-    assert end == {"kind": "end", "entries": 5}
+    assert end == {"kind": "end", "entries": 6}
     assert [e["kind"] for e in entries] == [
         "refusal",
         "memory_delete",
+        "redaction",
         "blacklist",
         "erasure",
         "grant_revoke",
     ]
     assert all(e["at"] == "2000-01-01T00:00:00+00:00" for e in entries)
-    refusal, delete, pattern, erasure, revoke = entries
+    refusal, delete, redaction, pattern, erasure, revoke = entries
+    assert redaction["memory_id"] == "m-0" and redaction["redaction_reason"] == "leak|human:erin"
     assert refusal["org"] == "o" and refusal["actor"] == "human:alice"
     assert refusal["fingerprints"] == [["literal", 5, "b" * 64], ["value", 0, "a" * 64]]
     assert delete["memory_key"] == "k1" and delete["version"] == 7
@@ -196,7 +206,7 @@ def test_the_export_writes_every_kind_owner_only_without_a_value(
     captured = capsys.readouterr()
     assert "erasure e-2 (o namespace) was abandoned and is not recorded" in captured.err
     assert captured.out.strip().endswith(
-        "erasure 1, memory_delete 1, refusal 1, blacklist 1, grant_revoke 1"
+        "erasure 1, memory_delete 1, redaction 1, refusal 1, blacklist 1, grant_revoke 1"
     )
 
 
@@ -334,6 +344,18 @@ def _erasure(at: datetime, erasure_id: str = "00000000-0000-0000-0000-0000000000
     }
 
 
+def _redaction(at: datetime) -> dict[str, Any]:
+    return {
+        "kind": "redaction",
+        "at": _iso(at),
+        "org": "o",
+        "namespace": "n",
+        "memory_id": "00000000-0000-0000-0000-0000000000a1",
+        "version": 4,
+        "redaction_reason": "leak|human:erin",
+    }
+
+
 def _revoke(at: datetime) -> dict[str, Any]:
     return {
         "kind": "grant_revoke",
@@ -356,7 +378,7 @@ class _Copy:
         from server.erasure.store import ledger
         from server.identity.app import grants
         from server.knowledge.store import connected_accounts
-        from server.memory.app import blacklist, handlers
+        from server.memory.app import blacklist, handlers, restore_reconcile
         from server.memory.app.provenance import writer_actor
         from server.memory.store import refusals
         from server.observability import audit
@@ -411,6 +433,7 @@ class _Copy:
         monkeypatch.setattr(refusals, "insert_clickhouse", issuer("refusals", at=1))
         monkeypatch.setattr(blacklist, "add", issuer("blacklist.add", blacklist_add))
         monkeypatch.setattr(saga, "run_saga", issuer("erasure", erased))
+        monkeypatch.setattr(restore_reconcile, "replay_redaction", issuer("redaction", "redacted"))
         monkeypatch.setattr(grants, "revoke_grant", issuer("grants.revoke", lambda i: _revoked()))
         monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
         monkeypatch.setattr(ledger, "still_open", still_open)
@@ -430,6 +453,7 @@ def _copy(ch: RecordingCH | None = None) -> RecordingCH:
     ch = _authority(ch or RecordingCH())
     ch.on("FROM loom.blacklist WHERE pattern_id", [])
     ch.on("FROM loom.erasure_requests WHERE id", [])
+    ch.on("AND memory_id = {memory_id:UUID}", [{"redacted_at": None}])
     granted = {"granted_at": (BEFORE - timedelta(days=1)).replace(tzinfo=None), "revoked_at": None}
     ch.on("FROM loom.namespace_grants FINAL", [granted])
     return ch
@@ -459,6 +483,7 @@ def test_entries_before_the_point_are_counted_and_later_ones_issued(
         _delete(BEFORE, "k0"),
         _refusal(AFTER),
         _delete(AFTER, "k1"),
+        _redaction(AFTER),
         _pattern(AFTER),
         _erasure(AFTER),
         _revoke(AFTER),
@@ -469,22 +494,24 @@ def test_entries_before_the_point_are_counted_and_later_ones_issued(
     assert copy.names() == [
         "erasure",
         "memory.delete",
+        "redaction",
         "refusals",
         "blacklist.add",
         "grants.revoke",
     ]
     out = capsys.readouterr().out
     assert "  skipped: before " in out and out.rstrip().endswith(": 2")
-    assert out.count(": issued") == 5
+    assert out.count(": issued") == 6
     assert "m-k0" not in out
     # The refusal rows keep the removal's own actor, class and time.
-    rows = copy.issued[2][1]
+    rows = copy.issued[3][1]
     assert {r["actor"] for r in rows} == {"human:alice"}
     assert {r["created_at"] for r in rows} == {AFTER.replace(tzinfo=None)}
     # An issued op leaves the audit row its transport would, marked as carried.
     assert [op for op, _ in copy.audits] == [
         "erasure.request",
         "memory.delete",
+        "memory.redact",
         "blacklist.add",
         "grants.revoke",
     ]
@@ -778,6 +805,7 @@ def test_an_export_applied_to_a_copy_issues_its_entries(
     assert copy.names() == [
         "erasure",
         "memory.delete",
+        "redaction",
         "refusals",
         "blacklist.add",
         "grants.revoke",
@@ -865,3 +893,49 @@ def test_an_erasure_the_copy_holds_unfinished_and_the_record_lacks_is_named(
     out = capsys.readouterr().out
     assert "the copy holds erasure e-open (o namespace) unfinished" in out
     assert f"erasure {carried['id']} (o user_id) unfinished" not in out
+
+
+@pytest.mark.parametrize(
+    ("held", "answer", "status"),
+    [
+        ([], "redacted", "skipped: the copy does not hold the version"),
+        ([{"redacted_at": NOW}], "redacted", "skipped: redacted in the copy"),
+        ([{"redacted_at": None}], "covered", "skipped: covered"),
+        ([{"redacted_at": None}], "redacted", "issued"),
+    ],
+)
+def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    held: list[dict[str, Any]],
+    answer: str,
+    status: str,
+) -> None:
+    """A redaction records no refusal: the copy of a backup from before it serves the
+    text again, through `memory.history` among others."""
+    from server.memory.app import restore_reconcile
+
+    ch = RecordingCH().on("AND memory_id = {memory_id:UUID}", held)
+    copy = _Copy(monkeypatch, _copy(ch))
+    replayed: list[tuple[Any, str]] = []
+
+    async def replay(entry: Any, restored: str) -> str:
+        replayed.append((entry, restored))
+        return answer
+
+    monkeypatch.setattr(restore_reconcile, "replay_redaction", replay)
+    entry = _redaction(AFTER)
+    assert _run(_record(tmp_path, entry), apply=True, ch=copy.ch) == 0
+    assert f"v4 at {_iso(AFTER)}: {status}\n" in capsys.readouterr().out
+    (read,) = copy.ch.statements("AND memory_id = {memory_id:UUID}")
+    assert read.params == {"org": "o", "memory_id": entry["memory_id"], "version": 4}
+    assert [r for _, r in replayed] == (
+        ["clickhouse"] if held and not held[0]["redacted_at"] else []
+    )
+    audits = [a for op, a in copy.audits if op == "memory.redact"]
+    if status == "issued":
+        (audit,) = audits
+        assert audit["subject"]["redacted_by"] == "human:erin" and audit["namespace"] == "n"
+    else:
+        assert audits == []

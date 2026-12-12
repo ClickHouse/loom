@@ -503,7 +503,7 @@ completes.
 
 | Situation                                                  | Recoverable?                       | How                                                                                                                                                                                                |
 | ---------------------------------------------------------- | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A memory tombstoned by `memory.delete` or `memory.clear`   | no, while the refusal remains      | `memory.restore`, `namespace.restore` and a reimport stay refused; on ClickHouse or Lite restored from before it, once `loom restore-carry apply` ran ([below](#a-backup-from-before-a-delete))    |
+| A memory tombstoned by `memory.delete` or `memory.clear`   | no, while the refusal remains      | `memory.restore`, `namespace.restore` and a reimport stay refused; after a full restore from before the delete, once it is issued again ([below](#a-backup-from-before-a-delete))                  |
 | A memory overwritten by a later version                    | yes                                | `memory.history` shows the versions; `namespace.rollback` reinstates one                                                                                                                           |
 | An erasure with `purge: true`, or a purged bench namespace | no, while the ledger row remains   | purge removes stored content; the refusal blocks `memory.restore` and `namespace.restore`. A backup from before it is [below](#a-backup-from-before-a-delete)                                      |
 | An erasure that tombstoned (no `purge`)                    | final while the ledger row remains | the saga's census verified the scope is gone from every read path; the refusal blocks `memory.restore` and `namespace.restore`. A backup from before it is [below](#a-backup-from-before-a-delete) |
@@ -542,15 +542,16 @@ worker stopped ([connected-account authority after a
 restore](#connected-account-authority-after-a-restore), [restoring Lite](#restoring-lite)):
 
 - `loom restore-carry export --out <file>` reads the current store and writes a new file,
-  readable by its owner only. It refuses while an erasure has not ended (queued,
-  running, or failed and due a retry): start the deployment until the recovery worker
-  ends it, or run a failed one again with `loom erasure-re-verify --resume`, then stop
-  it and export again. An abandoned erasure is named and left out. The file holds every
-  refusal fingerprint, the tombstone of each delete, clear and blacklist sweep, the live
-  blacklist patterns, the completed erasures of the ledger's last 89 days and the grant
-  revocations, each with its time. It holds no memory value, but it holds keys, user
-  ids, erasure scopes and blacklist patterns in clear: keep it as you keep the
-  blacklist, off the machine with the backup.
+  readable by its owner only. It refuses while an erasure has not ended (queued, running,
+  or failed and due a retry): start the deployment until the recovery worker ends it, or
+  run a failed one again with `loom erasure-re-verify --resume`, then stop it and export
+  again. An abandoned erasure is named and left out. The file holds every refusal
+  fingerprint, the tombstone of each delete, clear and blacklist sweep, each redaction,
+  the live blacklist patterns, the completed erasures of the ledger's last 89 days and
+  the grant revocations, each with its time. An erasure requested before those 89 days is
+  not in it: restore a backup younger than that less the longest an erasure runs. It
+  holds no memory value, but it holds keys, user ids, erasure scopes and blacklist
+  patterns in clear: keep it as you keep the blacklist, off the machine with the backup.
 - `loom restore-carry apply --file <file> --point <time>` issues again in the restored
   copy each entry from `--point` on, a dry run unless `--apply`. `--point` is the time the
   backup started, in UTC when it carries no offset. Each entry is checked against the
@@ -563,26 +564,28 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
 
 The apply runs an erasure again under its own id, tombstones a key the copy still serves
 at a version older than its delete or sweep, over a lock the copy holds (the delete came
-after its unlock, which the restore lost), writes each refusal fingerprint the copy does
-not hold, adds a pattern the copy does not hold under its own id and author, and revokes
-a grant the copy holds live. The erasure runs past the steps the copy's ledger shows
-done before the point, and leaves out the external backends and a pre-copy of
-`loom authority migrate`, which the restore did not bring back. An erasure the copy holds
-unfinished and the file does not carry is named: a carried delete in its scope fails
-until it ends. A revocation that would leave a namespace no admin is refused when its
-other admin was granted after the backup: start the server with its workers off
+after its unlock, which the restore lost), scrubs again a version the copy holds
+unredacted, writes each refusal fingerprint the copy does not hold, adds a pattern the
+copy does not hold under its own id and author, and revokes a grant the copy holds live.
+The erasure runs past the steps the copy's ledger shows done before the point, and leaves
+out the external backends and a pre-copy of `loom authority migrate`, which the restore
+did not bring back. An erasure the copy holds unfinished and the file does not carry is
+named: a carried delete in its scope fails until it ends.
+
+A revocation that would leave a namespace no admin is refused when its other admin was
+granted after the backup: start the server with its workers off
 (`LOOM_BACKGROUND_WORKERS=off`) on an address no client is configured for, grant one
-again with `grants.create`, stop it, and run the apply again. Each delete, pattern,
-erasure and revocation it issues leaves the audit row its op writes, with
-`restore_carry: true`.
-It prints one line per entry (a pattern by its id, never its text) and exits 1 when one
-failed, after running the rest; run again, it issues only what the copy still lacks.
-The erasure's receipt, from `erasure.status` of the same id, is then a census of the
-restored copy.
+again with `grants.create`, stop it, and run the apply again. Each delete, redaction,
+pattern, erasure and revocation the apply issues leaves the audit row its op writes, with
+`restore_carry: true`. It prints one line per entry (a pattern by its id, never its text)
+and exits 1 when one failed, after running the rest; run again, it issues only what the
+copy still lacks. The erasure's receipt, from `erasure.status` of the same id, is then a
+census of the restored copy.
 
 The file does not carry knowledge document deletes, `loom.shared` rows, blacklist
-removals, token revocations, signing keys or bots, and nothing written after the backup:
-the restore loses those writes, and they are not carried.
+removals, copy rules and webhooks removed since, token revocations, signing keys or bots,
+and nothing written after the backup: the restore loses those writes, and they are not
+carried.
 
 ## The Postgres journal and a ClickHouse restore
 

@@ -106,8 +106,9 @@ def _rows(ch_sync: Any, org: str, table: str) -> Any:
     )
 
 
-def _count(ch_sync: Any, sql: str, org: str) -> int:
-    return int(ch_sync.query(sql, settings=_SEQUENTIAL, parameters={"o": org}).result_rows[0][0])
+def _count(ch_sync: Any, sql: str, org: str, **params: Any) -> int:
+    rows = ch_sync.query(sql, settings=_SEQUENTIAL, parameters={"o": org, **params}).result_rows
+    return int(rows[0][0])
 
 
 async def test_a_restore_keeps_the_removals_made_after_the_backup(
@@ -139,6 +140,11 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     await o.set("u2", "k3", "the cleared agent's note", agent="b")
     await o.set("u2", "k5", f"a note with the {_PATTERN} in it")  # the pattern's sweep takes it
     locked = await o.set("u2", "k6", "a note locked in the backup")
+    draft = await o.call(
+        "memory.set",
+        {"agent": "a", "user_id": "u2", "memory_key": "k7", "value": f"a draft: {_DELETED}"},
+    )
+    await o.set("u2", "k7", "the draft, rewritten")  # its first version is history
     k6 = {"agent": "a", "user_id": "u2", "memory_key": "k6"}
     assert (await o.call("memory.lock", {**k6, "mode": "no_delete", "reason": "hold"}))["locked"]
     await o.call("grants.create", {"subject": "carol", "role": "writer"})
@@ -153,6 +159,8 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     await o.call("memory.delete", {"agent": "a", "user_id": "u2", "memory_key": "k1"})
     await o.call("memory.unlock", k6)
     assert (await o.call("memory.delete", k6))["tombstoned"]
+    scrub = {"memory_id": draft["memory_id"], "version": str(draft["version"]), "reason": "leak"}
+    assert (await o.call("memory.redact", scrub))["redacted"]
     clear = {"agent": "b", "user_id": "u2", "confirm_subject": "u2"}
     assert (await o.call("memory.clear", clear))["total"] >= 1
     pattern = {"pattern": _PATTERN, "reason": "carried", "sweep": True}
@@ -188,6 +196,12 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
             ch_client.insert(f"loom.{t}", rows.result_rows, column_names=rows.column_names)
     assert await o.served("u2", "k1") and await o.served("u1", "k2")
     assert await o.served("u2", "k5") and await o.served("u2", "k6")
+    unscrubbed = (
+        "SELECT count() FROM loom.memory_versions WHERE org = {o:String} "
+        "AND memory_id = {id:UUID} AND version = {v:UInt64} AND redacted_at IS NULL"
+    )
+    version = {"id": draft["memory_id"], "v": int(draft["version"])}
+    assert _count(ch_client, unscrubbed, o.org, **version)  # the scrubbed text is back
 
     with pipeline_actor(cli_actor("restore-carry")):
         rc = await restore_carry.apply_record(record, point, apply=False, ch=store)
@@ -219,6 +233,7 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
 
     await eventually(removed, description="no carried removal is served")
     assert await o.served("u2", "k4") and await o.served("u2", "k2")
+    assert not _count(ch_client, unscrubbed, o.org, **version)
 
     async def unsearched() -> bool:
         found = await o.found_by_search("vault code") | await o.found_by_search("cleared agent")

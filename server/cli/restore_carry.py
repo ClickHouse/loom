@@ -3,8 +3,9 @@ ClickHouse-only deployment or a Loom Lite directory, recorded before the restore
 issued again in the restored copy (docs/operations/backup-and-recovery.md).
 
 `export` reads the current store and writes the record: the refusal fingerprints of every
-delete and erasure, the tombstones of the deletes a writer asked for, the live blacklist
-patterns, the completed erasures and the grant revocations, each with its time. It holds
+delete and erasure, the tombstones of the deletes a writer asked for and of blacklist
+sweeps, the redactions, the live blacklist patterns, the completed erasures and the grant
+revocations, each with its time. It holds
 no memory value; it holds keys, user ids, erasure scopes and blacklist patterns in clear,
 because issuing them again needs them, so it is written owner-only.
 
@@ -27,7 +28,8 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from server.cli._apply import add_apply_flags
-from server.cli._ch import reads, run_connected, writes
+from server.cli._ch import OrgFree, reads, run_connected, writes
+from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.memory.domain.provenance import cli_actor
 
 FORMAT = "loom-restore-carry"
@@ -77,6 +79,16 @@ _UNHASHED = (
     "AND (namespace, user_id) IN (SELECT scope_value, user_id FROM loom.memory_refusals "
     "WHERE org = {{org:String}} AND scope_kind = 'identity' AND kind = 'value') "
     "ORDER BY tombstoned_at LIMIT 1 BY namespace, agent, user_id, session_id, memory_key, version"
+)
+# A redaction's scrub of a version, which records no refusal.
+_REDACTIONS = (
+    "SELECT namespace, memory_id, version, redaction_reason, redacted_at FROM loom.memory_versions "
+    "WHERE org = {org:String} AND redacted_at IS NOT NULL "
+    "ORDER BY redacted_at LIMIT 1 BY memory_id, version"
+)
+_COPY_VERSION = (
+    "SELECT redacted_at FROM loom.memory_versions WHERE org = {org:String} "
+    "AND memory_id = {memory_id:UUID} AND version = {version:UInt64} LIMIT 1"
 )
 _BLACKLIST = (
     "SELECT pattern_id, org, namespace, pattern, pattern_type, scope, reason, created_by, "
@@ -142,7 +154,7 @@ def _add_restore_carry_parser(sub: Any) -> None:
     a.set_defaults(func=_cmd_apply)
 
 
-def _postgres() -> bool:
+def _refused_under_postgres() -> bool:
     from server.core import pg
 
     if pg.enabled():
@@ -157,7 +169,7 @@ def _postgres() -> bool:
 def _cmd_export(args: argparse.Namespace) -> int:
     from server.cli._proc import TERMINATED_EXIT, Terminated, cancel_on_sigterm
 
-    if _postgres():
+    if _refused_under_postgres():
         return 2
 
     async def _go(ch: Any) -> int:
@@ -173,7 +185,7 @@ def _cmd_apply(args: argparse.Namespace) -> int:
     from server.cli.hygiene import _bucket_client_installed
     from server.cli.restore import _parse_point
 
-    if _postgres():
+    if _refused_under_postgres():
         return 2
     try:
         point = _parse_point(args.point)
@@ -188,9 +200,14 @@ def _cmd_apply(args: argparse.Namespace) -> int:
     async def _go(ch: Any) -> int:
         return await apply_record(args.file, point, apply=not args.dry_run, ch=ch)
 
+    return run_connected(_go, org_free=_apply_org_free(args))
+
+
+def _apply_org_free(args: argparse.Namespace) -> OrgFree:
+    """What the apply does to the stores: its dry run reads."""
     if args.dry_run:
-        return run_connected(_go, org_free=reads("lists the removals an apply would issue"))
-    return run_connected(_go, org_free=writes("issues removals again in a restored copy"))
+        return reads("lists the removals an apply would issue")
+    return writes("issues removals again in a restored copy")
 
 
 # --------------------------------------------------------------------------- export
@@ -198,13 +215,12 @@ def _cmd_apply(args: argparse.Namespace) -> int:
 
 def _naive(at: str) -> datetime:
     """A time of the record as naive UTC, as a ClickHouse `DateTime` column takes it."""
-    return datetime.fromisoformat(at).astimezone(UTC).replace(tzinfo=None)
+    return to_naive_utc(datetime.fromisoformat(at))
 
 
-def _when(value: Any) -> str:
-    """A time ClickHouse returned, as UTC ISO 8601."""
-    at = value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
-    return (at if at.tzinfo else at.replace(tzinfo=UTC)).astimezone(UTC).isoformat()
+def _when(value: str) -> str:
+    """A time ClickHouse returned (UTC), as ISO 8601 with its offset."""
+    return as_aware_utc(datetime.fromisoformat(value)).isoformat()
 
 
 async def _deployment_id(ch: Any) -> str:
@@ -232,6 +248,9 @@ async def _entries(
         async for r in _unhashed(ch, org):
             at = r.pop("tombstoned_at")
             yield {"kind": "memory_delete", "at": _when(at), "org": org, **r}
+        async for r in stream_rows(ch, _REDACTIONS, {"org": org}):
+            at = r.pop("redacted_at")
+            yield {"kind": "redaction", "at": _when(at), "org": org, **r}
     async for r in stream_rows(ch, _BLACKLIST, {}):
         if kept(r["org"]):
             yield {"kind": "blacklist", "at": _when(r.pop("created_at")), **r}
@@ -253,12 +272,16 @@ async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
     from server.memory.store.refusals import held_refusals
     from server.memory.store.sql import SERVED_VALUE
 
-    # Read whole before the refusals are: a few rows, and one statement at a time.
-    rows = [r async for r in stream_rows(ch, _UNHASHED.format(served=SERVED_VALUE), {"org": org})]
-    for r in rows:
+    def key(r: dict[str, Any]) -> tuple[str, ...]:
         digest = sha256_value(served_row_value({"value": r.pop("served")}))
-        key = ("identity", str(r["namespace"]), str(r["user_id"]), "value", "0", digest)
-        if await held_refusals(ch, org, [key]):
+        return ("identity", str(r["namespace"]), str(r["user_id"]), "value", "0", digest)
+
+    # Read whole before the refusals are: one statement at a time.
+    sql = _UNHASHED.format(served=SERVED_VALUE)
+    rows = [(key(r), r) async for r in stream_rows(ch, sql, {"org": org})]
+    held = await held_refusals(ch, org, [k for k, _ in rows]) if rows else set()
+    for k, r in rows:
+        if k in held:
             yield r
 
 
@@ -322,6 +345,9 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
             f = _created(out)
         except FileExistsError:
             print(f"loom restore-carry: refused: {out} exists; name a new file", file=sys.stderr)
+            return 2
+        except OSError as e:
+            print(f"loom restore-carry: refused: {out}: {e.strerror}", file=sys.stderr)
             return 2
         counts: Counter[str] = Counter()
         try:
@@ -392,7 +418,7 @@ def _read(path: Path, kind: str) -> Iterator[dict[str, Any]]:
                 yield entry
 
 
-async def _refusal(header: dict[str, Any], point: datetime, *, ch: Any) -> str:
+async def _apply_refusal(header: dict[str, Any], point: datetime, *, ch: Any) -> str:
     """Why the apply may not run, or ''."""
     now = datetime.now(UTC)
     held = await _deployment_id(ch)
@@ -430,7 +456,7 @@ async def apply_record(path: Path, point: datetime, *, apply: bool, ch: Any) -> 
     except (OSError, ValueError) as e:
         print(f"loom restore-carry: refused: {e}", file=sys.stderr)
         return 2
-    if why := await _refusal(header, point, ch=ch):
+    if why := await _apply_refusal(header, point, ch=ch):
         print(f"loom restore-carry: refused: {why}", file=sys.stderr)
         return 2
     if apply:
@@ -512,6 +538,8 @@ def _ids(e: dict[str, Any]) -> str:
         return f"{e['org']}/{e['namespace']} {e['scope_kind']} ({len(e['fingerprints'])})"
     if kind == "memory_delete":
         return f"{e['org']}/{e['namespace']} {e['memory_id']} v{e['version']}"
+    if kind == "redaction":
+        return f"{e['org']}/{e['namespace']} {e['memory_id']} v{e['version']}"
     if kind == "blacklist":
         return f"{e['pattern_id']} ({e['scope']})"
     if kind == "erasure":
@@ -562,6 +590,28 @@ async def _memory_delete(run: _Apply, e: dict[str, Any]) -> str:
     input_obj = MemoryDeleteInput(**who, memory_key=str(e["memory_key"]))
     await _audit("memory.delete", who["org"], who["namespace"], input_obj)
     return ISSUED + over
+
+
+async def _redaction(run: _Apply, e: dict[str, Any]) -> str:
+    """The version scrubbed again with the reason and actor it was scrubbed with, past the
+    op's gates, as `loom reconcile` replays a redaction."""
+    from server.memory.api.models_crud import MemoryRedactInput
+    from server.memory.app.restore_reconcile import replay_redaction
+
+    where = {c: e[c] for c in ("org", "memory_id", "version")}
+    held = await run.ch.query_one(_COPY_VERSION, params=where)
+    if held is None:
+        return "skipped: the copy does not hold the version"
+    if held["redacted_at"] is not None:
+        return "skipped: redacted in the copy"
+    if not run.apply:
+        return WOULD
+    if (state := await replay_redaction(e, "clickhouse")) != "redacted":
+        return f"skipped: {state}"
+    reason, _, by = str(e["redaction_reason"]).rpartition("|")
+    input_obj = MemoryRedactInput(**where, reason=reason, redacted_by=by)
+    await _audit("memory.redact", str(e["org"]), str(e["namespace"]), input_obj)
+    return ISSUED
 
 
 async def _refusal_rows(run: _Apply, e: dict[str, Any]) -> str:
@@ -699,9 +749,11 @@ async def _grant_revoke(run: _Apply, e: dict[str, Any]) -> str:
 # unfinished erasure that may reach it, and the copy may hold one the record finishes.
 # Then the tombstones, before the refusals: a tombstone is checked against the erasure
 # refusals of its scope, which an erasure run here records only once its rows are gone.
+# A redaction after them: it scrubs a version the copy may still serve as its head.
 _STEPS: tuple[tuple[str, Callable[[_Apply, dict[str, Any]], Awaitable[str]]], ...] = (
     ("erasure", _erasure),
     ("memory_delete", _memory_delete),
+    ("redaction", _redaction),
     ("refusal", _refusal_rows),
     ("blacklist", _blacklist),
     ("grant_revoke", _grant_revoke),
