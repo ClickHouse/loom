@@ -119,9 +119,7 @@ async def promote_candidate(
                     source_class="derived",
                     source_trace=f"learning:{row['candidate_id']}",
                     source_resource_id=str(row.get("source_resource_id") or ""),
-                    if_match_sha256=(
-                        row_content_hash(head) if head is not None else "absent"
-                    ),
+                    if_match_sha256=(row_content_hash(head) if head is not None else "absent"),
                 )
             )
         except ChecksRequiredError:
@@ -232,8 +230,7 @@ async def redact_candidates(org: str, target: Any, head: Any, copies: Sequence[i
             cid = row["candidate_id"]
             try:
                 matches = (
-                    content_sha256_of(json.loads(row["proposed_value"]))
-                    == target.content_sha256
+                    content_sha256_of(json.loads(row["proposed_value"])) == target.content_sha256
                 )
             except (ValueError, TypeError):
                 matches = False

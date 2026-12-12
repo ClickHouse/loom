@@ -66,11 +66,9 @@ _KEY_COLS = "agent, user_id, session_id, memory_key"
 # Where a statement takes the caller's read scope.
 _SCOPE = "/*scope*/"
 
-_VERSION_PROJECTION = (
-    _MEMORY_FINAL_PROJECTION.replace(
-        "FROM loom.memory FINAL", "FROM loom.memory_versions FINAL"
-    ).replace("loom.memory.", "loom.memory_versions.")
-)
+_VERSION_PROJECTION = _MEMORY_FINAL_PROJECTION.replace(
+    "FROM loom.memory FINAL", "FROM loom.memory_versions FINAL"
+).replace("loom.memory.", "loom.memory_versions.")
 
 # The versions at or below the record bound, newest first: a primary-key range per key.
 # Every predicate is on the sort key, so PREWHERE reads the value columns of the
