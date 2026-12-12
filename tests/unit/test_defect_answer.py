@@ -226,6 +226,13 @@ def test_loom_output_markers_are_real_plugin_strings() -> None:
         "tracker record (",
         "has no likely duplicate in the tracker index",
         *SWITCH_MARKERS,
+        "sits beside Loom;",
+        "sit beside Loom;",
+        "although settings say off;",
+        "Loom: Claude Code auto memory keeps",
+        "Loom: Claude Code auto memory was written",
+        "Loom: Codex memories keep",
+        "Loom: Codex memories were written",
     ):
         assert marker in corpus, marker
 

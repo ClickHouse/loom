@@ -718,8 +718,9 @@ in.
   `own_with_personal_token: true`), and once more, naming `record_sessions`,
   when that option is turned on; with `record_sessions` on in a shared
   namespace, once, that its admin sets its recording; then the review notice
-  for conflicted rows, at most once a day unless the count changed; last, once
-  on this machine whatever the server or namespace, the `loom:` switches. A server
+  for conflicted rows, at most once a day unless the count changed; once
+  on this machine whatever the server or namespace, the `loom:` switches; last,
+  the native memory notice (below). A server
   that answers no `own` shows none of the first three. Under Claude Code's plugin
   the notice is the hook's `systemMessage` and the primer its
   `additionalContext`; without a notice the hook prints plain text. Under
@@ -732,6 +733,22 @@ in.
   the flusher wrote, which holds only the recording switch, is asked again.
   `LOOM_INJECT_CONTEXT=false` turns the section and the notice off with the
   primer.
+- **loom-session-start, native memory.** Where the memory plane runs,
+  `lib/native-memory.mjs` reads the client's own memory: Claude Code's auto
+  memory (its settings files, managed settings and
+  `CLAUDE_CODE_DISABLE_AUTO_MEMORY`, and the project's folder under the main
+  checkout git names, `lib/main-root.mjs`) or Codex's memories
+  (`config.toml`). While it is on and holds notes, an item after the operator
+  gaps counts them, once a week and sooner when the count rose, and tells the
+  agent never to change that setting or run the import; a note written while
+  settings say off is told the same way. The notice, once per folder and
+  again after a new turn-on or such a write, tells the person to import the
+  notes with the loom CLI and how to switch it off. A mark file per client and
+  folder under `~/.loom/state/` holds the on and off times. `LOOM_NATIVE_MEMORY`
+  `both` (else the `native_memory` option, else `native_memory` in
+  `~/.loom/config.json`) keeps both away until native memory is newly turned
+  on. Nothing here writes a client's settings or notes. The hook does not read
+  the macOS managed preferences, which `loom doctor --client` does.
 - **loom-session-start, record_sessions.** With `record_sessions` on
   (`LOOM_RECORD_SESSIONS`, else the plugin option, else `record_sessions` in
   `~/.loom/config.json`), a namespace the session's person owns whose
@@ -2693,7 +2710,8 @@ Install-time options (`claude plugin install clickhouse-loom@loom --config key=v
 reach the hooks as `CLAUDE_PLUGIN_OPTION_<KEY>`: `server_url`, `token`,
 `local_first`, `prompt_pack`, `prompt_recall`, `prompt_context` ([what a prompt
 gets](#what-a-prompt-gets)), `stop_test_gate` (**loom-test-gate**, above),
-`test_report` (**loom-test-report**, above) and `code_repo`
+`test_report` (**loom-test-report**, above), `native_memory`
+(**loom-session-start, native memory**, above) and `code_repo`
 (`CLAUDE_PLUGIN_OPTION_CODE_REPO`). Choose the listing and mode in the complete
 `server_url` query, for example `?toolset=coding+tracker&schema_profile=plugin`.
 
@@ -2752,6 +2770,7 @@ Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 | `LOOM_TASK_INBOX_LINE` (on)                                                                                                                   | session-start                                                       | the task inbox line                                                                                                                             |
 | `LOOM_COLLECTIONS_LINE` (on)                                                                                                                  | session-start                                                       | the collections line                                                                                                                            |
 | `LOOM_SETUP_LINE` (on)                                                                                                                        | session-start                                                       | the setup line                                                                                                                                  |
+| `LOOM_NATIVE_MEMORY` (unset), the `native_memory` option / config key                                                                         | session-start, loom-client-status                                   |
 | `LOOM_SESSION_BRIEF` (on), `LOOM_SESSION_BRIEF_PRIMER` (off), `LOOM_SESSION_BRIEF_KEY`, `LOOM_SESSION_BRIEF_TIMEOUT_MS` (90000)               | session-brief, session-start                                        | briefs, the primer line, a fixed key, the flusher's bound                                                                                       |
 | `LOOM_PROMPT_CONTEXT` (on)                                                                                                                    | prompt-pack, prompt-rows, prompt-recall, loom-record, session-start | off: the plugin adds nothing to a prompt and notes no command conventions and no command cost                                                   |
 | `LOOM_PROMPT_RECALL` (first)                                                                                                                  | prompt-recall                                                       | first, on or off; a value that names none is off; off leaves the memory search to the primer                                                    |

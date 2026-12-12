@@ -129,7 +129,9 @@ over the record, so no reader sees half of one. It holds:
 - `no_recall`: the prompt a pending `loom: no-recall` covers;
 - `carried`: `clear` when the session started off because the one it replaced with
   `/clear` was off;
-- `client`: the client whose hook wrote the record first.
+- `client`: the client whose hook wrote the record first;
+- `main_root`: the main checkout git named at the start that created the record
+  ([the record's main root](#the-records-main-root)).
 
 A record that cannot be read (no permission, a symlink, a hard link, torn JSON, a wrong
 shape) reads as off and is never written. A record whose session never went off is
@@ -387,3 +389,65 @@ restate. The mark logs them and records them as a drop (`successor_moved`). A
 **Not probed.** A dry run, a proposal, a `definition`, a `high` row, an undecided write,
 an unchanged value, a write its own verdict made a merge or a duplicate, and a
 pipeline's revision.
+
+## Native memory beside Loom
+
+Claude Code's auto memory and Codex's memories keep notes of their own, which Loom does not
+read. The start hook (`lib/native-memory.mjs`) says once when such notes sit beside Loom, and
+`loom-status` and `loom doctor --client` (`server/cli/native_memory.py`) report the same state
+in the same words. Nothing here writes a client's settings or its notes; the agent's line says
+never to change that setting or run the import.
+
+### The project's main root
+
+Claude Code names a project's memory folder after the main checkout, also from a linked
+worktree or a subdirectory. `mainRootOf` (`lib/main-root.mjs`) runs one
+`git rev-parse --git-common-dir --show-toplevel` in the symlink-resolved start (1.5 s, memoized
+per start). A common dir ending in `.git` gives the main checkout; any other (a submodule's
+`.git/modules/x`) gives the top level. A relative common dir is joined where git ran, and one
+that does not exist is no answer. With no answer, the root is known only when no ancestor of
+the start holds a `.git`: outside a repository Claude Code names the folder after the start.
+
+### Claude Code's state
+
+The settings files, lowest first: `<config dir>/settings.json`, the start's
+`.claude/settings.json` and `.claude/settings.local.json`, the main root's
+`.claude/settings.local.json`, then managed settings. The last boolean `autoMemoryEnabled` wins,
+default on. `CLAUDE_CODE_DISABLE_AUTO_MEMORY` from the `env` block of the highest settings file
+that sets it, else from the shell, overrides the files: `1` or `true` is off, `0` or `false` is
+on. A block wins over the shell because Claude Code copies the merged `env` into its hooks'
+environment. The folder is the highest absolute or `~/` `autoMemoryDirectory` outside the shared
+project `settings.json`, else `<config dir>/projects/<CLAUDE_CODE_PROJECT_DIR_NAME>/memory` when
+`CLAUDE_CONFIG_DIR` is set, else `<config dir>/projects/<slug of the main root>/memory`; a slug
+past 200 characters needs exactly one matching folder. The count is the top-level `*.md` notes
+other than `MEMORY.md`, at most 1000. The hook does not read the macOS managed preferences; the
+doctor does.
+
+### Codex's state
+
+`$CODEX_HOME/config.toml`, and the main root's `.codex/config.toml` when that project is
+trusted. Memories are on when `features.memories` is true and `memories.use_memories` is not
+false. The count is the rollout summaries in `memories/` or `memories_v2/`, as
+`memories.version` or the folders present decide. A value the hook's small TOML reader cannot
+read (an inline table, an array, a multi-line value) leaves the state unknown, and nothing is
+said.
+
+### What session start says
+
+Per client and folder, a mark file `~/.loom/state/loom-native-memory-<12 hex>.json` holds when
+native memory was last turned on (`on_since_ms`), when it was first seen off (`off_seen_ms`),
+the newest note written while off (`written_off_ms`) and when `native_memory=both` silenced it
+(`silenced_ms`). While native memory is on with notes, the agent gets a weekly line in the
+needs-attention block with the count; the person gets one notice, again only after native
+memory is newly turned on. A note newer than both the off time and the last such note raises
+the notice once even while settings say off. `native_memory=both` (the plugin option,
+`LOOM_NATIVE_MEMORY` or `~/.loom/config.json`) silences both until native memory is newly
+turned on. When the mark cannot be written, the item and the notice still show.
+
+### The record's main root
+
+A session record that `startSession` creates holds `main_root`: the main root git answered for
+a Claude Code session, and `""` for another client or when git gave no answer. It is never a
+guess, because an import of the folder's notes skips those an off-the-record span of a session
+in that project covers, and `""` counts for every folder. A readable record keeps what it holds;
+a record without the key reads as `""`, and one whose `main_root` is not a string is unreadable.

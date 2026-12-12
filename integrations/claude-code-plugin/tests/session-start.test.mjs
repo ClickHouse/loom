@@ -2144,3 +2144,46 @@ test("SessionStart syncs the default branch's markers before the pack, and an N-
   assert.ok(primer.includes("<memories>"));
   assert.equal(same(after), same(primer));
 });
+
+test("native item follows operator gaps; its notice yields to conflicts", async (t) => {
+  const loom = await fakeLoom({
+    answers: { "conflicts.list": () => ({ total: 2 }), health: () => ({ extraction_queue_enabled: false }) },
+  });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  const memory = path.join(home, ".claude", "projects", dir.replace(/[^A-Za-z0-9]/g, "-"), "memory");
+  fs.mkdirSync(memory, { recursive: true });
+  fs.writeFileSync(path.join(memory, "build_flags.md"), "---\ntype: project\n---\nx\n");
+  const start = () => startSession(loom.url, dir, home, { env: memoryPlugin(loom.url) });
+  const first = JSON.parse(await start());
+  assert.match(first.systemMessage, /^Loom memory review needed: 2 conflicted rows/, "conflicts come first");
+  const lines = first.hookSpecificOutput.additionalContext.split(`${HEADER}\n`)[1].trimEnd().split("\n");
+  assert.match(lines[0], /^2 memories in code-x conflict;/);
+  assert.match(lines[1], /^unavailable: session search over extracted turns/);
+  assert.equal(
+    lines[2],
+    "1 Claude Code auto memory note for this project sits beside Loom; if asked where memories go, explain, but never change that setting or run the import.",
+  );
+  const second = JSON.parse(await start());
+  assert.match(
+    second.systemMessage,
+    /^Loom: Claude Code auto memory keeps 1 note for this project beside Loom\. Import it with the loom CLI: loom import-native-memory --client claude-code\./,
+  );
+  assert.doesNotMatch(second.hookSpecificOutput?.additionalContext ?? "", /needs attention/, "each line weekly");
+  assert.doesNotMatch(await start(), /auto memory/, "the notice shows once");
+  assert.deepEqual(fs.readdirSync(memory), ["build_flags.md"], "the hook writes nothing there");
+});
+
+test("session start passes recordRoot to startSession", async (t) => {
+  const loom = await fakeLoom();
+  t.after(loom.close);
+  const record = (home) =>
+    JSON.parse(fs.readFileSync(path.join(home, ".loom", "state", "sessions", "640d87e741e6.json"), "utf8"));
+  const claude = checkout(t);
+  fs.mkdirSync(path.join(claude.dir, "src"));
+  await startSession(loom.url, path.join(claude.dir, "src"), claude.home);
+  assert.equal(record(claude.home).main_root, claude.dir, "the checkout's top, from a subdirectory");
+  const codex = checkout(t);
+  await startSession(loom.url, codex.dir, codex.home, { client: "codex" });
+  assert.equal(record(codex.home).main_root, "", "no reader needs Codex's");
+});

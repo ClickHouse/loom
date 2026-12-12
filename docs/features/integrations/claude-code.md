@@ -393,6 +393,7 @@ plugin, not the server.
 | `prompt_context`  | `true`                                                                                                                           | `false` stops everything the plugin adds to a prompt: code pointers, a bug report's test cost, command conventions and command cost lines and memory recall (same as `LOOM_PROMPT_CONTEXT=off`)                                                                                                |
 | `stop_test_gate`  | `false`                                                                                                                          | `true` holds the end of a session that changed code and ran no test since, once (same as `LOOM_TEST_GATE=stop`; [the test gate](#the-test-gate))                                                                                                                                               |
 | `record_sessions` | `false`                                                                                                                          | `true` keeps full session transcripts in a namespace that is yours alone: the session start turns its recording on once, unless someone already set it (same as `LOOM_RECORD_SESSIONS=true`, which outranks the option; [needs attention at session start](#needs-attention-at-session-start)) |
+| `native_memory`   | empty                                                                                                                            | `both` keeps Claude Code auto memory beside Loom and stops the session-start line and notice about it until auto memory is newly turned on (same as `LOOM_NATIVE_MEMORY=both`, which outranks the option; [needs attention at session start](#needs-attention-at-session-start))               |
 | `test_report`     | `true`                                                                                                                           | `false` stops the result-file option in `PYTEST_ADDOPTS`, the failure digest, the test cost note, command conventions, command cost and the timeout given to a whole run's shell call (as `LOOM_TEST_REPORT=off`; [the test report](#the-test-report))                                         |
 
 The endpoint query chooses the listing, for example `?toolset=coding+tracker`, and
@@ -1370,6 +1371,8 @@ serves the other namespaces' section on top of it, loses only the section's size
 | `<n> memories in <namespace> conflict; if a recalled memory looks contradictory, tell the user and link <queue>.`        | `conflicts.list` counts conflicted memory rows in the namespace | once a week, sooner when the count rises |
 | `unavailable: session search over extracted turns — …; the Loom operator sets LOOM_EXTRACTION_QUEUE_ENABLED=true`        | the server's `/v1/health` says its extraction worker is off     | once a week                              |
 | `unavailable: session search by meaning — …; the Loom operator sets LOOM_EMBEDDING_MODEL`                                | the server's `/v1/health` says it runs the fake embedder        | once a week                              |
+| `<n> Claude Code auto memory notes for this project sit beside Loom; …`                                                  | auto memory is on and this project's folder holds notes         | once a week, sooner when the count rises |
+| `Claude Code auto memory was written although settings say off; …`                                                       | a note is newer than the time auto memory was first seen off    | once a week                              |
 | `<n> memories for <repo> could become rules in <file>. At a natural break, offer once to add them (loom-promote skill).` | a background plan counted 2 or more rules for the repository    | once a week at most, per repository      |
 
 The rules line is the [offer at session start](../memory/repo-instructions.md#the-offer-at-session-start)
@@ -1397,6 +1400,15 @@ The notice is the first of these that is due:
 - **Conflicted memory rows.** "Loom memory review needed: _n_ conflicted rows need
   attention. Review the namespace queue: _link_", at most once a day unless the count
   changes.
+- **Native memory beside Loom.** Once per memory folder, and again after auto memory is
+  newly turned on or a note is written while settings say off: "Loom: Claude Code auto
+  memory keeps _n_ notes for this project beside Loom. Import them with the loom CLI: …",
+  then how to switch it off, naming the settings file, managed settings or environment
+  variable that turned it on, and the
+  [how-to](../../guides/use-loom-with-native-memory.md). `native_memory=both` (the option,
+  `LOOM_NATIVE_MEMORY=both` or `"native_memory": "both"` in `~/.loom/config.json`) keeps
+  the line and the notice away until auto memory is newly turned on. `loom-status` and
+  `loom doctor --client` show the same state on a `native memory` row.
 
 A server that does not answer `own` shows none of the first three.
 
@@ -1742,6 +1754,7 @@ Beyond the off switches in the table:
 | `LOOM_SESSION_BRIEF_KEY`           | `auto/<project>/<branch>` | the key the session brief is saved under                                                                                                                                                                                                  |
 | `LOOM_SESSION_MEMORY_EVERY_TURNS`  | `40`                      | a Stop hands the session's turns to extraction once this many user and assistant turns follow the last hand-off; `0` turns the count rule off                                                                                             |
 | `LOOM_SESSION_MEMORY_IDLE_MINUTES` | `30`                      | a Stop also hands off two or more turns once the last hand-off (or, before the first, the session's first turn) is this old; `0` turns the time rule off                                                                                  |
+| `LOOM_NATIVE_MEMORY`               | unset                     | `both`: the `native_memory` option                                                                                                                                                                                                        |
 
 `integrations/claude-code-plugin/README.md` documents the remaining knobs.
 

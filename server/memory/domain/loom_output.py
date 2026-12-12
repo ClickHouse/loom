@@ -35,7 +35,11 @@ LOOM_OUTPUT_RE = re.compile(
     r"Loom switches:|Keep the rest of a session out of Loom|"
     r"# Loom: asked not to save or recall something|"
     # The session-start attention section's header
-    r"## Loom: needs attention"
+    r"## Loom: needs attention|"
+    # The native memory line and notice session start prints
+    r"sits? beside Loom;|although settings say off;|"
+    r"Loom: Claude Code auto memory (?:keeps|was written)|"
+    r"Loom: Codex memories (?:keep|were written)"
 )
 
 
