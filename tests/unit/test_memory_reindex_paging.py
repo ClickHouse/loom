@@ -110,49 +110,97 @@ def test_a_page_whose_inserts_are_withheld_still_goes_on(monkeypatch: Any) -> No
 
 
 class _RefusesOneText:
-    """A provider that refuses one text: the batch holding it fails, each other text embeds."""
+    """A provider that refuses every batch holding a text that starts with "refused" and
+    embeds each other batch, counting its calls."""
 
     model_name, dim = "fake-model", 3
 
     def __init__(self, error: Exception | None = None) -> None:
-        self.error = error
+        from server.embedding._provider import EmbedderInputTooLarge
+
+        self.error = error or EmbedderInputTooLarge("input is 9000 tokens")
+        self.calls = 0
 
     async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        self.calls += 1
         if any(t.startswith("refused") for t in texts):
-            raise self.error or RuntimeError("input rejected")
+            raise self.error
         return [[0.1, 0.2, 0.3] for _ in texts]
 
 
-def test_a_text_the_provider_refuses_leaves_only_its_row_out(monkeypatch: Any) -> None:
+def _refuse(rows: list[dict[str, Any]], *at: int) -> list[dict[str, Any]]:
+    return [
+        {**r, "content_excerpt": "refused " + r["content_excerpt"]} if i in at else r
+        for i, r in enumerate(rows)
+    ]
+
+
+@pytest.mark.parametrize("kind", ["too long here", "too long at the provider"])
+def test_a_refused_text_leaves_only_its_row_out(monkeypatch: Any, kind: str) -> None:
+    from tests.unit.test_code_embed_credentials import _status
     from tests.unit.test_memory_reindex_mirror import _run_with
 
-    rows = _memories(3)
-    rows[1] = {**rows[1], "content_excerpt": "refused " + rows[1]["content_excerpt"]}
-    ch = _PagingCH(rows)
-    out = _run_with(monkeypatch, ch, _RefusesOneText(), force=True, limit=3)
+    error = None if kind == "too long here" else _status(400)
+    ch = _PagingCH(_refuse(_memories(3), 1))
+    out = _run_with(monkeypatch, ch, _RefusesOneText(error), force=True, limit=3)
     assert out.processed == 2 and out.left_out == 1 and sorted(_keys(ch)) == ["k0", "k2"]
 
 
-@pytest.mark.parametrize("kind", ["refused key", "outage", "timeout", "asyncio timeout", "hold"])
-def test_a_failure_of_every_row_fails_the_call(monkeypatch: Any, kind: str) -> None:
-    """A refused key, a held call or a retryable failure fails the call, so the caller
-    runs the same cursor again instead of walking past rows nothing embedded."""
+def test_a_refused_text_is_found_by_halves_not_by_a_call_per_row(monkeypatch: Any) -> None:
+    from tests.unit.test_memory_reindex_mirror import _run_with
+
+    embedder = _RefusesOneText()
+    ch = _PagingCH(_refuse(_memories(16), 5))
+    out = _run_with(monkeypatch, ch, embedder, force=True, limit=16)
+    assert out.processed == 15 and out.left_out == 1
+    assert embedder.calls == 9  # the page, then two halves at each of four levels; 17 one by one
+
+
+def test_a_page_whose_every_text_is_refused_fails_the_call(monkeypatch: Any) -> None:
+    from server.embedding._provider import EmbedderInputTooLarge
+    from tests.unit.test_memory_reindex_mirror import _run_with
+
+    ch = _PagingCH(_refuse(_memories(2), 0, 1))
+    with pytest.raises(EmbedderInputTooLarge):
+        _run_with(monkeypatch, ch, _RefusesOneText(), force=True)
+    assert _keys(ch) == []
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "refused key",
+        "403",
+        "outage",
+        "timeout",
+        "asyncio timeout",
+        "hold",
+        "malformed answer",
+        "missing credentials",
+    ],
+)
+def test_a_failure_not_about_a_text_fails_the_call(monkeypatch: Any, kind: str) -> None:
+    """Only a refused text is split out; anything else fails the call, so the caller runs
+    the same cursor again instead of walking past rows nothing embedded."""
     import httpx
 
+    from server.embedding._provider import MalformedEmbedding
     from server.llm import customer
     from tests.unit.test_code_embed_credentials import _status
     from tests.unit.test_memory_reindex_mirror import _run_with
 
     error = {
         "refused key": _status(401),
+        "403": _status(403),
         "outage": _status(503),
         "timeout": httpx.ReadTimeout("slow"),
         "asyncio timeout": TimeoutError(),
         "hold": customer.ModelCallsDisabled("held"),
+        "malformed answer": MalformedEmbedding("provider returned 1 vectors for 2 inputs"),
+        "missing credentials": RuntimeError("Unable to locate credentials"),
     }[kind]
-    rows = _memories(2)
-    rows[1] = {**rows[1], "content_excerpt": "refused " + rows[1]["content_excerpt"]}
-    ch = _PagingCH(rows)
+    embedder = _RefusesOneText(error)
+    ch = _PagingCH(_refuse(_memories(4), 1))
     with pytest.raises(type(error)):
-        _run_with(monkeypatch, ch, _RefusesOneText(error), force=True)
-    assert _keys(ch) == []
+        _run_with(monkeypatch, ch, embedder, force=True)
+    assert _keys(ch) == [] and embedder.calls == 1

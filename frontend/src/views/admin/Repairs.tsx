@@ -30,6 +30,9 @@ import { DateTimeField } from "../../flows/TaskDialogFrame";
 export function RepairsPanel({ unavailable = null }: { unavailable?: string | null }) {
   const identity = useIdentity();
   const [busy, setBusy] = useState(false);
+  // Where the last re-embed run stopped, so the next one goes on below it, past any memory
+  // the provider refused.
+  const reembedFrom = useRef<{ scope: string; cursor: string } | null>(null);
   const [adapter, setAdapter] = useState("");
   const [asOf, setAsOf] = useState("");
   // What the last rollback preview said a required regression suite holds; null when none.
@@ -87,11 +90,13 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
         confirmLabel: "Re-embed",
       });
       if (!ok) return;
-      const r = await reembedMemories(identity);
-      // A run starts at the newest memory again, so only an embedded row makes room for the rest.
-      const rest = !r.next_cursor ? "" : r.processed ? "; run it again for the rest" : "; the rest needs memory.reindex with its cursor";
+      const scope = `${identity.org}/${identity.namespace}`;
+      const from = reembedFrom.current?.scope === scope ? reembedFrom.current.cursor : undefined;
+      const r = await reembedMemories(identity, from);
+      reembedFrom.current = r.next_cursor ? { scope, cursor: r.next_cursor } : null;
+      if (!r.processed && !r.next_cursor) return toast(`No memory here needs re-embedding with ${r.target_model}.`, "info");
       const refused = r.left_out ? `; the provider refused ${r.left_out}` : "";
-      if (!r.processed && !r.left_out) return toast(`No memory here needs re-embedding with ${r.target_model}.`, "info");
+      const rest = r.next_cursor ? "; run it again for the rest" : "";
       toast(`Re-embedded ${r.processed} with ${r.target_model}${refused}${rest}`, r.left_out ? "info" : "ok");
     });
 

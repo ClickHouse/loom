@@ -126,32 +126,26 @@ describe("RepairsPanel", () => {
     expect(api.sweepExpired).toHaveBeenCalledTimes(3);
   });
 
-  it("re-embeds, and says when none needs it, more remain or the provider refused some", async () => {
+  it("re-embeds below the last run, and says when none needs it, more remain or the provider refused some", async () => {
     vi.mocked(api.reembedMemories)
       .mockResolvedValueOnce({ processed: 0, left_out: 0, target_model: "m", next_cursor: null })
-      .mockResolvedValueOnce({ processed: api.REEMBED_LIMIT - 1, left_out: 1, target_model: "m", next_cursor: "c" })
-      .mockResolvedValueOnce({ processed: 0, left_out: 3, target_model: "m", next_cursor: null })
-      .mockResolvedValueOnce({ processed: 0, left_out: api.REEMBED_LIMIT, target_model: "m", next_cursor: "c" });
+      .mockResolvedValueOnce({ processed: api.REEMBED_LIMIT, left_out: 0, target_model: "m", next_cursor: "c" })
+      .mockResolvedValueOnce({ processed: 3, left_out: 1, target_model: "m", next_cursor: null })
+      .mockResolvedValueOnce({ processed: 0, left_out: 0, target_model: "m", next_cursor: null });
     render(<RepairsPanel />);
     const reembed = screen.getByRole("button", { name: "Re-embed stale vectors" });
     await userEvent.click(reembed);
     await waitFor(() => expect(toast).toHaveBeenCalledWith("No memory here needs re-embedding with m.", "info"));
     await userEvent.click(reembed);
     await waitFor(() =>
-      expect(toast).toHaveBeenCalledWith(
-        `Re-embedded ${api.REEMBED_LIMIT - 1} with m; the provider refused 1; run it again for the rest`,
-        "info",
-      ),
+      expect(toast).toHaveBeenCalledWith(`Re-embedded ${api.REEMBED_LIMIT} with m; run it again for the rest`, "ok"),
     );
     await userEvent.click(reembed);
-    await waitFor(() => expect(toast).toHaveBeenCalledWith("Re-embedded 0 with m; the provider refused 3", "info"));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Re-embedded 3 with m; the provider refused 1", "info"));
     await userEvent.click(reembed);
-    await waitFor(() =>
-      expect(toast).toHaveBeenCalledWith(
-        `Re-embedded 0 with m; the provider refused ${api.REEMBED_LIMIT}; the rest needs memory.reindex with its cursor`,
-        "info",
-      ),
-    );
+    await waitFor(() => expect(api.reembedMemories).toHaveBeenCalledTimes(4));
+    // The run after a full page goes on from its cursor; the one after the last page starts over.
+    expect(vi.mocked(api.reembedMemories).mock.calls.map((c) => c[1])).toEqual([undefined, undefined, "c", undefined]);
   });
 
   it("removes one extractor's facts once it is named", async () => {

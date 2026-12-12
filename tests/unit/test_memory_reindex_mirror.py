@@ -11,7 +11,10 @@ import asyncio
 from datetime import UTC, datetime
 from typing import Any
 
+import pytest
+
 from server.core.hashing import sha256_value
+from server.embedding._provider import MalformedEmbedding
 from server.memory import store as mr
 
 
@@ -193,14 +196,14 @@ class _ShortEmbedder(_Embedder):
         return [[0.1, 0.2, 0.3]]  # one vector short
 
 
-def test_a_short_embed_answer_leaves_its_rows_out_instead_of_pairing_the_wrong_vector(
+def test_a_short_embed_batch_fails_instead_of_pairing_the_wrong_vector(
     monkeypatch: Any,
 ) -> None:
     two = [dict(_memory_mirror_row(), memory_key=k) for k in ("k1", "k2")]
     ch = _CH(two)
-    # The batch is short, then so is each row's call (its text and its key text).
-    out = _run_with(monkeypatch, ch, _ShortEmbedder())
-    assert out.processed == 0 and out.left_out == 2 and ch.inserted == []
+    with pytest.raises(MalformedEmbedding, match="document vectors"):
+        _run_with(monkeypatch, ch, _ShortEmbedder())
+    assert ch.inserted == []
 
 
 class _RecordingEmbedder(_Embedder):

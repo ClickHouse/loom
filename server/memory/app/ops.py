@@ -351,53 +351,65 @@ def _reindex_position(cursor: str, scope: tuple[str, ...]) -> ReindexPosition:
     return ReindexPosition(int(at.timestamp()), agent, user, session, key)
 
 
-def _fails_every_row(e: Exception) -> bool:
-    """A refused key, a retryable status (5xx, 429), a transport error or a timeout: httpx's,
-    or the built-in one an `asyncio.timeout` around a provider call raises."""
+def _refused_text(e: Exception) -> bool:
+    """The provider's answer about one text: too long for the model, by the embedder's own
+    count or the provider's 400, 413 or 422. Anything else (a refused key, a 403, a hold,
+    an outage, a malformed answer, missing credentials) is every row's."""
     from server.clients._http_errors import refused_key
-    from server.clients._retry import is_retryable
+    from server.embedding._provider import EmbedderInputTooLarge
 
-    return bool(refused_key(e)) or is_retryable(e) or isinstance(e, TimeoutError)
+    status = getattr(getattr(e, "response", None), "status_code", None)
+    return isinstance(e, EmbedderInputTooLarge) or (
+        status in (400, 413, 422) and not refused_key(e)
+    )
 
 
 async def _page_vectors(
     embedder: Any, texts: list[tuple[str, str, str]]
 ) -> list[tuple[list[float], list[float]] | None]:
-    """Each row's (vector, key-axis vector) of a reindex page, from its
-    `_reindex_texts`: one batch of the value texts, then the key texts that exist
-    (memory.set embeds both), strictly paired back. On a failed batch, one call per row,
-    so a text the provider refuses leaves only its row out (None): a memory the
-    embedding worker marked failed may be refused again. A held call or a failure of
-    every row (`_fails_every_row`) propagates: the caller runs the same cursor again
-    instead of walking past rows an outage left unembedded."""
-    from server.core.error_summary import error_summary
-    from server.llm import customer
-
-    keyed = [i for i, (_e, _t, key) in enumerate(texts) if key]
-    batch = [t for _e, t, _k in texts] + [texts[i][2] for i in keyed]
-    try:
-        vectors = await document_vectors(embedder, batch)
-        key_vecs = {i: vectors[len(texts) + j] for j, i in enumerate(keyed)}
-        return [(vectors[i], key_vecs.get(i, [])) for i in range(len(texts))]
-    except customer.HOLDS:
-        raise
-    except Exception as e:  # one refused text must not fail the page
-        if _fails_every_row(e):
-            raise
-        log.warning("memory.reindex: the page's batch failed (%s); per row", error_summary(e))
-    out: list[tuple[list[float], list[float]] | None] = []
-    for _e, text, key in texts:
-        try:
-            got = await document_vectors(embedder, [text, key] if key else [text])
-            out.append((got[0], got[1] if key else []))
-        except customer.HOLDS:
-            raise
-        except Exception as e:  # the row stays as it is; the walk goes on
-            if _fails_every_row(e):
-                raise
-            log.warning("memory.reindex: a row was not embedded (%s)", error_summary(e))
-            out.append(None)
+    """Each row's (vector, key-axis vector) of a reindex page, from its `_reindex_texts`.
+    A batch refused for one of its texts (`_refused_text`) is split in halves until each
+    refused text is alone, so k refused texts cost about 2k·log2(n) calls and only their
+    rows are left out (None): a memory the embedding worker marked failed may be refused
+    again. Any other failure, or a page whose every text is refused, fails the call: the
+    caller runs the same cursor again instead of walking past rows nothing embedded."""
+    refused: list[Exception] = []
+    out = await _split_vectors(embedder, texts, refused)
+    if refused:
+        status = getattr(getattr(refused[0], "response", None), "status_code", None)
+        log.warning(
+            "memory.reindex: the provider refused %d of %d texts (%s)",
+            len(refused),
+            len(texts),
+            status or type(refused[0]).__name__,
+        )
+        if len(refused) == len(texts):
+            raise refused[0]
     return out
+
+
+async def _split_vectors(
+    embedder: Any, texts: list[tuple[str, str, str]], refused: list[Exception]
+) -> list[tuple[list[float], list[float]] | None]:
+    """One batch of the value texts, then the key texts that exist (memory.set embeds
+    both), strictly paired back; halves of it when a text is refused."""
+    keyed = [i for i, (_e, _t, key) in enumerate(texts) if key]
+    try:
+        vectors = await document_vectors(
+            embedder, [t for _e, t, _k in texts] + [texts[i][2] for i in keyed]
+        )
+    except Exception as e:  # only a refused text is split; anything else fails the call
+        if not _refused_text(e):
+            raise
+        if len(texts) == 1:
+            refused.append(e)
+            return [None]
+        half = len(texts) // 2
+        return await _split_vectors(embedder, texts[:half], refused) + await _split_vectors(
+            embedder, texts[half:], refused
+        )
+    key_vecs = {i: vectors[len(texts) + j] for j, i in enumerate(keyed)}
+    return [(vectors[i], key_vecs.get(i, [])) for i in range(len(texts))]
 
 
 async def handle_memory_reindex(input: MemoryReindexInput) -> MemoryReindexOutput:
