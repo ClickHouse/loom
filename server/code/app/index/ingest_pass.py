@@ -610,6 +610,19 @@ async def _retire_refused(
                 await repo.set_state(cfg.org, cfg.namespace, _RETIRE_SCAN_KEY, position)
                 saved = position
 
+        async def settle(record: dict[str, Any]) -> None:
+            # A held model call stops the step: the record stays in storage, the scan
+            # keeps the position of the page it was on, and the repository waits.
+            try:
+                await resolve_owed_dependents(
+                    repo, cfg, head, record, result=result, stop_after=stop_after, reraise=True
+                )
+            except customer.HOLDS:
+                await keep(after)
+                raise
+            except Exception:  # noqa: BLE001 — recorded in result.errors; the record stays
+                pass
+
         while True:
             if budget is not None and budget.exhausted():
                 await keep(after)
@@ -617,9 +630,7 @@ async def _retire_refused(
                 result.cut(f"{cfg.namespace}:{where}", cfg=cfg)
                 return
             if owed:
-                await resolve_owed_dependents(
-                    repo, cfg, head, owed, result=result, stop_after=stop_after
-                )
+                await settle(owed)
                 owed = {}
                 if budget is not None and budget.exhausted():
                     await keep(after)
@@ -635,9 +646,7 @@ async def _retire_refused(
                 batch = refused[start : start + size]
                 await owe_dependents(repo, cfg, owed, batch)
                 done = await _tombstone_gone(repo, cfg, batch)
-                await resolve_owed_dependents(
-                    repo, cfg, head, owed, result=result, stop_after=stop_after
-                )
+                await settle(owed)
                 owed = {}
                 logger.info(
                     "code_ingest: %s: retired %d of %d paths the entry's rules refuse",

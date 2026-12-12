@@ -12,6 +12,7 @@ import pytest
 from server.code.app.index import ingest_pass as w
 from server.code.app.index import pass_budget as ingest_budget
 from server.code.app.index import reconcile
+from server.llm import customer
 from server.settings import settings
 from tests.unit.code_fixtures import repo_config
 
@@ -173,3 +174,62 @@ def test_a_dependents_read_that_spends_the_budget_opens_no_page(
     asyncio.run(w._retire_refused(repo, _cfg(), "h", result, budget=_Flag()))
     assert repo.pages == [] and repo.state[w._RETIRE_SCAN_KEY] == "src/f02.py"
     assert result.partial and not result.errors
+
+
+def _held_step(calls: list[bool]) -> Any:
+    """`resolve_owed_dependents` as the real one behaves: a held model call is raised
+    when the caller asks (`reraise`), and swallowed, recorded, when it does not."""
+
+    async def resolve(*a: Any, reraise: bool = False, **k: Any) -> None:
+        calls.append(reraise)
+        if reraise:
+            raise customer.ModelCallsDisabled("the org's model calls are off")
+        return None
+
+    return resolve
+
+
+def _held_leg(repo: _Repo) -> ingest_budget.CodeIngestResult:
+    """The retirement run as a leg of the pass, which reports a hold and goes on."""
+    result = ingest_budget.CodeIngestResult()
+    plan = ingest_budget.RepoPass(_cfg(), repo, "h", "w", True)
+
+    async def run(plan: Any, result: Any, budget: Any) -> None:
+        await w._retire_refused(plan.repo, plan.cfg, plan.head, result, budget=budget)
+
+    asyncio.run(w._run_leg(result, _Checks(99), [plan], "walk", run))
+    return result
+
+
+def test_a_held_dependents_call_before_the_scan_keeps_the_record_and_opens_no_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app.index import dependents
+
+    async def owed_record(repo: Any, org: str, ns: str) -> dict[str, Any]:
+        return {"src/f01.py": []}
+
+    calls: list[bool] = []
+    monkeypatch.setattr(dependents, "read_owed", owed_record)
+    monkeypatch.setattr(reconcile, "resolve_owed_dependents", _held_step(calls))
+    repo = _Repo(_live(8), {w._RETIRE_SCAN_KEY: "src/f02.py"})
+    result = _held_leg(repo)
+    assert calls == [True] and repo.pages == []
+    assert repo.state[w._RETIRE_SCAN_KEY] == "src/f02.py"
+    assert result.unserved == {("o", "code-a")} and not result.errors
+
+
+def test_a_held_dependents_call_after_a_batch_stops_the_scan_at_its_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[bool] = []
+    monkeypatch.setattr(reconcile, "resolve_owed_dependents", _held_step(calls))
+    live = ["src/f03.py", "src/f04.py", "src/g_refused.py", "src/h00.py"]
+    repo = _Repo(live, {w._RETIRE_SCAN_KEY: "src/f02.py"})
+    result = _held_leg(repo)
+    assert calls == [True] and repo.pages == ["src/f02.py"]
+    assert repo.state[w._RETIRE_SCAN_KEY] == "src/f02.py"  # the page is read again
+    assert result.unserved == {("o", "code-a")} and not result.errors
+    # once the org is back, the next pass resumes at the same page
+    monkeypatch.setattr(reconcile, "resolve_owed_dependents", _held_step([]))
+    asyncio.run(w._retire_refused(repo, _cfg(), "h", ingest_budget.CodeIngestResult()))
