@@ -938,6 +938,18 @@ class MemoryListInput(_Identity):
     # A scan of the namespace's values; None or '' = no filter. Hidden from
     # the MCP listing: agents search with memory.search.
     contains: str | None = Field(default=None, max_length=200, json_schema_extra=MCP_HIDDEN)
+    # Only the memory whose id starts with this marker's 12 hex digits ("loom:<12>.<8>", the
+    # marker an instruction-file line or a rules PR carries), in this namespace. The
+    # dashboard's search box sends it for a pasted marker. '' = no filter.
+    marker: str = Field(
+        default="", pattern=r"^(loom:[0-9a-f]{12}\.[0-9a-f]{8})?$", json_schema_extra=MCP_HIDDEN
+    )
+    # Only memories a repository's instruction file carries (`present`, a kept line included)
+    # or whose line a review declined (`declined`, an undone decline left out). '' = no
+    # filter. Hidden from the MCP listing: the dashboard's Status select sends it.
+    instruction_state: Literal["", "present", "declined"] = Field(
+        default="", json_schema_extra=MCP_HIDDEN
+    )
     # Only pinned rows. The dashboard's Pinned status reads with it so a pinned row older
     # than the rows one read returns is still listed. Hidden from the MCP listing:
     # agents get pinned rows from the session context.
@@ -951,8 +963,8 @@ class MemoryListInput(_Identity):
     # assistant alone. Hidden from the MCP listing: agents meet undecided rows labelled in
     # search.
     undecided_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
-    # Whitelist of entry field names; every entry carries only
-    # those plus `memory_key`, `sensitivity`, `said_by` and `stage`. Empty = every field. See
+    # Whitelist of entry field names; every entry carries only those plus `memory_key`,
+    # `sensitivity`, `said_by`, `stage` and `instruction_refs`. Empty = every field. See
     # MemoryGetInput.fields.
     fields: list[str] = Field(default_factory=list, max_length=64)
     # The `namespace_version` a previous answer
@@ -976,6 +988,9 @@ class _MemoryListEntry(ProjectedRow, PastTimeItem):
         data: dict[str, Any] = handler(self)
         if self.verdict is None:
             without_past_time_fields(data, "actor", "source_class", "valid_to")
+        # An org that never synced an instruction file pays no tokens for the field.
+        if not self.instruction_refs:
+            data.pop("instruction_refs", None)
         return _project_fields(data, self._projection)
 
     memory_key: str
@@ -1029,6 +1044,10 @@ class _MemoryListEntry(ProjectedRow, PastTimeItem):
     actor: str = ""
     source_class: str = ""
     valid_to: datetime | None = None
+    # The repositories whose instruction files carry this memory, or whose review declined
+    # or kept its line, as on memory.get. Comes with every entry, projected or not, and is
+    # left out when there is none.
+    instruction_refs: list[InstructionRef] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _derived(self) -> _MemoryListEntry:

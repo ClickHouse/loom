@@ -610,6 +610,11 @@ fn memory_for_file() {
         "memory.for_file:stale_dropped"
     );
     assert_eq!(
+        encoded["in_instruction_file_dropped"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.for_file:in_instruction_file_dropped"
+    );
+    assert_eq!(
         encoded["namespaces_skipped"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.for_file:namespaces_skipped"
@@ -7327,6 +7332,47 @@ fn insights_catalog() {
     .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+}
+#[test]
+fn insights_sql_access() {
+    let value: clickhouse_loom::InsightsSqlAccessInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::InsightsSqlAccessOutput =
+        serde_json::from_str("{\"statement\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["grants"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "insights.sql_access:grants"
+    );
+    assert_eq!(
+        encoded["total"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "insights.sql_access:total"
+    );
+    assert_eq!(
+        encoded["truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "insights.sql_access:truncated"
+    );
+    assert_eq!(
+        encoded["views_unread"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "insights.sql_access:views_unread"
+    );
+    assert_eq!(
+        encoded["restricted"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "insights.sql_access:restricted"
+    );
+    assert_eq!(
+        encoded["restricted_in_configuration_only"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "insights.sql_access:restricted_in_configuration_only"
+    );
 }
 #[test]
 fn assistant_ask() {
