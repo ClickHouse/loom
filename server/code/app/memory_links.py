@@ -69,6 +69,16 @@ def namespace_for_tags(org: str, tags: list[str]) -> str:
     return ""
 
 
+def entry_for_tag(org: str, tag: str) -> RepoConfig | None:
+    """The trunk entry of the repository a `repo:` tag names; None when none is
+    configured."""
+    entries = configured_repos()
+    for cfg in entries:
+        if cfg.org == org and repo_tag(cfg.git_remote or cfg.repo) == tag:
+            return repo_members(org, cfg.repo, entries)[0]  # cfg is a member: never empty
+    return None
+
+
 def code_namespaces() -> list[str]:
     """Every configured repository branch's code namespace."""
     return sorted({cfg.namespace for cfg in configured_repos()})
@@ -526,6 +536,12 @@ async def unchecked_heads(ch: Any | None = None) -> dict[tuple[str, str], str]:
         for entry, head in marks["git_head"].items()
         if head and head != checked.get(entry, "") and entry in trunks
     }
+
+
+async def git_heads(ch: Any | None = None) -> dict[tuple[str, str], str]:
+    """(org, code namespace) -> its indexed head, for every namespace that has one, in
+    one read."""
+    return (await CodeRepo(ch).state_values_for_keys(["git_head"]))["git_head"]
 
 
 _CURSOR_NS = "memory_code_links"

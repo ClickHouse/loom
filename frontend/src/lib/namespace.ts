@@ -171,6 +171,13 @@ export function reachableNamespaces(claims: readonly string[], mine: readonly My
   return allowed;
 }
 
+/** The claims a visit may land on once list_mine has answered: the ones it lists. A claim it
+ *  leaves out (a soft-deleted namespace a sign-in names for its take-back, one a revoked grant
+ *  caps) opens by link alone. */
+export function landableClaims(claims: readonly string[], mine: readonly MyNamespaceEntry[]): string[] {
+  return claims.filter((ns) => mine.some((m) => m.namespace === ns));
+}
+
 /** list_mine's `rows` plus the reached rows they do not name (`reachedNamespaces` in the store). */
 export function withReached(rows: MyNamespaceEntry[], reached: readonly MyNamespaceEntry[]): MyNamespaceEntry[] {
   const extra = reached.filter((r) => !rows.some((m) => m.namespace === r.namespace));

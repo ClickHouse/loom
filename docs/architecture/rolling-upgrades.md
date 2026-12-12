@@ -256,6 +256,16 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     (`decisions.py` and `decision.py`) and names whose numbers differ (`windows 10` and
     `windows 1.0`). N-1 keeps folding a new such mention into its look-alike until it stops
     serving; N splits a stored fold the next time a write names that mention.
+    N keeps a final "s" that is not a plural ending (`tomas`, `kubernetes`), which N-1
+    cuts (`toma`, `kubernete`), so the two builds write separate nodes for such a name
+    until N-1 stops serving. N's lookups by name match both spellings. Given the bare name
+    (`Tomas`), N-1's `facts.list`, `facts.related` and `memory.timeline` match both as
+    well, because they also try the name in lower case. Its `facts.traverse` walks from
+    the cut spelling when that one has edges, else from the name in lower case; its
+    `facts.path` and its `memory.search` entity filter find only the cut one. A
+    single-valued fact N writes for `tomas` leaves open the value a row holds for `toma`,
+    which N-1 would have closed: both stay current until the row that states the older one
+    is superseded, expires or is deleted.
 14. **An erasure N-1 runs misses the tables N adds.** N-1's saga and its census do not
     know `entity_triple_rows`, `entity_edge_rows` and `entity_type_rows`, so an erasure
     it runs during the rollout leaves their rows in its scope and still records the saga
@@ -3689,7 +3699,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      (`REPO_EXISTS`, `NAMESPACE_TAKEN`), which N-1 takes back, so during the rollout such
      an add succeeds on an N-1 replica and is refused on an N one. N-1 leaves the row
      soft-deleted, so a name taken back on an N-1 replica stays out of `namespace.browse`
-     and `namespace.list`, and a restricted one out of every sign-in's claim, and no pass
+     and `namespace.list`, and a restricted one out of every sign-in's claim but its
+     admins' (rule 209), and no pass
      of either build brings it back later. After the rollout or a rollback its admin
      registers it with `namespace.register` and `active: true`. A restricted name an N-1
      replica took back as standard then keeps a standard entry or source under its
@@ -3932,8 +3943,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
 
 203. **An erasure N-1 runs misses `loom.memory_instruction_refs`** (migration
      `193_memory_instruction_refs.sql`): N-1 never reads or writes the table, answers
-     `memory.instructions_sync` with the unknown-op error, and serves `memory.get` without
-     `instruction_refs`. N-1's saga and census do not know the table, so a namespace or
+     `memory.instructions_sync` with the unknown-op error, and serves `memory.get` and
+     `memory.list` without `instruction_refs`. N-1 ignores `memory.list`'s
+     `instruction_state` and `marker` and names them in `ignored_args`; the dashboard then
+     filters the rows it read by their refs, which N-1 does not serve, so the two
+     statuses list nothing, and it searches a pasted marker as words. N-1's saga and census do not know the table, so a namespace or
      user erasure N-1 runs leaves the refs N wrote in its scope (their `memory_key` and
      `user_id`) and still records `completed`. A saga N-1 left `in_progress` runs the
      table's rows in `code_links.delete` when N resumes it; one N-1 completed is not run
@@ -3956,7 +3970,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `namespace.register` row that sent `conversation_logging_enabled` as true or false
      exists for the namespace. Every build audits both ops, so a turn-off N-1 served counts
      as set. A failed audit read answers false. A rollback changes no data: N-1 reads
-     neither column.
+     neither column. N admits a writer to `conversation.set_logging` in their own
+     namespace; N-1 still needs admin there and answers that writer 403, which the
+     plugin's `record_sessions` reads as "not now" and asks again at the next session.
 
 205. **`said_by`, `stage` and `stage_undecided` derived per read** (no migration): N
      derives a memory's speaker and stage from its tags, type, pin and attestation on each
@@ -4034,6 +4050,56 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      upgrade. `tests/integration/test_erasure_re_verify_completed_ch.py` checks the
      re-verify, `tests/unit/test_event_refs_leg.py` the backfill's restart and catch-up,
      and the mixed-version gate does not check this rule.
+
+209. **A soft-deleted namespace reaches only a call that names it** (no migration): N's
+     sign-in (a password, OIDC, the OAuth authorize form or the device grant) also names a
+     soft-deleted restricted namespace where the person holds a live direct `admin` grant,
+     which N-1 never names. Both builds honour the claim, and the restricted gate both run
+     still asks for the grant on every call. N's `all_mine` fan-out, its
+     `tracker.duplicate_check` sweep, the namespace a call that names none lands in,
+     `memory.instructions_sync` without namespaces and `namespace.list_mine` skip every soft-deleted namespace, standard or restricted, where
+     N-1 reads or lists the ones a claim names. So during the rollout an N-1 replica still
+     reads a soft-deleted namespace the caller's claim or grants reach in those places, a
+     restricted one an N sign-in names included, and its `namespace.list_mine` offers that
+     one to the dashboard; once every replica runs N, none of this happens. An N dashboard
+     lands only on a claim `namespace.list_mine` lists, so served by N-1 it may open on
+     such a namespace. After a rollback N-1 serves those reads again, and a token N minted
+     keeps the name until it expires, as a token minted before the delete does. A delete
+     or a claim release reaches N's reads at once in the server process that served it
+     and within 30 seconds in every other process (`namespace_kinds._TTL_S`), as a
+     namespace brought back does. `tests/integration/test_soft_deleted_reach.py` checks N's side, and the
+     mixed-version gate does not check this rule.
+
+210. **An undecided write disputes nothing, and a decision disputes no idea** (no
+     migration): N leaves an undecided row out of every dispute. Its own `conflict` or
+     `refines` lands `clear`, it retires no row under `newest_wins` and owes no conflict
+     resolver judgement, and a decided write's conflict and owed mark skip every undecided
+     peer, a key only an idea holds in another session included. The peer statements and
+     the same-key read compute the stage in the statement and store it nowhere. N-1
+     still marks a conflict, or owes a judgement, for an undecided write or against an
+     undecided peer, for the writes it serves, and N-1's resolver still judges pairs that
+     hold an undecided row: today's behaviour, in existing states. N's resolver judges a
+     pair N-1 flagged, the undecided row against its flagged peers only, so no flag is
+     left unjudged, and stamps an undecided row N-1 owed with no flag without a call. A
+     rollback changes no data. `tests/unit/test_conflict_stage.py`,
+     `tests/unit/test_key_supersession.py` and `tests/unit/test_conflict_resolver.py`
+     check it, and the mixed-version gate does not check this rule
+     ([conflicts and refusal](../features/memory/conflicts-and-refusal.md#how-a-write-is-judged)).
+
+211. **An org is suspended** (router migration 008 and ClickHouse migration 197, a column
+     each): `org.update` takes `state`. On a cell this is rule 3: the build before this
+     one already refuses every org state but `active` in its gate and its workers'
+     check, so a process of either build refuses a suspended org, and a router replica
+     of the build before it refuses an update that names a state (503 on the first
+     cell). The carry posts a state only to a router whose feed answers `suspended_at`.
+     With no router, the build before this one neither refuses a suspended org nor
+     keeps `state` when it rewrites the org's `loom.org_directory` row, so a suspension
+     answers 503 while a live replica runs a build before migration 197
+     (`instances.every_live_replica_at`), and before a rollback below this build a
+     platform admin makes every suspended org active again, since the older build serves
+     it.
+     `tests/unit/test_org_suspension.py` checks the wait, and the mixed-version gate does
+     not check this rule.
 
 ## What checks them
 

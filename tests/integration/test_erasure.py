@@ -2,6 +2,7 @@
 
 Verifies:
   - user_id erasure tombstones memory + memory_embeddings; scrubs agent_events
+  - user_id erasure deletes the exposure rows of the user's reads
   - other users' data is untouched
   - audit_log gets erasure.started + erasure.completed rows with chain
   - erasure.status returns the final state
@@ -292,6 +293,43 @@ async def test_user_id_erasure_deletes_a_graph_with_an_entity_name_past_a_form_f
             parameters={"org": org, "ns": ns},
         ).result_rows[0][0]
         assert left == 0, table
+
+
+@pytest.mark.slow
+@pytest.mark.asyncio
+async def test_user_id_erasure_deletes_the_exposure_rows_of_the_users_reads(
+    admin_agent, ch_client
+) -> None:
+    """A read's exposure row reaches the table in the process's read batch, after its
+    answer. A user erasure run once it landed deletes it, and its census counts none."""
+    from tests.integration._eventually import eventually
+
+    target = f"erin-{uuid.uuid4().hex[:6]}"
+    await admin_agent.memory.set(
+        "diet", "erin is vegetarian", memory_type="preference", user_id=target
+    )
+    for _ in range(3):
+        listed = await admin_agent.memory.list(user_id=target)
+        assert "diet" in {row["memory_key"] for row in listed["entries"]}
+
+    def exposures() -> int:
+        found = ch_client.query(
+            "SELECT count() FROM loom.memory_exposures"
+            " WHERE org = 'erasure-test-org' AND user_id = {u:String}",
+            parameters={"u": target},
+        )
+        return int(found.result_rows[0][0])
+
+    async def landed() -> bool:
+        return exposures() == 3
+
+    await eventually(landed, description="the exposure rows of the three reads")
+    result = await admin_agent.erasure.request_user_id(target, requester="ops@example.com")
+    assert result["status"] == "completed"
+    steps = {s["step"]: s for s in result["steps"]}
+    assert steps["memory_exposures.delete"]["rows_affected"] == 3
+    assert result["census"]["loom.memory_exposures"] == 0
+    assert exposures() == 0
 
 
 @pytest.mark.asyncio

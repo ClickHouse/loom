@@ -1089,6 +1089,7 @@ What Loom knows about ONE file, shaped for the moment before an edit: memories w
 | `truncated` | `bool` | True when `token_budget` or the decision ceiling left rows out of `rendered`; `hits` still lists them. |
 | `printed` | `list[_MemoryForFilePrintedRow]` | The rows `rendered` prints, in its order, each with its line there: a reader that was already given that line removes it, unless the row is `binding`. |
 | `stale_dropped` | `int` | Rows the read selected that the memory authority no longer serves at the revision read (rewritten, retired, deleted, redacted or expired since): dropped with no refill, so a short answer says why. 0 with ClickHouse as the only authority. |
+| `in_instruction_file_dropped` | `int` | Rows left out because an instruction file of the request's repository (the `X-Loom-Repo` header) already carries them, at their current text, in a file the request's client loads. |
 | `namespaces_skipped` | `list[str]` | The memory namespaces the caller took up that `include_taken_up` left unread: the read stops at three. |
 
 ## `memory.get`
@@ -1548,10 +1549,12 @@ List memory keys under this identity, optionally filtered.
 | `tags` | `list[str]` | *(computed)* | Only rows carrying any one of these tags, in any case; empty = no tag filter. |
 | `tags_every` | `bool` | `False` | Require every one of `tags` instead of any one; default off. |
 | `contains` | `str \| None` | `None` | Only rows whose value or key holds this text, any case (a high row by its key only) — the keyword filter of a browse page's search box, which must find every row that names a word (a ranked search returns its top k and misses the rest). |
+| `marker` | `str` | `''` | Only the memory whose id starts with this marker's 12 hex digits ("loom:<12>.<8>", the marker an instruction-file line or a rules PR carries), in this namespace. |
+| `instruction_state` | `Literal['', 'present', 'declined']` | `''` | Only memories a repository's instruction file carries (`present`, a kept line included) or whose line a review declined (`declined`, an undone decline left out). '' = no filter. |
 | `pinned_only` | `bool` | `False` | Only pinned rows. |
 | `conflicted_only` | `bool` | `False` | Only rows whose status is `conflicted`, each listed as its own row (another agent's or user's row under the same key is not). |
 | `undecided_only` | `bool` | `False` | Only rows that read undecided (memory_stage.UNDECIDED_SQL): an idea put forward and never decided, or a coding capture's preference, decision or constraint said by the assistant alone. |
-| `fields` | `list[str]` | *(computed)* | Whitelist of entry field names; every entry carries only those plus `memory_key`, `sensitivity`, `said_by` and `stage`. |
+| `fields` | `list[str]` | *(computed)* | Whitelist of entry field names; every entry carries only those plus `memory_key`, `sensitivity`, `said_by`, `stage` and `instruction_refs`. |
 | `known_version` | `int \| str \| None` | `None` | The `namespace_version` a previous answer carried. |
 
 | Output field | Type | Meaning |
@@ -2644,7 +2647,7 @@ Return memories about an entity (or matching a tag filter) in strict temporal or
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
-| `entity` | `str` | `''` | Only memories tagged with this entity (matched lowercased); empty = no filter. |
+| `entity` | `str` | `''` | Only memories tagged with this entity, in any spelling a stored node can have for it (`repo` for `repos`); empty = no filter. |
 | `tags` | `list[str]` | *(computed)* | Only memories carrying at least one of these tags; empty = no filter. |
 | `memory_key_prefix` | `str` | `''` | Only memories whose key starts with this; empty = no filter. |
 | `since` | `datetime \| None` | `None` | Inclusive lower bound on `coalesce(valid_at, created_at)`; `None` = unbounded. |

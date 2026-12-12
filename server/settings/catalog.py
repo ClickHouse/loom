@@ -2653,9 +2653,9 @@ class KnowledgeSettings(BaseModel):
     # Off by default: a miss stores the query text, so it is an operator opt-in, and a
     # miss is recorded only where the namespace's capture level is not `off`.
     knowledge_gaps_enabled: bool = False
-    # Seconds between knowledge_gaps passes (each groups every namespace with misses). At
-    # most 3 days, with the pass deadline at most 6 hours, so two of each (a restart can
-    # add an interval) fit in a build's 7-day life.
+    # Seconds between knowledge_gaps passes (each groups up to knowledge_gaps_max_namespaces
+    # namespaces). At most 3 days, with the pass deadline at most 6 hours, so two of each
+    # (a restart can add an interval) fit in a build's 7-day life.
     knowledge_gaps_interval_seconds: int = Field(default=86_400, ge=3600, le=3 * 86_400)
     # One pass's deadline, at most 6 hours: up to knowledge_gaps_max_namespaces namespaces,
     # each one embed.
@@ -2674,7 +2674,11 @@ class KnowledgeSettings(BaseModel):
     # Miss recordings in flight in one process, at most; past it a miss is dropped
     # and counted, so a burst of abstentions cannot pile up background reads.
     knowledge_gaps_max_in_flight: Annotated[int, LIVE] = Field(default=256, ge=1)
-    # Namespaces one pass groups, at most; the ones with the most misses first.
+    # Namespaces one pass groups, at most: the ones never built first, then the ones whose
+    # latest build is oldest, so when more than this qualify, each still gets a turn. Each
+    # is rebuilt once every ceil(qualifying / this) passes: keep that many intervals and
+    # pass deadlines, plus one of each (a restart can add an interval), within a build's
+    # 7-day life (a pass's `waiting` counts the ones it left for later).
     knowledge_gaps_max_namespaces: Annotated[int, LIVE] = Field(default=500, ge=1)
 
     # ---- query-history definitions ----
@@ -7154,6 +7158,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "inbox.register": 800,
     "insights.catalog": 20,
     "insights.query": 2000,
+    # Three bounded reads: the org's restricted rows, the scope rows that cover the
+    # namespace and the listed users' grants.
+    "insights.sql_access": 300,
     # A ledger row or two, a part one 4 MiB insert or read; a delete adds a lease and two
     # lightweight DELETEs. An import parses its map and reads the orgs its keys name, in a
     # thread (about 1.2 s at the 1,000,000-character cap).

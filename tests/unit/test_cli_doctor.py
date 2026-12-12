@@ -45,6 +45,54 @@ def test_a_failing_code_tier_is_a_doctor_problem(monkeypatch: pytest.MonkeyPatch
     assert "Fix: Set the token." in detail
 
 
+def test_out_of_date_gaps_are_optional_pass_lines_naming_repositories_and_hosts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The doctor grades `info` as PASS; the detail starts `(optional) ` so a line that
+    starts `unavailable:` does not read as working, and only the operator runs it, so it
+    names the repositories and forge hosts and its fix is `set …`."""
+    from server.cli import doctor
+    from server.memory.app import event_coverage_gaps
+
+    rows = (
+        {
+            "cause": "forge_unsupported",
+            "word": "unavailable",
+            "reason": "{host} remotes have no PR history in Loom",
+            "hosts": ("git.example.internal",),
+            "setting": "",
+            "action": "nothing to do",
+            "names": ("git.example.internal/o/u",),
+        },
+        {
+            "cause": "pr_history_off",
+            "word": "unavailable",
+            "reason": "PR history is off",
+            "hosts": (),
+            "setting": "LOOM_CODE_PR_HISTORY_ENABLED=true",
+            "action": "",
+            "names": ("github.com/o/r",),
+        },
+    )
+    monkeypatch.setattr(doctor, "_doctor_tier_failures", lambda: None)
+    monkeypatch.setattr(event_coverage_gaps, "gaps", lambda: rows)
+    lines = {
+        name: (grade, detail)
+        for name, grade, detail in doctor._problem_checks(doctor._doctor_problems())
+    }
+    assert lines["problem:out_of_date_checks_pr_history_off"] == (
+        doctor.PASS,
+        "(optional) unavailable: out-of-date checks — 1 repository whose memories name a PR or "
+        "issue: PR history is off (github.com/o/r) Fix: set LOOM_CODE_PR_HISTORY_ENABLED=true",
+    )
+    assert lines["problem:out_of_date_checks_forge_unsupported"] == (
+        doctor.PASS,
+        "(optional) unavailable: out-of-date checks — 1 repository whose memories name a PR or "
+        "issue: git.example.internal remotes have no PR history in Loom "
+        "(git.example.internal/o/u) Fix: nothing to do",
+    )
+
+
 @pytest.mark.parametrize(
     ("repo", "required", "listed"),
     [
