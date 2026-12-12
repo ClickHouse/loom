@@ -376,13 +376,6 @@ ROUTES: tuple[Route, ...] = (
         "tombstones the head version it names and serves no earlier version in its place: allowed",
     ),
     Route(
-        ADDS_NOTHING,
-        ("memory.instructions_sync",),
-        "records which memories a repository's instruction files carry: it adds no "
-        "memory content and can only keep a memory a file carries out of what a session "
-        "is served: allowed",
-    ),
-    Route(
         PERSON_ONLY,
         ("knowledge.corrections.apply", "memory.proposal_decide"),
         "accepts a proposal or a correction plan: taken only from a signed-in person",
@@ -574,6 +567,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "memory.copy_rule.delete",
             "memory.copy_rule.set",
             "memory.import_evidence",
+            "memory.instructions_sync",
             "memory.record.write",
             "namespace.cancel_request",
             "namespace.delete",

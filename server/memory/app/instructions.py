@@ -46,11 +46,10 @@ from server.operations.base import Role
 _SYNC = "memory.instructions_sync"
 # Optional and taken-up namespaces are added while fewer than this many are listed.
 TAKEN_UP_FILL = 4
-# How long the taken-up read may take; it only adds to the named namespaces.
-# not a setting: the bound of an additive read, as memory.for_file's
-_TAKEN_UP_SECONDS = 0.5
+# How long the taken-up read may take.
+_TAKEN_UP_SECONDS = 0.5  # not a setting: the bound of an additive read
 # The namespaces the token writes that a sync naming none records in.
-# not a setting: the wire's bound, as `namespaces` takes at most 16
+# not a setting: the wire promises at most 16 when `namespaces` is empty
 MAX_DEFAULT_NAMESPACES = 16
 # not a setting: `unwritable_namespaces` holds at most 4 on the wire
 MAX_UNWRITABLE = 4

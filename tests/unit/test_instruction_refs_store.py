@@ -171,7 +171,7 @@ async def test_insert_refs_of_watermarks_alone_reads_nothing() -> None:
 async def test_locate_reads_tagged_keys_under_a_row_ceiling(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(settings, "memory_instructions_locate_max_rows", 1234)
+    monkeypatch.setattr(settings, "memory_instructions_locate_max_rows_to_read", 1234)
     ceilings: list[Any] = []
 
     def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
