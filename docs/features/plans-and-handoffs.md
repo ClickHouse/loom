@@ -13,33 +13,38 @@ given without asking, and how to hand work to a teammate or to another agent.
 
 ## Where each piece goes
 
-| What you keep                                                                 | Where                                                          | Written by                                                                                | How a later session gets it                                                          |
-| ----------------------------------------------------------------------------- | -------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| Where the last session stopped: goal, branch, last check, last reply          | The working-memory note, block `session:<project>`             | The Claude Code and Codex plugins, after each turn and before a compaction                | First in the session-start primer, unless a new conversation opens on another branch |
-| The state of one line of work: goal, status, decisions, dead ends, next steps | A session brief, key `auto/<project>/<branch>` or one you name | The plugins at compaction and session end, `session.brief_save`, the `loom-session` skill | When a person asks for it                                                            |
-| One saved revision of a brief, for a teammate                                 | A handoff link                                                 | The dashboard's Conversations page                                                        | When the teammate opens it                                                           |
-| A step another agent or a person does                                         | A task in their inbox                                          | `task.create`                                                                             | A count line in the primer, then `task.pull`                                         |
-| A choice later work must follow                                               | A decision record                                              | `decision.record`, with `stage: "proposed"` until it is built                             | Search and the session-start primer                                                  |
-| Facts, specifications and runbooks that outlive the work                      | A memory or a knowledge document                               | `memory.set`, `knowledge.upsert`                                                          | Search                                                                               |
+| What you keep                                                                 | Where                                                          | Written by                                                                                | How a later session gets it                                                                                     |
+| ----------------------------------------------------------------------------- | -------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| Where the last session stopped: goal, branch, last check, last reply          | The working-memory note, block `session:<project>`             | The Claude Code and Codex plugins, after each turn and before a compaction                | In the session-start primer, before the profile and memories, unless a new conversation opens on another branch |
+| The state of one line of work: goal, status, decisions, dead ends, next steps | A session brief, key `auto/<project>/<branch>` or one you name | The plugins at compaction and session end, `session.brief_save`, the `loom-session` skill | When a person asks for it                                                                                       |
+| One saved revision of a brief, for a teammate                                 | A handoff link                                                 | The dashboard's Conversations page                                                        | When the teammate opens it                                                                                      |
+| A step another agent or a person does                                         | A task in their inbox                                          | `task.create`                                                                             | A count line in the primer, then `task.pull`                                                                    |
+| A choice later work must follow                                               | A decision record                                              | `decision.record`, with `stage: "proposed"` until it is built                             | Search and the session-start primer                                                                             |
+| Facts, specifications and runbooks that outlive the work                      | A memory or a knowledge document                               | `memory.set`, `knowledge.upsert`                                                          | Search                                                                                                          |
 
 ## Why a plan is not a document
 
 A knowledge document has no kind and no lifecycle. It stays live and searchable until someone deletes it
-(`knowledge.delete`), and the only age-based removal is the operator-wide `LOOM_RETENTION_DOCUMENTS_DAYS`. A
+(`knowledge.delete`), and the only age-based removal is a retention window that applies to every document
+alike, set by the operator (`LOOM_RETENTION_DOCUMENTS_DAYS`) or by a namespace admin (`retention_days`). A
 plan stored as a document keeps answering `loom_search` after its branch merges, and a later agent follows
 steps that were finished or dropped. The note and the briefs are never embedded or searched, so a finished
 plan never ranks beside facts, and `task.pull` never returns a finished task.
 
-Repository documents follow the trunk ([Markdown files as documents](code-index/repositories.md#markdown-files-as-documents)).
-A plan file committed on a feature branch is not read until the branch merges. After the merge it is a
-document of the repository until the file leaves the trunk's tree.
+When a repository's Markdown files are documents (`code.repo.set_documents`, off by default), they follow the
+trunk ([Markdown files as documents](code-index/repositories.md#markdown-files-as-documents)). A plan file
+committed on a feature branch is not read until the branch merges. After the merge it is a document of the
+repository until the file leaves the trunk's tree.
 
 ## Keep a plan
 
 A session brief is the plan of one line of work. Its sections are the plan's parts: `goal`, `status`,
-`next_steps`, `open_questions`, `decisions` (each with why), `dead_ends` (each with why not), `done`, `files`,
-`constraints` and `pointers`. A save replaces the state sections it fills, keeps the ones it leaves empty,
-and appends to `decisions`, `dead_ends` and `done`. Every revision is kept.
+`verification` (the last check and its result), `next_steps`, `open_questions`, `decisions` (each with why),
+`dead_ends` (each with why not), `done`, `files`, `constraints` and `pointers`. A save of `sections` replaces
+`goal`, `status`, `verification`, `open_questions`, `next_steps` and `files` when it fills them and keeps the
+ones it leaves empty. It merges `constraints` and `pointers` into the stored lists, newest first, keeping up to
+8 constraints and 10 pointers, so a shorter list removes none. It appends to `decisions`, `dead_ends` and
+`done`. Every revision is kept.
 
 - **In a coding session.** The plugins revise the branch's brief from the session's events at each
   compaction and at session end, when the namespace records conversations
@@ -48,8 +53,8 @@ and appends to `decisions`, `dead_ends` and `done`. Every revision is kept.
   namespace records.
 - **Shared by several worktrees or agents.** The default key holds the checkout's directory name and branch,
   so two worktrees get two briefs. Save the plan under a key you name, such as `plan/ledger-move`, and every
-  session in the namespace reads and revises the same brief. Pass `if_revision` so that a save made
-  from a stale read is refused with 409 instead of replacing a newer revision.
+  session in the namespace reads and revises the same brief. Pass `if_revision` with the revision you read,
+  and the save is refused with 409 when another save has landed since ([a brief is not a lock](#limits)).
 
 ```python
 from loom import Agent
@@ -78,10 +83,10 @@ handoff links with it.
 
 ## Hand a step to another agent
 
-When another agent or a person does a step, post it to their inbox with `task.create`: a `title`, a `brief`
-object with what the step needs, and `parent_task_id` naming the task it follows from. The task carries its
-own lifecycle, from `triage` or `todo` through `in_progress` to `done`, `failed`, `wont_do` or `cancelled`,
-and `task.history` keeps every move. The poster follows the moves with `task.updates`.
+When another agent or a person does a step, post it to their inbox with `task.create`: a `kind`, a `title`, a
+`brief` object with what the step needs, and `parent_task_id` when it follows from another task. The task
+carries its own lifecycle, from `triage` or `todo` through `in_progress` to `done`, `failed`, `wont_do` or
+`cancelled`, and `task.history` keeps every move. The poster follows the moves with `task.updates`.
 
 A coding session whose namespace owns an inbox with tasks in triage or to do gets one primer line with the
 counts (`LOOM_TASK_INBOX_LINE=off` drops it), and claims a task with `task.pull` from the `tasks` MCP
@@ -93,9 +98,11 @@ covers inbox setup, trust per poster and leases.
 The plugins write the working-memory note after each turn that changed it, before a compaction and, in
 Claude Code, at the end of a session cut off inside a turn. It holds the goal (the first prompt), the branch
 and its uncommitted changes, the files edited, the last check with its result and the last reply, in at most
-3,000 characters. The next session's primer shows it first: after a compaction, on a resume, and in a new
-conversation on the same project. A new or cleared conversation in a checkout on another branch than the
-note names is not given it, so a note about one branch does not steer work on another.
+3,000 characters. The next session's primer shows it before the profile and memories: after a compaction,
+on a resume, and in a new conversation on the same project. A new or cleared conversation in a checkout on
+another branch than the note names is not given it, so a note about one branch does not steer work on
+another. The note belongs to one agent label (`LOOM_AGENT`, by default `claude-code` or `codex`), so a session
+in the other client starts without it; a brief is what crosses clients.
 `LOOM_WORKING_MEMORY=off` stops the note ([what the hooks do](integrations/claude-code.md#what-the-hooks-do)).
 
 The note is a bookmark, not the plan: each write replaces it. A brief loads only when the person asks, through
@@ -127,7 +134,10 @@ unavailable ([hand off a revision](conversations-and-sessions.md#hand-off-a-revi
   when the same agent works them in one namespace, and the last write wins.
 - **Briefs are bounded.** A rendered brief stays under about 12,000 characters and each list section has a
   cap, so the oldest decisions and done items fall off a long-running plan.
-- **A brief is not a lock.** Two sessions revising one key interleave unless each passes `if_revision`.
+- **A brief is not a lock.** `if_revision` refuses a save when another save has landed since its read, but
+  two saves that read the same revision at the same moment both pass, both store the next revision, and one
+  replaces the other. A save that carries `events` revises the brief with a model between the check and the
+  insert, which widens that window to seconds.
 - **Automatic saves follow recording.** With conversation recording off for the namespace, the plugins'
   compaction and session-end saves store nothing. A save the person asks for is stored.
 - **Keys under a bounded token.** Under a token bounded to one user or session, a brief key is that owner's

@@ -455,11 +455,12 @@ more. A save of events alone whose every model call failed, was held by an unrea
 or did not parse is refused with 503 for the client to send again. A save that also
 carries the agent's `sections` writes them over the brief as it was in both cases, and
 takes nothing from the events.
-State sections are replaced on each revision; decisions, dead ends and done items
-accumulate. Every revision is kept in `loom.session_brief_revisions`; `revision=N` on
-`brief_get` reads one. A save that repeats the previous save's session and
-`event_cursor` is a retry and writes nothing; `if_revision` makes a save
-compare-and-set (409 on a mismatch).
+State sections are replaced on each revision, except constraints and pointers, which
+merge into the stored ones newest first, and files, which a revision from events merges
+the same way; decisions, dead ends and done items accumulate. Every revision is kept in
+`loom.session_brief_revisions`; `revision=N` on `brief_get` reads one. A save that
+repeats the previous save's session and `event_cursor` is a retry and writes nothing;
+`if_revision` refuses a save (409) when the stored revision is another one.
 
 **Restoring is the person's choice.** The coding plugins save briefs at compaction and
 session end with zero model tokens on the client, and the session-start primer only
@@ -541,8 +542,10 @@ provider the turns are still recorded.
 - **Briefs are bounded.** A rendered brief stays under about 12,000 characters; each
   list section has a cap (for example 20 decisions, 12 dead ends, 8 next steps), so old
   items fall off.
-- **A brief is not a lock.** Two sessions on the same branch revise the same brief;
-  pass `if_revision` when that must not interleave.
+- **A brief is not a lock.** Two sessions on the same branch revise the same brief.
+  `if_revision` refuses a save when another save has landed since its read, but two
+  saves that read the same revision at the same moment both store the next revision,
+  and one replaces the other.
 
 ## Related
 
