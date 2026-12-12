@@ -51,6 +51,7 @@ import {
   truncate,
 } from "../lib/loom-client.mjs";
 import { appendRecalledStash, sessionRunId, servedMemoryKeys } from "../lib/run-hook.mjs";
+import { offView } from "../lib/session-switches.mjs";
 import { readJsonFile, readPrivateFile, removeFile, sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 
 const OBSERVE_OP = "observe.record";
@@ -416,6 +417,11 @@ async function main() {
   const payload = await readStdinJson();
   const resolvedEvent = event || payload.hook_event_name || "PostToolUse";
   if (resolvedEvent === "SessionEnd") removeFile(codeStashPath(payload.session_id));
+  // Off the record: no observation, no crystallize, no stash.
+  if (offView(payload).off) {
+    scheduleExit(0);
+    return;
+  }
 
   const token = resolveToken();
   const serverUrl = resolveServerUrl();

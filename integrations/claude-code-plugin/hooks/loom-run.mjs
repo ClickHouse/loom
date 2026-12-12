@@ -39,11 +39,13 @@ import {
   completeBody,
   keepRunBegin,
   lastAssistantText,
+  markedBegin,
   readRecalledStash,
   readRunState,
   runLedgerEnabled,
   writeRunBegun,
 } from "../lib/run-hook.mjs";
+import { keptObjs, keptTurns, offView, parseSwitch, stripSwitch } from "../lib/session-switches.mjs";
 import { sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 import { appendTurn, lastAssistant, readJournal } from "../lib/turn-journal.mjs";
 
@@ -74,24 +76,33 @@ async function main() {
   const opts = { token, serverUrl: resolveServerUrl(), timeoutMs };
   const sp = sessionStatePath("run", sessionId);
 
+  // An off session's run gets only its mark: a begin with its goal withheld,
+  // a close with no final text (lib/off-record-gate.mjs lets nothing else out).
+  const view = offView(payload);
+
   if (event === "UserPromptSubmit") {
     const prompt = String(payload.prompt || "");
     // Every prompt goes to the turn journal: the consumers
-    // read it when the client hands them no parseable transcript.
-    appendTurn(sessionId, "user", prompt);
+    // read it when the client hands them no parseable transcript. A switch
+    // line goes in alone, which marks the span's edges for them; the text of
+    // a prompt typed off the record never does.
+    const sw = parseSwitch(prompt);
+    if (sw.kind === "off-record" || sw.kind === "on-record") appendTurn(sessionId, "user", `loom: ${sw.kind}`);
+    if (!view.off) appendTurn(sessionId, "user", stripSwitch(prompt));
     // On disk before it is asked, with the body every retry re-sends (the README's
     // hooks table has the retry rules): a SessionEnd or a second prompt that comes
     // before the answer finds a begin to ask again. loom-record keeps it in the hook
     // and starts this script in a detached process on a job file. That process asks
     // only what it finds kept: a begin sent after a SessionEnd has asked it and closed
     // the run would open the run again.
-    const kept = process.argv[4] ? readRunState(sessionId) : keepRunBegin(payload, () => scope);
+    const kept = process.argv[4] ? readRunState(sessionId) : keepRunBegin(payload, () => scope, { view });
     if (!kept?.attempted || !kept.body || kept.refused) {
       scheduleExit(0);
       return;
     }
     // Awaited: the server may answer another id than the derived one, and later hooks use it.
-    const { body, at } = kept;
+    const { at } = kept;
+    const body = markedBegin(kept.body, view);
     const res = await postBoundedResult("run.begin", body, opts);
     // A SessionEnd or a later prompt that came before the answer has written its own
     // state: marked begun now, a run SessionEnd closed would keep a resumed session's
@@ -124,7 +135,11 @@ async function main() {
       // Begin and complete share one deadline inside Codex's one-second SessionEnd budget.
       deadline = Date.now() + 900;
       const beginOpts = { ...opts, timeoutMs: Math.min(opts.timeoutMs, 400) };
-      const res = await postBoundedResult("run.begin", state.body || beginBody(scope, payload, ""), beginOpts);
+      const res = await postBoundedResult(
+        "run.begin",
+        markedBegin(state.body || beginBody(scope, payload, "", view), view),
+        beginOpts,
+      );
       const runId = res.status >= 200 && res.status < 300 && res.body ? res.body.run_id : "";
       if (typeof runId === "string" && runId) writeRunBegun(sessionId, runId);
       // No answer: stamped anew, so one the prompt's own ask gets after this hook is
@@ -139,13 +154,14 @@ async function main() {
     } // no run to close
     const transcript = payload.transcript_path || "";
     const finalText =
-      (transcript ? lastAssistantText(parseLines(readTail(transcript))) : "") || lastAssistant(readJournal(sessionId));
+      (transcript ? lastAssistantText(keptObjs(parseLines(readTail(transcript)), view)) : "") ||
+      lastAssistant(keptTurns(readJournal(sessionId), view));
     // Awaited, then an exit at once: a host gives its SessionEnd hooks a
     // short shared budget (Codex one second), and a process that lingers
     // past its own request is reported as cancelled even after the row
     // landed. loom-record runs this script beside others in one process,
     // where scheduleExit leaves the exit to it.
-    const body = completeBody(scope, payload, finalText, process.env, recalled);
+    const body = completeBody(scope, payload, finalText, process.env, recalled, view);
     // No longer begun, so a resumed session's next prompt opens a new run. The
     // id stays for the other SessionEnd hooks, which run beside this one; the
     // stale-file sweep removes it later.

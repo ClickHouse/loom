@@ -1,0 +1,233 @@
+// Which coding session a hook serves, and whether it is off the record.
+//
+// SessionStart writes one record per session (lib/durable-state.mjs): its
+// lineage (the session it continues), its off-the-record spans
+// `[start_ms, end_ms | null)`, the time before which its history was copied
+// from another session (`inherited_before_ms`: never sent) and the prompt a
+// `loom: no-recall` covers. The switch writers (lib/session-switches.mjs)
+// change it. Every other hook only reads it, through `sessionView`.
+//
+// A session whose record cannot be read is off. One whose off switch could
+// not be written there is held off by an offhold file in $TMPDIR, which
+// `sessionView` folds in whatever the record says; a cleared temp directory
+// loses it, which the confirmation says.
+//
+// Imports only node: modules, tmp-state, attention and the other
+// off-the-record modules (lib/loom-client.mjs imports the send gate).
+
+import fs from "node:fs";
+import os from "node:os";
+
+import { MAX_SPANS, durablePath, durableRootState, readDurable, writeDurable } from "./durable-state.mjs";
+import { readPrivateFile, tmpStatePath, writePrivateFile } from "./tmp-state.mjs";
+
+const FORK_HEAD_BYTES = 64 * 1024;
+
+/** `$TMPDIR/loom-offhold-<12 hex>.json`: while it exists the session is off. */
+export function offholdPath(sessionId, { tmp = os.tmpdir() } = {}) {
+  return tmpStatePath("offhold", String(sessionId ?? "").toLowerCase(), { tmp });
+}
+
+/** A fresh record for `payload`'s session: on, no span, its own lineage. */
+export function newRecord(payload, now, client) {
+  const session = String(payload?.session_id ?? "");
+  return {
+    v: 1,
+    session,
+    lineage: session.toLowerCase(),
+    parent: "",
+    client: String(client ?? ""),
+    transcript: String(payload?.transcript_path || ""),
+    started_ms: now,
+    off: false,
+    ever_off: false,
+    spans: [],
+    inherited_before_ms: 0,
+    no_recall: { turn: "", at_ms: 0 },
+    carried: "",
+    durable_fail: false,
+    closes: [],
+  };
+}
+
+/** `spans` sorted by start, at most MAX_SPANS: the two oldest merge, so the
+ *  off range only widens and an open span stays open. */
+export function capSpans(spans) {
+  const out = spans.map(([s, e]) => [s, e]).sort((a, b) => a[0] - b[0]);
+  while (out.length > MAX_SPANS) {
+    const [[s1, e1], [, e2]] = out.splice(0, 2);
+    out.unshift([s1, e1 === null || e2 === null ? null : Math.max(e1, e2)]);
+  }
+  return out;
+}
+
+/** The `closes` entries whose end is still the end of a span, the last MAX_SPANS. */
+export function keepCloses(closes, spans) {
+  const ends = new Set(spans.map(([, e]) => e).filter((e) => e !== null));
+  return closes.filter(([end]) => ends.has(end)).slice(-MAX_SPANS);
+}
+
+/** `a` and `b` as one span list: one span per start, an open end over a closed one. */
+function mergeSpans(a, b) {
+  const byStart = new Map();
+  for (const [s, e] of [...a, ...b]) {
+    const prior = byStart.get(s);
+    byStart.set(s, prior === undefined ? e : prior === null || e === null ? null : Math.max(prior, e));
+  }
+  return capSpans([...byStart]);
+}
+
+const isSpan = (p) =>
+  Array.isArray(p) && p.length === 2 && Number.isSafeInteger(p[0]) && (p[1] === null || Number.isSafeInteger(p[1]));
+
+/** The offhold file's spans: [] when it does not parse, which still holds the session off. */
+function offholdSpans(file) {
+  try {
+    const hold = JSON.parse(readPrivateFile(file));
+    return hold?.v === 1 && Array.isArray(hold.spans) && hold.spans.every(isSpan) ? hold.spans : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * What every hook reads of a session; never throws:
+ * {session, lineage, off, everOff, spans, inheritedBeforeMs, noRecall,
+ *  unreadable, durableFail, carried, closes}. An unreadable record reads
+ * off; an offhold file reads off with its spans merged in, whatever the
+ * record says. `noRecall` is null when no `loom: no-recall` is pending.
+ */
+export function sessionView(sessionId, { env = process.env, tmp = os.tmpdir() } = {}) {
+  const session = String(sessionId ?? "");
+  const got = session ? readDurable(durablePath("sessions", session, { env })) : { state: "missing" };
+  const rec = got.state === "ok" ? got.value : null;
+  const unreadable = got.state === "unreadable";
+  const view = {
+    session,
+    lineage: rec?.lineage || session.toLowerCase(),
+    off: unreadable || Boolean(rec?.off),
+    everOff: unreadable || Boolean(rec?.ever_off),
+    spans: rec ? rec.spans.map(([s, e]) => [s, e]) : [],
+    inheritedBeforeMs: rec?.inherited_before_ms ?? 0,
+    noRecall: rec?.no_recall.at_ms ? { ...rec.no_recall } : null,
+    unreadable,
+    durableFail: Boolean(rec?.durable_fail),
+    carried: rec?.carried ?? "",
+    closes: rec?.closes ?? [],
+  };
+  if (!session) return view;
+  const hold = offholdPath(session, { tmp });
+  try {
+    fs.lstatSync(hold);
+  } catch {
+    return view;
+  }
+  return { ...view, off: true, everOff: true, durableFail: true, spans: mergeSpans(view.spans, offholdSpans(hold)) };
+}
+
+/** The session this one continues: its record's lineage, else its own id. */
+export function lineageOf(sessionId, { env = process.env } = {}) {
+  const got = sessionId ? readDurable(durablePath("sessions", sessionId, { env })) : { state: "missing" };
+  return (got.state === "ok" && got.value.lineage) || String(sessionId ?? "").toLowerCase();
+}
+
+/** The session a transcript was copied from: the first session id in its
+ *  first 64 KiB that is not `ownId` (Claude Code rows' `sessionId`, Codex's
+ *  `session_meta` row), lowercased; "" for none. */
+export function forkParent(transcriptPath, ownId) {
+  if (!transcriptPath) return "";
+  const own = String(ownId ?? "").toLowerCase();
+  let head = "";
+  try {
+    const fd = fs.openSync(transcriptPath, "r");
+    try {
+      const buf = Buffer.alloc(FORK_HEAD_BYTES);
+      head = buf.toString("utf8", 0, fs.readSync(fd, buf, 0, FORK_HEAD_BYTES, 0));
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return "";
+  }
+  for (const line of head.split("\n")) {
+    let row;
+    try {
+      row = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const id = row?.type === "session_meta" ? row.payload?.id : row?.sessionId;
+    if (typeof id === "string" && id && id.toLowerCase() !== own) return id.toLowerCase();
+  }
+  return "";
+}
+
+/** Hold `payload`'s session off for this temp directory's life: the offhold
+ *  file with `spans`. Its transcript is named only when the file exists now,
+ *  so the stale sweep never removes the hold of a session whose host has not
+ *  written its transcript yet. False when it could not be written. */
+export function writeOffhold(payload, now, spans = [[now, null]]) {
+  const sid = String(payload?.session_id ?? "");
+  const tp = String(payload?.transcript_path || "");
+  try {
+    const transcript = tp && fs.existsSync(tp) ? tp : "";
+    writePrivateFile(offholdPath(sid), JSON.stringify({ v: 1, session: sid, transcript, spans, at_ms: now }));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * SessionStart: the session's record by the lineage rules (first match):
+ *   1. a readable record stands;
+ *   2. an unreadable one (or root) is off and never written;
+ *   3. a fork of a session with a readable record takes its lineage, its
+ *      spans (open ends clipped to now) and its copied-history bound, and is
+ *      off from now when that session is;
+ *   4. a fork of an unknown session never sends its copied history, and is
+ *      off from now when that session reads off;
+ *   5. a `/clear` of a session that is off stays off (`priorHost` names it);
+ *   6. otherwise a fresh record.
+ * A new record that must keep spans, off or a copied-history bound but
+ * cannot be written holds the whole session off through an offhold file;
+ * `startWriteLost` says that failed too, and the session then reads on.
+ */
+export function startSession(payload, { now = Date.now(), priorHost = "", client = "", env = process.env } = {}) {
+  const sid = String(payload?.session_id ?? "");
+  const file = durablePath("sessions", sid, { env });
+  const got = durableRootState({ env }) === "unreadable" ? { state: "unreadable" } : readDurable(file);
+  if (!sid || got.state === "unreadable") return { ...sessionView(sid, { env }), startWriteLost: false };
+  const rec = got.state === "ok" ? got.value : startRecord(payload, { now, priorHost, client, env });
+  const kept = writeDurable(file, rec);
+  const mustKeep = got.state === "missing" && (rec.off || rec.spans.length > 0 || rec.inherited_before_ms > 0);
+  const held = kept || !mustKeep || writeOffhold(payload, now, [[0, null]]);
+  return { ...sessionView(sid, { env }), startWriteLost: !held };
+}
+
+/** Rules 3-6 for a session with no record. */
+function startRecord(payload, { now, priorHost, client, env }) {
+  const rec = newRecord(payload, now, client);
+  const own = rec.lineage;
+  const parent = forkParent(String(payload.transcript_path || ""), own);
+  if (parent || payload.source === "fork") {
+    const pv = parent ? sessionView(parent, { env }) : null;
+    const readable =
+      Boolean(pv) && !pv.unreadable && readDurable(durablePath("sessions", parent, { env })).state === "ok";
+    const spans = capSpans([...(pv?.spans ?? []).map(([s, e]) => [s, e ?? now]), ...(pv?.off ? [[now, null]] : [])]);
+    return {
+      ...rec,
+      parent,
+      off: Boolean(pv?.off),
+      ever_off: spans.length > 0,
+      spans,
+      lineage: readable ? pv.lineage : own,
+      inherited_before_ms: readable ? pv.inheritedBeforeMs : now,
+    };
+  }
+  const prior = String(priorHost || "").toLowerCase();
+  if (payload.source === "clear" && prior && prior !== own && sessionView(prior, { env }).off) {
+    return { ...rec, off: true, ever_off: true, spans: [[now, null]], carried: "clear" };
+  }
+  return rec;
+}

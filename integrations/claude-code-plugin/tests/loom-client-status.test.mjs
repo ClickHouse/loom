@@ -332,6 +332,19 @@ test("the Codex copy checks the hooks' server and makes no source comparison", a
   assert.equal(out.includes(live), false);
 });
 
+test("codex hooks row: the Codex copy warns while no Loom hook has run, Claude Code's has no such row", async () => {
+  const live = token(Math.floor(Date.now() / 1000) + 3600);
+  const codex = JSON.parse(await statusProcess("codex-plugin", { url: "http://127.0.0.1:9", token: live }, {}));
+  const row = codex.checks.find((c) => c.name === "hooks");
+  assert.equal(row.grade, "WARN");
+  assert.equal(row.detail, "no Loom hook has run under Codex on this machine; trust them in /hooks");
+  const claude = JSON.parse(await statusProcess("claude-code-plugin", { url: "http://127.0.0.1:9", token: live }, {}));
+  assert.equal(
+    claude.checks.some((c) => c.name === "hooks"),
+    false,
+  );
+});
+
 test("status warns, without failing, about a server older than the plugin's minimum", async () => {
   const fetchImpl = async (url) => ({
     status: 200,

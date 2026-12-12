@@ -11,7 +11,18 @@
 import os from "node:os";
 import path from "node:path";
 
-import { contentText, envSwitch, hookClient, redactHead, runPrefixFor } from "./loom-client.mjs";
+import {
+  contentText,
+  envSwitch,
+  hookClient,
+  redactHead,
+  resolveScope,
+  resolveServerUrl,
+  runPrefixFor,
+} from "./loom-client.mjs";
+import { OFF_GOAL } from "./off-record-gate.mjs";
+import { readNamespaceState, readRecording } from "./recording.mjs";
+import { stripSwitch } from "./session-switches.mjs";
 import { readPrivateFile, readSessionState, sessionStatePath, touchPrivateFile, writeJsonFile } from "./tmp-state.mjs";
 
 const GOAL_MAX = 2000;
@@ -55,9 +66,14 @@ export function sessionRunId(sessionId, { tmp = os.tmpdir(), client = hookClient
   return typeof stored === "string" && RUN_ID_RE.test(stored) ? stored : runIdFor(sessionId, client);
 }
 
-/** Body for run.begin from the first UserPromptSubmit of a session. */
-export function beginBody(scope, payload, prompt) {
-  const text = redactHead(prompt || "", Math.max(GOAL_MAX, REQUEST_MAX)).trim();
+/** Body for run.begin from the first UserPromptSubmit of a session, the
+ *  switch line left out and marked for `view` (`markedBegin`). */
+export function beginBody(scope, payload, prompt, view = null) {
+  const text = redactHead(stripSwitch(prompt || ""), Math.max(GOAL_MAX, REQUEST_MAX)).trim();
+  return markedBegin(beginBodyFor(scope, payload, text), view);
+}
+
+function beginBodyFor(scope, payload, text) {
   return {
     org: scope.org,
     namespace: scope.namespace,
@@ -77,6 +93,34 @@ export function beginBody(scope, payload, prompt) {
   };
 }
 
+/** `body` for a session that went off the record (`view`, a session view):
+ *  marked with the number of its off spans, and while it is off its goal and
+ *  request withheld. Any other session's body as it is. */
+export function markedBegin(body, view) {
+  if (!view?.off && !view?.everOff) return body;
+  const marked = { ...body, metadata: { ...body.metadata, off_record: true, off_record_spans: view.spans.length } };
+  return view.off ? { ...marked, goal: OFF_GOAL, user_request: "" } : marked;
+}
+
+/** What an off switch's confirmation names, read without a request: the
+ *  session's run and conversation, the namespace's Record conversations
+ *  switch and whether the token owns the namespace, as last cached. */
+export function switchContext(payload, client = hookClient()) {
+  const scope = resolveScope(payload.cwd || process.cwd());
+  const serverUrl = resolveServerUrl();
+  const state = readNamespaceState(serverUrl, scope.org, scope.namespace, { ttlMs: Infinity });
+  const run = readRunState(payload.session_id);
+  return {
+    serverUrl,
+    namespace: scope.namespace,
+    sessionId: String(payload.session_id || ""),
+    runId: sessionRunId(payload.session_id, { client }),
+    priorPrompt: Boolean(run.begun || run.attempted),
+    recording: state?.on ?? readRecording(serverUrl, scope.org, scope.namespace, { ttlMs: Infinity }),
+    shared: state?.own === false,
+  };
+}
+
 /** LOOM_RUN_LEDGER=off: no run is opened, kept or closed. */
 export function runLedgerEnabled() {
   return envSwitch("LOOM_RUN_LEDGER", true);
@@ -86,14 +130,17 @@ export function runLedgerEnabled() {
  * Keep the begin a prompt is about to ask in the session's run state, before
  * anything asks it: {attempted, body, at}, plus `retry` when an earlier ask
  * of it got no final answer. A begin may commit before its answer arrives,
- * so `body` is the first one kept, which every retry re-sends. Null when the
- * session's run is begun or refused. `scopeOf` is called only for a first
- * body.
+ * so `body` is the first one kept, which every retry re-sends, marked for
+ * `view` (`markedBegin`). Null when the session's run is begun or refused.
+ * `scopeOf` is called only for a first body.
  */
-export function keepRunBegin(payload, scopeOf, { tmp = os.tmpdir(), now = Date.now() } = {}) {
+export function keepRunBegin(payload, scopeOf, { tmp = os.tmpdir(), now = Date.now(), view = null } = {}) {
   const prior = readRunState(payload.session_id, tmp);
   if (prior.begun || prior.refused) return null;
-  const body = prior.attempted && prior.body ? prior.body : beginBody(scopeOf(), payload, String(payload.prompt || ""));
+  const body =
+    prior.attempted && prior.body
+      ? markedBegin(prior.body, view)
+      : beginBody(scopeOf(), payload, String(payload.prompt || ""), view);
   const state = { ...prior, attempted: true, body, at: now, ...(prior.attempted ? { retry: true } : {}) };
   writeJsonFile(sessionStatePath("run", payload.session_id, { tmp }), state);
   return state;
@@ -120,8 +167,10 @@ export function retainFor(env = process.env) {
   return RETAIN_MODES.has(v) ? v : "";
 }
 
-/** Body for run.complete at SessionEnd. */
-export function completeBody(scope, payload, finalText, env = process.env, recalledKeys = []) {
+/** Body for run.complete at SessionEnd. A session that went off the record
+ *  (`view`) carries the mark, and while it is off no final text and no
+ *  recalled keys. */
+export function completeBody(scope, payload, finalText, env = process.env, recalledKeys = [], view = null) {
   const body = {
     org: scope.org,
     namespace: scope.namespace,
@@ -135,6 +184,14 @@ export function completeBody(scope, payload, finalText, env = process.env, recal
   };
   const retain = retainFor(env);
   if (retain) body.retain = retain;
+  if (view?.off || view?.everOff) {
+    body.metadata.off_record = true;
+    body.metadata.off_record_spans = view.spans.length;
+  }
+  if (view?.off) {
+    body.final_response = "";
+    return body;
+  }
   // What the session's Loom tools SERVED — never
   // memories_used, which is the agent's own reliance label.
   const recalled = [...new Set((recalledKeys || []).map((k) => String(k || "").trim()).filter(Boolean))];

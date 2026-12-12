@@ -311,3 +311,12 @@ test("the Codex hooks.json carries only the fields Codex's strict parser accepts
     }
   }
 });
+
+test("Loom MCP tools are matched by the hold", () => {
+  for (const tool of ["mcp__plugin_clickhouse-loom_loom__loom_memory_set", "mcp__loom__loom_search"]) {
+    assert.deepEqual(wired("PreToolUse", tool), ["loom-tool-hold"], tool);
+  }
+  for (const tool of ["mcp__github__create_issue", "Read", "Bash"]) {
+    assert.equal(wired("PreToolUse", tool).includes("loom-tool-hold"), false, tool);
+  }
+});

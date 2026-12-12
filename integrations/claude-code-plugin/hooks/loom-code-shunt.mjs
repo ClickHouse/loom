@@ -85,6 +85,7 @@ import {
   shouldFlushShunt,
 } from "../lib/shunt-ledger.mjs";
 import { lookupDue, repoLookupOutcome, resolveIndexedRepo, resolveTimeoutMs } from "../lib/repo-scope.mjs";
+import { noRecallNow, offView } from "../lib/session-switches.mjs";
 import {
   readPrivateFile,
   readSessionState,
@@ -515,6 +516,10 @@ async function main() {
   const cwd = payload.cwd || process.cwd();
   const sessionId = payload.session_id || "nosession";
   if (!["Read", "Grep", "Bash"].includes(tool)) return;
+  // Off the record, or a tool call of a `loom: no-recall` prompt: no lookup
+  // and no deny, so the native tool runs.
+  const view = offView(payload);
+  if (view.off || noRecallNow(payload, view, "PreToolUse")) return;
   // The one opt-out is the developer's own — local-first
   // (LOOM_CODE_LOCAL_FIRST=on / the `local_first` option, off by default)
   // stands the guard down entirely, whatever the commits.

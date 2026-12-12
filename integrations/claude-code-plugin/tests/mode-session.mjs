@@ -22,6 +22,7 @@ import { instructionBlock, promptsGetPointers } from "../lib/agent-instructions.
 import { promptPointersSetting } from "../lib/loom-client.mjs";
 import { hostStarts } from "./hook-if.mjs";
 import { hostEnv } from "./host-env.mjs";
+import { switchesShown } from "./shown-notices.mjs";
 
 const PLUGIN = fileURLToPath(new URL("..", import.meta.url));
 
@@ -91,6 +92,7 @@ function sandbox(pointers, origin) {
     fs.mkdirSync(d, { recursive: true });
   }
   fs.writeFileSync(path.join(home, ".loom", "token"), TOKEN, { mode: 0o600 });
+  switchesShown(home);
   // Longer than the shunt's whole-file cap, so the read asks the index for an outline.
   const body = Array.from({ length: 900 }, (_, i) => `def f${i}():\n    return ${i}\n`).join("");
   fs.writeFileSync(path.join(cwd, "src", "app.py"), body);
@@ -105,16 +107,36 @@ function sandbox(pointers, origin) {
   return { dir, home, tmp, cwd, transcript: path.join(dir, "session.jsonl") };
 }
 
-/** The hooks hooks.json wires for `event` whose matcher takes `tool`, and
- *  whose `if`, where one has it, takes the call's `input`. */
-function wired(manifest, event, tool, input) {
+/** The hooks hooks.json wires for `event` whose matcher takes `tool` (at
+ *  SessionStart, the start's source), and whose `if`, where one has it,
+ *  takes the call's `input`. */
+export function wired(manifest, event, tool, input) {
   return (manifest.hooks[event] || [])
     .filter((g) => !g.matcher || g.matcher === "*" || (tool && new RegExp(`^(?:${g.matcher})$`).test(tool)))
     .flatMap((g) => g.hooks)
     .filter((h) => hostStarts(h, tool, input));
 }
 
-function runHook(hook, plugin, env, cwd, stdin) {
+// A Codex hook's command: `sh ".../bin/loom-node" ".../hooks/<script>" <Event> codex`.
+const CODEX_COMMAND_RE = /hooks\/([\w-]+\.mjs)" (\w+) codex/;
+
+/** Codex's hooks.json in the shape `wired` and `runHook` read: each command
+ *  as the node argv it runs, `[<plugin>/hooks/<script>, <Event>, "codex"]`. */
+export function codexManifest(manifest) {
+  const hooks = {};
+  for (const [event, groups] of Object.entries(manifest.hooks)) {
+    hooks[event] = groups.map((g) => ({
+      ...g,
+      hooks: g.hooks.map((h) => {
+        const [, script, named] = CODEX_COMMAND_RE.exec(h.command);
+        return { ...h, args: [`\${CLAUDE_PLUGIN_ROOT}/hooks/${script}`, named, "codex"] };
+      }),
+    }));
+  }
+  return { hooks };
+}
+
+export function runHook(hook, plugin, env, cwd, stdin) {
   return new Promise((resolve) => {
     const argv = hook.args.map((a) => a.replace("${CLAUDE_PLUGIN_ROOT}", plugin));
     const child = spawn(process.execPath, argv, { env, cwd, stdio: ["pipe", "pipe", "pipe"] });
@@ -153,7 +175,11 @@ async function settled(box, server, timeoutMs = 45000) {
  * `origin` is the checkout's origin remote and `listed` the row the server's
  * code.repos lists, which together make the index the checkout's own
  * repository's (`own`, the default) or another's; `plugin` is the plugin
- * directory, this checkout's by default.
+ * directory, this checkout's by default; `codex` runs the Codex plugin's
+ * hooks as its hooks.json wires them (`codexManifest`) instead; `helper`
+ * false starts no MCP headers helper; `prompt` is the session's one prompt;
+ * `seed({home, tmp, sid})` runs before the first hook, to set up the
+ * session's client state.
  * Resolves to {ops, requests, startText, promptContext, outputs}: the
  * distinct ops the stub received, sorted, without the health probe; every
  * request as {op, raw}, its body as sent; the SessionStart text; the prompt's
@@ -169,13 +195,20 @@ export async function runSession({
   own = true,
   plugin = PLUGIN,
   env: extra = {},
+  codex = false,
+  helper = true,
+  prompt = "Fix f1 in src/app.py so it returns its index plus one. Keep the public behaviour.",
+  seed = () => {},
 } = {}) {
-  const manifest = JSON.parse(fs.readFileSync(path.join(plugin, "hooks", "hooks.json"), "utf8"));
+  if (codex) plugin = path.join(PLUGIN, "..", "codex-plugin");
+  const read = JSON.parse(fs.readFileSync(path.join(plugin, "hooks", "hooks.json"), "utf8"));
+  const manifest = codex ? codexManifest(read) : read;
   const server = await stub(indexed ? listed : null);
   // What setup leaves for the setting in this checkout.
   const setting = promptPointersSetting({ CLAUDE_PLUGIN_OPTION_PROMPT_PACK: pointers });
   const box = sandbox(promptsGetPointers(setting, { indexed, own }), origin);
   const sid = `mode-${process.pid}-${Date.now()}`;
+  seed({ home: box.home, tmp: box.tmp, sid });
   const endpoint = new URL(`${server.url}/mcp?toolset=coding&schema_profile=plugin`);
   if (mode !== undefined) endpoint.searchParams.set("mode", mode);
   const env = hostEnv({
@@ -203,7 +236,7 @@ export async function runSession({
       cwd: box.cwd,
       ...payload,
     });
-    const hooks = wired(manifest, event, tool, payload.tool_input);
+    const hooks = wired(manifest, event, event === "SessionStart" ? payload.source : tool, payload.tool_input);
     const done = await Promise.all(hooks.map((h) => runHook(h, plugin, env, box.cwd, stdin)));
     for (const d of done) {
       if (d.code !== 0 || d.stderr.trim()) throw new Error(`${d.script} ${event}: exit ${d.code} ${d.stderr}`);
@@ -232,22 +265,22 @@ export async function runSession({
   };
 
   try {
-    const connected = owned
-      ? new Promise((resolve, reject) => {
-          const helper = spawn(process.execPath, [path.join(plugin, "bin", "loom-mcp-headers.mjs")], {
-            env: { ...env, CLAUDE_CODE_MCP_SERVER_URL: endpoint.href },
-            cwd: plugin,
-            stdio: "ignore",
-          });
-          helper.once("error", reject);
-          helper.once("close", (code) => {
-            if (code === 0) resolve();
-            else reject(new Error(`loom-mcp-headers.mjs: exit ${code}`));
-          });
-        })
-      : Promise.resolve();
+    const connected =
+      owned && helper
+        ? new Promise((resolve, reject) => {
+            const headers = spawn(process.execPath, [path.join(plugin, "bin", "loom-mcp-headers.mjs")], {
+              env: { ...env, CLAUDE_CODE_MCP_SERVER_URL: endpoint.href },
+              cwd: plugin,
+              stdio: "ignore",
+            });
+            headers.once("error", reject);
+            headers.once("close", (code) => {
+              if (code === 0) resolve();
+              else reject(new Error(`loom-mcp-headers.mjs: exit ${code}`));
+            });
+          })
+        : Promise.resolve();
     const [start] = await Promise.all([fire("SessionStart", { source: "startup" }), connected]);
-    const prompt = "Fix f1 in src/app.py so it returns its index plus one. Keep the public behaviour.";
     const asked = await fire("UserPromptSubmit", { prompt });
     line({ type: "user", message: { role: "user", content: prompt } });
     const file = path.join(box.cwd, "src", "app.py");

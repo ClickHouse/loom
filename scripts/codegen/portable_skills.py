@@ -95,6 +95,11 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             " pinning it.",
             "The user decides it\n  by pinning it.",
         ),
+        # The `loom:` switches are read by the plugin's prompt hook.
+        Edit(
+            "If the user asks you not to remember something or not to use memory, give\n",
+            until="says so.\n\n",
+        ),
     ),
     "loom-memory/reference.md": (
         Edit(

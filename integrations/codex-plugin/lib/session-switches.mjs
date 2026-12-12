@@ -1,0 +1,574 @@
+// The `loom:` switches a person types as the first line of a prompt:
+//
+//   loom: off-record    the rest of this session is kept out of Loom
+//   loom: on-record     back on the record from this prompt
+//   loom: no-recall     this prompt (or the next, typed alone) gets no recall
+//   loom: help          what the switches do and where this session stands
+//
+// also as the user-only skill (`/clickhouse-loom:loom-switch off-record`,
+// Codex `$loom-switch off-record`). The prompt hook applies a switch to the
+// session record (lib/session-lineage.mjs) and answers with one line for the
+// person and one for the agent; no op and no tool sets it.
+//
+// The filters here keep what an off span covers out of every send: a turn
+// whose time falls in a span, a turn after an `off-record` line in the same
+// input (a switch the prompt hook did not see), copied history of a fork, and
+// a compaction summary written over a span. They run on every send, also in
+// a session that never went off, and drop the switch lines themselves.
+//
+// Imports only node: modules, tmp-state, attention and the other
+// off-the-record modules (lib/loom-client.mjs imports the send gate).
+
+import crypto from "node:crypto";
+
+import { compose } from "./attention.mjs";
+import { durablePath, updateDurable } from "./durable-state.mjs";
+import { capSpans, keepCloses, newRecord, offholdPath, sessionView, writeOffhold } from "./session-lineage.mjs";
+import { removeFile } from "./tmp-state.mjs";
+
+/** The normalized switch words (lowercase, runs of spaces and hyphens folded
+ *  to one space) and the switch each names. */
+export const SWITCH_FORMS = {
+  off: "off-record",
+  "off record": "off-record",
+  "off the record": "off-record",
+  on: "on-record",
+  "on record": "on-record",
+  "on the record": "on-record",
+  "no recall": "no-recall",
+  help: "help",
+};
+
+// Whether Codex runs a PreToolUse hook for an MCP tool, so the tool hold can
+// deny a Loom tool there; until a real session shows it does, a Codex
+// confirmation says the tools are not held.
+const CODEX_HOLDS_MCP = false;
+const PROMPT_READ_MAX = 64 * 1024;
+// A switch row stamped up to this long before the end its hook wrote is that end's own.
+const CLOSE_SKEW_MS = 120000;
+const NEAR_FORMS = ["offrecord", "offtherecord", "onrecord", "ontherecord", "norecall"];
+const SKILL_BODY_MARKER = "<!-- loom-switch skill body -->";
+const SKILL_ECHO_RE = /<command-name>[^<]*loom-switch<\/command-name>/;
+
+// --- the words the person and the agent read ----------------------------------
+
+export const T_HOLD =
+  "Off the record: not sent to Loom. To keep something, say `loom: on-record` and ask again; `loom: off-record` keeps the rest private.";
+export const A_OFF =
+  "This session is off the record: do not call Loom tools or save memories until the user types loom: on-record.";
+const A_OFF_NOW =
+  "Loom: off the record from this prompt on; no Loom tool calls or memory saves until `loom: on-record`.";
+const A_STILL = "Loom: still off the record; no Loom tool calls or memory saves until `loom: on-record`.";
+const A_NR = "Loom: recall and file context skipped for this prompt; no Loom lookups for it.";
+const A_ON = "Loom: back on the record from this prompt; Loom tools work again.";
+const T_DURABLE =
+  " Loom could not record this durably; it stays off until this session ends or the temp directory is cleared.";
+const UNREAD = "Loom cannot read ~/.loom/state, so every session is off the record until it can; fix its permissions.";
+const AUTO_MEMORY = {
+  "claude-code": " Claude Code auto memory is not paused.",
+  codex: " Codex memories are not paused.",
+};
+
+/** T-OFF: what an off switch stops, what it does not, and how to resume. */
+function offText(ctx) {
+  const enc = encodeURIComponent;
+  const ns = ctx.namespace || "";
+  const parts = [
+    "Loom: off the record from this prompt on.",
+    ctx.holdsMcp
+      ? " Nothing more from this session is kept, recall is paused and Loom tools are held."
+      : " Nothing more from this session is kept and recall is paused. The agent can still call Loom tools on this host; ask it not to.",
+  ];
+  if (ctx.priorPrompt && ctx.serverUrl) {
+    const runs = `${ctx.serverUrl}/runs?run=${enc(ctx.runId || "")}`;
+    parts.push(
+      ctx.recording === true
+        ? ` Earlier turns are already saved: ${ctx.serverUrl}/conversations?namespace=${enc(ns)}&thread=${enc(ctx.sessionId || "")} (memories: ${runs}).`
+        : ` What Loom kept before this prompt: ${runs}.`,
+    );
+  }
+  if (ctx.recording === false) parts.push(` Record conversations is already off in ${ns}; memory capture stops too.`);
+  parts.push(AUTO_MEMORY[ctx.client] || "", " Other terminals are not affected.");
+  if (ctx.shared) parts.push(` Teammates in ${ns} see that this session went off the record.`);
+  if (ctx.durableFail) parts.push(T_DURABLE);
+  parts.push(" `loom: on-record` resumes.");
+  return parts.join("");
+}
+
+const TEXTS = {
+  "T-OFF": offText,
+  "T-DOUBLE": () =>
+    "Loom could not record this durably or for this process; nothing changed and this session stays on the record. Check that ~/.loom/state and the temp directory are writable.",
+  "T-ON": () =>
+    "Loom: back on the record from this prompt. Nothing from the time this session was off is sent, now or later.",
+  "T-ON-NOOP": () => "Loom: back on the record; nothing changed (it was not off).",
+  "T-ON-FAIL": () =>
+    "Loom: still off the record: Loom could not record the switch in ~/.loom/state; nothing changed. Check that it is writable, then type `loom: on-record` again.",
+  "T-STILL": () => "Loom: still off the record; `loom: on-record` resumes.",
+  "T-STILL-NR": () => "Loom: still off the record; recall is paused anyway. `loom: on-record` resumes.",
+  "T-NR": () => "Loom: recall and file context skipped for this prompt; memories shown earlier stay in context.",
+  "T-NR-NEXT": () =>
+    "Loom: recall and file context skipped for the next prompt; memories shown earlier stay in context.",
+  "T-NR-PART": () =>
+    "Loom: recall and file context skipped for this prompt's own lookup; Loom could not record it, so its tool calls may still get file context.",
+  "T-NR-FAIL": () =>
+    "Loom: no-recall not applied: Loom could not save it, so your next prompt gets recall as usual. Put the prompt on the same line: `loom: no-recall <prompt>`.",
+  "T-REFUSE": (ctx) =>
+    `Loom: "${ctx.typed || ""}" is not a switch; nothing changed. Switches: off-record, on-record, no-recall, help.`,
+  "T-HELP": (ctx) =>
+    "Loom switches: `loom: off-record` keeps the rest of this session out of Loom; `loom: on-record` resumes; `loom: no-recall` answers one prompt without recall. " +
+    `In Claude Code also /clickhouse-loom:loom-switch <switch>; in Codex $loom-switch <switch>. This session: ${ctx.state || "on the record"}.`,
+  "T-UNREAD": () => `Loom: still off the record: ${UNREAD}`,
+  "T-UNREAD-OFF": () =>
+    `Loom: off the record from this prompt on. ${UNREAD} This session stays off after that, until \`loom: on-record\` or until the temp directory is cleared.`,
+  "T-UNREAD-DOUBLE": () =>
+    "Loom: still off the record while ~/.loom/state cannot be read, but Loom could not record this switch in the temp directory either, so once ~/.loom/state can be read this session is on the record again, turns typed until then included. Check that the temp directory is writable, fix ~/.loom/state, then type `loom: off-record` again.",
+};
+
+/** The agent's line for each outcome; an outcome that changed nothing has none. */
+const AGENT_LINES = {
+  "T-OFF": A_OFF_NOW,
+  "T-UNREAD-OFF": A_OFF_NOW,
+  "T-STILL": A_STILL,
+  "T-STILL-NR": A_STILL,
+  "T-ON-FAIL": A_STILL,
+  "T-UNREAD": A_STILL,
+  "T-UNREAD-DOUBLE": A_STILL,
+  "T-ON": A_ON,
+  "T-NR": A_NR,
+  "T-NR-NEXT": A_NR,
+  "T-NR-PART": A_NR,
+};
+
+/** The person's line for a switch's `outcome` (a T- id). `ctx`: {client,
+ *  holdsMcp, serverUrl, namespace, sessionId, runId, priorPrompt, recording,
+ *  shared, durableFail} for T-OFF, `typed` for T-REFUSE, `state` for T-HELP. */
+export function confirmationText(outcome, ctx = {}) {
+  return TEXTS[outcome]?.(ctx) ?? "";
+}
+
+/** The agent's line for `outcome`; "" where nothing changed. */
+export function agentLine(outcome) {
+  return AGENT_LINES[outcome] ?? "";
+}
+
+export const STILL_NOTICE = "Loom: still off the record; `loom: on-record` resumes.";
+export const UNREAD_NOTICE =
+  "Loom: cannot read ~/.loom/state, so every session is off the record until it can; fix its permissions.";
+export const DURABLE_NOTICE = `Loom: off the record for this session.${T_DURABLE} \`loom: on-record\` resumes.`;
+/** A start that could keep no record of an off or copied session reads on, and says so. */
+export const START_LOST_NOTICE = {
+  priority: 2,
+  key: "off-record",
+  always: true,
+  text: "Loom could not record this durably or in the temp directory, so this session reads as on the record although it continues an off-the-record session or holds history Loom must not send; turns from it may be sent. Check that ~/.loom/state and the temp directory are writable.",
+};
+/** Once per version on this machine, whatever the scope: the switches exist. */
+export const SWITCHES_NOTICE = {
+  priority: 4,
+  key: "switches",
+  once: true,
+  version: 1,
+  machine: true,
+  text: "Keep the rest of a session out of Loom: `loom: off-record`. Skip recall once: `loom: no-recall`.",
+};
+
+/** The start of an off session, which sends nothing: the agent's slot-1 line
+ *  and the person's notice, `compose`d (lib/attention.mjs). */
+export function offStartAnswer(view, { systemMessage = false } = {}) {
+  const text = view.unreadable
+    ? UNREAD_NOTICE
+    : view.durableFail
+      ? DURABLE_NOTICE
+      : view.carried === "clear"
+        ? "Loom: still off the record after /clear; `loom: on-record` resumes."
+        : STILL_NOTICE;
+  return compose({
+    items: [{ slot: 1, key: "off-record", line: A_OFF, noun: "off-the-record session" }],
+    notices: [{ priority: 2, key: "off-record", always: true, text }],
+    systemMessage,
+  });
+}
+
+// --- the grammar --------------------------------------------------------------
+
+/** Levenshtein distance of `a` and `b`, two rows, stopping once it passes `max`. */
+function editDistance(a, b, max) {
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const row = [i];
+    for (let j = 1; j <= b.length; j++) {
+      row[j] = Math.min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    if (Math.min(...row) > max) return max + 1;
+    prev = row;
+  }
+  return prev[b.length];
+}
+
+/** Optimal string alignment distance: an adjacent transposition is one edit. */
+function osaDistance(a, b) {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 0; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1])
+        d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+    }
+  }
+  return d[a.length][b.length];
+}
+
+/** A switch word mistyped closely enough that it must not reach the model as text. */
+function nearMiss(norm) {
+  if (norm.split(" ").length <= 3 && norm.length <= 24) {
+    const word = norm.replaceAll(" ", "");
+    if (NEAR_FORMS.some((form) => editDistance(word, form, 2) <= 2)) return true;
+  }
+  return /^[a-z]{2,5}$/.test(norm) && norm !== "on" && ["off", "help"].some((form) => osaDistance(norm, form) <= 1);
+}
+
+/**
+ * The switch a prompt's first non-blank line names:
+ * {kind: "off-record" | "on-record" | "no-recall" | "help" | "refused" | null,
+ *  typed, rest, skill}. `rest` is what follows the switch: the rest of its
+ * line for the hyphenated words, then the lines after it. A `loom:` line
+ * that names no switch and is no near miss is null: pasted text such as
+ * `loom: Node.js 18+ is required` passes through.
+ */
+export function parseSwitch(prompt) {
+  const none = { kind: null, typed: "", rest: "", skill: false };
+  const text = String(prompt ?? "").slice(0, PROMPT_READ_MAX);
+  if (text.trimStart().startsWith("<task-notification>")) return none;
+  const lines = text.split(/\r?\n/);
+  const at = lines.findIndex((l) => l.trim());
+  if (at < 0) return none;
+  const line = lines[at].trim();
+  const after = lines
+    .slice(at + 1)
+    .join("\n")
+    .trim();
+  let arg;
+  let skill = false;
+  let m = /^loom\s*:\s*(.*)$/i.exec(line);
+  if (m) arg = m[1];
+  else if ((m = /^[/$](?:[\w-]+:)?loom-switch(?:\s+(.*))?$/i.exec(line))) {
+    arg = m[1] ?? "help";
+    skill = true;
+  } else return none;
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it removes
+  const typed = arg.replace(/["'`\u0000-\u001f\u007f]/g, "").slice(0, 40);
+  const word = /^(off-record|on-record|no-recall)(?:\s+(.*))?$/i.exec(arg);
+  if (word) return { kind: word[1].toLowerCase(), typed, rest: [word[2], after].filter(Boolean).join("\n"), skill };
+  const norm = arg
+    .toLowerCase()
+    .replace(/[-\s]+/g, " ")
+    .trim();
+  if (Object.hasOwn(SWITCH_FORMS, norm)) return { kind: SWITCH_FORMS[norm], typed, rest: after, skill };
+  if (skill || nearMiss(norm)) return { kind: "refused", typed, rest: after, skill };
+  return none;
+}
+
+/** The prompt without a switch line, recognised or refused. */
+export function stripSwitch(prompt) {
+  const sw = parseSwitch(prompt);
+  return sw.kind ? sw.rest : String(prompt ?? "");
+}
+
+/** A row that holds a switch: its first line, the skill's command echo, or the skill's body. */
+export function isSwitchRow(text) {
+  const t = String(text ?? "");
+  return parseSwitch(t).kind !== null || SKILL_ECHO_RE.test(t) || t.includes(SKILL_BODY_MARKER);
+}
+
+/** The prompt a no-recall is bound to: the host's id for it, else a hash of its text. */
+export function promptKey(payload) {
+  const id = payload?.prompt_id || payload?.turn_id;
+  if (id) return String(id);
+  const text = stripSwitch(String(payload?.prompt ?? ""));
+  return `p:${crypto.createHash("sha1").update(text).digest("hex").slice(0, 16)}`;
+}
+
+/** A turn's time in ms (`timestamp` of transcript rows, `at` of journal rows); NaN when unknown. */
+export function turnMs(t) {
+  return Date.parse(t?.timestamp ?? t?.at ?? "");
+}
+
+/** Whether a turn at `ms` is off the record in `view`. A turn with no time
+ *  is off in a session that ever went off or holds copied history. */
+export function offAt(view, ms) {
+  if (view.unreadable) return true;
+  if (!Number.isFinite(ms)) return view.everOff || view.inheritedBeforeMs > 0;
+  if (ms < view.inheritedBeforeMs) return true;
+  return view.spans.some(([s, e]) => s <= ms && (e === null || ms < e));
+}
+
+/** `sessionView` of the payload's session, read toward off only: an
+ *  `off-record` prompt is off before its writer has written it, and any
+ *  other prompt reads as stored, so a hook beside a failed or not yet
+ *  written `on-record` stays off. */
+export function offView(payload, { env = process.env, now = Date.now() } = {}) {
+  const view = sessionView(String(payload?.session_id ?? ""), { env });
+  if (parseSwitch(String(payload?.prompt ?? "")).kind !== "off-record" || view.off) return view;
+  return { ...view, off: true, everOff: true, spans: [...view.spans, [now, null]] };
+}
+
+/** "" for blank text, else the first 16 hex of sha1 of it with whitespace folded. */
+export function restKey(rest) {
+  const text = String(rest ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return text ? crypto.createHash("sha1").update(text).digest("hex").slice(0, 16) : "";
+}
+
+/** The indexes of the `on-record` rows whose own prompt hook closed a span
+ *  of `view`: a host may stamp such a row before the end its hook wrote, and
+ *  its rest was typed on the record. Only the nearest switch or echo row
+ *  before the first row after the end can be one, and only with the rest
+ *  key its hook stored with the end; a bare close stored "" and excepts
+ *  nothing. */
+function closingTurns(turns, kinds, view) {
+  const out = new Set();
+  for (const [, e] of view.spans) {
+    if (e === null || offAt(view, e)) continue;
+    const want = view.closes.find(([end]) => end === e)?.[1] ?? "";
+    if (!want) continue;
+    const after = turns.findIndex((t) => turnMs(t) > e);
+    if (after < 0) continue;
+    for (let i = after; i >= 0; i--) {
+      const t = turns[i];
+      const text = String(t.content ?? "");
+      if (t.role !== "user" || (kinds[i] === null && !isSwitchRow(text))) continue;
+      const ms = turnMs(t);
+      if (kinds[i] === "on-record" && ms <= e && e - ms <= CLOSE_SKEW_MS && restKey(parseSwitch(text).rest) === want) {
+        out.add(i);
+      }
+      break;
+    }
+  }
+  return out;
+}
+
+/** `{role, content, timestamp | at, compact?}` turns that may be sent, every
+ *  field kept and a switch line stripped from a user turn's content. */
+export function keptTurns(turns, view) {
+  const list = turns || [];
+  const kinds = list.map((t) => (t.role === "user" ? parseSwitch(String(t.content ?? "")).kind : null));
+  const closers = closingTurns(list, kinds, view);
+  const out = [];
+  let lineOff = false;
+  let lineEver = false;
+  list.forEach((t, i) => {
+    const text = String(t.content ?? "");
+    const ms = turnMs(t);
+    if (kinds[i] === "off-record") {
+      lineOff = lineEver = true;
+      return;
+    }
+    if (kinds[i]) {
+      if (kinds[i] === "on-record") lineOff = false;
+      const rest = stripSwitch(text);
+      if (rest && (closers.has(i) || !(lineOff || offAt(view, ms)))) out.push({ ...t, content: rest });
+      return;
+    }
+    if (t.role === "user" && isSwitchRow(text)) return;
+    if (lineOff || offAt(view, ms)) return;
+    if (t.compact === true && (lineEver || (view.spans.length && ms >= view.spans[0][0]))) return;
+    out.push(t);
+  });
+  return out;
+}
+
+/** A raw transcript row's user text (Claude Code or Codex shape), or null for another row. */
+function userText(o) {
+  if (o?.type === "user" && o.message) {
+    const c = o.message.content;
+    if (typeof c === "string") return c;
+    return Array.isArray(c)
+      ? c
+          .filter((b) => b?.type === "text" && typeof b.text === "string")
+          .map((b) => b.text)
+          .join("\n")
+      : "";
+  }
+  const p = o?.payload;
+  if (p?.type === "message" && p.role === "user" && Array.isArray(p.content)) {
+    return p.content
+      .filter((b) => b?.type === "input_text" && typeof b.text === "string")
+      .map((b) => b.text)
+      .join("\n");
+  }
+  if (p?.type === "user_message") return String(p.message ?? "");
+  return null;
+}
+
+const isSummary = (o) => o?.isCompactSummary === true || o?.type === "compacted";
+
+/** `keptTurns`' rules over raw transcript rows: whole rows dropped, none
+ *  rewritten, every switch row dropped. */
+export function keptObjs(objs, view) {
+  const out = [];
+  let lineOff = false;
+  let lineEver = false;
+  for (const o of objs || []) {
+    const text = userText(o);
+    const ms = turnMs(o);
+    if (text !== null) {
+      const kind = parseSwitch(text).kind;
+      if (kind === "off-record") lineOff = lineEver = true;
+      else if (kind === "on-record") lineOff = false;
+      if (kind || isSwitchRow(text)) continue;
+    }
+    if (lineOff || offAt(view, ms)) continue;
+    if (isSummary(o) && (lineEver || (view.spans.length && ms >= view.spans[0][0]))) continue;
+    out.push(o);
+  }
+  return out;
+}
+
+/** Keep, as spans of the record, the `off-record` lines in `turns` that no
+ *  span covers yet (a prompt hook that did not run): each up to the next
+ *  `on-record` line, or open. Returns the view as it now stands. */
+export function noteLineSpans(sessionId, turns, view, { env = process.env } = {}) {
+  const list = turns || [];
+  const found = [];
+  list.forEach((t, i) => {
+    if (t.role !== "user" || parseSwitch(String(t.content ?? "")).kind !== "off-record") return;
+    const ms = turnMs(t);
+    if (!Number.isFinite(ms) || offAt(view, ms)) return;
+    if (view.spans.some(([s]) => s >= ms && s <= ms + CLOSE_SKEW_MS)) return;
+    const close = list
+      .slice(i + 1)
+      .find((u) => u.role === "user" && parseSwitch(String(u.content ?? "")).kind === "on-record");
+    const end = close ? turnMs(close) : null;
+    found.push([ms, Number.isFinite(end) ? end : null]);
+  });
+  if (!found.length || !sessionId) return view;
+  const open = found.some(([, e]) => e === null);
+  const done = updateDurable(durablePath("sessions", sessionId, { env }), (rec) => {
+    const base = rec ?? newRecord({ session_id: sessionId }, Date.now(), "");
+    const spans = capSpans([...base.spans, ...found]);
+    return { ...base, spans, closes: keepCloses(base.closes ?? [], spans), ever_off: true, off: base.off || open };
+  });
+  return done.ok ? sessionView(sessionId, { env }) : view;
+}
+
+/** Whether recall and file context skip `event` of this payload: a
+ *  `loom: no-recall` prompt, a switch-only prompt, the prompt a pending
+ *  no-recall is bound to, and the tool calls before the next prompt. */
+export function noRecallNow(payload, view, event) {
+  const nr = view.noRecall;
+  if (event === "UserPromptSubmit") {
+    const sw = parseSwitch(payload?.prompt);
+    if (sw.kind === "no-recall" || (sw.kind && !sw.rest)) return true;
+    if (sw.kind) return false;
+    return Boolean(nr) && (nr.turn === "next" || nr.turn === promptKey(payload));
+  }
+  return Boolean(nr) && nr.turn !== "next";
+}
+
+/** Whether the tool hold can deny the agent's Loom tools on `client`'s host. */
+export function holdsMcp(client) {
+  if (client === "claude-code") return true;
+  return client === "codex" ? CODEX_HOLDS_MCP : false;
+}
+
+const CLEARED = { turn: "", at_ms: 0 };
+
+/**
+ * Apply the switch on a UserPromptSubmit payload. `client` is the caller's
+ * `hookClient()`; `context()` gives what T-OFF names (`confirmationText`) and
+ * is called only for it. Returns {sw, view, person, agent, block, stripped}:
+ * the person's and the agent's lines ("" for none), whether a Claude Code
+ * hook blocks the prompt (a switch with nothing after it), the payload with
+ * the switch line removed, and the session as it now stands. Without a
+ * switch, a pending no-recall is bound to this prompt or cleared, and on a
+ * host whose tools are not held an off session's agent line is A-OFF.
+ */
+export function applyPromptSwitch(
+  payload,
+  { client = "", env = process.env, now = Date.now(), context = () => ({}) } = {},
+) {
+  const sid = String(payload?.session_id ?? "");
+  const sw = parseSwitch(payload?.prompt);
+  const view = sessionView(sid, { env });
+  const file = sid ? durablePath("sessions", sid, { env }) : "";
+  const key = promptKey(payload);
+  const write = (change) =>
+    updateDurable(file, (rec) => ({ ...(rec ?? newRecord(payload, now, client)), ...change(rec) })).ok;
+  const nr = view.noRecall;
+  const noRecall =
+    nr && nr.turn !== "next" && nr.turn !== key
+      ? CLEARED
+      : nr?.turn === "next" && sw.kind === null
+        ? { turn: key, at_ms: now }
+        : null;
+  if (!sid || !sw.kind) {
+    if (sid && noRecall && !view.unreadable) write(() => ({ no_recall: noRecall }));
+    const agent = view.off && !holdsMcp(client) ? A_OFF : "";
+    return { sw, view, person: "", agent, block: false, stripped: payload };
+  }
+  let outcome;
+  let durableFail = false;
+  if (view.unreadable) {
+    if (sw.kind === "off-record")
+      outcome = view.durableFail || writeOffhold(payload, now) ? "T-UNREAD-OFF" : "T-UNREAD-DOUBLE";
+    else outcome = sw.kind === "help" ? "T-HELP" : "T-UNREAD";
+  } else if (sw.kind === "off-record") {
+    if (view.off) outcome = "T-STILL";
+    else {
+      const done = write((rec) => {
+        const spans = capSpans([...(rec?.spans ?? []), [now, null]]);
+        return { off: true, ever_off: true, spans, closes: keepCloses(rec?.closes ?? [], spans), no_recall: CLEARED };
+      });
+      durableFail = !done && writeOffhold(payload, now);
+      outcome = done || durableFail ? "T-OFF" : "T-DOUBLE";
+    }
+  } else if (sw.kind === "on-record") {
+    if (!view.off) outcome = "T-ON-NOOP";
+    else {
+      // The view folds the offhold file: a record that never held its span gets it here.
+      const spans = capSpans(view.spans.map(([s, e]) => [s, e ?? now]));
+      const done = write((rec) => ({
+        off: false,
+        ever_off: true,
+        durable_fail: false,
+        spans,
+        closes: keepCloses([...(rec?.closes ?? []), [now, restKey(sw.rest)]], spans),
+        no_recall: CLEARED,
+      }));
+      if (done) removeFile(offholdPath(sid));
+      outcome = done ? "T-ON" : "T-ON-FAIL";
+    }
+  } else if (sw.kind === "no-recall") {
+    if (view.off) outcome = "T-STILL-NR";
+    else if (write(() => ({ no_recall: { turn: sw.rest ? key : "next", at_ms: now } })))
+      outcome = sw.rest ? "T-NR" : "T-NR-NEXT";
+    else outcome = sw.rest ? "T-NR-PART" : "T-NR-FAIL";
+  } else {
+    if (noRecall) write(() => ({ no_recall: noRecall }));
+    outcome = sw.kind === "help" ? "T-HELP" : "T-REFUSE";
+  }
+  const state = view.unreadable
+    ? "off the record because ~/.loom/state cannot be read"
+    : view.off
+      ? "off the record"
+      : "on the record";
+  const ctx = {
+    client,
+    holdsMcp: holdsMcp(client),
+    durableFail,
+    typed: sw.typed,
+    state,
+    ...(outcome === "T-OFF" ? context() : {}),
+  };
+  return {
+    sw,
+    view: sessionView(sid, { env }),
+    person: confirmationText(outcome, ctx),
+    agent: agentLine(outcome),
+    block: !sw.rest,
+    stripped: { ...payload, prompt: sw.rest },
+  };
+}

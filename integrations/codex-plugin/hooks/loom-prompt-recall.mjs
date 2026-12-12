@@ -57,6 +57,7 @@ import {
   renderRecall,
 } from "../lib/prompt-recall.mjs";
 import { readCache } from "../lib/repo-scope.mjs";
+import { noRecallNow, offView } from "../lib/session-switches.mjs";
 import { readJsonFile, sessionStatePath, writeCursor, writeJsonFile } from "../lib/tmp-state.mjs";
 
 // "first" recalls once, when the task is stated, and leaves later lookups to
@@ -152,6 +153,13 @@ async function main() {
     return;
   }
   const payload = await readStdinJson();
+  // Off the record or under `loom: no-recall`: no request, and a first
+  // prompt's recall is not spent.
+  const view = offView(payload);
+  if (view.off || noRecallNow(payload, view, "UserPromptSubmit")) {
+    scheduleExit(0);
+    return;
+  }
   const prompt = String(payload.prompt || "");
   // A prompt that names a definition is the code index's to answer, where the code
   // plane runs: by the pointers when they are on, else by the agent's own lookup.

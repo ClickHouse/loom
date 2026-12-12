@@ -9,6 +9,7 @@ import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { hostEnv } from "./host-env.mjs";
+import { switchesShown } from "./shown-notices.mjs";
 import {
   bookmarkBranch,
   buildingLine,
@@ -618,6 +619,7 @@ function receiptKey(endpoint, session = "s1") {
 }
 
 function startSession(url, cwd, home, { client, env = {}, source } = {}) {
+  switchesShown(home);
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [HOOK, "SessionStart", ...(client ? [client] : [])], {
       cwd: home,

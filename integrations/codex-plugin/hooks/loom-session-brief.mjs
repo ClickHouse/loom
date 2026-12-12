@@ -35,6 +35,7 @@ import { dispatchFlush } from "../lib/flush-job.mjs";
 import { readRecording } from "../lib/recording.mjs";
 import { readCursor, sessionStatePath, writeCursor } from "../lib/tmp-state.mjs";
 import { completeLines, fileSize, parseLines, readLinesFrom, readRange } from "../lib/transcript.mjs";
+import { offView } from "../lib/session-switches.mjs";
 import { readJournal } from "../lib/turn-journal.mjs";
 import {
   briefBody,
@@ -79,6 +80,16 @@ function windowSince(transcript, sessionId, from) {
   return { events: journalEvents(rows.slice(from)), next: rows.length };
 }
 
+/** Whether a window of events reaches into an off span or copied history of
+ *  `view`; a window with no time does in a session that ever went off. */
+function touchesOff(events, view) {
+  const times = events.map((e) => Date.parse(e.ts ?? "")).filter(Number.isFinite);
+  if (!times.length) return view.everOff || view.inheritedBeforeMs > 0;
+  const start = Math.min(...times);
+  const end = Math.max(...times);
+  return start < view.inheritedBeforeMs || view.spans.some(([s, e]) => s <= end && (e ?? Infinity) > start);
+}
+
 function dispatch(post, cursorFile, advanceTo, rollbackTo) {
   writeCursor(cursorFile, advanceTo);
   if (
@@ -95,6 +106,8 @@ async function main() {
   const payload = await readStdinJson();
   const sessionId = String(payload.session_id || "");
   if (!sessionId) return scheduleExit(0);
+  const view = offView(payload);
+  if (view.off) return scheduleExit(0);
   const transcript = String(payload.transcript_path || "");
   const cwd = String(payload.cwd || process.cwd());
 
@@ -102,6 +115,12 @@ async function main() {
   const from = readCursor(cp);
   const { events, next } = windowSince(transcript, sessionId, from);
   if (!events.length || next <= from) return scheduleExit(0);
+  // A brief condenses its whole window: one that touches an off-the-record
+  // span is passed over, and never sent later.
+  if (touchesOff(events, view)) {
+    writeCursor(cp, next);
+    return scheduleExit(0);
+  }
   // Below the bar the cursor stays put: the window keeps growing until it is
   // worth a brief (or the session ends without one).
   if (!worthSaving(events, { firstSave: from === 0 })) return scheduleExit(0);

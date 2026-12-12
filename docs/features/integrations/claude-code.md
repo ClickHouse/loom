@@ -246,6 +246,52 @@ issue is public, and holds the report as shown to you: the server version, names
 indexed commit and how much of the repository is indexed, and for each finding a
 reproduction with its queries, symbols and file names.
 
+### Off the record
+
+Type a switch as the first line of a prompt, alone or with the prompt after it. Plugin
+1.2.262 and later read them, in Claude Code and in Codex:
+
+| Switch             | What it does                                                                              |
+| ------------------ | ----------------------------------------------------------------------------------------- |
+| `loom: off-record` | keeps the rest of this session out of Loom, from this prompt on                           |
+| `loom: on-record`  | puts the session back on the record from this prompt                                      |
+| `loom: no-recall`  | answers this prompt, or the next one when typed alone, with no recall and no file context |
+| `loom: help`       | says what the switches do and where this session stands                                   |
+
+`/clickhouse-loom:loom-switch <switch>` in Claude Code and `$loom-switch <switch>` in
+Codex do the same. Only the person sets a switch: no op and no tool sets it, and the
+agent cannot. A switch typed alone is answered by the plugin (Claude Code blocks the
+prompt and shows the answer; Codex tells the agent to reply with it); with a prompt after
+it, the prompt runs without the switch line.
+
+While a session is off the record, its hooks send nothing it says or does: no capture,
+no conversation turn, no recall or file context, no session memory, brief, working-memory
+note or token usage. The run ledger keeps one mark of the session: a `run.begin` whose
+goal reads `(off the record)` and a `run.complete` with no final response, both with
+`metadata.off_record`. In Claude Code the agent's Loom tool calls are denied with a line
+that says nothing was sent; `bin/loom-brief.mjs` refuses with the same line. Nothing from
+the time a session was off is sent later: a turn timed inside an off span, a turn after an
+`off-record` line, and a compaction summary written after a session first went off are
+left out of every later send. A fork or a `/clear` of a session that is off starts off.
+
+What off the record does not stop:
+
+- Claude Code auto memory and Codex memories;
+- another terminal's session, which has a record of its own;
+- an agent that holds its own Loom token and calls Loom outside the plugin;
+- a plugin older than 1.2.262, which does not read the switches;
+- `loom-brief` run where it cannot find its session.
+
+In Codex the agent's Loom tools are not held: the answer says so, and each prompt of an
+off session tells the agent not to call them. Codex runs a plugin hook only once you trust
+it (`/hooks`): until the prompt hook is trusted a switch does nothing, and
+`loom-status` warns that a Loom hook has not run.
+
+The session's record lives in `~/.loom/state/sessions/`. A session whose record cannot
+be read is off the record. Where the record cannot be written, the switch holds the
+session off through a file in the temp directory, and the answer says it lasts only
+until the session ends or the temp directory is cleared.
+
 ## Requirements
 
 - A reachable Loom server ([quickstart](../../getting-started/quickstart.md)).
@@ -2722,16 +2768,17 @@ the Grep tool and the Bash tool respectively.
 
 ## Skills
 
-| Skill                      | Loads when                                                                | Does                                                                                                                                                                                                                                               |
-| -------------------------- | ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom-code`                | about to grep or open files in an indexed repository                      | which `code.*` op replaces the reflex and how to read its answer                                                                                                                                                                                   |
-| `loom-memory`              | a fact is stated, decided or corrected; the end of a substantial task     | what is durable memory and what is scratchpad, how to write a fact a later session can trust, the end-of-task review                                                                                                                               |
-| `loom-mentor`              | which operation serves documents or records; a hint; "what can Loom do"   | the situation → plane → op map and what each hint code means                                                                                                                                                                                       |
-| `loom-optimize`            | "optimize my namespace", "memory search is bad", a namespace-health line  | `namespace.audit`, a plan the owner approves, `memory.move` with redirects ([guide](../../guides/optimize-namespace.md))                                                                                                                           |
-| `loom-session`             | "save this session", "resume", "where was I on this branch"               | lists the saved briefs, restores the one the user picks (the brief with the client's compaction summary, or with `--transcript` every recorded turn as well), or saves one; it never loads a brief unasked                                         |
-| `loom-setup`               | only when you run `/clickhouse-loom:loom-setup`; the model cannot load it | writes, updates or removes [the instruction block](#the-instruction-block) in `CLAUDE.md`, or in the `AGENTS.md` that Claude Code reads (`bin/loom-setup.mjs`); where prompts get the index's pointers it writes none and removes the one it finds |
-| `loom-status`              | a tool says unauthenticated, the primer is missing, "is Loom working?"    | checks the Node runtime (installs it only on your yes), runs the client check, names the one fix                                                                                                                                                   |
-| `improve-loom-for-my-repo` | the end of a session in which the code tools missed                       | turns the session's misses into reproducible findings for maintainers                                                                                                                                                                              |
+| Skill                      | Loads when                                                                 | Does                                                                                                                                                                                                                                               |
+| -------------------------- | -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom-code`                | about to grep or open files in an indexed repository                       | which `code.*` op replaces the reflex and how to read its answer                                                                                                                                                                                   |
+| `loom-memory`              | a fact is stated, decided or corrected; the end of a substantial task      | what is durable memory and what is scratchpad, how to write a fact a later session can trust, the end-of-task review                                                                                                                               |
+| `loom-mentor`              | which operation serves documents or records; a hint; "what can Loom do"    | the situation → plane → op map and what each hint code means                                                                                                                                                                                       |
+| `loom-optimize`            | "optimize my namespace", "memory search is bad", a namespace-health line   | `namespace.audit`, a plan the owner approves, `memory.move` with redirects ([guide](../../guides/optimize-namespace.md))                                                                                                                           |
+| `loom-session`             | "save this session", "resume", "where was I on this branch"                | lists the saved briefs, restores the one the user picks (the brief with the client's compaction summary, or with `--transcript` every recorded turn as well), or saves one; it never loads a brief unasked                                         |
+| `loom-setup`               | only when you run `/clickhouse-loom:loom-setup`; the model cannot load it  | writes, updates or removes [the instruction block](#the-instruction-block) in `CLAUDE.md`, or in the `AGENTS.md` that Claude Code reads (`bin/loom-setup.mjs`); where prompts get the index's pointers it writes none and removes the one it finds |
+| `loom-status`              | a tool says unauthenticated, the primer is missing, "is Loom working?"     | checks the Node runtime (installs it only on your yes), runs the client check, names the one fix                                                                                                                                                   |
+| `loom-switch`              | only when you run `/clickhouse-loom:loom-switch`; the model cannot load it | relays the answer of the [switch](#off-the-record) the prompt hook applied, then answers the prompt that followed it                                                                                                                               |
+| `improve-loom-for-my-repo` | the end of a session in which the code tools missed                        | turns the session's misses into reproducible findings for maintainers                                                                                                                                                                              |
 
 `loom-session` runs `bin/loom-brief.mjs` (`list`, `get [N | KEY] [--transcript]`,
 `save`); nothing in it runs on its own.

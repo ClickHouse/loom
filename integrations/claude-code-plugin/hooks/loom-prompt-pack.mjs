@@ -118,6 +118,7 @@ import {
 import { symbolAnswerText } from "../lib/code-shunt.mjs";
 import { renderBlast } from "../lib/blast-radius.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
+import { noRecallNow, offView } from "../lib/session-switches.mjs";
 
 // `auto`, `on` or `off`; off too in a mode without the code plane.
 const POINTERS = planeEnabled("code") ? promptPointersMode() : "off";
@@ -229,6 +230,12 @@ async function main() {
     return;
   }
   const payload = await readStdinJson();
+  // Off the record or under `loom: no-recall`: no lookup.
+  const view = offView(payload);
+  if (view.off || noRecallNow(payload, view, "UserPromptSubmit")) {
+    scheduleExit(0);
+    return;
+  }
   const started = Date.now();
   const prompt = String(payload.prompt || "");
   const lookup = codeLookup(prompt, token);
