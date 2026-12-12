@@ -40513,6 +40513,19 @@ pub enum LearningEntryStatus {
     Rejected,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LearningEntryDecision {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "promoted")]
+    Promoted,
+    #[serde(rename = "rejected")]
+    Rejected,
+    #[serde(rename = "rewritten")]
+    Rewritten,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct LearningEntry {
@@ -40546,6 +40559,10 @@ pub struct LearningEntry {
     pub decided_by: String,
     #[serde(default = "default_learning_entry_decision_reason")]
     pub decision_reason: String,
+    #[serde(default = "default_learning_entry_decision")]
+    pub decision: LearningEntryDecision,
+    #[serde(default = "default_learning_entry_memory_id")]
+    pub memory_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -40742,11 +40759,25 @@ pub enum LearningsReviewOutputNewStatus {
     Rejected,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LearningsReviewOutputDecision {
+    #[serde(rename = "promoted")]
+    Promoted,
+    #[serde(rename = "rejected")]
+    Rejected,
+    #[serde(rename = "rewritten")]
+    Rewritten,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct LearningsReviewOutput {
     pub candidate_id: String,
     pub new_status: LearningsReviewOutputNewStatus,
+    pub decision: LearningsReviewOutputDecision,
+    #[serde(default = "default_learnings_review_output_memory_id")]
+    pub memory_id: String,
     #[serde(default = "default_learnings_review_output_promoted_to_shared")]
     pub promoted_to_shared: bool,
     #[serde(default = "default_learnings_review_output_promoted_to_knowledge")]
@@ -40765,6 +40796,8 @@ pub enum LearningsReviewInputDecision {
     Promote,
     #[serde(rename = "reject")]
     Reject,
+    #[serde(rename = "rewrite")]
+    Rewrite,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -40804,6 +40837,12 @@ pub struct LearningsReviewInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub value: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub destination: Option<Option<LearningsReviewInputDestination>>,
@@ -40828,6 +40867,7 @@ impl LearningsReviewInput {
             candidate_id: candidate_id.into(),
             decision,
             reason: None,
+            value: None,
             destination: None,
             approver: None,
             approved_sha256: None,
@@ -40843,6 +40883,10 @@ impl LearningsReviewInput {
     }
     pub fn reason(mut self, reason: impl Into<String>) -> Self {
         self.reason = Some(reason.into());
+        self
+    }
+    pub fn value(mut self, value: impl Into<String>) -> Self {
+        self.value = Some(value.into());
         self
     }
     pub fn destination(mut self, destination: LearningsReviewInputDestination) -> Self {
@@ -86447,6 +86491,15 @@ fn default_learning_entry_decided_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_learning_entry_decision_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_learning_entry_decision() -> LearningEntryDecision {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_learning_entry_memory_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_learnings_review_output_memory_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_learnings_review_output_promoted_to_shared() -> bool {

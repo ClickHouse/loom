@@ -17612,6 +17612,8 @@ class LearningEntry(TypedDict, total=False):
     decided_at: NotRequired[Optional[str]]
     decided_by: NotRequired[str]
     decision_reason: NotRequired[str]
+    decision: NotRequired[Literal["", "promoted", "rejected", "rewritten"]]
+    memory_id: NotRequired[str]
 
 
 class LearningsQualityInput(TypedDict, total=False):
@@ -17642,8 +17644,9 @@ class LearningsReviewInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     candidate_id: Required[str]
-    decision: Required[Literal["promote", "reject"]]
+    decision: Required[Literal["promote", "reject", "rewrite"]]
     reason: NotRequired[str]
+    value: NotRequired[str]
     destination: NotRequired[Optional[Literal["memory", "knowledge", "both"]]]
     approver: NotRequired[str]
     approved_sha256: NotRequired[str]
@@ -17653,8 +17656,9 @@ class LearningsReviewBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     candidate_id: Required[str]
-    decision: Required[Literal["promote", "reject"]]
+    decision: Required[Literal["promote", "reject", "rewrite"]]
     reason: NotRequired[str]
+    value: NotRequired[str]
     destination: NotRequired[Optional[Literal["memory", "knowledge", "both"]]]
     approver: NotRequired[str]
     approved_sha256: NotRequired[str]
@@ -17663,6 +17667,8 @@ class LearningsReviewBody(TypedDict, total=False):
 class LearningsReviewOutput(TypedDict, total=False):
     candidate_id: Required[str]
     new_status: Required[Literal["pending", "promoted", "rejected"]]
+    decision: Required[Literal["promoted", "rejected", "rewritten"]]
+    memory_id: NotRequired[str]
     promoted_to_shared: NotRequired[bool]
     promoted_to_knowledge: NotRequired[bool]
     knowledge_source_uri: NotRequired[str]

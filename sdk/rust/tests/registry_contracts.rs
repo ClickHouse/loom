@@ -6728,12 +6728,14 @@ fn learnings_review() {
     let value: clickhouse_loom::LearningsReviewInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"candidate_id\":\"sample\",\"decision\":\"promote\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::LearningsReviewOutput = serde_json::from_str(
-        "{\"candidate_id\":\"sample\",\"new_status\":\"pending\",\"decided_at\":\"sample\"}",
-    )
-    .unwrap();
+    let value: clickhouse_loom::LearningsReviewOutput = serde_json::from_str("{\"candidate_id\":\"sample\",\"new_status\":\"pending\",\"decision\":\"promoted\",\"decided_at\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["memory_id"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "learnings.review:memory_id"
+    );
     assert_eq!(
         encoded["promoted_to_shared"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),

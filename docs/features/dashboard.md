@@ -439,7 +439,8 @@ needs a person, or **Findings, opinions and drafts, uses a model**, under which 
 also asks the deployment's model whether each pending proposal fits the namespace's
 guide, and to draft an answer to a question people keep asking, or to an open
 missing-knowledge report, from a shared document that answers it. A drafted answer waits in the **Review queue** until an admin accepts
-it. Before that third mode is saved, the dialog says what is sent to the model
+it, rejects it or saves it in their own words with **Rewrite**
+([the review in the dashboard](../architecture/curator.md#the-review-in-the-dashboard)). Before that third mode is saved, the dialog says what is sent to the model
 provider, how much the curator's share of the namespace's daily cost cap allows in 24
 hours, and each thing the curator still needs, with what it is needed for and who can
 change it. Saving is allowed while some are missing. The pass runs only where the

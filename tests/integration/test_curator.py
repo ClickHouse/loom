@@ -6,7 +6,9 @@ fact, and two writes of one question leave one row. The accepted fact is graded 
 with a reference to the document, and `curator.status` lists it as stale, with a fact
 of an accepted proposal that cites a document and a definition taken from one, when the
 document holds another title or text or is gone, until the fact's text is saved or the
-document's title and text are restored.
+document's title and text are restored. A person who rewrites a draft leaves one fact
+in their own text with the draft's citation, and the draft closes as rewritten without
+its text ever being served.
 
 The tick runs in-process on the store the server under test writes to, as in
 `test_curator_pass`, and asks a scripted model in place of the deployment's, so no test
@@ -26,6 +28,7 @@ import pytest
 
 from server.core import ch_params, request_work
 from server.core.ch import get_client, query_tag
+from server.core.hashing import served_content_sha256
 from server.knowledge.app import document_state, gap_drafts
 from server.knowledge.app import gaps as gaps_app
 from server.knowledge.app.gap_drafts import BuiltGap
@@ -33,8 +36,17 @@ from server.knowledge.domain import citation_pointer
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.gaps import gap_id, normalize_query
 from server.knowledge.workers import knowledge_gaps
-from server.memory.app import curator_citing, curator_drafts, curator_questions, curator_status
+from server.memory.api.models_crud import MemorySetInput
+from server.memory.app import (
+    curator_citing,
+    curator_draft_review,
+    curator_drafts,
+    curator_questions,
+    curator_status,
+)
+from server.memory.app.write import handle_memory_set
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
+from server.memory.domain.provenance import pipeline_actor
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import curator as curator_store
 from server.memory.store import learnings as learnings_store
@@ -43,7 +55,8 @@ from server.settings import settings
 from server.tasks.domain.session_runs import PASS_AGENT, pass_run_id
 from tests.fixtures import curator_mirrored_cases as mirrored_cases
 from tests.integration import _mirrored_copy
-from tests.integration.test_curator_draft_candidate import _token
+from tests.integration._resources import past_rate_limit
+from tests.integration.test_curator_draft_candidate import _seed, _token
 from tests.integration.test_curator_pass import (
     ANSWERS,
     QUESTION,
@@ -61,6 +74,8 @@ DOC = "kb://refunds.md"
 QUOTE = "The refund window for annual plans is thirty days from the day of purchase."
 VALUE = "An annual plan is refunded within thirty days of the day it was bought."
 DRAFT = json.dumps({"answer": "fact", "value": VALUE, "quotes": [{"passage": 1, "text": QUOTE}]})
+# The text of a draft `_seed` writes in the queue's own shape.
+SEEDED = "Returns are accepted within 30 days of delivery."
 _ROWS = (
     "SELECT toString(candidate_id), status, source_kind, source_resource_id, agent, "
     "memory_key, memory_type, proposed_value, rationale, evidence "
@@ -469,6 +484,434 @@ async def test_a_changed_document_is_reported_as_superseded(
 
 
 # ---------------------------------------------------------------- a cited document
+
+# ---- a rewrite: the reviewer's own text in place of the draft's ----------------------
+
+REWRITE = "Annual plans are refunded in full for thirty days after the day of purchase."
+# Every version the key ever held, oldest first: no merge folds the history mirror.
+_VERSIONS = (
+    "SELECT toString(memory_id), value, actor, source_class, source_trace, grounding, "
+    "evidence, source_resource_id, agent, user_id, session_id, version "
+    "FROM loom.memory_versions WHERE org = {org:String} AND namespace = {ns:String} "
+    "AND memory_key = {key:String} ORDER BY version"
+)
+_CLOSED = (
+    "SELECT status, decided_by, decision_reason, proposed_value, evidence "
+    "FROM loom.learnings_queue FINAL WHERE org = {org:String} AND namespace = {ns:String} "
+    "AND candidate_id = {cid:UUID}"
+)
+
+
+def _versions(ch_client: Any, o: _Org, namespace: str, key: str) -> list[tuple[Any, ...]]:
+    scope = {"org": o.org, "ns": namespace, "key": key}
+    return [tuple(r) for r in ch_client.query(_VERSIONS, parameters=scope).result_rows]
+
+
+def _closed(ch_client: Any, o: _Org, namespace: str, cid: str) -> tuple[Any, ...]:
+    scope = {"org": o.org, "ns": namespace, "cid": cid}
+    (row,) = ch_client.query(_CLOSED, parameters=scope).result_rows
+    return tuple(row)
+
+
+async def _entry(o: _Org, token: str, namespace: str, status: str = "pending") -> dict[str, Any]:
+    """The one draft `learnings.list` serves an administrator under `status`."""
+    listed = await _ok(o, token, "learnings.list", namespace=namespace, status=status)
+    (entry,) = [r for r in listed["rows"] if r["source_kind"] == CURATOR_DRAFT_KIND]
+    return dict(entry)
+
+
+async def _review(o: _Org, token: str, namespace: str, entry: dict[str, Any], **body: Any) -> Any:
+    """One `learnings.review` of the draft `entry` with the hash the list served, past
+    the pace of the test's calls."""
+    review = {
+        "namespace": namespace,
+        "candidate_id": entry["candidate_id"],
+        "approved_sha256": entry["content_sha256"],
+        **body,
+    }
+    return await past_rate_limit(lambda: _post(o, token, "learnings.review", **review))
+
+
+async def _rewrite(
+    o: _Org, token: str, namespace: str, entry: dict[str, Any], value: str = REWRITE
+) -> Any:
+    return await _review(o, token, namespace, entry, decision="rewrite", value=value)
+
+
+def _seeded(ch_client: Any, o: _Org, label: str) -> tuple[str, str, dict[str, str]]:
+    """A namespace with one pending draft, written as the queue's writer writes it, and
+    the people of `_people`. Returns the namespace, the candidate's id and the people."""
+    namespace = f"{label}-{uuid.uuid4().hex[:8]}"
+    return namespace, _seed(ch_client, o.org, namespace), _people(o, namespace)
+
+
+async def test_a_rewrite_leaves_one_fact_by_the_reviewer_citing_the_drafts_document(
+    org: _Org,  # noqa: F811 — the fixture
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when two versions exist under the key, the actor is not the reviewer, the
+    class is not `asserted`, the row is not `cited` with the draft's reference, or the
+    identity, key or trace is not an accepted draft's."""
+    team, gap, _ = await _drafted(org, monkeypatch)
+    alice = _people(org, team)["alice"]
+    entry = await _entry(org, alice, team)
+    cid, key = entry["candidate_id"], curator_questions.draft_key(gap)
+
+    done = await _rewrite(org, alice, team, entry)
+    assert done.status_code == 200, done.text
+    answer = done.json()
+    assert (answer["new_status"], answer["decision"]) == ("rejected", "rewritten")
+    assert (answer["promoted_to_shared"], answer["report_id"]) == (False, "")
+
+    (version,) = _versions(ch_client, org, team, key)
+    memory_id, value, actor, source_class, trace, grounding, evidence, source, *identity, _ = (
+        version
+    )
+    assert memory_id == answer["memory_id"] and json.loads(value) == REWRITE
+    assert (actor, source_class) == ("human:alice", "asserted")
+    assert (trace, source, identity) == (f"curator:{cid}", DOC, [PASS_AGENT, "-", "-"])
+    # The citation is the draft's: the reference its pointer holds, without the pass.
+    assert grounding == "cited"
+    assert citation_pointer.parse(grounding, evidence, team) == citation_pointer.parse(
+        grounding,
+        citation_pointer.wrap([curator_draft_review.reference(team, entry["evidence"])]),
+        team,
+    )
+    (reference,) = citation_pointer.parse(grounding, evidence, team)
+    assert (reference["key"], reference["doc_sha256"]) == (DOC, _head(ch_client, org, team)[1])
+    assert "run_id" not in evidence
+
+    status, decided_by, reason, proposed, pointer = _closed(ch_client, org, team, cid)
+    assert (status, decided_by, reason) == ("rejected", "human:alice", f"rewritten:{memory_id}")
+    # The closed draft keeps its own text and pointer, which a later pass reads.
+    assert (json.loads(proposed), json.loads(pointer)) == (VALUE, entry["evidence"])
+
+
+async def test_the_drafts_wording_was_never_served(
+    org: _Org,  # noqa: F811 — the fixture
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when any version of the key holds the draft's text, when a search, a get or
+    the history serves it, or when the reviewer's text is not what a viewer reads."""
+    team, gap, _ = await _drafted(org, monkeypatch)
+    people = _people(org, team)
+    key = curator_questions.draft_key(gap)
+    done = await _rewrite(org, people["alice"], team, await _entry(org, people["alice"], team))
+    assert done.status_code == 200, done.text
+
+    assert [json.loads(v[1]) for v in _versions(ch_client, org, team, key)] == [REWRITE]
+    vik = people["vik"]
+    got = await _ok(org, vik, "memory.get", namespace=team, agent=PASS_AGENT, memory_key=key)
+    assert (got["value"], got["content_sha256"]) == (REWRITE, served_content_sha256(REWRITE))
+    history = await _ok(
+        org, vik, "memory.history", namespace=team, agent=PASS_AGENT, memory_key=key
+    )
+    assert VALUE not in json.dumps(history) and REWRITE in json.dumps(history)
+    found = await _ok(org, vik, "memory.search", namespace=team, query=QUESTION, agent="*")
+    assert VALUE not in json.dumps(found), found
+    assert [r["memory_key"] for r in found["results"]] == [key], found
+    listing = await _ok(org, vik, "memory.list", namespace=team, agent="*")
+    assert VALUE not in json.dumps(listing) and listing["total"] == 1, listing
+
+
+async def test_a_rewritten_draft_reads_rewritten_and_is_not_open_or_drafted_again(
+    org: _Org,  # noqa: F811 — the fixture
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `learnings.list` or the review's answer reads a rewritten draft as a
+    plain rejection or without its fact, when it still counts as an open draft, or
+    when a second pass drafts its question again."""
+    team, gap, model = await _drafted(org, monkeypatch)
+    alice = _people(org, team)["alice"]
+    entry = await _entry(org, alice, team)
+    assert (entry["status"], entry["decision"], entry["memory_id"]) == ("pending", "", "")
+    assert await learnings_store.open_curator_drafts(org.org, team, limit=21) == 1
+
+    done = await _rewrite(org, alice, team, entry)
+    assert done.status_code == 200, done.text
+    memory_id = done.json()["memory_id"]
+    listed = await _entry(org, alice, team, "rejected")
+    assert (listed["candidate_id"], listed["status"]) == (entry["candidate_id"], "rejected")
+    assert (listed["decision"], listed["memory_id"]) == ("rewritten", memory_id)
+    assert listed["decided_by"] == "human:alice"
+    # A repeat with the text the fact holds answers the stored decision and writes nothing.
+    again = await _rewrite(org, alice, team, entry)
+    assert again.status_code == 200, again.text
+    assert (again.json()["decision"], again.json()["memory_id"]) == ("rewritten", memory_id)
+    assert len(_versions(ch_client, org, team, curator_questions.draft_key(gap))) == 1
+
+    assert await learnings_store.open_curator_drafts(org.org, team, limit=21) == 0
+    status = await org.call("curator.status", namespace=team, sections=["drafts"])
+    assert (status["drafts"]["open"], status["drafts"]["items"]) == (0, [])
+
+    # A second pass of the namespace, a second later than the first.
+    (first,) = await org.passes(team)
+    await worker._recorded_pass(org.org, team, "assist", int(first["run_id"][4:]) + 1, True)
+    second = (await org.passes(team))[-1]
+    assert second["run_id"] != first["run_id"]
+    assert second["metadata"]["questions"]["counts"] == {"draftable": 0, "already_drafted": 1}
+    assert len(_draft_calls(model)) == 1  # the first pass's: the second made none
+    ((_, stored, *_),) = _candidates(ch_client, org, team)
+    assert stored == "rejected"
+
+
+async def test_a_rewrite_of_a_rejected_or_promoted_draft_is_refused(
+    org: _Org,  # noqa: F811 — the fixture
+    ch_client: Any,
+) -> None:
+    """Fails when a rewrite of a decided draft writes a fact or changes the decision, or
+    when a rewritten draft takes a promotion, a rejection or a rewrite in other words."""
+    for first, stored in (("reject", "rejected"), ("promote", "promoted")):
+        team, cid, people = _seeded(ch_client, org, f"decided-{first}")
+        alice = people["alice"]
+        entry = await _entry(org, alice, team)
+        decided = await _review(org, alice, team, entry, decision=first, reason="As it reads.")
+        assert decided.status_code == 200, decided.text
+        before = _closed(ch_client, org, team, cid)
+
+        refused = await _rewrite(org, alice, team, entry)
+        assert refused.status_code == 409, refused.text
+        detail = refused.json()["detail"]
+        assert (detail["code"], detail["message"]) == (
+            "PRECONDITION_FAILED",
+            f"this draft is already {stored}",
+        )
+        assert _closed(ch_client, org, team, cid) == before and before[0] == stored
+        texts = [json.loads(v[1]) for v in _versions(ch_client, org, team, entry["memory_key"])]
+        assert texts == ([SEEDED] if first == "promote" else [])
+
+    team, cid, people = _seeded(ch_client, org, "decided-rewrite")
+    alice = people["alice"]
+    entry = await _entry(org, alice, team)
+    assert (await _rewrite(org, alice, team, entry)).status_code == 200
+    before = _closed(ch_client, org, team, cid)
+    for body in (
+        {"decision": "promote"},
+        {"decision": "reject", "reason": "As it reads."},
+        {"decision": "rewrite", "value": "Returns take thirty days, with the receipt."},
+    ):
+        other = await _review(
+            org, people["robot" if body["decision"] == "reject" else "alice"], team, entry, **body
+        )
+        assert other.status_code == 409, other.text
+        assert other.json()["detail"]["message"] == "this draft is already rewritten"
+    assert _closed(ch_client, org, team, cid) == before
+    assert [json.loads(v[1]) for v in _versions(ch_client, org, team, entry["memory_key"])] == [
+        REWRITE
+    ]
+
+
+async def test_a_rejection_whose_reason_begins_with_the_marker_is_refused(
+    org: _Org,  # noqa: F811 — the fixture
+    ch_client: Any,
+) -> None:
+    """Fails when a caller's reason stores the marker a rewrite writes, on any decision:
+    the draft would read as rewritten with a fact the caller named."""
+    team, cid, people = _seeded(ch_client, org, "marker")
+    entry = await _entry(org, people["alice"], team)
+    forged = f"rewritten:{uuid.uuid4()}"
+    for body in (
+        {"decision": "reject"},
+        {"decision": "promote"},
+        {"decision": "rewrite", "value": REWRITE},
+    ):
+        refused = await _review(org, people["alice"], team, entry, reason=forged, **body)
+        assert refused.status_code == 422, refused.text
+        assert refused.json()["detail"]["code"] == "VALIDATION_FAILED"
+    assert _closed(ch_client, org, team, cid)[:3] == ("pending", "", "")
+    assert _versions(ch_client, org, team, entry["memory_key"]) == []
+
+    # A reason that only resembles it is stored, and the draft reads rejected.
+    done = await _review(
+        org, people["robot"], team, entry, decision="reject", reason="rewritten by hand"
+    )
+    assert done.status_code == 200 and done.json()["decision"] == "rejected", done.text
+    listed = await _entry(org, people["alice"], team, "rejected")
+    assert (listed["decision"], listed["memory_id"]) == ("rejected", "")
+
+
+async def test_a_service_account_cannot_rewrite(
+    org: _Org,  # noqa: F811 — the fixture
+    ch_client: Any,
+) -> None:
+    """Fails when a service account's rewrite writes a fact or a decision, or when a
+    viewer's rewrite answers otherwise than for a candidate that does not exist."""
+    team, cid, people = _seeded(ch_client, org, "robot")
+    entry = await _entry(org, people["alice"], team)
+
+    by_robot = await _rewrite(org, people["robot"], team, entry)
+    assert by_robot.status_code == 403, by_robot.text
+    assert by_robot.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+    by_viewer = await _rewrite(org, people["vik"], team, entry)
+    missing = await _rewrite(org, people["vik"], team, {**entry, "candidate_id": str(uuid.uuid4())})
+    assert by_viewer.status_code == missing.status_code >= 400, by_viewer.text
+    assert by_viewer.json()["detail"]["code"] == missing.json()["detail"]["code"]
+    assert SEEDED not in by_viewer.text
+
+    assert _closed(ch_client, org, team, cid)[:3] == ("pending", "", "")
+    assert _versions(ch_client, org, team, entry["memory_key"]) == []
+
+
+async def test_a_wrong_hash_is_refused(
+    org: _Org,  # noqa: F811 — the fixture
+    ch_client: Any,
+) -> None:
+    """Fails when a rewrite with no hash, or with the hash of other text, writes a fact
+    or a decision, returns the stored hash, or when the draft's own text is stored as
+    the reviewer's."""
+    team, cid, people = _seeded(ch_client, org, "hash")
+    alice = people["alice"]
+    entry = await _entry(org, alice, team)
+    for wrong in ("", "b" * 64):
+        refused = await _rewrite(org, alice, team, {**entry, "content_sha256": wrong})
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["detail"]["code"] == "PRECONDITION_FAILED"
+        assert entry["content_sha256"] not in refused.text
+    same = await _rewrite(org, alice, team, entry, value=SEEDED)
+    assert same.status_code == 422, same.text
+    assert same.json()["detail"]["reason"] == "same_as_draft"
+    for blank in ("", "  \n"):
+        empty = await _rewrite(org, alice, team, entry, value=blank)
+        assert empty.status_code == 422, empty.text
+    long = await _rewrite(org, alice, team, entry, value="a" * 2001)
+    assert long.status_code == 422, long.text
+
+    assert _closed(ch_client, org, team, cid)[:3] == ("pending", "", "")
+    assert _versions(ch_client, org, team, entry["memory_key"]) == []
+
+
+async def test_the_rewritten_fact_goes_stale_with_its_document(
+    org: _Org,  # noqa: F811 — the fixture
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the rewritten fact is listed while its document holds the cited text,
+    or is not listed `source_changed` once the document holds other text."""
+    team, gap, _ = await _drafted(org, monkeypatch)
+    alice = _people(org, team)["alice"]
+    done = await _rewrite(org, alice, team, await _entry(org, alice, team))
+    assert done.status_code == 200, done.text
+    key = curator_questions.draft_key(gap)
+    assert (await _stale(org, team))["items"] == []
+
+    await _write_document(org, team, OTHER_TEXT)
+
+    stale = await _stale(org, team)
+    assert _listed(stale) == [(key, "source_changed", f"document:{DOC}")], stale
+    assert stale["items"][0]["memory_id"] == done.json()["memory_id"]
+
+
+async def test_redacting_the_rewritten_fact_blanks_its_candidate(
+    org: _Org,  # noqa: F811 — the fixture
+    ch_client: Any,
+) -> None:
+    """Fails when the draft's text, its pointer or its reason outlives the redaction of
+    the fact its rewrite wrote, or when the blanked draft still takes a decision."""
+    team, cid, people = _seeded(ch_client, org, "redact")
+    alice = people["alice"]
+    entry = await _entry(org, alice, team)
+    done = await _rewrite(org, alice, team, entry)
+    assert done.status_code == 200, done.text
+    (version,) = _versions(ch_client, org, team, entry["memory_key"])
+    assert _closed(ch_client, org, team, cid)[3] == json.dumps(SEEDED)
+
+    # A redaction names a version that is no longer the live head.
+    held = {"namespace": team, "agent": PASS_AGENT, "memory_key": entry["memory_key"]}
+    await _ok(org, alice, "memory.delete", **held)
+    redacted = await _ok(
+        org, alice, "memory.redact", memory_id=version[0], version=str(version[-1]), reason="wrong"
+    )
+    assert redacted["redacted"], redacted
+
+    # The scrub is a mutation the redaction does not wait for.
+    deadline = time.monotonic() + 120
+    while _closed(ch_client, org, team, cid)[2:] != ("", "", ""):
+        assert time.monotonic() < deadline, _closed(ch_client, org, team, cid)
+        await asyncio.sleep(0.2)
+    # Without its reason the closed draft names no fact, and it takes no decision.
+    assert _closed(ch_client, org, team, cid)[0] == "rejected"
+    gone = await _rewrite(org, alice, team, entry)
+    assert gone.status_code == 404, gone.text
+
+
+@pytest.mark.parametrize("retry", [REWRITE, "Refunds of annual plans end after thirty days."])
+async def test_a_rewrite_killed_after_the_fact_is_written_closes_the_draft_on_retry(
+    org: _Org,  # noqa: F811 — the fixture
+    ch_client: Any,
+    retry: str,
+) -> None:
+    """A rewrite that stopped between its write and its decision row, then sent again
+    with the same text or with another. Fails when the retry writes a second version,
+    leaves the draft pending, or closes it on another fact than the one written."""
+    team, cid, people = _seeded(ch_client, org, "killed")
+    alice = people["alice"]
+    entry = await _entry(org, alice, team)
+    # The write of the rewrite, as the review sends it, and nothing after it.
+    row = await learnings_store.find_candidate(org.org, team, cid)
+    assert row is not None
+    write: MemorySetInput = curator_draft_review.rewrite_fact(org.org, team, row, REWRITE)
+    with pipeline_actor("human:alice"):
+        written = await handle_memory_set(write)
+    assert written.memory_id and not written.noop
+    assert _closed(ch_client, org, team, cid)[:3] == ("pending", "", "")
+
+    done = await _rewrite(org, alice, team, entry, value=retry)
+    assert done.status_code == 200, done.text
+    assert (done.json()["decision"], done.json()["memory_id"]) == ("rewritten", written.memory_id)
+    assert _closed(ch_client, org, team, cid)[:3] == (
+        "rejected",
+        "human:alice",
+        f"rewritten:{written.memory_id}",
+    )
+    # One version, with the text of the write that landed, whatever the retry sent.
+    (version,) = _versions(ch_client, org, team, entry["memory_key"])
+    assert (version[0], json.loads(version[1])) == (written.memory_id, REWRITE)
+    assert (version[2], version[3], version[5]) == ("human:alice", "asserted", "cited")
+
+
+async def test_accept_and_rewrite_at_once_leave_one_fact(
+    org: _Org,  # noqa: F811 — the fixture
+    ch_client: Any,
+) -> None:
+    """Twenty rounds of an acceptance and a rewrite of one draft sent together. Fails
+    when two versions exist under the key, when both calls succeed, or when the draft's
+    decision disagrees with the fact: a promoted draft over the reviewer's text, or a
+    rewritten one over the draft's."""
+    winners = set()
+    for round_ in range(20):
+        team, cid, people = _seeded(ch_client, org, f"race-{round_}")
+        alice = people["alice"]
+        entry = await _entry(org, alice, team)
+        accept, rewrite = await asyncio.gather(
+            _review(org, alice, team, entry, decision="promote"),
+            _rewrite(org, alice, team, entry),
+        )
+        codes = sorted((accept.status_code, rewrite.status_code))
+        # The loser met the reviewer's claim (503) or the decision already made (409).
+        assert codes[0] == 200 and codes[1] in (409, 503), (accept.text, rewrite.text)
+        (version,) = _versions(ch_client, org, team, entry["memory_key"])
+        status, _, reason, *_ = _closed(ch_client, org, team, cid)
+        if accept.status_code == 200:
+            assert (status, reason) == ("promoted", "")
+            assert (json.loads(version[1]), version[3]) == (SEEDED, "derived")
+        else:
+            assert (status, reason) == ("rejected", f"rewritten:{version[0]}")
+            assert (json.loads(version[1]), version[3]) == (REWRITE, "asserted")
+            assert rewrite.json()["memory_id"] == version[0]
+        winners.add("accept" if accept.status_code == 200 else "rewrite")
+        # Once it is decided, the other decision is refused whoever asks again.
+        late = (
+            await _rewrite(org, alice, team, entry)
+            if accept.status_code == 200
+            else await _review(org, alice, team, entry, decision="promote")
+        )
+        assert late.status_code == 409, late.text
+        assert len(_versions(ch_client, org, team, entry["memory_key"])) == 1
+    assert winners, winners
+
 
 _HEAD = (
     "SELECT revision, content_sha256, version, title FROM loom.documents FINAL "

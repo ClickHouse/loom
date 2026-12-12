@@ -46,6 +46,8 @@ import {
   CuratorDraftPanel,
   DRAFT_NEEDS_PERSON,
   DRAFT_NOT_READ,
+  REWRITTEN_AND_RESOLVED,
+  RewrittenFact,
   useFactResolves,
   type FactResolve,
 } from "./CuratorDraftReview";
@@ -1470,7 +1472,12 @@ function QueueTable({
 // One read of learnings: a list as long as this may hold more.
 const LEARNINGS_READ = 50;
 const LEARNING_STATUSES: readonly LearningStatus[] = ["pending", "promoted", "rejected"];
-const STATUS_LABEL: Record<LearningStatus, string> = { pending: "Pending", promoted: "Promoted", rejected: "Rejected" };
+// A rewritten draft is listed with the rejected ones: its own text was not accepted.
+const STATUS_LABEL: Record<LearningStatus, string> = {
+  pending: "Pending",
+  promoted: "Promoted",
+  rejected: "Rejected or rewritten",
+};
 
 const plural = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`;
 
@@ -1631,24 +1638,34 @@ function LearningsPanel({
     if (closing && drafts.get(r.candidate_id)?.content_sha256 !== r.content_sha256) setReload((n) => n + 1);
   };
 
-  // `resolve`: the report an accepted draft answers, resolved with the fact in a second
-  // call once the review is written. The report is the one the reviewed draft names, so an
-  // answer of the review that names none still resolves it. Answers whether the decision
-  // was written.
-  const decide = async (id: string, decision: "promote" | "reject", approvedSha256?: string, resolve?: FactResolve) => {
+  // `resolve`: the report an accepted or rewritten draft answers, resolved with the fact in a
+  // second call once the review is written. The report is the one the reviewed draft names,
+  // so an answer of the review that names none still resolves it. `value`: the text of a
+  // rewrite. Answers whether the decision was written.
+  const decide = async (
+    id: string,
+    decision: "promote" | "reject" | "rewrite",
+    approvedSha256?: string,
+    resolve?: FactResolve,
+    value?: string,
+  ) => {
     if (reviewReason) return false;
     try {
       const scope = { org: identity.org, namespace: identity.namespace };
+      // A rewrite stores no reason of the reviewer's: the closed draft names the fact.
+      if (decision === "rewrite") await reviewLearning(scope, id, decision, "", approvedSha256, value);
       // The hash goes only with a draft's acceptance: it names the text the reviewer read.
-      if (approvedSha256) await reviewLearning(scope, id, decision, reason[id] || "", approvedSha256);
+      else if (approvedSha256) await reviewLearning(scope, id, decision, reason[id] || "", approvedSha256);
       else await reviewLearning(scope, id, decision, reason[id] || "");
     } catch (e) {
       toastError("Failed", e);
       return false;
     }
-    // The acceptance stands whatever the resolve answers: a resolve that fails is a notice.
-    if (!resolve) toast(decision === "promote" ? "Promoted" : "Rejected", "ok");
-    else if (await resolves.send(resolve)) toast(ACCEPTED_AND_RESOLVED, "ok");
+    const rewritten = decision === "rewrite";
+    // The decision stands whatever the resolve answers: a resolve that fails is a notice.
+    if (!resolve) toast(rewritten ? "Rewritten" : decision === "promote" ? "Promoted" : "Rejected", "ok");
+    else if (await resolves.send({ ...resolve, rewritten }))
+      toast(rewritten ? REWRITTEN_AND_RESOLVED : ACCEPTED_AND_RESOLVED, "ok");
     setReload((n) => n + 1);
     return true;
   };
@@ -1706,12 +1723,13 @@ function LearningsPanel({
                   onReason={(value) => setReason((m) => ({ ...m, [r.candidate_id]: value }))}
                   reviewReason={reviewReason}
                   personReason={personReason}
-                  onDecide={(decision, report) =>
+                  onDecide={(decision, report, value) =>
                     decide(
                       r.candidate_id,
                       decision,
-                      decision === "promote" ? r.content_sha256 : undefined,
+                      decision === "reject" ? undefined : r.content_sha256,
                       report && { ...report, key: r.memory_key, agent: r.agent ?? "" },
+                      value,
                     )
                   }
                 />
@@ -1788,7 +1806,8 @@ function LearningsPanel({
                 )}
                 {status !== "pending" && (
                   <div className="mt-1 text-sm text-text-muted">
-                    {status === "promoted" ? "Promoted" : "Rejected"}
+                    {/* What was decided: a rewritten draft is listed with the rejected ones. */}
+                    {r.decision === "rewritten" ? "Rewritten" : status === "promoted" ? "Promoted" : "Rejected"}
                     {r.decided_at && (
                       <>
                         {" "}
@@ -1796,6 +1815,7 @@ function LearningsPanel({
                       </>
                     )}
                     {r.decided_by && <> by {r.decided_by}</>}
+                    {r.decision === "rewritten" && r.memory_id && <RewrittenFact memoryId={r.memory_id} />}
                   </div>
                 )}
               </Panel>
