@@ -80,9 +80,10 @@ def _http_call() -> httpx.Response:
 
     app = HTTPApplication()
     app.include_router(http_mod.build_router())
-    return TestClient(app).post(
+    response: httpx.Response = TestClient(app).post(
         FLAT_PATH, json={"org": "acme", "namespace": "n"}, headers={"Authorization": "Bearer alice"}
     )
+    return response
 
 
 async def _mcp_call(seen: dict[str, Any]) -> None:
@@ -237,31 +238,12 @@ async def _compatible_embedder(monkeypatch: pytest.MonkeyPatch) -> None:
     assert await embedder.embed_many(["a"]) == [[1.0, 0.0]]
 
 
-async def _local_embedder(monkeypatch: pytest.MonkeyPatch) -> None:
-    import sys
-    import types
-
-    from server.embedding import local
-
-    class _Model:
-        def embed(self, texts: list[str], *, batch_size: int) -> Any:
-            _hold(_WAIT_S)  # inference, on its thread
-            return [types.SimpleNamespace(tolist=lambda: [1.0] + [0.0] * 383) for _ in texts]
-
-    fastembed = types.ModuleType("fastembed")
-    fastembed.TextEmbedding = object  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "fastembed", fastembed)
-    embedder = local.LocalEmbedder(spec="local:bge-small")
-    embedder._embedder = _Model()  # type: ignore[assignment]
-    (vec,) = await embedder.embed_many(["a"])
-    assert vec[0] == 1.0
-
-
 async def _reranker(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.clients import _http
     from server.memory.app import rerank
 
     client = _slow_model_client({"ranked": []})
-    monkeypatch.setattr(rerank._http, "get_model_client", lambda: client)
+    monkeypatch.setattr(_http, "get_model_client", lambda: client)
     resp = await rerank._post("https://rerank.example/v1", {}, {})
     assert resp.json() == {"ranked": []}
 
@@ -289,7 +271,7 @@ async def _classifier(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.parametrize(
     "call",
-    [_compatible_embedder, _local_embedder, _reranker, _classifier],
+    [_compatible_embedder, _reranker, _classifier],
     ids=lambda c: c.__name__,
 )
 async def test_a_model_call_outside_the_health_wrapper_counts_its_wait(
@@ -298,6 +280,31 @@ async def test_a_model_call_outside_the_health_wrapper_counts_its_wait(
     request_work.begin()
     await call(monkeypatch)
     assert request_work.provider_wait_ms() >= _WAIT_S * 1000
+
+
+async def test_the_local_embedders_inference_is_loom_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The local embedder runs in this replica's process: its inference is Loom time."""
+    import sys
+    import types
+
+    from server.embedding import local
+
+    class _Model:
+        def embed(self, texts: list[str], *, batch_size: int) -> Any:
+            _hold(_WAIT_S)  # inference, on its thread
+            return [types.SimpleNamespace(tolist=lambda: [1.0] + [0.0] * 383) for _ in texts]
+
+    fastembed = types.ModuleType("fastembed")
+    fastembed.TextEmbedding = object  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "fastembed", fastembed)
+    embedder = local.LocalEmbedder(spec="local:bge-small")
+    embedder._embedder = _Model()
+    request_work.begin()
+    (vec,) = await embedder.embed_many(["a"])
+    assert vec[0] == 1.0
+    assert request_work.provider_wait_ms() == 0
 
 
 async def test_a_request_waiting_on_another_requests_embed_counts_the_wait(
@@ -319,22 +326,102 @@ async def test_a_request_waiting_on_another_requests_embed_counts_the_wait(
         return request_work.provider_wait_ms()
 
     monkeypatch.setattr(settings, "embedding_cache_shared", False)
-    _cache._cache._store.clear()
+    _cache._cache.clear()
     genai.set_identity(org="acme", namespace="n", operation="memory.search")
     try:
         owner, waiter = await asyncio.gather(_request(), _request())
     finally:
         genai._identity.set(None)
-        _cache._cache._store.clear()
+        _cache._cache.clear()
     assert owner >= _WAIT_S * 1000 and waiter >= _WAIT_S * 1000
 
 
-async def test_the_assistant_answer_row_budget_gains_its_provider_wait() -> None:
-    """The assistant's answer route writes its own ledger row; its model turns are provider
-    waits as an op's are."""
-    from server.assistant.app import routes
+@pytest.mark.parametrize("shared_hit", [True, False], ids=["shared_hit", "shared_miss"])
+async def test_a_leg_waiting_on_another_legs_embed_counts_only_its_provider_call(
+    monkeypatch: pytest.MonkeyPatch, shared_hit: bool
+) -> None:
+    """Two legs of one request embed one query. The owner's read of the shared tier is
+    Loom's time for both legs: a hit calls no provider and waits on none, and a miss waits
+    only on the provider call after it."""
+    from server.embedding import _cache
+    from server.observability import genai
 
+    calls: list[str] = []
+
+    async def _fetch(text: str) -> list[float]:
+        calls.append(text)
+        await _stub_provider(_WAIT_S)
+        return [1.0, 0.0]
+
+    async def _shared_get(*_: Any) -> list[float] | None:
+        await asyncio.sleep(0.1)
+        return [1.0, 0.0] if shared_hit else None
+
+    monkeypatch.setattr(_cache, "_shared_get", _shared_get)
+    monkeypatch.setattr(_cache, "_shared_put", lambda *_: None)
+    _cache._cache.clear()
     request_work.begin()
+    genai.set_identity(org="acme", namespace="n", operation="memory.search")
+    try:
+        legs = (_cache.cached_embed("stub-model", "one query", _fetch, dim=2) for _ in range(2))
+        await asyncio.gather(*legs)
+    finally:
+        genai._identity.set(None)
+    if shared_hit:
+        assert calls == [] and request_work.provider_wait_ms() == 0
+    else:
+        assert len(calls) == 1
+        assert _WAIT_S * 1000 <= request_work.provider_wait_ms() < 100
+
+
+async def test_an_assistant_answer_counts_its_tool_calls_provider_waits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A tool call runs as a request of its own through the MCP transport, with a bag of its
+    own. Its model waits are the answer's too, so the answer's row leaves them out of its
+    Loom time."""
+    from dataclasses import replace
+    from unittest.mock import AsyncMock
+
+    from server.assistant.app import routes, tools
+    from server.operations.base import Role
+    from server.settings import settings
+    from server.transport import mcp
+    from server.transport.mcp_op import TOOLS_BY_NAME
+
+    tool_bags: list[request_work.RequestWork | None] = []
+
+    async def _handler(inp: Any) -> dict[str, bool]:
+        tool_bags.append(request_work.current())
+        await _stub_provider(_WAIT_S)
+        return {"ok": True}
+
+    probe = serve_probe(monkeypatch, handler=_handler)
+    principal = replace(probe["tokens"]["alice"], consumer="loom-assistant")
+    op = replace(
+        TOOLS_BY_NAME[FLAT_TOOL],
+        name="memory.get",
+        idempotent=True,
+        required_role=Role.VIEWER,
+    )
+    monkeypatch.setitem(TOOLS_BY_NAME, "loom_memory_get", op)
+    monkeypatch.setattr(settings, "mcp_auth_mode", "required")
+    monkeypatch.setattr("server.auth.jwt.authenticate_token", AsyncMock(return_value=principal))
+
+    async def _readable(*_: Any) -> tuple[bool, bool]:
+        return True, False
+
+    monkeypatch.setattr("server.transport.mcp_auth._may_read", _readable)
+    app = HTTPApplication()
+    mcp.attach(app)
+    monkeypatch.setattr(tools, "_app", app)
+
+    answer = request_work.begin()
     _, budget = routes._sli()
-    await _stub_provider(_WAIT_S)
+    native = tools.Tools("acme", "n", "alice", "answer")
+    receipt = await native.call("loom_memory_get", {"memory_key": "k"}, origin="model_tool")
+    assert receipt.result == {"ok": True}
+    (tool_bag,) = tool_bags
+    assert tool_bag is not None and tool_bag is not answer
+    assert answer.provider_wait_ms >= _WAIT_S * 1000
     assert routes._sli()[1] == budget + request_work.provider_wait_ms()

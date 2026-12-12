@@ -1,11 +1,10 @@
 """Per-operation and per-consumer latency-budget overrides.
 
-Every Operation has a `budget_p99_ms` — the p99 latency target, from the
-`OP_BUDGETS_P99_MS` table in `server/settings/catalog.py`, in Loom time: the request's
-time less its waits on model providers (`loom_ms`). When a request's Loom time exceeds
-it, the transport emits a `budget.violated` event
-on `loom.events` (kind `budget_violation`) so ops can alert
-on SLO breaches through `memory.budget_violations`.
+Every Operation has a `budget_p99_ms` — the p99 latency target, from the `OP_BUDGETS_P99_MS`
+table in `server/settings/catalog.py`, in Loom time: the request's time less its waits on
+model providers (`loom_ms`). When a request's Loom time exceeds it, the transport emits a
+`budget.violated` event on `loom.events` (kind `budget_violation`) so ops can alert on SLO
+breaches through `memory.budget_violations`.
 
 This module lets you tighten or loosen a budget without a redeploy.
 Production use: a new handler's first day in prod gets a loose budget

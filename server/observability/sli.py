@@ -1,9 +1,10 @@
 """The service-level columns a request's ledger row carries.
 
-`slo_class` groups operations the way their SLOs are set, `status_class` says
-whose fault a failure was, and `budget_ms` is the latency budget the request
-is judged by (`budgets.judged_budget_ms`). `loom_telemetry.sli_minute` rolls
-the rows up per minute for SLO dashboards and alert rules to read.
+`slo_class` groups operations the way their SLOs are set, `status_class` says whose fault a
+failure was, and `budget_ms` is the `latency_ms` the request was allowed: the budget its
+Loom time is judged by plus its waits on model providers (`budgets.ledger_budget_ms`).
+
+`loom_telemetry.sli_minute` rolls the rows up per minute for SLO dashboards and alerts.
 """
 
 from __future__ import annotations
