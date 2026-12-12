@@ -17,10 +17,11 @@ Contract:
     LowCardinality columns and OTel attributes. Free text goes in `item`
     (a memory key, field name, ...), which is NEVER used as a metric label.
 
-Stages wired: extract.parse, extract.judge, extract.truncate, extract.verify, write,
-entity.extract, consolidate.merge, records.field, chunk.split, learnings.file,
-restates.mark, and the `op` of a written 'high' row whose fence failed or ran with its
-commit's outcome unknown (`high_fence`).
+Stages wired: extract.parse, extract.judge, extract.truncate, extract.verify, extract.scope
+(a scoped fact held until the whole fleet keeps scopes apart, `fleet_not_ready`, or with
+no free key of its own, `no_free_key`), write, entity.extract, consolidate.merge,
+records.field, chunk.split, learnings.file, restates.mark, and the `op` of a written
+'high' row whose fence failed or ran with its commit's outcome unknown (`high_fence`).
 """
 
 from __future__ import annotations

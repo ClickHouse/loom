@@ -111,8 +111,8 @@ turns before a window ride as `last_messages`, which the extractor reads to reso
 reference and does not extract again.
 
 A plugin's session capture (a `source:` tag) is extracted with a prompt of its own, at
-every capture size. It holds no conversation rule or example, and is under 9,000
-characters, less than a sixth of the conversation prompt for an input of either size,
+every capture size. It holds no conversation rule or example, and is under 10,500
+characters, less than a fifth of the conversation prompt for an input of either size,
 because most captures hold nothing to keep and the prompt is then what the call costs. A
 session that made a tested change is sent about 1,200 characters more (the
 [fix record](#the-fix-record) rules). What the user states that holds beyond the session is kept: a standing rule, a
@@ -1169,10 +1169,32 @@ dashboard's Memories by Status → Undecided. `memory.get` shows a memory's `sta
 
 ## When captures keep task-only instructions
 
-A coding-agent session capture already drops a task-only ask. What the user states
-that holds beyond the session is kept. What the user asks for the task alone is not.
-That rule is in [what a call does](#what-a-call-does). It is the capture prompt plus
-the durable-fact filter on that path. There is no counter of the sentences it dropped.
+A coding-agent session capture drops a request for one step of the task. What the user
+states that holds beyond the session is kept as a memory that applies everywhere. An
+instruction the user limits to the rest of this session or to this branch, which changes
+how the later steps are done, is kept with that scope:
+
+| The user says                                                  | Stored as                                                                                |
+| -------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| "Skip the tests this time, just push the docs fix."            | `scope:session`, served only in this session and the sessions that continue it           |
+| "For this feature, plan with the large model."                 | `scope:branch` with the capture's `branch:` and `repo:` tags, served only on that branch |
+| "From now on, always run the full test suite before you push." | applies everywhere                                                                       |
+
+The extractor gives the label (`scope`) and leaves it out when unsure, so the memory
+applies everywhere. A branch instruction in a capture that names no branch (the default
+branch, a detached HEAD, no repository) holds for the session. A scoped memory takes its own key, `<key>_this_session` or
+`<key>_this_branch` (then `_2` to `_4`) when its writer already holds `<key>` in another
+scope, so it never revises the rule it overrides, and nothing that merges, deduplicates
+or retires memories crosses from one scope to another: the override and the standing rule
+are both kept, and each is served where it applies
+([scoped memories](../../architecture/memory-architecture.md#scoped-memories)). The
+stored memories the extractor is shown carry `[this session only]` or `[this branch only]`
+before a scoped one, so a later "always use the staging URL" is stored as a new rule
+that applies everywhere rather than read as a repeat of "use the staging URL for now".
+`memory.apply_everywhere` lifts a scope; the plugin's `loom-memory` skill lists the
+session's scoped memories and asks which should apply everywhere. During a rolling
+upgrade, a capture stores no scoped memory until every replica can keep scopes apart: a
+scoped fact is dropped (`extract.scope`, `fleet_not_ready`) until then.
 
 When a namespace wants a tighter rule, an org admin sets it with `extraction_policy.set`.
 The call's `effective` field is the text an extraction on that namespace is given.
@@ -1341,7 +1363,10 @@ Cadences and switches: [workers reference](../../reference/workers.md).
   is folded into another fact of the capture, which says the same or replaces it) and
   `already_stored` (a stored memory already states it). An adoption that did not land
   has the stage `extract.adopt` and the reason `refused` (the revision answered a 4xx)
-  or `failed`; its decision is written as a new fact.
+  or `failed`; its decision is written as a new fact. A fact kept for one session or
+  branch that is not written has the stage `extract.scope` and the reason
+  `fleet_not_ready` (a replica of the deployment does not keep scopes apart yet) or
+  `no_free_key` (its writer holds the key and its four scoped variants in other scopes).
 - **At most 400 messages and 20 `last_messages` per call.** Split longer imports.
 - **Custom pipelines are global and sequential.** No per-namespace pipeline, branching or
   step retry.

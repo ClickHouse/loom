@@ -154,7 +154,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `agent_events` | `MergeTree` | `(org, namespace, agent, ts)` | `toYYYYMM(ts)` |  | 2 skip index (bloom_filter, minmax) |
 | `agent_events_private` | `MergeTree` | `(org, namespace, agent, ts)` | `toYYYYMM(ts)` |  | 2 skip index (bloom_filter, minmax) |
 | `agent_run_claims` | `KeeperMap('/loom/agent_run_claims')` |  |  |  |  |
-| `agent_runs` | `ReplacingMergeTree(version)` | `(org, namespace, run_id)` |  |  | 1 skip index (bloom_filter) |
+| `agent_runs` | `ReplacingMergeTree(version)` | `(org, namespace, run_id)` |  |  | 2 skip index (bloom_filter) |
 | `agent_spend_hourly` | `AggregatingMergeTree` | `(org, namespace, scope, user_id, operation, hour)` | `toYYYYMMDD(ingested_hwm)` | `toDateTime(ingested_hwm) + toIntervalDay(2)` |  |
 | `agent_turn_usage` | `ReplacingMergeTree(version)` | `(org, namespace, session_id, message_id)` | `toYYYYMM(turn_at)` |  |  |
 | `analysis_canary` | `ReplacingMergeTree` | `id` |  |  |  |

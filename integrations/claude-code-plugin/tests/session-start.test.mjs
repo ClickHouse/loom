@@ -1143,7 +1143,7 @@ test("the session's first hook and its MCP headers helper, started together, ask
 // captures carry, `X-Loom-Client` the coding agent.
 const XY_REPO = `repo:${repoIdentity("git@github.com:x/y.git").id}`;
 
-test("the primer's pack names the session's repository and the hook's client, and no other request does", async (t) => {
+test("the primer's pack, as every request of the hook, names the session's repository and the hook's client", async (t) => {
   const loom = await fakeLoom();
   t.after(loom.close);
   const { home, dir } = checkout(t);
@@ -1154,8 +1154,9 @@ test("the primer's pack names the session's repository and the hook's client, an
     await startSession(loom.url, dir, home, { client });
     const pack = loom.headers["context.pack"];
     assert.deepEqual([pack["x-loom-repo"], pack["x-loom-client"]], [XY_REPO, expected], client);
-    // Each request carries what its caller passes: no header is set for the whole process.
-    assert.equal(loom.headers["namespace.get"]["x-loom-repo"], undefined, client);
+    // Every request names the line of work it serves (lib/line-of-work.mjs).
+    const other = loom.headers["namespace.get"];
+    assert.deepEqual([other["x-loom-repo"], other["x-loom-client"]], [XY_REPO, expected], client);
   }
   // Outside a checkout there is no repository to name, and so no client either.
   const outside = checkout(t, null);

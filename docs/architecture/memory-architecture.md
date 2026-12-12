@@ -1748,15 +1748,17 @@ merged row's key tombstones that row's verbatim chunks; a `high` summary never t
 merged row's key, so that row is tombstoned with its vectors. A failed fence on the
 summary's key is recorded (`fence_failed`) with the key. A merged row at the summary's key
 changed since the read fails the cluster (`held_since_read`). Any other merged row the merge
-cannot retire, changed, pinned, locked or redacted since the read, is left live beside the
-summary, recorded as a `merged_row_left_live` drop and a failure reason on the written run;
+cannot retire, changed, pinned, locked, redacted or scoped since the read, is left live
+beside the summary, recorded as a `merged_row_left_live` drop and a failure reason on the written run;
 under Postgres a merged row deleted, rewritten, redacted or erased before the commit leaves
 the cluster unmerged instead ([storage authority](storage-authority.md)). A redaction of a
 merged source after the merge does not reach the summary: redact it too. The summary's
 tags are the union of its sources'. A summary its writer tags `consolidated` and
 `src:<key>` for each source is downgraded or retired as its sources are deleted: a `src:`
 tag names a key of the row's own namespace, and a user erasure retires the row only
-through a key the user wrote there. A `definition` never joins a cluster.
+through a key the user wrote there. A `definition` never joins a cluster, and neither does
+a session, branch or person row (`fact_scope.scoped_sql` in the candidate statement): a
+summary applies everywhere.
 
 A `dry_run` answers each cluster with its members and a `cluster_hash`: an HMAC-SHA256,
 under a key derived from the deployment's root secret, over the organization, namespace,
@@ -2772,8 +2774,49 @@ person. Tags match as stored, case-sensitively.
 - **Scope is relevance, not authorization.** Every read keeps the token's
   `(org, namespace)` and its read scope, so a forged header only brings back rows the
   caller could already list.
+- **Captures.** The coding plugins send the line on every hook request
+  (`lib/line-of-work.mjs`: the repository, the branch from `git symbolic-ref`, none on
+  the default branch or a detached HEAD, and the session lineage), and tag a capture with
+  `branch:<b>` and, for a continued session, `lineage:<id>`. The MCP helper sends the
+  repository and the client but no branch and no lineage: it runs once per connection,
+  so a branch read then would go stale, and a plugin's `loom_search` needs
+  `include_scoped` for this task's notes. The extractor labels each fact
+  (`ExtractedFact.scope`: `session`, `branch` or `everywhere`, parsed by
+  `extract/scope_parse.py`; an unclear label applies everywhere), and the write stamps
+  `scope:session`, or `scope:branch` when the capture carries a `branch:` and a `repo:`
+  tag (`fact_scope.scope_tags`). The extractor's context holds only the stored rows of
+  the capture's line, each session or branch row marked `[this session only]` or
+  `[this branch only]` outside its fence; a capture with no coding client tag gets no
+  session or branch row. The durability verifier sees the same mark on each scoped
+  fact, keeps one that changes how later work in that session or on that branch is
+  done and drops one that is the task itself, and never folds a fact into one of
+  another scope label.
+- **Reserved keys.** A scoped fact never takes the key of a row of another scope its
+  writer holds, since bulk_set would write it as a new version of that row
+  (`line_isolation.scoped_keys`): it takes `<key>_this_session` or `<key>_this_branch`,
+  then `_2` to `_4`, and is dropped (`extract.scope`, `no_free_key`) when all four are
+  held by other scopes. An everywhere fact loses a reserved part the model copied. A
+  failed key read refuses the capture (`BACKEND_UNAVAILABLE`) rather than write a fact
+  over a row of another scope.
+- **One scope.** Every step that lets one row absorb, fold, deduplicate or replace
+  another compares only rows of one scope key (`fact_scope.scope_key`: the session
+  lineage, the repository and branch, the person, or everywhere): the conflict check's
+  peers (`peers_for` on the stage-B rows before the peer limit counts them, so stage A
+  widens past rows of other scopes; `peer_sql` in the pinned and joined statements, its
+  twin `scope_id_sql` checked on the same rows by `tests/unit/test_fact_scope.py`),
+  the Postgres gap rows (`could_be_peer`, `trim_peers`), the resolver's cluster peers,
+  same-key supersession, value-update links (a scoped row neither retires nor is
+  retired behind one), intra-batch pairs, identity and hash dedup, the restatement
+  probe, the extraction's stored neighbours, and a keep of a capture held for review
+  (`capture_review.split_peers` and `live_peers`: a waiting capture at a sibling key
+  can name a row of another scope at its key, which the keep neither replaces nor
+  flags). So "skip the tests this time" never
+  retires "always run the tests", a close pinned rule refuses only a write of its own
+  scope key, and an `apply_everywhere` revision is checked against everywhere peers. A
+  peer row read without its scope tags is never a peer.
 - **Rolling upgrade.** N-1 ignores the headers and serves scoped rows on every line
-  ([rule 224](rolling-upgrades.md#the-rules)).
+  ([rule 224](rolling-upgrades.md#the-rules)), and N stamps no scope tag until every
+  replica has the one-scope rules ([rule 232](rolling-upgrades.md#the-rules)).
 
 ## Audit rows
 

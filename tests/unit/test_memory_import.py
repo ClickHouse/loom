@@ -134,8 +134,10 @@ class _StoreCH(StubCH):
             return [
                 {
                     "head_sha": r["content_sha256"],
+                    "session_id": r["session_id"],
                     "memory_key": r["memory_key"],
                     "memory_id": r["memory_id"],
+                    "head_tags": r["tags"],
                 }
                 for r in heads
                 if r["content_sha256"] in params["shas"]

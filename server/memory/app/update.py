@@ -52,8 +52,8 @@ from server.memory.app.set_entities import (
     stored_entities,
 )
 from server.memory.app.triple_projections import project_stated_relations
+from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain import lock as _lock
-from server.memory.domain import memory_stage
 from server.memory.domain.delete_marks import copied_trace
 from server.memory.domain.embed_text import _build_embed_text, key_axis_text
 from server.memory.domain.excerpt import build_excerpt
@@ -144,6 +144,7 @@ async def _revision_supersession(
             "memory_key": existing.memory_key,
             "value": serialized_value,
             "user_id": existing.user_id,
+            "session_id": existing.session_id,
             "memory_type": existing.memory_type,
             "tags": list(tags),
             "pinned": existing.pinned,
@@ -637,6 +638,11 @@ def revised_tags(tags: Iterable[Any]) -> list[str]:
     return [str(t).strip().lower() for t in tags if str(t).strip()]
 
 
+def _revised_tags(input: Any, existing: MemoryRow) -> list[str]:
+    """The revision's tags; the row's own when the input leaves them None."""
+    return list(existing.tags or []) if input.tags is None else revised_tags(input.tags)
+
+
 def _revised_fields(input: Any, existing: MemoryRow) -> tuple[Any, str, str, list[str], list[str]]:
     """The revision's value (serialized and hashed), tags and concepts; a field
     the input leaves None keeps the row's own."""
@@ -645,7 +651,7 @@ def _revised_fields(input: Any, existing: MemoryRow) -> tuple[Any, str, str, lis
     new_value = existing.value if input.value is None else input.value
     serialized_value = json.dumps(new_value)
     new_sha = _content_sha256(new_value)
-    new_tags = list(existing.tags or []) if input.tags is None else revised_tags(input.tags)
+    new_tags = _revised_tags(input, existing)
     new_concepts = (
         list(getattr(existing, "concepts", None) or [])
         if input.concepts is None
@@ -680,8 +686,9 @@ async def _update_conflict_check(
     cfg_task: Any,
     op: str,
 ) -> Any:
-    """The semantic conflict check memory.set runs, on the revised value; a
-    pinned contradiction raises before the version is written."""
+    """The semantic conflict check memory.set runs, on the revised value and against
+    peers of the revised row's scope key (an apply-everywhere is judged against
+    everywhere rows); a pinned contradiction raises before the version is written."""
     from server.memory.app.conflicts import check_on_commit
     from server.observability.otel import traced
 
@@ -695,6 +702,7 @@ async def _update_conflict_check(
             new_value=serialized_value,
             new_embedding=embedding,
             new_user_id=existing.user_id,
+            write_scope=fact_scope.scope_key(_revised_tags(input, existing), existing.session_id),
             **(await cfg_task).check_kwargs(),
         )
     if conflict_result.verdict == "rejected":

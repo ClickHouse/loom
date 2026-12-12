@@ -68,6 +68,7 @@ async def test_value_update_peers_are_read_codes_first_then_by_key(monkeypatch) 
         [
             {
                 **peer,
+                "scope_tags": [],
                 "memory_id": "p1",
                 "value": "User's personal best for 5k is 25 minutes",
                 "pinned": 0,
@@ -111,13 +112,13 @@ async def test_value_update_peers_are_read_codes_first_then_by_key(monkeypatch) 
 def _bulk(entries: int) -> tuple[Any, list[Any], list[Any], list[list[float]]]:
     """`_bulk_conflict_verdicts`' arguments for `entries` semantic facts."""
     put = SimpleNamespace(
-        org="o", namespace="n", agent="bot", user_id="-", run_id="-", valid_at=None
+        org="o", namespace="n", agent="bot", user_id="-", session_id="-", run_id="-", valid_at=None
     )
     metas = [
         (
             SimpleNamespace(memory_type="semantic", memory_key=f"k{i}", valid_at=None),
             "U lives in Lisbon",
-            None,
+            [],
             None,
             None,
         )
@@ -199,6 +200,7 @@ async def test_an_append_only_bulk_write_clears_every_entry_without_a_peer_read(
         "run_id": "-",
         "valid_at": None,
         "dist": 0.01,
+        "scope_tags": [],
     }
     ch.query_all_returns = [[same_text]] * 20  # every peer statement would find it
     monkeypatch.setattr(conflicts, "get_client", lambda: ch)
@@ -233,6 +235,7 @@ async def test_a_bulk_write_naming_its_user_writes_a_restatement_of_another_user
         "run_id": "-",
         "valid_at": None,
         "dist": 0.01,
+        "scope_tags": [],
     }
     ch.query_all_returns = [[pinned]] * 20
     monkeypatch.setattr(conflicts, "get_client", lambda: ch)
@@ -371,7 +374,7 @@ async def test_a_value_update_row_whose_peer_read_fails_counts_one_error_and_the
                 raise RuntimeError("the read fails")
             if "LIMIT {k:UInt32}" in sql:
                 return [{**old, "dist": 0.18}]
-            return [old] if "IN {ids:" in sql else []
+            return [{**old, "scope_tags": []}] if "IN {ids:" in sql else []
 
     new = "User's personal best for 5k is 22 minutes"
     rows = [
@@ -428,9 +431,11 @@ async def test_a_set_fact_with_an_end_and_no_start_is_dated_by_its_end(
             namespace="n",
             agent="bot",
             user_id="-",
+            session_id="-",
             run_id="-",
             memory_type="semantic",
             memory_key="k0",
+            tags=[],
             valid_at=None,
             valid_to=end,
         )
@@ -472,7 +477,9 @@ async def test_a_bulk_fact_with_an_end_and_no_start_is_dated_by_its_end(
 
     monkeypatch.setattr(conflicts, "check_on_commit", check)
     monkeypatch.setattr(bulk_set, "_type_floor", no_floor)
-    put = SimpleNamespace(org="o", namespace="n", agent="bot", user_id="-", run_id="-")
+    put = SimpleNamespace(
+        org="o", namespace="n", agent="bot", user_id="-", session_id="-", run_id="-"
+    )
     for end in (datetime(2026, 3, 1), datetime(2099, 3, 1)):
         entry = SimpleNamespace(
             memory_type="semantic", memory_key="k0", valid_at=None, valid_to=end
@@ -480,7 +487,7 @@ async def test_a_bulk_fact_with_an_end_and_no_start_is_dated_by_its_end(
         await bulk_set._bulk_conflict_verdicts(
             put,
             [{}],
-            [(entry, "Checkout uses Adyen until March", None, None, None)],
+            [(entry, "Checkout uses Adyen until March", [], None, None)],
             [(0, None, None, None)],
             [[0.1, 0.2]],
             floors={},
