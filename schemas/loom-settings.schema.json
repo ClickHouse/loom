@@ -5320,6 +5320,12 @@
           "default": null,
           "description": "Recall-equivalents one `harm` event (a relied-on row in a run that ended badly) subtracts. Floored at the write-time base: harm cancels earned reinforcement, never ranks below cosine and never deletes. None = the `used` weight; 0 = counted in memory.health, not charged."
         },
+        "memory_instructions_locate_max_rows": {
+          "default": 10000000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Rows of loom.memory memory.instructions_sync may read to find the memories its markers name; past it those markers stay unmatched and the answer notes locate_too_broad."
+        },
         "memory_list_viewer_limit": {
           "default": 100,
           "type": "integer",

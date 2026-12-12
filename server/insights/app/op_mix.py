@@ -106,6 +106,8 @@ _ANNOTATE = {
     "memory.outcome_run",
     "memory.lock",
     "memory.unlock",
+    # Records which memories a repository's instruction files carry, beside the memories
+    "memory.instructions_sync",
 }
 _DELETE = {
     "memory.delete",

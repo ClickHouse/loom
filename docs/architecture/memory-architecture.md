@@ -2377,7 +2377,8 @@ through `guidance_heads`, which reads Postgres heads there.
   keeps and undone declines need no commit.
 - **Resolution.** A marker resolves against the stored refs of every namespace of the
   repository first; only markers no ref knows are looked up in `loom.memory`, in one
-  statement for the call under a ceiling of 10,000,000 rows read. A lookup past the
+  statement for the call under a ceiling of rows read
+  (`LOOM_MEMORY_INSTRUCTIONS_LOCATE_MAX_ROWS`, 10,000,000 by default). A lookup past the
   ceiling leaves those markers unmatched and notes a partial answer. A located key is
   recorded only when its head is live, still has the same memory id, is active and
   carries the repository's tag. A ref whose marker the commit holds but that did not

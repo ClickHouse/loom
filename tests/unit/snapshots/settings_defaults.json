@@ -930,6 +930,7 @@
  "memory_facts_traverse_ttl_s": 60.0,
  "memory_for_file_whole_tokens": 1500,
  "memory_harm_reinforcement_weight": null,
+ "memory_instructions_locate_max_rows": 10000000,
  "memory_list_viewer_limit": 100,
  "memory_namespace_health_failure_ttl_s": 300,
  "memory_namespace_retrieval_defaults_ttl_s": 60.0,

@@ -303,6 +303,8 @@ def test_every_table_the_lookup_reads_is_ordered_by_org_and_namespace() -> None:
         "loom.task_events": "org, inbox",
         "loom.task_inboxes": "org, inbox",
         "loom.qa_sources": "org, name",
+        # a row per memory an org's instruction files carry, and a watermark per namespace
+        "loom.memory_instruction_refs": "org, repo_id",
     }
     projected = {
         "loom.sso_links": "org, namespace",

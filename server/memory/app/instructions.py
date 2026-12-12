@@ -47,12 +47,16 @@ _SYNC = "memory.instructions_sync"
 # Optional and taken-up namespaces are added while fewer than this many are listed.
 TAKEN_UP_FILL = 4
 # How long the taken-up read may take; it only adds to the named namespaces.
+# not a setting: the bound of an additive read, as memory.for_file's
 _TAKEN_UP_SECONDS = 0.5
 # The namespaces the token writes that a sync naming none records in.
+# not a setting: the wire's bound, as `namespaces` takes at most 16
 MAX_DEFAULT_NAMESPACES = 16
+# not a setting: `unwritable_namespaces` holds at most 4 on the wire
 MAX_UNWRITABLE = 4
 # A commit time further ahead of the server's clock is refused: a wrong clock would
 # otherwise stop every later sync of the repository.
+# not a setting: the wire model's `committed_at` promises a day
 FUTURE_SLACK_S = 86_400
 
 _REPO_TAG = re.compile(r"^repo:[0-9a-f]{10}$")
