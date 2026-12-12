@@ -68,6 +68,10 @@ class FactRow(BaseModel):
     object: str
     co_occur: int
     last_seen: datetime
+    # The type of the subject and of the object among the namespace's accepted entity
+    # types: the one the most rows gave it, of at most 256 rows. "" when it has none.
+    subject_type: str = ""
+    object_type: str = ""
     # "extracted" (both endpoints in the carrier text),
     # "inferred", or "facet" (a loom-minted navigation edge); "" when no tier
     # was recorded. The strongest tier among the rows behind this triple.
@@ -132,6 +136,9 @@ class _RelatedEntity(BaseModel):
 class FactsRelatedOutput(BaseModel):
     # `entity` canonicalised like a write, or "" when it has no canonical form.
     entity: str
+    # Its type among the namespace's accepted entity types: the one the most rows gave
+    # it, of at most 256 rows. "" when it has none.
+    entity_type: str = ""
     # Neighbours of `entity` over any relation a live memory states, by summed
     # `co_occur` descending.
     related: list[_RelatedEntity]

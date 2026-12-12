@@ -172,6 +172,30 @@ async def _step_fetch_namespace_categories(
     return state
 
 
+async def _read_ontology(state: WorkflowState) -> None:
+    """Fill the namespace's accepted entity types and verbs (`load_ontology`, cached). A
+    failed read is noted and offers none: the extraction runs without the block."""
+    from server.identity.app.namespace_ontology import load_ontology
+
+    try:
+        entries = await load_ontology(state.org, state.namespace)
+    except Exception as e:  # noqa: BLE001 — the ontology only steers the prompt; the ingest stands
+        degradations.partial("memory.set_from_messages", "entity_types_unread", e)
+        log.warning("set_from_messages: ontology unread (%s); extracting without types", e)
+        return
+    state.namespace_entity_types = [
+        (e.name, e.description) for e in entries if e.kind == "entity_type"
+    ]
+    state.namespace_verbs = [e.name for e in entries if e.kind == "relation_verb"]
+
+
+def _accepted_types(given: Any, accepted: list[tuple[str, str]]) -> dict[str, str]:
+    """Of a fact's `entity_types`, those whose type the namespace accepts, by the
+    registered name (the model's spelling is matched case-insensitively)."""
+    names = {name.lower(): name for name, _ in accepted}
+    return {e: names[t.lower()] for e, t in (given or {}).items() if t.lower() in names}
+
+
 async def _step_fetch_existing_memories(
     state: WorkflowState,
     config: dict[str, Any],
@@ -225,6 +249,7 @@ async def _step_llm_extract(
         _use_compact_prompt,
         extract_from_messages,
     )
+    from server.memory.app.extract.prompts import entity_types_block
 
     if _is_session_capture(state) and not settings.memory_extract_session_captures:
         return await _session_capture_unread(state)
@@ -259,6 +284,9 @@ async def _step_llm_extract(
     from server.memory.app import fix_records
 
     activity = await fix_records.activity_of(state) if _is_session_capture(state) else None
+    # A session capture's prompt carries no entity types, so it reads none.
+    if not _is_session_capture(state):
+        await _read_ontology(state)
 
     async def _one(seg_messages: list[dict[str, Any]], last: list[dict[str, Any]] | None) -> Any:
         return await extract_from_messages(
@@ -271,6 +299,7 @@ async def _step_llm_extract(
             operator_policy=state.operator_policy,
             judge=judge_enabled,
             namespace_categories=state.namespace_categories or None,
+            types_block=entity_types_block(state.namespace_entity_types, state.namespace_verbs),
             coverage_sweep=sweep_override,
             speaker_attribution=not _is_coding_capture(state),
             coverage_sweep_source=(
@@ -355,6 +384,7 @@ async def _step_llm_extract(
             "value": f.value,
             "tags": list(f.tags),
             "entities": list(f.entities or []),
+            "entity_types": dict(getattr(f, "entity_types", None) or {}),
             "linked_keys": list(f.linked_keys or []),
             "source_message_indices": list(f.source_message_indices or []),
             "relations": [list(r) for r in (f.relations or [])],
@@ -1033,6 +1063,7 @@ async def _step_bulk_write(
 
     seen_global: set[str] = set()
     entries: list[_BulkSetEntry] = []
+    entity_types: dict[str, dict[str, str]] = {}
     facts, forget_keys, keep = await _forget_plan(state, facts)
     batch_user_names = user_names_in(facts, state.existing_memories)
     # Only a caller's tag makes a coding capture's row a rule for its files; the
@@ -1150,6 +1181,9 @@ async def _step_bulk_write(
             if "foresight" not in merged:
                 merged = [*merged, "foresight"]
             state.foresight += 1
+        types = _accepted_types(fact.get("entity_types"), state.namespace_entity_types)
+        if types:
+            entity_types[key] = types
         entries.append(
             _BulkSetEntry(
                 memory_key=key,
@@ -1174,7 +1208,7 @@ async def _step_bulk_write(
             )
         )
 
-    await _write_entries(state, entries)
+    await _write_entries(state, entries, entity_types)
     return state
 
 
@@ -1193,9 +1227,14 @@ async def drop_deleted_values(
     return kept, [_RefusedFact(memory_key=e.memory_key, verdict=FORGOTTEN) for e in gone]
 
 
-async def _write_entries(state: WorkflowState, entries: list[_BulkSetEntry]) -> None:
+async def _write_entries(
+    state: WorkflowState,
+    entries: list[_BulkSetEntry],
+    entity_types: dict[str, dict[str, str]],
+) -> None:
     """Write the batch through memory.bulk_set, less the facts whose value its writer
-    deleted; `state.refused` lists those first, then the entries bulk_set refused."""
+    deleted; `state.refused` lists those first, then the entries bulk_set refused.
+    `entity_types`: memory key -> {entity: an accepted type}."""
     from server.core.ch import get_client
     from server.memory.app.bulk_set import handle_memory_bulk_set
 
@@ -1209,7 +1248,7 @@ async def _write_entries(state: WorkflowState, entries: list[_BulkSetEntry]) -> 
     entries, forgotten = await drop_deleted_values(get_client(), scope, entries)
     if entries:
         bulk_input = MemoryBulkSetInput(**scope, run_id=state.run_id, entries=entries)
-        _record_bulk_out(state, await handle_memory_bulk_set(bulk_input))
+        _record_bulk_out(state, await handle_memory_bulk_set(bulk_input, entity_types=entity_types))
     state.refused = [f.model_dump() for f in forgotten] + state.refused
 
 

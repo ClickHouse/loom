@@ -62,8 +62,9 @@ class FactsClient:
         "extracted", "inferred", "facet".
 
         Returns `{"rows": [{subject, relation, object, co_occur,
-        last_seen, provenance, source_keys, sources, stale}, ...],
-        "truncated": bool}`.
+        last_seen, provenance, source_keys, sources, stale, subject_type,
+        object_type}, ...], "truncated": bool}`; a type is "" when the entity
+        has none.
         """
         payload: dict[str, Any] = {
             "org": self._agent.org,
@@ -107,9 +108,9 @@ class FactsClient:
         A relation counts only while a live memory's current value states
         it; `as_of` reads the relations whose interval holds that time.
 
-        Returns `{"entity": <entity canonicalised like a write>, "related":
-        [{entity, co_occur, role}, ...]}`; a name with no canonical form returns
-        `entity` `""` and no neighbours.
+        Returns `{"entity": <entity canonicalised like a write>, "entity_type":
+        <its type, or "">, "related": [{entity, co_occur, role}, ...]}`; a name with no
+        canonical form returns `entity` `""` and no neighbours.
         """
         payload: dict[str, Any] = {
             "org": self._agent.org,

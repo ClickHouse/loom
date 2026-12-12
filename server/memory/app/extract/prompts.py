@@ -59,6 +59,54 @@ def _extraction_base_prompt(
     return base_prompt
 
 
+ENTITY_TYPES_HEADER = "ENTITY TYPES (THIS NAMESPACE'S TYPES)"
+OFFERED_ONTOLOGY_NAMES = 20  # types, and verbs, offered; not a setting: the prompt's size
+
+
+def entity_types_block(types: list[tuple[str, str]], verbs: list[str]) -> str:
+    """The block that offers the namespace's accepted entity types, `(name,
+    description)` in name order (`load_ontology` cuts a description to 160 characters),
+    and its accepted verbs as preferred relation words for a relation the text states, read
+    subject first. A relation the text denies, or says has ended without a date, keeps its
+    own words, as the extraction prompt's `relations` rule has every verb; one that ended
+    on a date keeps the listed word, and the date is the fact's `valid_to`, as that
+    prompt's state-change rule has it. Empty without a type: a
+    namespace with no ontology, or with verbs alone, gets the extraction prompt with no
+    entity-types block."""
+    if not types:
+        return ""
+    lines = "\n".join(_offered(*t) for t in types[:OFFERED_ONTOLOGY_NAMES])
+    block = (
+        "\n\n=============================================="
+        f"\n{ENTITY_TYPES_HEADER}"
+        "\n=============================================="
+        "\nThis namespace registers the entity types below. A fact may carry "
+        "`entity_types`: an object from an entity in this fact's `entities` to one "
+        "listed type. Leave an entity out unless a listed type clearly applies, and "
+        "never invent a type. Example: "
+        f'"entity_types": {{"<an entity of the fact>": "{types[0][0]}"}}\n'
+        f"\n{lines}\n"
+    )
+    if verbs:
+        offered = ", ".join(verbs[:OFFERED_ONTOLOGY_NAMES])
+        block += (
+            "\nPrefer these relation words when one names the relation the text states: "
+            + offered
+            + '\nEach reads subject first, as written ("a written_by b": b wrote a), so a '
+            "wording that runs the other way swaps subject and object. A relation the text "
+            'denies keeps words of its own ("does_not_use", not "uses"), and so does one it '
+            "says has ended without saying when; one that ended on a date keeps the listed "
+            "word, with that date as the fact's `valid_to`.\n"
+        )
+    return block
+
+
+def _offered(name: str, description: str) -> str:
+    """One offered type's line: its name, and its description on one line if it has one."""
+    text = " ".join(description.split())
+    return f"  - {name}: {text}" if text else f"  - {name}"
+
+
 def _retry_addendum(coding_session: bool) -> str:
     """What the retry of a misfired call appends to the base prompt."""
     return _CODING_SESSION_RETRY_ADDENDUM if coding_session else _RETRY_PROMPT_ADDENDUM
