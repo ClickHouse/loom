@@ -4817,8 +4817,8 @@ class NamespaceSettings(BaseModel):
     # Most live documents namespace.tune re-chunks in process to judge the chunk size and
     # stride, picked by a hash of their source_uri; the report states the cap.
     namespace_tune_document_sample: Annotated[int, LIVE] = Field(default=50, ge=1, le=1000)
-    # Seconds a namespace's relation cardinalities (one or many) are cached for the
-    # triple writer.
+    # Seconds a namespace's accepted ontology (entity types, verbs and their cardinality)
+    # is cached for the extractor, the triple writer and the facts reads' entity types.
     namespace_ontology_cardinality_ttl_s: Annotated[float, LIVE] = Field(default=60.0, gt=0)
     # Seconds a namespace's taxonomy is reused: one is four FINAL scans of the namespace
     # (about 20 MB per open on a large namespace) and changes only when the namespace
@@ -7439,6 +7439,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # the namespace's retention, plus the guide, the categories, the access check and,
     # for a caller who reads it, the extraction policy: about 27 statements.
     "memory.inspect": 3000,
+    # The refs of one repository (a key-prefix read under FINAL), at most one locate of
+    # the markers no ref knows and one head read, then one insert.
+    "memory.instructions_sync": 500,
     # Bounded by namespace size.
     "memory.keys": 2000,
     # Bounded queries: shared point-lookup, audit by request_id, learnings_queue

@@ -1243,6 +1243,8 @@ export interface TokenCreated {
   expires_at: string | null;
   mcp_url: string;
   capture_origin?: "claude-code" | "codex" | null;
+  /** Set by `createToken` for a "My coding agent" token; the server does not send it. */
+  personal?: boolean;
 }
 
 export interface BrowseEntry {
