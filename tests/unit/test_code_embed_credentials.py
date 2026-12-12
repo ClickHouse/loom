@@ -24,6 +24,34 @@ def _status(code: int) -> httpx.HTTPStatusError:
     )
 
 
+def _gemini_bad_key() -> httpx.HTTPStatusError:
+    """Gemini's answer to a key it does not accept: a 400 whose ErrorInfo reason names it."""
+    request = httpx.Request("POST", "https://provider.test/v1beta/models/m:embedContent")
+    message = "API key not valid. Please pass a valid API key."
+    info = {"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "API_KEY_INVALID"}
+    body = {
+        "error": {"code": 400, "message": message, "status": "INVALID_ARGUMENT", "details": [info]}
+    }
+    return httpx.HTTPStatusError(
+        f"400 from gemini:embeddings: code=400 msg={message}",
+        request=request,
+        response=httpx.Response(400, request=request, json=body),
+    )
+
+
+def test_geminis_400_for_a_bad_key_is_a_refused_key_and_another_400_is_not() -> None:
+    from server.clients._http_errors import refused_credentials, refused_key
+
+    assert refused_credentials(_gemini_bad_key()) == "HTTP 400 API_KEY_INVALID"
+    assert refused_key(_gemini_bad_key()) == "HTTP 400 API_KEY_INVALID"
+    request = httpx.Request("POST", "https://provider.test/v1/embeddings")
+    too_long = {"error": {"code": "context_length_exceeded", "message": "too long"}}
+    other = httpx.HTTPStatusError(
+        "400", request=request, response=httpx.Response(400, request=request, json=too_long)
+    )
+    assert refused_credentials(other) == refused_key(other) == ""
+
+
 class _Refusing:
     model_name = "text-embedding-3-small"
 

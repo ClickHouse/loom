@@ -13,8 +13,9 @@ stubs are hidden until filled.
 A row whose embed raises deterministically (content-policy, token limit)
 accrues `embed_attempts` and retries; after `max_attempts` it's poisoned
 (`embed_failed_at` set, skipped by the query filter) so one bad row can't
-stall the batch. A key the provider refuses (401) is not a row's failure: the
-writer's rows wait `inference_refusal_cooldown_seconds` with no attempt spent.
+stall the batch. A key the provider refuses (401, Gemini's 400 API_KEY_INVALID)
+is not a row's failure: the identity's rows wait
+`inference_refusal_cooldown_seconds` with no attempt spent.
 """
 
 from __future__ import annotations
@@ -292,8 +293,10 @@ async def _embed_rows(
 
             # The key, not a row: an attempt spent per row would poison every one of
             # them before an operator fixes it.
-            log.warning("embedding worker: the provider refused the key (%s)", e.args[0])
-            pass_context.note_failure(e, "embed")
+            log.warning(
+                "embedding worker: the provider refused org %s's key (%s)", who.org, e.args[0]
+            )
+            pass_context.note_failure(e, f"embed:{who.org}")
             _hold(group, writers, settings.inference_refusal_cooldown_seconds)
             embedded = [(None, HELD)] * len(positions)
         for i, one in zip(positions, embedded, strict=True):
@@ -326,7 +329,8 @@ async def _embed_batch(embedder: Any, texts: list[str]) -> list[tuple[list[float
     `embed_many` raises for the whole batch, so batching alone would fail 100
     rows for one bad input and lose every individual error.
 
-    Hence: batch first, and on ANY batch failure fall back to per-text embeds so
+    Hence: batch first, and on any other batch failure than a refused key
+    (`CredentialsRefused`, which holds the group) fall back to per-text embeds so
     one poison row cannot fail its 99 neighbours and each row still gets its own
     error string. Every vector here is stored, so both paths call `embed_many`
     (the raw text); `embed` is the query path and normalises whitespace.

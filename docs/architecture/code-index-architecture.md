@@ -449,7 +449,7 @@ default) a chunk gets a one-line LLM description prepended to its embedded text,
 best-effort and budget-gated. A provider failure leaves an `embedding_dim = 0` stub that
 `code_embed_recovery` fills, with per-text fallback and poisoning after
 `LOOM_CODE_EMBED_MAX_ATTEMPTS`. A key the provider does not accept (a 401, outside the
-workload-token bearer mode) charges none of its org's rows an attempt: the pass records
+workload-token bearer mode, or Gemini's 400 `API_KEY_INVALID`) charges none of its org's rows an attempt: the pass records
 it as a failed leg, and the org's repositories are left out of the scans until the
 oldest such refusal is one full-scan interval old
 (`LOOM_CODE_EMBED_RECOVERY_FULL_SCAN_SECONDS`, its default when that is 0), so its stubs
