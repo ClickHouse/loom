@@ -836,12 +836,12 @@ def _run_file(
     mutations.finish()
 
 
-def _run_step(f: Path, step: Callable[[], None]) -> bool:
-    """Run `step`, a step of `f`. False when it raised, after printing the file's failure
-    and keeping `f` as the file this run stopped on."""
+def _run_step(f: Path, step: Callable[[Path], None]) -> bool:
+    """Run `step` on `f`. False when it raised, after printing the file's failure and
+    keeping `f` as the file this run stopped on."""
     global FAILED_MIGRATION
     try:
-        step()
+        step(f)
     except Exception as e:  # noqa: BLE001 — report any migration failure and stop
         FAILED_MIGRATION = f.name
         print(f"  ✗ {f.name}: {type(e).__name__}: {e}", file=sys.stderr)
@@ -906,19 +906,19 @@ def _apply_pending(
     for f in to_apply:
         if f.name in baselined:
             print(f"  ≡ {f.name}: baseline of a schema this database already has — recorded")
-            if not dry and not _run_step(f, functools.partial(record, f)):
+            if not dry and not _run_step(f, record):
                 return 1
             continue
         if f.name in renamed:
             print(f"  ≡ {f.name}: already ran under an older name (same SHA-256) — recorded")
-            if not dry and not _run_step(f, functools.partial(record, f)):
+            if not dry and not _run_step(f, record):
                 return 1
             continue
         if dry:
             print(f"  → {f.name}  sha256 {_checksum(f.read_text())[:12]}…  pending")
         else:
             print(f"  → {f.name}")
-        if not _run_step(f, functools.partial(apply, f)):
+        if not _run_step(f, apply):
             return 1
         if lease is not None:
             lease.renew_if_due()
@@ -938,7 +938,7 @@ def _apply_under_lease(ch: Client, files: list[Path], to_apply: list[Path]) -> i
             # NOT EXISTS depends on nothing: run it first, unrecorded; it is
             # applied again in order below (a no-op) and recorded then.
             print(f"  · {f.name} is pending: creating the migrator's tables first")
-            if not _run_step(f, functools.partial(_apply_file, ch, f, dry=False)):
+            if not _run_step(f, functools.partial(_apply_file, ch, dry=False)):
                 return 1
     lease = _acquire_lease(ch)
     if lease.outcome == "timeout":

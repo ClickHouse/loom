@@ -118,7 +118,7 @@ def booting(monkeypatch, tmp_path):
     settings or a server are stubbed; the TLS and retirement-topology checks run as they
     are. A file in `fail` fails its first statement. `refusal()` boots once and answers
     the error that stopped it; `ran` lists the files whose statements ran, `leases` each
-    lock taken."""
+    lock asked for."""
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
