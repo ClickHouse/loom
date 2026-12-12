@@ -417,3 +417,4 @@ and survives restarts. `code.refresh` (writer) and the admin ops always need a g
 - [Freshness](freshness.md) and [history and PRs](history-and-prs.md)
 - [Code index operations runbook](../../operations/code-index-operations.md)
 - [Index an org's repositories for its members](../../guides/code-index-for-an-org.md)
+- [Repository groups](repository-groups.md): named sets of an org's repositories

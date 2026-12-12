@@ -1082,6 +1082,10 @@ Adding, branching, restricting and removing repositories (`code.repo.add`,
 `code.repo.set_source`, `code.repo.remove`) are on
 [repositories.md](repositories.md).
 
+Listing, setting and deleting repository groups (`code.repo_group.list`,
+`code.repo_group.set`, `code.repo_group.delete`) are on
+[repository-groups.md](repository-groups.md).
+
 ## Related
 
 - [overview.md](overview.md) — tiers, language support, reading an answer

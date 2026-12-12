@@ -430,6 +430,7 @@ python scripts/codegen/docs_reference.py
 | `loom worklist` | Print what waits for a person's decision in a namespace, by kind, and one kind's rows (`loom worklist --help`). |  |
 | `loom memory` | Preview one change over a set of memories and apply a plan file; preview the merges of an agent's near-duplicates and merge the clusters named by hash (`loom memory --help`). |  |
 | `loom namespace` | List the namespaces you reach and whether each is in your sessions (`loom namespace --help`). |  |
+| `loom repo-group` | List, set and delete the repository groups of an org: named sets of code namespaces a maintainer of every member edits (`loom repo-group --help`). |  |
 
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: cli -->

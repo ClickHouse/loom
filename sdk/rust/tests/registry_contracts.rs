@@ -13884,6 +13884,11 @@ fn code_index_status() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "code.index_status:event_coverage"
     );
+    assert_eq!(
+        encoded["groups"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.index_status:groups"
+    );
 }
 #[test]
 fn code_repos() {
@@ -14389,6 +14394,52 @@ fn code_coverage_unwatch() {
             .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+}
+#[test]
+fn code_repo_group_list() {
+    let value: clickhouse_loom::CodeRepoGroupListInput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CodeRepoGroupListOutput =
+        serde_json::from_str("{\"groups\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn code_repo_group_set() {
+    let value: clickhouse_loom::CodeRepoGroupSetInput =
+        serde_json::from_str("{\"repo_group\":\"sample\",\"members\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CodeRepoGroupSetOutput = serde_json::from_str("{\"group\":{\"repo_group\":\"sample\",\"members\":[],\"readable\":false,\"maintainer\":false},\"created\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["added"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.repo_group.set:added"
+    );
+    assert_eq!(
+        encoded["removed"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.repo_group.set:removed"
+    );
+}
+#[test]
+fn code_repo_group_delete() {
+    let value: clickhouse_loom::CodeRepoGroupDeleteInput =
+        serde_json::from_str("{\"repo_group\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CodeRepoGroupDeleteOutput =
+        serde_json::from_str("{\"repo_group\":\"sample\",\"deleted\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["members"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.repo_group.delete:members"
+    );
 }
 #[test]
 fn policy_set() {

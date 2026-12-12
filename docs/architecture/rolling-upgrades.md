@@ -4203,6 +4203,18 @@ full stop covers it.
      `tests/unit/test_sdk_example_knowledge_factory.py` the example's failed check; the
      mixed-version gate does not check this rule.
 
+214. **Repository groups** (`loom.code_repo_groups`, migration `202_code_repo_groups.sql`):
+     N-1 neither reads nor writes the table and answers the three group ops
+     (`code.repo_group.list`, `code.repo_group.set`, `code.repo_group.delete`) with the
+     unknown-op error, so a group edit routed to N-1 fails until the rollout ends. N-1's
+     `code.repos` and `code.index_status` rows carry no `groups` field, which a client
+     reads as `[]`. A group N writes is read by N alone, from a 30-second cache per org,
+     so another N replica shows an edit within 30 s. The table holds no memory content and
+     no user identifier, so an erasure N-1 runs misses nothing (rule 14). A rollback leaves
+     the table in place, unread; N reads it again once it serves.
+     `tests/unit/test_repo_groups_table.py` checks that the table has no namespace column
+     and holds no memory content, and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

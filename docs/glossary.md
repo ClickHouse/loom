@@ -177,6 +177,10 @@ See [identities and namespaces](concepts/identities-and-namespaces.md#read-scope
 version row replaces the old one at merge or `FINAL` read time, so every write path must
 carry every column forward. See [ClickHouse](architecture/clickhouse.md).
 
+**Repository group** — a named set of 2 to 16 code namespaces of one org
+(`code.repo_group.*`, `loom repo-group`), edited by a maintainer of every member.
+See [repository groups](features/code-index/repository-groups.md).
+
 **Residue census** — the last step of an erasure saga: a count of live rows in scope over
 every table the read paths touch. Any residue fails the saga.
 

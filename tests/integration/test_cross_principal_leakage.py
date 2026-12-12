@@ -173,6 +173,10 @@ _SKIP_OPS = {
     "code.scip_ingest",
     "code.outcome",
     "code.calibrate",
+    # Need admin on every member; the handlers' refusals are driven in
+    # tests/unit/test_repo_groups_handlers.py.
+    "code.repo_group.set",
+    "code.repo_group.delete",
 }
 # Code-plane reads this suite does not probe as tenant B: the LLM-synthesising
 # op and the ops that resolve to the deployment's code namespace whatever the
@@ -198,6 +202,9 @@ _CODE_PLANE_UNPROBED = {
     "code.map",
     "code.outline",
     "code.recent_commits",
+    # Lists the groups with a member the caller reads, by `code.repos`' own gate
+    # (tests/unit/test_repo_groups_handlers.py).
+    "code.repo_group.list",
     "code.repos",
     "code.symbol",
     "code.test_gate",
