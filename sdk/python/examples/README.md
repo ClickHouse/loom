@@ -93,7 +93,11 @@ the corrected definition gets a steward and a dated review that names the hash o
 text that was read. `run --stage skill` runs `knowledge_factory_stage_skill.py` with the
 skill of `knowledge_factory_fixture/stage-skill/`: a draft is served to no fetch, a run
 that fetches the published skill holds a read receipt of its revision, and a second
-revision is served only after its own publication.
+revision is served only after its own publication. `run --stage required-suite` runs
+`knowledge_factory_stage_required_suite.py` with the suite, the key and the two texts of
+`knowledge_factory_fixture/stage-required-suite/`: a required regression suite holds the
+acceptance of a proposal while its text has no results, a failed result or a passing
+result for other text, and admits it once the exact text has a passing result.
 
 ## software_factory_memory.py
 

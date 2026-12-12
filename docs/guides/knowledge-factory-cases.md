@@ -462,7 +462,8 @@ the names whose definitions differ with their state, and records an allow.
 A case can have stages that a run makes only when asked. `run --stage NAME` adds one
 after the case's own stages, and the flag may be repeated: a name given twice runs
 once. `run --help` lists each case's opt-in stages under the case. The default case has
-`stewardship` and `skill`, and the cases `two-source` and `dispute` have none.
+`stewardship`, `skill` and `required-suite`, and the cases `two-source` and `dispute`
+have none.
 
 ```sh
 python sdk/python/examples/knowledge_factory.py run --stage stewardship \
@@ -684,6 +685,127 @@ name through `loom_op`, and a publication is not served: a person publishes from
 command line, the SDK or the dashboard. In the dashboard a skill's page on the Skills
 page shows the draft, its review and the **Fetches** tab, and the Runs page shows what a
 run was served.
+
+### Required suite
+
+`--stage required-suite` shows a
+[required regression suite](../features/regression-suites.md#require-passing-results)
+holding the acceptance of a [proposal](../features/memory/writing.md#proposals) until
+the exact text proposed has passing results. The fixture's
+`stage-required-suite/notes.json` holds the suite `kf-report-rounding` with its one
+case, the key `note/report-rounding`, which no other stage writes, and two texts of the
+note. No case is run and no call reaches a model: each outcome is the fixture's script,
+which the reviewer records with `config: {"model": "scripted"}`.
+
+```sh
+python sdk/python/examples/knowledge_factory.py run --stage required-suite \
+  --result kf-result.json
+```
+
+1. The reviewer, a person with `admin` on the team namespace, publishes the suite with
+   `knowledge.suites.publish`: `expected_revision: 0`, the one key, the one case and
+   `required: true`. The answer must read `written: true`, revision 1 and
+   `required: true`. A server that does not take the field answers `required: false`,
+   and the stage stops there.
+2. The curator proposes the first text with `memory.set` and `proposed: true`. The
+   reporter reads the row as `proposed`, and its search for the note's text does not
+   return the key.
+3. The reviewer reads the hash of the pending text from `memory.proposals` with
+   `memory_keys`, and `knowledge.suites.results` for the key and that hash: `covered`
+   and `required` are true and the state is `missing`. Its `memory.proposal_decide`
+   with `decision: "accept"` and that hash answers 200 with `decided: 0`. The key's
+   result reads `decided: false`, `status: "proposed"` and `code: "checks_required"`.
+4. The reviewer records a failed outcome for that hash with
+   `knowledge.suites.submit_results`. The results read `failed`, and the acceptance is
+   held again. The reviewer then records a passing outcome, and the results read
+   `satisfied`.
+5. Before any acceptance is admitted, the curator writes the second text as a proposal
+   under the same key. The reviewer waits until its list holds the hash of the second
+   text. The results for that hash read `outdated`, because the only result sets are
+   for other content, and the acceptance of the second text is held.
+6. The reviewer records a passing outcome for the hash of the second text, and its
+   acceptance answers `decided: 1` with `status: "active"` and an empty code.
+7. The reporter's `memory.get` under the curator's agent serves the second text as
+   `active` with the curator as its `actor`, and its search for the text returns the
+   key.
+
+A read that must show a write is repeated for up to 10 s. The stage prints one line for
+each acceptance, with the sentence the server gave for one it held:
+
+```text
+  required-suite: text a not accepted (checks_required): suite kf-report-rounding (revision 1) is required: no results for this content
+  required-suite: text a not accepted (checks_required): suite kf-report-rounding (revision 1) is required: 1 case failed for this content
+  required-suite: text b not accepted (checks_required): suite kf-report-rounding (revision 1) is required: its results are for other content or an earlier revision
+  required-suite: text b accepted
+```
+
+Its entry of `stages` holds:
+
+| Field      | Holds                                                                                                                                                      |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `suite`    | `name`, `revision` and `required`, as the publish answered them                                                                                            |
+| `attempts` | For each of the four acceptances in order: `text`, `a` or `b`; `results_state`, the state the results read gave before it; `decided`; `code`; and `reason` |
+| `served`   | `key` and `sha256` of the row the reporter read after the admission                                                                                        |
+
+```json
+"attempts": [
+  { "text": "a", "results_state": "missing", "decided": false, "code": "checks_required", "reason": "suite kf-report-rounding (revision 1) is required: no results for this content" },
+  { "text": "a", "results_state": "failed", "decided": false, "code": "checks_required", "reason": "suite kf-report-rounding (revision 1) is required: 1 case failed for this content" },
+  { "text": "b", "results_state": "outdated", "decided": false, "code": "checks_required", "reason": "suite kf-report-rounding (revision 1) is required: its results are for other content or an earlier revision" },
+  { "text": "b", "results_state": "satisfied", "decided": true, "code": "", "reason": "" }
+]
+```
+
+`reason` is the server's sentence, recorded and printed as it reads. The checks compare
+the code and the state, never the sentence.
+
+The stage fails on a publish that does not answer `required: true`, a proposal that is
+stored as a fact or that a search serves, an acceptance that is admitted without
+results, after a failed result or on the results of other text, an acceptance that is
+held once the exact text has passing results, and an accepted row that is not the
+second text with the curator as its actor. An acceptance that is admitted where the
+stage expects it held leaves an accepted fact under the key: the stage stops there and
+writes no proposal over it, which the server refuses with 409 `KEY_HOLDS_FACT`. The
+reviewer sends no acceptance when its list does not hold the text the curator proposed.
+
+A write that gets no usable answer is not sent again. A publish is settled by
+`knowledge.suites.results` for the key, a result set by the state that read gives, and
+a proposal or an acceptance by `memory.get` of the row. The stage fails when the read
+does not show the write.
+
+The stage has one limit: it shows the requirement holding the acceptance of a proposal.
+It sends no direct write of the covered key by a writer.
+
+`cleanup` is the one of the default case. The suite's revision, the three result sets
+and the note are rows of the team namespace and are erased with it.
+
+`tests/unit/test_sdk_example_knowledge_factory_stage_required_suite.py` runs the stage
+against a scripted server, and `tests/integration/test_sdk_example_knowledge_factory_stages.py`
+against a live one, where it also compares the result with the fixture's
+`stage-required-suite/expected.json`, sends ten acceptances at once before any result
+exists, and submits a passing and a failed result for one text at once.
+
+On each surface:
+
+| Operation                                                                                                               | MCP                                               | SDK                                                 | CLI                                         | Dashboard                                           |
+| ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- | --------------------------------------------------- | ------------------------------------------- | --------------------------------------------------- |
+| `knowledge.suites.publish` with `suite`, `expected_revision`, `memory_keys`, `memory_key_prefixes`, `cases`, `required` | none: not served over MCP                         | `agent.client.knowledge.suites_publish(...)`        | `loom call knowledge.suites.publish`        | Regression suites (`/admin/suites`)                 |
+| `knowledge.suites.submit_results` with `suite`, `revision`, `memory_key`, `content_sha256`, `outcomes`, `config`        | none: not served over MCP                         | `agent.client.knowledge.suites_submit_results(...)` | `loom call knowledge.suites.submit_results` | none: an evaluation job's call                      |
+| `knowledge.suites.results` with `memory_key`, `content_sha256`                                                          | none: not served over MCP                         | `agent.client.knowledge.suites_results(...)`        | `loom call knowledge.suites.results`        | Review queue, Proposals tab (`/admin/review_queue`) |
+| `memory.set` with `memory_key`, `value`, `proposed`                                                                     | `loom_op`                                         | `agent.client.memory.set(...)`                      | `loom call memory.set`                      | Memories (`/memories`)                              |
+| `memory.get` with `memory_key`                                                                                          | `loom_op`                                         | `agent.client.memory.get(...)`                      | `loom call memory.get`                      | Memories (`/memories`)                              |
+| `memory.proposals` with `memory_keys`                                                                                   | `loom_op`                                         | `agent.client.memory.proposals(...)`                | `loom proposals list`                       | Review queue, Proposals tab (`/admin/review_queue`) |
+| `memory.proposal_decide` with `memory_keys`, `decision`, `approved_sha256`                                              | `loom_op`                                         | `agent.client.memory.proposal_decide(...)`          | `loom proposals accept`                     | Review queue, Proposals tab (`/admin/review_queue`) |
+| `memory.search` with `query`, `namespace_scope`, `search_mode`, `rerank`, `bodies`, `retrieval_budget`                  | none: an agent searches memory with `loom_search` | `agent.client.memory.search(...)`                   | `loom call memory.search`                   | Memories (`/memories`)                              |
+
+The example makes these calls over HTTP with the Python SDK's `call_with_meta`. The
+three suite operations are not served over MCP for any role. Over MCP a proposal is
+written, listed and decided by name through `loom_op`, and an acceptance still needs a
+person's token. From the command line `loom proposals` lists, shows and decides a
+proposal. In the dashboard the Regression suites page publishes a suite and sets it
+required, and the Review queue's Proposals tab shows a proposal's suite checks and
+decides it. `knowledge.suites.submit_results` is an evaluation job's call and has no
+control.
 
 ## Related
 
