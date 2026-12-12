@@ -1,6 +1,7 @@
 """memory.instructions_sync against a running server: a sync records which memories a
-repository's instruction files carry, memory.get shows the refs, a marker the caller cannot
-reach answers as a random one does, and an erasure deletes the refs.
+repository's instruction files carry, memory.get shows the refs, a session in the
+repository no longer receives a memory its instruction file carries, a marker the caller
+cannot reach answers as a random one does, and an erasure deletes the refs.
 
 Skips without LOOM_BASE_URL (tests/integration/conftest.py); the residue checks also need
 LOOM_CH_HOST. The marker of a same-org namespace the token cannot read is checked only on
@@ -45,7 +46,9 @@ class _Repo:
         self.admin = mint(org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"])
         self._at = int(time.time()) - 10_000
 
-    def remember(self, namespace: str, key: str, user_id: str = "-") -> dict[str, Any]:
+    def remember(
+        self, namespace: str, key: str, user_id: str = "-", **fields: Any
+    ) -> dict[str, Any]:
         body = {
             "org": self.org,
             "namespace": namespace,
@@ -54,11 +57,19 @@ class _Repo:
             "memory_key": key,
             "value": f"Run the formatter before each commit ({key}).",
             "tags": [self.tag],
+            **fields,
         }
         return _ok(self.base, self.admin, "memory.set", body)
 
-    def sync(self, token: str, namespaces: list[str], markers: list[str]) -> dict[str, Any]:
-        """One sync at a commit later than the last; every marker in AGENTS.md."""
+    def sync(
+        self,
+        token: str,
+        namespaces: list[str],
+        markers: list[str],
+        loaded_by: tuple[str, ...] = (),
+    ) -> dict[str, Any]:
+        """One sync at a commit later than the last; every marker in AGENTS.md, loaded by
+        the clients `loaded_by` names."""
         self._at += 1
         body = {
             "org": self.org,
@@ -67,15 +78,23 @@ class _Repo:
             "commit": uuid.uuid4().hex + uuid.uuid4().hex[:8],
             "committed_at": self._at,
             "namespaces": namespaces,
-            "markers": [{"marker": m, "path": "AGENTS.md"} for m in markers],
+            "markers": [
+                {"marker": m, "path": "AGENTS.md", "loaded_by": list(loaded_by)} for m in markers
+            ],
         }
         return _ok(self.base, token, "memory.instructions_sync", body)
 
-    def sync_until_present(self, token: str, namespaces: list[str], markers: list[str]) -> None:
+    def sync_until_present(
+        self,
+        token: str,
+        namespaces: list[str],
+        markers: list[str],
+        loaded_by: tuple[str, ...] = (),
+    ) -> None:
         """Sync until every marker is present: under the Postgres memory authority the
         lookup reads ClickHouse's copy of the memory, which can lag a write by seconds."""
         for _ in range(30):
-            if self.sync(token, namespaces, markers)["present"] == len(markers):
+            if self.sync(token, namespaces, markers, loaded_by)["present"] == len(markers):
                 return
             time.sleep(1)
         pytest.fail("the markers never resolved")
@@ -131,6 +150,77 @@ def test_sync_records_refs_and_memory_get_shows_them(
         {"org": org, "namespace": ns, "agent": AGENT, "memory_key": "conventions/format"},
     )
     assert [r["state"] for r in got["instruction_refs"]] == ["declined"]
+
+
+def test_sync_hides_with_header_only(control_plane_url: str, mint_test_token: Any) -> None:
+    """After a sync, a memory whose line a file loaded by Claude Code carries is left out of
+    memory.search, search.query over HTTP and loom_search over MCP, context.pack in both
+    modes and memory.for_file for a Claude Code request in the repository; a Codex request
+    and a request without the headers still receive it."""
+    org, ns = unique_org("instructions-hide"), f"app-{uuid.uuid4().hex[:6]}"
+    repo = _Repo(control_plane_url, mint_test_token, org, uuid.uuid4().hex[:10])
+    key, path = "conventions/format", "src/widgets/app.py"
+    written = repo.remember(ns, key, files=[path])
+    text = f"Run the formatter before each commit ({key})."
+    writer = mint_test_token(org=org, namespaces=[ns], roles=["writer"])
+    repo.sync_until_present(writer, [ns], [_marker(written)], loaded_by=("claude-code",))
+    claude = {"X-Loom-Repo": repo.tag, "X-Loom-Client": "claude-code"}
+    codex = {"X-Loom-Repo": repo.tag, "X-Loom-Client": "codex"}
+    scope = {"org": org, "namespace": ns, "agent": AGENT}
+
+    def post(op: str, body: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
+        with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
+            r = c.post(
+                f"/v1/{op}",
+                json=scope | body,
+                headers={"Authorization": f"Bearer {repo.admin}", **headers},
+            )
+        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
+        return dict(r.json())
+
+    def loom_search(headers: dict[str, str]) -> list[str]:
+        # The tool searches the token's home namespace: the writer token's only one is `ns`.
+        call = {"name": "loom_search", "arguments": {"query": text, "namespace_scope": "this"}}
+        with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
+            r = c.post(
+                "/mcp",
+                json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call},
+                headers={"Authorization": f"Bearer {writer}", **headers},
+            )
+        assert r.status_code == 200, r.text[:300]
+        answer = r.json()["result"]
+        assert not answer.get("isError"), answer
+        return [h["memory_key"] for h in answer["structuredContent"]["memory"]["results"]]
+
+    def served(headers: dict[str, str]) -> dict[str, bool]:
+        """Whether each surface serves the memory to a request with `headers`."""
+        search = post("memory.search", {"query": text, "namespace_scope": "this"}, headers)
+        unified = post("search.query", {"query": text, "namespace_scope": "this"}, headers)
+        startup = post("context.pack", {"mode": "startup", "query": ""}, headers)
+        asked = post("context.pack", {"query": text}, headers)
+        for_file = post("memory.for_file", {"path": path}, headers)
+        cited = f"memory:{ns}/{key}"
+        return {
+            "memory.search": key in [h["memory_key"] for h in search["results"]],
+            "search.query": key in [h["memory_key"] for h in unified["memory"]["results"]],
+            "loom_search": key in loom_search(headers),
+            "context.pack startup": cited
+            in startup["section_meta"].get("memories", {}).get("citations", []),
+            "context.pack query": cited
+            in asked["section_meta"].get("memories", {}).get("citations", []),
+            "memory.for_file": key in [h["memory_key"] for h in for_file["hits"]],
+        }
+
+    everywhere = dict.fromkeys(served({}), True)
+    assert served({}) == everywhere
+    assert served(codex) == everywhere
+    assert served(claude) == dict.fromkeys(everywhere, False)
+    search = post("memory.search", {"query": text, "namespace_scope": "this"}, claude)
+    assert search["retrieval_work"]["in_instruction_file_dropped"] == 1
+    assert post("memory.for_file", {"path": path}, claude)["in_instruction_file_dropped"] == 1
+    assert "in_instruction_file_dropped" not in post("memory.for_file", {"path": path}, codex)
+    [ref] = post("memory.get", {"memory_key": key}, {})["instruction_refs"]
+    assert (ref["state"], ref["current"]) == ("present", True)
 
 
 def test_foreign_marker_equals_random(control_plane_url: str, mint_test_token: Any) -> None:

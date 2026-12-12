@@ -19610,6 +19610,7 @@ class MemoryForFileOutput(TypedDict, total=False):
     truncated: NotRequired[bool]
     printed: NotRequired[list["MemoryForFilePrintedRow"]]
     stale_dropped: NotRequired[int]
+    in_instruction_file_dropped: NotRequired[int]
     namespaces_skipped: NotRequired[list[str]]
 
 

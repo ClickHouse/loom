@@ -47614,6 +47614,8 @@ pub struct MemoryForFileOutput {
     pub printed: Vec<MemoryForFilePrintedRow>,
     #[serde(default = "default_memory_for_file_output_stale_dropped")]
     pub stale_dropped: Integer,
+    #[serde(default = "default_memory_for_file_output_in_instruction_file_dropped")]
+    pub in_instruction_file_dropped: Integer,
     #[serde(default = "default_memory_for_file_output_namespaces_skipped")]
     pub namespaces_skipped: Vec<String>,
 }
@@ -86081,6 +86083,9 @@ fn default_memory_for_file_output_printed() -> Vec<MemoryForFilePrintedRow> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_for_file_output_stale_dropped() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_for_file_output_in_instruction_file_dropped() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_for_file_output_namespaces_skipped() -> Vec<String> {

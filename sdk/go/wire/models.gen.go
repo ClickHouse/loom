@@ -9656,19 +9656,20 @@ type MemoryForFileInput struct {
 
 // MemoryForFileOutput is the response from memory.for_file.
 type MemoryForFileOutput struct {
-	IgnoredArgs       *[]string                  `json:"ignored_args,omitempty"`
-	DidYouMean        *map[string]string         `json:"did_you_mean,omitempty"`
-	Mirrored          *bool                      `json:"mirrored,omitempty"`
-	Degraded          *[]string                  `json:"degraded,omitempty"`
-	Path              string                     `json:"path"`
-	Total             int64                      `json:"total"`
-	Hits              []MemoryForFileHit         `json:"hits"`
-	Rendered          *string                    `json:"rendered,omitempty"`
-	TokensEstimate    *int64                     `json:"tokens_estimate,omitempty"`
-	Truncated         *bool                      `json:"truncated,omitempty"`
-	Printed           *[]MemoryForFilePrintedRow `json:"printed,omitempty"`
-	StaleDropped      *int64                     `json:"stale_dropped,omitempty"`
-	NamespacesSkipped *[]string                  `json:"namespaces_skipped,omitempty"`
+	IgnoredArgs              *[]string                  `json:"ignored_args,omitempty"`
+	DidYouMean               *map[string]string         `json:"did_you_mean,omitempty"`
+	Mirrored                 *bool                      `json:"mirrored,omitempty"`
+	Degraded                 *[]string                  `json:"degraded,omitempty"`
+	Path                     string                     `json:"path"`
+	Total                    int64                      `json:"total"`
+	Hits                     []MemoryForFileHit         `json:"hits"`
+	Rendered                 *string                    `json:"rendered,omitempty"`
+	TokensEstimate           *int64                     `json:"tokens_estimate,omitempty"`
+	Truncated                *bool                      `json:"truncated,omitempty"`
+	Printed                  *[]MemoryForFilePrintedRow `json:"printed,omitempty"`
+	StaleDropped             *int64                     `json:"stale_dropped,omitempty"`
+	InInstructionFileDropped *int64                     `json:"in_instruction_file_dropped,omitempty"`
+	NamespacesSkipped        *[]string                  `json:"namespaces_skipped,omitempty"`
 }
 
 // MemoryForFilePrintedRow is a model used by Loom operations.

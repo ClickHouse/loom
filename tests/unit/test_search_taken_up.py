@@ -407,6 +407,41 @@ async def test_a_stale_hit_is_dropped_under_the_postgres_authority(
     assert _keys(out) == [("t1", "current")]
 
 
+async def test_a_hit_the_repository_instruction_file_carries_gives_its_place(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a taken-up memory that an instruction file of the request's repository
+    already carries is answered, takes one of the three places, or goes uncounted."""
+    from server.memory.app import instruction_hide
+    from server.memory.domain.request_repo import set_request_client, set_request_repo
+    from server.memory.store.instructions import RefRow
+
+    world.namespace("t1", ("stated", 0.9), ("b", 0.8), ("c", 0.7), ("d", 0.6))
+    ref = RefRow(
+        namespace="t1",
+        memory_id="00000000-0000-4000-8000-000000000001",
+        agent="a",
+        memory_key="stated",
+        content_sha8=_sha("t1/stated")[:8],
+        loaded_by=("claude-code", "codex"),
+    )
+
+    async def _has_refs(org: str, **_: Any) -> bool:
+        return True
+
+    async def _refs(org: str, repo_id: str, **_: Any) -> dict[Any, RefRow]:
+        return {ref.key: ref}
+
+    monkeypatch.setattr(instruction_hide.store, "org_has_refs", _has_refs)
+    monkeypatch.setattr(instruction_hide.store, "refs_for_repo", _refs)
+    assert [key for _, key in _keys(await _search())] == ["stated", "b", "c"]
+    set_request_repo("repo:0123456789")
+    set_request_client("claude-code")
+    out = await _search()
+    assert _keys(out) == [("t1", "b"), ("t1", "c"), ("t1", "d")]
+    assert out.retrieval_work["in_instruction_file_dropped"] == 1
+
+
 async def test_search_items_and_search_keys_include_the_taken_up_hits(world: _World) -> None:
     """Fails when a taken-up hit is not receipted or recorded as served, or is recorded
     under the home namespace, or when a search with `auto_touch` false records a served

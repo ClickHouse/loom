@@ -25,6 +25,7 @@ from server.core.errors import (
     unverified_class,
 )
 from server.core.naming import RESERVED_REFUSED, is_reserved_name, present
+from server.memory.domain.request_repo import set_request_client, set_request_repo
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.operations.base import Role
 from server.transport.mcp_config import (
@@ -308,6 +309,10 @@ async def _verify_bearer(request: Request) -> AuthInfo | None:
     # helper named one; applied to namespace-less code.* calls. Read here, on
     # the same per-request path that reads the bearer.
     set_code_scope(request.headers.get("x-loom-code-scope"))
+    # The checkout's repository and the coding-agent client: a memory the repository's
+    # instruction file already carries for that client is left out of what is served.
+    set_request_repo(request.headers.get("x-loom-repo"))
+    set_request_client(request.headers.get("x-loom-client"))
     # Whether the client asks for no tool schema loaded upfront (a plugin connection).
     set_tool_loading(request.headers.get("x-loom-tool-loading"))
     from server.auth.bearer import bearer_token
