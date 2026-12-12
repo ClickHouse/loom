@@ -628,11 +628,12 @@ async def _admits(monkeypatch, head, digest: str) -> bool:
 
 
 # An object as written and its JSON column's rendering: the column keeps no null member
-# and no empty object, and renders a whole float as an integer.
+# and no empty object, renders a whole float as an integer and nests a key that holds a dot.
 _NOT_KEPT_BY_THE_COLUMN = [
     ({"score": 1.0}, '{"score":1}'),
     ({"note": None, "a": "b"}, '{"a":"b"}'),
     ({"meta": {}, "a": "b"}, '{"a":"b"}'),
+    ({"a.b": "x"}, '{"a":{"b":"x"}}'),
 ]
 
 
@@ -685,6 +686,16 @@ async def test_embedding_admission_withholds_a_vector_of_a_redacted_value(monkey
         value="[REDACTED]", value_text=REDACTED_VALUE, value_json="{}", content_sha256=digest
     )
     assert not await _admits(monkeypatch, head, digest)
+
+
+async def test_embedding_admission_withholds_a_row_over_a_text_the_parser_cannot_read(monkeypatch):
+    """Fails when the hash of the head's text is taken of a text nested past what the
+    parser reads: the insert raises for every row sent with it, where it refused the one."""
+    from tests.unit.test_memory_verify import _row
+
+    deep = "[" * 100_000 + "]" * 100_000
+    head = _row(value={"a": 1}, value_text=deep, value_json='{"a":1}')
+    assert not await _admits(monkeypatch, head, "0" * 64)
 
 
 @pytest.mark.parametrize("entry", ["handler", "queue"])

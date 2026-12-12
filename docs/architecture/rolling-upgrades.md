@@ -3899,17 +3899,18 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      either build: they render such a string of a row N-1 stored in ClickHouse's
      spelling. Such a row holds no embedding row from N-1, whose embeddings insert admits
      a live row only when the hash the row carries is the hash of the object in its
-     head's column. N's embeddings insert admits a live row when the hash it carries is
-     the hash of its head's value in one of the two forms a row stores: as a read serves
-     it, the column's object with each string as the row's text holds it, which a
+     head's column. N's embeddings insert admits a live row only when the hash it carries
+     is the hash of its head's value in one of the two forms a row stores: as a read
+     serves it, the column's object with each string as the row's text holds it, which a
      verification and a restore store, or as the head's text holds it, which every write
      stores: `memory.search` and `context.pack` return the row once N writes its
      embedding row, as a `memory.set` of its key on N does. N takes both hashes from the
      value the head holds, so it refuses a row over a head that was replaced, deleted or
      redacted. N reads a version written without a new value as it serves the row in the
      commit checks and the refusal check. The two forms differ for an object the
-     column does not render as written: one with a whole float, or with a null member or
-     an empty object beside another member. N-1 admits no live embedding row that carries
+     column does not render as written: one with a whole float or a key that holds a dot,
+     or with a null member or an empty object beside another member. N-1 admits no live
+     embedding row that carries
      the hash of such an object's text, the hash a write stores. N-1 writes no embedding
      row for its own write of such an object: `memory.search` and `context.pack` do not
      return the memory, and N's embedding worker embeds it. Where the object replaced an
@@ -3926,8 +3927,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      check inspects both, so a record of either build refuses a restored or carried
      version of the row on a replica of either build. A rollback
      changes no data: N-1 serves as written the rows
-     whose value N stored and renders its own as before, and a stub N queued for an
-     object the column does not render as written stays queued.
+     whose value N stored and renders its own as before. A stub N queued for an
+     object the column does not render as written stays queued: the worker of N-1 embeds
+     it again on each pass and has its fill refused, until the deployment runs N again.
      `tests/integration/test_structured_value_strings.py` checks N's reading,
      `tests/integration/test_carried_version_stored_text.py` the text a version of N
      carries, and the mixed-version gate does not check this rule
