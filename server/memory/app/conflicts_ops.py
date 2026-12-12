@@ -37,7 +37,7 @@ from server.memory.api.models_conflicts import (
     _ConflictRevisionSuggestion,
     _ConflictRow,
 )
-from server.memory.app import definition_allow, webhooks
+from server.memory.app import capture_review, definition_allow, webhooks
 from server.memory.app.review_routes import refuse_non_person
 from server.memory.domain import conflict_resolution as cr
 from server.memory.domain import review_policy
@@ -52,10 +52,12 @@ log = logging.getLogger(__name__)
 
 # Each count read takes the next ticket when it starts; a cached entry keeps its read's ticket.
 _count_tickets = itertools.count(1)
-# Keyed by (org, namespace, scope, with the backlog split): (read at, ticket, counts), kept the
-# TTL from the read's start; the setting is live, so a reader checks the age too.
+# Keyed by (org, namespace, scope, with the backlog split, the caller's credential): (read
+# at, ticket, counts), kept the TTL from the read's start; the setting is live, so a reader
+# checks the age too. The proposals counted leave out the captures another writer's review
+# holds, unless the namespace is the caller's own (`capture_review.visible_to`).
 _count_cache: TtlCache[
-    tuple[str, str, ReadFilters, bool],
+    tuple[str, str, ReadFilters, bool, tuple[str, str]],
     tuple[float, int, tuple[int, int, dict[str, dict[str, int]] | None]],
 ] = TtlCache(
     lambda: settings.memory_conflicts_count_ttl_s, name="memory.review_counts", maxsize=1024
@@ -99,16 +101,20 @@ async def _review_counts_cached(
     fresh: bool = False,
     backlog: bool = False,
 ) -> tuple[int, int, dict[str, dict[str, int]] | None]:
-    """Review counts per read scope, with the row backlog split when `backlog` asks for it
-    (`conflicts.list count_only`); a decision's count reads no split."""
-    key = (org, namespace, scope, backlog)
+    """Review counts per read scope and caller, with the row backlog split when `backlog`
+    asks for it (`conflicts.list count_only`); a decision's count reads no split. Whose
+    captures the caller sees is read on a miss only, so a cached count costs no read."""
+    key = (org, namespace, scope, backlog, capture_review.credential())
     hit = _count_cache.get(key)
     now = time.monotonic()
     if not fresh and hit is not None and now - hit[0] < settings.memory_conflicts_count_ttl_s:
         return hit[2]
     ticket = next(_count_tickets)
+    visible_to = await capture_review.visible_to(org, namespace)
     with sequential_reads() if fresh else nullcontext():
-        conflicted, proposed = await repo.count_review(org, namespace, scope=scope)
+        conflicted, proposed = await repo.count_review(
+            org, namespace, scope=scope, visible_to=visible_to
+        )
         split = await conflict_backlog(org, namespace, scope=scope, repo=repo) if backlog else None
     counts = (int(conflicted), int(proposed), split)
     hit = _count_cache.get(key)
@@ -180,6 +186,8 @@ async def handle_conflicts_list(
     has_next = len(rows) > input.limit
     if has_next:
         rows = rows[: input.limit]
+    # The cursor is the located page's, whichever of its rows are served.
+    next_before = int(rows[-1]["version"]) if has_next else None
     out_rows = [
         _ConflictRow(
             memory_id=str(r["memory_id"]),
@@ -195,8 +203,10 @@ async def handle_conflicts_list(
             capture_origin=str(r.get("capture_origin") or ""),
         )
         for r in rows
+        # A row that is not high and has no value: its located version was gone before
+        # its value was read. The next read lists it at its head.
+        if r["sensitivity"] == HIGH or r["value"] is not None
     ]
-    next_before = out_rows[-1].version if has_next and out_rows else None
     project_rows(
         out_rows, _ConflictRow, input.fields, always=frozenset({"memory_key", "sensitivity"})
     )

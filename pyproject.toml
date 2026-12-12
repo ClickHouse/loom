@@ -159,6 +159,8 @@ code = [
   "tree-sitter-go>=0.23",
   "tree-sitter-java>=0.23",
   "tree-sitter-ruby>=0.23",
+  # C# (a lane parser outside the extractor stamp)
+  "tree-sitter-c-sharp>=0.24",
 ]
 # scripts/scip_harness only (protobuf parse of scip-clang output). Never a
 # server dep — the server ingests the normalized JSON delta.

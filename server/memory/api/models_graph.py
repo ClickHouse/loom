@@ -254,7 +254,9 @@ class _MemoryRelatedHit(BaseModel):
 
 
 class MemoryRelatedOutput(BaseModel):
-    # Live memories sharing entities with the source (the source excluded), by overlap.
+    # Live memories sharing entities with the source (the source excluded), by overlap,
+    # without a match whose listed version was gone before its excerpt was read. Such a
+    # match's key was written again, or erased, while the read ran.
     results: list[_MemoryRelatedHit]
     # The entities on the source row; empty when it is missing or has none.
     source_entities: list[str]

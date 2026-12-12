@@ -12,18 +12,9 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import {
-  commandText,
-  git,
-  normalizeToolName,
-  patchFiles,
-  pathUnder,
-  repoHeader,
-  repoIdentity,
-  shuntCachePath,
-} from "./loom-client.mjs";
+import { git, patchFiles, pathUnder, repoHeader, repoIdentity, shuntCachePath } from "./loom-client.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
-import { parseBashBulkSegments } from "./shell-command.mjs";
+import { commandText, normalizeToolName, parseBashBulkSegments } from "./shell-command.mjs";
 import { readJsonFile, readSessionState, removeFile, tmpStatePath, writeSessionState } from "./tmp-state.mjs";
 
 /** The session state the hook keeps: {seen: {[key]: ts}, held: {[key]: ts},

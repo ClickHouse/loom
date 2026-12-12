@@ -1028,8 +1028,10 @@ relation is read again with every triple the filter keeps tested, and a list of 
 whole namespace with the strongest `SCAN` (50) pages tested, which it answers from with
 `truncated` set when they hold fewer than a page. `facts.related` ranks an entity's
 neighbours by every triple in the interval and tests the triples of the strongest
-`WINDOW` pages of them (`related_window_sql`). A neighbour past those has at most the
-sum it is ranked by, so the answer stands while a page of the tested neighbours have
+`WINDOW` pages of them (`related_window_sql`). A neighbour on both sides of the entity
+is one neighbour, ranked by the sum of both sides: each statement sums them before its
+cut. A neighbour past the tested ones has at most the sum it is ranked by, so the
+answer stands while a page of the tested neighbours have
 every triple supported or more supported weight than the first neighbour past them;
 otherwise the read is made again with every triple of the entity tested. A labeled hop
 tests each parent's window as a hop over pairs does. The test's read of the rows also gathers the keys of
@@ -2230,7 +2232,8 @@ version's.
 ## Erasure saga
 
 `erasure.request` (`erasure/app/handlers.py`) starts a saga (`erasure/app/saga.py`)
-over a `user_id`, `namespace` or `namespace_list`. Each step is idempotent and
+over a `user_id`, `namespace`, `namespace_list` or `session` (one session's raw turns,
+`SESSION_STEPS`). Each step is idempotent and
 checkpointed as a new version of the `erasure_requests` row (`steps_completed`), so a
 restart resumes. The row keeps the request's audit actor (`actor`: the token's
 principal, else the command's pipeline actor, else the body's `requester`, else `-`).
@@ -2282,6 +2285,19 @@ row's writer as `user_id`, so a user's erasure finds them after the row itself i
 The copy of a triple or pair link the relink worker writes with its row's key carries the
 same `user_id`: one that lands after the erasure's delete is counted by the residue
 census, which runs the step again.
+
+The `chunk_terms.erase` step follows `chunks.supersede` in both sagas, in purge mode and
+outside it. It deletes the scope's postings from `loom.chunk_terms`, the words of each
+chunk's text and their counts: those of the named namespaces, or, for a user, those of
+the chunks whose chunk row carries the user's `user_id`, in every namespace of the org.
+It reads the chunk rows and no row of `loom.chunks`, so it finds a user's postings after
+a purge deleted the chunks. It deletes term rows before chunk rows, and the chunk rows
+only once a count finds no term row of their chunks: a term row carries no `user_id`,
+so a chunk row stays for as long as one is stored. The second delete names every row of
+those chunks, so the term rows of a chunk written after the count leave with its chunk
+row. A step that stopped part way, or
+whose delete of term rows did not apply, leaves chunk rows that the census counts and
+its next run finds ([postings](clickhouse.md#postings)).
 
 The `chunk_vectors.drop` step follows `chunks.supersede` in both sagas. It removes the
 scope's rows of the index table `loom.chunk_vectors` by dropping partitions: those of

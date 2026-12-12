@@ -7,9 +7,10 @@ The `clickhouse-loom` plugin for Claude Code does three things in one install:
 - **Captures the session** through lifecycle hooks: tool calls, chat turns, a run record,
   a working-memory note, a session brief and the session's facts. The hooks make no model
   call, and the agent has nothing to remember to do.
-- **Steers the agent to the code index** inside a Loom-indexed repository. Whole-file
-  reads and tree-wide greps are redirected to `code.*` operations, and an edit gets the
-  file's rules before it, and its blast radius and the tests linked to the file after it.
+- **Steers the agent to the code index** inside a Loom-indexed repository. A whole-file
+  read of a file over 800 lines is refused with the file's declarations, and a one-file
+  grep for a symbol with its definition. An edit gets the file's rules before it, and its
+  blast radius and the tests linked to the file after it.
 
 Installed for one of the two, memory or the code index, it does only that one's part
 ([Modes](#modes)).
@@ -1261,11 +1262,15 @@ would go over loses whole lines from the end of the memory primer, and nothing e
 cut. A primer already over the budget without the section, as when `context.pack`
 serves the other namespaces' section on top of it, loses only the section's size.
 
-| Line                                                                                                              | When                                                            | How often                                |
-| ----------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- | ---------------------------------------- |
-| `<n> memories in <namespace> conflict; if a recalled memory looks contradictory, tell the user and link <queue>.` | `conflicts.list` counts conflicted memory rows in the namespace | once a week, sooner when the count rises |
-| `unavailable: session search over extracted turns — …; the Loom operator sets LOOM_EXTRACTION_QUEUE_ENABLED=true` | the server's `/v1/health` says its extraction worker is off     | once a week                              |
-| `unavailable: session search by meaning — …; the Loom operator sets LOOM_EMBEDDING_MODEL`                         | the server's `/v1/health` says it runs the fake embedder        | once a week                              |
+| Line                                                                                                                     | When                                                            | How often                                |
+| ------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------- | ---------------------------------------- |
+| `<n> memories in <namespace> conflict; if a recalled memory looks contradictory, tell the user and link <queue>.`        | `conflicts.list` counts conflicted memory rows in the namespace | once a week, sooner when the count rises |
+| `unavailable: session search over extracted turns — …; the Loom operator sets LOOM_EXTRACTION_QUEUE_ENABLED=true`        | the server's `/v1/health` says its extraction worker is off     | once a week                              |
+| `unavailable: session search by meaning — …; the Loom operator sets LOOM_EMBEDDING_MODEL`                                | the server's `/v1/health` says it runs the fake embedder        | once a week                              |
+| `<n> memories for <repo> could become rules in <file>. At a natural break, offer once to add them (loom-promote skill).` | a background plan counted 2 or more rules for the repository    | once a week at most, per repository      |
+
+The rules line is the [offer at session start](../memory/repo-instructions.md#the-offer-at-session-start)
+of the repository's rules.
 
 The notice is the first of these that is due:
 
@@ -2711,9 +2716,10 @@ code map.
 
 Repository detection is cached ten minutes. A lookup that does not answer within
 `LOOM_SHUNT_RESOLVE_TIMEOUT_MS` (8 s) is retried after a minute rather than cached as
-"not indexed". Decisions are logged to `$TMPDIR/loom-shunt-log-<hash of the uid>.log`
-(`LOOM_SHUNT_LOG=off` disables) and reported to the server as `code.outcome` rows
-(`LOOM_SHUNT_REPORT=off` disables). `LOOM_SHUNT_GREP=off` and `LOOM_SHUNT_BASH=off` exempt
+"not indexed". Each read or search the shunt judges is logged to
+`$TMPDIR/loom-shunt-log-<hash of the uid>.log` (`LOOM_SHUNT_LOG=off` disables) and reported
+to the server as `code.outcome` rows (`LOOM_SHUNT_REPORT=off` disables); an issue search
+is neither. `LOOM_SHUNT_GREP=off` and `LOOM_SHUNT_BASH=off` exempt
 the Grep tool and the Bash tool respectively.
 
 `claude --bare` skips hooks, so none of this runs there; the

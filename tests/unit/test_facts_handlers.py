@@ -1229,11 +1229,17 @@ class _TriplesCH(StubCH):
     async def query_all(self, sql: str, params: dict[str, Any] | None = None):
         self.query_all_calls.append((sql, params or {}))
         p = params or {}
-        if "neighbor" in sql:  # facts.related: the other end of each row that names one
+        if "neighbor" in sql:  # facts.related: one row a neighbour, its sides summed
             ent = p["ent"]
-            out = [(o, "object") for s, _, o in self.triples if s in ent]
-            out += [(s, "subject") for s, _, o in self.triples if o in ent]
-            return [{"neighbor": n, "role": role, "co_occur": 1} for n, role in out]
+            ends = [(o, "object") for s, _, o in self.triples if s in ent]
+            ends += [(s, "subject") for s, _, o in self.triples if o in ent]
+            sides: dict[str, list[str]] = {}
+            for n, side in ends:
+                sides.setdefault(n, []).append(side)
+            return [
+                {"neighbor": n, "role": of[0] if len(set(of)) == 1 else "both", "co_occur": len(of)}
+                for n, of in sides.items()
+            ]
         rows = []
         for s, r, o in self.triples:
             if "subj" in p and s not in p["subj"] or "obj" in p and o not in p["obj"]:
@@ -1465,8 +1471,9 @@ async def test_the_neighbours_are_read_from_a_window_and_again_when_it_is_short(
 ) -> None:
     # Fails when `facts.related` under the support test sends the read that tests every
     # relation of the entity first, serves a short window as its answer, does not count
-    # the second read, sends either read where the test does not apply, or ranks a tie
-    # with a neighbour on both sides of the entity by the order of the rows read.
+    # the second read, sends either read where the test does not apply, asks a
+    # statement for more rows than the neighbours wanted, or merges or ranks again the
+    # rows a statement answered.
     from server.memory.api.models_facts import FactsRelatedInput
     from server.memory.app import facts as facts_handlers
     from server.memory.store import fact_relations
@@ -1488,7 +1495,7 @@ async def test_the_neighbours_are_read_from_a_window_and_again_when_it_is_short(
 
     async def related(
         supported: bool, answers: dict[str, list[dict[str, Any]]]
-    ) -> tuple[list[tuple[str, int]], list[str]]:
+    ) -> tuple[list[tuple[str, int, str]], list[str]]:
         async def needs(org: str, namespace: str) -> bool:
             return supported
 
@@ -1496,23 +1503,30 @@ async def test_the_neighbours_are_read_from_a_window_and_again_when_it_is_short(
         monkeypatch.setattr(facts_handlers, "get_client", lambda: ch)
         monkeypatch.setattr(facts_handlers, "_needs_support", needs)
         out = await facts_handlers.handle_facts_related(
-            FactsRelatedInput(org="o", namespace="n", entity="alice")
+            FactsRelatedInput(org="o", namespace="n", entity="alice", top_k=3)
         )
         sent = [sql for sql, _ in ch.query_all_calls]
-        return [(r.entity, r.co_occur) for r in out.related], sent
+        # Each statement sums a neighbour's two sides before its cut, so the cut is the
+        # neighbours asked for.
+        assert [params["lim"] for _, params in ch.query_all_calls] == [3] * len(sent)
+        return [(r.entity, r.co_occur, r.role) for r in out.related], sent
 
     def row(neighbor: str, co_occur: int, role: str = "object", **more: int) -> dict[str, Any]:
         return {"neighbor": neighbor, "role": role, "co_occur": co_occur, **more}
 
     kept = {windowed: [row("bob", 3, short=0)], whole: [row("cara", 2)]}
-    assert await related(True, kept) == ([("bob", 3)], [windowed])
+    assert await related(True, kept) == ([("bob", 3, "object")], [windowed])
     assert counted == []
-    # A short window returns its first neighbour, supported or not, to carry the mark.
-    short = {windowed: [row("bob", 0, short=1)], whole: [row("cara", 2)]}
-    assert await related(True, short) == ([("cara", 2)], [windowed, whole])
+    # A short window returns its first neighbour, supported or not, to carry the mark:
+    # with no relation that passes it has no `role`, and is never the answer.
+    short = {windowed: [row("bob", 0, "", short=1)], whole: [row("cara", 2, "subject")]}
+    assert await related(True, short) == ([("cara", 2, "subject")], [windowed, whole])
     assert counted == ["facts.related"]
-    assert await related(False, {plain: [row("dan", 1)]}) == ([("dan", 1)], [plain])
-    # `alice own bob` 3, `alice like ann` 2, `ann know alice` 1: the two rows of ann sum
-    # to bob's 3, and equal sums are in name order.
-    tied = [row("bob", 3, short=0), row("ann", 2, short=0), row("ann", 1, "subject", short=0)]
-    assert await related(True, {windowed: tied}) == ([("ann", 3), ("bob", 3)], [windowed])
+    assert await related(False, {plain: [row("dan", 1)]}) == ([("dan", 1, "object")], [plain])
+    # `alice own bob` 3, `alice like ann` 2, `ann know alice` 1: the statement answers
+    # ann once, on both sides, before bob. The rows are served as they arrive: reversed,
+    # they stay reversed.
+    tied = [row("ann", 3, "both", short=0), row("bob", 3, short=0)]
+    served = [("ann", 3, "both"), ("bob", 3, "object")]
+    assert await related(True, {windowed: tied}) == (served, [windowed])
+    assert await related(True, {windowed: tied[::-1]}) == (served[::-1], [windowed])

@@ -94,8 +94,13 @@ const MEMORY = [
 ];
 
 test("a session sends its mode's ops and no other: prompt, read, grep, edit, test run, stop, session end", async () => {
+  // The code run's rules offer would print from local state alone, and start
+  // no refresh: the memory plane is off, so neither happens.
+  const armed = { pending: { n: 3, target: "AGENTS.md", at: Date.now() } };
   const [both, unset, memory, code] = await Promise.all(
-    ["both", undefined, "memory", "code"].map((mode) => runSession({ mode })),
+    ["both", undefined, "memory", "code"].map((mode) =>
+      runSession({ mode, ...(mode === "code" ? { offerState: armed } : {}) }),
+    ),
   );
   assert.deepEqual(both.ops, [...CODE, ...POINTERS, ...LEDGER, ...MEMORY].sort());
   assert.deepEqual(unset.ops, both.ops, "the default is both");

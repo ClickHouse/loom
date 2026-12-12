@@ -24,7 +24,7 @@ from server.memory.api.models_proposals import (
     MemoryProposalsOutput,
     ProposalCitationCheck,
 )
-from server.memory.app import proposals, proposals_ops
+from server.memory.app import capture_review, proposals, proposals_ops
 from server.memory.domain.proposal_advice import REASON_TITLES
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.store import proposals as store
@@ -237,6 +237,8 @@ def _answer(
         "graded_set_aside": 0,
         "used_count": used[0],
         "harm_count": used[1],
+        # No row of the fixture was written again with the same text.
+        "seen_count": 1,
         "ready": ready,
         "conflict_with": [],
         "advice": advice,
@@ -342,17 +344,22 @@ _HISTORY = "FROM loom.memory_versions"
 
 @pytest.fixture
 def listing(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """Runs the handler on `ch` under `scope` and the fixture's policy, at `_NOW`. `graded`
-    answers the graded counts in place of their statement; the usage counters read empty
-    unless `usage` leaves them to their statement."""
+    """Runs the handler on `ch` under `scope` and the fixture's policy, at `_NOW`, in a
+    namespace that is the caller's own, so every capture is listed. `graded` answers the
+    graded counts in place of their statement; the usage counters read empty unless
+    `usage` leaves them to their statement."""
 
     async def _policy(*_a: Any, **_k: Any) -> ProposalPolicy:
         return _POLICY
+
+    async def _own(*_a: Any) -> None:
+        return None
 
     async def _no_usage(*_a: Any, **_k: Any) -> dict[str, Any]:
         return {}
 
     monkeypatch.setattr(proposals, "policy_for", _policy)
+    monkeypatch.setattr(capture_review, "visible_to", _own)
     monkeypatch.setattr(proposals_ops, "_now", lambda: _NOW)
 
     async def read(

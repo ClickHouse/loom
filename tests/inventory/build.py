@@ -72,6 +72,7 @@ TIERS: tuple[str, ...] = (
 
 _LANG_WORKFLOWS: tuple[str, ...] = (
     "cmake",
+    "csharp",
     "fbs",
     "go",
     "graphql",
@@ -114,6 +115,7 @@ _WORKFLOW_PREFIXES: tuple[tuple[str, str], ...] = (
     ("tests/fixtures/code_lanes/expected.json", "code-lane-corpus"),
     *((f"tests/fixtures/code_lanes/{lang}/", f"fixtures-{lang}") for lang in _LANG_WORKFLOWS),
     ("tests/fixtures/code_diagram/", "fixtures"),
+    ("tests/fixtures/curator/", "fixtures"),
     ("tests/integration/", "integration"),
     ("tests/snapshots/", "snapshots"),
     ("tests/unit/fixtures/", "unit-fixtures"),

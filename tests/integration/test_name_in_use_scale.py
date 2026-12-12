@@ -27,10 +27,10 @@ FRESH = "fresh"
 GRANULE = 8192  # index_granularity of the three tables and of their projections
 # Ranges each lookup reads per part: sso_links and sql_access read one (org, namespace)
 # range of their projection and an empty key set of the table; erasure_requests reads
-# the (org, 'namespace', name) and (org, 'namespace_list') ranges of its projection and
-# an empty key set. An empty range reads at most one granule of other rows, a range
-# holding rows at most two.
-RANGES = {"sso_links": 2, "sql_access": 2, "erasure_requests": 4}
+# the (org, 'namespace', name), (org, 'namespace_list') and (org, 'session') ranges of its
+# projection and an empty key set. An empty range reads at most one granule of other rows,
+# a range holding rows (the org's session range holds its session rows) at most two.
+RANGES = {"sso_links": 2, "sql_access": 2, "erasure_requests": 6}
 PROJECTIONS = {
     "sso_links": "by_namespace",
     "sql_access": "by_namespace",
@@ -38,7 +38,7 @@ PROJECTIONS = {
 }
 
 # The test org's rows name other namespaces, so the fresh name's ranges hold none of
-# them but its namespace_list range, which lists only other names.
+# them but its namespace_list and session ranges, which name only other namespaces.
 _ORG_ROWS = [
     "INSERT INTO {db}.sso_links (email, org, namespace, linked, version)"
     " SELECT concat('p', toString(number), '@acme.test'), {org:String},"
@@ -50,6 +50,10 @@ _ORG_ROWS = [
     " SELECT generateUUIDv4(), {org:String}, if(number % 2 = 0, 'namespace', 'namespace_list'),"
     " if(number % 2 = 0, concat('n', toString(number)), concat('[\"n', toString(number), '\"]')),"
     " 'queued', 1 FROM numbers(100)",
+    "INSERT INTO {db}.erasure_requests (id, org, scope_type, scope_value, status, version)"
+    " SELECT generateUUIDv4(), {org:String}, 'session', concat('{\"namespace\": \"n',"
+    " toString(number), '\", \"session_id\": \"s', toString(number), '\"}'), 'queued', 1"
+    " FROM numbers(100)",
 ]
 _OTHER_ORGS = [
     "INSERT INTO {db}.sso_links (email, org, namespace, linked, version)"
@@ -65,6 +69,10 @@ _OTHER_ORGS = [
     " if(number % 2 = 0, 'namespace', 'namespace_list'),"
     " if(number % 2 = 0, {ns:String}, concat('[\"', {ns:String}, '\"]')), 'queued', 1"
     " FROM numbers(50000)",
+    "INSERT INTO {db}.erasure_requests (id, org, scope_type, scope_value, status, version)"
+    " SELECT generateUUIDv4(), concat('o', toString(number % 2000)), 'session',"
+    ' concat(\'{"namespace": "\', {ns:String}, \'", "session_id": "s\','
+    " toString(number), '\"}'), 'queued', 1 FROM numbers(50000)",
 ]
 
 
@@ -138,7 +146,7 @@ async def test_a_lookup_reads_no_more_of_other_tenants_rows_than_its_boundary_gr
     ch: Any, db: str
 ) -> None:
     # Fails when a branch reads the whole table: on a table sorted by email, user or id,
-    # every one of the other orgs' 450,000 rows.
+    # every one of the other orgs' 500,000 rows.
     await _fill(ch, db, _ORG_ROWS)
     before, _ = await _read_rows(ch, db)
     await _fill(ch, db, _OTHER_ORGS)
