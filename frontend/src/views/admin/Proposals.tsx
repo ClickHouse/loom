@@ -233,7 +233,7 @@ export function ProposalsPanel() {
   // The opinion reads asked so far, and per row the number of the read whose answer it
   // shows: the read after Load more and a read of every row listed can name the same row
   // while both are out.
-  const opinionReads = useRef(0);
+  const readsAsked = useRef(0);
   const shownRead = useRef(new Map<string, number>());
   // Reads the opinions on `page`'s rows. The read that `leads` is the one whose request the
   // line shows: no other sets it, so the poll does not stop on a read that named other
@@ -249,7 +249,7 @@ export function ProposalsPanel() {
   ): Promise<"open" | "ended" | null> => {
     const ids = page.map((p) => p.memory_id).slice(0, OPINION_IDS_MAX);
     if (!readsOpinions || ids.length === 0) return Promise.resolve(null);
-    const asked = ++opinionReads.current;
+    const asked = ++readsAsked.current;
     // The page's rows take what this read answers; the rows of other pages keep theirs,
     // and so does a row that shows the answer of a read asked after this one.
     const land = (read: Map<string, OpinionOnProposal>) => {
