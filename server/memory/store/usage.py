@@ -22,8 +22,8 @@ from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client
 from server.core.shielded import to_its_end
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
+from server.memory.domain.key_range import key_range_where
 from server.memory.store import pg_memory
-from server.memory.store.key_slices import key_range_where
 
 log = logging.getLogger(__name__)
 

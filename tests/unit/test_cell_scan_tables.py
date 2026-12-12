@@ -142,6 +142,7 @@ _DATA_TABLES = frozenset(
         "loom.memory_schema_fields",
         "loom.memory_schemas",
         "loom.memory_served_daily",
+        "loom.memory_spelling_freq",
         "loom.memory_term_freq",
         "loom.memory_usage_events",
         "loom.memory_usage_totals",

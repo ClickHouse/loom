@@ -259,9 +259,9 @@ def _add_integrity_and_stats_parsers(sub: Any) -> None:
 
     p_lex = sub.add_parser(
         "lexical-stats-rebuild",
-        help="Recompute BM25 document frequency for a namespace from its live rows "
-        "(the term-frequency views only see inserts; supersession and tombstones "
-        "leave stale vocabulary behind), or fill the session statistics of every "
+        help="Recompute BM25 document frequency and the spelling counts for a namespace "
+        "from its live rows (the views that fold them only see inserts; supersession and "
+        "tombstones leave stale vocabulary behind), or fill the session statistics of every "
         "namespace with --backfill.",
     )
     p_lex.add_argument("--org", help="Org that owns the namespace")
@@ -270,7 +270,10 @@ def _add_integrity_and_stats_parsers(sub: Any) -> None:
         "--no-knowledge", dest="knowledge", action="store_false", help="Skip knowledge chunks"
     )
     p_lex.add_argument(
-        "--no-memory", dest="memory", action="store_false", help="Skip memory excerpts"
+        "--no-memory",
+        dest="memory",
+        action="store_false",
+        help="Skip memory excerpts (their BM25 statistics and spelling counts)",
     )
     p_lex.add_argument(
         "--no-sessions",

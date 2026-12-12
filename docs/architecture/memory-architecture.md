@@ -2350,6 +2350,31 @@ treat those summaries as the user's rows, and the census counts them the same wa
 - `memory.retire` retires a summary written since, its shared copies and the answers that
   quoted it; in a purge it also runs the chunk, vector, graph-link and history steps again
   before it deletes the rows that name the summary.
+- Once those search rows are retired, and in a purge before the user's rows that name the
+  namespaces are deleted, `memory.retire` rebuilds the spelling counts. The spelling
+  roll-up (`loom.memory_spelling_freq`) keeps no user, so it folds each namespace that held
+  a row of the user again from its live rows: no spelling only the user wrote stays
+  counted. Every run of the step rebuilds, so a rerun after a failed rebuild does too. It
+  first runs `memory_spelling_freq_refresh` until a pass has folded past the newest search
+  row of those namespaces. A pass folds a version once it is 10 s old and reads no
+  `FINAL`. The erasure's tombstone stamps every version of a live key, but a key deleted
+  just before the erasure keeps its older live version unstamped: its newest version is
+  already tombstoned, so the tombstone finds nothing live to stamp, and a pass that has not
+  reached the older version would fold it. So could a pass that was running when the
+  tombstone landed. `term_aggregates.delete` waits the same way. The rebuild deletes and
+  folds under each namespace's claim, which every rebuild holds (the
+  `loom lexical-stats-rebuild` command too), so no other rebuild's fold that read the
+  user's rows lands after the delete; `term_aggregates.delete` waits until no rebuild holds
+  the claim of its namespaces. A rebuild folds a namespace one range of its sort key a
+  statement, cut at keys sampled from the namespace so that each range holds about 200,000
+  rows, each statement reading only its range's granules under a 60 s deadline. ClickHouse
+  runs a statement cut off on its client on to that deadline, so a rebuild that fails, is
+  cancelled or loses its lease leaves its claims to expire instead of releasing them, and a
+  claim's TTL outlasts the deadline. A step that finds a claim held past its wait fails as
+  one that finds a credit-retraction claim held does (`step_claims.StepClaimBusy`, judged by
+  its holder). The census counts the roll-up rows of a namespace that still holds a live
+  search row of the user, so a write that lands during the saga runs
+  `memory_embeddings.tombstone` and `memory.retire` again.
 
 A `src:` tag names a key, not its writer: where two users of a namespace hold the same
 key, erasing one also takes a summary built from the other's row, with its history,

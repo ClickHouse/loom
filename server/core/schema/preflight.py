@@ -32,11 +32,12 @@ TELEMETRY_GRANTS = "CREATE DATABASE, CREATE TABLE, CREATE VIEW, INSERT, SELECT"
 # reads the line below as it is written (tests/unit/test_ci_clickhouse_pin.py).
 # Features of newer servers (the Quantized codec, aiEmbed) are probed where used.
 MIN_VERSION = (26, 4)
-# The grants on loom.* each kind of process needs. A server, whether it
-# migrates or not, sets retention TTLs (ALTER TABLE), compacts (OPTIMIZE),
-# rebuilds provider tables (CREATE, TRUNCATE, DROP) and waits on the spend
-# rollup's refresh for a user erasure (SYSTEM REFRESH VIEW) besides the
-# migrations.
+# The grants on loom.* each kind of process needs. Besides the migrations, a
+# server, whether it migrates or not, sets retention TTLs (ALTER TABLE),
+# compacts (OPTIMIZE), rebuilds provider tables (CREATE, TRUNCATE, DROP) and
+# refreshes or waits on views (SYSTEM REFRESH VIEW): the code views after a
+# purge, the spend rollup in a user erasure and the spelling roll-up in every
+# erasure.
 # ALTER TABLE and ALTER VIEW, not ALTER: from 26.9 the ALTER group holds ALTER
 # HANDLER, which is global only, so `CHECK GRANT ALTER ON loom.*` fails even
 # after GRANT ALL ON loom.*.

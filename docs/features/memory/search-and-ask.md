@@ -385,21 +385,33 @@ sentence-initial capital is not evidence of how the corpus spells a word, so tit
 counts as plain and `what` never becomes `What`. Lexical matching is case-insensitive
 already and is unchanged.
 
+A caller that may read the whole namespace takes the counts from a roll-up of the
+namespace's served rows (`loom.memory_spelling_freq`), refreshed once a minute, in one read
+by key: a new row counts from the next refresh, the counts are within a few percent, and the
+body's filters do not change them. The roll-up holds the rows an unfiltered search reads:
+served statuses only and no `reflection` rows (`episodic` and `profile` rows have no search
+row at all). A search that names `memory_type="reflection"` or widens the statuses
+(`include_proposed`, `include_superseded`, `include_duplicates`) takes the same counts, so a
+spelling only those rows write does not respell its query. A narrowed caller (`own_user`,
+`own_session`, or a token bound below the namespace) counts its own rows instead, so no
+spelling only other users write reaches its query.
+
 The lookup runs beside the embed of the query as typed, and its answer is cached for a
 minute. A rewrite shows in `retrieval_work.query_spellings` (`memory.search_trace`:
 `query_spellings`). The first time, it costs a second embed, of the respelled text; while
-cached, only the respelled text is embedded, and the text as typed only if that embed
-fails. After a timeout the try as typed gets 0.25 s, time for an embedding-cache hit, so a
-hung provider still answers `EMBED_TIMEOUT` within one embed bound plus 0.25 s. A search
-fails only when every embed it tried failed, so a provider that refuses fails it once the
-lookup has answered (at most 0.4 s). The query embeds as typed, with
+cached, only the respelled text is embedded, and the text as typed only if that embed fails.
+After a timeout the try as typed gets 0.25 s, time for an embedding-cache hit, so a hung
+provider still answers `EMBED_TIMEOUT` within one embed bound plus 0.25 s. A search fails
+only when every embed it tried failed, so a provider that refuses fails it once the lookup
+has answered (at most 0.4 s). The query embeds as typed, with
 `retrieval_work.query_spellings_skipped` set (`memory.search_trace`:
-`query_spellings_skipped`), when the lookup fails or runs past 0.4 s, when the namespace
-is backing off after three such failures in a row (a minute, doubling with each further
-failure up to an hour; a success ends the streak), or when the respelled embed fails.
-`retrieval_cost_estimate` is made before the lookup answers, so it counts one embed even
-when a rewrite adds a second. `loom.search_trace_log` keeps the query as typed, so a
-logged query can score differently from a fresh embed of the same text.
+`query_spellings_skipped`), when the lookup fails or runs past 0.4 s, when the namespace is
+backing off after three such failures of narrowed lookups in a row (a minute, doubling with
+each further failure up to an hour; a success ends the streak), or when the respelled embed
+fails. A whole-namespace lookup never backs off. `retrieval_cost_estimate` is made before
+the lookup answers, so it counts one embed even when a rewrite adds a second.
+`loom.search_trace_log` keeps the query as typed, so a logged query can score differently
+from a fresh embed of the same text.
 
 ### Similarity floor and abstain
 

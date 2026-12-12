@@ -381,8 +381,15 @@ async def test_a_user_purge_deletes_the_memory_rows_after_the_steps_that_read_th
     """In a purge, `memory.tombstone` and the summaries' tombstone still stamp
     loom.memory, so the cache steps between can read the keys; `memory.retire`
     deletes the summaries and then the user's rows."""
-    # and what a summary written since fed (test_erasure_step_order pins them)
+    # and what a summary written since fed, the copies' search rows and the spelling
+    # rebuild (test_erasure_step_order pins them)
     monkeypatch.setattr(graph_steps, "_SUMMARY_DERIVED_STEPS", ())
+
+    async def none(org: str, user_id: str, *, ch: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(graph_steps, "tombstone_shared_embeddings_by_user", none)
+    monkeypatch.setattr(graph_steps, "rebuild_spellings_by_user", none)
     pairs = ("namespace, memory_key FROM", [{"namespace": "ns", "memory_key": "k1"}])
     with erasure_mutations.purge_scope(True):
         ch = StubCH()
@@ -409,18 +416,20 @@ async def test_a_user_purge_deletes_the_memory_rows_after_the_steps_that_read_th
         ch.reads.append(("toString(memory_id) AS id FROM (SELECT", [_summary_row(topic)]))
         keys, one = {"keys": ["t"]}, {"n": 1}
         ch.query_one_returns.extend(
-            [one, one, one, one, keys, one, keys, one, keys, one, one, {"n": 2}]
+            [one, one, one, one, one, keys, one, keys, one, keys, one, one, {"n": 2}]
         )
         # each row counts once: the summary's at its tombstone, the user's at their
         # delete here (memory.tombstone counts none in a purge, the late stamp neither)
-        assert await graph_steps.retire_memory_by_user("o", "alice", ch=ch) == 8
+        assert await graph_steps.retire_memory_by_user("o", "alice", ch=ch) == 9
         calls = [(" ".join(sql.split()), params) for sql, params in ch.execute_calls]
-        stamp, embeddings, summaries, (links, link_params), cache, precedents, code, *rest = calls
+        stamp, embeddings, summaries, (links, link_params), refs, *calls = calls
+        cache, precedents, code, *rest = calls
         assert stamp[0].startswith("ALTER TABLE loom.memory UPDATE tombstoned_at")
         (memory, memory_params), (own, own_params) = rest
         assert embeddings[0].startswith("DELETE FROM loom.memory_embeddings")
         assert summaries[0].startswith("ALTER TABLE loom.memory UPDATE tombstoned_at")
         assert "loom.memory_code_links" in links and link_params["ids"] == [("ns", topic)]
+        assert "loom.memory_event_refs" in refs[0] and refs[1]["ids"] == [("ns", topic)]
         assert "loom.llm_response_cache" in cache[0] and cache[1]["keys"] == ["t"]
         assert "loom.memory_ask_precedents" in precedents[0]
         assert "DELETE FROM loom.code_answers" in code[0] and code[1]["keys"] == ["t"]

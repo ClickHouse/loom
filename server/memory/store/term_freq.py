@@ -1,15 +1,16 @@
 """Repository for the BM25 document-frequency aggregates, `loom.chunk_term_freq`
 (knowledge chunks), `loom.memory_term_freq` (memory excerpts) and
-`loom.session_term_freq` (recorded conversation turns and kept evidence).
+`loom.session_term_freq` (recorded conversation turns and kept evidence), and for the
+spelling roll-up `loom.memory_spelling_freq` (memory excerpts).
 
-The term-frequency views only see INSERTs. Supersession (knowledge) and
+The views that fold them only see INSERTs. Supersession (knowledge) and
 tombstoning (memory) are ALTER UPDATEs the views never observe, so document
-frequency accumulates the vocabulary of rows that are no longer live. A
-rebuild deletes one namespace's aggregate rows and re-inserts them from the
-live rows with the views' own SELECT (a knowledge chunk's terms are those of its
-context and its text). `loom.memory_embeddings` is a
-ReplacingMergeTree: without FINAL an older, untombstoned version of a
-tombstoned row still counts as live.
+frequency accumulates the vocabulary of rows that are no longer live, and a
+spelling stays counted for a row deleted or no longer served. A rebuild deletes
+one namespace's aggregate rows and re-inserts them from the live rows with the
+views' own SELECT (a knowledge chunk's terms are those of its context and its
+text). `loom.memory_embeddings` is a ReplacingMergeTree: without FINAL an older,
+untombstoned version of a tombstoned row still counts as live.
 
 `backfill_sessions` fills `loom.session_term_freq` for the turns written before its views,
 one (namespace, month) at a time, where the session_term_backfill migration is too large to
@@ -21,12 +22,14 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from server.core import bm25
+from server.core import bm25, leases
+from server.core.ch import statement_timeout
 from server.core.naming import is_reserved_name
 from server.core.schema.prechecks import BACKFILLED
 from server.knowledge.domain.live_chunks import live_chunk_sql
+from server.memory.domain import spelling_rollup_sql
 
-PLANES = ("knowledge", "memory", "sessions")
+PLANES = ("knowledge", "memory", "sessions", "spelling")
 
 # Per session corpus: its table, the time column its month is taken from, the key of a
 # distinct turn and the live turns counted. The views of schemas/migrations/*_session_lexical.sql
@@ -137,26 +140,19 @@ async def rebuild(
     ch: Any, *, org: str, namespace: str, planes: tuple[str, ...] = PLANES
 ) -> dict[str, int]:
     """Delete-then-reinsert the term-frequency aggregate of (org, namespace) for
-    each plane from its live rows. Returns the aggregate rows deleted per plane."""
+    each plane from its live rows, the spelling plane under the namespace's rebuild
+    claim (`spelling_rollup_sql.rebuild_claim`). Returns the aggregate rows deleted per
+    plane. LeaseBusy when another rebuild keeps the claim past the wait."""
     if is_reserved_name(namespace):
         return dict.fromkeys(planes, 0)  # private candidates contribute no corpus statistics
     deleted: dict[str, int] = {}
     params = {"org": org, "ns": namespace}
     for plane in planes:
+        if plane == "spelling":
+            deleted[plane] = await _rebuild_spellings(ch, org, namespace)
+            continue
         table, inserts = _REBUILD_SQL[plane]
-        row = await ch.query_one(
-            f"SELECT count() AS n FROM {table} "
-            "WHERE org = {org:String} AND namespace = {ns:String}",
-            params=params,
-        )
-        deleted[plane] = int((row or {}).get("n") or 0)
-        if deleted[plane]:
-            await ch.execute(
-                f"ALTER TABLE {table} DELETE "
-                "WHERE org = {org:String} AND namespace = {ns:String} "
-                "SETTINGS mutations_sync = 2",
-                params=params,
-            )
+        deleted[plane] = await _delete(ch, table, params)
         for sql in inserts:
             await ch.execute(sql, params=params)
     return deleted
@@ -195,3 +191,41 @@ async def backfill_sessions(ch: Any, *, progress: Callable[[str], None] = print)
         progress(f"{k}/{len(pairs)} namespaces")
     await ch.execute(_MARKER_SQL, params={"org": "", "ns": ""})
     return len(pairs)
+
+
+async def _rebuild_spellings(ch: Any, org: str, namespace: str) -> int:
+    """Delete-then-refold the namespace's spelling counts under its claim, which a user
+    erasure's rebuild also holds, one range of its keys a statement. The rows deleted."""
+    async with leases.cluster_leases(
+        [spelling_rollup_sql.rebuild_claim(org, namespace)],
+        ttl_s=spelling_rollup_sql.CLAIM_TTL_S,
+        wait_s=spelling_rollup_sql.CLAIM_WAIT_S,
+        ch=ch,
+    ):
+        deleted = await _delete(ch, spelling_rollup_sql.TABLE, {"org": org, "ns": namespace})
+        sample = await ch.query_all(
+            spelling_rollup_sql.SAMPLE_SQL,
+            params={"org": org, "ns": [namespace], "every": spelling_rollup_sql.SAMPLE_EVERY},
+        )
+        for sql, params in spelling_rollup_sql.fold_slices(org, [namespace], sample):
+            with statement_timeout(spelling_rollup_sql.FOLD_TIMEOUT_S):
+                await ch.execute(sql, params=params)
+    return deleted
+
+
+async def _delete(ch: Any, table: str, params: dict[str, str]) -> int:
+    """Delete the namespace's rows of `table`; the rows deleted."""
+    row = await ch.query_one(
+        f"SELECT count() AS n FROM {table} "
+        "WHERE org = {org:String} AND namespace = {ns:String}",
+        params=params,
+    )
+    n = int((row or {}).get("n") or 0)
+    if n:
+        await ch.execute(
+            f"ALTER TABLE {table} DELETE "
+            "WHERE org = {org:String} AND namespace = {ns:String} "
+            "SETTINGS mutations_sync = 2",
+            params=params,
+        )
+    return n

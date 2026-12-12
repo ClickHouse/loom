@@ -192,6 +192,14 @@ COMMUNITY_ROWS_IN = (
 # table with a user_id column.
 LIVE = "tombstoned_at IS NULL"
 UID = "user_id = {uid:String}"
+# The namespaces where a search row of the user is still live at its latest version:
+# their spelling roll-up (`loom.memory_spelling_freq`, no user axis) may still count
+# it. `memory.retire` rebuilds them after the user's search rows are tombstoned, so a
+# census that finds such a row re-opens it with `memory_embeddings.tombstone`.
+USER_LIVE_SEARCH_NAMESPACES = (
+    "namespace IN (SELECT namespace FROM loom.memory_embeddings FINAL "
+    f"WHERE org = {{org:String}} AND {UID} AND {LIVE})"
+)
 # A shared row promoted from one of the user's memories: an entry of
 # `promoted_from` (`org/namespace/agent/user_id/session_id/memory_key`) whose
 # fourth segment is the user.

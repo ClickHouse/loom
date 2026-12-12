@@ -1,28 +1,33 @@
 """Erasure steps for memory itself and the tables written beside it: the
 memory, embedding, working-memory and shared rows, chunks, versions, derived
-facts, reinforcement, procedure runs, session outcomes, term aggregates, raw
-evidence, the events scrub and the code index of a code namespace."""
+facts, reinforcement, procedure runs, session outcomes, term aggregates and
+spelling counts, raw evidence, the events scrub and the code index of a code
+namespace."""
 
 from __future__ import annotations
 
+import asyncio
 import json
+import time
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
 
 from clickhouse_connect.driver.exceptions import DatabaseError
 
-from server.core import object_store
+from server.core import leases, object_store
 from server.core.background import gather_or_cancel
-from server.core.ch import sequential_reads
+from server.core.ch import sequential_reads, statement_timeout
 from server.core.ch_errors import error_code
 from server.core.ch_params import chunks, chunks_multi, fits, rendered_width
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema.preflight import ACCESS_DENIED, lacks
 from server.erasure.domain.scopes import ERASED
+from server.erasure.domain.step_claims import StepClaimBusy, step_holder
 from server.erasure.store.mutations import (
     count_then_mutate,
+    current_saga,
     delete_scoped,
     namespaces_of,
     ns_list_predicate,
@@ -52,6 +57,7 @@ from server.erasure.store.scope_reads import (
 )
 from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.domain.owed_originals import NEEDS_ORIGINAL, OPEN_JOB, OWED_SHAS
+from server.memory.domain import spelling_rollup_sql
 from server.memory.domain.code_link_keys import IDENTITY, LINK_KEY, REF_KEY
 from server.settings import settings
 
@@ -206,11 +212,14 @@ class RefreshGrantMissing(Exception):
     """The ClickHouse user lost SYSTEM REFRESH VIEW after boot."""
 
 
-async def _delete_user_spend(org: str, user_id: str, ch: _CHClient) -> int:
-    """Delete the user's spend rollup rows once every refresh that read the user's events
-    before the scrub has finished (docs/architecture/cost-budgets.md, "Erasure")."""
+async def _wait_refresh(ch: _CHClient, view: str, *, start: bool = False) -> None:
+    """Wait until `view`'s running refresh, if any, has finished: a pass that read rows
+    before the step's scope left them has committed by then. With `start`, start a
+    pass first and wait for it."""
     try:
-        await ch.execute("SYSTEM WAIT VIEW loom.agent_spend_hourly_refresh")
+        if start:
+            await ch.execute(f"SYSTEM REFRESH VIEW {view}")
+        await ch.execute(f"SYSTEM WAIT VIEW {view}")
     except DatabaseError as e:
         if error_code(e) == ACCESS_DENIED:
             # Boot checks the grant, so it was revoked since. The message names the
@@ -219,6 +228,12 @@ async def _delete_user_spend(org: str, user_id: str, ch: _CHClient) -> int:
             raise RefreshGrantMissing(reason) from e
         if error_code(e) != _REFRESH_FAILED:
             raise
+
+
+async def _delete_user_spend(org: str, user_id: str, ch: _CHClient) -> int:
+    """Delete the user's spend rollup rows once every refresh that read the user's events
+    before the scrub has finished (docs/architecture/cost-budgets.md, "Erasure")."""
+    await _wait_refresh(ch, "loom.agent_spend_hourly_refresh")
     # The refresh may have committed on another replica: count with sequential
     # consistency, or a stale count of 0 skips the delete.
     with sequential_reads():
@@ -650,17 +665,92 @@ async def delete_session_outcomes_by_user(
 
 
 # Derived-text aggregates: every distinct term of every memory excerpt and
-# knowledge chunk in a namespace, plus per-row lengths. The words ARE the
-# content, so they sit inside the erasure boundary. session_term_freq holds
-# only term hashes and counts of session turns, and leaves with its namespace
-# too. Plain AggregatingMergeTree / ReplacingMergeTree with no soft-delete
-# column → ALTER DELETE. No user_id on any of them: namespace scope only.
+# knowledge chunk in a namespace, plus per-row lengths, and the spelling counts of
+# memory excerpts. The words ARE the content, so they sit inside the erasure
+# boundary. session_term_freq holds only term hashes and counts of session turns,
+# and leaves with its namespace too. Plain AggregatingMergeTree /
+# ReplacingMergeTree with no soft-delete column → ALTER DELETE. No user_id on any
+# of them: a namespace erasure deletes them, and a user erasure rebuilds the
+# spelling counts (`rebuild_spellings_by_user`), which a search trace shows.
 TERM_AGGREGATE_TABLES: tuple[str, ...] = (
     "loom.memory_term_freq",
     "loom.memory_doc_stats",
     "loom.chunk_term_freq",
     "loom.session_term_freq",
+    spelling_rollup_sql.TABLE,
 )
+
+
+# The newest version of the search rows of some namespaces.
+_NEWEST_SEARCH_VERSION = (
+    "SELECT max(version) AS v FROM loom.memory_embeddings WHERE org = {org:String} AND " + NS_IN
+)
+# How long a step waits for the spelling refresh to fold past the erased rows, starting
+# a pass each second: two of the view's one-minute periods (migration 203), so a
+# scheduled pass also runs within it.
+_SPELLING_FOLD_WAIT_S = 120.0  # not a setting: follows the view's schedule
+
+
+class SpellingFoldBehind(Exception):
+    """The spelling refresh did not fold past the erased rows within the wait."""
+
+
+class SpellingClaimBusy(StepClaimBusy):
+    """A namespace's spelling rebuild claim stayed taken past the step's wait."""
+
+    def __init__(self, namespace: str, *, holder: str | None, saga: str) -> None:
+        super().__init__(
+            f"namespace {namespace}: another rebuild of its spelling counts holds its claim; "
+            "recovery retries",
+            holder=holder,
+            saga=saga,
+        )
+
+
+async def _fold_spellings_past(ch: _CHClient, org: str, namespaces: list[str]) -> None:
+    """Return once the spelling refresh has folded every search row the namespaces
+    hold. A pass reads rows by version, without FINAL, once they are 10 s old. The
+    erasure's tombstone stamps every version of a live key, but a key deleted just
+    before it keeps its older live version unstamped: its newest version is already
+    tombstoned, so the step finds nothing live to stamp. A pass that has not reached
+    that version yet would fold it, and so could one that was running when the
+    tombstone landed. Past the newest version, no pass reads those rows again."""
+    params = {"org": org, "ns": namespaces}
+    # The rows may have been written, and the pass committed, on another replica.
+    with sequential_reads():
+        row = await ch.query_one(_NEWEST_SEARCH_VERSION, params=params)
+    newest = int((row or {}).get("v") or 0)
+    deadline = time.monotonic() + _SPELLING_FOLD_WAIT_S
+    while True:
+        await _wait_refresh(ch, spelling_rollup_sql.VIEW, start=True)
+        with sequential_reads():
+            row = await ch.query_one(spelling_rollup_sql.FOLDED_UP_TO_SQL)
+        if int((row or {}).get("v") or 0) >= newest:
+            return
+        if time.monotonic() > deadline:
+            raise SpellingFoldBehind(f"no spelling refresh folded past {newest}")
+        await asyncio.sleep(1.0)
+
+
+async def _wait_out_rebuilds(ch: _CHClient, org: str, namespaces: list[str]) -> None:
+    """Return once no rebuild holds the spelling claim of any of the namespaces
+    (`spelling_rollup_sql.rebuild_claim`): one that read their rows before the erasure
+    tombstoned them has landed its fold, and one that starts after finds none of them
+    live. SpellingClaimBusy when one still holds it after the wait."""
+    claims = {spelling_rollup_sql.rebuild_claim(org, ns): ns for ns in namespaces}
+    deadline = time.monotonic() + spelling_rollup_sql.CLAIM_WAIT_S
+    while True:
+        row = await ch.query_one(leases.LOCK_ANY_HELD, params={"names": list(claims)})
+        if row is None or row["stale"]:
+            return
+        if time.monotonic() > deadline:
+            # the holder, which the saga judges the failure by; one let go meanwhile is
+            # read again
+            held = await ch.query_one(leases.LOCK_HOLDER, params={"name": row["name"]})
+            if held is not None and not held["stale"]:
+                namespace, saga = claims[str(row["name"])], current_saga()[0]
+                raise SpellingClaimBusy(namespace, holder=str(held["holder"]), saga=saga)
+        await asyncio.sleep(1.0)
 
 
 async def delete_term_aggregates_by_namespace(
@@ -670,7 +760,13 @@ async def delete_term_aggregates_by_namespace(
     ch: _CHClient | None = None,
 ) -> int:
     """Hard-delete a namespace's rows from every term-frequency / doc-stats
-    aggregate. Returns the total rows deleted across the tables."""
+    aggregate and the spelling counts, once the spelling refresh has folded past
+    the namespace's search rows and no rebuild of the spelling counts that may have
+    read them is still running. Returns the total rows deleted across the tables."""
+    ch = ch or _default_client()
+    namespaces = [namespace] if isinstance(namespace, str) else list(namespace)
+    await _fold_spellings_past(ch, org, namespaces)
+    await _wait_out_rebuilds(ch, org, namespaces)
     total = 0
     for table in TERM_AGGREGATE_TABLES:
         total += await count_then_mutate(
@@ -683,6 +779,67 @@ async def delete_term_aggregates_by_namespace(
             ch=ch,
         )
     return total
+
+
+# Every namespace that holds a row of the user, deleted ones included: a summary or a
+# shared copy built from the user's memories is a search row of another identity in
+# the namespace of those memories.
+_USER_NAMESPACES = (
+    f"SELECT DISTINCT namespace FROM loom.memory WHERE {ORG_UID} "
+    f"UNION DISTINCT SELECT DISTINCT namespace FROM loom.memory_embeddings WHERE {ORG_UID}"
+)
+
+
+async def rebuild_spellings_by_user(
+    org: str,
+    user_id: str,
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """Rebuild the spelling counts of every namespace that holds a row of the user from
+    its live rows, so no spelling only the user wrote stays counted. Runs after the
+    steps that tombstone the user's search rows and those built from them, once the
+    refresh has folded past those rows: no later pass folds them again. The delete and
+    the fold, one range of a namespace's keys a statement, run under each namespace's
+    claim, which every rebuild holds, so no other rebuild's fold that read the user's
+    rows lands after the delete. Returns the roll-up rows deleted; SpellingClaimBusy
+    when a claim stays taken past the wait."""
+    ch = ch or _default_client()
+    rows = await ch.query_all(_USER_NAMESPACES, params={"org": org, "uid": user_id})
+    namespaces = sorted(str(r["namespace"]) for r in rows)
+    if not namespaces:
+        return 0
+    await _fold_spellings_past(ch, org, namespaces)
+    params = {"org": org, "ns": namespaces}
+    saga, _ = current_saga()
+    claims = {spelling_rollup_sql.rebuild_claim(org, ns): ns for ns in namespaces}
+    try:
+        async with leases.cluster_leases(
+            list(claims),
+            ttl_s=spelling_rollup_sql.CLAIM_TTL_S,
+            wait_s=spelling_rollup_sql.CLAIM_WAIT_S,
+            holder=step_holder(saga, leases.default_holder()),
+            ch=ch,
+        ):
+            deleted = await count_then_mutate(
+                spelling_rollup_sql.TABLE,
+                count_where=ORG_NS,
+                mutation="DELETE",
+                mutation_where=ORG_NS,
+                params=params,
+                final=False,
+                ch=ch,
+            )
+            sample = await ch.query_all(
+                spelling_rollup_sql.SAMPLE_SQL,
+                params={**params, "every": spelling_rollup_sql.SAMPLE_EVERY},
+            )
+            for sql, fold in spelling_rollup_sql.fold_slices(org, namespaces, sample):
+                with statement_timeout(spelling_rollup_sql.FOLD_TIMEOUT_S):
+                    await ch.execute(sql, params=fold)
+    except leases.LeaseBusy as e:
+        raise SpellingClaimBusy(claims[e.name], holder=e.holder, saga=saga) from e
+    return deleted
 
 
 # Raw transcripts outlive their memories unless erased explicitly: every
