@@ -680,6 +680,12 @@ What the receipt does not cover:
 - for a user scope, document originals in the bucket, which the census counts for a
   namespace scope only.
 
+A ClickHouse-only deployment or a Loom Lite directory restored from a backup older than
+the erasure holds the scope again. `loom restore-carry apply` runs the erasure again in
+the restored copy under its own id, and `erasure.status` of that id then answers the
+rerun's receipt, a census of the restored copy
+([backup and recovery](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)).
+
 Consent checks fence delayed memory publishers and refuse removed values in later
 snapshot restoration. See [memory consent](../../architecture/memory-consent.md) for
 the matching rules and the rollout required to enforce them.

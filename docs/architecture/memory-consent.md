@@ -130,7 +130,11 @@ source hash stays held when its complete source cannot be proved; `--delete-old`
 that organization's old vectors. Run `memory.reindex` with `force=true` to rebuild such
 vectors from the complete authoritative values.
 
-Permanent refusal also applies to `memory.restore` and snapshot restoration. Automatic
+Permanent refusal also applies to `memory.restore` and snapshot restoration. A restore of
+a whole store from a backup older than the deletion brings back a copy without the
+refusal: on a ClickHouse-only deployment or a Loom Lite directory, `loom restore-carry`
+writes it into the copy again ([backup and
+recovery](../operations/backup-and-recovery.md#a-backup-from-before-a-delete)). Automatic
 retirement can still be undone when the content has not been refused. Keeping the
 historical row for inspection does not grant permission to publish it again.
 

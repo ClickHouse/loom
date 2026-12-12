@@ -43,6 +43,7 @@ from server.cli.reports import (
     _cmd_export_actions,
 )
 from server.cli.restore import _add_reconcile_parser, _add_restore_cleanup_parser
+from server.cli.restore_carry import _add_restore_carry_parser
 from server.cli.router import _add_router_parser
 from server.cli.serve import _add_serve_and_migrate_parsers
 from server.cli.shell import _add_shell_client_parsers
@@ -332,6 +333,7 @@ _SUBCOMMAND_BUILDERS: tuple[Any, ...] = (
     _add_namespace_hygiene_parsers,
     _add_reconcile_parser,
     _add_restore_cleanup_parser,
+    _add_restore_carry_parser,
     _add_authority_parser,
     _add_org_usage_parser,
     _add_router_parser,

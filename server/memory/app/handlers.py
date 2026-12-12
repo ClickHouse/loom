@@ -850,10 +850,22 @@ async def handle_memory_delete(input: MemoryDeleteInput) -> MemoryDeleteOutput:
         return MemoryDeleteOutput(tombstoned=False, found=False, version=next_version())
     _lock.assert_unlocked(existing, "delete", op="memory.delete")
     assert_own_row(existing, op="memory.delete")
+    return await tombstone_head(existing, refuse_value=True)
+
+
+async def tombstone_head(
+    existing: Any, *, refuse_value: bool, expire_reason: str = ""
+) -> MemoryDeleteOutput:
+    """Tombstone `existing`, a key's live head, above its version, then retire what was
+    derived from it and announce the tombstone. `refuse_value` also records the refusal of
+    its value (`memory.delete`); `loom restore-carry` writes the refusal it carries, and
+    a blacklist sweep's marker as `expire_reason` on a swept row's tombstone."""
     # The version is drawn here, right before the insert: the vector retire skips rows at
     # or above it, so the later it is drawn the fewer late vector writes it leaves live.
     version = version_over(existing)
-    await _write_tombstone_row(existing, version=version, refuse_value=True)
+    await _write_tombstone_row(
+        existing, version=version, refuse_value=refuse_value, expire_reason=expire_reason
+    )
     try:
         tombstoned, downgraded = await _retire_derived(
             existing, version=version, op="memory.delete"
@@ -1437,8 +1449,10 @@ async def _write_tombstone_row(
     trace: str = "",
     refuse_value: bool = False,
     exact: bool = False,
+    expire_reason: str = "",
 ) -> None:
-    """The loom.memory tombstone of `existing` at `version`, `trace` as its source_trace."""
+    """The loom.memory tombstone of `existing` at `version`, `trace` as its source_trace,
+    and `expire_reason` in place of the reason the row carries when one is given."""
     import server.memory.store as memory_repo
     from server.observability.otel import traced
 
@@ -1452,6 +1466,7 @@ async def _write_tombstone_row(
         tombstoned_at=now,
         source_trace=trace,
         expires_at=None,
+        **({"expire_reason": expire_reason} if expire_reason else {}),
     )
     with traced("ch.insert.memory.tombstone", table="loom.memory"):
         # Over the head it read: a lock taken since is never dropped by the tombstone.

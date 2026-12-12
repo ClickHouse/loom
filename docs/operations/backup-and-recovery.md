@@ -185,10 +185,12 @@ Stop every server and worker before restoring a deployment. Under the Postgres a
 documents, for either restored store; a cleanup failure leaves publication held. Its
 live override does not skip the connected-account offline check.
 
-For a ClickHouse-only deployment, record the removals to issue again while the current
-store still serves, before the stop above, as [step 1 of restoring Lite](#restoring-lite)
-does. Then restore the configured stores and run the following (Loom Lite runs it as
-`loom lite --restore-cleanup`, [below](#loom-lite)):
+For a ClickHouse-only deployment, after the stop and before the restore, record the
+removals the restore would lose, with the current store still in place:
+`loom restore-carry export --out <file>`, under the deployment's normal configuration
+([a backup from before a delete](#a-backup-from-before-a-delete)). Then restore the
+configured stores and run the following (Loom Lite runs it as `loom lite --restore-cleanup`,
+[below](#loom-lite)):
 
 ```bash
 loom restore-cleanup
@@ -218,13 +220,17 @@ remains required before serving mirrored content.
 `loom restore-cleanup` ends restored connections and crawl sources. A `memory.delete`
 or `memory.clear` made after the backup is not in the copy: the value is served again
 and its refusal is absent. A `blacklist.add`, an erasure or a `grants.revoke` made
-after the backup is absent from the copy too. After the cleanup, start the server with its
-workers off (`LOOM_BACKGROUND_WORKERS=off`), on an address no client is configured for,
-and issue each recorded removal again as [step 4 of restoring Lite](#restoring-lite)
-does: the same delete, an `erasure.request` with the same scope, a `blacklist.add` with
-the same pattern, a `grants.revoke`. With the workers off, none acts on a restored row
-before that removal is issued. Stop the process and start the deployment as usual once
-they are issued.
+after the backup is absent from the copy too. After the cleanup, with every server and
+worker still stopped, issue the recorded removals again in the copy, a dry run first:
+
+```bash
+loom restore-carry apply --file <file> --point <the time the backup started>
+loom restore-carry apply --file <file> --point <the time the backup started> --apply
+```
+
+No worker acts on a restored row before its removal is issued again. Start the deployment
+as usual once the apply exits 0, or exits 3 with nothing failed and each erasure it names
+is sent again ([below](#a-backup-from-before-a-delete)).
 
 Token revocations, signing keys and bots live in ClickHouse under either authority, so a
 restore of ClickHouse loses those written after the backup: a revoked token, a disabled or
@@ -514,7 +520,7 @@ completes.
 
 | Situation                                                  | Recoverable?                       | How                                                                                                                                                                                                |
 | ---------------------------------------------------------- | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A memory tombstoned by `memory.delete` or `memory.clear`   | no, while the refusal remains      | `memory.restore`, `namespace.restore` and a reimport of the value stay refused. A backup from before the delete restores the value ([below](#a-backup-from-before-a-delete))                       |
+| A memory tombstoned by `memory.delete` or `memory.clear`   | no, while the refusal remains      | `memory.restore`, `namespace.restore` and a reimport stay refused; after a full restore from before the delete, once it is issued again ([below](#a-backup-from-before-a-delete))                  |
 | A memory overwritten by a later version                    | yes                                | `memory.history` shows the versions; `namespace.rollback` reinstates one                                                                                                                           |
 | An erasure with `purge: true`, or a purged bench namespace | no, while the ledger row remains   | purge removes stored content; the refusal blocks `memory.restore` and `namespace.restore`. A backup from before it is [below](#a-backup-from-before-a-delete)                                      |
 | An erasure that tombstoned (no `purge`)                    | final while the ledger row remains | the saga's census verified the scope is gone from every read path; the refusal blocks `memory.restore` and `namespace.restore`. A backup from before it is [below](#a-backup-from-before-a-delete) |
@@ -543,17 +549,107 @@ ClickHouse again. A Postgres restore to before the delete holds neither that rev
 nor its refusal. `loom reconcile` runs again the erasures and redactions the other
 store records, and a point deletion is not among them: issue the delete again.
 
-On Loom Lite, issue the removal again in [step 4 of restoring Lite](#restoring-lite).
-
-On a ClickHouse-only server, issue deletes, refusals and erasures again by hand, the
-same way as that step
-([connected-account authority after a restore](#connected-account-authority-after-a-restore)).
-
 An erasure's ledger row and its refusal sit in the stores the erasure wrote. Under the
 Postgres authority `loom reconcile` runs again an erasure the other store records as
-completed after the point. On a ClickHouse-only server and on Lite, a backup from
-before the erasure brings the scope back until `erasure.request` is sent again with the
-same scope.
+completed after the point.
+
+On a ClickHouse-only server and on Loom Lite the store holds no other record, so the
+removals are recorded before the restore and issued again after it, with every server and
+worker stopped ([connected-account authority after a
+restore](#connected-account-authority-after-a-restore), [restoring Lite](#restoring-lite)):
+
+- `loom restore-carry export --out <file>` reads the current store and writes a new file,
+  readable by its owner only. It refuses while a worker reported a pass within two lease
+  terms, as the apply does, and while an erasure has not completed, an abandoned one
+  included: start the deployment until the recovery worker completes a queued or running
+  one, run a failed one with `loom erasure-re-verify --resume` until it completes, then
+  stop the deployment and export again. The file holds every refusal fingerprint, the
+  tombstone of each delete, clear and blacklist sweep, each redaction, the live blacklist
+  patterns, the completed erasures of the ledger's last 89 days and the grant
+  revocations, each with its time. An erasure requested before those 89 days is not in
+  it: restore a backup younger than that less the longest an erasure runs. It holds no
+  memory value, but it holds unsalted SHA-256 digests of the deleted and redacted values,
+  and of the value the head of a redacted version's key serves when the version's row or
+  the head has no hash, which give away a short or guessable value to anyone who hashes
+  the candidates, and in clear the keys, user ids, erasure scopes, blacklist patterns,
+  grant subjects, the actors and requesters of the removals and the reasons given for
+  redactions and patterns: keep it as you keep the blacklist, off the machine with the
+  backup.
+- `loom restore-carry apply --file <file> --point <time>` issues again in the restored
+  copy each entry the copy lacks, a dry run unless `--apply`. Every entry but an erasure
+  is checked against the copy whatever its time: a write lands a while after it draws its
+  time, and a step writes only what the copy does not hold. An erasure is run again when
+  it completed from twice the write limit (`LOOM_CH_TIMEOUT_WRITE_S`) before `--point`
+  on. `--point` is the time the backup started, in UTC when it carries no offset; an
+  earlier time runs again an erasure that completed in between, which deletes what its
+  user wrote after it, and a later one is refused when the copy holds no completed row of
+  an erasure it would skip. Take it from the backup's own record: the backup tool's, or
+  for a ClickHouse `BACKUP`, `system.backup_log` where that log is on (`system.backups`
+  lists only the operations since the server last started).
+  `SELECT formatDateTime(start_time, '%FT%TZ', 'UTC') FROM system.backup_log WHERE id = '<backup id>' AND status = 'BACKUP_CREATED'`
+  prints it in UTC: the column reads in the server's time zone, with no offset. The
+  apply and its dry run refuse a copy that holds a checkpoint of a carried erasure later
+  than the point, and name each: a store that is not a restored copy, or a point earlier
+  than the backup's start, shows one, and run again the erasure would delete what its
+  user wrote after it. With `--point` the backup's start time, a checkpoint at or before
+  the backup's end (`end_time` in `system.backup_log`) is one the backup copied after a
+  saga's later steps: pass `--checkpoints-after-point`, and each runs again from the
+  steps done before the point. A checkpoint after the backup's end says the store is not
+  that backup's copy, and a Lite copy of a stopped directory shows none. One an apply of
+  the file completed is not counted. The dry run does not run the erasures, so it lists
+  an entry a carried erasure removes as it would issue it; the apply runs the erasures
+  first and skips it. The apply refuses a file of another deployment, one cut off or
+  unread, a point later than the export, and a run while a worker reported a pass within
+  two lease terms (a minute by default). A point older than the erasures the file holds
+  is refused too; `--past-erasure-window` carries every other kind. The apply names each
+  erasure whose refusals the file holds from the point on and which it does not carry,
+  one requested before the file's window, by the line of the file that holds its user or
+  namespace: its deletes are not carried. It then exits 3 once nothing failed: start the
+  server with its workers off (`LOOM_BACKGROUND_WORKERS=off`) on an address no client is
+  configured for, send `erasure.request` for the user or namespace of each line named,
+  stop it, and start the deployment as usual. A copy taken before its deployment
+  recorded an id records none, or another once a start records one: check it is this
+  deployment's and pass `--other-deployment`.
+
+The apply runs an erasure again under its own id, tombstones a key the copy still serves
+at a version older than its delete or sweep, over a lock the copy holds (the delete came
+after its unlock, which the restore lost), scrubs again a version the copy holds
+unredacted, or holds scrubbed by a redaction that may not have reached its derived rows
+and no apply has ended since, in place when it is the copy's head (the write that
+replaced it was lost with the restore) unless the store's head still serves its text,
+which a redaction leaves. A redaction may have stopped when its call ended after the
+backup started, by the store's audit row of the version or of the version on its key
+whose call gave it the same mark, else by its time; or when a failed apply's call marked
+it. The apply also writes each refusal fingerprint the copy does not hold for the
+identity that recorded it, adds a pattern the copy does not hold under its own id and
+author, and revokes a grant the copy holds live. The erasure runs past the steps the
+copy's ledger shows done before the point, and leaves out the external backends and a
+pre-copy of `loom authority migrate`, which the restore did not bring back. An erasure
+the copy holds unfinished and the file does not carry is named: one requested before the
+file's erasures, which no command runs again. A carried delete in its scope fails until
+the ledger's TTL drops it, 90 days after its request, unless it was abandoned, which the
+refusal check leaves out: run the apply again then.
+
+A revocation that would leave a namespace no admin is refused when its other admin was
+granted after the backup: start the server with its workers off
+(`LOOM_BACKGROUND_WORKERS=off`) on an address no client is configured for, grant one
+again with `grants.create`, stop it, and run the apply again. The apply writes an audit
+row with `restore_carry: true` for what it issues: one `memory.delete` row for each key
+it tombstones, a clear's and a version delete's included, one `blacklist.sweep` row for
+each namespace a pattern's sweep reached, and the row of `memory.redact`,
+`blacklist.add`, `erasure.request` or `grants.revoke` for each of those. A version an
+earlier entry's redaction marked, a copy on its key or a profile version built from its
+memory, gets its own `memory.redact` row too. It prints one line per entry from twice
+the write limit before the point, and one for each earlier entry it issues or that fails,
+with a count of the rest; a pattern is named by its id, never its text. It exits 1 when
+one failed, after running the rest; run again, it issues only what the copy still lacks.
+The erasure's receipt, from `erasure.status` of the same id, is then a census of the
+restored copy.
+
+The file does not carry knowledge document deletes, `loom.shared` rows, blacklist
+removals, copy rules and webhooks removed since, token revocations, signing keys or bots,
+and nothing written after the backup: the restore loses those writes, and they are not
+carried.
 
 ## The Postgres journal and a ClickHouse restore
 
@@ -750,11 +846,17 @@ local embedding model in `~/.loom/models` does not: a start fetches it again.
    that check: it waits for a start in progress, and on a free directory it starts Lite,
    which writes to it.
 3. Copy the directory with its modes, and the settings with it, to storage off the
-   machine:
+   machine, naming the copy with the UTC time it was taken at:
 
    ```bash
-   cp -a ~/.loom/lite ~/loom-lite-backup-$(date +%F)
+   cp -a ~/.loom/lite ~/loom-lite-backup-$(date -u +%Y-%m-%dT%H-%M-%SZ)
    ```
+
+   That time is the copy's point for a restore (`loom restore-carry apply --point`,
+   [below](#restoring-lite)), with colons in its time: `T09-15-00Z` is `T09:15:00Z`. Lite
+   writes nothing from its stop to the end of the copy, so any instant in between is
+   exact. For a copy named by its date alone, the newest modification time of its files
+   is exact too: `cp -a` keeps them, and Lite wrote nothing after it.
 
    `lite.json`, `lite.lock`, the logs and `tmp/` may come along: a start ignores a
    `lite.json` that names no running server and empties `tmp/`. `var/code_repos` is a
@@ -771,37 +873,34 @@ A copy holds the state of its time. Restored, it brings back what was deleted, e
 refused or revoked after it was taken, and the connections and crawl sources an owner
 removed since. The restore ends both before any client reaches it:
 
-1. While the current directory still starts, record what to issue again. For each org it
-   holds (the sign-up org, `LOOM_SELF_SIGNUP_ORG`, `dev` by default, and any org an
-   import brought in), list its namespaces (`namespace.list`, every page) and read in
-   each the refusals (`blacklist.list`) and the grants (`grants.list`, every page); then
-   read the org's erasures (`erasure.list`) and its audit since the backup (`audit.list`
-   with `since`, every page). Read as the caller that sees the whole org: with sign-in
-   off, any caller; with it on, an org admin whose namespace claim is `*`. Another
-   member sees only its own namespaces, and a restricted namespace the admin holds no
-   grant for is not listed: its own admin reads it by name. The audit names the
-   memories and documents an op removed, but it keeps a refusal's pattern and an
-   erasure's scope value only as digests, and its rows are written best effort, so the
-   values come from the current state and from the writer's own record of what it
-   removed; the audit is a cross-check. When the current directory is lost, the writer's
-   record is all there is.
-2. Stop Lite and check that no process holds the directory, as for a backup. With sign-in
-   on, record the token revocations, the signing keys and the bots too:
+1. Stop Lite and check that no process holds the directory, as for a backup. Then record
+   on the directory what the restore would lose, with the settings file Lite reads (a
+   `LOOM_ENV_FILE` you set in place of `loom.env`), into a file outside the directory:
+   the deletes, sweeps, redactions, refusals, erasures, blacklist patterns and grant
+   revocations made since the backup
+   ([a backup from before a delete](#a-backup-from-before-a-delete)). With sign-in on,
+   record the token revocations, the signing keys and the bots too:
    `loom revoke-token --list --json` prints every unexpired revocation,
    `loom signing-key list` every key with its `retired_at` and `loom bot list` every bot,
-   active or disabled, run on the directory with the settings file Lite reads (a
-   `LOOM_ENV_FILE` you set in place of `loom.env`); none needs the root secret. The `loom`
-   command comes with Lite, and uvx runs it as
-   `uvx --python 3.13 --from clickhouse-loom-lite loom`:
+   active or disabled; none needs the root secret. The `loom` command comes with Lite,
+   and uvx runs it as `uvx --python 3.13 --from clickhouse-loom-lite loom`:
 
    ```bash
    export LOOM_STORAGE=chdb LOOM_CHDB_PATH=~/.loom/lite LOOM_ENV_FILE=~/.loom/lite/loom.env
+   loom restore-carry export --out ~/loom-lite-carry.jsonl
    loom revoke-token --list --json
    loom signing-key list
    loom bot list
    ```
 
-   Move the directory aside, copy the backup to its path with `cp -a`, and put its
+   Just after a stop the export refuses while a worker's last pass is within two lease
+   terms (a minute by default): run it again. The record holds no memory value, but it
+   holds digests of the deleted and redacted values and, in clear, keys, user ids,
+   erasure scopes, blacklist patterns, grant subjects, actors and reasons
+   ([above](#a-backup-from-before-a-delete)). When the current directory is lost, nothing
+   records what was removed since the backup.
+
+2. Move the directory aside, copy the backup to its path with `cp -a`, and put its
    settings back.
 
 3. With Lite still stopped, run the restore cleanup, then the same with `--apply`. The
@@ -825,7 +924,7 @@ removed since. The restore ends both before any client reaches it:
    Admin › Models, then upgrade. A Lite that turned mirrored sources on follows the [mirror restore
    procedure](../architecture/document-sources.md#rolling-upgrades) before serving.
 
-   Then, with sign-in on, issue again under the same settings each revocation step 2
+   Then, with sign-in on, issue again under the same settings each revocation step 1
    recorded whose `revoked_at` is later than the backup (the list also holds the rows
    the copy has), each by its `kind` ([revoke and
    rotate](../guides/tokens-and-grants.md#revoke-and-rotate)):
@@ -836,7 +935,7 @@ removed since. The restore ends both before any client reaches it:
    - `cutoff`: written by a bot disable or replace, an SSO adopt, or an admin revoke up to
      an instant, as its `reason` says. Never issue it with `loom revoke-token`, which writes
      the subject's own row and would replace it. The copy holds each bot as it was at the
-     backup: compare its `loom bot list` with the one step 2 recorded. For a `sa:<name>` row
+     backup: compare its `loom bot list` with the one step 1 recorded. For a `sa:<name>` row
      with reason `bot disabled`, run `loom bot disable --name <name>` when the copy holds
      that bot; a bot it does not hold needs no disable. With reason `bot replaced`, run
      again, from your own record, the exact `loom bot create` command that last saved the
@@ -864,35 +963,45 @@ removed since. The restore ends both before any client reaches it:
    after the backup is not in the copy: the tokens it signed stop verifying, and their
    holders get new ones.
 
-4. Start the copy with its workers off, on a port no client is configured for, and issue
-   again every delete, erasure, refusal and grant revocation recorded in step 1: the same
-   delete, an `erasure.request` with the same scope, a `blacklist.add` with the same
-   pattern, a `grants.revoke`. A platform admin, a handle in `LOOM_PLATFORM_ADMINS` or a
-   token from `loom mint-token --platform-admin` ([platform
-   admins](sso.md#platform-admins)), sends each other `cutoff` row of step 2 again with
-   `POST /v1/admin/revoke_subject`, its subject, `org` an org the subject signs in to, and
-   `issued_before` six seconds before the recorded one: the route adds six seconds for clock
-   skew, so this writes the recorded cutoff beside the subject's own row. For each `scim`
-   row it sends the same route with its subject, `org` an org the user signs in to, and
-   `issued_before` set to now, which ends every token the user holds on a cutoff that a
-   later SCIM reactivation does not lift. For each `org_admin` row it reads the org's
-   `version` with `org.get`, then calls `org.update` with that `version` and the same
-   `remove_org_admin`.
+4. With Lite still stopped, issue again on the directory the removals step 1 recorded, a
+   dry run first, under the same settings. `--point` is the UTC time in the backup's name
+   ([backing up Lite](#backing-up-lite), step 3). When the settings set no
+   `LOOM_JWT_SECRET`, pass
+   `LOOM_JWT_SECRET="$(cat ~/.loom/lite/loom.key)"`, as for a key retire:
+
+   ```bash
+   loom restore-carry apply --file ~/loom-lite-carry.jsonl --point <the time the backup started>
+   loom restore-carry apply --file ~/loom-lite-carry.jsonl --point <the time the backup started> --apply
+   ```
+
+   It refuses just after a stop while a worker's last pass is within two lease terms (a
+   minute by default): run it again. Run the release that wrote the backup or a newer one;
+   step 3 migrated the copy. With sign-in on, a platform admin then sends the rest of step
+   1's revocations again on the copy, started with its workers off on a port no client is
+   configured for:
 
    ```bash
    LOOM_BACKGROUND_WORKERS=off clickhouse-loom-lite --path ~/.loom/lite --port 7799
    ```
 
-   With the workers off, none acts on a restored row before its removal is issued again
-   (a scheduled copy rule would copy a memory deleted after the backup); an erasure runs
-   within its request. Keep stopped any application that starts Lite with
-   `loom.lite.start` on this directory: it returns the server `lite.json` names,
-   whatever its port. Run the release that wrote the backup or a newer one, which
-   migrates the copy; with no down-migrations, the directory keeps the newer schema. The
-   refusal and erasure rows of the [table above](#what-is-and-is-not-recoverable) hold
-   for a restored copy only once its removals are issued again.
+   A platform admin, a handle in `LOOM_PLATFORM_ADMINS` or a token from
+   `loom mint-token --platform-admin` ([platform admins](sso.md#platform-admins)), sends
+   each other `cutoff` row of step 1 again with `POST /v1/admin/revoke_subject`, its
+   subject, `org` an org the subject signs in to, and `issued_before` six seconds before
+   the recorded one: the route adds six seconds for clock skew, so this writes the
+   recorded cutoff beside the subject's own row. For each `scim` row it sends the same
+   route with its subject, `org` an org the user signs in to, and `issued_before` set to
+   now, which ends every token the user holds on a cutoff that a later SCIM reactivation
+   does not lift. For each `org_admin` row it reads the org's `version` with `org.get`,
+   then calls `org.update` with that `version` and the same `remove_org_admin`.
 
-5. Stop it as for a backup, and start Lite as usual.
+   With the workers off, none acts on the copy before these are sent again. Keep stopped any
+   application that starts Lite with `loom.lite.start` on this directory: it returns the
+   server `lite.json` names, whatever its port. The refusal and erasure rows of the
+   [table above](#what-is-and-is-not-recoverable) hold for a restored copy only once the
+   apply has run.
+
+5. Stop the copy if step 4 started it, as for a backup, and start Lite as usual.
 
 Loom never reaches a copy outside its directory: an erasure's
 [receipt](../features/memory/retention-and-erasure.md#the-receipt) does not cover

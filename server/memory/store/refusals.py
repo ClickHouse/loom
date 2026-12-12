@@ -585,10 +585,18 @@ async def record_clickhouse(
     scope_kind: str = "identity",
     scope_value: str | None = None,
 ) -> None:
-    policy = _recording_policy(rows, scope_kind=scope_kind, scope_value=scope_value)
-    if policy:
+    await insert_clickhouse(
+        ch, _recording_policy(rows, scope_kind=scope_kind, scope_value=scope_value)
+    )
+
+
+async def insert_clickhouse(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) -> None:
+    """Refusal rows as they are, each with every column, in one synchronous insert."""
+    if rows:
         await ch.insert(
-            "loom.memory_refusals", policy, settings={"async_insert": 0, "wait_for_async_insert": 1}
+            "loom.memory_refusals",
+            [dict(row) for row in rows],
+            settings={"async_insert": 0, "wait_for_async_insert": 1},
         )
 
 

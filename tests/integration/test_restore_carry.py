@@ -1,0 +1,388 @@
+"""A restore drill under the ClickHouse authority: removals made after a backup, carried
+across the restore by `loom restore-carry`.
+
+The drill writes, deletes one memory and takes the backup's point, writes once more, and
+copies one org's rows of every table the carried removals live in (the backup). After the
+copy it deletes, clears, redacts, refuses a pattern, erases a user and revokes a grant.
+One redacted memory's id is held by a namespace restored from its own too. The export
+records those removals; the copy is put back in place of the org's rows (the restore),
+which brings every removed value back; the apply issues the removals again. Both commands
+run in this process, the apply with its worker check off (the server under test is up,
+with its workers off).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import uuid
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from tests.integration._eventually import eventually
+from tests.integration._resources import unique_org
+
+pytestmark = pytest.mark.asyncio
+
+_SEQUENTIAL = {"select_sequential_consistency": 1}
+# The tables the backup copies: memory, the refusals and every other carried kind.
+_TABLES = (
+    "memory",
+    "memory_versions",
+    "memory_embeddings",
+    "memory_refusals",
+    "blacklist",
+    "namespace_grants",
+    "erasure_requests",
+)
+_DELETED = "the vault code is 4417"
+_PATTERN = "forbidden-phrase-carried"
+_HEAD_SECRET = "the gate code is 9921"
+
+
+@pytest.fixture
+async def store(control_plane_url: str) -> AsyncIterator[Any]:
+    """This process's ClickHouse client, on the server's store, under the ClickHouse
+    authority."""
+    from server.core import pg
+    from server.core.ch import get_client
+
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=10) as c:
+        if (await c.get("/v1/health")).json().get("storage_authority") != "clickhouse":
+            pytest.skip("the server under test is not of the ClickHouse authority")
+    assert not pg.enabled(), "the pytest process needs the ClickHouse authority too"
+    ch = get_client()
+    await ch.connect()
+    try:
+        yield ch
+    finally:
+        await ch.disconnect()
+
+
+class _Org:
+    def __init__(self, url: str, mint: Any) -> None:
+        self.org, self.ns = unique_org("carry"), f"rc-{uuid.uuid4().hex[:8]}"
+        self.url = url
+        self.headers = {
+            "Authorization": "Bearer "
+            + mint(org=self.org, namespaces=["*"], roles=["writer", "admin", "org_admin"])
+        }
+
+    async def post(self, op: str, body: dict[str, Any]) -> httpx.Response:
+        # An erasure's mutations run as long as ClickHouse takes.
+        async with httpx.AsyncClient(base_url=self.url, timeout=600) as c:
+            body = {"org": self.org, "namespace": self.ns, **body}
+            return await c.post(f"/v1/{op}", json=body, headers=self.headers)
+
+    async def call(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        r = await self.post(op, body)
+        assert r.status_code == 200, (op, r.text)
+        return r.json()
+
+    async def set(self, user: str, key: str, value: str, agent: str = "a") -> str:
+        body = {"agent": agent, "user_id": user, "memory_key": key, "value": value}
+        return str(
+            (await self.call("memory.set", {**body, "memory_type": "semantic"}))["memory_id"]
+        )
+
+    async def served(self, user: str, key: str, agent: str = "a") -> bool:
+        body = {"agent": agent, "user_id": user, "memory_key": key}
+        return bool((await self.call("memory.get", body))["found"])
+
+    async def restore_into(self, source: str, target: str) -> None:
+        """`target` restored from `source`'s snapshot: it keeps the memory ids."""
+        async with httpx.AsyncClient(base_url=self.url, timeout=60) as c:
+            body = {"org": self.org, "namespace": source}
+            snapshot = await c.post("/v1/namespace.snapshot", json=body, headers=self.headers)
+            assert snapshot.status_code == 200, snapshot.text
+            body = {"org": self.org, "target_namespace": target, "payload": snapshot.json()}
+            restored = await c.post("/v1/namespace.restore", json=body, headers=self.headers)
+            assert restored.status_code == 200 and restored.json()["restored"], restored.text
+
+    async def found_by_search(self, query: str) -> set[tuple[str, str]]:
+        body = {"agent": "*", "user_id": "*", "query": query, "top_k": 20}
+        hits = (await self.call("memory.search", body))["results"]
+        return {(h["user_id"], h["memory_key"]) for h in hits}
+
+
+def _rows(ch_sync: Any, org: str, table: str) -> Any:
+    return ch_sync.query(
+        f"SELECT * FROM loom.{table} WHERE org = {{o:String}}",
+        settings=_SEQUENTIAL,
+        parameters={"o": org},
+    )
+
+
+def _count(ch_sync: Any, sql: str, org: str, **params: Any) -> int:
+    rows = ch_sync.query(sql, settings=_SEQUENTIAL, parameters={"o": org, **params}).result_rows
+    return int(rows[0][0])
+
+
+async def test_a_restore_keeps_the_removals_made_after_the_backup(
+    control_plane_url: str,
+    mint_test_token: Any,
+    store: Any,
+    ch_client: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.cli import restore_carry
+    from server.knowledge.store import connected_accounts
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+
+    async def no_worker_ran(ch: Any = None) -> int:
+        return 0
+
+    # The server under test is up, with its workers off; other tests' workers may report.
+    monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
+    # The bound on an erasure's ledger row landing after its completion, cut to a second:
+    # an erasure completed a moment before the point is one the backup holds.
+    monkeypatch.setattr(restore_carry, "margin", lambda: timedelta(seconds=1))
+
+    o = _Org(control_plane_url, mint_test_token)
+    ids = {
+        (user, key): await o.set(user, key, f"{key} of {user}")
+        for user in ("u1", "u2")
+        for key in ("k0", "k1", "k2")
+    }
+    await o.set("u2", "k1", f"u2 notes: {_DELETED}")
+    await o.set("u2", "k3", "the cleared agent's note", agent="b")
+    await o.set("u2", "k5", f"a note with the {_PATTERN} in it")  # the pattern's sweep takes it
+    locked = await o.set("u2", "k6", "a note locked in the backup")
+    draft = await o.call(
+        "memory.set",
+        {"agent": "a", "user_id": "u2", "memory_key": "k7", "value": f"a draft: {_DELETED}"},
+    )
+    await o.set("u2", "k7", "the draft, rewritten")  # its first version is history
+    # The copy's head of k8 is the version redacted after the backup.
+    k8 = {"agent": "a", "user_id": "u2", "memory_key": "k8"}
+    first = await o.call("memory.set", {**k8, "value": f"the first head: {_HEAD_SECRET}"})
+    # The copy's head of k9 is a version redacted after the backup whose text the store's
+    # head still serves: an unpin copies it forward, and a redaction leaves the live head.
+    k9 = {"agent": "a", "user_id": "u2", "memory_key": "k9"}
+    pinned = await o.call("memory.pin", {**k9, "value": "a pinned note the unpin keeps"})
+    # k10's first version has a copy of its text, v2, under its head: one redaction marks
+    # both, and the record holds each.
+    k10 = {"agent": "a", "user_id": "u2", "memory_key": "k10"}
+    copied = await o.call("memory.pin", {**k10, "value": "a note the unpin copies forward"})
+    assert (await o.call("memory.unpin", k10))["unpinned"]
+    await o.call("memory.set", {**k10, "value": "k10 rewritten"})
+    # The copy's head of k11 in a second namespace serves a version redacted after the
+    # backup whose text the store's head still serves, as k9's; a namespace restored from
+    # that one holds the memory id under its own k11, rewritten since.
+    source, restored = f"{o.ns}-src", f"{o.ns}-copy"
+    k11 = {"namespace": source, "agent": "a", "user_id": "u4", "memory_key": "k11"}
+    shared = await o.call("memory.pin", {**k11, "value": "a pinned note two namespaces hold"})
+    await o.restore_into(source, restored)
+    k6 = {"agent": "a", "user_id": "u2", "memory_key": "k6"}
+    assert (await o.call("memory.lock", {**k6, "mode": "no_delete", "reason": "hold"}))["locked"]
+    await o.call("grants.create", {"subject": "carol", "role": "writer"})
+    # Before the point: in the backup, and skipped by the apply. u3's erasure is read from
+    # the copy's ledger, completed.
+    await o.set("u3", "k0", "u3's note, erased before the backup")
+    early = {"scope_type": "user_id", "scope_value": "u3", "purge": True, "requester": "drill"}
+    assert (await o.call("erasure.request", early))["status"] == "completed"
+    await o.call("memory.delete", {"agent": "a", "user_id": "u2", "memory_key": "k0"})
+    await asyncio.sleep(2.1)  # both before the point less the bound
+    point = datetime.now(UTC).replace(microsecond=0)
+    await asyncio.sleep(1.1)  # every later write is after the point's second
+    await o.set("u2", "k4", "written after the point, never deleted")
+    backup = {t: _rows(ch_client, o.org, t) for t in _TABLES}
+
+    # After the backup: every kind of removal, and an unlock the restore loses.
+    await o.call("memory.delete", {"agent": "a", "user_id": "u2", "memory_key": "k1"})
+    await o.call("memory.unlock", k6)
+    assert (await o.call("memory.delete", k6))["tombstoned"]
+    scrub = {"memory_id": draft["memory_id"], "version": str(draft["version"]), "reason": "leak"}
+    assert (await o.call("memory.redact", scrub))["redacted"]
+    await o.set("u2", "k8", "the head written after the backup")
+    head = {"memory_id": first["memory_id"], "version": str(first["version"]), "reason": "leak"}
+    assert (await o.call("memory.redact", head))["redacted"]
+    assert (await o.call("memory.unpin", k9))["unpinned"]
+    kept = {"memory_id": pinned["memory_id"], "version": str(pinned["version"]), "reason": "r"}
+    assert (await o.call("memory.redact", kept))["redacted"]
+    assert "the unpin keeps" in json.dumps(await o.call("memory.get", k9))
+    first_copy = {"memory_id": copied["memory_id"], "version": str(copied["version"])}
+    assert (await o.call("memory.redact", first_copy | {"reason": "r"}))["redacted"]
+    assert (await o.call("memory.unpin", k11))["unpinned"]
+    key = {"memory_id": shared["memory_id"], "version": str(shared["version"]), "reason": "r"}
+    assert (await o.call("memory.redact", key))["redacted"]
+    await o.call("memory.pin", {**k11, "namespace": restored, "value": "k11 rewritten there"})
+    clear = {"agent": "b", "user_id": "u2", "confirm_subject": "u2"}
+    assert (await o.call("memory.clear", clear))["total"] >= 1
+    pattern = {"pattern": _PATTERN, "reason": "carried", "sweep": True}
+    added = await o.call("blacklist.add", pattern)
+    assert added["swept"] == 1, added
+    erased = {"scope_type": "user_id", "scope_value": "u1", "purge": True, "requester": "drill"}
+    erasure = await o.call("erasure.request", erased)
+    assert erasure["status"] == "completed", erasure
+    assert (await o.call("grants.revoke", {"subject": "carol"}))["revoked"]
+
+    # The store's refusal rows and the pattern as written, to read back from the copy.
+    refusals_sql = (
+        "SELECT namespace, agent, user_id, session_id, scope_kind, scope_value, actor, "
+        "source_class, kind, units, digest, created_at FROM loom.memory_refusals "
+        "WHERE org = {o:String}"
+    )
+    fingerprints = set(
+        ch_client.query(refusals_sql, settings=_SEQUENTIAL, parameters={"o": o.org}).result_rows
+    )
+    listed = (await o.call("blacklist.list", {}))["rows"]
+    (written,) = [p for p in listed if p["pattern_id"] == added["pattern_id"]]
+    # Only this org's entries: the store is shared with other tests' erasures.
+    record = tmp_path / "carry.jsonl"
+    assert await restore_carry.export(store, record, orgs={o.org}) == 0
+    entries = [json.loads(line) for line in record.read_text().splitlines()[1:]]
+    kinds = [e["kind"] for e in entries]
+    assert {"refusal", "memory_delete", "blacklist", "erasure", "grant_revoke"} <= set(kinds)
+    assert _DELETED not in record.read_text()
+    redactions = {(e["memory_id"], e["version"]): e for e in entries if e["kind"] == "redaction"}
+    # The head of k11's own key serves the version's text, not the restored namespace's.
+    assert redactions[(shared["memory_id"], int(shared["version"]))]["head_keeps"] == 1
+    # k10's copy holds the mark of the call that named v1, which its audit row ended.
+    ten = sorted(v for m, v in redactions if m == copied["memory_id"])
+    assert len(ten) == 2, redactions
+    ends = [redactions[(copied["memory_id"], v)]["ended_at"] for v in ten]
+    assert ends[0] and ends[0] == ends[1], ends
+
+    # The restore: the org's rows as the backup held them, every removed value back.
+    for t, rows in backup.items():
+        ch_client.command(f"DELETE FROM loom.{t} WHERE org = {{o:String}}", parameters={"o": o.org})
+        if rows.result_rows:
+            ch_client.insert(f"loom.{t}", rows.result_rows, column_names=rows.column_names)
+    assert await o.served("u2", "k1") and await o.served("u1", "k2")
+    assert await o.served("u2", "k5") and await o.served("u2", "k6")
+    unscrubbed = (
+        "SELECT count() FROM loom.memory_versions WHERE org = {o:String} "
+        "AND memory_id = {id:UUID} AND version = {v:UInt64} AND redacted_at IS NULL"
+    )
+    version = {"id": draft["memory_id"], "v": int(draft["version"])}
+    assert _count(ch_client, unscrubbed, o.org, **version)  # the scrubbed text is back
+    assert _HEAD_SECRET in json.dumps(await o.call("memory.get", k8))
+
+    with pipeline_actor(cli_actor("restore-carry")):
+        rc = await restore_carry.apply_record(record, point, apply=False, ch=store)
+    assert rc == 0
+    dry = capsys.readouterr().out
+    assert "would issue" in dry and ": issued" not in dry
+    # The dry run says what the apply does: k9's copy keeps the text the store serves.
+    by_id = {line.split(" at ")[0].split()[-2]: line for line in dry.splitlines() if " v" in line}
+    assert by_id[pinned["memory_id"]].endswith("whose text the store's head still serves"), dry
+    assert by_id[shared["memory_id"]].endswith("whose text the store's head still serves"), dry
+    assert await o.served("u2", "k1") and await o.served("u2", "k3", agent="b")
+
+    applied = datetime.now(UTC).replace(microsecond=0)
+    with pipeline_actor(cli_actor("restore-carry")):
+        rc = await restore_carry.apply_record(record, point, apply=True, ch=store)
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert ": failed" not in out
+    lines = {line.split(" at ")[0].split()[-2]: line for line in out.splitlines() if " v" in line}
+    assert lines[locked].endswith(": issued over the copy's lock"), out
+    # k0's delete and u3's erasure are before the point: in the backup, and counted.
+    assert ids[("u2", "k0")] not in lines, out
+    assert ", in the copy: 1\n" in out and "earlier entries the copy holds: 0\n" not in out
+    assert _PATTERN not in out
+
+    async def removed() -> bool:
+        return not (
+            await o.served("u2", "k1")
+            or await o.served("u2", "k3", agent="b")
+            or await o.served("u1", "k2")
+            or await o.served("u2", "k5")
+            or await o.served("u2", "k6")
+        )
+
+    await eventually(removed, description="no carried removal is served")
+    assert await o.served("u2", "k4") and await o.served("u2", "k2")
+    assert not _count(ch_client, unscrubbed, o.org, **version)
+    # The redacted version, the copy's head, is scrubbed in place with its search rows.
+    assert _HEAD_SECRET not in json.dumps(await o.call("memory.get", k8))
+    head_sql = (
+        "SELECT count() FROM loom.memory FINAL WHERE org = {o:String} AND user_id = 'u2' "
+        "AND memory_key = 'k8' AND redacted_at IS NOT NULL AND tombstoned_at IS NULL"
+    )
+    assert _count(ch_client, head_sql, o.org)
+    # k9's copy keeps the text the store's head serves.
+    assert "the unpin keeps" in json.dumps(await o.call("memory.get", k9))
+    assert lines[pinned["memory_id"]].endswith("whose text the store's head still serves"), out
+    # And so does k11's, though the namespace restored from its own rewrote the memory.
+    assert "two namespaces hold" in json.dumps(await o.call("memory.get", k11))
+    assert lines[shared["memory_id"]].endswith("whose text the store's head still serves"), out
+    # k10's redaction scrubs its copy in the same call: the copy's own row ends it.
+    first, then = (f"{copied['memory_id']} v{v} at" for v in ten)
+    assert any(first in line and line.endswith(": issued") for line in out.splitlines()), out
+    assert any(
+        then in line and line.endswith(": skipped: scrubbed with an earlier entry's redaction")
+        for line in out.splitlines()
+    ), out
+
+    async def head_unsearched() -> bool:
+        return ("u2", "k8") not in await o.found_by_search("first head")
+
+    await eventually(head_unsearched, description="search drops the scrubbed head")
+    # The swept row's tombstone keeps the sweep's marker, which a later export reads.
+    swept = (
+        "SELECT count() FROM loom.memory FINAL WHERE org = {o:String} AND user_id = 'u2' "
+        "AND memory_key = 'k5' AND tombstoned_at IS NOT NULL AND expire_reason = {r:String}"
+    )
+    assert _count(ch_client, swept, o.org, r=f"blacklist.sweep:{added['pattern_id']}")
+
+    async def unsearched() -> bool:
+        found = await o.found_by_search("vault code") | await o.found_by_search("cleared agent")
+        return not found & {("u2", "k1"), ("u2", "k3")}
+
+    await eventually(unsearched, description="search drops the carried deletes")
+    # The refusal holds for the restored copy again.
+    for op, body in (
+        ("memory.restore", {"memory_key": "k1"}),
+        ("memory.import", {"entries": [{"value": f"u2 notes: {_DELETED}"}]}),
+    ):
+        refused = await o.post(op, {"agent": "a", "user_id": "u2", **body})
+        assert refused.status_code == 422, (op, refused.text)
+        assert refused.json()["detail"]["reason"] == "forgotten", (op, refused.text)
+    # The copy holds every refusal of the store: a delete's row as it was written, an
+    # erasure's as its run in the copy recorded it again.
+    held = set(
+        ch_client.query(refusals_sql, settings=_SEQUENTIAL, parameters={"o": o.org}).result_rows
+    )
+    deletes = {r for r in fingerprints if r[4] == "identity"}
+    assert deletes and deletes <= held, deletes - held
+
+    def keys(rows: set[Any]) -> set[Any]:
+        return {(r[4], r[5], r[2], r[8], r[9], r[10]) for r in rows}
+
+    assert len(deletes) < len(fingerprints) and keys(fingerprints) <= keys(held)
+    # The pattern under its own id and author, as written, the grant revoked.
+    patterns = [p for p in (await o.call("blacklist.list", {}))["rows"] if p["pattern"] == _PATTERN]
+    assert len(patterns) == 1, patterns
+    fields = ("pattern_id", "pattern", "pattern_type", "scope", "reason", "created_by")
+    assert {c: patterns[0][c] for c in fields} == {c: written[c] for c in fields}
+    grants = (await o.call("grants.list", {}))["rows"]
+    assert all(g["subject"] != "carol" or g.get("revoked_at") for g in grants), grants
+    # The erasure ran again under its own id: the receipt its requester holds is a
+    # census of the restored copy.
+    rerun = [line for line in out.splitlines() if f" erasure {erasure['erasure_id']} " in line]
+    assert len(rerun) == 1 and rerun[0].endswith(": issued, residue 0"), out
+    status = await o.call("erasure.status", {"erasure_id": erasure["erasure_id"]})
+    assert status["status"] == "completed" and status["residue_count"] == 0, status
+    verified = datetime.fromisoformat(status["verified_at"])
+    assert (verified if verified.tzinfo else verified.replace(tzinfo=UTC)) >= applied, status
+    assert status["census"], status
+    assert not _count(
+        ch_client,
+        "SELECT count() FROM loom.memory FINAL WHERE org = {o:String} AND user_id = 'u1'",
+        o.org,
+    )
+
+    # Every step reads the copy first: a second run issues nothing.
+    with pipeline_actor(cli_actor("restore-carry")):
+        rc = await restore_carry.apply_record(record, point, apply=True, ch=store)
+    again = capsys.readouterr().out
+    assert rc == 0 and ": issued" not in again, again

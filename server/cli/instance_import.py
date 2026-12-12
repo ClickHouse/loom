@@ -1552,11 +1552,7 @@ async def _write_refusals(run: _Run, rows: list[dict[str, Any]]) -> None:
         async with pg.transaction() as conn:
             await refusals.insert_postgres(conn, rows)
         return
-    await run.ch.insert(
-        "loom.memory_refusals",
-        await _typed(run, "memory_refusals", rows),
-        settings={"async_insert": 0, "wait_for_async_insert": 1},
-    )
+    await refusals.insert_clickhouse(run.ch, await _typed(run, "memory_refusals", rows))
 
 
 async def _documents(run: _Run) -> None:
