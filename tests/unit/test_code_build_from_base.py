@@ -1375,3 +1375,50 @@ async def test_a_resume_at_finish_publishes_nothing_while_a_replica_does_not_gat
     assert await seed.build_step(_cfg(), repo, "b" * 40, result=None) is None
     assert finished == [] and repo.discarded == ["code-feat"]
     assert not [w for w in repo.written if w[1] == "git_head"]
+
+
+class _FlakyClear(_StateRepo):
+    """A store whose `fail_on`-th write fails once, as a write in the middle of `clear` can."""
+
+    def __init__(self, state: dict[str, dict[str, Any]], fail_on: int) -> None:
+        super().__init__(state)
+        self.fail_on = fail_on
+        self.calls = 0
+
+    async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
+        self.calls += 1
+        if self.calls == self.fail_on:
+            raise RuntimeError("ch down")
+        await super().set_state(org, ns, key, value, detail)
+
+
+@pytest.mark.parametrize("cursor", ["heal", "giving_up"])
+async def test_a_clear_that_fails_part_way_is_taken_again_by_the_next_refresh(cursor: str) -> None:
+    """`clear` writes the cursor last. A write that fails before it leaves the head, the
+    seed and the cursor in place, so the next refresh sees the leftover state of the build
+    that was not the seed's and drops the chunk-id seed. A cursor of `giving_up` is a phase
+    like any other for that rule."""
+    from server.code.app.index import id_seed
+
+    repo = _FlakyClear(
+        {
+            "code-feat": {
+                seed.CURSOR_KEY: {"value": cursor, "detail": "{}"},
+                id_seed.SEED_KEY: {"value": "code-main"},
+                seed.CARRIED_FROM_KEY: {"value": "code-main"},
+                seed.MARK_KEY: {"value": "150"},
+                "git_head": {"value": "c" * 40},
+            }
+        },
+        fail_on=2,
+    )
+    id_seed.reset()
+    await id_seed.refresh(repo)
+    assert await repo.get_state(_ORG, "code-feat", id_seed.SEED_KEY) == "code-main"
+    assert await repo.get_state(_ORG, "code-feat", seed.CURSOR_KEY) == cursor
+
+    await id_seed.refresh(repo)
+    assert not await repo.get_state(_ORG, "code-feat", id_seed.SEED_KEY)
+    assert not await repo.get_state(_ORG, "code-feat", seed.CURSOR_KEY)
+    assert id_seed.seed_for(_ORG, "code-feat") == "code-feat"
+    id_seed.reset()
