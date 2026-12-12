@@ -4,11 +4,14 @@ The complete substitution table, result-reading rules and the verification gate.
 
 
 > When this plugin is installed, the `loom-code-shunt` PreToolUse hook answers
-> two calls from the index inside an indexed repo: a whole-file read of a file
-> over 800 lines (`Read`, or `cat` in Codex's shell) is refused with the file's
-> declarations, and a one-file grep for a symbol with its definition, once per
-> symbol per session. Targeted reads, tree-wide greps, your own modified files
-> and anything the index does not answer in full run. `LOOM_CODE_SHUNT=off` disables it.
+> two calls from the index inside an indexed repo by default: a whole-file read
+> of a file over 800 lines (`Read`, or `cat` in Codex's shell) is refused with
+> the file's declarations, and a one-file grep for a symbol with its definition,
+> once per symbol per session. Targeted reads, tree-wide greps, your own modified
+> files and anything the index does not answer in full run. With
+> `LOOM_SHUNT_READ_CAP` set, a ranged read longer than the cap is refused with the
+> declarations in its span, at most twice per file per session.
+> `LOOM_CODE_SHUNT=off` disables it.
 
 Ops below are named by their dotted name. A listed one is the MCP tool
 `loom_<op>` with dots as underscores (`code.symbol` → `loom_code_symbol`);

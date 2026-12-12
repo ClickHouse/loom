@@ -1,7 +1,7 @@
-// Claude Code's adapter: its recorded payloads as the policy's calls, each
-// verdict as the exact bytes Claude Code reads, and the entry, started as
-// Claude Code starts it, printing the allow output and exiting 0 whatever
-// fails or hangs.
+// Claude Code's adapter: payload fixtures in Claude Code's documented shape as
+// the policy's calls, each verdict as the exact bytes Claude Code reads, and
+// the entry, started as Claude Code starts it, printing the allow output and
+// exiting 0 whatever fails or hangs.
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -78,6 +78,33 @@ test("no adapter writes an allow literal of its own", () => {
     assert.match(src, /^export const ALLOW_OUTPUT = ALLOW_BY_CLIENT\[CLIENT\];$/m, name);
     assert.doesNotMatch(src, /ALLOW_OUTPUT\s*=\s*["'`{]/, name);
   }
+});
+
+// A static `import` or `export … from` at the start of a line; a dynamic import() is not one.
+const STATIC_IMPORT = /^(?:import|export)\s+(?:[\w$*{},\s]+?\s+from\s+)?["']([^"']+)["']/gm;
+
+// Static imports load before main().catch and the deadline timer exist: a
+// throw or a hang in one of them would leave the client with no allow output.
+test("the entry's static imports reach only Node's built-in modules", () => {
+  const closure = new Set();
+  const visit = (file) => {
+    for (const [, spec] of fs.readFileSync(file, "utf8").matchAll(STATIC_IMPORT)) {
+      if (!spec.startsWith(".")) {
+        assert.match(spec, /^node:/, `${path.relative(PLUGIN, file)} imports ${spec}`);
+        continue;
+      }
+      const dep = path.resolve(path.dirname(file), spec);
+      if (closure.has(dep)) continue;
+      closure.add(dep);
+      visit(dep);
+    }
+  };
+  visit(path.join(PLUGIN, "hooks", "loom-code-shunt.mjs"));
+  const expected = ["allow-output", "hook-bounds", "hook-stdin", "shell-command", "tmp-state"];
+  assert.deepEqual(
+    [...closure].map((file) => path.relative(PLUGIN, file)).sort(),
+    expected.map((name) => path.join("lib", `${name}.mjs`)),
+  );
 });
 
 test("the entry prints the policy's verdict, and the allow output for a payload it cannot read", async () => {

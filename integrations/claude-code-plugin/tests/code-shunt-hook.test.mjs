@@ -791,16 +791,24 @@ test("an issue search is answered by the tracker record where both planes run, a
     session_id: "e2e",
   };
   const answers = { "/v1/tracker.duplicate_check": { verdict: "none", epistemic: "calibrated", items: [] } };
+  // A pass line pending for the checkout's scope: a code refusal would post it.
+  const pendingPass = "1\tpass\tRead\t40\t\tmodified\tsrc/a.cpp\t1\t10\n";
   for (const [mode, redirected] of [
     ["both", true],
     ["memory", false],
     ["code", false],
   ]) {
     await withServer(answers, async (url, seen) => {
-      const r = await runHook(cmd, { tmp: seed(dir), url, env: { LOOM_MODE: mode } });
+      const tmp = seed(dir);
+      fs.writeFileSync(pendingPath(tmp, url), pendingPass, { mode: 0o600 });
+      const r = await runHook(cmd, { tmp, url, env: { LOOM_MODE: mode, LOOM_SHUNT_REPORT: "on" } });
       const asked = seen.some((x) => x.url === "/v1/tracker.duplicate_check");
       assert.equal(asked, redirected, `${mode}: the record asked`);
       assert.equal(r.deny !== null, redirected, `${mode}: the search refused`);
+      // An issue search is no code read or search: it flushes no batch.
+      await settle();
+      assert.deepEqual(outcomes(seen), [], `${mode}: no code.outcome row`);
+      assert.equal(fs.readFileSync(pendingPath(tmp, url), "utf8"), pendingPass, `${mode}: the batch is kept`);
     });
   }
 });
@@ -827,8 +835,7 @@ test("an answered tracker search whose budget cannot be written passes, and writ
     return out;
   });
   assert.equal(r.deny, null);
-  // An issue search is no code read or search: the decision log and the
-  // code.outcome rows leave it out.
+  // An issue search is no code read or search: the decision log leaves it out.
   assert.equal(r.log, "");
   assert.equal(fs.readFileSync(victim, "utf8"), "keep");
 });
