@@ -741,6 +741,17 @@ def _tier_health_unheld() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_coverage_gaps_read() -> Iterator[None]:
+    """Each test starts as a process that has not read the out-of-date coverage gaps, so
+    a refresh one test ran never adds problems to the next test's list."""
+    from server.memory.app import event_coverage_gaps
+
+    event_coverage_gaps.reset_for_tests()
+    yield
+    event_coverage_gaps.reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
 def _no_copy_head_check(request: pytest.FixtureRequest) -> Iterator[None]:
     """A vector copy re-reads its keys' heads after its insert
     (`retire_copies_under_unembedded_heads`); unit fakes answer statements by

@@ -1665,6 +1665,17 @@ place an item's state lives, so a ref stored before its item is mirrored needs n
 a reopen unmarks at the next read, and a memory is never written by the mark: a person
 keeps it with `memory.verify` or rewrites it.
 
+Coverage says whether those checks run for a repository, and if not why and who fixes it
+(`server/code/domain/event_coverage.py`). The causes are checked in a fixed order, so the
+fix named cures the cause: the repository indexed here; a forge Loom reads PR history
+from; PR history and the link worker on; the entry's first index done; then, for closed
+issues, a GitHub token (a self-service entry has only the one given when it was added) and
+issue sync. A Forgejo host gives merged PRs only. `code.index_status` carries the entry's
+coverage as `event_coverage`, and each process re-reads on the code_repos refresh timer
+which causes hold for the repositories whose memories name a PR or issue, for the
+`out_of_date_checks_<cause>` health problems
+([monitoring](../operations/monitoring.md)).
+
 Alternatives not taken: a column on `loom.memory` would put a derived value in every
 version of the row and in its history; rows in `loom.memory_code_links` would mix a
 memory's refs with its definitions, whose recheck, states and erasure differ; a follower

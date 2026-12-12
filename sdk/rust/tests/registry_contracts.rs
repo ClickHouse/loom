@@ -13696,6 +13696,11 @@ fn code_index_status() {
         serde_json::from_str::<serde_json::Value>("1.0").unwrap(),
         "code.index_status:embedding_coverage"
     );
+    assert_eq!(
+        encoded["event_coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "code.index_status:event_coverage"
+    );
 }
 #[test]
 fn code_repos() {
