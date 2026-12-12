@@ -127,10 +127,13 @@ async def _revision_supersession(
     ch: Any,
     policy: str | None,
     follows: list[Follow],
+    *,
+    person_attested: bool = False,
 ) -> None:
     """Same-key supersession for a revision; `policy` None reads it. `tags`: the
-    revision's, which with the row's type and pin give its stage (an undecided row
-    retires nothing)."""
+    revision's, which with the row's type, its pin and `person_attested` (the row's
+    attestation binds the revised text) give its stage (an undecided row retires
+    nothing)."""
     from server.memory.app.key_supersession import supersede_same_key_rows
 
     batch = [
@@ -142,6 +145,7 @@ async def _revision_supersession(
             "memory_type": existing.memory_type,
             "tags": list(tags),
             "pinned": existing.pinned,
+            "verification": "human" if person_attested else "",
         }
     ]
     await supersede_same_key_rows(
@@ -1162,8 +1166,14 @@ async def _write_revision(
         input, existing, embedder, serialized_value, cfg_task, op=op
     )
     # An undecided revision disputes nothing: its conflict lands clear, owing no judgement.
+    # The version carries the row's attestation, which still binds a value it keeps.
+    attested = memory_stage.person_attested(existing.verified_by, existing.verified_sha256, new_sha)
     conflict_result = memory_stage.undisputed(
-        conflict_result, existing.memory_type, new_tags, pinned=existing.pinned
+        conflict_result,
+        existing.memory_type,
+        new_tags,
+        pinned=existing.pinned,
+        person_attested=attested,
     )
     duplicate_of_id, status_cols = _status_columns(conflict_result)
     revision_run_id = _revision_run_id(input, existing)
@@ -1275,6 +1285,7 @@ async def _write_revision(
                 ch,
                 (await cfg_task).policy,
                 follows,
+                person_attested=attested,
             )
         await _revised_edges(
             existing, memory_row, new_value, new_sha, sensitivity, entities, declared, op=op, ch=ch

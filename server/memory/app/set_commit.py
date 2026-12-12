@@ -759,7 +759,11 @@ async def _set_conflict_verdict(
         )
     # An undecided write disputes nothing: its conflict lands clear, owing no judgement.
     conflict_result = memory_stage.undisputed(
-        conflict_result, input.memory_type, input.tags or (), pinned=input.pinned
+        conflict_result,
+        input.memory_type,
+        input.tags or (),
+        pinned=input.pinned,
+        person_attested=_head_attested(w),
     )
     # The rows the verdict was reached against ride the response so the caller can act on
     # the verdict without a second read.
@@ -1222,10 +1226,21 @@ async def _set_after_write(
     )
 
 
-def _same_key_batch(input: MemorySetInput, memory_id: str) -> list[dict[str, Any]]:
+def _head_attested(w: _SetWrite) -> bool:
+    """Whether the live row's attestation, which a revision carries, binds the new text."""
+    head = w.existing
+    return head is not None and memory_stage.person_attested(
+        head.verified_by, head.verified_sha256, w.new_sha
+    )
+
+
+def _same_key_batch(
+    input: MemorySetInput, memory_id: str, *, person_attested: bool = False
+) -> list[dict[str, Any]]:
     """The one-row batch same-key supersession takes, with the serialized value (the form
     the row stores), the write's user, so the peer read stays in that user's scope, and
-    the columns its stage is read from (an undecided row retires nothing)."""
+    what its stage is read from (an undecided row retires nothing): `person_attested`,
+    the carried attestation binds the new text."""
     stored = json.dumps(input.value, default=str) if input.value is not None else ""
     return [
         {
@@ -1236,6 +1251,7 @@ def _same_key_batch(input: MemorySetInput, memory_id: str) -> list[dict[str, Any
             "memory_type": input.memory_type,
             "tags": list(input.tags or ()),
             "pinned": input.pinned,
+            "verification": "human" if person_attested else "",
         }
     ]
 
@@ -1263,7 +1279,7 @@ async def _set_post_insert(
     input, memory_id = w.input, w.memory_id
 
     async def _supersession() -> None:
-        batch = _same_key_batch(input, memory_id)
+        batch = _same_key_batch(input, memory_id, person_attested=_head_attested(w))
         await supersede_same_key_rows(
             org=input.org,
             namespace=input.namespace,

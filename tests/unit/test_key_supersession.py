@@ -17,6 +17,7 @@ from server.memory.app.key_supersession import (
 )
 from server.memory.domain.extracted_facts import keep_latest_per_key
 from server.memory.domain.temporal_sql import LIVE_STATUSES
+from tests.unit import clickhouse_local
 
 
 @pytest.fixture(autouse=True)
@@ -1310,6 +1311,62 @@ async def test_under_postgres_a_same_key_read_sees_another_sessions_unpublished_
     assert [r["session_id"] for r in live] == ["s1", "s2", "s4"]
     assert live[0]["memory_id"] == str(uuid.uuid5(uuid.NAMESPACE_OID, "s1"))
     assert live[0]["value"] == "vim"
+
+
+_EDITOR_WRITER = {
+    "agent": "a",
+    "user_id": "u",
+    "session_id": "s2",
+    "memory_key": "user/pref/editor",
+}
+
+
+async def test_an_idea_another_session_holds_owes_no_same_key_judgement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The resolver judges no unflagged idea, so a key only an idea holds elsewhere owes
+    the write no mark: the Postgres heads skip it."""
+    from server.memory.app import key_supersession
+    from server.memory.store import pg_memory
+    from server.settings import settings
+
+    heads = [_head("s1", **_IDEA)]
+
+    async def _live(*_a: object, **_k: object) -> list:
+        return heads
+
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(pg_memory, "live_key_heads", _live)
+
+    async def held() -> set[str]:
+        return await key_supersession.keys_held_elsewhere(
+            org="o", namespace="n", memory_rows=[_EDITOR_WRITER], ch=None
+        )
+
+    assert await held() == set()
+    heads[0] = _head("s1", **_RULE)
+    assert await held() == {"user/pref/editor"}
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize(("row", "held"), [(_IDEA, set()), (_RULE, {"user/pref/editor"})])
+async def test_the_same_key_read_leaves_out_an_idea(row: dict, held: set[str]) -> None:
+    from server.memory.app import key_supersession
+
+    insert = (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        f" memory_type, value, tags) VALUES ('o', 'n', 'a', 'u', 's1', 'user/pref/editor',"
+        f" '{row['memory_type']}', 'vim', {row['tags']})"
+    )
+
+    async def _clickhouse(sql: str, params: dict) -> list:
+        return clickhouse_local.run([clickhouse_local.ddl("memory"), insert], sql, params)
+
+    ch = type("CH", (), {"query_all": staticmethod(_clickhouse)})()
+    found = await key_supersession.keys_held_elsewhere(
+        org="o", namespace="n", memory_rows=[_EDITOR_WRITER], ch=ch
+    )
+    assert found == held
 
 
 async def test_under_postgres_the_proposal_guard_and_the_chunk_check_read_the_heads(

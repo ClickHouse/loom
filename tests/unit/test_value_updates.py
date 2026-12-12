@@ -73,6 +73,16 @@ def test_decide_links_marks_the_older_side() -> None:
     assert links[0].older_id == "n1" and links[0].newer_id == "p2"
 
 
+def test_decide_links_retires_no_row_behind_an_undecided_peer() -> None:
+    # A backdated decided row is the older side of a later-dated idea: it is not retired.
+    idea = {**_peer("p2", "k2", NEW, "2023-05-30"), "undecided": True}
+    assert vu.decide_links("n1", "k", OLD, "2023-05-23", [idea]) == []
+    # An older idea still retires behind the decided row.
+    idea = {**_peer("p1", "k1", OLD, "2023-05-23"), "undecided": True}
+    links = vu.decide_links("n1", "k", NEW, "2023-05-30", [idea])
+    assert [(ln.older_id, ln.newer_id) for ln in links] == [("p1", "n1")]
+
+
 def test_decide_links_links_every_older_peer() -> None:
     peers = [
         _peer("p1", "k1", "User's personal best for 5k is 25 minutes", "2023-05-23"),

@@ -174,15 +174,20 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     (`_disputed_verdict`). An idea is
     no rule to contradict, whoever floated it: flagging a decision against it would put
     the decision on the review queue and settle nothing, since the idea stays labelled
-    either way, and a `conflicted` row refuses a later adoption. Merge, duplicate,
-    substitution and the pinned fence still read every peer, so a restatement folds and
-    a pin refuses as before. An undecided write's own `conflict` or `refines` answers
-    `clear` and owes no judgement (`memory_stage.undisputed`, at `memory.set`,
-    `memory.bulk_set` and `memory.update`); its key retires no row under `newest_wins`
-    (`same_key_victims`), the value-update pass and a templated batch sibling retire no
-    row behind it, and it owes no judgement for a key another session holds or an
-    earlier batch row at the floor. No row changes: an idea stays `active` and labelled
-    until a person or its own writer decides it. A pinned row is decided.
+    either way, and a `conflicted` row refuses a later adoption. Merge, duplicate, a
+    substitution's refinement and the pinned fence still read every peer, so a
+    restatement folds and a pin refuses as before; a templated idea dated after the
+    write is no substitution conflict. A key that only an idea holds in another session
+    owes a decided write no judgement (`keys_held_elsewhere`). An undecided write's own
+    `conflict` or `refines` answers `clear` and owes no judgement
+    (`memory_stage.undisputed`, at `memory.set`, `memory.bulk_set` and `memory.update`,
+    where a revision that keeps a text a person attested reads decided); its key retires
+    no row under `newest_wins` (`same_key_victims`), the value-update pass and a
+    templated batch sibling retire no row behind it, and it owes no judgement for a key
+    another session holds or an earlier batch row at the floor. No dispute changes an
+    idea: it stays `active` and labelled until someone decides it, unless a decided
+    write retires it under `newest_wins` (a templated substitution or the same key) or
+    the value-update pass retires it behind a later-dated row. A pinned row is decided.
 
 11. **Dry run** returns the verdict with version 0 and writes nothing, not even an audit
     row.

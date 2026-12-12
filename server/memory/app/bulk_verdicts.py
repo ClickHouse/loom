@@ -222,12 +222,15 @@ def _stamp_result(result: Any, v: Any, verdict: str) -> None:
 
 def _undisputed(v: Any, row: Mapping[str, Any]) -> Any:
     """`v` for the row it judged, with what an undecided row would dispute taken back
-    (`memory_stage.undisputed`)."""
+    (`memory_stage.undisputed`). A revision carries the live row's attestation."""
     return memory_stage.undisputed(
         v,
         str(row.get("memory_type") or ""),
         row.get("tags") or (),
         pinned=bool(row.get("pinned")),
+        person_attested=memory_stage.person_attested(
+            row.get("verified_by"), row.get("verified_sha256"), row.get("content_sha256")
+        ),
     )
 
 

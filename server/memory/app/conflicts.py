@@ -7,8 +7,8 @@
 3. Embeddings close, normalized forms differ → real conflict. Caller
    inserts and flags both rows status='conflicted' + conflict_with. A peer
    that reads undecided (`memory_stage`) is in no conflict and owes the
-   conflict resolver no judgement; merge, duplicate and substitution still
-   read it.
+   conflict resolver no judgement; merge, duplicate and a substitution's
+   refinement still read it.
 4. Pinned short-circuit: a non-pinned write conflicting with a pinned
    peer is rejected with 409 PINNED_CONFLICT — pinned is a write-time
    invariant, not a UI badge.
@@ -22,6 +22,7 @@ before any of this: it reads no peers and is always clear.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -497,7 +498,12 @@ async def _substitution_verdict(
         policy = ""
     if policy != "newest_wins":
         return None
-    return substitution_result(subst, peers, new_valid_at=new_valid_at)
+    result = substitution_result(subst, peers, new_valid_at=new_valid_at)
+    if result.verdict != "conflict":
+        return result
+    # A conflict names no undecided peer; with none left, steps 3a and 3b decide.
+    disputed = [p for p in result.peers if not p.undecided]
+    return dataclasses.replace(result, peers=disputed) if disputed else None
 
 
 async def check_on_commit(

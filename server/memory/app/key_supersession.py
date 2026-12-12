@@ -141,7 +141,8 @@ async def keys_held_elsewhere(
     such a pair, since a shared key is not proof of one attribute. None for the
     anonymous user (`-`, or a user_id sent empty), whose sessions are separate tasks: a
     verdict there could only clear a flag, and a fresh write has none. Inside the
-    writer's read scope only; a 'high' row is never a peer."""
+    writer's read scope only; a 'high' row is never a peer, nor an undecided one, which
+    is no rule to contradict (the resolver judges no unflagged idea)."""
     if not memory_rows:
         return set()
     # The stored values as they are: a session sent empty is stored "", so a '-'
@@ -173,6 +174,7 @@ async def keys_held_elsewhere(
             and not (str(h["agent"]) == params["own_agent"] and str(h["session_id"]) in own)
             and h.get("sensitivity") != "high"
             and h.get("status") in ("active", "conflicted")
+            and memory_stage.row_stage(h) != "undecided"
         }
     in_scope = scope_and(scope, params)
     rows = await ch.query_all(
@@ -184,7 +186,8 @@ async def keys_held_elsewhere(
           AND NOT (agent = {{own_agent:String}}
                    AND session_id IN {{own_sessions:Array(String)}})
           AND tombstoned_at IS NULL AND sensitivity != 'high'
-          AND status IN ('active', 'conflicted'){in_scope}
+          AND status IN ('active', 'conflicted')
+          AND NOT {memory_stage.UNDECIDED_SQL}{in_scope}
         """,
         params=params,
     )

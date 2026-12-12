@@ -2,13 +2,14 @@
 
 A row that reads undecided (`memory_stage`) is left out of what a write disputes: a
 decided write's conflict verdict and its conflict resolver mark skip every undecided peer,
-whoever wrote it, while merge, duplicate, substitution and the pinned fence read it as
-before. An undecided row owes no judgement for a key another session holds, and retires
-no batch sibling. The peer statements compute the stage with the SQL twin, and a Postgres
-admission reads it from the committed row."""
+whoever wrote it, while merge, duplicate, a substitution's refinement and the pinned
+fence read it as before. An undecided row owes no judgement for a key another session
+holds, and retires no batch sibling. The peer statements compute the stage with the SQL
+twin, and a Postgres admission reads it from the committed row."""
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from types import SimpleNamespace as NS
 from typing import Any
 
@@ -88,7 +89,7 @@ def peers(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     return rows
 
 
-async def _check(value: str, memory_type: str = "semantic") -> ConflictResult:
+async def _check(value: str, memory_type: str = "semantic", **kw: Any) -> ConflictResult:
     return await cf.check_on_commit(
         org="o",
         namespace="n",
@@ -98,6 +99,7 @@ async def _check(value: str, memory_type: str = "semantic") -> ConflictResult:
         new_value=value,
         new_embedding=[0.1, 0.2, 0.3],
         new_user_id="-",
+        **kw,
     )
 
 
@@ -158,6 +160,30 @@ async def test_merge_and_duplicate_against_an_undecided_peer_stand(
     assert (merged.verdict, merged.existing_memory_id) == ("merge", "idea")
     duplicate = await _check("Move the CI caching to a Redis sidecar")
     assert (duplicate.verdict, duplicate.duplicate_of_id) == ("duplicate", "idea")
+
+
+async def test_a_later_dated_idea_is_no_substitution_conflict(
+    peers: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Under newest_wins a templated peer dated after the write keeps the pair a conflict;
+    # an idea is no rule to keep, so the write lands clear and neither row is flagged.
+    async def newest(*a: Any, **k: Any) -> str:
+        return "newest_wins"
+
+    monkeypatch.setattr(cf, "namespace_conflict_policy", newest)
+    later, earlier = datetime(2026, 6, 1, tzinfo=UTC), datetime(2026, 1, 1, tzinfo=UTC)
+    stated = "The team runs its CI caching on the {} cache"
+    peers[:] = [_row("idea", stated.format("Redis"), 0.03, undecided=True, valid_at=later)]
+    assert _verdict(await _check(stated.format("Actions"), new_valid_at=earlier)) == (
+        "clear",
+        [],
+        False,
+    )
+    peers[:] = [_row("rule", stated.format("Redis"), 0.03, valid_at=later)]
+    assert _verdict(await _check(stated.format("Actions"), new_valid_at=earlier))[:2] == (
+        "conflict",
+        ["rule"],
+    )
 
 
 def test_peer_of_reads_undecided() -> None:

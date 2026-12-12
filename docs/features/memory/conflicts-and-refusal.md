@@ -71,8 +71,10 @@ peers. Under `newest_wins` its key retires no row, and neither the value-update 
 templated pair inside one batch retires a row behind it. It owes the conflict resolver no
 judgement. A merge, a duplicate, the blacklist and a pinned peer's refusal still apply. A
 decided write leaves every undecided peer, whoever wrote it, out of its conflict and out
-of what it asks the resolver to judge: the idea stays `active` and labelled until a
-person or its own writer decides it. A pinned row is decided.
+of what it asks the resolver to judge, a key only an idea holds in another session
+included. The idea stays `active` and labelled until someone decides it, unless a decided
+write retires it under `newest_wins` (a templated substitution or the same key) or the
+value-update pass retires it behind a later-dated row. A pinned row is decided.
 
 No verdict on the write calls an LLM. The [conflict resolver](#the-conflict-resolver)
 judges flagged and nearby pairs afterwards.

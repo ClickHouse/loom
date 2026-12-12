@@ -202,7 +202,7 @@ async def test_an_update_left_pending_still_follows_what_it_retired(
         return pg_lease.PublicationPending()
 
     async def _retires(
-        org: str, existing: Any, value: str, tags: Any, ch: Any, policy: Any, follows: Any
+        org: str, existing: Any, value: str, tags: Any, ch: Any, policy: Any, follows: Any, **_: Any
     ):
         follows.append(Follow("loser-id", _ID_A))
 

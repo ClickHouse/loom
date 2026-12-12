@@ -274,8 +274,7 @@ def _nearest_sql() -> str:
 # The candidates' rows, joined by the full identity (a key alone repeats across sessions),
 # within the row's subject like every read of the cluster. A pinned row is no peer: no
 # verdict may change it, so judging it is a paid call for nothing. `undecided` is the row's
-# stage (`memory_stage`); its hash term reads the `content_sha256` alias, the same 64
-# characters as the column.
+# stage (`memory_stage`), read from the columns by their table.
 _PEER_ROWS_SQL = (
     """
         SELECT toString(memory_id) AS memory_id, org, namespace, agent, user_id, session_id,
@@ -283,7 +282,7 @@ _PEER_ROWS_SQL = (
                version, redacted_at, toString(content_sha256) AS content_sha256, status,
                arrayMap(x -> toString(x), conflict_with) AS conflict_with,
                """
-    + memory_stage.UNDECIDED_SQL
+    + memory_stage.undecided_sql("memory")
     + """ AS undecided
         FROM loom.memory FINAL
         PREWHERE org = {org:String} AND namespace = {ns:String}

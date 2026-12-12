@@ -444,9 +444,10 @@ async def test_an_undecided_row_is_clustered_with_its_flags_alone() -> None:
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_the_peer_rows_statement_computes_the_stage_under_its_hash_alias() -> None:
-    # `toString(content_sha256) AS content_sha256` is what the twin's hash term reads: a
-    # person's attestation of the stored text still decides the row.
+def test_the_peer_rows_statement_reads_the_stage_from_the_table_columns() -> None:
+    # The stage's hash term reads `memory.content_sha256`, the column, beside the item
+    # aliased `content_sha256`: a person's attestation of the stored text still decides
+    # the row, and one of another text does not.
     h, idea = "a" * 64, ["source:claude-code", "source_role:assistant"]
     values = ", ".join(
         f"('o', 'ns', 'a', 'u', 's{i}', 'k{i}', 'preference', 'v', {idea}, '{by}', '{sha}', '{h}',"
