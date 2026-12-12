@@ -1954,7 +1954,9 @@ async def _bulk_conflict_verdicts(
                     new_run_id=str(getattr(input, "run_id", "") or "-"),
                     new_user_id=input.user_id,
                     new_valid_at=conflict_date(
-                        getattr(entry, "valid_at", None), getattr(entry, "valid_to", None)
+                        getattr(entry, "valid_at", None),
+                        getattr(entry, "valid_to", None),
+                        naive_utc_now(),
                     ),
                 )
             except customer.HOLDS:

@@ -135,6 +135,28 @@ def test_recorded_date_keeps_a_turn_time_and_drops_midnight() -> None:
     assert _recorded_date(_M("2024-10-01")) == "2024-10-01"
 
 
+def test_recorded_date_of_a_fact_that_ended_before_it_was_written_is_its_end() -> None:
+    """A fact that ended before it was written, with no `valid_at`, is dated by its end,
+    as `memory.timeline` dates it. Fails when it is dated by its write, which the
+    synthesis prompt reads as the newest event and, under `as_of`, as one to ignore."""
+    from types import SimpleNamespace
+
+    ended = SimpleNamespace(
+        valid_at=None, valid_to=datetime(2026, 3, 1), created_at=datetime(2026, 12, 12)
+    )
+    assert _recorded_date(ended) == "2026-03-01"
+    later = SimpleNamespace(
+        valid_at=None, valid_to=datetime(2027, 3, 1), created_at=datetime(2026, 12, 12)
+    )
+    assert _recorded_date(later) == "2026-12-12"
+    stated = SimpleNamespace(
+        valid_at=datetime(2026, 1, 5),
+        valid_to=datetime(2026, 3, 1),
+        created_at=datetime(2026, 12, 12),
+    )
+    assert _recorded_date(stated) == "2026-01-05"
+
+
 def test_evidence_rows_observe_the_message_time(monkeypatch) -> None:
     import server.memory.app.extract.evidence as ev
 
