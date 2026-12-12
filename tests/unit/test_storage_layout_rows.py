@@ -260,11 +260,11 @@ def _names_table(path: Path, table: str, in_postgres: bool) -> bool:
 
 def test_clickhouse_rows_cite_code_that_names_the_table() -> None:
     in_postgres = _postgres_tables()
-    wrong, unnamed = [], []
+    wrong = []
     for names, cells in _rows("The ClickHouse tables"):
         table = names[0]
         if "; named in " not in cells[-2]:
-            unnamed.append(table)
+            wrong.append(f"{table}: no 'named in'")
             continue
         cited = re.findall(r"`([^`]+)`", cells[-2].rsplit("; named in ", 1)[1])
         modules = [entry for entry in cited if entry.endswith(".py")]
@@ -275,8 +275,7 @@ def test_clickhouse_rows_cite_code_that_names_the_table() -> None:
             path = ROOT / module
             if not path.is_file() or not _names_table(path, table, table in in_postgres):
                 wrong.append(f"{table}: {module}")
-    assert not wrong, f"cited modules that do not name their table in code: {wrong}"
-    assert not unnamed, f"rows with no 'named in': {sorted(unnamed)}"
+    assert not wrong, f"rows that do not cite code naming their table: {wrong}"
 
 
 def _today(statement: str) -> str:

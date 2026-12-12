@@ -1,9 +1,7 @@
--- Four tables no code reads or writes. loom.task_claims, loom.oauth_claims and
--- loom.grant_claims are claim tables nothing writes: task claims are held in
--- loom.task_leases, and grant and account claims are keys of loom._migration_lock.
--- loom._migration_lease is a lease table no module names; the migrator's lock is
--- loom._migration_lock. A server without a Keeper never created the two KeeperMap
--- tables, so each drop checks that its table exists.
+-- Four tables nothing reads or writes. Task claims live in loom.task_leases, grant and
+-- account claims are keys of loom._migration_lock, OAuth exchanges are keys of
+-- loom.oauth_signin_state, and the migrator's lock is loom._migration_lock. A server that
+-- had no Keeper when 028 and 029 ran never created the two KeeperMap tables.
 DROP TABLE IF EXISTS loom.task_claims;
 
 DROP TABLE IF EXISTS loom.oauth_claims;
