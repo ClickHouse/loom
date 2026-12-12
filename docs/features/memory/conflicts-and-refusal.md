@@ -153,6 +153,43 @@ ranking hint:
 
 To change a pinned value, call `memory.update` (keeps the pin) or `memory.pin` (re-pins).
 
+### A replaced value's restatements
+
+A write that replaces a live value also judges the value it replaced. Another memory
+that states the old value in other words is out of date once the value changes, and
+nothing about the new value is close to it. So the replaced text is embedded in the
+write's own embed request, and after the write its vector is compared, as a new write's
+is, with the active rows of other keys in the writer's scope, at the conflict threshold,
+policy and allowlist the write was judged by. Each row at or above the threshold that
+does not restate the new value is flagged `conflicted` against the row that holds the new
+value: its `conflict_with` names that row, its version goes up, and nothing else of it
+changes.
+
+The flag is one-sided. The row that replaced the value is not written and names none of
+the rows flagged against it, so deciding a flagged row decides that row alone
+([resolving conflicts](#resolving-conflicts)). Nothing is deleted.
+
+Replacements that are judged so:
+
+- `memory.set` on a key whose live value it changes, and `memory.update_by_id` or
+  `memory.update` of a live row;
+- `memory.bulk_set` (and `memory.set_from_messages`): each revised key, and each row of
+  another session the batch retires by key under `newest_wins`, at most the batch's
+  conflict-check cap of them in all; the replaced texts of its revisions ride the
+  batch's one embed request, and the retired rows' texts take one more after the insert.
+
+None is judged when the write is a dry run, a proposal, a `definition`, `high`, an
+undecided write, an unchanged value, a write the verdict made a merge or a duplicate,
+a pipeline's revision, or under `append_only`. A pinned row and an undecided row are
+never flagged, nor a row the write's own verdict already flagged, nor one whose pair is
+allowed against the new text ([what an exception binds](#what-an-exception-binds)). A row
+whose pair was allowed against the old text is flagged: the allow was about that text.
+
+The probe runs after the write answers its verdict and never changes it. When it fails,
+the write stands, the rows stay unflagged and the response's `degraded` names
+`restates_unflagged`. The rows it flags are recorded in one `memory.restates_flagged`
+audit row, by id, key, identity and content hash, never by value.
+
 ## Resolving conflicts
 
 | Operation                    | Role   | Does                                                                                     |
@@ -206,13 +243,17 @@ days. A locked memory is never tombstoned: a `revise` or `contract` that would t
 one answers 423 `LOCKED` and changes nothing, and `allow` still settles the pair.
 
 A resolve decides a row that `conflicts.list` shows. On a row that is not flagged, or on
-a proposal awaiting review, it answers `resolved: false` and changes nothing. Of the
-peers it writes the flagged ones only. A row keeps its `conflict_with` once its conflict
-is settled, so a peer settled earlier, revised since or still a proposal is neither
-tombstoned nor returned to `active`; `allow` still puts its pair on the allowlist. With
-`peer_id` the peer named must be flagged too, or the answer is `resolved: false`. The
-one exception is an `allow` that names a peer the row does not list in `conflict_with`,
-described below.
+a proposal awaiting review, it answers `resolved: false` and changes nothing. A resolve
+writes the row and the peers flagged against it: those that await a decision and name
+the row back in their own `conflict_with`. A row keeps its `conflict_with` once its
+conflict is settled, so a peer settled earlier, revised since or still a proposal is
+neither tombstoned nor returned to `active`, and neither is a peer flagged only against
+other rows. A restatement of a replaced value is decided alone, since the row that
+replaced the value does not name it ([a replaced value's
+restatements](#a-replaced-values-restatements)). `allow` still puts each pair on the
+allowlist. With `peer_id` the peer named must be flagged and name the row, or the answer
+is `resolved: false`. The one exception is an `allow` that names a peer the row does not
+list in `conflict_with`, described below.
 
 The rows a resolve changes go in one insert, committed over the rows as the resolve read
 them. A change another call makes in between refuses it, and no row is written: the
@@ -302,6 +343,11 @@ keys until an administrator removes it. An `allow` records no hash when:
   hold, or the server could not check that. One exception serves every writer's rows
   under its two keys, so a second pair of texts allowed under one key pair makes it an
   exception by key.
+
+An `allow` binds no pair to a peer that holds no claim: a superseded row, whose value a
+later row replaced, or a duplicate. Only the live rows' texts under the peer's key are
+read, so a restater allowed against the row that replaced its value is bound to the two
+live texts, never made an exception by key by the replaced one.
 
 `conflicts.allowlist_list` serves `bound` on each pair, true for one that applies only
 to the texts it was allowed for, and serves no hash. Removing an exception makes the
@@ -415,6 +461,15 @@ flagged the row. A row count is not a count of distinct pairs: a conflict can be
 directions or belong to a larger cluster. The summary separates authenticated plugin captures,
 caller-written rows, and rows with unknown provenance. The plugin's SessionStart notice uses the
 scoped `conflicts.list` count and links to that namespace's queue.
+
+A row flagged for restating a replaced value says so: "This memory restates the replaced
+value of `<key>`", with the row that replaced it as side B, and two decisions. **Both
+still hold** (`allow`) returns the row to `active` and allows the pair at the two texts;
+**Remove this restatement** (`contract`) tombstones it. Neither writes the row that
+replaced the value. A restater that also awaits another decision keeps the usual three
+decisions against that peer, with the restatement as a note: deciding the row clears
+both flags. The queue reads the namespace's `memory.restates_flagged` audit rows once per
+visit; without them, every row shows the usual view.
 
 **Show resolver suggestions** on the Conflicts tab reads the resolver's recent judgements and
 lists the flagged pairs it judged an update of one entity and attribute whose rows still hold

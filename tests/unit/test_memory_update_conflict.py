@@ -797,3 +797,127 @@ async def test_embedding_mirror_keeps_provenance_and_attestation(wired) -> None:
     )
     await update_mod.handle_memory_update(_input())
     assert calls.embedding_rows[0]["verified"] == 0
+
+
+# ---- the restate probe: the replaced value's restatements (`restates`)
+
+
+@pytest.fixture
+def probes(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, set[str]]]:
+    """The restate probes the revision ran: (probe, the peers its own verdict named)."""
+    from server.memory.app import restates
+
+    seen: list[tuple[Any, set[str]]] = []
+
+    async def flag(probe: Any, *, verdict_peer_ids: Any = (), **_: Any) -> list[str]:
+        seen.append((probe, set(verdict_peer_ids)))
+        return []
+
+    monkeypatch.setattr(restates, "flag_restaters", flag)
+    return seen
+
+
+class _CountingEmbedder:
+    """One vector per text, each distinct; every provider request recorded."""
+
+    dim = 3
+    model_name = "counting"
+
+    def __init__(self) -> None:
+        self.requests: list[list[str]] = []
+
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        self.requests.append(list(texts))
+        return [[float(len(self.requests)), float(i), 1.0] for i in range(len(texts))]
+
+    async def embed(self, text: str) -> list[float]:
+        return (await self.embed_many([text]))[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verdict", ["clear", "conflict"])
+async def test_a_content_change_probes_the_replaced_value(
+    wired, probes, monkeypatch, verdict: str
+) -> None:
+    embedder = _CountingEmbedder()
+    monkeypatch.setattr(update_mod, "get_embedder", lambda: embedder)
+    old = _row(status="active", conflict_with=[], content_sha256="sha-tuesday")
+    peers = [_peer()] if verdict == "conflict" else []
+    ch, calls = wired(ConflictResult(verdict=verdict, peers=peers), row=old)
+    await update_mod.handle_memory_update(_input())
+    # The replaced text rode the revision's one embed request, last.
+    (request,) = embedder.requests
+    assert len(request) == 3 and "Tuesday" in request[-1] and "Thursday" in request[0]
+    ((probe, verdict_peers),) = probes
+    assert (probe.successor_id, probe.successor_key) == (_ID_A, "deploy_day")
+    assert probe.new_value == '"Deploys happen on Thursday"'
+    assert probe.retired_sha == "sha-tuesday" and probe.retired_embedding == [1.0, 2.0, 1.0]
+    assert probe.op == "memory.update"
+    # A peer the revision's own verdict flagged is left to that verdict.
+    assert verdict_peers == {p.memory_id for p in peers}
+
+
+@pytest.mark.asyncio
+async def test_the_probe_runs_beside_same_key_supersession(wired, monkeypatch) -> None:
+    import asyncio
+
+    from server.memory.app import restates
+
+    events: list[str] = []
+
+    async def flag(*_: Any, **__: Any) -> list[str]:
+        events.append("probe>")
+        await asyncio.sleep(0)
+        events.append("probe<")
+        return []
+
+    async def supersede(**_: Any) -> int:
+        events.append("supersede>")
+        await asyncio.sleep(0)
+        events.append("supersede<")
+        return 0
+
+    wired(ConflictResult(verdict="clear", peers=[]), row=_row(status="active"))
+    monkeypatch.setattr(restates, "flag_restaters", flag)
+    monkeypatch.setattr(ks, "supersede_same_key_rows", supersede)
+    await update_mod.handle_memory_update(_input())
+    assert sorted(events[:2]) == ["probe>", "supersede>"]  # both started before either ended
+    assert sorted(events[2:]) == ["probe<", "supersede<"]
+
+
+@pytest.mark.asyncio
+async def test_a_pipelines_revision_probes_nothing(wired, pipeline, probes, monkeypatch) -> None:
+    embedder = _CountingEmbedder()
+    monkeypatch.setattr(update_mod, "get_embedder", lambda: embedder)
+    row = _row(status="active", conflict_with=[])
+    wired(ConflictResult(verdict="clear", peers=[]), row=row)
+    await _revise_as_pipeline(row)
+    assert probes == []
+    assert all("Tuesday" not in text for request in embedder.requests for text in request)
+
+
+@pytest.mark.asyncio
+async def test_an_unchanged_value_probes_nothing(wired, probes, monkeypatch) -> None:
+    embedder = _CountingEmbedder()
+    monkeypatch.setattr(update_mod, "get_embedder", lambda: embedder)
+    wired(ConflictResult(verdict="clear", peers=[]), row=_row(status="active"))
+    await update_mod.handle_memory_update(_input(value="Deploys happen on Tuesday", tags=["ops"]))
+    assert probes == []
+    assert all(len(request) <= 2 for request in embedder.requests)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "verdict",
+    [
+        ConflictResult(verdict="merge", peers=[_peer()], existing_memory_id=_ID_P),
+        ConflictResult(verdict="duplicate", peers=[_peer()], duplicate_of_id=_ID_P),
+    ],
+    ids=["merge", "duplicate"],
+)
+async def test_a_merge_or_duplicate_verdict_probes_nothing(
+    wired, probes, verdict: ConflictResult
+) -> None:
+    wired(verdict, row=_row(status="active"))
+    out = await update_mod.handle_memory_update(_input())
+    assert out.duplicate_of == _ID_P and probes == []

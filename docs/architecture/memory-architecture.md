@@ -129,7 +129,9 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    memory remains written. Under Postgres, the commit already includes the revision audit
    row.
 9. **Embed** (`_set_embed`) the value and, when the key carries words, the key, in one
-   batched call where the embedder supports it.
+   batched call where the embedder supports it. A write that replaces a live,
+   searchable value adds that value's text to the same call
+   (`restates.set_retired_text`), for the restate probe in step 13.
 10. **Conflict verdict** (`_set_conflict_verdict`, `memory/app/conflicts.py`
     `check_on_commit`). Peers are active rows of the same type under other keys whose
     cosine reaches the conflict threshold: the type's `dedup_threshold`, else the
@@ -230,6 +232,34 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     revision's entity projection, whose dropped facts they close. A long value is also split
     into `memory_chunks`, fail-open, while those steps run, since neither reads what the
     other writes; a failure of those steps is raised once the chunk write has ended.
+    The restate probe runs beside them, since it reads and writes rows of other keys
+    only.
+
+**Restatements of a replaced value** (`server/memory/app/restates.py`). A write that
+replaces a live value runs a second probe after its verdict: the replaced text's vector,
+from the write's own embed call, is read against the rows of other keys
+(`conflicts.peer_rows`, the writer's scope) at the conflict threshold, with the policy,
+threshold and allowlist the write was judged by (`WriteConfig`; a field the write did
+not read is read here). The probe reads the successor's head beside the peers and stops
+when the successor no longer holds the value it wrote. Each decided, unpinned row at the
+threshold that the write's own verdict did not flag, that does not restate the new value
+and whose pair is not allowed against the new text is flagged by
+`conflicts.mark_restaters`: `status='conflicted'`, the successor's id added to its
+`conflict_with`, version + 1, through `write_versions_by_ids` with the successor's
+content hash as a guard. The successor is never written, and a revision's row names no
+peer (`REVISION_RESETS` clears `conflict_with`), so the flag is one-sided and
+`conflicts.resolve` on the restater writes it alone (`_sides` writes a peer only when it
+names the target). One `memory.restates_flagged` audit row lists the rows flagged, each
+with its content hash, whether it already awaited a decision and the version written,
+which the Review queue reads to tell a restatement from an ordinary conflict. The probe
+never raises: a failure is the `restates_unflagged` degradation. `memory.update_by_id`
+and `memory.update` run it beside same-key supersession (`update._supersede_and_probe`);
+a pipeline's revision runs none. `memory.bulk_set` probes each revised key, whose
+replaced text rode the batch's one embed call (`bulk_retired_texts`), and each row of
+another session its `newest_wins` supersession retired, embedded in one call after the
+insert, at most the conflict-check cap in all, `LOOM_BULK_CONFLICT_CHECK_CONCURRENCY` at
+a time, with the marks taken one at a time under one lock so two probes that share a
+restater both land. See [coding-session control](coding-session-control.md#restatements-of-a-replaced-value).
 
 **Embedding purpose.** Stored values, key axes, conversation excerpts, summaries and
 chunks use document embeddings, including single-item writes and serial recovery after
@@ -2681,5 +2711,6 @@ writes no outbox rows ([rule 22](rolling-upgrades.md#the-rules)).
   [conflicts and refusal](../features/memory/conflicts-and-refusal.md),
   [retention and erasure](../features/memory/retention-and-erasure.md),
   [history and provenance](../features/memory/history-and-provenance.md).
-- [ClickHouse](clickhouse.md), [LLM architecture](llm-architecture.md).
+- [ClickHouse](clickhouse.md), [LLM architecture](llm-architecture.md),
+  [coding-session control](coding-session-control.md).
 - [Operations reference](../reference/operations.md#memory).

@@ -24,7 +24,7 @@ from server.core.hashing import sha256_value as _content_sha256
 from server.core.naming import named
 from server.core.vectors import codes_state
 from server.embedding import get_embedder
-from server.embedding.documents import document_vector, document_vectors
+from server.embedding.documents import document_vector
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import (
@@ -35,7 +35,7 @@ from server.memory.api.models_crud import (
     MemoryUpdateInput,
     MemoryUpdateOutput,
 )
-from server.memory.app import after_write, graph_write_marks, webhooks
+from server.memory.app import after_write, graph_write_marks, restates, webhooks
 from server.memory.app import provenance as app_provenance
 from server.memory.app.auto_resolution import Follow, follow_beside_response
 from server.memory.app.conflicts import same_key_mark
@@ -60,6 +60,7 @@ from server.memory.domain.embed_text import _build_embed_text, key_axis_text
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.grounding import CITED
 from server.memory.domain.memory_types import is_embedded
+from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.trust import attests, row_content_sha256
 from server.memory.store import key_write_lock, pg_memory
 from server.memory.store.inserts import insert_memory_versions
@@ -72,17 +73,20 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
     from datetime import datetime
 
+    from server.memory.domain.conflicts import WriteConfig
     from server.memory.store import MemoryRow
 
 
 async def _embed_value_and_key(
-    embedder: Any, embed_text: str, key_text: str
-) -> tuple[list[float], list[float]]:
-    """Document vectors for the value and optional key in one provider request."""
-    if not key_text:
-        return await document_vector(embedder, embed_text), []
-    vectors = await document_vectors(embedder, [embed_text, key_text])
-    return vectors[0], vectors[1]
+    embedder: Any, embed_text: str, key_text: str, retired_text: str = ""
+) -> tuple[list[float], list[float], list[float]]:
+    """Document vectors for the value, the optional key and the optional replaced text in
+    one provider request; [] for one not given."""
+    if not key_text and not retired_text:
+        return await document_vector(embedder, embed_text), [], []
+    texts = [embed_text, key_text] if key_text else [embed_text]
+    vectors, retired = await restates.embed_with_retired(embedder, texts, retired_text)
+    return vectors[0], vectors[1] if key_text else [], retired
 
 
 def _pinned_conflict(op: str, existing: Any, conflict_result: Any) -> HTTPException:
@@ -157,6 +161,43 @@ async def _revision_supersession(
         policy=policy,
         agent=str(existing.agent),
     )
+
+
+async def _supersede_and_probe(
+    existing: MemoryRow,
+    memory_row: dict[str, Any],
+    ch: Any,
+    cfg: WriteConfig,
+    follows: list[Follow],
+    *,
+    person_attested: bool,
+    pipeline: bool,
+    retired_vec: list[float],
+    landed: Any,
+    op: str,
+) -> None:
+    """Same-key supersession, exactly as memory.set runs it after its insert: a writer's own
+    revision retires the older rows of its key, one nobody asked for retires none. Beside
+    it, the restate probe of the value the revision replaced (`restates`), which reads and
+    writes rows of other keys only."""
+    probe = restates.revision_probe(existing, memory_row, retired_vec, op=op, cfg=cfg)
+    jobs: list[Awaitable[Any]] = [restates.after_revision(probe, landed)]
+    if not pipeline:
+        jobs.append(
+            _revision_supersession(
+                existing.org,
+                existing,
+                str(memory_row["value"]),
+                memory_row["tags"],
+                ch,
+                cfg.policy,
+                follows,
+                person_attested=person_attested,
+            )
+        )
+    for result in await asyncio.gather(*jobs, return_exceptions=True):
+        if isinstance(result, BaseException):
+            raise result
 
 
 async def handle_memory_update_by_id(input: MemoryUpdateByIdInput) -> MemoryUpdateByIdOutput:
@@ -1096,21 +1137,26 @@ async def _embed_and_check(
     cfg_task: Any,
     *,
     op: str,
-) -> tuple[list[float], list[float], str, Any]:
+    probe: bool,
+) -> tuple[list[float], list[float], str, Any, list[float]]:
     """(the revised value's vector, its key's vector, the key text embedded, the conflict
-    verdict) for a searchable row; empty ones and None for a row with no `embedder`."""
+    verdict, the replaced value's vector) for a searchable row; empty ones and None for a
+    row with no `embedder`. `probe`: the replaced value, when live and searchable, is
+    embedded in the same request, for the restate probe (`restates`)."""
     if embedder is None:
-        return [], [], "", None
+        return [], [], "", None, []
     # Same embed text as memory.set (topic-keying aside). Recompute the
     # key embedding too (its vector lives only on the embeddings table)
     # and mirror the prior ranking signals forward, else FINAL surfaces
     # zeroed columns. Humanized key form must match memory.set's input or
     # the same key embeds two different ways.
     key_text = key_axis_text(existing.memory_key or "")
-    embedding, key_embedding = await _embed_value_and_key(
+    live = probe and existing.status in SERVED_STATUSES
+    embedding, key_embedding, retired_vec = await _embed_value_and_key(
         embedder,
         _build_embed_text(serialized_value, memory_key=existing.memory_key),
         key_text,
+        restates.retired_text(existing, serialized_value) if live else "",
     )
     conflict_result = await _update_conflict_check(
         input,
@@ -1120,7 +1166,7 @@ async def _embed_and_check(
         cfg_task=cfg_task,
         op=op,
     )
-    return embedding, key_embedding, key_text, conflict_result
+    return embedding, key_embedding, key_text, conflict_result, retired_vec
 
 
 async def _write_revision(
@@ -1176,8 +1222,8 @@ async def _write_revision(
     # The namespace's write config in one round trip beside the embedding call, as memory.set
     # does — not six reads in a row.
     cfg_task = _cf_start_write_config(input.org, existing, embedder is not None)
-    embedding, key_embedding, key_text, conflict_result = await _embed_and_check(
-        input, existing, embedder, serialized_value, cfg_task, op=op
+    embedding, key_embedding, key_text, conflict_result, retired_vec = await _embed_and_check(
+        input, existing, embedder, serialized_value, cfg_task, op=op, probe=not pipeline
     )
     # An undecided revision disputes nothing: its conflict lands clear, owing no judgement.
     # The version carries the row's attestation, which still binds a value it keeps.
@@ -1287,20 +1333,18 @@ async def _write_revision(
         # Its version was drawn when the write began: a slow write indexes its own BM25 stats.
         after_write.index_late_rows(emb_rows, ch=ch)
         conflict_result = await _update_post_write(input, existing, conflict_result, ch, follows)
-
-        # Same-key supersession, exactly as memory.set runs it after its insert: a writer's
-        # own revision retires the older rows of its key, one nobody asked for retires none.
-        if not pipeline:
-            await _revision_supersession(
-                input.org,
-                existing,
-                serialized_value,
-                new_tags,
-                ch,
-                (await cfg_task).policy,
-                follows,
-                person_attested=attested,
-            )
+        await _supersede_and_probe(
+            existing,
+            memory_row,
+            ch,
+            await cfg_task,
+            follows,
+            person_attested=attested,
+            pipeline=pipeline,
+            retired_vec=retired_vec,
+            landed=conflict_result,
+            op=op,
+        )
         await _revised_edges(
             existing, memory_row, new_value, new_sha, sensitivity, entities, declared, op=op, ch=ch
         )

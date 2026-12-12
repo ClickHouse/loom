@@ -151,6 +151,12 @@ export function summarize(event_type: string, subject: Record<string, unknown>):
     }
     case "memory.unsupersede":
       return `Restored "${s("memory_key")}" after it was retired`;
+    case "memory.restates_flagged": {
+      // Rows of other keys that still state the value a write replaced: flagged for review.
+      const flagged = Number(subject["count"] ?? 0);
+      const rows = flagged === 1 ? "1 memory that restates" : `${flagged} memories that restate`;
+      return `Flagged ${rows} the replaced value of "${s("memory_key")}"`;
+    }
     case "knowledge.upsert":
       return `Uploaded document ${s("source_uri") || s("title")}`;
     case "knowledge.add":

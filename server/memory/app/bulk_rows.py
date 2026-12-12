@@ -48,6 +48,8 @@ from server.memory.store.pg_memory import policy_part
 from server.memory.store.rows import next_version, version_over
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from server.memory.app.search.clock import StageClock
 
 log = logging.getLogger(__name__)
@@ -178,6 +180,9 @@ class _BulkWriteState:
     # The namespace's write-time conflict columns, read once by the verdicts; None when not
     # read or the read failed (each step then reads its own).
     namespace_row: dict[str, Any] | None = None
+    # Memory key -> the vector of the live value a revision replaces, from the batch's one
+    # embed request: the restate probe's (`restates.bulk_retired_texts`).
+    retired_vectors: dict[str, list[float]] = field(default_factory=dict)
     # A commit whose publication is left to the delivery worker: raised once the batch's
     # follow-ups ran.
     unpublished: PublicationPending | None = None
@@ -1029,8 +1034,11 @@ async def _bulk_embed_rows(
     embedder: Any,
     entity_resolution: dict[str, str],
     clock: StageClock,
+    *,
+    retired: Sequence[tuple[str, str]] = (),
 ) -> tuple[list[int], list[list[float]], dict[str, list[float]]]:
-    """Phase 6: ONE embed call for the value, key and entity texts; one
+    """Phase 6: ONE embed call for the value, key, entity and retired texts (`retired`:
+    (memory key, the replaced value's text), into `state.retired_vectors`); one
     full-column embedding row per pending item appended to
     `state.embedding_rows`. Returns (memory-row index of each embedding row,
     the value vectors, entity -> vector)."""
@@ -1058,14 +1066,22 @@ async def _bulk_embed_rows(
         # (on overwrite) replaces a prior real key vector with the default [].
         value_texts = [embed_text for _, embed_text, _, _ in state.pending]
         key_texts = [key_text for _, _, _, key_text in state.pending if key_text]
+        retired_texts = [text for _, text in retired]
         clock.mark("prepare")
-        batch_vectors = await embedder.embed_many(value_texts + key_texts + entity_texts)
+        batch_vectors = await embedder.embed_many(
+            value_texts + key_texts + entity_texts + retired_texts
+        )
         clock.mark("embed")
         value_vectors = [list(v) for v in batch_vectors[: len(value_texts)]]
         _n_vk = len(value_texts) + len(key_texts)
+        _n_vke = _n_vk + len(entity_texts)
         key_vector_iter = iter(batch_vectors[len(value_texts) : _n_vk])
         entity_embeddings = {
-            ent: list(vec) for ent, vec in zip(entity_texts, batch_vectors[_n_vk:], strict=False)
+            ent: list(vec)
+            for ent, vec in zip(entity_texts, batch_vectors[_n_vk:_n_vke], strict=False)
+        }
+        state.retired_vectors = {
+            key: list(vec) for (key, _), vec in zip(retired, batch_vectors[_n_vke:], strict=False)
         }
         for (idx, _embed_text, excerpt, key_text), embedding in zip(
             state.pending, batch_vectors[: len(value_texts)], strict=True

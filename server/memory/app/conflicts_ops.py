@@ -8,7 +8,7 @@ import logging
 import time
 from contextlib import AsyncExitStack, nullcontext
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
@@ -43,12 +43,16 @@ from server.memory.domain import conflict_resolution as cr
 from server.memory.domain import review_policy
 from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
 from server.memory.domain.sensitivity import HIGH
+from server.memory.domain.temporal_sql import PROPOSED_STATUS, SERVED_STATUSES
 from server.memory.store.rows import stored_value_text
 from server.observability import degradations
 from server.operations.read_projection import project_rows
 from server.settings import settings
 
 log = logging.getLogger(__name__)
+
+# The statuses of a row whose text an allow can bind: served, or on trial.
+_CLAIM_STATUSES: Final = (*SERVED_STATUSES, PROPOSED_STATUS)
 
 # Each count read takes the next ticket when it starts; a cached entry keeps its read's ticket.
 _count_tickets = itertools.count(1)
@@ -143,6 +147,21 @@ async def conflict_backlog(
         degradations.partial(op, "backlog_unread", e)
         log.warning("conflicts backlog read failed for %s/%s: %s", org, namespace, e)
         return None
+
+
+async def conflicted_count(org: str, namespace: str) -> int | None:
+    """The live conflicted rows in the caller's read scope, from the cached count the
+    Review queue badge and the session primer read; None when it cannot be read, noted as
+    `conflicted_unread`."""
+    from server.memory.store import conflicts as conflicts_repo
+
+    try:
+        total, _, _ = await _review_counts_cached(conflicts_repo, org, namespace, request_scope())
+    except Exception as e:  # noqa: BLE001 — memory.health answers without the count
+        degradations.partial("memory.health", "conflicted_unread", e)
+        log.warning("memory.health: conflicted count failed for %s/%s: %s", org, namespace, e)
+        return None
+    return total
 
 
 async def handle_conflicts_list(
@@ -385,17 +404,21 @@ async def _sides(
 ) -> tuple[Any, dict[str, Any], list[str]] | None:
     """What a resolve acts on: `target`, the target's head as the handler read it (None
     when it is gone), the heads of the live peers it fans out to (every peer the target
-    names, or the one in `peer_id`) and, of those peers, the ids that await a decision
-    too. None when there is nothing to decide: the target is gone or is outside an
-    unresolved conflict, or the peer in `peer_id` is not named by it, is gone, or is
-    settled. The peers are keyed by their heads' own ids, as the target's side is: a
+    names, or the one in `peer_id`) and, of those peers, the ids flagged against the
+    target: awaiting a decision and naming the target in their own `conflict_with`. None
+    when there is nothing to decide: the target is gone or is outside an unresolved
+    conflict, or the peer in `peer_id` is not named by it, is gone, or is not flagged
+    against it. The peers are keyed by their heads' own ids, as the target's side is: a
     request may spell the target's id another way, and the write knows a row by the id
     it reads. A `peer_id` is matched as the target names it.
 
     An ordinary fact is not a resolve's to tombstone, and a proposal awaiting review is
     not a resolve's to serve. A row keeps its `conflict_with` once its conflict is
     settled, so a target names peers settled earlier beside the ones flagged now: a
-    resolve writes the flagged ones and leaves the others as they are.
+    resolve writes the flagged ones and leaves the others as they are. A peer flagged
+    only against other rows (a restatement names the value that replaced it, which names
+    nothing back) is left as it is too: a resolve decides the target's conflict, never
+    another.
 
     Refuses a writer who is not a person where the namespace requires independent
     review and the target or a peer it would write is shared."""
@@ -409,7 +432,7 @@ async def _sides(
     heads = [await _head(input, p) for p in ([input.peer_id] if input.peer_id else named)]
     # A row is not its own peer, whatever its `conflict_with` says.
     peers = {str(h.memory_id): h for h in heads if h is not None and str(h.memory_id) != own}
-    flagged = [p for p, head in peers.items() if _awaits_decision(head)]
+    flagged = [p for p, head in peers.items() if _awaits_decision(head) and own in _named(head)]
     if input.peer_id and not flagged:
         return None
     if any(review_policy.shared_scope(head) for head in (target, *(peers[p] for p in flagged))):
@@ -778,12 +801,15 @@ async def _allow_pairs(
     pair that holds no hash, or a live pair bound to other texts that one writer's rows
     still hold. One row serves every identity's rows under its two keys, so the second
     pair of texts allowed under one key pair makes it an exception by key until an
-    administrator removes it."""
+    administrator removes it. A peer that holds no claim (superseded or a duplicate) is
+    left out, so a replaced text never turns the pair into an exception by key."""
     from server.memory.store import conflicts as conflicts_repo
 
     target_key = str(getattr(target, "memory_key", "") or "")
     wanted: dict[tuple[str, str], tuple[str, str] | None] = {}
     for head in peers.values():
+        if str(getattr(head, "status", "") or "") not in _CLAIM_STATUSES:
+            continue  # the value a later row replaced holds no claim
         peer_key = str(getattr(head, "memory_key", "") or "")
         if not target_key or not peer_key or peer_key == target_key:
             continue

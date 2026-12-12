@@ -10098,6 +10098,7 @@ type MemoryHealthOutput struct {
 	TopRecalled     *[]MemoryHealthTopRow  `json:"top_recalled,omitempty"`
 	Staleness       *MemoryHealthStaleness `json:"staleness,omitempty"`
 	Footprint       *MemoryHealthFootprint `json:"footprint,omitempty"`
+	Conflicted      Optional[int64]        `json:"conflicted,omitempty"`
 }
 
 // MemoryHealthStaleness is a model used by Loom operations.

@@ -1,0 +1,437 @@
+"""Restated facts: a write that replaces a live value flags the live rows of other keys
+that still state the replaced value.
+
+The replaced text rides the write's own embed request, and after the write its vector
+is probed as a new write's text is (`conflicts.peer_rows`), with the threshold, policy
+and allowlist the write was judged by. Each row within the threshold that does not
+restate the new value is flagged `conflicted` against the row that replaced it,
+one-sided (`conflicts.mark_restaters`): the successor is never written, so a resolve
+of the restater decides it alone. Nothing is deleted. A probe that fails leaves the
+restaters unflagged and the write's answer as it was (`restates_unflagged`).
+
+Probed: `memory.set` and `memory.update_by_id` / `memory.update` over a live value of
+their own identity, and a batch's revisions and the rows of other sessions it retires
+by key (`newest_wins`). See "A replaced value's restatements" in
+docs/features/memory/conflicts-and-refusal.md.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Final
+
+import server.memory.store as memory_repo
+from server.core.ch import get_client
+from server.core.error_summary import error_summary
+from server.core.logging_config import request_id_var
+from server.embedding.documents import document_vectors
+from server.memory.app import conflicts, conflicts_ops
+from server.memory.app.provenance import writer_actor
+from server.memory.domain import memory_stage
+from server.memory.domain.conflicts import (
+    APPEND_ONLY_POLICY,
+    ConflictResult,
+    WriteConfig,
+    canonical,
+    kept_versions,
+    query_max_distance,
+)
+from server.memory.domain.embed_text import embedding_texts
+from server.memory.domain.memory_types import DEFINITION, is_embedded
+from server.memory.domain.temporal_sql import SERVED_STATUSES
+from server.memory.store import conflicts as conflicts_repo
+from server.observability import audit, degradations
+from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.memory.api.models_bulk import MemoryBulkSetInput
+    from server.memory.app.bulk_rows import _BulkWriteState
+    from server.memory.app.bulk_verdicts import BulkVerdictPlan
+    from server.memory.app.search.clock import StageClock
+    from server.memory.app.set_commit import _SetWrite
+    from server.memory.store import MemoryRow
+
+log = logging.getLogger(__name__)
+
+AUDIT_EVENT: Final = "memory.restates_flagged"
+
+
+@dataclass(frozen=True, slots=True)
+class RestateProbe:
+    """One replacement to probe: the row the write built, the replaced row's hash and
+    vector, and the write's config, whose None fields the probe reads itself."""
+
+    org: str
+    namespace: str
+    successor_id: str
+    successor_key: str
+    memory_type: str
+    new_value: str  # the successor's stored value, as written
+    successor_sha: str  # the mark writes nothing once the successor moved from it
+    retired_sha: str  # the replaced value's, for the audit row
+    retired_embedding: list[float]
+    user_id: str  # the writer's: the peers are read in its scope
+    op: str
+    cfg: WriteConfig
+
+
+def retired_text(retired: MemoryRow, new_value: str) -> str:
+    """The text memory.set embeds for `retired`'s value, or "" when `new_value` replaces
+    nothing searchable: the same value, a definition, or a row that has no vector."""
+    stored = memory_repo.stored_value_text(retired)
+    if (
+        stored == new_value
+        or retired.memory_type == DEFINITION
+        or not is_embedded(retired.memory_type, str(retired.sensitivity or ""))
+    ):
+        return ""
+    return embedding_texts(retired.memory_type, retired.value, stored, retired.memory_key)[1]
+
+
+def set_retired_text(w: _SetWrite) -> str:
+    """`retired_text` for a memory.set over its key's live value; "" for a write that
+    probes nothing (a dry run, a proposal, a definition, an undecided write, a new key),
+    so its embed request carries no extra text."""
+    head = w.existing
+    if (
+        head is None
+        or w.input.dry_run
+        or w.input.proposed
+        or head.status not in SERVED_STATUSES
+        or w.input.memory_type == DEFINITION
+        or memory_stage.row_stage(w.memory_row) == "undecided"
+    ):
+        return ""
+    return retired_text(head, w.serialized_value)
+
+
+async def embed_with_retired(
+    embedder: Any, texts: list[str], retired: str
+) -> tuple[list[list[float]], list[float]]:
+    """The vectors of `texts`, and of the replaced text ([] without one), in one provider
+    request."""
+    if not retired:
+        return await document_vectors(embedder, texts), []
+    vectors = await document_vectors(embedder, [*texts, retired])
+    return vectors[:-1], vectors[-1]
+
+
+def revision_probe(
+    retired: MemoryRow,
+    successor: Mapping[str, Any],
+    retired_embedding: list[float],
+    *,
+    op: str,
+    cfg: WriteConfig,
+) -> RestateProbe | None:
+    """The probe of a write that replaced `retired` with the version row `successor` it
+    built; None when nothing searchable was replaced or the successor disputes nothing:
+    not served, a definition, `high`, or undecided."""
+    if (
+        not retired_embedding
+        or str(successor.get("status") or "active") not in SERVED_STATUSES
+        or successor["memory_type"] == DEFINITION
+        or successor.get("sensitivity") == "high"
+        or memory_stage.row_stage(successor) == "undecided"
+    ):
+        return None
+    return RestateProbe(
+        org=str(successor["org"]),
+        namespace=str(successor["namespace"]),
+        successor_id=str(successor["memory_id"]),
+        successor_key=str(successor["memory_key"]),
+        memory_type=str(successor["memory_type"]),
+        new_value=str(successor["value"]),
+        successor_sha=str(successor.get("content_sha256") or ""),
+        retired_sha=str(retired.content_sha256 or ""),
+        retired_embedding=retired_embedding,
+        user_id=str(successor["user_id"]),
+        op=op,
+        cfg=cfg,
+    )
+
+
+def candidates(
+    rows: list[dict[str, Any]],
+    *,
+    threshold: float,
+    successor_id: str,
+    verdict_peer_ids: Collection[str],
+    new_value: str,
+) -> list[dict[str, Any]]:
+    """The peers of the replaced text a replacement flags: unpinned, decided, at or above
+    the conflict threshold, neither the successor nor a peer its own verdict named, and not
+    a restatement of the new value."""
+    new_canonical = canonical(new_value)
+    out = []
+    for r in rows:
+        mid = str(r["memory_id"])
+        if (
+            not r.get("pinned")
+            and not r.get("undecided")
+            and 1.0 - float(r["dist"]) >= threshold
+            and mid != successor_id
+            and mid not in verdict_peer_ids
+            and canonical(str(r["value"])) != new_canonical
+        ):
+            out.append(r)
+    return out
+
+
+async def flag_restaters(
+    probe: RestateProbe,
+    *,
+    verdict_peer_ids: Collection[str] = (),
+    mark_lock: asyncio.Lock | None = None,
+) -> list[str]:
+    """Flag the rows that restate the value `probe`'s write replaced, and record them in
+    one audit row. Returns the ids flagged against the successor, now or before. Never
+    raises: the replacement stands, and a failure leaves the restaters unflagged.
+    `mark_lock`: held over the mark and its audit row, so the probes of one batch that
+    share a restater write it in turn."""
+    try:
+        kept = await _restaters(probe, verdict_peer_ids)
+        if not kept:
+            return []
+        async with mark_lock if mark_lock is not None else contextlib.nullcontext():
+            return await _mark(probe, kept)
+    except Exception as e:  # noqa: BLE001 — the replacement stands; restaters stay unflagged
+        degradations.partial(probe.op, "restates_unflagged", e)
+        log.warning("restates: %s %s: %s", probe.op, probe.successor_key, error_summary(e))
+        return []
+
+
+async def _restaters(
+    probe: RestateProbe, verdict_peer_ids: Collection[str]
+) -> list[dict[str, Any]]:
+    """The live rows to flag, read while the successor still holds the new value: the
+    write's policy, threshold and allowlist, each read here only when the write's config
+    lacks it."""
+    org, ns, cfg = probe.org, probe.namespace, probe.cfg
+    same_type = cfg.memory_type == probe.memory_type
+    policy, threshold = cfg.policy, cfg.threshold if same_type else None
+    if policy is None or threshold is None:
+        ns_row = await conflicts_repo.namespace_write_row(org, ns, ch=get_client())
+        policy = policy or conflicts.policy_from(ns_row)
+        if threshold is None and policy != APPEND_ONLY_POLICY:
+            floor = await conflicts.resolve_conflict_floor(
+                org, ns, probe.memory_type, ns_row=ns_row
+            )
+            threshold = floor[0]
+    if policy == APPEND_ONLY_POLICY or threshold is None:
+        return []  # under append_only a write disputes no peer
+    heads, rows = await asyncio.gather(
+        memory_repo.heads_by_ids(org, ns, [probe.successor_id], strong=True),
+        conflicts.peer_rows(
+            org=org,
+            namespace=ns,
+            memory_type=probe.memory_type,
+            memory_key=probe.successor_key,
+            embedding=probe.retired_embedding,
+            # A restatement is flagged at the threshold, never at the resolver's lower floor.
+            max_distance=query_max_distance(threshold),
+            user_id=probe.user_id,
+        ),
+    )
+    head = heads.get(probe.successor_id)
+    if (
+        head is None
+        or head.status not in SERVED_STATUSES
+        or memory_repo.stored_value_text(head) != probe.new_value
+    ):
+        return []  # replaced or retired since the write: the new value is no claim now
+    kept = candidates(
+        await conflicts._without_erased(org, ns, rows),
+        threshold=threshold,
+        successor_id=probe.successor_id,
+        verdict_peer_ids=verdict_peer_ids,
+        new_value=probe.new_value,
+    )
+    if not kept:
+        return []
+    allowlisted = (
+        cfg.allowlisted
+        if cfg.allowlisted is not None
+        else await conflicts._allowlisted_keys(org, ns, probe.successor_key)
+    )
+    return conflicts._without_exempt(kept, allowlisted, probe.new_value)
+
+
+async def _mark(probe: RestateProbe, kept: list[dict[str, Any]]) -> list[str]:
+    """Flag `kept` against the successor and record the rows this mark wrote."""
+    marked = await conflicts.mark_restaters(
+        org=probe.org,
+        namespace=probe.namespace,
+        successor_id=probe.successor_id,
+        successor_sha=probe.successor_sha,
+        peer_values={str(r["memory_id"]): str(r["value"]) for r in kept},
+    )
+    if marked.flagged:
+        rows = {str(r["memory_id"]): r for r in kept}
+        await audit.emit(
+            AUDIT_EVENT,
+            org=probe.org,
+            namespace=probe.namespace,
+            actor=writer_actor(fallback="process:loom") or "process:loom",
+            subject={
+                "memory_id": probe.successor_id,
+                "memory_key": probe.successor_key,
+                "content_sha256": probe.successor_sha,
+                "retired_sha256": probe.retired_sha,
+                "count": len(marked.flagged),
+                "flagged": [
+                    {
+                        **_identity(rows[mid]),
+                        "value_sha256": f.value_sha256,
+                        "was_conflicted": f.was_conflicted,
+                        "version": f.version,
+                    }
+                    for mid, f in marked.flagged.items()
+                ],
+                "already": [_identity(rows[mid]) for mid in marked.already],
+            },
+            request_id=request_id_var.get() or "",
+        )
+        conflicts_ops.forget_review_counts(probe.org, probe.namespace)
+    return [*marked.flagged, *marked.already]
+
+
+def _identity(row: Mapping[str, Any]) -> dict[str, str]:
+    """A restater as the audit row names it: its id, key and identity, never its value."""
+    return {c: str(row[c]) for c in ("memory_id", "memory_key", "agent", "user_id", "session_id")}
+
+
+async def after_revision(probe: RestateProbe | None, landed: ConflictResult | None) -> list[str]:
+    """`flag_restaters` for a revision whose verdict `landed` left it a claim of its own,
+    leaving out the peers that verdict already flagged."""
+    if probe is None or landed is None or landed.verdict in ("merge", "duplicate", "rejected"):
+        return []
+    return await flag_restaters(probe, verdict_peer_ids={p.memory_id for p in landed.peers})
+
+
+async def after_set(w: _SetWrite, conflict_result: ConflictResult, cfg: WriteConfig) -> list[str]:
+    """`after_revision` for a memory.set over its key's live value."""
+    if w.existing is None:
+        return []
+    probe = revision_probe(w.existing, w.memory_row, w.retired_embedding, op="memory.set", cfg=cfg)
+    return await after_revision(probe, conflict_result)
+
+
+def _bulk_cap(state: _BulkWriteState) -> int:
+    """How many probes a batch runs: its conflict-check cap."""
+    cap = state.conflict_check_cap
+    return max(int(settings.bulk_conflict_check_max_entries) if cap is None else cap, 0)
+
+
+def bulk_retired_texts(state: _BulkWriteState) -> list[tuple[str, str]]:
+    """(memory key, replaced text) of each live searchable value the batch revises, once
+    per key, at most the batch's conflict-check cap: the texts ride the batch's one embed
+    request. None for a batch that probes nothing (an append, a batch of proposals)."""
+    if state.strict_append or state.review:
+        return []  # neither reaches `flag_bulk`
+    out: dict[str, str] = {}
+    for idx, *_ in state.pending:
+        row, (entry, serialized, *_rest) = state.memory_rows[idx], state.entry_metas[idx]
+        key = str(row["memory_key"])
+        retired = state.existing_rows.get(key)
+        if (
+            key in out
+            or retired is None
+            or str(row["memory_id"]) != str(retired.memory_id)
+            or retired.status not in SERVED_STATUSES
+            or str(entry.memory_type) == DEFINITION
+            or memory_stage.row_stage(row) == "undecided"
+        ):
+            continue
+        if text := retired_text(retired, serialized):
+            out[key] = text
+    return list(out.items())[: _bulk_cap(state)]
+
+
+async def flag_bulk(
+    input: MemoryBulkSetInput,
+    state: _BulkWriteState,
+    plan: BulkVerdictPlan,
+    embedder: Any,
+    clock: StageClock,
+    same_key_pairs: Sequence[tuple[str, str]],
+) -> int:
+    """`flag_restaters` for each value a batch replaced: its revisions, whose replaced texts
+    rode the batch's embed request, and the rows of other sessions it retired by key
+    (`same_key_pairs`, (loser, winner) ids), whose texts are embedded here in one request.
+    At most the conflict-check cap of them, `bulk_conflict_check_concurrency` at a time,
+    their marks one at a time. Returns how many ids were listed. Never raises."""
+    try:
+        items = await _bulk_items(input, state, embedder, same_key_pairs)
+    except Exception as e:  # noqa: BLE001 — the batch stands; restaters stay unflagged
+        degradations.partial("memory.bulk_set", "restates_unflagged", e)
+        log.warning("restates: memory.bulk_set: %s", error_summary(e))
+        return 0
+    marks = dict(plan.conflict_marks)
+    policy = conflicts.policy_from(state.namespace_row) if state.namespace_row is not None else None
+    sem = asyncio.Semaphore(int(settings.bulk_conflict_check_concurrency))
+    mark_lock = asyncio.Lock()
+
+    async def one(probe: RestateProbe) -> list[str]:
+        async with sem:
+            return await flag_restaters(
+                probe, verdict_peer_ids=marks.get(probe.successor_id, ()), mark_lock=mark_lock
+            )
+
+    probes = []
+    for retired, successor, vector in items:
+        mt = str(successor["memory_type"])
+        floor = state.floors.get(mt)
+        cfg = WriteConfig(threshold=floor[0] if floor else None, policy=policy, memory_type=mt)
+        probe = revision_probe(retired, successor, vector, op="memory.bulk_set", cfg=cfg)
+        if probe is not None:
+            probes.append(probe)
+    listed = await asyncio.gather(*(one(p) for p in probes))
+    clock.mark("restates")
+    return sum(map(len, listed))
+
+
+async def _bulk_items(
+    input: MemoryBulkSetInput,
+    state: _BulkWriteState,
+    embedder: Any,
+    same_key_pairs: Sequence[tuple[str, str]],
+) -> list[tuple[MemoryRow, dict[str, Any], list[float]]]:
+    """(replaced row, the batch row that replaced it, the replaced text's vector) for each
+    revision of a live value, then each row of another session the batch retired by key."""
+    rows = kept_versions(state.memory_rows)
+    items = []
+    for key, row in rows.items():
+        retired, vector = state.existing_rows.get(key), state.retired_vectors.get(key)
+        if (
+            retired is not None
+            and vector
+            and str(row["memory_id"]) == str(retired.memory_id)
+            and retired.status in SERVED_STATUSES
+        ):
+            items.append((retired, row, vector))
+    by_id = {str(r["memory_id"]): r for r in rows.values()}
+    pairs = [(loser, winner) for loser, winner in same_key_pairs if winner in by_id]
+    room = _bulk_cap(state) - len(items)
+    if not pairs or room <= 0:
+        return items
+    losers = await memory_repo.heads_by_ids(
+        input.org, input.namespace, [loser for loser, _ in pairs], strong=True
+    )
+    lost = []
+    for loser, winner in pairs:
+        head = losers.get(loser)
+        if head is None or head.status != "superseded" or str(head.superseded_by or "") != winner:
+            continue
+        if text := retired_text(head, str(by_id[winner]["value"])):
+            lost.append((head, by_id[winner], text))
+    lost = lost[:room]
+    if lost:
+        # The one provider request a batch adds: these losers are known only after its insert.
+        vectors = await document_vectors(embedder, [text for *_, text in lost])
+        items += [(head, row, v) for (head, row, _), v in zip(lost, vectors, strict=True)]
+    return items

@@ -423,6 +423,19 @@ async def test_two_peers_under_one_key_with_different_text_make_one_pair_by_key(
     assert list(world.pairs) == [(A, B)] and world.hashes() == ("", "")
 
 
+async def test_an_allow_leaves_out_a_superseded_peer_and_binds_the_live_one(
+    world: _World,
+) -> None:
+    """A value a later row replaced holds no claim: the pair binds the live text alone.
+    Fails when the superseded text makes the pair one by key."""
+    world.put(1, A, MONDAY, status="superseded")
+    world.put(2, A, "The deploy day is Tuesday.")
+    target = world.put(3, B, FRIDAY, conflict_with=[_id(1), _id(2)], status="conflicted")
+    await _allow(target)
+    assert list(world.pairs) == [(A, B)]
+    assert world.hashes() == (_sha("The deploy day is Tuesday."), _sha(FRIDAY))
+
+
 async def test_a_failed_pair_insert_after_an_accepted_settle_fails_the_call_and_a_repeat_leaves_one_pair_or_none(
     world: _World,
 ) -> None:

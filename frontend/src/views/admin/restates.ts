@@ -1,0 +1,108 @@
+// The restatements of a replaced value, for the Review queue. A write that replaces a
+// value flags the live rows of other keys that still state it, against the row that
+// replaced it, and records them in one `memory.restates_flagged` audit row
+// (server/memory/app/restates.py). The flag is one-sided: the replacing row never names
+// the restater, so a resolve of the restater decides it alone.
+import { useState } from "react";
+import { listAuditLog, parseAuditSubject, type AuditEntry, type ConflictRow } from "../../api";
+import { useAbortableEffect } from "../../lib/hooks";
+
+export const RESTATES_EVENT = "memory.restates_flagged";
+
+/** A restater's newest flag: the row that replaced the value it states, and the row as
+ *  the flag wrote it. */
+export interface RestateEntry {
+  successorId: string;
+  successorKey: string;
+  /** The restater's content hash when it was flagged (`conflicts.list`'s `content_sha256`). */
+  restaterSha: string;
+  /** The version the flag wrote. */
+  version: number;
+  /** The restater awaited another decision when it was flagged. */
+  wasConflicted: boolean;
+}
+
+/** Restater id -> its newest flag. */
+export type Restates = Map<string, RestateEntry>;
+
+export const NO_RESTATES: Restates = new Map();
+
+/** Each restater's newest flag, from audit rows newest first. Only `flagged` items are
+ *  read: an `already` item was flagged before, by an ordinary conflict or an earlier
+ *  replacement. An item without its version or prior state is skipped. */
+export function restatesFrom(events: AuditEntry[]): Restates {
+  const out: Restates = new Map();
+  for (const event of events) {
+    const subject = parseAuditSubject(event.subject);
+    const successorId = subject["memory_id"];
+    const successorKey = subject["memory_key"];
+    const flagged = subject["flagged"];
+    if (typeof successorId !== "string" || typeof successorKey !== "string" || !Array.isArray(flagged)) continue;
+    for (const item of flagged as unknown[]) {
+      if (!item || typeof item !== "object") continue;
+      const { memory_id, value_sha256, version, was_conflicted } = item as Record<string, unknown>;
+      if (
+        typeof memory_id !== "string" ||
+        typeof value_sha256 !== "string" ||
+        typeof version !== "number" ||
+        typeof was_conflicted !== "boolean" ||
+        out.has(memory_id)
+      ) {
+        continue;
+      }
+      out.set(memory_id, {
+        successorId,
+        successorKey,
+        restaterSha: value_sha256,
+        version,
+        wasConflicted: was_conflicted,
+      });
+    }
+  }
+  return out;
+}
+
+/** The flag of a row that still holds the text it was flagged for and still names the
+ *  row that replaced that text; null otherwise. Decides only whether the line is shown. */
+export function restateNoteOf(row: ConflictRow, restates: Restates): RestateEntry | null {
+  const entry = restates.get(row.memory_id);
+  if (!entry) return null;
+  if (row.content_sha256 !== entry.restaterSha) return null;
+  return row.conflict_with.includes(entry.successorId) ? entry : null;
+}
+
+/** The flag of a row whose one open conflict, as far as the page shows, is that it
+ *  restates a replaced value: it awaited no other decision when flagged, nothing wrote it
+ *  since, and no loaded row it names names it back (a resolve would write that row too).
+ *  Null otherwise. */
+export function restateOf(row: ConflictRow, restates: Restates, rows: ConflictRow[]): RestateEntry | null {
+  const entry = restateNoteOf(row, restates);
+  if (!entry || entry.wasConflicted || row.version !== entry.version) return null;
+  const namedBack = rows.some(
+    (p) =>
+      p.memory_id !== row.memory_id &&
+      row.conflict_with.includes(p.memory_id) &&
+      p.conflict_with.includes(row.memory_id),
+  );
+  return namedBack ? null : entry;
+}
+
+/** The namespace's restate flags, read once per visit and reload. A failed read gives
+ *  none: the rows keep the generic decisions. */
+export function useRestates(org: string, namespace: string, reload: number): Restates {
+  const [restates, setRestates] = useState<{ key: string; restates: Restates } | null>(null);
+  const key = `${org}/${namespace}/${reload}`;
+  useAbortableEffect(
+    (signal, live) => {
+      listAuditLog({ org, namespace }, { limit: 500, event_type: RESTATES_EVENT, fields: ["ts", "subject"], signal })
+        .then((page) => {
+          if (live()) setRestates({ key, restates: restatesFrom(page.rows) });
+        })
+        .catch(() => {
+          if (live()) setRestates({ key, restates: NO_RESTATES });
+        });
+    },
+    [key],
+  );
+  return restates && restates.key === key ? restates.restates : NO_RESTATES;
+}

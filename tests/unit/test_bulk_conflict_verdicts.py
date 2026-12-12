@@ -632,3 +632,76 @@ def test_decided_write_unchanged(monkeypatch) -> None:
     assert [x.conflict_verdict for x in r] == ["conflict", "refines"]
     assert plan.conflict_marks == [("id0", ["p0"])] and plan.refined == ["k1"]
     assert "conflict_checked_at" in plan.embedding_rows[0]
+
+
+# ---- the restate probe of a batch's revisions (`restates`) ----
+
+_REVISED_ID = "44444444-4444-4444-4444-444444444444"
+
+
+async def _bulk_revision(monkeypatch, *, dry_run: bool = False):
+    """A batch that revises `user_favorite_color` and writes the new key `user_dog_name`
+    over the bulk stubs: the embedder's requests and the restate probes it ran."""
+    import json
+
+    from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry
+    from server.memory.app import restates
+    from server.memory.app.extract import handler as mem_extract
+    from tests.unit.bulk_stubs import BatchEmbedder, StubCH, no_delete_in_flight, wire_stubs
+
+    no_delete_in_flight(monkeypatch)
+    ch = StubCH(
+        lookup_rows=[
+            {
+                "memory_key": "user_favorite_color",
+                "memory_id": _REVISED_ID,
+                "value": json.dumps("Favorite color is red."),
+                "content_sha256": "0" * 64,
+            }
+        ]
+    )
+    embedder = BatchEmbedder()
+    wire_stubs(monkeypatch, ch, embedder, [])
+    probes: list[Any] = []
+
+    async def flag(probe: Any, **_: Any) -> list[str]:
+        probes.append(probe)
+        return []
+
+    monkeypatch.setattr(restates, "flag_restaters", flag)
+    await mem_extract.handle_memory_bulk_set(
+        MemoryBulkSetInput(
+            org="test",
+            namespace="personal",
+            agent="cursor",
+            user_id="u",
+            session_id="s",
+            entries=[
+                _BulkSetEntry(memory_key="user_favorite_color", value="Favorite color is teal."),
+                _BulkSetEntry(memory_key="user_dog_name", value="Dog is Biscuit."),
+            ],
+        ),
+        dry_run=dry_run,
+    )
+    return embedder, probes
+
+
+async def test_a_batch_revision_embeds_the_replaced_value_in_the_batch_request(
+    monkeypatch,
+) -> None:
+    embedder, probes = await _bulk_revision(monkeypatch)
+    # One request: the two values, the two keys, then the replaced value; the probe after
+    # the insert asks the provider for nothing.
+    (batch,) = embedder.batches
+    assert len(batch) == 5 and batch[2:4] == ["user favorite color", "user dog name"]
+    assert "red" in batch[4] and "teal" in batch[0]
+    (probe,) = probes
+    assert (probe.successor_id, probe.retired_sha) == (_REVISED_ID, "0" * 64)
+    assert probe.retired_embedding == [5.0, 5.0, 5.0] and probe.op == "memory.bulk_set"
+
+
+async def test_a_dry_run_batch_embeds_no_replaced_value(monkeypatch) -> None:
+    embedder, probes = await _bulk_revision(monkeypatch, dry_run=True)
+    (batch,) = embedder.batches  # the values and keys the verdicts are reached on
+    assert len(batch) == 4 and all("red" not in text for text in batch)
+    assert probes == []
