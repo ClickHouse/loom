@@ -125,6 +125,8 @@ func New(cfg Config) *Client {
 	client.Transport = singleAttemptTransport{transport}
 	if auth != nil {
 		oauthClient := *httpClient
+		// Renewal has its own deadlines so an API timeout cannot lose a rotated token.
+		oauthClient.Timeout = 0
 		oauthClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 		oauthClient.Transport = singleAttemptTransport{transport}
 		auth.http = &oauthClient

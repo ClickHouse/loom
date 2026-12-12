@@ -28,7 +28,9 @@ func TestCredentialExchangeTimeoutPreservesCause(t *testing.T) {
 		return nil, req.Context().Err()
 	})
 	client := New(Config{Profile: "work", HTTPClient: &http.Client{Transport: transport, Timeout: 10 * time.Millisecond}})
-	_, err := client.Get(context.Background(), "key")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+	_, _, err := client.auth.exchange(ctx, "http://example.invalid/token", sessionEntry{RefreshToken: "old-refresh"})
 	var failure *Error
 	if !errors.As(err, &failure) || failure.Retryable || exchanges != 1 || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("exchanges=%d err=%v unwrap=%v", exchanges, err, errors.Unwrap(err))

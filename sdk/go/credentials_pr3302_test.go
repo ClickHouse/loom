@@ -16,6 +16,110 @@ import (
 	"time"
 )
 
+func TestCredentialRenewalIgnoresAPITimeout(t *testing.T) {
+	for _, phase := range []string{"discovery", "exchange", "cancel exchange"} {
+		for _, route := range []string{"json", "upload", "download"} {
+			t.Run(phase+"/"+route, func(t *testing.T) {
+				path := credentialHome(t)
+				started, release := make(chan struct{}), make(chan struct{})
+				defer close(release)
+				var exchanges, operations atomic.Int32
+				var slowAPI atomic.Bool
+				server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if (phase == "discovery" && strings.HasPrefix(r.URL.Path, "/.well-known/")) ||
+						(phase != "discovery" && r.URL.Path == "/token") {
+						close(started)
+						select {
+						case <-release:
+						case <-time.After(100 * time.Millisecond):
+						}
+					}
+					switch r.URL.Path {
+					case "/.well-known/oauth-authorization-server":
+						origin := "https://" + r.Host
+						_ = json.NewEncoder(w).Encode(map[string]string{
+							"device_authorization_endpoint": origin + "/device",
+							"token_endpoint":                origin + "/token", "revocation_endpoint": origin + "/revoke",
+						})
+					case "/token":
+						exchanges.Add(1)
+						_, _ = io.WriteString(w, `{"access_token":"rotated-access","refresh_token":"rotated-refresh","expires_in":3600}`)
+					default:
+						operations.Add(1)
+						if r.Header.Get("Authorization") != "Bearer rotated-access" {
+							t.Error("API request did not use rotated credentials")
+						}
+						if slowAPI.Load() {
+							select {
+							case <-r.Context().Done():
+							case <-time.After(100 * time.Millisecond):
+							}
+							return
+						}
+						if route == "upload" {
+							w.WriteHeader(201)
+							_ = json.NewEncoder(w).Encode(fileReceipt([]byte("document")))
+						} else if route == "download" {
+							_, _ = io.WriteString(w, "document")
+						} else {
+							_, _ = io.WriteString(w, `{}`)
+						}
+					}
+				}))
+				defer server.Close()
+				saveTestSession(t, path, server.URL, -1)
+				httpClient := server.Client()
+				httpClient.Timeout = 20 * time.Millisecond
+				retry := DefaultRetryPolicy()
+				retry.MaxAttempts = 1
+				client := New(Config{Profile: "work", Org: "org", Namespace: "docs",
+					HTTPClient: httpClient, Retry: &retry})
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				done := make(chan error, 1)
+				go func() { done <- callCredentialRoute(ctx, client, route) }()
+				if phase == "cancel exchange" {
+					select {
+					case <-started:
+						cancel()
+					case <-time.After(3 * time.Second):
+						t.Fatal("exchange did not start")
+					}
+				}
+				err := <-done
+				if phase == "cancel exchange" {
+					if !errors.Is(err, context.Canceled) {
+						t.Fatalf("cancelled request: %v", err)
+					}
+				} else if err != nil {
+					t.Fatalf("slow %s ended the saved session: %v", phase, err)
+				}
+				// A later request waits for any cancelled caller's exchange and
+				// uses the persisted pair without another token submission.
+				if err := callCredentialRoute(context.Background(), client, route); err != nil {
+					t.Fatal(err)
+				}
+				data, err := readCredentialFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				entry, _, err := data.entry("work")
+				if err != nil || entry.AccessToken != "rotated-access" ||
+					entry.RefreshToken != "rotated-refresh" || exchanges.Load() != 1 {
+					t.Fatalf("persisted entry=%+v exchanges=%d error=%v", entry, exchanges.Load(), err)
+				}
+				slowAPI.Store(true)
+				if err := callCredentialRoute(context.Background(), client, route); !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("API timeout was not retained: %v", err)
+				}
+				if httpClient.Timeout != 20*time.Millisecond || operations.Load() < 2 {
+					t.Fatal("caller client changed or later API calls were not sent")
+				}
+			})
+		}
+	}
+}
+
 func TestCredentialWaitTimeoutPreservesRetryabilityDuringRefresh(t *testing.T) {
 	for _, test := range []struct{ route, state string }{
 		{"json", "in progress"}, {"upload", "in progress"}, {"download", "in progress"},
