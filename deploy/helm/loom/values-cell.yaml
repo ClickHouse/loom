@@ -52,11 +52,13 @@ settingsFile:
 # Under the Postgres authority only; a ClickHouse-only deployment keeps the defaults.
 settingsFileWithPostgres:
   # Entity extraction at a cell's write rate: passes of 2,000 rows 1 s apart, with up to
-  # 32 model calls of 20 values in flight.
+  # 32 model calls of 20 values in flight. A pass starts calls for 300 s, and the calls in
+  # flight then have one request timeout (llm_request_timeout_s) to finish.
   entity_extract_pass_rows: 2000
   entity_extract_call_rows: 20
   entity_extract_call_concurrency: 32
   entity_extract_interval_seconds: 1
+  entity_extract_max_pass_seconds: 600
   # A namespace's model spend a day, every model call it makes counted, extraction's
   # included; a namespace's own daily_cost_cap_usd replaces it.
   default_daily_cost_cap_usd: 5.0

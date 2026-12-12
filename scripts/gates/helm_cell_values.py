@@ -73,6 +73,7 @@ POSTGRES_SETTINGS = {
     "entity_extract_call_rows": 20,
     "entity_extract_call_concurrency": 32,
     "entity_extract_interval_seconds": 1,
+    "entity_extract_max_pass_seconds": 600,
     "default_daily_cost_cap_usd": 5,
 }
 CLEAR_SWITCH = "LOOM_PG_PAYLOAD_CLEAR_ENABLED"

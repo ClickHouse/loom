@@ -545,6 +545,7 @@
  "entity_extract_enabled": true,
  "entity_extract_idle_interval_seconds": 300,
  "entity_extract_interval_seconds": 60,
+ "entity_extract_max_pass_seconds": 0.0,
  "entity_extract_pass_rows": 40,
  "entity_extract_recent_seconds": 7200,
  "entity_heal_interval_seconds": 900,

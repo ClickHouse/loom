@@ -43,7 +43,10 @@ edges of the entities its writer declared, never its text.
 
 1. **Entities.** The writer passes `entities` on `memory.set`, or `memory.set_from_messages` extracts them. The
    `entity_extractor` worker (`LOOM_ENTITY_EXTRACT_ENABLED`, on) tags rows written without them, off the write path; it
-   needs a real LLM provider. It sends up to 20 values of one namespace, user and session in one model call, and sends a
+   needs a real LLM provider. A pass works on `LOOM_ENTITY_EXTRACT_PASS_ROWS` rows (40) with up to
+   `LOOM_ENTITY_EXTRACT_CALL_CONCURRENCY` model calls in flight (1), each carrying up to `LOOM_ENTITY_EXTRACT_CALL_ROWS`
+   values (20) of one namespace, user and session; all three are live settings. No call starts in the second half of the
+   pass's deadline (`LOOM_ENTITY_EXTRACT_MAX_PASS_SECONDS`), so a slow pass writes what its calls extracted. It sends a
    value in a call of its own when the answer leaves it out or garbles it, or when the provider rejects the call for
    what it carries. Entity text is canonicalised the same way on write and read (articles and possessives stripped, head
    noun singularised, first person mapped to `user`), so "The Billing Service's" and "billing service" are one node. The
@@ -65,11 +68,6 @@ edges of the entities its writer declared, never its text.
    `windows 10` and `windows 1.0`, `ghcr.io/acme/api:16` and `ghcr.io/acme/api:15`). A `.js` name without a slash
    (`node.js`) and a date (`2024/01/05`) are names, not identifiers. A stored mapping that breaks that rule is split the
    next time a write names the mention; the rows already written keep the entity they were stored with.
-
-   The extractor's sizes are live settings: a pass works on `LOOM_ENTITY_EXTRACT_PASS_ROWS` rows (40), a call carries up
-   to `LOOM_ENTITY_EXTRACT_CALL_ROWS` values (20), and `LOOM_ENTITY_EXTRACT_CALL_CONCURRENCY` calls (1) are in flight at
-   once.
-
 2. **Edges.** Every pair of a memory's entities becomes one observation row, at most 100 pairs per memory.
 3. **Triples.** An extracted fact's relations become triples, at most 8 per memory. Verbs are normalised to
    `lower_snake`. `namespace.register_ontology` (admin) registers preferred entity types, verbs and attributes with a

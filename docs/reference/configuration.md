@@ -1351,6 +1351,7 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | `LOOM_ENTITY_EXTRACT_PASS_ROWS` | `int` | `40` | live | Rows one entity extraction pass works on: the recent rows first, then backlog keys. |
 | `LOOM_ENTITY_EXTRACT_CALL_ROWS` | `int` | `20` | live | Values one entity extraction model call carries at most, all of one namespace, user and session. |
 | `LOOM_ENTITY_EXTRACT_CALL_CONCURRENCY` | `int` | `1` | live | Entity extraction model calls one pass has in flight at once. |
+| `LOOM_ENTITY_EXTRACT_MAX_PASS_SECONDS` | `float` | `0.0` |  | Seconds an entity extraction pass may run before the supervisor cancels it; it starts no model call in the second half. 0 = four intervals, kept between 60 and 900 s. |
 
 ### Dedup and expiry
 

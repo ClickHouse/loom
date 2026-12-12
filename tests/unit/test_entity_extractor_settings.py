@@ -1,12 +1,15 @@
 """The entity extractor's pass rows, call rows and call concurrency are LIVE settings: a
 changed value reaches the next pass, and the defaults are the sizes the extractor had as
-module constants (40 rows a pass, 20 values a call, one call at a time). CH-free: the
-reads, the write and the model are fakes, as in test_entity_extract_batched."""
+module constants (40 rows a pass, 20 values a call, one call at a time). A pass starts no
+call in the second half of its deadline (`entity_extract_max_pass_seconds`, by default four
+intervals as before), and a call cut short still records its spend. CH-free: the reads, the
+write and the model are fakes, as in test_entity_extract_batched."""
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -14,7 +17,8 @@ import pytest
 from server.llm import customer
 from server.memory.workers import entity_extractor as ee
 from server.observability import cost_accumulator
-from server.settings import Settings
+from server.settings import Settings, settings
+from server.workers import registry
 from tests.unit.test_entity_extract_batched import _Model, _model, _postgres, _row
 from tests.unit.test_entity_extract_batched import wired as wired
 
@@ -24,6 +28,9 @@ def test_the_defaults_are_the_sizes_the_extractor_had() -> None:
     assert fields["entity_extract_pass_rows"].default == 40
     assert fields["entity_extract_call_rows"].default == 20
     assert fields["entity_extract_call_concurrency"].default == 1
+    assert fields["entity_extract_max_pass_seconds"].default == 0
+    four_intervals = registry.default_max_pass_seconds(settings.entity_extract_interval_seconds)
+    assert registry.pass_deadline_seconds("entity_extractor") == four_intervals
 
 
 @pytest.mark.asyncio
@@ -130,4 +137,70 @@ async def test_a_call_that_raises_stops_the_others(
         await ee.run_pass()
     assert model.most_in_flight == 3
     assert model.in_flight == 0
+    assert not wired["applied"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("postgres", [False, True])
+async def test_a_pass_starts_no_call_in_the_second_half_of_its_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+    wired: dict[str, Any],
+    settings_override: Callable[..., None],
+    postgres: bool,
+) -> None:
+    """The pass writes what its first call extracted and leaves the other rows unwritten for
+    a later pass."""
+    if postgres:
+        _postgres(monkeypatch)
+    wired["rows"] = [_row(i, namespace=f"ns{i // 10}") for i in range(30)]
+    settings_override(
+        entity_extract_pass_rows=30,
+        entity_extract_call_rows=10,
+        entity_extract_max_pass_seconds=100.0,
+    )
+    now = [0.0]
+    monkeypatch.setattr(ee, "time", SimpleNamespace(monotonic=lambda: now[0]))
+
+    class _Slow(_Model):
+        async def complete(self, system: str, user: str, **kw: Any) -> Any:
+            now[0] += 60.0  # past half of the 100 s deadline
+            return await super().complete(system, user, **kw)
+
+    model = _model(monkeypatch, _Slow())
+    result = await ee.run_pass()
+    assert len(model.calls) == 1
+    assert result.deferred == 20
+    assert {it["memory_key"] for it in wired["applied"]} == {f"k{i}" for i in range(10)}
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_call_still_records_its_spend(
+    monkeypatch: pytest.MonkeyPatch,
+    wired: dict[str, Any],
+) -> None:
+    """The provider billed the call before the pass was cancelled at its deadline."""
+    wired["rows"] = [_row(i) for i in range(2)]
+    spend: list[tuple[str, float]] = []
+
+    def emit(**kw: Any) -> None:
+        acc = cost_accumulator.current()
+        assert acc is not None
+        spend.append((kw["namespace"], acc.drain().cost_usd))
+
+    monkeypatch.setattr(ee, "emit_worker_cost_event_for", emit)
+    billed = asyncio.Event()
+
+    class _Hangs(_Model):
+        async def complete(self, system: str, user: str, **kw: Any) -> Any:
+            cost_accumulator.report_charge("m", 1.0)
+            billed.set()
+            await asyncio.Event().wait()
+
+    _model(monkeypatch, _Hangs())
+    task = asyncio.ensure_future(ee.run_pass())
+    await billed.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert spend == [("ns", 1.0)]
     assert not wired["applied"]
