@@ -59,6 +59,21 @@ def test_the_queue_reads_every_acknowledged_change() -> None:
     assert sql.endswith("SETTINGS select_sequential_consistency = 1")
 
 
+def _selected(sql: str) -> list[str]:
+    return [c.strip("`") for c in sql.split(" FROM ", 1)[0].removeprefix("SELECT ").split(", ")]
+
+
+def test_the_queue_reads_no_search_reference() -> None:
+    """The queue serves no part of a report's search reference, the widest column a report
+    holds: a page that selected it would read it for every report of the namespace before
+    the limit. A read of one report still returns it."""
+    assert _selected(_list_statement()) == [c for c in reports_store.COLUMNS if c != "search"]
+    ch = _CH()
+    asyncio.run(reports_store.latest("o", "ns", "r1", ch=ch))
+    asyncio.run(reports_store.latest_many("o", "ns", ["r1"], ch=ch))
+    assert [_selected(sql) for sql in ch.sql] == [list(reports_store.COLUMNS)] * 2
+
+
 def test_the_copies_at_an_address_are_read_from_every_acknowledged_report() -> None:
     """The address filter keeps only these copies: a replica that missed a report would
     drop it from a page the list query on another replica finds it for."""

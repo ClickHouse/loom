@@ -330,6 +330,8 @@ $ loom call knowledge.reports.update report_id=<id> related:='["<other id>"]'
 $ loom call knowledge.reports.evidence report_id=<id> evidence:='["run:<run id>"]'
 $ loom call knowledge.reports.update report_id=<id> action=resolve resolution_revision=<revision>
 $ loom call knowledge.reports.update report_id=<id> action=resolve resolution_kind=memory resolution_key=<key> resolution_agent=<agent>
+$ loom call memory.search query='…' --show-request-id
+$ loom call knowledge.reports.submit kind=missing problem='…' search:='{"request_id":"<id>","op":"memory.search","abstain_code":"<code>"}'
 ```
 
 In order: the open reports, the reports you took, the reports you filed, one report with
@@ -337,8 +339,12 @@ its words, take it, release it, dismiss it, ask its reporter for evidence, reope
 a related report, add evidence as its reporter, resolve it with the published revision
 that corrected the target, and resolve a report with no target by naming the memory that
 now holds the knowledge (`resolution_kind=shared` with the key alone names the shared
-copy, `resolution_kind=document` with the source URI a document). The states, the
-actions and who reads what are in
+copy, `resolution_kind=document` with the source URI a document). The last two file a
+report after a search that found nothing usable: `--show-request-id` prints the
+search's request id on stderr as `request-id: <id>`, and the report names that id and
+the `abstain_code` the answer carried
+([the search a report names](../architecture/knowledge-reports.md#the-search-a-report-names)).
+The states, the actions and who reads what are in
 [knowledge reports](../architecture/knowledge-reports.md).
 
 ## What a namespace needs from a person

@@ -151,8 +151,7 @@ receives on stdout.
 
 | Event                                                         | Script                | Reads                                  | Output                                              | Side effects                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | Off                                |
 | ------------------------------------------------------------- | --------------------- | -------------------------------------- | --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
-| SessionStart                                                  | loom-session-start    | cwd, session_id, source                | primer text                                         | context.pack, code.repos/index_status/map, task.counts, namespace.get, session.brief_list, collection.list; GET /v1/health: its round trip is cached as the RTT bound, its `version` feeds the server version warning; in a checkout that configures pytest, one line in the file `CLAUDE_ENV_FILE` names and an empty result file; at a new session's start, the session's state for the command conventions, which a resume removes                                                                                                                                                                                      | `LOOM_INJECT_CONTEXT=false`        |
-| SessionStart                                                  | loom-review-notice    | cwd, session_id, source                | systemMessage when the review count changes         | conflicts.list (count only); stores the last notice per server and namespace                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | memory mode                        |
+| SessionStart                                                  | loom-session-start    | cwd, session_id, source                | primer text, or JSON with a notice (below)          | context.pack, code.repos/index_status/map, task.counts, namespace.get, conflicts.list (count only), session.brief_list, collection.list; the needs-attention markers under ~/.loom/state/ and the notice throttle in the tmp dir; GET /v1/health: its round trip is cached as the RTT bound, its `version` feeds the server version warning; in a checkout that configures pytest, one line in the file `CLAUDE_ENV_FILE` names and an empty result file; at a new session's start, the session's state for the command conventions, which a resume removes                                                                | `LOOM_INJECT_CONTEXT=false`        |
 | UserPromptSubmit                                              | loom-record           | the payload                            | JSON additionalContext                              | keeps the run's begin in the run state; starts one detached process, which runs the event's `detached` rows; runs the event's `in loom-record` rows itself and prints their context as one answer                                                                                                                                                                                                                                                                                                                                                                                                                          | each script's own                  |
 | UserPromptSubmit, in loom-record                              | loom-prompt-pack      | prompt, cwd, session_id                | its context                                         | code.search, or code.symbol, code.callers or code.impact for a named definition; no request with the pointers off; under `auto` none of those unless the server holds the checkout's own repository, and one code.repos where no lookup has answered; for a test line one `git ls-files`, and the test is noted in the test gate's session state                                                                                                                                                                                                                                                                           | `LOOM_PROMPT_PACK=off`             |
 | UserPromptSubmit, in loom-record                              | loom-prompt-rows      | prompt, cwd, session_id                | its context                                         | for a bug report, one memory.get each for the test cost row (with a test report), the command conventions row and the command cost row, unless the session keeps the row; no request for any other prompt                                                                                                                                                                                                                                                                                                                                                                                                                  | `LOOM_TEST_REPORT=off`             |
@@ -276,13 +275,12 @@ record: the run and its usage counters.
 | loom-namespace-health | memory                                                                                                                      |
 | loom-prompt-pack      | code                                                                                                                        |
 | loom-prompt-recall    | memory; where code runs, a prompt naming a definition is left to the code index                                             |
-| loom-review-notice    | memory                                                                                                                      |
 | loom-prompt-rows      | memory                                                                                                                      |
 | loom-record           | ledger (the run's begin); memory (a late run's cost, shell command runs); each script it starts checks its own plane        |
 | loom-run              | ledger                                                                                                                      |
 | loom-session-brief    | memory                                                                                                                      |
 | loom-session-memory   | memory                                                                                                                      |
-| loom-session-start    | memory (pack, tag, task, brief, collections and recording lines, the command conventions state); code (scope, map)          |
+| loom-session-start    | memory (pack, tag, task, brief, collections, recording and attention lines, command conventions state); code (scope, map)   |
 | loom-test-gate        | code                                                                                                                        |
 | loom-test-limit       | memory: reads the test cost row the session's prompt kept and sends nothing                                                 |
 | loom-test-report      | ledger: reads the session's own test report in every mode and sends nothing; memory: notes what a run of one test file cost |
@@ -579,6 +577,40 @@ in.
   session's scope, cached a minute per (server, org, namespace); when inboxes
   the namespace owns hold tasks in triage or todo, one line names the counts
   and `task.pull`. Silent on an empty board, a 404, a 403 or a slow server.
+- **loom-session-start, needs attention.** The primer ends with at most one
+  `## Loom: needs attention` section (`lib/attention.mjs`), and the session
+  start shows the person at most one notice. The section holds at most 3 item
+  lines of at most 40 tokens each (a trailing link apart) and 150 tokens in
+  all, header included; items that do not fit are counted in one
+  `Also waiting: …` line. It counts inside `LOOM_CONTEXT_TOKEN_BUDGET`: a
+  primer over the budget loses whole trailing lines of the pack text, inside
+  the recalled-data block, and nothing else. A primer already over it without
+  the section (the pack serves some sections on top of the budget) loses only
+  the section's size. Its items, in this order: the
+  conflicted memory rows of the namespace (one `conflicts.list` with
+  `count_only`), with the review queue's link; and an operator gap the
+  `GET /v1/health` answer reports, an `unavailable:` line naming the server
+  setting: `extraction_queue_enabled: false` (session search over extracted
+  turns), else `fake_embedding: true` (session search by meaning). Each is
+  printed at most once a week per server, org and namespace, and the
+  conflicts line sooner when the count rose; a count back at zero starts
+  over. The notice, the first due by priority: the personal-token notice,
+  once on this machine, when `namespace.get` says recording is off and the
+  session's token writes as itself in a namespace its creator owns
+  (`own: false`, `own_with_personal_token: true`; a server that answers
+  neither field shows nothing); then the review notice for conflicted rows,
+  at most once a day unless the count changed. Under Claude Code's plugin
+  the notice is the hook's `systemMessage` and the primer its
+  `additionalContext`; without a notice the hook prints plain text. Under
+  Codex or a hand-wired client the notice is the section's first line,
+  `Tell the user once: …`, inside its limits. The once and weekly markers
+  live under `~/.loom/state/` (directory mode 0700), so a reboot or the daily
+  sweep of tmp state files does not show them again; the daily throttle's
+  marker is a tmp state file. `namespace.get` is read whenever the memory
+  plane runs, cached ten minutes per server, org and namespace; a cache entry
+  the flusher wrote, which holds only the recording switch, is asked again.
+  `LOOM_INJECT_CONTEXT=false` turns the section and the notice off with the
+  primer.
 - **loom-file-context.** After a local read of a file in the checkout and
   before Edit/Write, asks memory.for_file what Loom knows about the file (its
   files[] facet, the person's namespace and the repository's team-rules
@@ -2357,9 +2389,10 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   change that starts in the first column, so a change inside a method is
   named by its class and a change to module-level code below a function by
   that function; a file left dirty before the session that the session wrote
-  again names the definitions of both changes. A server that makes no model
-  call for a session capture (`LOOM_MEMORY_EXTRACT_SESSION_CAPTURES=false`)
-  states the fix record from them; a file with none (an untracked file, a
+  again names the definitions of both changes. A server whose extractor leaves
+  no fix record for the session, or that makes no model call for a session
+  capture (`LOOM_MEMORY_EXTRACT_SESSION_CAPTURES=false`), states the fix
+  record from them; a file with none (an untracked file, a
   language whose definitions git or that pattern does not name) is listed
   without. That is at most five git calls of at most a second each, made by
   the hook before it hands the request to the flusher. The
