@@ -293,11 +293,15 @@ the callers the server serves each for: a source worker's registration to its ow
 the writer role or a namespace admin, and a source assigned to a worker subject to the
 subject that assigned it, who pauses it with the writer role and resumes it with the
 admin role, with Sync now for any writer and Retire for a platform admin.
-Each asks first and then says what the server answered of the stored copies. A paused
-source carries a **Paused** badge for every reader, and its **Sync now** stays listed and
-cannot be chosen, with the reason "Paused" (for an assigned source, "Paused by" the
-subject that assigned it). A registration's row shows its owner and a namespace admin how
-its last turn ended and when. See
+Each asks first and then says what the server answered of the stored copies. The owner
+of a source worker's registration, with the writer role, also gets **Edit selection**: a
+dialog lists the source's resource ids, previews how many resources a change adds,
+removes and keeps and how many stored copies go, and saves only a previewed selection
+([changing a source worker's selection](knowledge.md#changing-a-source-workers-selection)).
+A paused source carries a **Paused** badge for every reader, and its **Sync now** stays
+listed and cannot be chosen, with the reason "Paused" (for an assigned source, "Paused
+by" the subject that assigned it). A registration's row shows its owner and a namespace
+admin how its last turn ended and when. See
 [a worker source's row menu](knowledge.md#document-sources).
 
 A source connected with another person's account, whose sync state is not shown to

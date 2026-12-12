@@ -139,6 +139,13 @@ export interface KnowledgeSource {
     status?: string | null;
     last_synced_at?: string | null;
     requested_at?: string | null;
+    /** The registration's id, which a replacement of its selection names, and whether
+     *  other members read it through their own accounts: answered to its owner with the
+     *  writer role alone, by a server that replaces selections. */
+    source_id?: string | null;
+    team_access?: boolean | null;
+    /** The selected resource ids in stored order: to that owner, on inspect alone. */
+    resources?: string[] | null;
   } | null;
 }
 
@@ -1199,7 +1206,7 @@ export interface SourceCaller {
 
 /** One item of a worker source's row menu. `reason`: why it cannot be used now. */
 export interface SourceAction {
-  action: "pause" | "resume" | "sync" | "retire";
+  action: "edit-selection" | "pause" | "resume" | "sync" | "retire";
   reason?: string;
 }
 
@@ -1218,7 +1225,10 @@ function syncRefusal(s: Pick<KnowledgeSource, "paused" | "managed_by" | "sync">,
  *  source and for a caller with no standing on it. It decides only what to offer: the
  *  server authorizes each call and its refusal is shown.
  *  - A source worker's registration, to its owner holding the writer role or to the
- *    place's administrator: Pause or Resume, Sync now unless it reads live, Retire.
+ *    place's administrator: Pause or Resume, Sync now unless it reads live, Retire. To
+ *    that owner alone, Edit selection first, when the entry carries the registration's
+ *    id: the server answers it only where it replaces selections, and answers an
+ *    administrator's replacement `denied`.
  *  - A source assigned to a worker subject: to the subject that assigned it, Pause with
  *    the writer role and Resume with the admin role, as the server asks of each; Sync now
  *    to any writer; Retire to that subject or a platform admin.
@@ -1243,8 +1253,10 @@ export function sourceActions(
     typeof s.paused === "boolean" &&
     (kind === "assigned" ? registrant && (s.paused ? caller.admin : caller.writer) : retires && !!s.worker);
   const syncs = kind === "assigned" ? caller.writer : pauses && s.worker?.mode !== "live";
+  const edits = kind === "registered" && s.owned_by_caller === true && caller.writer && !!s.worker?.source_id;
   const reason = syncRefusal(s, kind);
   return [
+    ...(edits ? [{ action: "edit-selection" } as const] : []),
     ...(pauses ? [{ action: s.paused ? "resume" : "pause" } as const] : []),
     ...(syncs ? [{ action: "sync", ...(reason ? { reason } : {}) } as const] : []),
     ...retire,

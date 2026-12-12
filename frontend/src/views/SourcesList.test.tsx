@@ -20,6 +20,8 @@ const sources = vi.hoisted(() => ({
   checkKnowledgeSource: vi.fn(),
   syncKnowledgeSourceNow: vi.fn(),
   pauseSource: vi.fn(),
+  previewWorkerSource: vi.fn(),
+  registerWorkerSource: vi.fn(),
   removeKnowledgeSource: vi.fn(),
   // Unanswered, as on a deployment with no source worker: the Worker accounts entry is hidden.
   listWorkerAccounts: vi.fn(),
@@ -401,6 +403,70 @@ describe("SourcesList", () => {
     const paused = await screen.findByRole("menu", { name: "Actions for wiki" });
     await userEvent.click(within(paused).getByRole("menuitem", { name: "Resume" }));
     expect(await screen.findByRole("dialog", { name: "Resume wiki?" })).toBeInTheDocument();
+  });
+
+  // Fails when the owner's row offers no way to the selection, when the dialog opens on
+  // another source than the row's, or when a saved selection leaves the list unread.
+  it("Edit selection opens the dialog for the owner's registered source", async () => {
+    writer();
+    const ids = {
+      worker_id: "5f0c2f0a-3d0e-4b57-8a37-2b6f0d1c9e42",
+      profile_digest: "ab".repeat(32),
+      connection_id: "9a1b2c3d-4e5f-4a6b-8c7d-0e1f2a3b4c5d",
+      source_id: "0b9d7c1e-5a55-4a0e-9a53-6f0f4d1f3c11",
+      team_access: false,
+    };
+    const owned = { ...REGISTERED, owned_by_caller: true, worker: { ...REGISTERED.worker!, ...ids } };
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [owned] });
+    sources.inspectKnowledgeSource.mockResolvedValue({
+      ...owned,
+      worker: { ...owned.worker, resources: ["page/a", "page/b"] },
+      documents: [],
+    });
+    sources.previewWorkerSource.mockResolvedValue({
+      status: "ok",
+      fingerprint: "f".repeat(64),
+      evidence: "sealed-evidence",
+      expires_at: Math.floor(Date.now() / 1000) + 600,
+      adds: 0,
+      removes: 1,
+      keeps: 1,
+      team_links_end: false,
+      retiring: 1,
+    });
+    sources.registerWorkerSource.mockResolvedValue({ status: "ok", name: "wiki", copies: "retiring", retiring: 1 });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for wiki" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for wiki" });
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Edit selection", "Pause", "Sync now", "Retire"]);
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "Edit selection" }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit the selection of wiki" });
+    const field = await within(dialog).findByRole<HTMLTextAreaElement>("textbox", { name: "Resource ids" });
+    expect(field.value).toBe("page/a\npage/b");
+    expect(sources.inspectKnowledgeSource).toHaveBeenCalledWith(
+      { org: "acme", namespace: "docs" },
+      "wiki",
+      expect.anything(),
+    );
+    await userEvent.clear(field);
+    await userEvent.type(field, "page/a");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Preview" }));
+    expect(await within(dialog).findByText("Adds 0, removes 1, keeps 1.")).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Saved wiki. Its stored copies will be removed.", "ok"));
+    const setup = expect.objectContaining({ replaces: ids.source_id, selection: [{ type: "resource", id: "page/a" }] });
+    expect(sources.registerWorkerSource).toHaveBeenCalledWith(
+      { org: "acme", namespace: "docs" },
+      setup,
+      "f".repeat(64),
+      "sealed-evidence",
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(2));
   });
 
   // Fails when a paused source's Sync now can be chosen, or says nothing of why it cannot.
