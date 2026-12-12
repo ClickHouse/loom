@@ -137,8 +137,9 @@ In the Library, **Add document** with pasted text that a required regression sui
 refuses keeps the form open with the title, the address and the text as typed, and shows
 the same notice above its buttons, with the document's address in place of a key. An
 administrator of the place the document goes to, when the pages show that place, reads
-there to record passing results for the hash with `knowledge.suites.submit_results`
-(`source_uri`) and gets the link to the suite's page; anyone else reads that an
+there to record passing results for the hash from a runner, under the document's address
+(`knowledge.suites.submit_results` with `source_uri`), and gets the link to the suite's
+page; anyone else reads that an
 administrator records them. The notice stays while the person types. Each **Add** starts
 without it, so a second refusal is announced again, and it is never drawn beside an
 error line: a link refused before sending or an error from another tab shows alone.
@@ -174,6 +175,20 @@ this filter, so the choice shows rows only for a search:
 - **Reviews not read.** When the search could not check the reviews, the page shows no
   memory, says "Reviews could not be checked, so no memory is shown." and offers **Retry**.
   A search that failed offers **Retry** too.
+
+A memory that a repository's instruction file carries
+([instruction-file refs](../architecture/memory-architecture.md#instruction-file-refs))
+shows a badge on its row, one per repository: "In AGENTS.md · acme/widgets" while the
+file holds its current text, "AGENTS.md has an older wording · acme/widgets" after the
+memory changed (Loom serves it there until the line is updated), and "Declined in review
+· acme/widgets" for a line a reviewer refused. The badge's tooltip names the commit. The
+**Status** filter has **In an instruction file** and **Declined in review**, which list
+those memories; a server a release behind serves no badge and ignores the filter, so the
+filter then lists nothing. A marker pasted into the search
+(`loom:` followed by 12 and 8 hex digits) lists the memory that carries it in the current
+namespace, or says "No memory in {namespace} carries this marker." with a hint to switch
+namespace. A memory's panel has **Copy id**, and its edit form warns when an instruction
+file carries the memory: the next plan rewrites that line.
 
 A search hit that is a definition whose name another live definition holds with different
 text shows a badge: on its row of a ranked search in Memories, beside its suggested use in
@@ -468,6 +483,22 @@ copied (read again every ten seconds), that a ready index is in use with the rec
 checked on the namespace's own chunks and its size on disk and in memory, or why
 searches are ranked by brute force. A failed build offers **Build index** again. A viewer
 sees the method and the state; an admin of the namespace changes them.
+
+For every kind of namespace, the dialog's **SQL read access** line says who reads the
+namespace through the [SQL views](../reference/sql-surface.md#who-can-see-a-grant):
+"SQL read access: none", or the count of SQL users and the views they hold, as in
+"SQL read access: 3 SQL users (memories, runs)". Opened, it shows the server's sentence
+and a row for each grant: the SQL user's name, its views, whether the grant names the
+namespace, every namespace of the organization or the whole deployment, and when it was
+last changed. The line is read-only: an operator grants and revokes with
+`loom sql-access`. A member who does not administer the namespace opens the same line
+from **SQL read access** in the namespace's row menu on Namespaces in your org, and
+sees the grants with no names. Where the users' views were not read, where nobody holds
+a view, where the namespace is restricted and where the list stops at 500 users, the
+line shows the server's sentence. A read that fails says that SQL read access could not
+be read, with the server's message. A server that does not serve the operation shows no
+line in the settings, and the dialog the row menu opens says that the server does not
+report SQL read access.
 
 The Library's **Find a passage** names, beside the count of passages, the method that
 ranked their vector leg: **HNSW index**, **Brute force** or both. Where a namespace with
@@ -2282,6 +2313,8 @@ routes serve the dashboard; they are not an integration surface.
   whose runs it names.
 - `run.compare_revisions`: the section's **Compare** button reads it, with the same role
   on the same namespaces.
+- `insights.sql_access`: the **SQL read access** line of a namespace's settings and of
+  its row menu reads it, with the viewer role on the namespace.
 - The caller API's `/v1/me/*` routes (the namespace default, sharing summary, service accounts) and
   `/v1/admin/*` routes (worker status) are HTTP endpoints outside the operation registry.
 

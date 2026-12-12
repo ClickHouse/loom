@@ -81,10 +81,13 @@ start_dir() {
     const path = require("path");
     const [here, id, root] = process.argv.slice(1);
     const slug = (d) => d.replace(/[^A-Za-z0-9]/g, "-");
-    let d = here;
-    while (d !== path.dirname(d) && !fs.existsSync(path.join(root, "projects", slug(d), `${id}.jsonl`)))
-      d = path.dirname(d);
-    if (d !== path.dirname(d)) console.log(d);' \
+    for (let d = here; ; d = path.dirname(d)) {
+      if (fs.existsSync(path.join(root, "projects", slug(d), `${id}.jsonl`))) {
+        console.log(d);
+        break;
+      }
+      if (d === path.dirname(d)) break;
+    }' \
     "$(pwd -P)" "$CLAUDE_CODE_SESSION_ID" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" 2>/dev/null
 }
 
