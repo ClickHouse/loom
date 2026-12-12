@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -40,7 +41,7 @@ from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.state import IndexState, shown_detail
 from server.code.store.index import CodeRepo
 from server.core.background import create_deferred_task
-from server.core.ttl_cache import TtlCache
+from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.observability import degradations
 from server.settings import settings
 
@@ -222,8 +223,9 @@ def reset_repo_status_cache() -> None:
 # The count of first-parent commits between two fixed shas never changes, so it is
 # remembered per (clone, since, until); the ledger answer is one per process per
 # `code_status_ledger_passes_ttl_s`.
-_lag_cache: dict[tuple[str, str, str], int] = {}
-_LAG_CACHE_MAX = 4096
+_lag_cache: TtlCache[tuple[str, str, str], int] = TtlCache(
+    math.inf, name="code.lag_between", maxsize=4096, fresh_s=RECENT_USE_S
+)
 _ledger_passes_cache: TtlCache[str, dict[str, dict[str, Any]]] = TtlCache(
     lambda: settings.code_status_ledger_passes_ttl_s, name="code.ledger_passes", maxsize=16
 )
@@ -253,9 +255,7 @@ async def lag_between(gitrepo: Any, git_dir: str, since: str, until: str) -> int
         if not await _commit_missing(gitrepo, git_dir, (since, until)):
             degradations.partial("git_mirror", "lag_unknown", e)
         return -1
-    if len(_lag_cache) >= _LAG_CACHE_MAX:
-        _lag_cache.clear()
-    _lag_cache[key] = n
+    _lag_cache.put(key, n)
     return n
 
 
@@ -786,9 +786,15 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
     return st
 
 
-# (when read, rows, stamp, the failed read's kind or "")
-_SYMBOL_STATS_CACHE: dict[tuple[str, str], tuple[float, int, str, str]] = {}
-_UNIT_RISK_CACHE: dict[tuple[str, str], tuple[float, int, str, str]] = {}
+# (when read, rows, stamp, the failed read's kind or ""), kept the TTL read at the put (a
+# failure `PROBE_ERROR_TTL_S`); the TTL is live, so a reader checks the age too.
+_Summary = tuple[float, int, str, str]
+_SYMBOL_STATS_CACHE: TtlCache[tuple[str, str], _Summary] = TtlCache(
+    lambda: settings.code_status_symbol_stats_ttl_s, name="code.symbol_stats", maxsize=256
+)
+_UNIT_RISK_CACHE: TtlCache[tuple[str, str], _Summary] = TtlCache(
+    lambda: settings.code_status_symbol_stats_ttl_s, name="code.unit_risk", maxsize=256
+)
 # "the caller never looked for a published row" — distinct from None, "looked, none
 # there": only the latter computes AND publishes.
 _NOT_LOOKED_UP: Any = object()
@@ -872,7 +878,7 @@ async def unit_risk_summary_cached(
 
 
 async def _table_summary_cached(
-    cache: dict[tuple[str, str], tuple[float, int, str, str]],
+    cache: TtlCache[tuple[str, str], _Summary],
     org: str,
     ns: str,
     read: Callable[[Any], Awaitable[tuple[int, datetime | None]]],
@@ -905,12 +911,8 @@ async def _table_summary_cached(
     if row is None and hit is not None and fresh:
         degradations.partial("code_index", effect, hit[3])
         return hit[1], hit[2]
-    # A poll that finds its own kept failure returned above; a write past 256 entries, for
-    # any namespace, clears the memo, kept failures included.
-    if len(cache) > 256:
-        cache.clear()
     if row is not None:
-        cache[cache_key] = (now, row[0], row[1], "")
+        cache.put(cache_key, (now, row[0], row[1], ""), ttl_s=max_age_s)
         return row
     rows, at = 0, ""
     try:
@@ -919,14 +921,16 @@ async def _table_summary_cached(
     except Exception as e:  # noqa: BLE001 — the status names the failure and is not published
         degradations.partial("code_index", effect, e)
         logger.debug("code status: %s summary unavailable for %s: %s", what, ns, e)
-        cache[cache_key] = (now, rows, at, caller_text(e))
+        cache.put(
+            cache_key, (now, rows, at, caller_text(e)), ttl_s=min(max_age_s, PROBE_ERROR_TTL_S)
+        )
         return rows, at
     if key and published is None:
         try:
             await CodeRepo().publish_summary(org, ns, key, rows, at)
         except Exception as e:  # noqa: BLE001 — a failed publish keeps the answer
             logger.debug("code status: %s summary not published for %s: %s", what, ns, e)
-    cache[cache_key] = (now, rows, at, "")
+    cache.put(cache_key, (now, rows, at, ""), ttl_s=max_age_s)
     return rows, at
 
 
@@ -1066,10 +1070,17 @@ def gaps_from_counts(model: Any, c: dict[str, int]) -> Any:
     )
 
 
-# (fingerprint, read_at, coverage, gap counts or None when their read failed, that
-# failure's text when this process saw it or "")
+# (fingerprint, read_at, coverage, gap counts or None when their read failed, that failure's
+# text when this process saw it or ""), kept the longer counts max age read at the put (a
+# failed gap read `PROBE_ERROR_TTL_S`); a reader checks the age for the state.
 _CoverageEntry = tuple[str, float, dict[str, Any], dict[str, int] | None, str]
-_coverage_cache: dict[tuple[str, str], _CoverageEntry] = {}
+_coverage_cache: TtlCache[tuple[str, str], _CoverageEntry] = TtlCache(
+    lambda: max(
+        settings.code_status_building_counts_ttl_s, settings.code_status_steady_counts_ttl_s
+    ),
+    name="code.coverage",
+    maxsize=256,
+)
 
 
 async def _coverage_cached(
@@ -1116,9 +1127,11 @@ async def _coverage_cached(
             # the page renders without its gaps row
             failure = caller_text(failed)
             degradations.partial("code_index", "coverage_gaps_unread", failure)
-    if len(_coverage_cache) > 256:
-        _coverage_cache.clear()
-    _coverage_cache[key] = (fp, now, cov, gap_counts, failure)
+    entry = (fp, now, cov, gap_counts, failure)
+    if gap_counts is None:
+        _coverage_cache.put(key, entry, ttl_s=min(_counts_max_age_s(state), PROBE_ERROR_TTL_S))
+    else:
+        _coverage_cache.put(key, entry)
     return cov, gap_counts
 
 

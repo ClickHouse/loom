@@ -1128,9 +1128,7 @@ def test_a_lease_ends_its_margin_early(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_this_process_keeps_only_its_newest_vectors(monkeypatch: pytest.MonkeyPatch) -> None:
-    from server.settings import settings
-
-    monkeypatch.setattr(settings, "pg_admission_recent_vectors", 2)
+    monkeypatch.setattr(pg_admission._recent, "maxsize", 2)
     for i in range(3):
         pg_admission.remember(("o", "n", "a", "u", "s", f"k{i}"), 1, [float(i)])
     assert pg_admission._local_vector(_row("k0")) is None

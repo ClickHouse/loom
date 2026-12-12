@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import math
 from collections import defaultdict
 from dataclasses import dataclass, replace
 from functools import cache
@@ -37,6 +38,7 @@ from server.code.domain.successor import (
 from server.core import org_registry
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
+from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.memory.app import code_link_pass as link_pass
 from server.memory.app import code_link_policy as policy
 from server.memory.app import code_link_reads
@@ -210,7 +212,9 @@ _MAX_EDITS = 32
 
 # (org, repository, start, path, name) -> (the commit that removed its code from its
 # file, the last one it was in), the last 4,096 used
-_anchors: link_pass.Recent[tuple[str, ...], tuple[str, str]] = link_pass.Recent(4096)
+_anchors: TtlCache[tuple[str, ...], tuple[str, str]] = TtlCache(
+    math.inf, name="memory.code_link_anchors", maxsize=4096, fresh_s=RECENT_USE_S
+)
 
 
 async def _follow(
@@ -643,7 +647,7 @@ async def _last_in_place(
     renames) still defines `local`: `head` when it still does; None when the history
     cannot tell."""
     key = (files.org, files.cns, start, before.read_path, local)
-    if (known := _anchors.used(key)) is not None and await files.is_ancestor(known[0], head):
+    if (known := _anchors.get(key)) is not None and await files.is_ancestor(known[0], head):
         return known[1]  # the commit that removed it is still in this history
     path, since = before.read_path, start
     while True:
@@ -660,7 +664,7 @@ async def _last_in_place(
                 break
             if not await _defines(files, parent, path, local):
                 return None  # it went at a commit the filter missed: unsure
-            _anchors.keep(key, (commit, parent))
+            _anchors.put(key, (commit, parent))
             return parent
         else:
             # no commit read lost it: it is there, or it went in a way the filter missed

@@ -147,7 +147,7 @@ def mirror(tmp_path: Path) -> tuple[str, str]:
 
 @pytest.fixture
 def fresh_mirror_cache(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(review_brief_sources, "_mirror_cache", {})
+    review_brief_sources._mirror_cache.clear()
 
 
 @pytest.mark.asyncio
@@ -220,7 +220,7 @@ async def test_mirror_merge_facts_finds_the_merge_by_subject_not_body_and_caches
 
 
 @pytest.mark.asyncio
-async def test_mirror_cache_is_bounded_and_evicts_the_oldest_entry(
+async def test_mirror_cache_is_bounded_and_evicts_the_least_recently_read_entry(
     monkeypatch: pytest.MonkeyPatch, fresh_mirror_cache: None
 ) -> None:
     from server.code.app.index import gitrepo
@@ -229,14 +229,12 @@ async def test_mirror_cache_is_bounded_and_evicts_the_oldest_entry(
         return ""
 
     monkeypatch.setattr(gitrepo, "run", no_merge)
-    monkeypatch.setattr(review_brief_sources, "_MIRROR_CACHE_MAX", 3)
-    for n in range(1, 5):
+    monkeypatch.setattr(review_brief_sources._mirror_cache, "maxsize", 3)
+    for n in (1, 2, 3, 1, 4):  # PR 1 read again before PR 4: PR 2 is the least recent
         assert await review_brief_sources.mirror_merge_facts("g", "master", n) is None
-    assert list(review_brief_sources._mirror_cache) == [
-        ("g", "master", 2),
-        ("g", "master", 3),
-        ("g", "master", 4),
-    ]
+    cache = review_brief_sources._mirror_cache
+    assert len(cache) == 3 and ("g", "master", 2) not in cache
+    assert all(("g", "master", n) in cache for n in (1, 3, 4))
 
 
 # ---- handler: ledger miss → mirror -------------------------------------------

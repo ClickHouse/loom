@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import posixpath
 import re
 import time
@@ -25,6 +26,7 @@ from server.code.domain.extract.bounded_parse import ParseTimeout
 from server.code.domain.extract.edges_treesitter import HeaderDecls, remainder_ctor_sites
 from server.code.domain.extract.lane_units import ancestor_dirs
 from server.code.domain.extract.treesitter import _INCLUDE_RE, ParsedFile
+from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.settings import settings
 
 logger = logging.getLogger("loom.code_index.ingest")
@@ -33,8 +35,11 @@ logger = logging.getLogger("loom.code_index.ingest")
 HEADER_EXTS = (".h", ".hpp", ".hh", ".hxx")
 _SOURCE_EXTS = (".cpp", ".cc", ".cxx")
 _HEADER_CAP = 12  # headers read per source file, sibling included
-_HEADER_CACHE_MAX = 4096
-_header_cache: dict[tuple[str, str, str], str | None] = {}
+# (org, ns, path) -> the header's text, None when the index holds none (or parsing it ran
+# out of time); kept until a write to the path forgets it.
+_header_cache: TtlCache[tuple[str, str, str], str | None] = TtlCache(
+    math.inf, name="code.header_texts", maxsize=4096, fresh_s=RECENT_USE_S
+)
 
 
 def headers_first(paths: list[str]) -> list[str]:
@@ -105,13 +110,11 @@ async def _header_text(repo: Any, org: str, ns: str, path: str) -> tuple[str | N
     """(text, read from the database?) — None when the index holds no live
     chunk of the path."""
     key = (org, ns, path)
-    if key in _header_cache:
-        return _header_cache[key], False
+    if key in _header_cache:  # no expiry: the entry is still there for the get
+        return _header_cache.get(key), False
     rows = await repo.chunks_of_path(org, ns, path, limit=2000)
     text = header_text_of_chunks(rows) if rows else None
-    if len(_header_cache) >= _HEADER_CACHE_MAX:
-        _header_cache.pop(next(iter(_header_cache)))
-    _header_cache[key] = text
+    _header_cache.put(key, text)
     return text, True
 
 
@@ -214,7 +217,7 @@ async def header_context(
         cost, timed_out = await asyncio.to_thread(_add_header, hd, hp, text)
         spent += cost
         if timed_out:
-            _header_cache[(org, ns, hp)] = None  # read as not indexed, not parsed again
+            _header_cache.put((org, ns, hp), None)  # read as not indexed, not parsed again
             continue
         if hp in sibling_set:
             _sibling_includes[(org, ns, hp)] = tuple(_INCLUDE_RE.findall(text))

@@ -11,7 +11,8 @@ file's text) also takes `weigh` and `maxweight`: past `maxweight` in total, the 
 recently used entries are dropped too.
 
 Each cache has a `name`, unique in the code. `process_cache_entries` (a setting, read
-when the cache is built) may replace its `maxsize`, and `evicted` counts the entries
+when the cache is built) may replace its `maxsize`, unless the cache is built with
+`tunable=False` because its cap is a setting of its own. `evicted` counts the entries
 the bound dropped while a request could still have been served from them: unexpired,
 and put or read within the entry's `fresh_s`. `loom.cache.evictions` reports that
 count per name, so a rising one names the cache whose cap its working set outgrew.
@@ -61,33 +62,49 @@ CACHE_NAMES = frozenset(
         "code.as_of",
         "code.barrels",
         "code.blame",
+        "code.blame_wide",
+        "code.commits_since",
         "code.conventions",
+        "code.corpus_df",
+        "code.coverage",
         "code.coverage_note",
+        "code.covered",
         "code.ctor_coverage",
         "code.empty_verdicts",
         "code.error_codes",
+        "code.foreign_commits",
         "code.fork_failed",
         "code.fork_upstream",
         "code.go_listing",
         "code.go_module_index",
         "code.guard_stage",
+        "code.header_texts",
         "code.held_rebuilds",
         "code.history_chunks",
         "code.index_definitions",
         "code.lag",
+        "code.lag_between",
         "code.ledger_passes",
         "code.manifest_views",
         "code.map",
+        "code.mirror_heads",
+        "code.mirror_pr_facts",
         "code.override_probe",
         "code.package_json",
+        "code.paths_since",
         "code.pr_file_edges",
         "code.pr_file_facts",
         "code.pr_overlay",
         "code.py_layout",
         "code.recent_commits",
+        "code.recent_dirs",
         "code.symbol_stage",
+        "code.symbol_stats",
+        "code.table_counts",
         "code.tsconfig",
+        "code.unit_risk",
         "code.workspace",
+        "embedding.vectors",
         "identity.autoregistered",
         "identity.history_rules",
         "identity.namespace_rows",
@@ -96,17 +113,54 @@ CACHE_NAMES = frozenset(
         "identity.taxonomy",
         "identity.traffic_class",
         "identity.visibility",
+        "insights.agents_connected",
+        "insights.incident_locks",
+        "insights.incident_reads",
+        "knowledge.bm25_corpus",
+        "knowledge.bm25_df",
+        "knowledge.bm25_sessions",
+        "knowledge.copy_stamps",
+        "knowledge.query_history_breakers",
         "llm.gateway_held",
         "llm.identity",
+        "memory.admission_vectors",
+        "memory.code_link_anchors",
+        "memory.coverage_sweep",
+        "memory.definition_names",
+        "memory.facts_walks",
         "memory.instruction_refs_org",
         "memory.instruction_refs_present",
+        "memory.list_counts",
         "memory.own_namespace",
+        "memory.pending_extraction",
+        "memory.query_entities",
+        "memory.query_spellings",
+        "memory.retrieval_defaults",
+        "memory.review_counts",
+        "memory.scan_counts",
+        "memory.spelling_failures",
+        "memory.verb_synonyms",
+        "observability.capture_consent",
+        "storage.frontend_assets",
+        "storage.frontend_misses",
         "storage.retention_backfills",
         "storage.warm_volume_tables",
+        "tracker.source_rows",
         "transport.budget_windows",
         "transport.mcp_agents",
         "transport.mcp_begin_failed",
         "transport.mcp_runs",
+    }
+)
+# The caches built with `tunable=False`: each cap is a setting of its own, so a
+# `process_cache_entries` entry naming one is logged and ignored.
+OWN_SETTING_CAPS = frozenset(
+    {
+        "code.corpus_df",
+        "embedding.vectors",
+        "knowledge.query_history_breakers",
+        "memory.admission_vectors",
+        "memory.scan_counts",
     }
 )
 
@@ -136,9 +190,13 @@ def warn_unknown_names() -> None:
     It is not refused: builds N-1 and N read one settings file."""
     from server.settings import settings
 
-    unknown = sorted(set(parse_entries(settings.process_cache_entries)) - CACHE_NAMES)
-    if unknown:
+    named = set(parse_entries(settings.process_cache_entries))
+    if unknown := sorted(named - CACHE_NAMES):
         log.warning("LOOM_PROCESS_CACHE_ENTRIES names no cache of this build, ignored: %s", unknown)
+    if own := sorted(named & OWN_SETTING_CAPS):
+        log.warning(
+            "LOOM_PROCESS_CACHE_ENTRIES names a cache sized by its own setting, ignored: %s", own
+        )
 
 
 class _Entry[V]:
@@ -156,7 +214,8 @@ class TtlCache[K, V]:
 
     `fresh_s`: how long after its last put or read a dropped entry counts as an
     eviction, the entry's TTL by default. A cache that never expires (`math.inf`)
-    names it, or every drop of an entry nobody reads any more would count."""
+    names it, or every drop of an entry nobody reads any more would count.
+    `tunable=False`: the cap is a setting of its own, not `process_cache_entries`."""
 
     def __init__(
         self,
@@ -167,10 +226,11 @@ class TtlCache[K, V]:
         fresh_s: float | None = None,
         weigh: Callable[[V], int] | None = None,
         maxweight: int = 0,
+        tunable: bool = True,
     ) -> None:
         self.name = name
         self._ttl = ttl_s
-        self.maxsize = max(1, int(_cap(name, maxsize)))
+        self.maxsize = max(1, int(_cap(name, maxsize) if tunable else maxsize))
         self.fresh_s = fresh_s
         if fresh_s is None and math.isinf(self.ttl_s):
             raise ValueError(f"{name}: a cache with no expiry names fresh_s")
@@ -275,6 +335,7 @@ def evictions() -> list[tuple[str, int]]:
 
 __all__ = [
     "CACHE_NAMES",
+    "OWN_SETTING_CAPS",
     "RECENT_USE_S",
     "TtlCache",
     "clear_all",

@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -53,7 +54,7 @@ from server.code.domain.index import blame_range as br
 from server.code.domain.index import symbol_history as sh
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.store.index import CodeRepo
-from server.core.ttl_cache import TtlCache
+from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.observability import degradations
 from server.settings import settings
 from server.tracker.domain import bisect as bi
@@ -72,10 +73,11 @@ _CACHE: TtlCache[tuple[Any, ...], Any] = TtlCache(
 # (git_dir, base sha) -> (tip, the `base..tip` graph): the widest window read so
 # far for that base. History does not change, so a narrower window is derived from
 # it in memory (`br.subgraph`) and a newer tip adds only its own commits.
-_WIDE: dict[tuple[str, str], tuple[str, br.WindowGraph]] = {}
-# Bases held at once (each a graph of up to `code_blame_max_graph_commits` commits); a caller's
-# good_version picks the base, so the least recently used one is dropped.
-_WIDE_MAX = 4
+# Four bases are held at once (each a graph of up to `code_blame_max_graph_commits` commits);
+# a caller's good_version picks the base, so the least recently used one is dropped.
+_WIDE: TtlCache[tuple[str, str], tuple[str, br.WindowGraph]] = TtlCache(
+    math.inf, name="code.blame_wide", maxsize=4, fresh_s=RECENT_USE_S
+)
 # One build per (git_dir, base) at a time: concurrent ranges of one bisect (same
 # base, same parent) wait for the first instead of each walking history.
 _WIDE_LOCKS: dict[tuple[str, str], asyncio.Lock] = {}
@@ -344,9 +346,8 @@ async def _graph(git_dir: str, w: Window) -> br.WindowGraph:
 async def _window_graph(git_dir: str, w: Window, wide_key: tuple[str, str]) -> br.WindowGraph:
     """`base..to` from the widest graph held for `base` when it holds `to` or its tip
     is an ancestor of `to` (then only `^tip to` is read); a full read otherwise."""
-    held = _WIDE.pop(wide_key, None)
+    held = _WIDE.get(wide_key)
     if held is not None:
-        _WIDE[wide_key] = held  # most recently used last
         tip, wide = held
         sub = br.subgraph(wide, w.to_sha)
         if sub is not None:
@@ -357,19 +358,12 @@ async def _window_graph(git_dir: str, w: Window, wide_key: tuple[str, str]) -> b
             )
             grown = br.merge_graphs(wide, newer, w.to_sha)
             if not grown.truncated:
-                _hold(wide_key, w.to_sha, grown)
+                _WIDE.put(wide_key, (w.to_sha, grown))
             return grown
     g = br.parse_graph(await _rev_list(git_dir, f"{w.base_sha}..{w.to_sha}"), w.to_sha)
     if not g.truncated and (held is None or len(g.parents) > len(held[1].parents)):
-        _hold(wide_key, w.to_sha, g)
+        _WIDE.put(wide_key, (w.to_sha, g))
     return g
-
-
-def _hold(wide_key: tuple[str, str], tip: str, graph: br.WindowGraph) -> None:
-    _WIDE.pop(wide_key, None)
-    _WIDE[wide_key] = (tip, graph)
-    while len(_WIDE) > _WIDE_MAX:
-        _WIDE.pop(next(iter(_WIDE)))
 
 
 async def _rev_list(git_dir: str, *revs: str) -> str:

@@ -14,6 +14,7 @@ from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ValidationError
 from server.core.hashing import sha256_value_json as _sha256
+from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
 from server.memory.api.models_conflicts import (
@@ -51,11 +52,14 @@ log = logging.getLogger(__name__)
 
 # Each count read takes the next ticket when it starts; a cached entry keeps its read's ticket.
 _count_tickets = itertools.count(1)
-# Keyed by (org, namespace, scope, with the backlog split).
-_count_cache: dict[
+# Keyed by (org, namespace, scope, with the backlog split): (read at, ticket, counts), kept the
+# TTL from the read's start; the setting is live, so a reader checks the age too.
+_count_cache: TtlCache[
     tuple[str, str, ReadFilters, bool],
     tuple[float, int, tuple[int, int, dict[str, dict[str, int]] | None]],
-] = {}
+] = TtlCache(
+    lambda: settings.memory_conflicts_count_ttl_s, name="memory.review_counts", maxsize=1024
+)
 # A read whose ticket is at or below its namespace's drop, or the last full reset, caches nothing.
 _counts_dropped_at: dict[tuple[str, str], int] = {}
 _counts_reset_at = 0
@@ -75,8 +79,7 @@ def forget_review_counts(org: str, namespace: str) -> None:
     if len(_counts_dropped_at) >= 1024:
         reset_conflicts_count_cache()  # empties the cache too, so no refused read leaves a count
     _counts_dropped_at[(org, namespace)] = next(_count_tickets)
-    for key in [k for k in _count_cache if k[:2] == (org, namespace)]:
-        _count_cache.pop(key, None)
+    _count_cache.pop_where(lambda key, _: key[:2] == (org, namespace))
 
 
 async def _review_counts_cached(
@@ -104,9 +107,9 @@ async def _review_counts_cached(
     dropped = max(_counts_reset_at, _counts_dropped_at.get((org, namespace), 0))
     if ticket <= dropped or (hit is not None and hit[1] > ticket):
         return counts  # a decision came after this read began, or a newer read is cached
-    if len(_count_cache) > 1024:
-        _count_cache.clear()
-    _count_cache[key] = (now, ticket, counts)
+    left = settings.memory_conflicts_count_ttl_s - (time.monotonic() - now)
+    if left > 0:
+        _count_cache.put(key, (now, ticket, counts), ttl_s=left)
     return counts
 
 

@@ -316,19 +316,17 @@ async def test_probe_leaves_other_source_errors_alone(monkeypatch: pytest.Monkey
 async def test_recent_source_keeps_its_open_circuit_when_cache_evicts_an_older_source(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from collections import OrderedDict
-
     from server.knowledge.store import query_history_remote as remote
 
     @asynccontextmanager
     async def connection(source: Any) -> Any:
         yield object()
 
-    monkeypatch.setattr(remote, "_BREAKERS", OrderedDict())
+    remote._BREAKERS.clear()
     monkeypatch.setattr(remote, "connection", connection)
     query = AsyncMock(return_value=[])
     monkeypatch.setattr(remote, "query", query)
-    monkeypatch.setattr(remote.settings, "knowledge_query_history_max_breakers", 2)
+    monkeypatch.setattr(remote._BREAKERS, "maxsize", 2)
     monkeypatch.setattr(remote.settings, "tracker_circuit_failure_threshold", 1)
     rows = {name: {"source_id": name, "cluster": "", "databases": ["sales"]} for name in "abc"}
     await remote.read_groups(rows["a"])
@@ -347,15 +345,13 @@ async def test_recent_source_keeps_its_open_circuit_when_cache_evicts_an_older_s
 async def test_remote_group_read_applies_the_history_window_and_group_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from collections import OrderedDict
-
     from server.knowledge.store import query_history_remote as remote
 
     @asynccontextmanager
     async def connection(source: Any) -> Any:
         yield object()
 
-    monkeypatch.setattr(remote, "_BREAKERS", OrderedDict())
+    remote._BREAKERS.clear()
     monkeypatch.setattr(remote, "connection", connection)
     read = AsyncMock(return_value=[{"query_hash": 1}])
     monkeypatch.setattr(remote, "query", read)

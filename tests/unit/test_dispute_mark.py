@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections import OrderedDict
 from datetime import timedelta
 from typing import Any
 
@@ -125,7 +124,7 @@ def namespace(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     monkeypatch.setattr(disputes, "definition_heads", located)
     monkeypatch.setattr(disputes, "definition_claims", names)
-    monkeypatch.setattr(disputes, "_kept", OrderedDict())
+    disputes._kept.clear()
     monkeypatch.setattr(disputes, "definition_exceptions", exceptions)
     monkeypatch.setattr(memory_repo, "get_many_by_keys", heads)
     monkeypatch.setattr(disputes, "naive_utc_now", lambda: NOW)
@@ -948,7 +947,7 @@ async def test_a_located_head_with_no_names_row_reads_unknown_and_keeps_nothing(
     _put(namespace, (A, THIRTY), (B, NINETY))
     namespace["unnamed"] = {B}
     assert await _dispute_of(A) == "unknown"
-    assert disputes._kept == {}
+    assert len(disputes._kept) == 0
     namespace["unnamed"] = set()
     assert await _dispute_of(A) == "unresolved"
     assert namespace["order"].count("names") == 2 and len(disputes._kept) == 1
@@ -992,13 +991,14 @@ async def test_two_read_scopes_of_one_namespace_keep_separate_names(
 
     monkeypatch.setattr(disputes, "definition_heads", located)
     monkeypatch.setattr(disputes, "definition_claims", names)
-    monkeypatch.setattr(disputes, "_kept", OrderedDict())
+    disputes._kept.clear()
     for scope in (WHOLE_NAMESPACE, one_user, WHOLE_NAMESPACE, one_user):
         monkeypatch.setattr(disputes, "request_scope", lambda scope=scope: scope)
         found = await disputes._locate_once("o", "n", NOW, 1.0)
         assert set(found.held) == ({A, B} if scope == WHOLE_NAMESPACE else set())
     assert [s for name, s in ran if name == "names"] == [WHOLE_NAMESPACE, one_user]
-    assert list(disputes._kept) == [("o", "n", WHOLE_NAMESPACE), ("o", "n", one_user)]
+    assert len(disputes._kept) == 2
+    assert ("o", "n", WHOLE_NAMESPACE) in disputes._kept and ("o", "n", one_user) in disputes._kept
 
 
 async def test_the_kept_names_evict_the_least_recently_used_past_their_bound(
@@ -1018,13 +1018,18 @@ async def test_the_kept_names_evict_the_least_recently_used_past_their_bound(
 
     monkeypatch.setattr(disputes, "definition_heads", located)
     monkeypatch.setattr(disputes, "definition_claims", names)
-    monkeypatch.setattr(disputes, "_kept", OrderedDict())
-    monkeypatch.setattr(disputes, "_KEPT_NAMESPACES", 2)
+    disputes._kept.clear()
+    monkeypatch.setattr(disputes._kept, "maxsize", 2)
     for ns in ("one", "two", "one", "three", "one", "two"):
         await disputes._locate_once("o", ns, NOW, 1.0)
     # `one` was read again before `three` came, so `two` left and is read once more.
     assert read == ["one", "two", "three", "two"]
-    assert [ns for _, ns, _ in disputes._kept] == ["one", "two"]
+    scope = disputes.request_scope()
+    assert [("o", ns, scope) in disputes._kept for ns in ("one", "two", "three")] == [
+        True,
+        True,
+        False,
+    ]
 
 
 async def test_a_names_read_past_the_deadline_keeps_nothing_and_the_mark_reads_unknown(
@@ -1039,7 +1044,7 @@ async def test_a_names_read_past_the_deadline_keeps_nothing_and_the_mark_reads_u
     assert degradations.current() == ["use_guidance: dispute_mark_unread (TimeoutError)"]
     for _ in range(5):
         await asyncio.sleep(0)
-    assert disputes._kept == {} and disputes._locating == {}
+    assert len(disputes._kept) == 0 and disputes._locating == {}
     namespace["hold_names"] = None
     assert await _dispute_of(A) == "unresolved"
     assert namespace["order"].count("names") == 2

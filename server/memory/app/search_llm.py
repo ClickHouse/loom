@@ -8,8 +8,10 @@ extraction preamble are imported lazily inside each fn.
 from __future__ import annotations
 
 import asyncio
+import math
 from collections.abc import Callable
 
+from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.llm.json_text import strip_code_fence
 from server.memory.domain.graph_quality import canonical_entity_text
 from server.memory.domain.search_prompts import (
@@ -135,10 +137,10 @@ def _org_key(key: str) -> str:
     return f"{org}\0{key}" if org else ""
 
 
-_QUERY_ENTITY_CACHE: dict[str, list[list[str]]] = {}
-
-
-_QUERY_ENTITY_CACHE_MAX = 2048
+# Each answer the LLM gave, by org and text; a miss calls the LLM again.
+_QUERY_ENTITY_CACHE: TtlCache[str, list[list[str]]] = TtlCache(
+    math.inf, name="memory.query_entities", maxsize=2048, fresh_s=RECENT_USE_S
+)
 
 
 @staged("triple_extract")
@@ -199,19 +201,16 @@ async def extract_query_triples_llm(
                 continue
             out.append((s or "?", v, o or "?"))
         if key:
-            if len(_QUERY_ENTITY_CACHE) >= _QUERY_ENTITY_CACHE_MAX:
-                _QUERY_ENTITY_CACHE.pop(next(iter(_QUERY_ENTITY_CACHE)))
-            _QUERY_ENTITY_CACHE[key] = [list(t) for t in out]
+            _QUERY_ENTITY_CACHE.put(key, [list(t) for t in out])
         return out
     except Exception as err:  # noqa: BLE001 — a failed entity extraction means no query entities
         degradations.partial("llm", "query_entities_dropped", err)
         return []
 
 
-_VERB_SYNONYM_CACHE: dict[str, list[str]] = {}
-
-
-_VERB_SYNONYM_CACHE_MAX = 10000
+_VERB_SYNONYM_CACHE: TtlCache[str, list[str]] = TtlCache(
+    math.inf, name="memory.verb_synonyms", maxsize=10_000, fresh_s=RECENT_USE_S
+)
 
 
 @staged("verb_synonyms")
@@ -269,9 +268,7 @@ async def expand_verb_synonyms(
                 seen.add(cv)
                 out.append(cv)
         if key:
-            if len(_VERB_SYNONYM_CACHE) >= _VERB_SYNONYM_CACHE_MAX:
-                _VERB_SYNONYM_CACHE.pop(next(iter(_VERB_SYNONYM_CACHE)))
-            _VERB_SYNONYM_CACHE[key] = out
+            _VERB_SYNONYM_CACHE.put(key, out)
         return out
     except Exception as err:  # noqa: BLE001 — a failed synonym call keeps the verb alone
         degradations.partial("llm", "verb_synonyms_dropped", err)

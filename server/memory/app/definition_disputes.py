@@ -25,7 +25,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections import OrderedDict
+import math
 from collections.abc import Set
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -36,6 +36,7 @@ from server.core import pg
 from server.core.ch import own_write_reads, statement_timeout
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import ValidationError
+from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.app.reports import open_requests_on_claims
@@ -341,10 +342,6 @@ class _Kept:
     located: _Located  # `walked` as judged when it was read
 
 
-# The most namespaces (by org and read scope) whose names this process keeps, the least
-# recently read leaving first. An entry holds at most `DEFINITION_WORK_CHARS` of names
-# and as much stored text of claims.
-_KEPT_NAMESPACES = 256
 # The names `disputes_holding` located, by org, namespace and read scope: a cache of this
 # process, written to no store, which a restart or another process reads again. An entry
 # answers a mark only while the heads that mark located are the entry's: each one's
@@ -360,7 +357,12 @@ _KEPT_NAMESPACES = 256
 #   heads read returns whether each head is redacted, and that is compared with its pair;
 # - a definition past `expires_at` or `valid_to` lapses with no write: liveness is
 #   judged against the mark's own time (`_Walked.at`).
-_kept: OrderedDict[tuple[str, str, ReadFilters], _Kept] = OrderedDict()
+# At most 256 namespaces (by org and read scope) are kept, the least recently read leaving
+# first. An entry holds at most `DEFINITION_WORK_CHARS` of names and as much stored text of
+# claims.
+_kept: TtlCache[tuple[str, str, ReadFilters], _Kept] = TtlCache(
+    math.inf, name="memory.definition_names", maxsize=256, fresh_s=RECENT_USE_S
+)
 
 
 async def _locate_kept(org: str, namespace: str, scope: ReadFilters, now: datetime) -> _Located:
@@ -377,10 +379,8 @@ async def _locate_kept(org: str, namespace: str, scope: ReadFilters, now: dateti
         if not walked.whole:
             _kept.pop(key, None)
             return walked.at(now)
-        kept = _kept[key] = _Kept(ceiling, heads, walked, walked.at(now))
-        while len(_kept) > _KEPT_NAMESPACES:
-            _kept.popitem(last=False)
-    _kept.move_to_end(key)
+        kept = _Kept(ceiling, heads, walked, walked.at(now))
+        _kept.put(key, kept)
     located = kept.located
     if located.since <= now and (located.until is None or now < located.until):
         return located

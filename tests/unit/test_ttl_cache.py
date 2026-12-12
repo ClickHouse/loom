@@ -209,3 +209,26 @@ def test_a_name_no_cache_has_is_logged_and_ignored(monkeypatch, caplog) -> None:
     assert [r.getMessage() for r in caplog.records] == [
         "LOOM_PROCESS_CACHE_ENTRIES names no cache of this build, ignored: ['no.such']"
     ]
+
+
+def test_a_cache_sized_by_its_own_setting_keeps_that_size(monkeypatch) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "process_cache_entries", '{"test.own": 7}')
+    assert TtlCache(10.0, name="test.own", maxsize=2, tunable=False).maxsize == 2
+
+
+def test_a_name_of_a_cache_sized_by_its_own_setting_is_logged_and_ignored(
+    monkeypatch, caplog
+) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(
+        settings, "process_cache_entries", '{"auth.grants": 5, "embedding.vectors": 9}'
+    )
+    with caplog.at_level("WARNING", logger=ttl_cache.log.name):
+        ttl_cache.warn_unknown_names()
+    assert [r.getMessage() for r in caplog.records] == [
+        "LOOM_PROCESS_CACHE_ENTRIES names a cache sized by its own setting, ignored: "
+        "['embedding.vectors']"
+    ]

@@ -14,16 +14,16 @@ seconds: the namespace block (N, avgdl) per (org, namespace) and the df per
 is not asked for again. A search reads only the terms it has not seen; a
 search whose terms are all known opens the lexical leg with no statistics
 read at all, and says so in `retrieval_work.corpus_stats_cached`. Bounded
-(`code_corpus_stats_max_terms`, oldest term out); TTL 0 bypasses the cache.
+(`code_corpus_stats_max_terms`, least recently read term out); TTL 0 bypasses the cache.
 Per process: each web worker warms its own.
 """
 
 from __future__ import annotations
 
 import time
-from collections import OrderedDict
 from typing import Any
 
+from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
 hits = 0
@@ -31,16 +31,16 @@ misses = 0
 
 # (org, namespace) -> (expires_at, n_chunks, avgdl)
 _NS: dict[tuple[str, str], tuple[float, int, float]] = {}
-# (org, namespace, term) -> (expires_at, df); insertion order = recency
-_DF: OrderedDict[tuple[str, str, str], tuple[float, int]] = OrderedDict()
 
 
 def _ttl_s() -> float:
     return float(settings.code_corpus_stats_ttl_s)
 
 
-def _cap() -> int:
-    return int(settings.code_corpus_stats_max_terms)
+# (org, namespace, term) -> df, expiring with its namespace block
+_DF: TtlCache[tuple[str, str, str], int] = TtlCache(
+    _ttl_s, name="code.corpus_df", maxsize=settings.code_corpus_stats_max_terms, tunable=False
+)
 
 
 async def stats(
@@ -49,8 +49,6 @@ async def stats(
     ns: str,
     tokens: list[str],
     work: dict[str, int] | None = None,
-    *,
-    now: float | None = None,
 ) -> tuple[dict[str, int], int, float]:
     """`(df per known token, N chunks, avgdl)` with the shape of
     `CodeRepo.code_corpus_stats`: only tokens the corpus knows appear in the
@@ -63,18 +61,15 @@ async def stats(
     if ttl <= 0 or not tokens:
         direct: tuple[dict[str, int], int, float] = await repo.code_corpus_stats(org, ns, tokens)
         return direct
-    t = time.monotonic() if now is None else now
+    t = time.monotonic()
     df: dict[str, int] = {}
     missing: list[str] = []
     for term in dict.fromkeys(tokens):
-        key = (org, ns, term)
-        hit = _DF.get(key)
-        if hit is not None and hit[0] > t:
-            _DF.move_to_end(key)
-            if hit[1] > 0:
-                df[term] = hit[1]
-        else:
+        hit = _DF.get((org, ns, term))
+        if hit is None:
             missing.append(term)
+        elif hit > 0:
+            df[term] = hit
     block = _NS.get((org, ns))
     if not missing and block is not None and block[0] > t:
         hits += 1
@@ -97,14 +92,11 @@ async def stats(
     # first pass changes N every second
     if n_chunks > 0:
         expires = t + ttl
-        for term in probe:
-            key = (org, ns, term)
-            _DF[key] = (expires, int(got.get(term, 0)))
-            _DF.move_to_end(key)
+        left = expires - time.monotonic()
+        if left > 0:
+            for term in probe:
+                _DF.put((org, ns, term), int(got.get(term, 0)), ttl_s=left)
         _NS[(org, ns)] = (expires, n_chunks, avgdl)
-        cap = _cap()
-        while cap > 0 and len(_DF) > cap:
-            _DF.popitem(last=False)
     return df, n_chunks, avgdl
 
 

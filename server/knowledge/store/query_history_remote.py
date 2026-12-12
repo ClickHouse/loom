@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections import OrderedDict
+import math
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -13,11 +13,19 @@ from server.core.errors import ValidationError
 from server.core.hosts import vet_host
 from server.core.remote_ch import connect
 from server.core.secrets_at_rest import unseal
+from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.settings import settings
 from server.tracker.domain.source_circuit import SourceCircuit
 
 PASSWORD_PURPOSE = "query_history_sources.password"
-_BREAKERS: OrderedDict[str, SourceCircuit] = OrderedDict()
+# Each source's circuit; the least recently read goes past the setting's bound.
+_BREAKERS: TtlCache[str, SourceCircuit] = TtlCache(
+    math.inf,
+    name="knowledge.query_history_breakers",
+    maxsize=settings.knowledge_query_history_max_breakers,
+    fresh_s=RECENT_USE_S,
+    tunable=False,
+)
 
 
 @asynccontextmanager
@@ -75,10 +83,10 @@ async def query(
 
 async def read_groups(source: dict[str, Any]) -> list[dict[str, Any]]:
     key = str(source["source_id"])
-    breaker = _BREAKERS.setdefault(key, SourceCircuit(name=f"query-history/{key}"))
-    _BREAKERS.move_to_end(key)
-    while len(_BREAKERS) > settings.knowledge_query_history_max_breakers:
-        _BREAKERS.popitem(last=False)
+    breaker = _BREAKERS.get(key)
+    if breaker is None:
+        breaker = SourceCircuit(name=f"query-history/{key}")
+        _BREAKERS.put(key, breaker)
     if not breaker.allow():
         return []
     try:

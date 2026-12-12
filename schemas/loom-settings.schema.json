@@ -975,13 +975,14 @@
         },
         "code_corpus_stats_max_terms": {
           "default": 50000,
+          "minimum": 1,
           "type": "integer",
-          "description": "Max terms whose df the per-process cache holds; the oldest goes first."
+          "description": "Max terms whose df the per-process cache holds, at least 1; the least recently read goes first."
         },
         "code_corpus_stats_ttl_s": {
           "default": 300,
           "type": "integer",
-          "description": "Seconds the BM25 corpus statistics (term df, chunk count, mean length) are cached per process; 0 = no cache. Bounded by `code_corpus_stats_max_terms`, oldest out."
+          "description": "Seconds the BM25 corpus statistics (term df, chunk count, mean length) are cached per process; 0 = no cache. Bounded by `code_corpus_stats_max_terms`, least recently read out."
         },
         "code_coverage_check_pattern": {
           "default": "%per_test_coverage%",
@@ -6669,9 +6670,9 @@
         },
         "pg_admission_recent_vectors": {
           "default": 4096,
-          "minimum": 0,
+          "minimum": 1,
           "type": "integer",
-          "description": "Vectors of this process's recent writes kept to rule out a commit landing in another write's check without reading ClickHouse."
+          "description": "Vectors of this process's recent writes kept to rule out a commit landing in another write's check without reading ClickHouse; at least 1."
         },
         "pg_admission_rounds": {
           "default": 3,
@@ -6880,7 +6881,7 @@
         "process_cache_entries": {
           "default": "",
           "type": "string",
-          "description": "JSON map {cache name: entries}, each replacing the cap of the process cache it names (the `cache` attribute of loom.cache.evictions); \"\" keeps every default."
+          "description": "JSON map {cache name: entries}, each replacing the cap of the process cache it names (the `cache` attribute of loom.cache.evictions); \"\" keeps every default. A cache sized by its own setting keeps that size, and its name is logged and ignored."
         },
         "profile_consolidation_cooldown_seconds": {
           "default": 86400,
