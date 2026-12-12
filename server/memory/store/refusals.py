@@ -582,43 +582,6 @@ async def insert_clickhouse(ch: _CHClient, rows: Sequence[Mapping[str, Any]]) ->
         )
 
 
-def refusal_key(row: Mapping[str, Any]) -> tuple[str, ...]:
-    """A refusal's identity in its org: the Postgres table's key less the org."""
-    return tuple(
-        str(row[c]) for c in ("scope_kind", "scope_value", "user_id", "kind", "units", "digest")
-    )
-
-
-async def held_refusals(
-    ch: _CHClient, org: str, keys: Sequence[tuple[str, ...]]
-) -> set[tuple[str, ...]]:
-    """Those of `keys` (`refusal_key`) org `org` holds, on the memory authority."""
-    if pg.enabled():
-        rows = await pg.fetch(
-            "SELECT scope_kind, scope_value, user_id, kind, units, digest "
-            "FROM loom.memory_refusals WHERE org = $1 AND "
-            "(scope_kind, scope_value, user_id, kind, units, digest) IN (SELECT * FROM "
-            "unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::integer[], $7::text[]))",
-            org,
-            *([k[i] for k in keys] for i in range(4)),
-            [int(k[4]) for k in keys],
-            [k[5] for k in keys],
-        )
-        return {refusal_key(r) for r in rows}
-    held: set[tuple[str, ...]] = set()
-    typed = [(*k[:4], int(k[4]), k[5]) for k in keys]
-    for part in chunks(typed):
-        for r in await ch.query_all(
-            "SELECT scope_kind, scope_value, user_id, kind, units, toString(digest) AS digest "
-            "FROM loom.memory_refusals WHERE org = {org:String} AND "
-            "(scope_kind, scope_value, user_id, kind, units, digest) IN "
-            "{keys:Array(Tuple(String,String,String,String,UInt32,FixedString(64)))}",
-            params={"org": org, "keys": part},
-        ):
-            held.add(refusal_key(r))
-    return held
-
-
 async def lock_postgres(
     conn: Any,
     rows: Sequence[Mapping[str, Any]],

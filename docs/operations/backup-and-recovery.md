@@ -571,12 +571,12 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   for a ClickHouse `BACKUP`, `system.backup_log` where that log is on (`system.backups`
   lists only the operations since the server last started).
   `SELECT formatDateTime(start_time, '%FT%TZ', 'UTC') FROM system.backup_log WHERE id = '<backup id>' AND status = 'BACKUP_CREATED'`
-  prints it in UTC: the column reads in the server's time zone, with no offset. The apply
-  and its dry run refuse a copy that holds a checkpoint of a carried erasure later than
-  the point, and name each: a store that is not a restored copy, or a point earlier than
-  the backup's start, shows one, and run again the erasure would delete what its user
-  wrote after it. With `--point` the backup's start time, a checkpoint at or before the
-  backup's end (`end_time` in `system.backup_log`) is one the backup copied after a
+  prints it in UTC: the column reads in the server's time zone, with no offset. The
+  apply and its dry run refuse a copy that holds a checkpoint of a carried erasure later
+  than the point, and name each: a store that is not a restored copy, or a point earlier
+  than the backup's start, shows one, and run again the erasure would delete what its
+  user wrote after it. With `--point` the backup's start time, a checkpoint at or before
+  the backup's end (`end_time` in `system.backup_log`) is one the backup copied after a
   saga's later steps: pass `--checkpoints-after-point`, and each runs again from the
   steps done before the point. A checkpoint after the backup's end says the store is not
   that backup's copy, and a Lite copy of a stopped directory shows none. One an apply of
@@ -584,16 +584,16 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   an entry a carried erasure removes as it would issue it; the apply runs the erasures
   first and skips it. The apply refuses a file of another deployment, one cut off or
   unread, a point later than the export, and a run while a worker reported a pass within
-  two lease terms (a minute by default). A point older than the erasures the file holds is refused too;
-  `--past-erasure-window` carries every other kind. The apply names each erasure whose
-  refusals the file holds from the point on and which it does not carry, one requested
-  before the file's window, by the line of the file that holds its user or namespace: its
-  deletes are not carried. It then exits 3 once nothing failed: start the server with its
-  workers off (`LOOM_BACKGROUND_WORKERS=off`) on an address no client is configured for,
-  send `erasure.request` for the user or namespace of each line named, stop it, and start
-  the deployment as usual. A copy taken before its deployment recorded an id records none,
-  or another once a start records one: check it is this deployment's and pass
-  `--other-deployment`.
+  two lease terms (a minute by default). A point older than the erasures the file holds
+  is refused too; `--past-erasure-window` carries every other kind. The apply names each
+  erasure whose refusals the file holds from the point on and which it does not carry,
+  one requested before the file's window, by the line of the file that holds its user or
+  namespace: its deletes are not carried. It then exits 3 once nothing failed: start the
+  server with its workers off (`LOOM_BACKGROUND_WORKERS=off`) on an address no client is
+  configured for, send `erasure.request` for the user or namespace of each line named,
+  stop it, and start the deployment as usual. A copy taken before its deployment
+  recorded an id records none, or another once a start records one: check it is this
+  deployment's and pass `--other-deployment`.
 
 The apply runs an erasure again under its own id, tombstones a key the copy still serves
 at a version older than its delete or sweep, over a lock the copy holds (the delete came
@@ -604,15 +604,15 @@ replaced it was lost with the restore) unless the store's head still serves its 
 which a redaction leaves. A redaction may have stopped when its call ended after the
 backup started, by the store's audit row of the version or of the version on its key
 whose call gave it the same mark, else by its time; or when a failed apply's call marked
-it. The apply also writes each refusal fingerprint the copy does not hold, adds a
-pattern the copy does not hold under its own id and author, and revokes a grant the copy
-holds live. The erasure runs past the steps the copy's ledger shows done before the
-point, and leaves out the external backends and a pre-copy of `loom authority migrate`,
-which the restore did not bring back. An erasure the copy holds unfinished and the file
-does not carry is named: one requested before the file's erasures, which no command runs
-again. A carried delete in its scope fails until the ledger's TTL drops it, 90 days after
-its request, unless it was abandoned, which the refusal check leaves out: run the apply
-again then.
+it. The apply also writes each refusal fingerprint the copy does not hold for the
+identity that recorded it, adds a pattern the copy does not hold under its own id and
+author, and revokes a grant the copy holds live. The erasure runs past the steps the
+copy's ledger shows done before the point, and leaves out the external backends and a
+pre-copy of `loom authority migrate`, which the restore did not bring back. An erasure
+the copy holds unfinished and the file does not carry is named: one requested before the
+file's erasures, which no command runs again. A carried delete in its scope fails until
+the ledger's TTL drops it, 90 days after its request, unless it was abandoned, which the
+refusal check leaves out: run the apply again then.
 
 A revocation that would leave a namespace no admin is refused when its other admin was
 granted after the backup: start the server with its workers off

@@ -34,7 +34,6 @@ from server.core import org_quota
 from server.core.naming import new_mirror_name
 from server.identity.domain.instance_map import MapError, parse_map, quoted
 from server.memory.app.blacklist_guard import match_value
-from server.memory.store import refusals as refusal_store
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 SOURCE = "dep-1"
@@ -1876,6 +1875,7 @@ async def test_the_deletion_refusals_an_export_carries_and_the_import_finds_held
     namespace's, its users' there and its org's user erasures, none of another namespace
     or org. The import reads back which of them the target holds."""
     from server.cli import instance_export as exp
+    from server.cli import instance_import as imp
     from server.core import pg
 
     def refusal(org: str, ns: str, user: str, kind: str, value: str, digest: str) -> str:
@@ -1915,9 +1915,9 @@ async def test_the_deletion_refusals_an_export_carries_and_the_import_finds_held
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
             return run(setup, sql, params)
 
-    held = refusal_store.refusal_key(got[0])
+    held = imp._refusal_key(got[0])
     other = (*held[:5], "f" * 64)
-    assert await refusal_store.held_refusals(Local(), "o", [held, other]) == {held}
+    assert await imp._held_refusals(Local(), "o", [held, other]) == {held}
 
 
 def test_the_end_users_only_deletion_refusals_name_are_decided(tmp_path: Path) -> None:
@@ -2039,9 +2039,9 @@ async def test_each_deletion_refusal_is_written_once_and_counted_once(
 
     async def write(run: Any, rows: list[dict[str, Any]]) -> None:
         wrote.extend(r["digest"][0] for r in rows)
-        stored.update(refusal_store.refusal_key(r) for r in rows)
+        stored.update(imp._refusal_key(r) for r in rows)
 
-    monkeypatch.setattr(refusal_store, "held_refusals", held)
+    monkeypatch.setattr(imp, "_held_refusals", held)
     monkeypatch.setattr(imp, "_write_refusals", write)
     monkeypatch.setattr(imp, "_BATCH", 2)  # [a, a] [b, a] [c, d]
     counts: dict[str, int] = {}
@@ -2070,6 +2070,7 @@ async def test_the_refusal_reads_bind_lists_in_parts_one_form_field_carries(
     from types import SimpleNamespace
 
     from server.cli import instance_export as exp
+    from server.cli import instance_import as imp
     from server.core import pg
     from server.core.ch_params import fits
 
@@ -2082,7 +2083,7 @@ async def test_the_refusal_reads_bind_lists_in_parts_one_form_field_carries(
         return [dict(zip(columns, params["keys"][0], strict=True))]
 
     keys = [("identity", f"namespace-{i:05d}", "-", "literal", "3", "a" * 64) for i in range(2000)]
-    got = await refusal_store.held_refusals(SimpleNamespace(query_all=query_all), "o", keys)
+    got = await imp._held_refusals(SimpleNamespace(query_all=query_all), "o", keys)
     assert len(parts) > 1 and all(fits(part) for part in parts)
     assert [tuple(map(str, k)) for part in parts for k in part] == keys
     assert len(got) == len(parts)
