@@ -290,9 +290,9 @@ async def test_owed_heads_names_only_the_sources_own_heads(
         monkeypatch.setattr(pg, "fetch", record)
         await owed(p)
         ((sql, args),) = sent
-        # Beside a third source's owed copies, under statistics taken with them: with
-        # ones taken while nothing was owed the planner reads the owed queue's index and
-        # every head of the namespace. The rollback removes the rows and those statistics.
+        # Beside a third source's owed copies, under statistics taken with them: with ones
+        # taken while nothing was owed the planner reads the owed queue's index and every
+        # head of the namespace. The rollback removes the rows and the column statistics.
         third = assigned_prefix(str(uuid.uuid4()))
         beside = pg_conn.transaction()
         await beside.start()
