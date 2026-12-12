@@ -18,10 +18,14 @@ export async function createToken(opts: {
   saves_to?: string;
   /** Signed server-issued provenance for a single-namespace coding-agent credential. */
   capture_origin?: "claude-code" | "codex";
+  /** A "My coding agent" token, which acts as the signed-in person who makes it. Never sent
+   *  with `capture_origin`: the personal route refuses a capture credential. */
+  personal?: boolean;
 }): Promise<TokenCreated> {
+  const { personal, ...body } = opts;
   const r = await post<Partial<TokenCreated> & Pick<TokenCreated, "token" | "name" | "namespaces">>(
-    "/v1/me/service_accounts.create",
-    opts,
+    personal ? "/v1/me/personal_tokens.create" : "/v1/me/service_accounts.create",
+    body,
   );
   // A replica of the previous build answers a list mint without the fields it added
   // (docs/architecture/rolling-upgrades.md, rule 35): the token is still shown.
@@ -36,6 +40,7 @@ export async function createToken(opts: {
     reads_everything: r.reads_everything ?? r.namespaces.includes("*"),
     saves_to: r.saves_to ?? null,
     mcp_url: r.mcp_url ?? `${window.location.origin}/mcp`,
+    ...(personal ? { personal: true } : {}),
   };
 }
 

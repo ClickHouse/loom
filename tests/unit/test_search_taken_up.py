@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -15,6 +16,7 @@ import pytest
 
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.search import taken_up
+from server.memory.domain import served_label
 from server.memory.domain.search_types import SearchHit
 from server.memory.store.rows import IdentityKey
 from server.observability import degradations
@@ -1310,3 +1312,73 @@ async def test_the_dense_read_of_a_taken_up_namespace_is_sent_so_that_a_cut_stop
     out = await _search()
     assert _keys(out) == [("t1", "a")]
     assert sent == {HOME: None, "t1": 2}
+
+
+# --- the speaker and stage of a taken-up hit ------------------------------------------
+
+_ASSISTANT = ["source:claude-code", "source_role:assistant"]
+_IDEA = "Run the unit suite with pytest -x -q before each commit"
+
+
+def _assistant_preference(world: _World, ns: str, *keys: tuple[str, float]) -> None:
+    """A taken-up namespace whose hits are coding preferences only the assistant said."""
+    world.namespace(ns, *keys)
+    world.env.hits_by_ns[ns] = [
+        replace(h, memory_type="preference", content_excerpt=_IDEA)
+        for h in world.env.hits_by_ns[ns]
+    ]
+    for key, _ in keys:
+        world.heads[_id(ns, key)]["tags"] = _ASSISTANT
+
+
+async def test_a_taken_up_hit_carries_the_speaker_and_stage_of_its_row(world: _World) -> None:
+    """Fails when a taken-up hit's `said_by` and `stage` are not read from its current row
+    as a home hit's are: an assistant-only coding preference reads undecided, and the
+    same row pinned reads decided."""
+    _assistant_preference(world, "t1", ("idea", 0.9))
+    _assistant_preference(world, "t2", ("pinned", 0.8))
+    world.heads[_id("t2", "pinned")]["pinned"] = 1
+    wire = (await _search()).model_dump()["taken_up_results"]
+    assert [(h["memory_key"], h["said_by"], h["stage"]) for h in wire] == [
+        ("idea", "assistant", "undecided"),
+        ("pinned", "assistant", "decided"),
+    ]
+
+
+async def _taken_up_pack(world: _World, monkeypatch: pytest.MonkeyPatch, mode: str) -> Any:
+    """context.pack's memories over the real search, whose home namespace has no hit."""
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.app.context_pack import handle_context_pack
+
+    async def _no_writers(*a: Any, **k: Any) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr("server.memory.store.actors_by_key", _no_writers)
+    world.env.hits_by_ns[HOME] = []
+    return await handle_context_pack(
+        ContextPackInput(
+            org="o",
+            namespace=HOME,
+            agent="a",
+            query="how do I commit",
+            mode=mode,
+            namespace_scope="taken_up",
+            only_sections=["memories"],
+        )
+    )
+
+
+async def test_an_undecided_taken_up_memory_is_labelled_in_a_task_pack_and_left_out_at_startup(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the startup primer prints a taken-up memory nobody decided, or a task
+    pack prints it without its label and the legend that explains it."""
+    _assistant_preference(world, "t1", ("test_run_before_commit", 0.9))
+    startup = await _taken_up_pack(world, monkeypatch, "startup")
+    assert _IDEA not in startup.rendered and "taken_up_memories" not in startup.sections
+
+    task = await _taken_up_pack(world, monkeypatch, "task")
+    legend, line = task.sections["taken_up_memories"].splitlines()
+    assert legend == served_label.legend(["(undecided, said=assistant)"], writer_shown=True)
+    assert line.endswith(f"] (undecided, said=assistant) {_IDEA}")
+    assert line.startswith("- [memory:t1/test_run_before_commit by=")
