@@ -52,6 +52,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "org_model_calls": ("builder", "test_model_calls_switch.py"),
     "org_directory": ("builder", "test_repository_column_sets_match_schema.py"),
     "org_admins": ("builder", "test_repository_column_sets_match_schema.py"),
+    "org_deletions": ("builder", "test_repository_column_sets_match_schema.py"),
     "org_usage": ("builder", "test_org_quota.py"),
     "extraction_policies": ("builder", "test_extraction_policy.py"),
     "profile_schemas": ("builder", "test_profile_schema.py"),

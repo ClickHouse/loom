@@ -22,6 +22,7 @@ from tests.unit.schema_ddl import column_names, columns
 CASES: list[tuple[str, str, str, frozenset[str]]] = [
     ("server.auth.local_orgs", "COLUMNS", "loom.org_directory", frozenset()),
     ("server.core.org_admins", "CH_COLUMNS", "loom.org_admins", frozenset()),
+    ("server.erasure.store.org_deletions", "_CH_COLUMNS", "loom.org_deletions", frozenset()),
     ("server.knowledge.store.query_history", "_COLUMNS", "loom.query_history_sources", frozenset()),
     ("server.knowledge.store.reports", "COLUMNS", "loom.knowledge_reports", frozenset()),
     (
