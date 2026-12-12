@@ -94,7 +94,7 @@ class _Row:
     def __init__(self, auth: AuthInfo, org: str, namespace: str) -> None:
         self.auth, self.org, self.namespace = auth, org, namespace
         self.request_id = uuid.uuid4().hex
-        self.started = time.perf_counter()
+        self.started = request_work.request_began(time.perf_counter())
         self.written = False
         self.work = request_work.begin()
         cost_accumulator.begin_op()  # the answer's spend lands on this row

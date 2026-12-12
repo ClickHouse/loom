@@ -6927,7 +6927,8 @@ class TrackerSettings(BaseModel):
 # ===== Operation latency budgets ===============================================
 #
 # Each operation's p99 latency target in milliseconds, keyed by op name: a request
-# that runs longer emits a `budget.violated` event (`memory.budget_violations`). Every
+# that runs longer, from the outermost ASGI layer to its handler's return, emits a
+# `budget.violated` event (`memory.budget_violations`). Every
 # registered op has an entry (tests/unit/test_op_budgets.py). A deployment tunes them
 # without editing this table: `latency_budget_overrides` (one op, in ms or "<n>x"),
 # `latency_budget_overrides_by_consumer` (one consumer), `latency_budget_multiplier`
@@ -6936,8 +6937,7 @@ class TrackerSettings(BaseModel):
 # budgets assume its default. A budget is raised where one such wait is a large share
 # of it ("+ ... wait" below names those waits); budgets of 400 ms or more absorb it. A wait
 # the op's usual call does not make is priced as a shape in OP_SHAPE_BUDGETS_P99_MS. The
-# restricted-access audit row's wait sits in the transport's admission gate, before
-# the handler time a budget measures.
+# restricted-access audit row's wait, in the transport's admission gate, counts too.
 
 OP_BUDGETS_P99_MS: dict[str, int] = {
     # Own connection listing rechecks current identity and provider registration;

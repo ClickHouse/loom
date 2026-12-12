@@ -20,6 +20,7 @@ from typing import Any
 
 from server.auth.fanout import knowledge_search_reads_collections
 from server.code.domain.scope import current_code_scope
+from server.core import request_work
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import resolve_toolset, toolset_parts
 from server.transport._common import begin_call, bind_request
@@ -162,10 +163,10 @@ async def _render_primer_and_emit(
     request_id = str(uuid.uuid4())
     begin_call()  # a batch's earlier entry leaves nothing on this row
     bind_request(op_name, request_id)
-    started = time.monotonic()
+    started = request_work.request_began(time.perf_counter())
     defaults = await _caller_defaults(auth, client_name)
     primer = await _loom_primer_text(auth, toolset=toolset, schema_profile=schema_profile)
-    latency_ms = int((time.monotonic() - started) * 1000)
+    latency_ms = int((time.perf_counter() - started) * 1000)
     try:
         _emit_mcp_event(
             op_name=op_name,

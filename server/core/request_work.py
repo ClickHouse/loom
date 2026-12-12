@@ -121,20 +121,43 @@ _http_owner: contextvars.ContextVar[RequestWork | None] = contextvars.ContextVar
     "loom_http_request_work_owner", default=None
 )
 _HTTP_OWNER_KEY = "loom.request_work_owner"
+# When the request's time began: what its budget and its ledger row's latency count from.
+_request_began: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "loom_request_began", default=None
+)
 
 
 @contextmanager
 def http_owner(scope: MutableMapping[str, Any]) -> Iterator[None]:
-    """Own HTTP marks across middleware tasks and fresh logical operation bags."""
+    """Own HTTP marks across middleware tasks and fresh logical operation bags. The
+    outermost ASGI layer enters it, so the owner's start is the request's start."""
     owner = RequestWork()
     scope[_HTTP_OWNER_KEY] = owner
     owner_token = _http_owner.set(owner)
+    began_token = _request_began.set(owner.began)
     local_token = _current.set(None)
     try:
         yield
     finally:
         _current.reset(local_token)
+        _request_began.reset(began_token)
         _http_owner.reset(owner_token)
+
+
+def request_began(default: float) -> float:
+    """The `perf_counter()` a request's budget, its ledger row's `latency_ms` and its
+    `budget.violated` row count from: the outermost ASGI layer's stamp (`http_owner`),
+    or a later MCP batch entry's start (`restart_request_clock`); `default` outside an
+    HTTP request."""
+    began = _request_began.get()
+    return default if began is None else began
+
+
+def restart_request_clock() -> None:
+    """Start the time of a later entry of an MCP batch now, so the entries before it do
+    not count against its budget. Outside an HTTP request there is nothing to restart."""
+    if _request_began.get() is not None:
+        _request_began.set(time.perf_counter())
 
 
 def http_mirror_marked(scope: Mapping[str, Any] | None = None) -> bool:

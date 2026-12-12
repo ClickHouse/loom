@@ -55,7 +55,7 @@ def download_request(org: str, namespace: str) -> Iterator[None]:
         "impersonated_by": auth.impersonated_by if auth is not None else "",
         "transport": "http",
     }
-    began = time.perf_counter()
+    began = request_work.request_began(time.perf_counter())
     with required_call_exit(**metadata, run_id=""):
         yield
         if request_work.mirror_marked():

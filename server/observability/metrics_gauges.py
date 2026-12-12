@@ -324,9 +324,9 @@ def _register_backlog_gauges(meter: Any, _reading: Callable[[str], Callable[[Any
 
 
 def _register_process_gauges(meter: Any) -> None:
-    """File descriptors, the ClickHouse slot gate, the usage meter's unlanded age and,
-    under the Postgres authority, the Postgres connections of this process; no store is
-    touched."""
+    """File descriptors, the ClickHouse slot gate, the usage meter's unlanded age, the
+    event loop's lag and, under the Postgres authority, the Postgres connections of this
+    process; no store is touched."""
 
     # Process descriptors: fd exhaustion otherwise first shows as every
     # embedding pass failing. Each process
@@ -468,6 +468,22 @@ def _register_process_gauges(meter: Any) -> None:
         from server.core import org_quota
 
         return [Observation(round(org_quota.measure_age_s(), 1))]
+
+    def _loop_lag_cb(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        from server.observability import loop_lag
+
+        worst = loop_lag.take_worst_ms()
+        return [] if worst is None else [Observation(round(worst, 1))]
+
+    meter.create_observable_gauge(
+        name="loom.event_loop.lag_ms",
+        callbacks=[_loop_lag_cb],
+        description="The longest a timer on this server process's event loop ran late "
+        "since the last export: the wait a request sees before its time starts",
+        unit="ms",
+    )
 
     meter.create_observable_gauge(
         name="loom.org_usage.measure_age_s",

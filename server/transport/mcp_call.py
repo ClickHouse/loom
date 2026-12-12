@@ -512,7 +512,8 @@ async def _call_tool(
             run_id=run_id_of(arguments, op.input_model.model_fields),
             **sli_columns(op.name, "mcp"),
         ):
-            start = time.perf_counter()
+            # Timed from the request's start, so the gates before the handler count.
+            began = request_work.request_began(time.perf_counter())
             try:
                 with (
                     _handler_starts(op, input_obj),
@@ -533,9 +534,9 @@ async def _call_tool(
                     mcp_session_id,
                     rl_ns=rl_ns,
                     rl_org=rl_org,
-                    elapsed_ms=int((time.perf_counter() - start) * 1000),
+                    elapsed_ms=int((time.perf_counter() - began) * 1000),
                 )
-            elapsed_ms = int((time.perf_counter() - start) * 1000)
+            elapsed_ms = int((time.perf_counter() - began) * 1000)
             mentor_hint = _emit_success(
                 op, arguments, elapsed_ms, request_id, result, mcp_session_id, namer
             )
@@ -973,7 +974,7 @@ async def _idempotency_gate(
     rows. The validated input is hashed as HTTP hashes it; a run the session
     stamped is not part of what the caller asked."""
     req_id, op, arguments, request_id = call.req_id, call.op, call.arguments, call.request_id
-    start = time.perf_counter()
+    began = request_work.request_began(time.perf_counter())
     replay = await gates.idempotency_check(
         op,
         call.auth,
@@ -1014,8 +1015,8 @@ async def _idempotency_gate(
         cached = keep_coverage(
             op.output_model, replay.hit.body, lean_result(replay.hit.body, arguments)
         )
-        # The lookup that answered it, as a handler's run is timed.
-        elapsed_ms = int((time.perf_counter() - start) * 1000)
+        # Timed from the request's start, as a handler's run is.
+        elapsed_ms = int((time.perf_counter() - began) * 1000)
         request_work.mark_replayed()  # no handler ran: the usage meter bills it once
         ratelimit.keep_charge()  # a stored answer replayed spends the early charge
         _emit_mcp_event(
