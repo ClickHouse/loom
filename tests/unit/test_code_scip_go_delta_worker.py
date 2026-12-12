@@ -1666,6 +1666,85 @@ async def test_a_native_pass_after_an_upload_s_batch_indexes_every_module(
 
 
 @pytest.mark.asyncio
+async def test_a_pass_that_stops_after_clearing_an_upload_s_watermark_still_owes_its_deletions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A module failure that no retry key names clears the watermark before the full run,
+    and the commit of the upload's batch it clears is kept first. A pass that stops before
+    it retires that window's deletions (here the fetch fails, which also replaces the
+    module record) leaves them to the next pass, which runs in full from the cleared
+    watermark and retires them."""
+    from server.code.domain.index import tier_health
+
+    t0 = datetime(2026, 1, 1, tzinfo=UTC)
+    record = tier_health.failed(None, "go", "TierDegraded: a: scip-go failed:", t0)
+    state = {"git_head": _T, w.WATERMARK: _B, "tier_health:go": record.to_json()}
+    repo = _stateful_repo(state, details={w.WATERMARK: "batch-1"})
+    repo.paths_written_after.return_value = []
+    built: list[tuple[str, list[str]]] = []
+
+    async def fake_harness(co, base, head, out_dir, modules, cfg):
+        built.append((base, modules))
+        return Unmasked(b"done a\n")
+
+    async def changed(co, base, head, *, deleted_only: bool = False) -> list[str]:
+        assert (base, head, deleted_only) == (_B, _T, True)  # only the batch's window
+        return ["a/gone.go"]
+
+    applied = AsyncMock()
+    _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w, "git", AsyncMock(side_effect=[RuntimeError("fetch failed"), None, None]))
+    monkeypatch.setattr(w, "_run_harness", fake_harness)
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["a"]))
+    monkeypatch.setattr(w, "_changed_paths", changed)
+    monkeypatch.setattr("server.code.app.index.scip_delta.apply_delta", applied)
+    p1, p2 = _patched(repo, [_Cfg()])
+    with p1, p2:
+        first = await w.run_pass()
+    assert first.errors and state[w.WATERMARK] == "" and not built
+    assert repo.writes.index(w.DELETED_SINCE) < repo.writes.index(w.WATERMARK)
+    with p1, p2:
+        second = await w.run_pass()
+    assert not second.errors, second.errors
+    assert built == [("--full", [])]
+    assert [c.args[3].deleted_files for c in applied.await_args_list] == [["a/gone.go"]]
+    assert state[w.WATERMARK] == _T and state[w.DELETED_SINCE] == ""
+
+
+@pytest.mark.asyncio
+async def test_a_batch_after_a_cleared_watermark_retires_the_deletions_of_both_windows(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A batch can write the watermark again while a cleared one still owes the deletions
+    since an earlier batch (`DELETED_SINCE`): the full run past the new batch retires the
+    window from each commit, and then no pass owes them."""
+    older = "o" * 40
+    _host(monkeypatch, tmp_path)
+    state = {"git_head": _T, w.WATERMARK: _B, w.DELETED_SINCE: json.dumps([older])}
+    repo = _stateful_repo(state, details={w.WATERMARK: "batch-2"})
+    repo.paths_written_after.return_value = []
+    windows: list[tuple[str, str]] = []
+
+    async def changed(co, base, head, *, deleted_only: bool = False) -> list[str]:
+        assert deleted_only
+        windows.append((base, head))
+        return [f"a/gone-{base[0]}.go"]
+
+    applied = AsyncMock()
+    monkeypatch.setattr(w, "_unnamed_module_failure", AsyncMock(return_value=False))
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", AsyncMock(return_value=Unmasked(b"done a\n")))
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["a"]))
+    monkeypatch.setattr(w, "_changed_paths", changed)
+    monkeypatch.setattr("server.code.app.index.scip_delta.apply_delta", applied)
+    await w._run_repo(repo, _Cfg(git_branch=""), w.CodeScipGoDeltaResult())
+    assert sorted(windows) == [(_B, _T), (older, _T)]
+    deletions = sorted(c.args[3].deleted_files[0] for c in applied.await_args_list)
+    assert deletions == ["a/gone-b.go", "a/gone-o.go"]
+    assert state[w.DELETED_SINCE] == "" and state[w.WATERMARK] == _T
+
+
+@pytest.mark.asyncio
 async def test_a_batch_commit_the_checkout_lacks_leaves_its_deletions(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

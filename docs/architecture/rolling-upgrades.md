@@ -4231,11 +4231,15 @@ full stop covers it.
      watermark an uploaded batch wrote indexes every module once a Go row is newer than
      the batch, the branch moved or a module is owed a retry, where N-1 runs the window
      from the batch's commit: while N-1 runs the native passes, a file of a module the
-     batch did not build can read as current with older edges. N's harness builds a
-     module whose own `go.mod` or `go.sum` a window changed and applies every file of
-     it; N-1's skips the module when no Go file changed, so its files keep the edges of
-     the module's last build, as they do on N-1 alone. A rollback leaves the marks,
-     which read stale as above. `tests/integration/test_code_scip_tier_watermark.py`
+     batch did not build can read as current with older edges. When N clears such a
+     watermark for a module failure, it first keeps the batch's commit under
+     `scip_commit_go_deleted_since` (no migration), and the pass that retires the Go
+     files deleted since then empties it; N-1 neither writes nor reads the key, so a full
+     run N-1 makes from the cleared watermark leaves them until N's next pass that moves
+     the watermark. N's harness builds a module whose own `go.mod` or `go.sum` a window
+     changed and applies every file of it; N-1's skips the module when no Go file
+     changed, so its files keep the edges of the module's last build, as they do on
+     N-1 alone. A rollback leaves the marks, which read stale as above. `tests/integration/test_code_scip_tier_watermark.py`
      checks N's writes and ends; the mixed-version gate does not check this rule.
 
 ## What checks them

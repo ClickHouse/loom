@@ -1671,7 +1671,9 @@ writes after the batch reads stale by its row's age. No window from the batch's 
 lists that file, so the next native pass indexes every module, as a first run does, once a
 file was written after the batch, the branch moved past it or a module is owed a retry, and
 retires the Go files the branch deleted since the batch's commit; until then it leaves the
-batch's watermark as it is. In such a full run a module this host cannot build, such as one
+batch's watermark as it is. A failing `module` record that clears the batch's watermark
+keeps its commit first (`scip_commit_go_deleted_since`), so a pass that stops before the
+full run still leaves those deletions to the next one. In such a full run a module this host cannot build, such as one
 whose private dependency only the uploading producer can fetch, has every file with
 compiler rows marked stale until its next batch applies. Feed one entry's Go tier from one
 source to avoid both: when a producer uploads it, name the entry's tiers in `scip_producer`

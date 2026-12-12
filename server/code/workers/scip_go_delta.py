@@ -30,8 +30,10 @@ pass runs it again from that base until it builds, whether or not the branch mov
 a module noted `unavailable` runs again when a window changes it, or with a module
 that failed or was held beside it. A module failure that no retry key names clears the
 watermark, so every module runs until a run gets as far as naming the modules that
-failed. Each refused delta holds the run it came from (a retry's base, or the window's),
-and a pass runs the runs that are not held. A held module is still owed. Every pass
+failed; the commit of an upload's watermark it clears is kept first (`DELETED_SINCE`),
+so a later full run still retires the Go files the branch deleted since. Each refused
+delta holds the run it came from (a retry's base, or the window's), and a pass runs the
+runs that are not held. A held module is still owed. Every pass
 writes the record its own modules give, whatever record it finds (`_record_pass`): a
 module that failed to build in it (kind `module`), else a held run (`file_refused`,
 whose fix names the cap to raise), else a module it could not fetch (`unavailable`),
@@ -109,6 +111,9 @@ PRODUCER = "go"
 WATERMARK = "scip_commit_go"
 # module dir -> the base of the window it failed in ("" for a full run), as JSON
 RETRY = f"{WATERMARK}_retry"
+# the commits of the upload watermarks a module failure cleared, as a JSON list: the Go
+# files the branch deleted since each are still to retire (`_retire_deleted`)
+DELETED_SINCE = f"{WATERMARK}_deleted_since"
 _MODULE_FILES = ("go.mod", "go.sum")
 # A mark `_mark_unbuilt` writes holds this and the base of the run that did not build the
 # file's module; a delta that skips a document marks it with the delta's commit instead.
@@ -330,6 +335,30 @@ async def _uploaded(repo: CodeRepo, cfg: RepoConfig, scip_commit: str) -> tuple[
     return True, bool(await repo.paths_written_after(*key, limit=1))
 
 
+async def _deleted_since(repo: CodeRepo, cfg: RepoConfig) -> list[str]:
+    """The commits whose window's Go deletions a cleared watermark still owes
+    (`DELETED_SINCE`)."""
+    raw = await repo.get_state(cfg.org, cfg.namespace, DELETED_SINCE)
+    try:
+        owed = json.loads(raw) if raw else []
+    except ValueError:
+        return []
+    return sorted({str(c) for c in owed if c}) if isinstance(owed, list) else []
+
+
+async def _clear_for_module_failure(
+    repo: CodeRepo, cfg: RepoConfig, scip_commit: str, owed: list[str], deleted_since: list[str]
+) -> None:
+    """Clear the watermark for a module failure that no retry key names, so a run that
+    stops before it names a module runs in full again. An upload's commit among
+    `deleted_since` is kept first (`DELETED_SINCE`): the full run from the cleared
+    watermark still retires that window's deletions, also in a later pass."""
+    if deleted_since != owed:
+        await repo.set_state(cfg.org, cfg.namespace, DELETED_SINCE, json.dumps(deleted_since))
+    if scip_commit:
+        await repo.set_state(cfg.org, cfg.namespace, WATERMARK, "", detail="module failure")
+
+
 async def _retire_deleted(
     repo: CodeRepo, cfg: RepoConfig, checkout: Path, base: str, target: str
 ) -> None:
@@ -356,6 +385,17 @@ async def _retire_deleted(
         await apply_delta(repo, cfg.org, cfg.namespace, delta, tier=PRODUCER)
 
 
+async def _retire_owed(
+    repo: CodeRepo, cfg: RepoConfig, checkout: Path, bases: list[str], target: str, *, owed: bool
+) -> None:
+    """Retire the Go deletions of the window from each of `bases` to `target`, then drop
+    the commits a cleared watermark kept (`owed`): no later pass owes them."""
+    for base in bases:
+        await _retire_deleted(repo, cfg, checkout, base, target)
+    if owed:
+        await repo.set_state(cfg.org, cfg.namespace, DELETED_SINCE, "")
+
+
 async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResult) -> bool:
     """False when `run_tier` must keep the tier's record: the pass built nothing while a
     module failure or an `unavailable` note stands, it just noted one, or a held run's
@@ -369,15 +409,15 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
     scip_commit = await repo.get_state(cfg.org, cfg.namespace, WATERMARK) or ""
     retry = await _retry(repo, cfg)
     uploaded, written = await _uploaded(repo, cfg, scip_commit)
-    # a full run from an upload's watermark still retires the deletions of its window
-    deleted_from = scip_commit if uploaded else ""
+    # A full run from an upload's watermark still retires the deletions of its window, as
+    # does one from a watermark a module failure cleared while it owed them.
+    owed = await _deleted_since(repo, cfg)
+    deleted_since = sorted({*owed, scip_commit} if uploaded else owed)
     if not retry and await _unnamed_module_failure(repo, cfg):
         # A module failure kept from before failed modules were retried names no module:
-        # every module runs again, whether or not the branch has moved. The watermark is
-        # cleared first, so a run that stops before it names a module runs in full again.
-        if scip_commit:
-            await repo.set_state(cfg.org, cfg.namespace, WATERMARK, "", detail="module failure")
-        scip_commit = ""
+        # every module runs again, whether or not the branch has moved.
+        await _clear_for_module_failure(repo, cfg, scip_commit, owed, deleted_since)
+        scip_commit, owed = "", deleted_since
     elif target == scip_commit and not retry and not written:
         if not uploaded:  # an upload's batch vouches only for the modules it holds
             await restamp_current(repo, cfg, PRODUCER, WATERMARK, target, stamp)
@@ -416,7 +456,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
         timeout_s=fetch_s,
     )
     retry = await _known_retry(repo, cfg, checkout, retry)
-    await _retire_deleted(repo, cfg, checkout, deleted_from, target)
+    await _retire_owed(repo, cfg, checkout, deleted_since, target, owed=bool(owed))
 
     # base -> the modules to run from it; [] is every module. A module still to retry
     # runs from the base it failed at, which covers any later window that touched it.
