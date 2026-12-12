@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { workerStatusWords } from "./workerStatusWords";
+import { workerAccountStatusWords, workerStatusWords } from "./workerStatusWords";
 
 describe("workerStatusWords", () => {
   // Fails when a status loses its sentence, or when an unknown word is dropped or
@@ -19,5 +19,15 @@ describe("workerStatusWords", () => {
     expect(workerStatusWords("quarantined")).toBe("quarantined");
     // A word that names an object member is a word like any other.
     expect(workerStatusWords("toString")).toBe("toString");
+  });
+
+  // Fails when Loom's refusal of an accounts op is blamed on the source, when a call that
+  // changed nothing is said to be tried again, or when the other words lose their sentences.
+  it("an accounts op's refusal is worded as Loom's own, and any other word as a status", () => {
+    expect(workerAccountStatusWords("denied")).toBe("You cannot manage worker accounts in this collection.");
+    expect(workerAccountStatusWords("overloaded")).toBe("Loom was busy and changed nothing: try again.");
+    expect(workerAccountStatusWords("unavailable")).toBe("The source worker is unavailable");
+    expect(workerAccountStatusWords("quarantined")).toBe("quarantined");
+    expect(workerAccountStatusWords("toString")).toBe("toString");
   });
 });
