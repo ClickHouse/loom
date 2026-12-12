@@ -805,6 +805,48 @@ def test_a_config_change_of_one_project_converts_its_whole_index(
     assert convert_args[convert_args.index("--base") + 1] == base
 
 
+@pytest.mark.parametrize(
+    ("spec", "path"),
+    [
+        ("./config/base.json", "config/base.json"),
+        ("@repo/tsconfig/base.json", "packages/tsconfig/base.json"),
+    ],
+)
+def test_an_alias_change_in_a_config_the_root_tsconfig_extends_converts_the_whole_index(
+    tmp_path: Path, spec: str, path: str
+) -> None:
+    """The alias lives in a config tsconfig.json extends, under a name no other rule
+    counts as a config, found by a relative path or through a linked workspace package
+    under node_modules. Moving the alias changes only that file."""
+    repo = _root_repo(tmp_path)
+    for rel, text in {
+        "src/lib/one.ts": "export function f() {}\n",
+        "src/lib/two.ts": "export function f() {}\n",
+        "src/a.ts": 'import { f } from "@lib";\nf();\n',
+        ".gitignore": "node_modules/\n",
+        "tsconfig.json": json.dumps({"extends": spec, "include": ["src"]}),
+    }.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text)
+    if spec.startswith("@"):
+        (repo / "node_modules/@repo").mkdir(parents=True)
+        (repo / "node_modules/@repo/tsconfig").symlink_to(repo / Path(path).parent)
+    root = "/".join([".."] * path.count("/"))
+    alias = {"compilerOptions": {"baseUrl": root, "paths": {"@lib": ["src/lib/one.ts"]}}}
+    (repo / path).parent.mkdir(parents=True, exist_ok=True)
+    (repo / path).write_text(json.dumps(alias))
+    base = _commit(repo, "alias to one")
+    alias["compilerOptions"]["paths"] = {"@lib": ["src/lib/two.ts"]}
+    (repo / path).write_text(json.dumps(alias))
+    head = _commit(repo, "alias to two")
+    log = _run(tmp_path, repo, base, head)
+    assert len(_runs(log)) == 1 and _project_args(_runs(log)[0]) == []
+    assert (tmp_path / "delta.json").is_file()
+    convert_args = _convert_args(log)
+    assert "--changed-files" not in convert_args
+    assert convert_args[convert_args.index("--base") + 1] == base
+
+
 def test_a_non_config_change_of_one_project_writes_no_delta(tmp_path: Path) -> None:
     repo = _root_repo(tmp_path)
     base = _git(repo, "rev-parse", "HEAD")

@@ -512,6 +512,35 @@ def is_project_config_change(relpath: str) -> bool:
     return name.startswith("tsconfig") and name.endswith(".json")
 
 
+def extended_configs(checkout: Path) -> set[str]:
+    """The checkout-relative paths of the configs the root tsconfig.json extends, at any
+    depth: a `paths` alias in one moves an import as one in tsconfig.json does, whatever
+    the file is named. A config outside the checkout, or one that cannot be found or
+    read, adds nothing."""
+    root = checkout.resolve()
+    found: set[str] = set()
+    seen: set[Path] = set()
+    todo = [checkout / "tsconfig.json"]
+    while todo:
+        config = todo.pop()
+        if config in seen:
+            continue
+        seen.add(config)
+        try:
+            data = load_tsconfig(config)
+        except (OSError, ValueError):
+            continue
+        extends = data.get("extends") or []
+        for spec in [extends] if isinstance(extends, str) else extends:
+            base = _extended_config(config, spec) if isinstance(spec, str) else None
+            if base is None:
+                continue
+            if base.resolve().is_relative_to(root):
+                found.add(base.resolve().relative_to(root).as_posix())
+            todo.append(base)
+    return found
+
+
 def is_index_trigger(relpath: str) -> bool:
     """A path that should select its owning member for (re)indexing."""
     return is_typescript_path(relpath) or is_project_config_change(relpath)
@@ -597,8 +626,10 @@ def main(argv: list[str] | None = None) -> int:
 
     config = sub.add_parser(
         "has-config",
-        help="exit 0 if the window contains a package manifest, lockfile, or tsconfig",
+        help="exit 0 if the window contains a package manifest, lockfile, or tsconfig, "
+        "or a config the checkout's root tsconfig.json extends",
     )
+    config.add_argument("--checkout", type=Path)
     config.add_argument("--changed-file-list", type=Path)
     config.add_argument("--deleted-file-list", type=Path)
 
@@ -616,7 +647,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if any(is_shared_change(path) for path in changed) else 1
     elif args.cmd == "has-config":
         changed = _read_lines(args.changed_file_list) + _read_lines(args.deleted_file_list)
-        return 0 if any(is_project_config_change(path) for path in changed) else 1
+        extended = extended_configs(args.checkout) if args.checkout else set()
+        return (
+            0
+            if any(is_project_config_change(p) or posix_path(p) in extended for p in changed)
+            else 1
+        )
     else:
         changed = _read_lines(args.changed_file_list) + _read_lines(args.deleted_file_list)
         projects = select_projects_for_delta(list(args.projects), changed)

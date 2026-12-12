@@ -406,9 +406,9 @@ if [[ "$BASE" != "--full" ]]; then
   [[ -s "$WORK/project-window/deleted.txt" ]] && filter_args+=(--deleted-file-list "$WORK/project-window/deleted.txt")
   if [[ ${#PROJECTS[@]} -eq 0 ]]; then
     # One project: a tsconfig `paths` alias, a manifest's `exports` or a lockfile can
-    # retarget an import of an unchanged file, so a window that changes one converts
-    # the whole index.
-    if "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" has-config "${filter_args[@]}"; then
+    # retarget an import of an unchanged file, so a window that changes one, or a config
+    # the root tsconfig.json extends, converts the whole index.
+    if "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" has-config --checkout "$CHECKOUT" "${filter_args[@]}"; then
       CONFIG_ONLY_REBUILD=1
     fi
   else
