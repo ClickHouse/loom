@@ -4196,13 +4196,19 @@ full stop covers it.
      on, and a writer sets it again after the rollout. Its ClickHouse copy keeps them
      only when an N-1 process publishes it (rule 2), so N's worklist, which reads
      ClickHouse, can list such a row as due until it is written again; a repeat
-     `memory.verify` by the same actor writes nothing there. N-1 stores and reuses a
-     `memory.ask` precedent over a row that carries a recheck time, which N does neither;
-     with precedents on, N's fast path, which reads no window, can serve such a precedent
-     without `recheck_due` for up to `LOOM_MEMORY_ASK_PRECEDENTS_FAST_MAX_AGE_HOURS` after
-     N-1 last reused it. N-1's reads carry no `recheck_due` and its guidance never reads
+     `memory.verify` by the same actor writes nothing there. An N-1 delivery worker
+     cannot publish a head N stored with either column: its insert check refuses the two
+     columns it does not know, so such a delivery fails each attempt and parks. Once N
+     serves alone, retry the parked deliveries
+     ([Postgres operations](../operations/postgres.md#what-the-boot-checks)). N-1 stores
+     and reuses a `memory.ask` precedent over a row that carries a recheck time, which N
+     does neither; with precedents on, N's fast path, which reads no window, can serve
+     such a precedent without `recheck_due_keys` for up to
+     `LOOM_MEMORY_ASK_PRECEDENTS_FAST_MAX_AGE_HOURS` after N-1 last reused it. N-1's reads carry no `recheck_due` and its guidance never reads
      the time; its worklist has no `recheck_due` kind and answers the name in
-     `unknown_kinds`. The use guidance reason `recheck_date_passed` and
+     `unknown_kinds`. A `memory.get` or `memory.bulk_get` whose `fields` names
+     `recheck_at`, `recheck_after_seconds` or `recheck_due` answers 422 on N-1, which
+     knows no such field. The use guidance reason `recheck_date_passed` and
      `freshness.recheck` are derived per read; a client built from a closed enum of
      reasons reads them once regenerated, and an older Rust client fails to parse a hit
      that carries the reason. A snapshot N-1 takes carries no recheck time, and neither

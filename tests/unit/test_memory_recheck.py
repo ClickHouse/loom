@@ -125,6 +125,13 @@ def _columns(at: datetime | None, every: int = 0) -> dict[str, Any]:
             True,
             _columns(_NOW + timedelta(days=7), _WEEK),
         ),
+        # and keeps a first date the writer set beyond one cadence: never brought forward
+        (
+            _row(recheck_at=_NOW + timedelta(days=90), recheck_after_seconds=_WEEK),
+            None,
+            True,
+            _columns(_NOW + timedelta(days=90), _WEEK),
+        ),
         # a confirmation drops a one-off date that has passed, at the second it is due too
         (_row(recheck_at=_NOW - timedelta(days=1)), None, True, _columns(None)),
         (_row(recheck_at=_NOW), None, True, _columns(None)),
@@ -898,3 +905,24 @@ def test_a_fact_row_whose_recheck_state_no_read_settled_keeps_an_answer_out_of_t
     shared = _hit(version=3)
     shared._row_identity = (SHARED_AGENT, "-", "-")
     assert not precedents._has_recheck_time(shared)
+
+
+def test_a_copy_into_another_namespace_carries_the_sources_recheck_time() -> None:
+    from server.memory.app.copy_ops import copied_memory_row
+
+    held = _columns(_NOW + timedelta(days=2), _WEEK)
+    row = copied_memory_row(
+        _row(**held),
+        org="o",
+        namespace="other",
+        agent="claude-code",
+        memory_key="deploy_window",
+        memory_id="22222222-2222-2222-2222-222222222222",
+        version=200,
+        value=json.dumps("v"),
+        from_memory_id=None,
+        from_namespace="ns",
+        actor="human:ana",
+        now=_NOW,
+    )
+    assert {k: row[k] for k in held} == held

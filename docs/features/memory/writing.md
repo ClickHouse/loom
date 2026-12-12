@@ -548,7 +548,9 @@ no longer current is never due: superseded, rejected, a duplicate or a proposal,
 or past its expiry or its `valid_to`. Whether a row is due is a question about now: an
 answer for another time (`known_as_of`, `as_of`) says nothing of it, so `memory.get` and
 `memory.get_by_id` answer `recheck_due: false` there and a search hit carries none.
-Accepting a proposal attests its text, so it confirms the row as `memory.verify` does. A
+Accepting a proposal attests its text, so it confirms the row as `memory.verify` does.
+`memory.copy_to`, `memory.cross_promote` and a copy rule carry the source's recheck time to
+the copy, and a confirmation of a cadence never brings the date the writer set forward. A
 `memory.set` whose value the store already holds under another key writes nothing there
 (`merged_into_key`, `noop`), so it sets no recheck time either: set it on the key that
 holds the value.

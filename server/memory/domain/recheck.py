@@ -11,8 +11,8 @@ What a version writes (`next_columns`):
   `recheck_at` when both are sent; `recheck_at` alone is one date with no cadence;
   `clear_recheck` drops both;
 - a confirmation that names none (a restatement or a new value, an attestation) moves a
-  cadence forward to now + cadence, drops a one-off date that has passed and keeps one
-  still ahead;
+  cadence forward to now + cadence, or keeps its date when that is later (a first date
+  the writer set), drops a one-off date that has passed and keeps one still ahead;
 - every other version (a touch, a lock, a status change) carries both columns.
 """
 
@@ -92,9 +92,8 @@ def names_recheck(request: Any) -> bool:
 
 
 def changes(row: Any, request: Any, now: datetime, *, confirmed: bool) -> bool:
-    """Whether a write's own recheck fields give `row` other columns than the same write
-    without them (`confirmed`: as `next_columns` takes it) would: a request that names none,
-    or names what the write writes anyway, changes nothing."""
+    """Whether the request's recheck fields change what the write stores: `next_columns`
+    with them differs from `next_columns` without them."""
     return names_recheck(request) and next_columns(
         row, request, confirmed=confirmed, now=now
     ) != next_columns(row, confirmed=confirmed, now=now)
@@ -121,7 +120,12 @@ def next_columns(
     if not confirmed:
         return _columns(held_at, every)
     if every > 0:
-        return _columns(now + timedelta(seconds=every), every)
+        due = now + timedelta(seconds=every)
+        # A first date the writer set beyond one cadence stays: confirming early never
+        # brings the check forward.
+        if isinstance(held_at, datetime) and to_naive_utc(held_at) > due:
+            due = to_naive_utc(held_at)
+        return _columns(due, every)
     if state(held_at, now) == "due":
         return _columns(None, 0)
     return _columns(held_at, 0)
