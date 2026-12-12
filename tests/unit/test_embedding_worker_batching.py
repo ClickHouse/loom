@@ -2,12 +2,15 @@
 
 This worker's value is its per-row failure accounting — attempts bumped, poison
 detected, a retry stub re-inserted carrying that row's own error. `embed_many`
-raises for the whole batch: a naive swap would fail 100 rows for one bad input
-and lose every individual error. These tests pin the
-behaviour that makes batching safe.
+raises for the whole batch: a naive swap would fail every row for one bad input
+and lose every individual error. A failed batch is halved down to small parts whose
+texts are embedded one at a time. These tests pin the behaviour that makes batching
+safe.
 """
 
 from __future__ import annotations
+
+from typing import Any
 
 import pytest
 
@@ -79,6 +82,31 @@ async def test_length_mismatch_is_refused_not_zipped() -> None:
     assert e.calls == [["a", "b", "c"], ["a"], ["b"], ["c"]]
     assert len(out) == 3
     assert all(v is not None for v, _ in out)
+
+
+@pytest.mark.asyncio
+async def test_one_bad_input_among_thousands_is_found_in_a_few_calls() -> None:
+    """A pass of thousands of texts cannot send one call per text when one of them
+    fails: that is minutes of calls and the pass would hit its deadline every time,
+    so the bad row would never be counted. Halving down to parts of 100 finds it in
+    under 100 calls."""
+    texts = [f"t{i}" for i in range(4096)]
+    e = _Embedder(fail_texts=("t1234",))
+    out = await _embed_batch(e, texts)
+    assert len(e.calls) < 100
+    assert out[1234][0] is None and "boom on" in out[1234][1]
+    assert all(v is not None and err == "" for i, (v, err) in enumerate(out) if i != 1234)
+
+
+@pytest.mark.asyncio
+async def test_a_batch_where_every_text_fails_costs_about_one_call_per_text() -> None:
+    """Every text failing (a key the provider answers 403 for each) takes about one
+    call per text, as embedding each alone does; halving all the way down would take
+    twice that."""
+    e = _Embedder(fail_texts=tuple(f"t{i}" for i in range(4000)))
+    out = await _embed_batch(e, [f"t{i}" for i in range(4000)])
+    assert len(e.calls) <= 4000 * 1.05
+    assert all(v is None and "boom on" in err for v, err in out)
 
 
 @pytest.mark.asyncio
@@ -157,3 +185,51 @@ def test_embedder_is_available_before_reconciliation() -> None:
     assert run_pass.index("embedder = get_embedder()") < run_pass.index(
         "await _reconcile(cfg, embedder"
     ), "the embedder must be acquired before the reconciliation block uses it"
+
+
+@pytest.mark.asyncio
+async def test_each_pass_reads_the_batch_size_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The supervisor's pass takes `embedding_worker_batch_size` stubs, read at each pass,
+    so an override reaches the next pass; a config built with filters alone takes it too,
+    and an explicit `batch_size` still wins."""
+    from server.core import org_registry
+    from server.llm import customer
+    from server.memory import store as memory_repo
+    from server.memory.workers import embedding as w
+    from server.settings import settings
+
+    seen: list[tuple[str, int]] = []
+
+    async def reconcile(cfg: Any, *_: Any) -> None:
+        seen.append(("orphans", cfg.batch_size))
+
+    async def find_stubs(**kw: Any) -> list[dict[str, Any]]:
+        seen.append(("stubs", kw["batch_size"]))
+        return []
+
+    async def nothing_refused() -> list[str]:
+        return []
+
+    async def none_off() -> set[str]:
+        return set()
+
+    monkeypatch.setattr(w, "get_embedder", lambda: _Embedder())
+    monkeypatch.setattr(w, "_reconcile", reconcile)
+    monkeypatch.setattr(org_registry, "work_refused", nothing_refused)
+    monkeypatch.setattr(customer, "switched_off_orgs", none_off)
+    monkeypatch.setattr(memory_repo, "find_embedding_stubs", find_stubs)
+
+    monkeypatch.setattr(settings, "embedding_worker_batch_size", 7)
+    await w.run_pass()
+    monkeypatch.setattr(settings, "embedding_worker_batch_size", 4000)
+    await w.run_pass()
+    assert w.EmbeddingWorkerConfig(namespace_filter="n").batch_size == 4000
+    await w.run_pass(w.EmbeddingWorkerConfig(batch_size=10))
+    assert seen == [
+        ("orphans", 7),
+        ("stubs", 7),
+        ("orphans", 4000),
+        ("stubs", 4000),
+        ("orphans", 10),
+        ("stubs", 10),
+    ]

@@ -69,13 +69,15 @@ def count_tokens(text: str) -> int:
     return len(enc.encode(text)) if enc is not None else len(text) // 4 + 1
 
 
-def check_size(text: str, limit: int, model: str) -> None:
+def check_size(text: str, limit: int, model: str) -> int:
+    """The token count of `text` (`count_tokens`); EmbedderInputTooLarge past `limit`."""
     n = count_tokens(text)
     if n > limit:
         raise EmbedderInputTooLarge(
             f"input is {n} tokens; {model} max is {limit}. "
             "Chunk the text or use a model with a larger context window."
         )
+    return n
 
 
 def split_cached(

@@ -39,6 +39,7 @@ from server.memory.domain.memory_types import is_searchable_type
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.store import refusals
 from server.memory.workers import repair_walk
+from server.settings import settings
 from server.workers import pass_context
 from server.workers.holds import Held, hold_seconds
 from server.workers.status import record_pass
@@ -46,9 +47,14 @@ from server.workers.status import record_pass
 log = logging.getLogger(__name__)
 
 
+def _batch_size() -> int:
+    return settings.embedding_worker_batch_size
+
+
 @dataclass(frozen=True)
 class EmbeddingWorkerConfig:
-    batch_size: int = 100
+    # Read each time a config is built, so the next pass takes an override.
+    batch_size: int = field(default_factory=_batch_size)
     org_filter: str | None = None
     namespace_filter: str | None = None
     # Failed embeds past this count are poisoned and skipped on future passes.
@@ -289,8 +295,6 @@ async def _embed_rows(
             _hold([rows[i] for i in positions], writers, hold_seconds(e))
             embedded = [(None, HELD)] * len(positions)
         except CredentialsRefused as e:
-            from server.settings import settings
-
             # The key, not a row: an attempt spent per row would poison every one of
             # them before an operator fixes it.
             log.warning(
@@ -318,22 +322,31 @@ def _hold(rows: list[dict[str, Any]], writers: dict[tuple[str, ...], str], secon
         row["embed_retry_at"] = until
 
 
+# A failed batch is halved until a part holds at most this many texts; each text of a failed
+# part is then embedded alone. Halving finds one bad text in a few calls, but takes about 2n
+# calls when every text fails (a 403 for each); embedding the small parts one text at a time
+# keeps that case near n.
+_ALONE_UP_TO = 100
+
+
 async def _embed_batch(embedder: Any, texts: list[str]) -> list[tuple[list[float] | None, str]]:
     """`(vector, error)` per input, batching the happy path.
 
-    One HTTP request per batch instead of one per row: `embed_many` sends up to
-    100 inputs per request, where single-text calls cost ~242ms each.
+    One `embed_many` call per batch instead of one per row: the embedder sends as
+    few requests as the provider takes, where single-text calls cost ~242ms each.
 
     This worker's value is its per-row failure accounting — attempts bumped,
     poison detected, a retry stub re-inserted with that row's own error.
-    `embed_many` raises for the whole batch, so batching alone would fail 100
-    rows for one bad input and lose every individual error.
+    `embed_many` raises for the whole batch, so batching alone would fail every
+    row for one bad input and lose every individual error.
 
     Hence: batch first, and on a batch failure other than a hold or a refused key
-    (`CredentialsRefused`, which holds the group) fall back to per-text embeds so
-    one poison row cannot fail its 99 neighbours and each row still gets its own
-    error string. Every vector here is stored, so both paths call `embed_many`
-    (the raw text); `embed` is the query path and normalises whitespace.
+    (`CredentialsRefused`, which holds the group) embed its halves the same way, down
+    to parts of `_ALONE_UP_TO` texts embedded one at a time, so one poison row cannot
+    fail its neighbours and still gets its own error string. A call per text of a
+    pass of thousands would outlast the pass's deadline, and the bad row would never
+    be counted. Every vector here is stored, so every call is `embed_many` (the raw
+    text); `embed` is the query path and normalises whitespace.
 
     A length mismatch from `embed_many` is treated as a hard failure rather than
     zipped: pairing vectors to the wrong rows would attach one memory's embedding
@@ -348,21 +361,25 @@ async def _embed_batch(embedder: Any, texts: list[str]) -> list[tuple[list[float
                 return [(v, "") for v in vecs]
             log.warning(
                 "embedding worker: embed_many returned %d vectors for %d inputs; "
-                "refusing to pair them and falling back to per-row embeds",
+                "refusing to pair them and splitting the batch",
                 len(vecs),
                 len(texts),
             )
         except customer.HOLDS:
             raise  # the org is switched off, or may be: no row's attempt is spent
-        except Exception as e:  # noqa: BLE001 — batch failure falls back to per-row
+        except Exception as e:  # noqa: BLE001 — a failed batch is split down to its rows
             if refused := refused_key(e):
                 raise CredentialsRefused(refused) from None
             log.info(
-                "embedding worker: batch of %d failed (%s: %s); isolating per row",
+                "embedding worker: batch of %d failed (%s: %s); splitting it",
                 len(texts),
                 type(e).__name__,
                 e,
             )
+        if len(texts) > _ALONE_UP_TO:
+            half = len(texts) // 2
+            first = await _embed_batch(embedder, texts[:half])
+            return first + await _embed_batch(embedder, texts[half:])
 
     out: list[tuple[list[float] | None, str]] = []
     for t in texts:
@@ -500,8 +517,6 @@ async def _queue_orphans(
     0 = none) and of the walk's slice that holds no live embedding row of its text,
     leaving the `refused` orgs' heads; returns the stubs written. The walk passes the
     `refused` orgs, and moves past the slice once its stubs are queued."""
-    from server.settings import settings
-
     orphans: list[dict[str, Any]] = []
     recent = int(settings.embedding_worker_orphan_recent_seconds)
     if recent > 0:

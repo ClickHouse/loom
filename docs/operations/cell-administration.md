@@ -254,3 +254,23 @@ ClickHouse. A refused write answers 409 `OVERRIDE_NOT_STORED` and no process cha
 During a rolling upgrade a server of the previous release answers 404 and keeps the share
 for the org, so set the cap once every server runs the new release. Moving an org to
 another cell or importing it does not carry its cap: set it again there.
+
+## Size a hosted cell's re-embedding
+
+The embedding worker fills every search document stored without its vectors (a stub). At the
+defaults a pass embeds 100 stubs, sending its requests one after another, and the next pass
+starts 5 s later: at most about 20 stubs a second, days for a backlog of millions. A hosted
+cell embeds in larger passes. Set the live settings on every cell with
+`loom cell each ... -- settings set`, and the interval in each cell's deployment
+configuration.
+
+| Setting                                  | Hosted value | Why                                                                                                                                                            |
+| ---------------------------------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_EMBEDDING_WORKER_BATCH_SIZE`       | `4000`       | Live. Stubs one pass embeds: up to 8,000 texts with their key texts. The pass holds their vectors in memory, about 100 KB a text at 3,072 dimensions (0.8 GB). |
+| `LOOM_EMBEDDING_REQUEST_CONCURRENCY`     | `4`          | Live. A pass's texts go out as four requests at once, each of up to 2,000 texts and 150,000 tokens.                                                            |
+| `LOOM_EMBEDDING_WORKER_INTERVAL_SECONDS` | `0`          | A pass that embedded stubs starts the next at once; one that found nothing still waits `LOOM_EMBEDDING_WORKER_IDLE_INTERVAL_SECONDS` (30 s).                   |
+
+The concurrency applies to every OpenAI embedding call on the cell, and changes only a call
+larger than one request. Size the provider key's rate limit for four such requests at once:
+past it, a request refused with 429 is retried `LOOM_EMBEDDING_RETRY_ATTEMPTS` times and can
+then spend one of each of its stubs' five embedding attempts.

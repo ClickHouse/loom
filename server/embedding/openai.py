@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, ClassVar
 
 from server.clients._http import get_model_client as _http_client
@@ -27,7 +28,11 @@ __all__ = ["EmbedderInputTooLarge", "OpenAIEmbedder"]
 
 # OpenAI's documented input cap for text-embedding-3-*. Tokens, not chars.
 _MAX_INPUT_TOKENS = 8191
-_OPENAI_BATCH_LIMIT = 100
+# Inputs a request; OpenAI takes up to 2,048.
+_OPENAI_BATCH_LIMIT = 2000  # not a setting: bounded by the provider limit
+# Half the 300,000 tokens OpenAI takes in one request: headroom over the approximate count
+# without tiktoken, and over the HTTP client's read timeout.
+_MAX_REQUEST_TOKENS = 150_000  # not a setting: derived from the provider limit
 _HEALTH = "openai:embeddings"
 
 
@@ -43,6 +48,25 @@ def _report_billed(model: str, data: dict[str, Any]) -> int:
         return tokens
     except Exception:  # noqa: BLE001 — cost reporting must not fail the embed
         return 0
+
+
+def _requests(misses: list[tuple[int, str]]) -> list[list[tuple[int, str]]]:
+    """`misses` cut into requests of at most `_OPENAI_BATCH_LIMIT` inputs and
+    `_MAX_REQUEST_TOKENS` tokens. Every input is size-checked first, so an oversized
+    one fails the call before any request can leave partial embeddings behind it."""
+    requests: list[list[tuple[int, str]]] = []
+    request: list[tuple[int, str]] = []
+    tokens = 0
+    for miss in misses:
+        n = check_size(miss[1], _MAX_INPUT_TOKENS, "OpenAI text-embedding-3")
+        if request and (len(request) == _OPENAI_BATCH_LIMIT or tokens + n > _MAX_REQUEST_TOKENS):
+            requests.append(request)
+            request, tokens = [], 0
+        request.append(miss)
+        tokens += n
+    if request:
+        requests.append(request)
+    return requests
 
 
 class OpenAIEmbedder:
@@ -156,24 +180,41 @@ class OpenAIEmbedder:
             return results
 
     async def _embed_many_raw(self, texts: list[str]) -> tuple[list[list[float]], int, list[str]]:
-        """`(vectors in input order, billed_tokens, cache_hit_texts)`; misses go
-        to the API `_OPENAI_BATCH_LIMIT` at a time."""
+        """`(vectors in input order, billed_tokens, cache_hit_texts)`; misses go to
+        the API in `_requests`, `embedding_request_concurrency` at a time. A failed
+        request fails the call once the requests sent beside it have answered."""
+        from server.settings import settings
+
         who = await customer.require()  # before the cache: a hit must not hide a missed path
         results, misses, hits = split_cached(self.model_name, texts)
+        requests = _requests(misses)
+        at_once = settings.embedding_request_concurrency
         billed = 0
-        for start in range(0, len(misses), _OPENAI_BATCH_LIMIT):
-            batch = misses[start : start + _OPENAI_BATCH_LIMIT]
-            # Reject the whole batch before any request, so one oversized
-            # input cannot leave partial embeddings behind a 400.
-            for _, text in batch:
-                check_size(text, _MAX_INPUT_TOKENS, "OpenAI text-embedding-3")
-            with recording(_HEALTH):
-                async for attempt in retrying():
-                    with attempt:
-                        data = await self._post(self._payload([t for _, t in batch]), who)
-                billed += _report_billed(self.model_name, data)
-                self._store_batch(results, batch, list(data["data"]))
+        for start in range(0, len(requests), at_once):
+            wave = requests[start : start + at_once]
+            answers = await asyncio.gather(
+                *(self._send(results, batch, who) for batch in wave), return_exceptions=True
+            )
+            for answer in answers:
+                if isinstance(answer, BaseException):
+                    raise answer
+                billed += answer
         return filled(results), billed, hits
+
+    async def _send(
+        self,
+        results: list[list[float] | None],
+        batch: list[tuple[int, str]],
+        who: customer.Customer,
+    ) -> int:
+        """One request: its vectors go into their `results` slots; returns its billed tokens."""
+        with recording(_HEALTH):
+            async for attempt in retrying():
+                with attempt:
+                    data = await self._post(self._payload([t for _, t in batch]), who)
+            billed = _report_billed(self.model_name, data)
+            self._store_batch(results, batch, list(data["data"]))
+        return billed
 
     def _store_batch(
         self,
