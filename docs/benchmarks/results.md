@@ -1345,11 +1345,11 @@ carry somewhat more per row, from parts with few rows. The "Per key" column is t
 
 **Cost per million memories**, at list prices (AWS us-east-1: [ClickHouse
 Cloud](https://clickhouse.com/pricing)'s Scale tier and its Managed Postgres, and AWS
-on-demand rates for Loom's own nodes and volumes). `bench/cost_per_million.py` prints both
-tables below from this artifact and the prices file
-[`bench/results/cost_prices.json`](../../bench/results/cost_prices.json), and
-`tests/unit/test_cost_per_million.py` fails when a table here is not what it prints for the
-committed files:
+on-demand rates for Loom's own nodes and volumes). `bench/cost_per_million.py` prints the
+two tables below, and the sentences that state their inputs, from this artifact and the
+prices file [`bench/results/cost_prices.json`](../../bench/results/cost_prices.json), and
+`tests/unit/test_cost_per_million.py` fails when a table or sentence here is not what it
+prints for the committed files:
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/cost_per_million.py
@@ -1394,7 +1394,7 @@ cells at 100% fill, the high end at 80%.
   general-purpose worker nodes and the lighter compaction; the high end the dearer of each.
 - **Scan headroom**: the scan threads may run above the cell's peak up to a higher busy
   share than the peak's own, so the room the peak's provisioning leaves under that share
-  counts against them.
+  counts against them, down to no headroom at all.
 - **Measured here**: gets and a set's reads take the Postgres run's CPU above; storage
   takes the bytes a key of the table above.
 - **Stated in the prices file**: the cell and every input no run here measures. The runs'

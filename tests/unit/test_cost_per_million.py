@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from bench.cost_per_million import MODELS, PRICES, SCALE, Line, _usd, bill, render
+from bench.cost_per_million import MODELS, PRICES, SCALE, Line, _usd, bill, render, unit_basis
 from server.observability import cost_accumulator
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -112,6 +112,14 @@ def test_a_dearer_search_needs_less_headroom_above_its_larger_peak() -> None:
     assert after[headroom].low < before[headroom].low
 
 
+def test_a_peak_that_covers_the_scan_threads_needs_no_headroom_and_earns_no_credit() -> None:
+    scale, costs, models = _committed()
+    dearer = copy.deepcopy(costs)
+    dearer["cell"]["search_cpu_ms"] = [ms * 6 for ms in costs["cell"]["search_cpu_ms"]]
+    headroom = _by_name(bill(scale, dearer, models))["ClickHouse, headroom for scan slots"]
+    assert (headroom.low, headroom.high) == (0, 0)
+
+
 def test_a_lower_fill_raises_only_the_lines_a_cell_pays_whatever_its_traffic() -> None:
     scale, costs, models = _committed()
     emptier = copy.deepcopy(costs)
@@ -136,6 +144,13 @@ def test_a_lower_fill_raises_only_the_lines_a_cell_pays_whatever_its_traffic() -
 )
 def test_a_unit_cost_prints_two_significant_figures(dollars: float, printed: str) -> None:
     assert _usd(dollars) == printed
+
+
+def test_the_peak_over_the_busy_share_prints_two_significant_figures() -> None:
+    _, costs, _ = _committed()
+    busier = copy.deepcopy(costs)
+    busier["cell"]["clickhouse_busy_share"] = 0.55
+    assert "at 55% busy, 5.5 times the busy price." in unit_basis(busier)
 
 
 def test_an_op_with_no_clickhouse_cpu_prints_a_zero_cost() -> None:

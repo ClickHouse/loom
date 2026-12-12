@@ -47,6 +47,8 @@ UNIT_OPS = (
     ("memory.bulk_set", "`memory.bulk_set`, 20 entries", (CLICKHOUSE_RUN,)),
 )
 GIB = 2**30
+# A ClickHouse Cloud compute unit's vCPU, what its unit-hour price buys.
+VCPU_A_UNIT = 2
 
 Json = dict[str, Any]
 
@@ -85,9 +87,14 @@ def _ms(value: float) -> str:
     return f"{round(value):,}"
 
 
-def _usd(value: float) -> str:
+def _two_figures(value: float) -> float:
     """Two significant figures, as the measured CPU carries no more."""
-    rounded = float(f"{value:.2g}")
+    return float(f"{value:.2g}")
+
+
+def _usd(value: float) -> str:
+    """Dollars at two significant figures."""
+    rounded = _two_figures(value)
     if rounded == 0:
         return "$0"
     places = max(1 - math.floor(math.log10(rounded)), 0)
@@ -106,9 +113,9 @@ def unit_basis(costs: Json) -> str:
     unit_hour = costs["prices"]["clickhouse_unit_hour_usd"]
     peak, share = cell["peak_over_average"], cell["clickhouse_busy_share"]
     return (
-        f"A ClickHouse unit-hour of 2 vCPU costs ${_number(unit_hour)}. Fixed for peak"
-        f" provisions the CPU for a peak of {_number(peak)} times the average rate at"
-        f" {share:.0%} busy, {_number(peak / share)} times the busy price."
+        f"A ClickHouse unit-hour of {VCPU_A_UNIT} vCPU costs ${_number(unit_hour)}. Fixed for"
+        f" peak provisions the CPU for a peak of {_number(peak)} times the average rate at"
+        f" {share:.0%} busy, {_number(_two_figures(peak / share))} times the busy price."
     )
 
 
@@ -116,7 +123,7 @@ def unit_costs(scale: Json, costs: Json) -> list[tuple[str, str, str, str]]:
     """Each op's ClickHouse CPU a call and its price a million calls, at busy CPU and
     provisioned for the peak."""
     cell = costs["cell"]
-    vcpu_second = costs["prices"]["clickhouse_unit_hour_usd"] / 2 / 3600
+    vcpu_second = costs["prices"]["clickhouse_unit_hour_usd"] / VCPU_A_UNIT / 3600
     peak = cell["peak_over_average"] / cell["clickhouse_busy_share"]
     rows = []
     for op, label, runs in UNIT_OPS:
@@ -200,12 +207,12 @@ def _clickhouse_compute(scale: Json, cell: Json, ends: Sequence[_End]) -> list[L
     def headroom_vcpu(e: _End) -> float:
         # The scan threads may run above the cell's peak up to a higher busy share than the
         # peak's own, so the room the peak's provisioning leaves under that share counts
-        # against them.
+        # against them. Room that covers them all leaves nothing to buy, not a credit.
         ms_a_memory: float = (
             searches * search_ms(e) + gets * get_ms + sets * (set_ms + publication_ms + re_emit_ms)
         )
         peak_busy = ms_a_memory / 1000 * e.filled * 1e6 / (e.hours * 3600) * peak
-        return (peak_busy + threads) / scan_share - peak_busy / e.share
+        return max((peak_busy + threads) / scan_share - peak_busy / e.share, 0.0)
 
     return [
         _line(
@@ -364,7 +371,7 @@ def bill(scale: Json, costs: Json, models: Json) -> list[Line]:
             hours=cell["hours_a_month"],
             full=full,
             filled=full * _at(cell["fill"], end),
-            vcpu_hour=prices["clickhouse_unit_hour_usd"] / 2,
+            vcpu_hour=prices["clickhouse_unit_hour_usd"] / VCPU_A_UNIT,
             share=cell["clickhouse_busy_share"],
         )
         for end in (0, 1)
