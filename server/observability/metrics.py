@@ -298,15 +298,15 @@ def _init_memory_instruments(meter: Any) -> None:
         unit="1",
     )
 
-    # A walk, a path, a list of relations and a read of neighbours test live support for
-    # the facts the read can keep; where the strongest of them lost their rows the read
-    # is made again over more candidates.
+    # A walk, a path, a list of relations, a read of neighbours and the entity test of a
+    # summary or an outline test live support for the facts the read can keep; where the
+    # strongest of them lost their rows the read is made again over more candidates.
     _graph_support_rereads = meter.create_counter(
         name="loom.memory.graph.support_rereads",
         description=(
-            "Hops of facts.traverse, frontiers of facts.path, pages of facts.list and "
-            "neighbour reads of facts.related read a second time under the support test, "
-            "by operation"
+            "Hops of facts.traverse, frontiers of facts.path, pages of facts.list, "
+            "neighbour reads of facts.related and entity tests of namespace.summary and "
+            "memory.outline read a second time under the support test, by operation"
         ),
         unit="1",
     )
@@ -1015,9 +1015,10 @@ def record_attribute_tagged(*, attribute: str) -> None:
 
 @public_only
 def record_graph_support_reread(*, op: str) -> None:
-    """Count one hop of `facts.traverse`, frontier of `facts.path`, page of `facts.list`
-    or neighbour read of `facts.related` (`op`) read a second time under the support
-    test (`server.memory.app.facts._supported_rows`)."""
+    """Count one hop of `facts.traverse`, frontier of `facts.path`, page of `facts.list`,
+    neighbour read of `facts.related` or entity test of `namespace.summary` and
+    `memory.outline` (`op`) read a second time under the support test
+    (`server.memory.app.facts._supported_rows`, `server.memory.app.graph_entities`)."""
     if _graph_support_rereads is None:
         return
     try:

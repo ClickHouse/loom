@@ -12913,7 +12913,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Include invalidated/expired edges (default: live only)",
+       "help": "Also export the facts whose interval has ended and the facts no live memory states, and say so in the export (default: only what a live memory states)",
        "metavar": null
       }
      ]
