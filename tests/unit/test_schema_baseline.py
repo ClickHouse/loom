@@ -233,8 +233,18 @@ def test_the_journal_files() -> None:
         "184_usage_totals_by_bumped.sql",
         "185_memory_spelling_word_indexes.sql",
         "186_captured_conflict_provenance.sql",
-        "187_code_file_corpus_revision.sql",
-        "188_code_symbol_corpus_revision.sql",
+        "187_name_lookup_projections.sql",
+        "188_namespace_review_policy.sql",
+        "189_knowledge_suite_documents.sql",
+        "190_stewardship_target_revision.sql",
+        "191_graph_link_row_key.sql",
+        "192_knowledge_report_search.sql",
+        "193_memory_instruction_refs.sql",
+        "194_session_writers.sql",
+        "195_entity_type_rows.sql",
+        "196_memory_event_refs.sql",
+        "197_code_file_corpus_revision.sql",
+        "198_code_symbol_corpus_revision.sql",
     ]
 
 

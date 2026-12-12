@@ -16,8 +16,10 @@ only, so for a namespace of another org, or where nobody can sign up, an operato
 their token (`loom mint-token`). Install the plugin or MCP entry below; the next
 session can recall what an agent saved. What the Claude Code and Codex plugins send to
 Loom is in [data handling](../features/integrations/claude-code.md#data-handling). Conversation recording
-is off by default; the namespace owner turns it on with the **Record conversations**
-switch on the dashboard's Conversations page, or with `conversation.set_logging`. To run a
+is off by default. In a namespace that is yours alone you turn it on yourself: the
+plugin's `record_sessions` option (or `loom install --record-sessions`) does it once, or the
+**Record conversations** switch on the dashboard's Conversations page; a shared
+namespace's admin turns it on there or with `conversation.set_logging`. To run a
 server yourself, start with the [quickstart](quickstart.md); to have your agent install a
 pinned release and prove it works, give it the latest release's
 `https://github.com/ClickHouse/loom/releases/latest/download/agent-setup.txt` ([Set up
@@ -36,11 +38,20 @@ saved in Claude Code](#verify-shared-memory-between-claude-code-and-codex).
   machine: there the plugins and the local connections for
   [Cursor](../features/integrations/cursor.md#mcp-tools) and
   [VS Code](../features/integrations/vscode.md#local-single-user-server) connect without
-  one. Create one in the dashboard at `<server>/settings` → **Tokens**, or ask an operator
-  to run
-  `loom mint-token --subject you --org <org> --namespaces <namespace> --roles writer`. On
-  a server with self-signup open, the Claude Code plugin can sign the machine up by itself
-  on the first session. See [what happens with no credential](#no-token-yet).
+  one. Create one in the dashboard with the **My coding agent** credential type: the token
+  acts as you on every machine, so the sessions it records are yours, as when you sign in.
+  **Connect an agent** and the first-run checklist pick it for you; at `<server>/settings`
+  → **Tokens** you pick a type for each token (**Standard** for a script, a CI job or a
+  shared bot). Or ask an operator to run
+  `loom mint-token --subject <your sign-in email> --org <org> --namespaces <namespace> --roles writer --user-token`.
+  On a server with self-signup open, the Claude Code plugin can sign the machine up by
+  itself on the first session. See [what happens with no credential](#no-token-yet).
+- **A Standard token, or one `loom mint-token` made without `--user-token`, is its own
+  writer**, not you, even in your personal namespace. Where recording is off, it finds only
+  the sessions it wrote itself, not the ones your sign-in or your other machines wrote.
+  Make a **My coding agent** token instead; the Claude Code plugin says so once at session
+  start ("Loom: this token writes as itself, so in _namespace_ it finds only the sessions
+  it wrote.").
 
 <a id="claude-code"></a>
 
@@ -52,6 +63,7 @@ to the first prompt, and gives the agent tools to save and search facts.
 
 ```bash
 claude plugin marketplace add ClickHouse/loom
+claude plugin marketplace update loom
 claude plugin install clickhouse-loom@loom \
   --config "server_url=https://loom.example.com/mcp?toolset=coding&schema_profile=plugin" \
   --config token=<writer JWT>

@@ -5,7 +5,10 @@
 2. Canonical-normalize both texts; exact match → no-op restatement,
    return existing memory_id, no insert.
 3. Embeddings close, normalized forms differ → real conflict. Caller
-   inserts and flags both rows status='conflicted' + conflict_with.
+   inserts and flags both rows status='conflicted' + conflict_with. A peer
+   that reads undecided (`memory_stage`) is in no conflict and owes the
+   conflict resolver no judgement; merge, duplicate and a substitution's
+   refinement still read it.
 4. Pinned short-circuit: a non-pinned write conflicting with a pinned
    peer is rejected with 409 PINNED_CONFLICT — pinned is a write-time
    invariant, not a UI badge.
@@ -19,8 +22,11 @@ before any of this: it reads no peers and is always clear.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
@@ -35,6 +41,7 @@ from server.identity.domain.read_scope import (
     row_in_read_scope,
     scope_and,
 )
+from server.memory.domain import memory_stage
 from server.memory.domain.conflicts import (
     APPEND_ONLY_POLICY,
     ConflictPeer,
@@ -55,8 +62,9 @@ from server.memory.store import conflicts as _conflicts_repo
 from server.memory.store.conflict_candidates import (
     _PEER_ROWS_SQL,
     PEER_LIMIT,
-    PINNED_PEERS_SQL,
     _peer_candidates_sql,
+    not_renamed_key,
+    pinned_peers_sql,
 )
 from server.settings import settings
 
@@ -67,6 +75,30 @@ log = logging.getLogger(__name__)
 
 
 DEFAULT_CONFLICT_POLICY = "auto_reinforce"
+
+# The key the running `memory.move` renames, while it writes its destination.
+_renamed_key: ContextVar[str] = ContextVar("conflict_renamed_key", default="")
+
+
+@contextmanager
+def renaming(memory_key: str) -> Iterator[None]:
+    """A write inside is the destination of a move that renames `memory_key`: it stands
+    for the row under that key, so its peers exclude that key as they exclude its own.
+    Judged against the row it replaces, a move that keeps the value would merge into
+    it, write nothing and leave the caller to retire the source into itself."""
+    token = _renamed_key.set(memory_key)
+    try:
+        yield
+    finally:
+        _renamed_key.reset(token)
+
+
+def _own_keys(memory_key: str) -> dict[str, str]:
+    """The key parameters of a write's peer statements: its own key (a re-write is
+    last-writer-wins by version, not a conflict) and, inside `renaming`, the key it
+    renames. `pg_admission` leaves the same keys out of the rows a commit's gap holds."""
+    renamed = _renamed_key.get()
+    return {"self_key": memory_key, **({"renamed_key": renamed} if renamed else {})}
 
 
 async def _threshold_from(
@@ -184,8 +216,8 @@ async def same_key_mark(
     same subject holds the row's key live: a shared key is not proof of one attribute,
     so the resolver judges the pair (as bulk writes do). Not under `newest_wins`, which
     retires the older row itself, nor `append_only`, nor for the anonymous user
-    (`keys_held_elsewhere`), nor for a definition, whose key is its identity. One query;
-    fail-open."""
+    (`keys_held_elsewhere`), nor for a definition, whose key is its identity, nor for an
+    undecided row, which disputes nothing. One query; fail-open."""
     from server.memory.app.key_supersession import keys_held_elsewhere
     from server.memory.store.conflict_resolver import OWED_MARK
 
@@ -194,6 +226,8 @@ async def same_key_mark(
         return mark
     if is_definition(memory_row):
         return None  # a definition's key is its identity: nothing to judge
+    if memory_stage.row_stage(memory_row) == "undecided":
+        return None  # an undecided row disputes nothing: nothing to judge
     try:
         ch = get_client()
         policy = policy or await namespace_conflict_policy(org, namespace, ch=ch)
@@ -268,7 +302,7 @@ async def nearest_peer_rows(
     sort by memory_key (the join's order among equal distances is arbitrary).
     Both stages stay inside `scope`, so other users' rows never take the places."""
     params = dict(params)
-    in_scope = scope_and(scope, params)
+    in_scope = scope_and(scope, params) + not_renamed_key(params)
     k = _PEER_FIRST_K
     while True:
         cand = await ch.query_all(_peer_candidates_sql(in_scope), params={**params, "k": k})
@@ -285,7 +319,8 @@ async def nearest_peer_rows(
         if len(out) >= limit or exhausted:
             break
         if k >= _PEER_MAX_K:
-            return await _peer_rows_joined(ch, params, scope_and(scope, params, "m"), limit)
+            joined_scope = scope_and(scope, params, "m") + not_renamed_key(params, "m")
+            return await _peer_rows_joined(ch, params, joined_scope, limit)
         k *= 4
     out.sort(key=lambda r: (r["dist"], str(r.get("memory_key") or "")))
     return out[:limit]
@@ -312,6 +347,9 @@ async def _peer_rows_joined(
         SELECT
             m.memory_id, m.memory_key, m.value, m.pinned,
             m.agent, m.user_id, m.session_id, m.run_id, m.valid_at,
+            """
+        + memory_stage.undecided_sql("m")
+        + """ AS undecided,
             """
         + "cosineDistance(e.embedding, {emb:Array(Float32)})"
         + """ AS dist
@@ -369,13 +407,13 @@ async def _foreign_pinned_rows(
 ) -> list[dict[str, Any]]:
     """The pinned peers the scoped peer query cannot see, for a write whose scope is
     below the namespace: a pinned row outside it (another user's or a shared one)
-    still blocks the write. Its own statement (`PINNED_PEERS_SQL`), so the writer's
+    still blocks the write. Its own statement (`pinned_peers_sql`), so the writer's
     closer rows never hide a pinned one, and the pinned memory rows decide type, not
     their vectors' metadata. Disjoint from the scoped read (`scope_where` and
     `row_in_read_scope` test the same user and session), so no row appears in both."""
     if scope is not None and not scope.narrowed:
         return []
-    pinned = await ch.query_all(PINNED_PEERS_SQL, params=params)
+    pinned = await ch.query_all(pinned_peers_sql(not_renamed_key(params, "m")), params=params)
     return [dict(r) for r in pinned if _foreign_pinned(r, scope)]
 
 
@@ -423,6 +461,7 @@ def _peer_of(r: dict[str, Any]) -> ConflictPeer:
         value=str(r.get("value") or ""),
         run_id=str(r.get("run_id") or "-"),
         valid_at=_as_datetime(r.get("valid_at")),
+        undecided=bool(r.get("undecided")),
     )
 
 
@@ -459,7 +498,12 @@ async def _substitution_verdict(
         policy = ""
     if policy != "newest_wins":
         return None
-    return substitution_result(subst, peers, new_valid_at=new_valid_at)
+    result = substitution_result(subst, peers, new_valid_at=new_valid_at)
+    if result.verdict != "conflict":
+        return result
+    # A conflict names no undecided peer; with none left, steps 3a and 3b decide.
+    disputed = [p for p in result.peers if not p.undecided]
+    return dataclasses.replace(result, peers=disputed) if disputed else None
 
 
 async def check_on_commit(
@@ -523,16 +567,16 @@ async def check_on_commit(
     )
     max_distance = _peer_query_distance(threshold)
 
-    # Excludes our own memory_key (re-write is LWW by version, not a conflict)
-    # and filters peers by embedding_dim so cosineDistance gets equal-length
-    # arrays — mixed-embedder rows in a namespace else raise SIZES_OF_ARRAYS.
+    # Excludes our own memory_key (`_own_keys`) and filters peers by embedding_dim so
+    # cosineDistance gets equal-length arrays — mixed-embedder rows in a namespace else
+    # raise SIZES_OF_ARRAYS.
     ch = get_client()
     new_dim = len(new_embedding)
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
         "mt": memory_type,
-        "self_key": memory_key,
+        **_own_keys(memory_key),
         "emb": new_embedding,
         "max_dist": max_distance,
         "dim": new_dim,
@@ -564,9 +608,11 @@ async def check_on_commit(
 
     all_peers, foreign = _split_by_writer_scope([_peer_of(r) for r in rows], scope)
     peers = [p for p in all_peers if p.similarity >= threshold]
+    # Merge, the pinned fence, substitution and duplicate read `peers`; a conflict and the
+    # resolver's mark read only the peers a write can dispute.
+    disputed = [p for p in all_peers if not p.undecided]
     if keyed:
-        verdict = "conflict" if peers else "clear"
-        return ConflictResult(verdict=verdict, peers=peers, review=bool(all_peers))
+        return _disputed_verdict(disputed, threshold)
     new_canonical = canonical(new_value)
     # A pinned row outside the writer's scope still blocks it. A restatement of it
     # contradicts nothing and is written, except under a token bounded to one user,
@@ -584,7 +630,7 @@ async def check_on_commit(
     )
     if not peers and foreign_blocker is None:
         # Peers below the threshold only ask the conflict resolver to look.
-        return ConflictResult(verdict="clear", peers=[], review=bool(all_peers))
+        return ConflictResult(verdict="clear", peers=[], review=bool(disputed))
 
     # Step 2 — canonical-form match → merge (return existing id, skip insert), unless
     # the write is run-scoped and the peer is not this run's: then the row is inserted
@@ -646,7 +692,17 @@ async def check_on_commit(
 
     # Step 3b — close-but-different (below duplicate_threshold but
     # above conflict threshold) → conflict, for the conflict resolver to judge.
-    return ConflictResult(verdict="conflict", peers=peers, review=True)
+    return _disputed_verdict(disputed, threshold)
+
+
+def _disputed_verdict(disputed: list[ConflictPeer], threshold: float) -> ConflictResult:
+    """`conflict` with the disputed peers at or above the threshold, else `clear`. Any
+    disputed peer in reach owes the conflict resolver a judgement. An undecided peer is
+    never disputed: an idea nobody decided is no rule to contradict, whoever wrote it."""
+    near = [p for p in disputed if p.similarity >= threshold]
+    return ConflictResult(
+        verdict="conflict" if near else "clear", peers=near, review=bool(disputed)
+    )
 
 
 async def namespace_conflict_policy(org: str, namespace: str, *, ch: Any) -> str:
@@ -1094,7 +1150,7 @@ async def peer_rows(
         "org": org,
         "ns": namespace,
         "mt": memory_type,
-        "self_key": memory_key,
+        **_own_keys(memory_key),
         "emb": embedding,
         "max_dist": max_distance,
         "dim": len(embedding),
@@ -1120,7 +1176,7 @@ async def _without_erased(
 def trim_peers(rows: list[dict[str, Any]], user_id: str) -> list[dict[str, Any]]:
     """Nearest first, the shape `peer_rows` returns: at most `PEER_LIMIT` rows inside the
     writer's scope, and the pinned rows outside it among the `PEER_LIMIT` nearest
-    pinned ones (`PINNED_PEERS_SQL`)."""
+    pinned ones (`pinned_peers_sql`)."""
     scope = _writer_scope(user_id)
 
     def inside(r: Mapping[str, Any]) -> bool:

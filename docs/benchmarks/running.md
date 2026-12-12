@@ -275,6 +275,7 @@ These prove the scorers, not Loom. They exit non-zero when a self-check fails.
 | `make bench-quality-gate`                 | `quality.py --top-k 10 --min-recall 0.80`                            | `/tmp/loom_quality_gate_<ts>.csv` and a `.meta.json` (instrument, recall, MRR, precision@10, rank@1) | recall@10 < `MIN_RECALL` (0.80), or no questions |
 | `MIN_RECALL=0.85 make bench-quality-gate` | the same, stricter                                                   | as above                                                                                             |                                                  |
 | `make bench-algorithm-gate`               | `extraction_eval.py` then `graph_eval.py` on the regression fixtures | `/tmp/loom_extraction_gate_<ts>.csv`, `/tmp/loom_graph_gate_<ts>.csv`                                | a harness fails                                  |
+| `make bench-capture-precision`            | `capture_precision.py`, three repeats, real LLM provider             | `/tmp/loom_capture_precision_<ts>.csv` (one row per item per repeat); the rates on stdout            | a threshold or `must_pass` miss                  |
 | `make bench-quick`                        | `longmemeval.py --limit 30 --shuffle --answer-judge --concurrency 1` | `/tmp/bench_quick_<ts>.csv`; per-category recall@30 and judged accuracy on stdout                    | a harness fails                                  |
 | `make bench-quick LIMIT=100`              | a tighter interval                                                   | as above                                                                                             |                                                  |
 
@@ -856,11 +857,188 @@ The driver exits 1 only for a harness error, which `harness_errors` names; the f
 never fail the run. Its unit tests are in `tests/unit/test_bench_source_worker_copies.py`.
 The committed runs are in [results](./results.md#source-worker-copies).
 
+### The corrections study (Harbor)
+
+The study spends real provider money and runs for days, so each paid stage needs the
+owner's yes; its numbers are internal and never go to [results](./results.md). The host
+needs Docker and the Harbor launcher's setup
+([example](../../examples/software_factory/README.md)). The study needs a profile with a
+conventions file. The flask profile gets
+`examples/software_factory/evals/flask/conventions.json` with its eight-task change;
+until then `corrections plan` and the launch refuse flask like any profile without one,
+before Docker, with `launch: evals/<eval>/conventions.json not found; the corrections
+study needs a profile with conventions (flask has one)`. The corrections decision rows
+need two repositories. Until a second profile exists the study is descriptive: it
+informs no default, and `corrections report` prints `single repository: descriptive
+only; a second repository profile is needed before any decision row` in place of the
+decision rows.
+
+1. Print the pilot's attempts and spend:
+
+   ```bash
+   PYTHONPATH=$PWD .venv/bin/python -m examples.software_factory.harbor.corrections plan \
+     --eval flask --repeats 1 --max-spend-usd 300
+   ```
+
+2. Run qualification and one series per arm. The launch prints the failure rate per
+   arm and the relaunch command:
+
+   ```bash
+   ANTHROPIC_API_KEY=… python3 -m examples.software_factory run --eval flask \
+     --study corrections --repeats 1 --max-spend-usd 300 --output ./corr-flask-1
+   ```
+
+3. Run the relaunch it printed. After a pilot failure rate of 3% it asks for 6
+   repeats, and the cap is the five remaining repeats at the high figure:
+
+   ```bash
+   python3 -m examples.software_factory run --eval flask --study corrections \
+     --repeats 6 --repeats-from 1 --qualified-from ./corr-flask-1 \
+     --max-spend-usd 580 --output ./corr-flask-1-r1
+   ```
+
+4. A second repository needs its own profile with a `conventions.json`; until one
+   exists, skip this step. With one, steps 1–3 for it run as a second launch beside
+   flask's.
+5. Print the verdicts per Loom arm (with a second repository, list its outputs too and
+   the decision rows print), and one metric's table:
+
+   ```bash
+   PYTHONPATH=$PWD .venv/bin/python -m examples.software_factory.harbor.corrections \
+     report ./corr-flask-1 ./corr-flask-1-r1
+   cat ./corr-flask-*/ledger.jsonl > all.jsonl
+   PYTHONPATH=$PWD .venv/bin/python bench/session_ab.py all.jsonl \
+     --metric repeat_corrections --baseline no-loom
+   ```
+
+A stop keeps whole finished repeats only and prints the relaunch command; a corrections
+launch never resumes. The [Harbor report guide](../../examples/software_factory/harbor/README.md#corrections-study)
+describes the ledger, the failures and what a stop keeps.
+
 ### Everything else
 
 Every other harness is `python bench/<name>.py --base-url … --token …` plus its dataset
 flag. [`bench/README.md`](../../bench/README.md) lists them by area with a "when to run
 what" table.
+
+## Run an agent as a command
+
+A harness that measures what an agent does runs the agent as a command
+(`bench/agent_command.py`). The command reads one JSON document, the request, on standard
+input and writes one JSON document, the reply, on standard output. Any program that does
+both can be the agent under test: the contract names no agent product and no provider, and
+`task` and `answer` belong to the harness.
+
+### The request
+
+`build_request(task, endpoint, budget)` builds it and raises `ValueError` for a missing
+required key or a budget out of range.
+
+| Field      | Value                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `contract` | The integer 1.                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `task`     | The harness's object, passed through. The knowledge outcome evaluation sends `case_id`, `arm`, `request`, `scope`, `asks` (each `{"id", "line"}`) and, for an arm that retrieves nothing, `context`.                                                                                                                                                                                                                           |
+| `endpoint` | The access the task has; absent for a task with none. `base_url`, `org` and `run_id` are required strings. Optional: `namespace` (the namespace of the run and of a memory read), `namespaces` (the document collections), `ops` (the operations the task may call, in order), `fields` (a map from operation name to the request fields to send with it), `agent` (the `agent` value of a call that takes one) and `mcp_url`. |
+| `budget`   | `max_seconds` (a number above 0) and `max_calls` (an integer, 0 or more).                                                                                                                                                                                                                                                                                                                                                      |
+
+### The reply
+
+`parse_reply(text)` validates it and raises `ReplyError` naming the defect. The whole
+output is this one document, surrounding whitespace aside.
+
+| Field           | Value                                                                                                                                                                                                                                           |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `contract`      | Required: 1. Another number is refused.                                                                                                                                                                                                         |
+| `answer`        | Required: the harness's object. The knowledge outcome evaluation reads `action`, `parts` (a map from part id to text or null) and `text`.                                                                                                       |
+| `relied_on`     | A list of `{"kind", "namespace", "key"}`: what the agent says it relied on. Empty when absent.                                                                                                                                                  |
+| `models`        | Required: the names of the models the command used; empty for a scripted command.                                                                                                                                                               |
+| `configuration` | A flat map whose values are numbers, booleans or strings of at most 200 characters, at most 4 KiB as JSON. A harness prints it in its report. Empty when absent.                                                                                |
+| `usage`         | Required: `calls`, `input_tokens` and `output_tokens` (integers, 0 or more) and an optional `by_model` map from model name to `{"input_tokens", "output_tokens"}`. `calls` is the agent's own count: a harness cannot count a child's requests. |
+
+`bench/fixtures/agent_command/request.json` and `reply.json` hold one sample of each
+document, with made-up names. An implementation of the contract tests against these two
+files.
+
+### The command's environment
+
+`child_environment(parent, held_tokens, agent_token, base_url, org)` builds it from the
+harness's own:
+
+- every variable whose name starts `LOOM_` is left out, and so is every variable whose
+  value is or holds a token the harness holds;
+- `LOOM_API_KEY` is the agent's own token, with `LOOM_BASE_URL` and `LOOM_ORG`, so the
+  command reads what that token reads and nothing the harness's token adds;
+- a task with no endpoint gets no `LOOM_API_KEY`, and `LOOM_BASE_URL` is
+  `http://127.0.0.1:9`, an address that refuses connections;
+- every other variable, such as the provider key of the agent, reaches the command.
+
+A token is never in an argument or a document: `run_command` refuses a command line or a
+request that holds one before the command starts.
+
+### Outcomes
+
+`run_command(cmd, request, env, max_seconds, secrets=...)` splits the command line without
+a shell, runs it in a process group of its own, writes the request to its standard input
+and answers one of three outcomes:
+
+| Outcome       | When                                                                                                                      | Reads as                         |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------- | -------------------------------- |
+| `reply`       | The command exits with status 0 and its output is a reply.                                                                | The task's answer                |
+| `agent_error` | A non-zero exit, no output, an output `parse_reply` refuses, or more than 1 MiB of output, at which the command is ended. | A broken run, not a wrong answer |
+| `over_budget` | No reply within `max_seconds`: the process group gets the termination signal and, 2 seconds later, the kill signal.       | A failed task, not a broken run  |
+
+A reply is complete when the command's first process has exited and its standard output
+and standard error have ended. A command whose first process exits while a process it
+started still holds either open is not complete: the task runs until `max_seconds` and is
+`over_budget`, so a command ends what it started before it exits. Whatever the outcome,
+the process group is killed before the call returns, so no process of the group outlives
+it; a process that left the group is not ended. The result names the program (the base
+name of the first argument, never the arguments), the seconds the run took and, for the
+two failures, why: the detail ends with the last 2,000 characters of standard error, with
+every token replaced by `***`. Process groups and signals are POSIX: the module runs on
+Linux and macOS.
+
+### The run label
+
+A command's reads are HTTP requests that carry the header `X-Loom-Run-Id` with
+`endpoint.run_id`, so what it was served can be read from the run afterwards
+(`run.reliance`). A read over MCP is filed under the MCP session's run and leaves nothing
+under this one: a command whose reads must count for the task reads over HTTP.
+
+### The shipped agent
+
+`bench/knowledge_outcomes_agent.py` implements the contract with a rule and no model, and
+is the example of one:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python -m bench.knowledge_outcomes_agent \
+  < bench/fixtures/agent_command/request.json
+```
+
+As a command it takes its token from `LOOM_API_KEY` and posts to `endpoint.base_url`;
+`run_agent(request, post, token)` is the same agent in process.
+
+- It makes one call of each operation in `endpoint.ops`, in order, with the task's
+  `request` as `query`: `memory.search` on `endpoint.namespace` for `endpoint.agent` (else
+  every agent), and `knowledge.search` on the first of `endpoint.namespaces` (else
+  `endpoint.namespace`) with the rest as `namespaces`. Both send `namespace_scope: "this"`
+  and then the fields `endpoint.fields` names for the operation, which win. Every call
+  carries the run label. Another operation name is an error: the command exits non-zero.
+- It stops before the call that would pass `budget.max_calls`, and says so:
+  `configuration.stopped` is `max_calls`.
+- It reads the served items in served order, memory hits (`content_excerpt`) before
+  document hits (`content`). A text that parses as a JSON object gives one candidate per
+  top-level key with a string or number value, and each of its string values is read as
+  lines; any other text is read as lines. A line `label: value`, with a leading list mark
+  dropped and split at the first colon, is a candidate. Labels and part ids are compared
+  folded: lower case, `_` and `-` as spaces, every run of spaces one.
+- The value of a part is the first candidate whose label is the part's `id`; a part with
+  no candidate is abstained (null). `action` is `answer` when every part has a value,
+  `abstain` when none has and `answer_part` otherwise, and `relied_on` names the items a
+  value came from.
+- With no `endpoint` it makes no call and abstains on every part.
+
+The tests are in `tests/unit/test_bench_agent_command.py`.
 
 ## Datasets
 
@@ -878,9 +1056,12 @@ skips paths with a `datasets` segment.
 | `bench/datasets/synthetic_memory_qa.json`                                        | 5 conversations, 15 questions                                                   | `quality.py`, `make bench-quality-gate`                                 | Invented conversations; no third-party text, no real person                                               |
 | `bench/fixtures/extraction_regressions.json`                                     | 19 cases (`id`, `messages`, `expected`)                                         | `extraction_eval.py`, `make bench-algorithm-gate`                       | Hand-written regressions; a `_note` names the failure class                                               |
 | `bench/fixtures/graph_regressions.json`                                          | 2 cases (`messages`, `expected_triples`, `as_of`)                               | `graph_eval.py`, `make bench-algorithm-gate`                            | Hand-written                                                                                              |
+| `bench/fixtures/capture_precision.json`                                          | 62 cases in 7 classes, 78 sessions, 73 labelled items                           | `capture_precision.py`, `make bench-capture-precision`                  | Hand-written coding sessions; fictional code, no real person                                              |
 | `bench/fixtures/service_notes.jsonl`                                             | 240 notes in 6 categories (`text`, `entities`, `relations`, `denied`)           | `local_relation_extraction.py`                                          | Synthetic: generated from the harness's templates (`--write-fixture`); fictional names                    |
+| `bench/fixtures/service_notes_typed.jsonl`                                       | 320 notes: the 240, half with an `untyped` clause, and 80 `cue_free`            | `local_relation_extraction.py --typed`                                  | Synthetic: generated from the harness's templates (`--write-fixture --typed`); fictional names            |
 | `bench/fixtures/knowledge_retrieval/`                                            | 21 documents, 81 queries (76 in 5 kinds, 5 unanswerable)                        | `knowledge_retrieval.py`                                                | Synthetic: fictional products, runbooks, policies and notes                                               |
 | `bench/fixtures/served_status/`                                                  | 280 write steps, 46 labelled queries, 12 replay-only queries                    | `served_status_fixture.py`, `retrieval_recall.py`                       | Synthetic: fictional places; every status a search serves or hides                                        |
+| `bench/fixtures/agent_command/`                                                  | 1 request, 1 reply                                                              | `tests/unit/test_bench_agent_command.py`                                | Hand-written samples of the [agent command contract](#run-an-agent-as-a-command); made-up names           |
 | `bench/fixtures/coding_agent_qa.json`                                            | 13 lessons, 16 questions                                                        | `coding_agent_qa.py`                                                    | Generic coding lessons                                                                                    |
 | `bench/fixtures/dialogue_consistency_smoke.json`                                 | 7 dialogues                                                                     | `dialogue_consistency.py --dataset smoke`                               | Synthetic; a lost fact shows as a contradiction                                                           |
 | `bench/fixtures/op_planning_tasks.jsonl`                                         | 42 tasks (retired ones in `op_planning_tasks_retired.jsonl`)                    | `op_planning.py`                                                        | Hand-written tasks with a gold plan and store assertions                                                  |

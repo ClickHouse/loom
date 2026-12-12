@@ -200,15 +200,50 @@ def test_a_turn_answers_only_the_request_it_started_with() -> None:
         assert _ended(later, **outcome)["requested_at"] == later["requested_at"]
 
 
+def test_a_full_request_made_during_the_turn_waits_once_its_own_is_answered() -> None:
+    """Fails when a full request kept beside the one the turn started with (`full_again`)
+    is dropped at the turn's end, is stamped at or before the claim so the next turn
+    would not start with it, replaces the turn's own request while its listing goes on,
+    or outlives the turn as a key."""
+    claimed = NOW - timedelta(seconds=30)
+    own = {"requested_at": (claimed - timedelta(seconds=1)).isoformat(), "full": False}
+    for outcome in ({}, {"listing": "partial", "error": "timeout"}):
+        after = _ended({**own, "full_again": True}, **outcome)
+        assert (after["requested_at"], after["full"]) == (
+            NOW.isoformat(timespec="microseconds"),
+            True,
+        )
+        assert "full_again" not in after
+        assert not schedule.own_request(schedule.turn_state(after), claimed)
+    # Its listing goes on: both stay for the turn that completes it.
+    going_on = _ended({**own, "full_again": True}, listing="partial")
+    assert (going_on["requested_at"], going_on["full_again"]) == (own["requested_at"], True)
+    # A value that is not `true` is no request, and goes with the turn's own.
+    assert not {"requested_at", "full", "full_again"} & set(_ended({**own, "full_again": "yes"}))
+
+
+def test_a_count_of_absent_observations_is_read_for_its_own_turn_alone() -> None:
+    """Fails when the `absent` observations counted for one turn are read as carried by
+    another: a build without the share rule records a later turn's commit and leaves
+    the count and the turn it is of."""
+    counted = {"turn": "7.ws:abc", "absent_turn": "7.ws:abc", "absent_seen": 80}
+    assert schedule.turn_state(counted).absent_seen == 80
+    assert schedule.turn_state(counted | {"turn": "7.ws:def"}).absent_seen == 0
+
+
 def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
-    """Fails when a reader is shown the checkpoint or the turn's id, or the counts and
-    the copies the turn retired land under another name than the sync block's."""
+    """Fails when a reader is shown the checkpoint or the turn's id, the counts, the
+    copies the turn retired or the retirement it holds land under another name than the
+    sync block's, or the copies a held count was measured against are shown when
+    nothing is held."""
     detail = _ended(
         {
             "checkpoint": "cursor-1",
             "turn": "7.ws:abc",
             "counts": {"listed": 9, "uploaded": 4, "too_large": 1, "over_cap": 2, "failed": 0},
             "retired": 5,
+            "absent_held": 6,
+            "copies": 40,
         },
         listing="partial",
         error="rate_limited",
@@ -223,6 +258,9 @@ def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
         "verified_at": "",
         "verified_gap_seconds": INTERVAL,
         "copies_expired_at": "",
+        "last_full_at": "",
+        "absent_held": 6,
+        "copies": 40,
         "next_due_at": detail["not_before"],
         "documents_seen": 9,
         "changed": 4,
@@ -230,9 +268,13 @@ def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
         "unconverted": 3,
         "unconverted_reasons": {"too_large": 1, "over_cap": 2},
     }
-    waiting = _ended({}, listing="partial", error="access_revoked")
+    waiting = _ended({"copies": 40}, listing="partial", error="access_revoked")
     shown = schedule.shown(waiting, version=VERSION, interval=INTERVAL, now=NOW)
     assert (shown["next_due_at"], shown["removed"]) == ("", 0)
+    assert (shown["absent_held"], shown["copies"]) == (0, 0)
+    listed = _ended({}, listing="complete")
+    shown = schedule.shown(listed, version=VERSION, interval=INTERVAL, now=NOW)
+    assert shown["last_full_at"] == listed["last_full_at"] != ""
 
 
 @pytest.mark.parametrize(

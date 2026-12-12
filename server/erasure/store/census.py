@@ -167,6 +167,9 @@ _CENSUS: tuple[Substrate, ...] = (
         "code_links.delete",
     ),
     Substrate("loom.memory_code_link_queue", "1", UID, "code_links.delete", "code_links.delete"),
+    # The PRs and issues a memory's text names: its identity and key, no text.
+    Substrate("loom.memory_event_refs", LIVE, UID, "code_links.delete", "code_links.delete"),
+    Substrate("loom.memory_instruction_refs", "1", UID, "code_links.delete", "code_links.delete"),
     Substrate(
         "loom.working_memory",
         LIVE,
@@ -226,6 +229,13 @@ _CENSUS: tuple[Substrate, ...] = (
     ),
     Substrate(
         "loom.entity_edge_rows",
+        "1",
+        f"({UID} OR {USER_SUMMARY_IDS})",
+        "graph_links.delete",
+        "graph_links.delete",
+    ),
+    Substrate(
+        "loom.entity_type_rows",
         "1",
         f"({UID} OR {USER_SUMMARY_IDS})",
         "graph_links.delete",
@@ -629,10 +639,12 @@ _CENSUS: tuple[Substrate, ...] = (
 #   shared_embeddings.tombstone      — in the user scope, the search rows of the
 #                                       promoted rows matched by provenance.
 #   consolidated.tombstone           — loom.memory rows under another identity,
-#                                       their search rows and code links. The
-#                                       memory row counts the summaries in both
-#                                       scopes; their loom.memory_embeddings and
-#                                       loom.memory_code_links rows only in the
+#                                       their search rows, code links and event
+#                                       refs. The memory row counts the summaries
+#                                       in both scopes; their
+#                                       loom.memory_embeddings,
+#                                       loom.memory_code_links and
+#                                       loom.memory_event_refs rows only in the
 #                                       namespace scope. `memory.retire` (the
 #                                       user-scope owner of loom.memory) runs the
 #                                       same pass again.
@@ -649,6 +661,11 @@ _CENSUS: tuple[Substrate, ...] = (
 # so a new code table is classified the day it lands. Not counted
 # by the census: they hold names, ids, counters and cursors derived from the
 # two content tables above, and every one of them is a plain mutation.
+# One kind of row is not derived from them: a document source's exclusion list
+# (`knowledge_source_exclusions:<source name>` in `loom.code_index_state`) holds
+# each excluded document's address, upstream id and title. The step deletes it
+# with the table's other rows, and it stays uncounted: a table this step owns
+# has one home, and the census rows are the lightweight-delete tables.
 CODE_INDEX_STEP_ONLY_TABLES: tuple[str, ...] = (
     "loom.code_call_sites_unresolved",
     "loom.code_caller_guards",
@@ -701,7 +718,12 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     ),
     "subject_last_seen.delete": ("loom.subject_last_seen",),
     "shared_embeddings.tombstone": ("loom.memory_embeddings",),
-    "consolidated.tombstone": ("loom.memory", "loom.memory_embeddings", "loom.memory_code_links"),
+    "consolidated.tombstone": (
+        "loom.memory",
+        "loom.memory_embeddings",
+        "loom.memory_code_links",
+        "loom.memory_event_refs",
+    ),
     "procedure_runs.delete": ("loom.procedure_runs",),
     "query_nodes.delete": ("loom.query_nodes",),
     "session_outcomes.delete": SESSION_OUTCOME_TABLES,
@@ -859,8 +881,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "cursor names an org, a namespace and a document source, no document; the "
         "knowledge_source_retire cursor "
         "names a queued source's id and its org's hash, and for the copy age scan an org's "
-        "hash, a namespace and an assigned document source, no document; no user axis, no "
-        "memory row; 30-day TTL."
+        "hash, a namespace and an assigned document source, no document; the "
+        "knowledge_retired_purge cursor is a loom.chunk_supersessions key: an org, a "
+        "namespace, an embedding model, a document's address and an ingestion stamp, no "
+        "text; no user axis, no memory row; 30-day TTL."
     ),
     "loom.qa_link_candidates": (
         "issue and PR numbers of the public tracker record with scores and titles, keyed by "
@@ -1111,13 +1135,15 @@ def census_tables(scope_type: str) -> list[str]:
 
 # Census tables a namespace lookup leaves out: each row sits beside rows the lookup reads
 # already. The link queue and the LLM cache are a week-long queue and cache, not ordered
-# by org; a code link goes with its loom.memory row; an upload records who uploaded which
-# original, and a usage event a request's use of a memory, with no content.
+# by org; a code link goes with its loom.memory row, and so does an event ref; an upload
+# records who uploaded which original, and a usage event a request's use of a memory,
+# with no content.
 _BESIDE_OTHER_ROWS = frozenset(
     {
         "loom.memory_code_link_queue",
         "loom.llm_response_cache",
         "loom.memory_code_links",
+        "loom.memory_event_refs",
         "loom.blob_uploads",
         "loom.memory_usage_events",
     }

@@ -77,7 +77,8 @@ _EMBED_BATCH = 100
 
 async def _embed_texts(texts: list[str], embedder: Any) -> EmbedResult:
     """Batch embed with per-text fallback so one poison text can't fail the
-    batch (embedding_worker convention)."""
+    batch (embedding_worker convention); a batch whose credentials the provider
+    refused is stubbed whole, since every text would get the same answer."""
     result = EmbedResult()
     embed_many = getattr(embedder, "embed_many", None)
     for start in range(0, len(texts), _EMBED_BATCH):
@@ -97,11 +98,21 @@ async def _embed_texts(texts: list[str], embedder: Any) -> EmbedResult:
             except customer.HOLDS:
                 raise  # the org's model calls are held: the repository waits
             except Exception as e:  # noqa: BLE001 — provider errors degrade to stubs
+                from server.clients._http_errors import refused_credentials
+
+                if refused := refused_credentials(e):
+                    # Asking again per text would be refused the same way.
+                    logger.warning(
+                        "code ingest: embedding credentials refused (%s), stubs", refused
+                    )
+                    result.failures.update(dict.fromkeys(range(start, start + len(batch)), refused))
+                    continue
                 logger.warning("code ingest: embed_many failed (%s), per-text fallback", e)
         if vecs is not None:
             for i, v in enumerate(vecs):
                 result.vectors[start + i] = v
             continue
+        from server.clients._http_errors import refused_credentials
         from server.code.app.index.embed_text import embed_shrinking
 
         for i, text in enumerate(batch):
@@ -110,6 +121,11 @@ async def _embed_texts(texts: list[str], embedder: Any) -> EmbedResult:
             except customer.HOLDS:
                 raise
             except Exception as e:  # noqa: BLE001 — a failed chunk becomes a stub, not a failed ingest
+                if refused := refused_credentials(e):  # the rest would be refused the same way
+                    result.failures.update(
+                        dict.fromkeys(range(start + i, start + len(batch)), refused)
+                    )
+                    break
                 result.failures[start + i] = str(e)[:300]
     return result
 

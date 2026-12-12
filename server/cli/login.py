@@ -18,15 +18,16 @@ SDK_COMMANDS = {
     "token": "Make, list and revoke your own tokens for CI and agents (`loom token --help`).",
     "connect": "Print the dashboard link to connect your own Google, Notion or Linear account.",
     "pointers": "Print the code pointer block for the task prompt on standard input.",
-    "curator": "Report what in a namespace needs a person, set its curator mode and name its "
-    "reminders inbox (`loom curator --help`).",
+    "curator": "Report what in a namespace needs a person, ask a model about chosen proposals, "
+    "set its curator mode and name its reminders inbox (`loom curator --help`).",
     "skill": "List and read the server's skills, check a skill folder, save one as a draft, "
     "publish, reject, archive or delete it, write a published skill to a folder, report "
     "which revisions were fetched, and fork another namespace's skill (`loom skill --help`).",
     "copy-rule": "Preview a namespace's copy rule or run it to propose each new match, "
     "consent to its schedule, and list a namespace's rules (`loom copy-rule --help`).",
-    "proposals": "List a namespace's pending proposals, read one whole, and accept or reject "
-    "by the hash of the text that was read (`loom proposals --help`).",
+    "proposals": "List a namespace's pending proposals, read one whole, accept or reject by "
+    "the hash of the text that was read, and read or set the namespace's review rule "
+    "(`loom proposals --help`).",
     "history": "Read what a memory key or a namespace held at another time, or what a run "
     "was served, with what the answer covers (`loom history --help`).",
     "corrections": "List a namespace's corrections, read one, cancel an open one, and accept "

@@ -61,7 +61,7 @@ async def _rows_along_chains(
     for _ in range(hops + 1):
         rows = await ch.query_all(
             f"""
-            SELECT toString(memory_id) AS id, memory_key, value, user_id,
+            SELECT toString(memory_id) AS id, memory_key, value, agent, user_id, session_id,
                    toString(content_sha256) AS content_sha256, valid_at, updated_at,
                    status, superseded_by, tombstoned_at, {GRAPH_HOLDER_SQL} AS holds_facts
             FROM loom.memory FINAL
@@ -268,6 +268,8 @@ def _supersession(
         winner_id=head_id,
         winner_sha256=str(head.get("content_sha256") or ""),
         winner_user_id=str(head.get("user_id") or ""),
+        winner_agent=str(head.get("agent") or ""),
+        winner_session_id=str(head.get("session_id") or ""),
         loser_triples=stated.get(str(lo["id"]), frozenset()),
         winner_triples=stated.get(head_id, frozenset()),
         loser_inferred=frozenset(hashes.get(str(lo["id"]), {})),

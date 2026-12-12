@@ -13,7 +13,7 @@ ANTHROPIC_API_KEY=... python3 -m examples.software_factory run --eval flask --ou
 Use a fresh output directory. Model changes define separate cohorts; compare arms within
 one cohort, and retain results from earlier models. The solver and blind judge use
 `claude-opus-5-5`. Loom model-backed operations use its separately recorded default
-`claude-sonnet-5-5`. Native coding runs have no dollar cap; capped launches are refused. An interrupted phase refuses automatic replay;
+`claude-sonnet-5-5`. Native coding runs have no dollar cap; a gateway allowance is refused, and the corrections study's `--max-spend-usd` is a controller stop between attempts. An interrupted phase refuses automatic replay;
 inspect retained receipts before explicit resume or cleanup:
 
 ```bash

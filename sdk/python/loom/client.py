@@ -477,6 +477,15 @@ class CodeOps:
             await self._agent.call("code.repo.set_access", body, **options),
         )
 
+    async def repo_set_documents(
+        self, body: _ops.CodeRepoSetDocumentsBody | None = None, /, **options: Any
+    ) -> _ops.CodeRepoSetDocumentsOutput:
+        """`code.repo.set_documents`."""
+        return cast(
+            "_ops.CodeRepoSetDocumentsOutput",
+            await self._agent.call("code.repo.set_documents", body, **options),
+        )
+
     async def repo_set_source(
         self, body: _ops.CodeRepoSetSourceBody | None = None, /, **options: Any
     ) -> _ops.CodeRepoSetSourceOutput:
@@ -1385,6 +1394,15 @@ class InsightsOps:
             "_ops.InsightsQueryOutput", await self._agent.call("insights.query", body, **options)
         )
 
+    async def sql_access(
+        self, body: _ops.InsightsSqlAccessBody | None = None, /, **options: Any
+    ) -> _ops.InsightsSqlAccessOutput:
+        """`insights.sql_access`."""
+        return cast(
+            "_ops.InsightsSqlAccessOutput",
+            await self._agent.call("insights.sql_access", body, **options),
+        )
+
 
 class InstanceOps:
     """The `instance.*` operations."""
@@ -1858,6 +1876,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.check", body, **options),
         )
 
+    async def source_exclude(
+        self, body: _ops.KnowledgeSourceExcludeBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceExcludeOutput:
+        """`knowledge.source.exclude`."""
+        return cast(
+            "_ops.KnowledgeSourceExcludeOutput",
+            await self._agent.call("knowledge.source.exclude", body, **options),
+        )
+
     async def source_inspect(
         self, body: _ops.KnowledgeSourceInspectBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSourceInspectOutput:
@@ -2020,6 +2047,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.worker_assign", body, **options),
         )
 
+    async def source_worker_capabilities(
+        self, body: _ops.KnowledgeSourceWorkerCapabilitiesBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerCapabilitiesOutput:
+        """`knowledge.source.worker_capabilities`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerCapabilitiesOutput",
+            await self._agent.call("knowledge.source.worker_capabilities", body, **options),
+        )
+
     async def source_worker_disconnect(
         self, body: _ops.KnowledgeSourceWorkerDisconnectBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSourceWorkerDisconnectOutput:
@@ -2072,6 +2108,15 @@ class KnowledgeOps:
         return cast(
             "_ops.KnowledgeSourceWorkerRegisterOutput",
             await self._agent.call("knowledge.source.worker_register", body, **options),
+        )
+
+    async def source_worker_resources(
+        self, body: _ops.KnowledgeSourceWorkerResourcesBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerResourcesOutput:
+        """`knowledge.source.worker_resources`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerResourcesOutput",
+            await self._agent.call("knowledge.source.worker_resources", body, **options),
         )
 
     async def source_worker_unlink(
@@ -2634,6 +2679,15 @@ class MemoryOps:
         """`memory.inspect`."""
         return cast(
             "_ops.MemoryInspectOutput", await self._agent.call("memory.inspect", body, **options)
+        )
+
+    async def instructions_sync(
+        self, body: _ops.MemoryInstructionsSyncBody | None = None, /, **options: Any
+    ) -> _ops.MemoryInstructionsSyncOutput:
+        """`memory.instructions_sync`."""
+        return cast(
+            "_ops.MemoryInstructionsSyncOutput",
+            await self._agent.call("memory.instructions_sync", body, **options),
         )
 
     async def keys(

@@ -305,9 +305,10 @@ class PreconditionFailedError(LoomServerError):
 
 
 class ChecksRequiredError(LoomServerError):
-    """409 — a write holds new served text under a memory key a required regression suite
-    covers, and the suite holds no satisfied checks for that exact text at its current
-    revision. Nothing was written. `held` lists up to 50 held keys in batch order, each
+    """409 — a write holds new served text under a memory key or a document address a
+    required regression suite covers, and the suite holds no satisfied checks for that
+    exact text at its current revision. Nothing was written. `held` lists up to 50 held
+    keys in batch order, each
     with `memory_key`, `suite`, `revision`, `state`, the deciding set's `passed`, `failed`
     and `unavailable` cases, and `content_sha256`, the hash results are recorded under;
     `held_total` counts every held key. An administrator of the namespace records passing
@@ -317,7 +318,13 @@ class ChecksRequiredError(LoomServerError):
     read the row with `memory.get_by_id` for its hash, or, when a restore is refused, the
     key's newest version with `memory.history`, or, when a namespace rollback is refused,
     the key's newest version at or before the rollback's instant with `memory.history`
-    (`until`). Resending the write alone changes nothing."""
+    (`until`). Resending the write alone changes nothing.
+
+    A document write answers it the same way for new text under an address a required
+    suite covers: each `held` entry carries `source_uri` in place of `memory_key`, and
+    its `content_sha256`, the hash of the document's title and text, is always served.
+    Results for a document are recorded with `source_uri`. Nothing of the refused
+    revision is stored, and the stored revision stays served."""
 
     code = "CHECKS_REQUIRED"
     status_code = 409
@@ -336,7 +343,8 @@ class ChecksRequiredError(LoomServerError):
     def __init__(self, held: Sequence[Any], *, narrowed: bool = False) -> None:
         super().__init__("")
         # Each entry answers `wire(narrowed=..., value_carried=...)` with its served shape
-        # (`server.memory.domain.suite_gate.Held`).
+        # (`server.memory.domain.suite_gate.Held`); a held document answers
+        # `wire(narrowed=...)` (`server.knowledge.domain.document_gate.HeldDocument`).
         self.held = list(held)
         self.narrowed = narrowed
         self.value_carried = False
@@ -358,8 +366,11 @@ class ChecksRequiredError(LoomServerError):
         return self
 
     def _render(self) -> None:
+        # A held document always serves its hash, so its entry takes no `value_carried`.
         wire = [
-            entry.wire(narrowed=self.narrowed, value_carried=self.value_carried)
+            entry.wire(narrowed=self.narrowed)
+            if hasattr(entry, "source_uri")
+            else entry.wire(narrowed=self.narrowed, value_carried=self.value_carried)
             for entry in self.held
         ]
         self.extra = {"held": wire[: self.WIRE_MAX], "held_total": len(wire)}
@@ -368,13 +379,16 @@ class ChecksRequiredError(LoomServerError):
 
 
 def _checks_required_message(wire: list[dict[str, Any]], hash_read: str) -> str:
+    """The one sentence of the refusal, worded from its first entry: a memory key's, or
+    a document's when the entry names a `source_uri`."""
     first = wire[0]
+    document = "source_uri" in first
     state = f", {first['state']}" if first["state"] else ""
     if first["content_sha256"]:
         act = (
             "an administrator of the namespace records passing results for content hash "
-            f"{first['content_sha256']} with knowledge.suites.submit_results, then send "
-            "the same write again"
+            f"{first['content_sha256']} with knowledge.suites.submit_results"
+            f"{' (source_uri)' if document else ''}, then send the same write again"
         )
     else:
         act = (
@@ -383,9 +397,11 @@ def _checks_required_message(wire: list[dict[str, Any]], hash_read: str) -> str:
             "send the same write again"
         )
     more = len(wire) - 1
-    rest = f"; {more} more {'key is' if more == 1 else 'keys are'} held" if more else ""
+    one, many = ("document is", "documents are") if document else ("key is", "keys are")
+    rest = f"; {more} more {one if more == 1 else many} held" if more else ""
+    name = first["source_uri"] if document else first["memory_key"]
     return (
-        f"'{first['memory_key']}' is held by required regression suite '{first['suite']}' "
+        f"'{name}' is held by required regression suite '{first['suite']}' "
         f"(revision {first['revision']}{state}): {act}{rest}."
     )
 
@@ -751,8 +767,11 @@ class OverloadedError(LoomServerError):
     account's `memory.copy_rule.run` while a live replica lacks the copy rule run table
     (`retry_after_s` 30), or while another run of the rule is writing; a retention
     lengthening (`namespace.register`, `org.set_retention`) a table's full hold list cannot
-    take, until its next hold restamp. Safe to resend on an
-    idempotent op, or when it came before the handler ran; `retry_after_s` is the wait."""
+    take, until its next hold restamp; `namespace.register` turning a namespace's review
+    rule on while a live replica lacks the rule's column (`retry_after_s` 30); a write the
+    review rule checks while the namespace's rule cannot be read (`retry_after_s` 1). Safe
+    to resend on an idempotent op, or when it came before the handler ran; `retry_after_s`
+    is the wait."""
 
     code = "OVERLOADED"
     status_code = 503
@@ -837,6 +856,10 @@ class BackendUnavailableError(LoomServerError):
     it when each of its three readings of a page met an erasure the reading before it
     lacked: resend once the erasures have landed. `cost.summary` answers it when the
     cost rollup refreshed between its two reads three times running: resend the call.
+    A read of several memory keys answers it when each of its four fetches lacked the
+    version its locate had just named for a key, because the key was written again and
+    that version merged away, or the fetch's replica trails the locate's: resend the
+    call.
 
     The proof is not read when it runs past its deadline, or when the store is too busy
     to run one of its statements: every pooled connection in use, or ClickHouse short of

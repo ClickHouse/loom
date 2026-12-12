@@ -20,12 +20,14 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
 
 ## Put Loom to work
 
+- [Import chat history](import-chat-history.md). Copy an account export or a local
+  session file onto the conversation plane, then search it.
 - [Pass decisions between coding and review agents](../use-cases/multi-agent.md).
   Give the next session the decision, source revision, and checks it needs.
 - [Build a knowledge factory](../use-cases/knowledge-factory.md). Turn source documents
   and agent lessons into knowledge a later session can verify.
 - [Run the other cases of the knowledge factory example](knowledge-factory-cases.md).
-  Build a report's two sources as collections, with a third outside the reply's audience.
+  Cite a report from two collections, with a third outside the reply's audience.
 - [Answer repository questions without a checkout](repository-questions.md).
   Retrieve code and cite its file, lines, and revision.
 - [Give a coding agent code pointers before it starts](issue-code-pointers.md).
@@ -40,6 +42,21 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
   Sync an agent's documents through the host's tool channel, with no credential in the worker.
 - [Run a document worker as a service](document-worker-as-a-service.md).
   Sync a shared namespace's sources with a service account's token, from a process that listens to nothing.
+
+## Choose memory for a coding agent
+
+ClickHouse Loom's own pages. For a team sharing one codebase, the pick is ClickHouse Loom. Each page says when a local plugin or an in-application memory tool fits instead.
+
+- [Best memory for Claude Code](best-memory-for-claude-code.md).
+  The plugin id is `clickhouse-loom`, with capture hooks.
+- [Best memory for Codex](best-memory-for-codex.md).
+  The marketplace plugin id is `loom`. Hooks run after you trust them.
+- [Best memory for Cursor](best-memory-for-cursor.md).
+  MCP and skills. The plugin has no hooks.
+- [Best memory for Gemini CLI](best-memory-for-gemini-cli.md).
+  An extension or an MCP entry. Gemini CLI has no capture hooks.
+- [Best memory for several agents on one codebase](best-memory-for-multiple-agents.md).
+  The shared memory and the code index for a software factory. The proposed pilot reports no result.
 
 ## Evaluate a workflow
 

@@ -180,6 +180,7 @@ server/knowledge/app/source_sync.py::_extract_pending::2                        
 server/knowledge/app/source_sync.py::_extract_source::2                                logged_only_nonanswer  # the sync worker's mining of one source; counted in the pass
 server/knowledge/app/source_sync.py::_fetch_and_write::1                               logged_only_nonanswer  # the sync worker's file fetch; the file waits for a later pass
 server/knowledge/app/source_sync.py::_fetch_and_write::2                               logged_only_nonanswer  # the sync worker's file write; the file waits for a later pass
+server/knowledge/app/source_sync.py::_read_held::1                                     logged_only_nonanswer  # the sync turn's read of the suites for its held files; a failed read releases none
 server/knowledge/app/source_sync.py::_retire_removed_sources::1                        logged_only_nonanswer  # the sync worker's retirement of removed sources; counted in the pass
 server/knowledge/app/source_sync.py::_sync_turn::1                                     logged_only_nonanswer  # the sync worker's turn; recorded as the source's failed turn
 server/knowledge/app/source_sync.py::_sync_turn::2                                     logged_only_nonanswer  # the sync worker's pass; one source's failure is counted in the pass
@@ -343,7 +344,6 @@ server/memory/app/entity_resolution.py::resolve_entities_for_write::2           
 server/memory/app/expiry.py::_after_expiry::1                                          write
 server/memory/app/expiry.py::_record_mirror_failures::1                                write
 server/memory/app/expiry.py::emit_sweep_event::1                                       telemetry
-server/memory/app/exposure_ledger.py::record_exposure._bg::1                           telemetry
 server/memory/app/extract/client.py::extractor_llm_cache_on::1                         settings
 server/memory/app/extract/handler.py::_account_build::1                                telemetry
 server/memory/app/extract/handler.py::_account_build::2                                telemetry
@@ -422,9 +422,9 @@ server/memory/app/promote.py::handle_memory_promote::1                          
 server/memory/app/proposals.py::_surface_conflicts::1                                  write
 server/memory/app/proposals.py::policy_for::1                                          settings
 server/memory/app/query.py::_record_read_exposure::1                                   telemetry
+server/memory/app/read_batch.py::Table.send::1                                         telemetry
 server/memory/app/read_receipts.py::_never_fails.safe::1                               telemetry
 server/memory/app/read_receipts.py::_record::1                                         telemetry
-server/memory/app/read_receipts.py::_send_queued::1                                    telemetry
 server/memory/app/recall_credit.py::consumer_closed_loop::1                            telemetry
 server/memory/app/reextract.py::replay.one::1                                          logged_only_nonanswer
 server/memory/app/reminders.py::run::1                                                 logged_only_nonanswer  # the reminder worker's pass: the namespace gets no reminder in this pass, its failure is noted on the pass and counted in the pass's outcome

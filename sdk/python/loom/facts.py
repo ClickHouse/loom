@@ -53,7 +53,8 @@ class FactsClient:
         to each triple's source memory_keys (up to 10 per triple).
 
         Returns `{"rows": [{subject, relation, object, co_occur,
-        last_seen, source_keys}, ...], "truncated": bool}`.
+        last_seen, source_keys, subject_type, object_type}, ...], "truncated": bool}`;
+        a type is "" when the entity has none.
         """
         payload: dict[str, Any] = {
             "org": self._agent.org,
@@ -87,9 +88,9 @@ class FactsClient:
         "alice WORKS_AT acme" (acme is object) from "acme EMPLOYS alice"
         (alice is object).
 
-        Returns `{"entity": <entity canonicalised like a write>, "related":
-        [{entity, co_occur, role}, ...]}`; a name with no canonical form returns
-        `entity` `""` and no neighbours.
+        Returns `{"entity": <entity canonicalised like a write>, "entity_type":
+        <its type, or "">, "related": [{entity, co_occur, role}, ...]}`; a name with no
+        canonical form returns `entity` `""` and no neighbours.
         """
         return await self._agent.transport.post(
             "/v1/facts.related",
@@ -133,7 +134,8 @@ class FactsClient:
 
         Returns `{"seed": <echoed>, "nodes": [{entity, hop,
         cumulative_weight, via_co_occur, hub, path}], "hubs": [...]}`
-        where `path` is the chain from the seed to the node, seed first.
+        where `path` is the chain of stored nodes to the node; it starts at
+        the seed or at another spelling of it that the graph holds.
         Nodes are ordered by hop ASC, then cumulative_weight DESC.
         """
         payload: dict[str, Any] = {

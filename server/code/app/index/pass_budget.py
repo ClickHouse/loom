@@ -68,7 +68,7 @@ class CodeIngestResult:
     partial: bool = False
     resume: str = ""
     # The first cut of each phase (`commits`, `bootstrap`,
-    # `walk`), so the next pass starts each phase at the entry this one
+    # `walk`, `documents`), so the next pass starts each phase at the entry this one
     # starved; `resume` shows them all, first cut first.
     cuts: dict[str, str] = field(default_factory=dict)
     # Every (org, namespace) a cut or a held model call stopped this pass before it was
@@ -132,6 +132,7 @@ _PHASE_OF_LEG = {
     "rechunk": "walk",
     "rechunk-dependents": "walk",
     "heal": "walk",
+    "documents": "documents",
 }
 
 
@@ -236,6 +237,7 @@ class RepoPass:
     self_service: bool
     bootstrap: bool = False  # no watermark, self-service: a slice of the first index
     walk: bool = False  # a watermark: the reconcile and the re-chunk are owed
+    documents: bool = False  # the entry holds the Markdown documents option
     commits: int = 0  # new commits this pass indexed for the entry (the table-count trigger)
     # The entry's new commits, oldest first, left for the
     # pass-wide scheduler instead of ingested in the entry's turn.

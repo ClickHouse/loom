@@ -673,6 +673,16 @@ _WORKERS: tuple[_Worker, ...] = (
         # the retirement queue, which stops starting sources at three quarters
         max_pass_attr="MAX_PASS_SECONDS",
     ),
+    # Deletes the retired chunk versions of imported documents past
+    # knowledge_retired_version_purge_seconds; no statement while that is 0. A pass that
+    # stopped at a bound of its own is followed by the next one after the behind interval.
+    _Worker(
+        "knowledge_retired_purge",
+        "server.knowledge.workers.retired_purge",
+        None,
+        3600,
+        behind_interval="knowledge_retired_purge_behind_interval_seconds",
+    ),
     # Builds, verifies and drops the document vector index of each namespace whose
     # method is `hnsw`; one read of the state table when there is none.
     _Worker(
@@ -949,6 +959,7 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "delete_version_check": "finishes deletes their writers asked for",
     "erasure_recovery": "resumes erasures their writers asked for: a deletion",
     "knowledge_source_retire": "finishes queued source deletions",
+    "knowledge_retired_purge": "deletes replaced versions of imported-class documents, by age",
     "oauth_signin_state_sweep": "deletes expired sign-in keys",
     "org_directory_sync": "writes the org registry itself, from the router's directory",
     "org_backfill": "registers the cell's orgs in the router's directory",
@@ -1043,6 +1054,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "memory_code_links": _picks(
         (
             "server.memory.app.code_links.link_memories",
+            "server.memory.app.event_refs.extract_memories",
             "server.memory.app.code_link_recheck.recheck_all",
         )
     ),

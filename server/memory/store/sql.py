@@ -10,10 +10,21 @@ import sys
 import unicodedata
 from typing import Any
 
-# The value memory.get serves: the native JSON column when populated, else the stored text.
-SERVED_VALUE = "if(length(toString(value_json)) > 2, toString(value_json), value)"
+
+def _served_value(text: str) -> str:
+    """The value memory.get serves, `text` naming the stored `value` column. An object is
+    the stored text parsed as the JSON column parses it, with every string kept as
+    written (`ch.JSON_STRINGS_AS_WRITTEN`): the column of a row stored with date inference
+    on holds a string that reads as a date as a Date, and renders it in another spelling.
+    The column serves a row whose text is no object (an import keeps one beside a
+    string), and a text the JSON type cannot parse; any other value is the stored text."""
+    parsed = f"toString(accurateCastOrNull({text}, 'JSON'))"
+    return f"if(length(toString(value_json)) > 2, ifNull({parsed}, toString(value_json)), {text})"
+
+
+SERVED_VALUE = _served_value("value")
 # The file projection also names its display column `value`. Read the stored column here.
-_PROCEDURE_BODY = SERVED_VALUE.replace(", value)", ", memory.value)")
+_PROCEDURE_BODY = _served_value("memory.value")
 
 
 # Preserve short scalar values for the classifier without transferring arbitrary JSON.
@@ -103,9 +114,10 @@ _MEMORY_FINAL_PROJECTION = f"""
             org, namespace, agent, user_id, session_id,
             memory_key, memory_type,
             {SERVED_VALUE} AS value,
-            -- The stored bytes, for version rows: the preferred form
-            -- above is a rendering, not what the writer wrote.
-            value AS value_text,
+            -- The stored bytes, for version rows: the form above is a rendering,
+            -- not what the writer wrote. Named by its table: a bare `value` here
+            -- reads the alias above.
+            memory.value AS value_text,
             toString(value_json) AS value_json,
             confidence, version, pinned,
             created_at, updated_at, expires_at, valid_at, valid_to, invalid_at,

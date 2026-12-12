@@ -26,6 +26,7 @@ from server.core.rmt_carry import register
 from server.core.tag_sql import TagFilter, tag_where
 from server.knowledge.domain import list_order
 from server.knowledge.domain.date_range import DateRange
+from server.knowledge.domain.document_gate import DocumentAdmission
 from server.knowledge.domain.list_order import Position
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.observability.store.event_reads import MASKED_EVENTS
@@ -481,6 +482,54 @@ async def page_documents(
     ]
 
 
+class StoredCopy(NamedTuple):
+    """What a comparison reads of one live document under an address prefix: its
+    address, who wrote it, and the revision, link and commit its `metadata` names
+    (`source_revision`, `source_link`, `repo_commit`; '' for none)."""
+
+    source_uri: str
+    actor: str
+    revision: str
+    link: str
+    commit: str
+
+
+async def copies_under(
+    org: str,
+    namespace: str,
+    prefix: str,
+    after: str,
+    limit: int,
+    *,
+    ch: _CHClient | None = None,
+) -> list[StoredCopy]:
+    """One page of the live documents of `namespace` whose address starts with
+    `prefix`, whoever wrote them, in address order past `after`, at most `limit`: one
+    range of the sort key, and no document text is read."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT source_uri, actor, "
+        "JSONExtractString(metadata, 'source_revision') AS source_revision, "
+        "source_link AS link, "
+        "JSONExtractString(metadata, 'repo_commit') AS commit "
+        "FROM loom.documents FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND startsWith(source_uri, {prefix:String}) AND source_uri > {after:String} "
+        "AND superseded_at IS NULL "
+        "ORDER BY source_uri LIMIT {limit:UInt32}",
+        params={"org": org, "ns": namespace, "prefix": prefix, "after": after, "limit": limit},
+    )
+    return [
+        StoredCopy(
+            source_uri=str(r["source_uri"]),
+            actor=str(r.get("actor") or ""),
+            revision=str(r.get("source_revision") or ""),
+            link=str(r.get("link") or ""),
+            commit=str(r.get("commit") or ""),
+        )
+        for r in rows
+    ]
+
+
 class RevisionHead(NamedTuple):
     """A live document's identifiers: its revision, its row version and the UTF-8 bytes
     of its stored text."""
@@ -563,12 +612,14 @@ async def _revision_rows(
 
 class DocumentHead(NamedTuple):
     """A document's row version, its stored `content_sha256` ('' on a row stored
-    without one), the user it belongs to ('-' for the namespace's own) and whether the
-    head is a deleted one, which only a read that asks for deleted heads returns."""
+    without one), the user it belongs to ('-' for the namespace's own), the revision
+    its text was last written as and whether the head is a deleted one, which only a
+    read that asks for deleted heads returns."""
 
     version: int
     content_sha256: str
     user_id: str
+    revision: int
     deleted: bool = False
 
 
@@ -595,7 +646,7 @@ async def document_heads(
     ch = ch or _default_client()
     authority = pg.enabled()
     rows = await ch.query_all(
-        "SELECT source_uri, version, content_sha256, user_id,"
+        "SELECT source_uri, version, content_sha256, user_id, revision,"
         " superseded_at IS NOT NULL AS deleted FROM loom.documents FINAL"
         " WHERE org = {org:String} AND namespace = {ns:String}"
         " AND source_uri IN {uris:Array(String)}"
@@ -608,6 +659,7 @@ async def document_heads(
             int(r["version"]),
             hash_text(r["content_sha256"]),
             str(r["user_id"]),
+            int(r["revision"]),
             bool(r["deleted"]),
         )
         for r in rows
@@ -622,7 +674,7 @@ async def document_heads(
             # At one version ClickHouse's copy answers, as in `get_many_by_uris`.
             if uri not in newest or newest[uri].version < head.version:
                 newest[uri] = DocumentHead(
-                    head.version, head.content_sha256, head.user_id, head.deleted
+                    head.version, head.content_sha256, head.user_id, head.revision, head.deleted
                 )
     return {uri: head for uri, head in newest.items() if deleted or not head.deleted}
 
@@ -725,6 +777,7 @@ async def list_with_chunk_counts(
     *,
     include_superseded: bool = False,
     tag_filter: TagFilter | None = None,
+    tags_none: Sequence[str] = (),
     dated: DateRange | None = None,
     uri_prefixes: list[str] | None = None,
     order: str = "ingested",
@@ -734,7 +787,8 @@ async def list_with_chunk_counts(
     ch: _CHClient | None = None,
 ) -> list[DocumentListRow]:
     """Paginated listing of the documents of one or more namespaces, newest first,
-    with per-doc live-chunk counts. `dated` keeps the documents whose `dated_at` (the
+    with per-doc live-chunk counts. `tags_none` leaves out a document carrying any one
+    of its tags, as written. `dated` keeps the documents whose `dated_at` (the
     source's date, or the write time of a document without one) is inside the range.
     `exclude` sets its values in the statement's parameters and returns a term over
     `namespace` and `source_uri` that the documents read must also hold; '' adds none.
@@ -757,6 +811,10 @@ async def list_with_chunk_counts(
         extra_where += " AND superseded_at IS NULL"
     if tag_filter is not None:
         extra_where += f" AND {tag_where(tag_filter, params)}"
+    left_out = [t for t in tags_none if t]
+    if left_out:
+        extra_where += " AND NOT hasAny(tags, {tags_none:Array(String)})"
+        params["tags_none"] = left_out
     if dated is not None and dated.since is not None:
         extra_where += " AND dated_at >= {dated_since:DateTime}"
         params["dated_since"] = dated.since
@@ -996,6 +1054,7 @@ def build_document_row(existing: DocumentRow | None = None, /, **fields: Any) ->
 async def insert_one(
     row: DocumentInsertRow,
     *,
+    admission: DocumentAdmission,
     over: int,
     sources_added: int,
     retire_older: bool = False,
@@ -1004,10 +1063,11 @@ async def insert_one(
     ch: _CHClient | None = None,
 ) -> None:
     """Insert one document row, written over the source's version `over` (0: none),
-    the one its writer read. `sources_added`: 1 when the row is live over no live version,
-    -1 when it deletes a live one (`insert_many`). `built_from`: the `doc_id` of the live
-    document the row carries columns from (its original, its author), refused once an
-    erasure removed it.
+    the one its writer read. `admission`: the read of the required regression suites
+    that names the row's text (`insert_many`). `sources_added`: 1 when the row is live
+    over no live version, -1 when it deletes a live one (`insert_many`). `built_from`:
+    the `doc_id` of the live document the row carries columns from (its original, its
+    author), refused once an erasure removed it.
     `chunked`: the write inserted the source's chunks at the row's version, which its
     head serves from now on under the Postgres authority (`pg_serving`).
 
@@ -1020,6 +1080,7 @@ async def insert_one(
     """
     await insert_many(
         [row],
+        admission=admission,
         over={row["source_uri"]: over},
         sources_added=sources_added,
         retire_older={row["source_uri"]} if retire_older else frozenset(),
@@ -1032,6 +1093,7 @@ async def insert_one(
 async def insert_many(
     rows: list[DocumentInsertRow],
     *,
+    admission: DocumentAdmission,
     over: Mapping[str, int],
     sources_added: int,
     retire_older: Set[str] = frozenset(),
@@ -1048,6 +1110,13 @@ async def insert_many(
     here (the row or the retirement) is finished by the delivery worker. `built_from` and
     `chunked`: as `insert_one`'s, for every row.
 
+    `admission`: what the required regression suites said of the texts the writer
+    stores (`server.knowledge.app.document_gate`). A live row it does not name is
+    refused (503) before anything is written, under either authority; a tombstone and
+    a retired row store no text and need no name. The argument has no default, so no
+    writer reaches the store unchecked. Rows a Postgres commit admitted are published
+    by the delivery worker without a second admission.
+
     `sources_added`: the live sources the rows add as their writer read the sources: each
     row written live over no live version counts 1, each deleting a live one -1. Under
     the ClickHouse authority a positive count is refused past the org's documents limit
@@ -1057,6 +1126,8 @@ async def insert_many(
 
     if not rows:
         return 0
+    if any(r["superseded_at"] is None and not admission.admits(r) for r in rows):
+        raise BackendUnavailableError("the document was not checked against the regression suites")
     if not pg.enabled():
         org = str(rows[0]["org"])
         org_quota.take(org, org_quota.DOCUMENTS, sources_added)

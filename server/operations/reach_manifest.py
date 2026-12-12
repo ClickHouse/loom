@@ -147,6 +147,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "code.repo.set_documents": (
+        "sdk_method",
+        "dashboard",
+    ),
     "code.repo.set_source": (
         "sdk_method",
         "dashboard",
@@ -275,6 +279,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "conversation.import": ("sdk_method",),
     "conversation.list": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "conversation.list_saved_messages": ("sdk_method",),
@@ -282,11 +287,14 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "conversation.saved_status": ("sdk_method",),
     "conversation.search": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "conversation.search_saved_messages": ("sdk_method",),
     "conversation.set_logging": (
         "sdk_method",
+        "sdk_example",
+        "plugin_hook",
         "dashboard",
     ),
     "conversation.threads": (
@@ -441,6 +449,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "insights.query": (
         "sdk_method",
         "sdk_example",
+    ),
+    "insights.sql_access": (
+        "sdk_method",
+        "dashboard",
     ),
     "instance.bundle.get_part": (
         "sdk_method",
@@ -649,6 +661,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "knowledge.source.exclude": ("sdk_method",),
     "knowledge.source.inspect": (
         "sdk_method",
         "dashboard",
@@ -694,15 +707,29 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "knowledge.source.worker.commit": ("sdk_method",),
     "knowledge.source.worker.put": ("sdk_method",),
     "knowledge.source.worker.stored": ("sdk_method",),
-    "knowledge.source.worker_accounts": ("sdk_method",),
+    "knowledge.source.worker_accounts": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.source.worker_approve": ("sdk_method",),
     "knowledge.source.worker_assign": ("sdk_method",),
-    "knowledge.source.worker_disconnect": ("sdk_method",),
+    "knowledge.source.worker_capabilities": ("sdk_method",),
+    "knowledge.source.worker_disconnect": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.source.worker_enroll": ("sdk_method",),
     "knowledge.source.worker_link": ("sdk_method",),
-    "knowledge.source.worker_preview": ("sdk_method",),
+    "knowledge.source.worker_preview": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.source.worker_profiles": ("sdk_method",),
-    "knowledge.source.worker_register": ("sdk_method",),
+    "knowledge.source.worker_register": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "knowledge.source.worker_resources": ("sdk_method",),
     "knowledge.source.worker_unlink": ("sdk_method",),
     "knowledge.suites.add_draft": ("sdk_method",),
     "knowledge.suites.dismiss_drafts": (
@@ -877,6 +904,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "memory.extraction_retry_mine": ("sdk_method",),
     "memory.extraction_status": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "memory.extraction_status_mine": ("sdk_method",),
@@ -913,6 +941,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "memory.instructions_sync": ("sdk_method",),
     "memory.keys": ("sdk_method",),
     "memory.lineage": (
         "sdk_method",
@@ -1292,7 +1321,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_example",
         "plugin_hook",
     ),
-    "run.compare_revisions": ("sdk_method",),
+    "run.compare_revisions": (
+        "sdk_method",
+        "dashboard",
+    ),
     "run.complete": (
         "sdk_method",
         "sdk_example",
@@ -1378,10 +1410,12 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "stewardship.assign": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "stewardship.get": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "stewardship.list": (

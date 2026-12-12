@@ -57,6 +57,7 @@ os.environ["LOOM_ENV_FILE"] = ""
 from server.auth.context import current_auth_var  # noqa: E402
 from server.code.app import common as code_common  # noqa: E402
 from server.settings import settings  # noqa: E402
+from tests import _loop_state  # noqa: E402
 
 if TYPE_CHECKING:
     from tests.unit.clock_fake import ManualClock
@@ -299,6 +300,48 @@ def request_markers(monkeypatch):
     for name in ("read", "write", "page"):
         monkeypatch.setattr(source_requests, name, getattr(markers, name))
     yield markers
+
+
+class ExclusionRows:
+    """The exclusion lists of document sources, in memory: the latest row per (org,
+    namespace, source name) as `(source id, detail)`, with every read and write in
+    order."""
+
+    def __init__(self) -> None:
+        self.rows: dict[tuple[str, str, str], tuple[str, str]] = {}
+        self.reads: list[tuple[str, str, tuple[str, ...]]] = []
+        self.writes: list[tuple[str, str, str, str, str]] = []
+
+    async def read(self, org: str, namespace: str, names: list[str], **_: Any) -> dict[str, Any]:
+        from server.knowledge.store.source_exclusions import StoredList
+
+        self.reads.append((org, namespace, tuple(names)))
+        return {
+            name: StoredList(*self.rows[(org, namespace, name)])
+            for name in names
+            if (org, namespace, name) in self.rows
+        }
+
+    async def write(
+        self, org: str, namespace: str, name: str, *, source_id: str, detail: str, **_: Any
+    ) -> None:
+        self.writes.append((org, namespace, name, source_id, detail))
+        self.rows[(org, namespace, name)] = (source_id, detail)
+
+
+@pytest.fixture(autouse=True)
+def exclusion_rows(monkeypatch):
+    """The list, inspect, remove and turn handlers of document sources read a source's
+    exclusion list (`server.knowledge.store.source_exclusions`) beside the registry a
+    test's own fake holds: in memory here, empty unless the test writes one, so no test
+    reaches a ClickHouse listening on this host. A test of the statements calls the
+    functions it imported itself."""
+    from server.knowledge.store import source_exclusions
+
+    rows = ExclusionRows()
+    for name in ("read", "write"):
+        monkeypatch.setattr(source_exclusions, name, getattr(rows, name))
+    yield rows
 
 
 @pytest.fixture
@@ -767,11 +810,13 @@ def _no_suite_read(request: pytest.FixtureRequest) -> Iterator[None]:
     serve (`suite_gate.read`). A unit test's client holds no suite, so the read answers
     every pair as covered by none unless a test is marked `suite_gate`. The cover a
     consolidation reads before it asks the model (`suite_holds.required_cover`) is
-    empty under the same rule. No `monkeypatch`: requesting it would set it up ahead of
-    the settings guard."""
+    empty under the same rule, and so is what a document write reads
+    (`suite_checks.for_documents`, through `document_gate.admit`). No `monkeypatch`:
+    requesting it would set it up ahead of the settings guard."""
     if request.node.get_closest_marker("suite_gate"):
         yield
         return
+    from server.knowledge.app import suite_checks
     from server.memory.app import suite_holds
     from server.memory.domain.suite_gate import SuiteAnswer
     from server.memory.store import suite_gate
@@ -782,12 +827,38 @@ def _no_suite_read(request: pytest.FixtureRequest) -> Iterator[None]:
     async def _no_cover(_org: str, _namespace: str, *, ch: Any) -> suite_holds.Cover:
         return suite_holds.Cover()
 
+    async def _no_document_covered(*_args: Any, **_kwargs: Any) -> dict[Any, Any]:
+        return {}
+
     before, cover = suite_gate._reader, suite_holds.required_cover
+    documents = suite_checks.for_documents
     suite_gate.use_reader(_none_covered)
     suite_holds.required_cover = _no_cover  # type: ignore[assignment]
+    suite_checks.for_documents = _no_document_covered  # type: ignore[assignment]
     yield
     suite_gate.use_reader(before)
     suite_holds.required_cover = cover  # type: ignore[assignment]
+    suite_checks.for_documents = documents  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
+def _no_review_rule_read(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A memory commit by a writer who is not a person reads the review rule of the
+    namespaces it brings shared content to (`review_gate.read`). A unit test's client
+    holds no namespace row, so the read answers every namespace as off unless a test is
+    marked `review_gate`."""
+    if request.node.get_closest_marker("review_gate"):
+        yield
+        return
+    from server.memory.store import review_gate
+
+    async def _all_off(_ch: object, _org: str, namespaces: Any) -> dict[str, str]:
+        return dict.fromkeys(namespaces, "")
+
+    before = review_gate.read
+    review_gate.read = _all_off  # type: ignore[assignment]
+    yield
+    review_gate.read = before  # type: ignore[assignment]
 
 
 @pytest.fixture(autouse=True)
@@ -929,6 +1000,30 @@ def _no_overtaken_check(request: pytest.FixtureRequest) -> Iterator[None]:
     writes._retire_overtaken, writes._retire_late_chunks = _none_overtaken, _none_late
     yield
     writes._retire_overtaken, writes._retire_late_chunks = original
+
+
+@pytest.fixture(autouse=True)
+def _no_relink_cursor(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A walk or a path over pairs reads the relink worker's cursor to learn whether
+    a sweep that keys links has gone past its namespace (`server/memory/app/graph_support.py`),
+    and fails when the read does. The unit fakes hold no status row, so here no sweep
+    has gone past any namespace and the read follows every open pair, unless a test is
+    marked `relink_cursor` and answers the read."""
+    from server.memory.app import graph_support
+
+    if request.node.get_closest_marker("relink_cursor"):
+        graph_support.forget()
+        yield
+        graph_support.forget()
+        return
+
+    async def _before_the_sweep(org: str, namespace: str) -> bool:
+        return False
+
+    original = graph_support.applies
+    graph_support.applies = _before_the_sweep  # type: ignore[assignment]
+    yield
+    graph_support.applies = original  # type: ignore[assignment]
 
 
 @pytest.fixture
@@ -1295,6 +1390,21 @@ def _auth_context_left_as_found() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _request_repo_left_as_found() -> Iterator[None]:
+    """Start every test with no request repository or client, and put back what was
+    there: a sync test that publishes one writes the main thread's context, and every
+    later test's search, context.pack and for_file would then leave out what that
+    repository's instruction file carries."""
+    from server.memory.domain import request_repo
+
+    repo_token = request_repo._REQUEST_REPO.set("")
+    client_token = request_repo._REQUEST_CLIENT.set("")
+    yield
+    request_repo._REQUEST_CLIENT.reset(client_token)
+    request_repo._REQUEST_REPO.reset(repo_token)
+
+
+@pytest.fixture(autouse=True)
 def _query_tag_left_as_found() -> Iterator[None]:
     """Restore `ch.query_tag_var` after every test.
 
@@ -1378,6 +1488,19 @@ def _trace_tasks_left_as_found() -> Iterator[None]:
     """
     yield
     code_common._TRACE_TASKS.clear()
+
+
+@pytest.fixture(autouse=True)
+def _pg_state_on_the_shared_loop(_shared_loop: asyncio.AbstractEventLoop) -> Iterator[None]:
+    """Fail a test that leaves a Postgres pool, its close or its opening registered for an
+    event loop other than the session's (one `asyncio.run` opened, or the test's own
+    function loop, closed by now), and forget it: `pg.close_pool()` on another loop
+    refuses while it is held (`tests/_loop_state.py`). Its name sorts before every
+    autouse fixture that takes `monkeypatch`, so a registry a test patched in is put back
+    before it reads them."""
+    yield
+    if forgotten := _loop_state.forget_state_off(_shared_loop):
+        pytest.fail(forgotten, pytrace=False)
 
 
 @pytest.fixture(autouse=True)
@@ -1488,13 +1611,14 @@ def _repair_walks_fresh() -> Iterator[None]:
 
 def _reset_deferred_ledgers() -> None:
     from server.core import namespace_write_marks
-    from server.memory.app import drops, graph_write_marks
+    from server.memory.app import drops, graph_write_marks, read_batch
     from server.memory.store import usage as memory_repo_usage
 
     memory_repo_usage._reset_for_tests()
     drops._reset_for_tests()
     namespace_write_marks._reset_for_tests()
     graph_write_marks._reset_for_tests()
+    read_batch._reset_for_tests()
 
 
 @pytest.fixture(autouse=True)
@@ -1515,9 +1639,9 @@ async def _tasks_left_as_found() -> Any:
     servers, the loop's own) are left alone.
 
     Each pass first empties the deferred ledgers (usage, drops, namespace and
-    graph write marks) and stops their timers and flusher: a flush left armed
-    would write into a later test's client and leave a deferred task that
-    `drain_task_sets` counts.
+    graph write marks, the read batch) and stops their timers and flusher: a
+    flush left armed would write into a later test's client and leave a
+    deferred task that `drain_task_sets` counts.
     """
     before = set(asyncio.all_tasks())
     yield

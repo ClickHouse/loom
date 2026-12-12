@@ -4,14 +4,30 @@ writer adds."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from typing import Any
+
+from server.memory.domain import memory_stage
+
 # The most peers a conflict check weighs per fact.
 PEER_LIMIT = 10
 
 
+def not_renamed_key(params: Mapping[str, Any], alias: str = "") -> str:
+    """The clause that widens a peer statement's own-key exclusion to the key a move
+    renames (`renamed_key` in `params`): the destination write stands for the row under
+    that key, so that row is no more its peer than the one under its own key. '' for
+    any other write."""
+    if "renamed_key" not in params:
+        return ""
+    column = f"{alias}.memory_key" if alias else "memory_key"
+    return f" AND {column} != {{renamed_key:String}}"
+
+
 def _peer_candidates_sql(in_scope: str = "") -> str:
     """Stage A: the namespace's nearest vectors, nothing else read; `in_scope`
-    is the read-scope clause (`scope_and`). No type filter: the memory row's type
-    is the one that counts, and stage B applies it."""
+    is the read-scope clause (`scope_and`), with a move's `not_renamed_key`. No type
+    filter: the memory row's type is the one that counts, and stage B applies it."""
     from server.core.vectors.search_settings import vector_search_settings
 
     return (
@@ -36,10 +52,15 @@ def _peer_candidates_sql(in_scope: str = "") -> str:
     )
 
 
-# Stage B: the candidates' rows, by sort key, with the row filters.
-_PEER_ROWS_SQL = """
+# Stage B: the candidates' rows, by sort key, with the row filters, and whether each reads
+# undecided (`memory_stage`): a decided write disputes no undecided peer.
+_PEER_ROWS_SQL = (
+    """
         SELECT memory_id, memory_key, value, pinned,
-               agent, user_id, session_id, run_id, valid_at
+               agent, user_id, session_id, run_id, valid_at,
+               """
+    + memory_stage.UNDECIDED_SQL
+    + """ AS undecided
         FROM loom.memory FINAL
         PREWHERE org = {org:String}
           AND namespace = {ns:String}
@@ -49,10 +70,12 @@ _PEER_ROWS_SQL = """
           AND tombstoned_at IS NULL
           AND status IN ('active', 'conflicted')
         """
+)
 
 
 # The pinned peers anywhere in the namespace: a pinned row outside the writer's
-# read scope still blocks a close write (pinned is a namespace-wide invariant).
+# read scope still blocks a close write (pinned is a namespace-wide invariant). A pinned
+# row is never undecided, so these rows carry no `undecided` column.
 # The pinned rows' keys come from `loom.memory` first, so the memory row decides type
 # and liveness (a vector row's own type is never read) and only those keys' vectors
 # are read. Every pinned row is weighed by distance, not only the nearest few vectors.
@@ -64,7 +87,12 @@ _PINNED_ROW_FILTER = """m.org = {org:String}
           AND m.tombstoned_at IS NULL
           AND m.status IN ('active', 'conflicted')"""
 
-PINNED_PEERS_SQL = f"""
+
+def pinned_peers_sql(not_renamed: str = "") -> str:
+    """The pinned peers within reach, nearest first; `not_renamed` is a move's
+    `not_renamed_key` clause on the memory row (alias `m`)."""
+    row_filter = _PINNED_ROW_FILTER + not_renamed
+    return f"""
         SELECT
             m.memory_id, m.memory_key, m.value, m.pinned,
             m.agent, m.user_id, m.session_id, m.run_id, m.valid_at,
@@ -79,14 +107,14 @@ PINNED_PEERS_SQL = f"""
               AND (agent, user_id, session_id, memory_key) IN (
                   SELECT m.agent, m.user_id, m.session_id, m.memory_key
                   FROM loom.memory m FINAL
-                  WHERE {_PINNED_ROW_FILTER})
+                  WHERE {row_filter})
               AND tombstoned_at IS NULL
               AND embedding_dim = {{dim:UInt16}}
               AND length(embedding) = {{dim:UInt16}}
         ) e
           ON  e.agent = m.agent AND e.user_id = m.user_id
           AND e.session_id = m.session_id AND e.memory_key = m.memory_key
-        WHERE {_PINNED_ROW_FILTER}
+        WHERE {row_filter}
           AND e.dist <= {{max_dist:Float32}}
         ORDER BY dist ASC
         LIMIT {PEER_LIMIT}

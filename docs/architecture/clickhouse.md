@@ -36,7 +36,7 @@ Retention is in [Partitioning and TTL](#partitioning-and-ttl).
 | Write-path state             | `memory_extraction_queue`, `memory_projection_failures`, `memory_drops`, `blacklist`, `blacklist_version`, `conflict_allowlist`, `learnings_queue`, `consolidation_runs`, `memory_ask_precedents`                                                                                                      | Deferred extraction, fail-open projections, `blacklist.*`, `conflicts.resolve`, `memory.consolidate`, `memory.ask`     |
 | Knowledge                    | `documents`, `document_blobs` (uploaded originals), `chunks`, `chunk_supersessions`, `chunk_term_freq`, `chunk_vectors` (the index table)                                                                                                                                                              | `knowledge.add`; `chunk_term_freq_mv`, `chunk_context_term_freq_mv`                                                    |
 | Conversations                | `conversations`, `conversation_threads`, `conversation_embeddings`                                                                                                                                                                                                                                     | `conversation.*`; `conversation_titler`                                                                                |
-| Entity graph                 | `entity_edges`, `entity_degree`, `entity_triples`, `entity_edge_memories`, `entity_edge_rows`, `entity_triple_memories`, `entity_triple_rows`, `entity_vectors`, `entity_summaries`, `entity_canonical_map`, `entity_communities`, `operator_edges`                                                    | The `memory.set` after-write projection, `entity_extractor`, `entity_communities`; `entity_degree_mv`                  |
+| Entity graph                 | `entity_edges`, `entity_degree`, `entity_triples`, `entity_edge_memories`, `entity_edge_rows`, `entity_triple_memories`, `entity_triple_rows`, `entity_type_rows`, `entity_vectors`, `entity_summaries`, `entity_canonical_map`, `entity_communities`, `operator_edges`                                | The `memory.set` after-write projection, `entity_extractor`, `entity_communities`; `entity_degree_mv`                  |
 | Code index                   | `code_files`, `code_chunks`, `code_symbols`, `code_edges`, `code_pr_history` and the other `code_*` tables                                                                                                                                                                                             | `code_ingest`, the `code_scip_*` workers, `code_pr_history`, `code_embed_recovery`, `code_summary`, `code_graph_stats` |
 | Tracker                      | `qa_sources`, `qa_item_embeddings`, `qa_link_candidates`, `qa_test_daily`, `qa_rollup_days`, `qa_fail_hours`                                                                                                                                                                                           | `tracker.source.add`, `tracker_embed`, `tracker_links`, `tracker_test_daily`                                           |
 | Runs, tasks, briefs          | `agent_runs`, `agent_turn_usage`, `session_outcomes_by_user`, `procedure_runs`, `tasks`, `task_events`, `task_leases`, `agent_run_claims`, `task_inboxes`, `session_briefs`, `context_blobs` and neighbours                                                                                            | `run.*`, `task.*` / `inbox.*`, `session.brief_*`, `context.offload`, `reflection_distill`                              |
@@ -146,10 +146,12 @@ two groups:
   carry-acknowledgement publish and withdraw, every waited entity-graph insert
   (`memory.set`, `memory.bulk_set`; `graph_insert_settings` with `wait=True`) and the
   `entity_edge_rows` and `entity_triple_rows` row links those writes send before their edges
-  and triples, a follow plan's successor inserts (`entity_triple_memories`,
-  `entity_triple_rows`, `entity_triples`), the `memory_served_daily` rows of an agent read,
-  and the `read_receipts` sender, which sends one insert each half second per process and so
-  holds one connection whatever the read rate ([read receipts](read-receipts.md#cost)).
+  and triples, `memory.bulk_set`'s `entity_type_rows`, a follow plan's successor inserts
+  (`entity_triple_memories`, `entity_triple_rows`, `entity_triples`), the
+  `memory_served_daily` rows of an agent read, and the read batch's sender, which sends the
+  `read_receipts` and `memory_exposures` rows of each half second per process in one insert
+  a table and so holds one connection whatever the read rate
+  ([read receipts](read-receipts.md#cost)).
 
 ClickHouse collects the concurrent inserts into one table in one part per partition and
 answers each once those parts are written. On return the row is as durable and as visible as
@@ -169,7 +171,7 @@ also sends `async_insert_max_query_number = 10000`, so at high rates the window,
 ClickHouse's default of 450 statements, decides the flush.
 
 Two windows: the usage-event flusher and shutdown drain, the write-mark flush, the
-`memory_served_daily` rows and the `read_receipts` sender wait up to
+`memory_served_daily` rows and the read batch's sender wait up to
 `ch_batched_insert_background_wait_max_ms` (200 ms, ClickHouse's own default), so they
 collect more rows per part. Every other batched or waited async insert waits at most
 `ch_batched_insert_wait_max_ms` (50 ms), the `agent_events` timer flush included
@@ -214,12 +216,17 @@ above and whose pool cannot grow, or on a deployment with little traffic where l
 matters more than parts: with writes too sparse to share a part, each insert still waits
 `ch_batched_insert_wait_min_ms`.
 
-The `memory_exposures` row a read writes after its answer stays fire-and-forget
-(`wait_for_async_insert = 0`, `server/memory/app/exposure_ledger.py` (`record_exposure`)).
-Its insert starts after the answer, so waiting for it cannot order the row before an erasure
-the caller asks for next: waited or not, a row that lands between the erasure's delete and
-its residue census fails the erasure. Waiting would hold a pooled connection for the batch
-wait of every read that returns memories.
+The `memory_exposures` row a read writes after its answer joins the read batch
+(`server/memory/app/read_batch.py`): the process's sender sends the rows of each half second
+in one insert, so no read waits for its row or holds a connection for it. A row lands about
+half a second after its answer, later when the process stalls or the store is slow, so
+nothing orders it before an erasure the caller asks for next: a row that lands between the
+erasure's delete and its residue census fails the erasure, which completes when run again,
+and one that lands after the census stays until the next erasure of its scope or the table's
+TTL. The hourly roll-up that `memory.exposure_summary` reads
+(`memory_exposure_breadth_hourly_refresh`) takes only rows at least ten seconds old, so a
+row that lands within ten seconds of its read reaches it. A read that a `breadth_within`
+rule counts writes its row before its answer instead (the policy witness above).
 
 ClickHouse keys the async buffer by table, statement shape, settings and user, so one
 flush can hold rows from several orgs, and one row that fails (a vector of the wrong
@@ -336,6 +343,17 @@ Two query rules keep `FINAL` correct:
   (`SELECT toString(memory_id) AS memory_id … WHERE memory_id IN …`). The `WHERE` resolves
   to the alias and silently matches nothing. `tests/unit/test_sql_alias_shadow.py` fails
   the build on this pattern.
+
+A read of several memory keys (`memory.bulk_get` and every caller of
+`get_many_by_keys`) locates the heads under `FINAL` and fetches them by
+`(memory_id, version)` without it, which is two statements and not one snapshot. A key
+rewritten while the read runs is returned at the version the read last located: a
+located version the fetch does not return is located again, at most three times
+(`server/memory/store/relocate.py`). With `LOOM_CH_READ_YOUR_WRITES` on (the default)
+that locate reads with sequential consistency ([read-your-writes](#read-your-writes)),
+so a replica that trails does not name an older head, or none, for a live key. A key
+deleted meanwhile is left out, and a key rewritten before every fetch answers 503
+`BACKEND_UNAVAILABLE`.
 
 ## Content hashes
 
@@ -721,7 +739,11 @@ flush never fails a request; a crash loses the queue.
   service by default, the column is stored without it. How to add the chain back is in
   [recommended settings](../operations/deployment.md#recommended-clickhouse-settings).
   Query vectors bind as `Array(Float32)`. A memory carries up to two vectors (value and
-  key), so at 3072 dimensions up to 12 KiB of vectors.
+  key), so at 3072 dimensions up to 12 KiB of vectors. clickhouse-connect formats a bound
+  list element by element in Python, 3.5 ms for 3,072 floats, on every statement that binds
+  it. Each embed a `memory.search` makes is therefore a `QueryVector` (`server/core/ch.py`):
+  the client builds its parameter text once, on the first statement that binds it, byte for
+  byte what the driver would build, and sends that text with every statement.
 - **One search reads a vector-similarity (HNSW) index.** Search is a `cosineDistance` scan
   over the rows the identity predicates leave: exact, or codes first and rescored where
   codes-first reads (below) apply. The bytes a read scans therefore grow with namespace
@@ -775,10 +797,14 @@ that is a bare distance call. `ORDER BY 1 - cosineDistance(…) DESC`, a second 
 `LIMIT n BY`, a window function or a `JOIN` fall back to a full scan silently. Vector
 queries order by a bare distance alias and compute similarity in Python. The chunk leg
 reads candidates with no `FINAL` or `JOIN`, then looks them up by primary key under
-`FINAL`. `tests/unit/test_vector_search_query_shape.py` guards the shape. A
-`knowledge.search` ordered by date (`order: "recent"`) therefore runs no vector leg: its
-one statement sorts the lexical matches by `dated_at` with `LIMIT 1 BY` the document
-version, over the two lower-case text columns, the chunk keys and `dated_at`.
+`FINAL`. ClickHouse copies the vector literal for every `{q:Array(Float32)}` placeholder,
+so the fact leg binds it once, as `query_vector` in its `value_distance` column.
+`distance` and the key distance read those aliases. On 21k rows of 3,072-dim vectors in
+one part, one placeholder cost 44.9 ms of CPU and two cost 48.4 ms.
+`tests/unit/test_vector_search_query_shape.py` guards the shape. A `knowledge.search`
+ordered by date (`order: "recent"`) therefore runs no vector leg: its one statement sorts
+the lexical matches by `dated_at` with `LIMIT 1 BY` the document version, over the two
+lower-case text columns, the chunk keys and `dated_at`.
 
 ### Where there is a vector index, and why not elsewhere
 
@@ -1658,7 +1684,8 @@ Loom deletes memory by writing a tombstone version (`tombstoned_at` set, every o
 carried). It is visible to the next `FINAL` read, keeps prior versions in
 `memory_versions`. Only automatic retirement without permanent refusal has a restore window. Physical removal is for erasure
 with `purge=true`, stale vector caches, runner state, the supersession rows
-`knowledge.restore` removes, and an instance transfer's stored bundle and older versions.
+`knowledge.restore` removes, the retired chunk versions of imported documents, and an
+instance transfer's stored bundle and older versions.
 
 - **`knowledge.restore`** runs a lightweight `DELETE FROM loom.chunk_supersessions` for the
   rows one delete wrote: the document's `source_uri`, the ingestions of its revision and
@@ -1669,6 +1696,58 @@ with `purge=true`, stale vector caches, runner state, the supersession rows
   takes itself back under a purge that may cover the document, it also deletes the one
   `loom.documents` row it wrote (by its `version`), so the purge leaves no copy of the
   content.
+
+- **The retired-version purge** (`knowledge_retired_purge`,
+  `server/knowledge/workers/retired_purge.py`) deletes the chunk rows of the replaced
+  versions of documents of class `imported`. Hourly, it walks
+  `loom.chunk_supersessions FINAL` by its sort key from the pass cursor, 5,000 rows a
+  read, for the versions retired longer ago than
+  `knowledge_retired_version_purge_seconds`. For each `(org, namespace)` of a batch it
+  reads `loom.documents FINAL` at the batch's addresses and keeps the versions of every
+  document that has no row, has a `source_class` other than `imported`, was deleted
+  less than 90 days ago (the time `knowledge.restore` reaches plus a day), or was
+  written in the ten minutes before the pass began. The last rule covers a
+  `knowledge.restore` that lands between the two reads: it stamps the document's row
+  with its clock, removes the supersession rows of the delete it undoes and then
+  writes the row, so the version the walk read as retired is live under a row stamped
+  inside that time. For the rest it runs two lightweight deletes with the same
+  predicate, each waiting for every replica (`lightweight_deletes_sync = 2`):
+
+  ```sql
+  DELETE FROM loom.chunks
+  WHERE org = {org:String} AND namespace = {namespace:String}
+    AND (embedding_model, source_uri, doc_version) IN {rows:Array(Tuple(String, String, UInt64))}
+  ```
+
+  then the same on `loom.chunk_supersessions`. Chunks go first: a supersession row
+  removed while its chunks are readable would make them live through
+  [the live-chunk predicate](#the-live-chunk-predicate). A pass that stops between the
+  two leaves supersession rows that name no chunk, and a later pass reads and removes
+  them. The predicate names the embedding model, so a version stored under another model
+  at the same address stays. A list of addresses or versions is cut to 64 KiB a
+  statement.
+
+  A pass is bounded three ways. After it reads a batch and before it deletes any of it,
+  it reads `system.mutations` and ends while a mutation of either table is unfinished.
+  It sends at most 16 delete statements to each table, across every namespace. It
+  starts no batch past 80% of its deadline. The cursor is the last key whose deletes
+  were sent, kept on the pass's `worker_status` row, and the start of the table once the
+  walk is done. After a pass that stopped at its delete statements or its deadline, the
+  next one starts `knowledge_retired_purge_behind_interval_seconds` (300) later instead
+  of an hour later; a pass that an unfinished mutation ended waits the hour. With the
+  setting at 0 the pass sends no statement.
+
+  The deletes mask rows: every read stops returning them at once, and their bytes leave
+  when a merge rewrites the part or when `erasure_reclaim` applies the deleted mask of
+  `loom.chunks`, which it does once the table's masked rows pass
+  `LOOM_ERASURE_RECLAIM_MIN_DEAD_FRACTION` (0.3) and
+  `LOOM_ERASURE_RECLAIM_MIN_DEAD_BYTES` (1 GiB). A build that does not run the worker
+  reads the tables as the worker left them. In a namespace whose vector search method is
+  `hnsw`, the `chunk_vectors` rows of a purged version stay: the candidate statement no
+  longer flags them retired, the keyed read of `chunks` finds no row for them, and each
+  costs a spare key or a fallback to the scan until the index's audit, which counts
+  them as dead rows, builds the index again
+  ([a search through the index](#a-search-through-the-index)).
 
 - **Erasure of `chunk_vectors`** drops partitions and deletes no row one by one. The
   `chunk_vectors.drop` step reads the `_partition_id` of the rows in scope and issues one
@@ -1700,6 +1779,23 @@ with `purge=true`, stale vector caches, runner state, the supersession rows
   The mutation rewrites each part that holds a removed row, so its cost follows the
   table's size, and the op's rate class bounds how many a namespace queues
   ([what a delete costs](skills.md#a-delete)).
+
+- **A drop of a row's pair links** deletes from `loom.entity_edge_rows` with
+  `ALTER TABLE loom.entity_edge_rows DELETE`, by link or by the values of its rows with
+  the entities each keeps (`server/memory/store/edge_row_links.py`). It runs after the
+  write's response, in `loom sensitivity-sweep` and in the replay of an owed drop (the
+  `projection_repair` worker and `ops.projection_failures.retry`, whose request waits
+  for it), and it waits for every replica (`mutations_sync = 2`): the drop reads and
+  writes links next. The table carries the `by_fact` projection, so the delete is a
+  mutation and not a lightweight `DELETE FROM`: it writes each part that holds a
+  matching link again, with its projection, without the link
+  ([rows that hold facts](memory-architecture.md#rows-that-hold-facts)). No statement
+  sends a lightweight delete to a table that carries a projection, and
+  `LIGHTWEIGHT_PURGE_TABLES` names none: a lightweight delete keeps a row in its part
+  behind a mask, and ClickHouse 26.4 builds the projection of a masked part with the
+  masked rows in it. `tests/unit/test_clickhouse_mutation_inventory.py` fails on a
+  `DELETE FROM` that names such a table, in the statement or through a constant of its
+  module; it does not see a table that a caller passes in or another module names.
 
 - **Instance transfers** remove a transfer's stored bundle with a lightweight
   `DELETE FROM loom.instance_transfer_parts` by transfer id, and its row's older versions
@@ -2157,7 +2253,9 @@ carries it (`server/core/schema/migrate.py`, `_stmt_experimental_settings`):
 
 A `vector_similarity` index is declared with no setting:
 `allow_experimental_vector_similarity_index` is obsolete and does nothing on ClickHouse
-26.4, the oldest release Loom runs on, and on the release CI tests.
+26.4, the oldest release Loom runs on, and on the release `latest` names. CI runs the
+integration cases marked `oldest_clickhouse` on both
+([the oldest release](../development/testing.md#integration-tests)).
 
 The two codec settings decide the vector layout, so the runner reads their `value`,
 `readonly`, `min`, `max` and `disallowed_values` from `system.settings` before it sends

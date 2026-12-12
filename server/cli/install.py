@@ -50,6 +50,17 @@ _INSTALL_CLIENTS: dict[str, dict[str, str]] = {
     "kiro": _KIRO_CONFIG,
 }
 
+# The one install question, `record_sessions`: the Claude Code plugin's option shows the
+# same words (`test_cli_install.py` holds them equal).
+RECORD_SESSIONS_COPY = (
+    "Off: Loom still keeps the prompts and replies it learns memories from (secrets removed, "
+    "no tool output), and you and your agent can search them by words. On: Loom also keeps "
+    "every turn as it happens, with titles, on the Conversations page, searchable by meaning. "
+    "Applies only to a namespace that is yours alone; a shared namespace's recording is its "
+    "admin's switch. Turn it off any time on the Conversations page, or ask your agent to "
+    "stop recording."
+)
+
 
 def _resolve_install_path(client: str) -> Path:
     """Map (client, current OS) → expanded config file path."""
@@ -321,11 +332,35 @@ def _install_codex_mcp(*, server_url: str, name: str, dry_run: bool, toolset: st
     return ok
 
 
-def _install_codex_capture(server_url: str, token: str, *, dry_run: bool) -> bool:
+def _codex_record_sessions(
+    flag: bool | None, *, dry_run: bool, stored: object = None
+) -> bool | None:
+    """Codex's `record_sessions` answer: the flag, else the person's answer on a terminal;
+    None (nothing written) with neither, or when ~/.loom/config.json already holds an
+    answer (`stored`), which a re-run to refresh the token keeps without asking. Codex has
+    no plugin options, so this is where the question is asked, once."""
+    if flag is not None:
+        return flag
+    if isinstance(stored, bool) or dry_run or not sys.stdin.isatty():
+        return None
+    print(
+        f"\nKeep full session transcripts (record_sessions, off by default)\n{RECORD_SESSIONS_COPY}"
+    )
+    try:
+        reply = input("Keep full session transcripts? [y/N] ")
+    except EOFError:
+        return None
+    return reply.strip().lower() in {"y", "yes"}
+
+
+def _install_codex_capture(
+    server_url: str, token: str, *, dry_run: bool, record_sessions: bool | None = None
+) -> bool:
     """The Codex capture plugin (hooks + skills) reads its server URL and token
     from ~/.loom/config.json — the one file the hooks of both coding-agent
     plugins fall back to when LOOM_BASE_URL / LOOM_API_KEY are not exported. Write
-    url + token there (0600, merging what exists) and print the two plugin
+    url + token there (0600, merging what exists), and `record_sessions` when the flag
+    or the person answered it (`_codex_record_sessions`), and print the two plugin
     commands; this CLI cannot run `codex plugin add` itself."""
     import json as _json
 
@@ -351,16 +386,22 @@ def _install_codex_capture(server_url: str, token: str, *, dry_run: bool) -> boo
             return False
     existing["url"] = server_url.rstrip("/")
     existing["token"] = token
+    changes: dict[str, Any] = {"url": existing["url"], "token": "<token>"}
+    answer = _codex_record_sessions(
+        record_sessions, dry_run=dry_run, stored=existing.get("record_sessions")
+    )
+    if answer is not None:
+        existing["record_sessions"] = changes["record_sessions"] = answer
     rendered = _json.dumps(existing, indent=2) + "\n"
     if dry_run:
-        _print_dry_run(path, {"url": existing["url"], "token": "<token>"})
+        _print_dry_run(path, changes)
     else:
         write_private(path, rendered)
         try:
             os.chmod(path, 0o600)
         except OSError:
             pass
-        print(f"✓ codex capture: wrote url + token → {path} (0600)")
+        print(f"✓ codex capture: wrote {' + '.join(changes)} → {path} (0600)")
     print("  then install the capture plugin (hooks + skills):")
     print("    codex plugin marketplace add ClickHouse/loom")
     print("    codex plugin add loom@loom")
@@ -558,7 +599,9 @@ def _install_one(
     return True
 
 
-def _install_claude_code_capture(server_url: str, token: str, *, dry_run: bool) -> bool:
+def _install_claude_code_capture(
+    server_url: str, token: str, *, dry_run: bool, record_sessions: bool | None = None
+) -> bool:
     """Configure the Claude Code capture *plugin* (conversation hooks) by
     writing LOOM_BASE_URL + LOOM_API_KEY into ~/.claude/settings.json's `env`,
     which the plugin's hooks inherit. The MCP entry written above is the separate
@@ -566,8 +609,16 @@ def _install_claude_code_capture(server_url: str, token: str, *, dry_run: bool) 
     plugin itself installs via `claude plugin install` (this CLI can't run it), so
     that's printed as the final step, with the complete endpoint as its
     `server_url`: the plugin's hooks follow that option, not LOOM_BASE_URL.
-    namespace/org come from the token."""
+    namespace/org come from the token.
+
+    No question is asked here: the plugin's `record_sessions` option asks at
+    `claude plugin install`. An answer given as `--record-sessions` or
+    `--no-record-sessions` goes into the printed install line, and into the `env` as
+    LOOM_RECORD_SESSIONS, which the hooks read before the option, so it holds even if
+    the printed line is changed."""
     import json as _json
+
+    from server.cli.doctor_client import plugin_endpoint
 
     path = Path(os.path.expanduser("~/.claude/settings.json"))
     existing: dict[str, Any] = {}
@@ -595,20 +646,25 @@ def _install_claude_code_capture(server_url: str, token: str, *, dry_run: bool) 
         env = {}
     env["LOOM_BASE_URL"] = server_url.rstrip("/")
     env["LOOM_API_KEY"] = token
+    shown = {"LOOM_BASE_URL": env["LOOM_BASE_URL"], "LOOM_API_KEY": "<token>"}
+    configs = [f"server_url={plugin_endpoint(server_url)}"]
+    if record_sessions is not None:
+        word = "true" if record_sessions else "false"
+        env["LOOM_RECORD_SESSIONS"] = shown["LOOM_RECORD_SESSIONS"] = word
+        configs.append(f"record_sessions={word}")
     existing["env"] = env
     rendered = _json.dumps(existing, indent=2) + "\n"
 
     if dry_run:
-        _print_dry_run(
-            path, {"env": {"LOOM_BASE_URL": env["LOOM_BASE_URL"], "LOOM_API_KEY": "<token>"}}
-        )
+        _print_dry_run(path, {"env": shown})
     else:
         write_private(path, rendered)
-        print(f"✓ claude-code capture: wrote LOOM_BASE_URL + LOOM_API_KEY → {path} (env)")
+        print(f"✓ claude-code capture: wrote {' + '.join(shown)} → {path} (env)")
     print("  then install the capture plugin (hooks):")
     print("    claude plugin marketplace add ClickHouse/loom")
-    endpoint = f"{server_url.rstrip('/')}/mcp?toolset=coding&schema_profile=plugin"
-    print(f'    claude plugin install clickhouse-loom@loom --config "server_url={endpoint}"')
+    print("    claude plugin marketplace update loom")
+    options = " ".join(f'--config "{c}"' for c in configs)
+    print(f"    claude plugin install clickhouse-loom@loom {options}")
     return True
 
 
@@ -671,6 +727,15 @@ def _add_install_flags(p_install: argparse.ArgumentParser) -> None:
         help="claude-code: add the user-scope MCP entry even when the loom plugin is "
         "installed (it mounts the server itself; both = every tool listed twice).",
     )
+    p_install.add_argument(
+        "--record-sessions",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Keep full session transcripts in a namespace that is yours alone "
+        "(record_sessions). claude-code: set in the plugin's option and its settings env; "
+        "codex: set in ~/.loom/config.json. Unset, Codex asks on a terminal and Claude "
+        "Code asks at `claude plugin install`.",
+    )
 
 
 def _cmd_install(args: argparse.Namespace) -> int:
@@ -725,11 +790,16 @@ def _cmd_install(args: argparse.Namespace) -> int:
     ]
     # Claude Code also has a capture *plugin* (conversation hooks); wire its env
     # (LOOM_BASE_URL + LOOM_API_KEY) so background recording works, not just the tools.
+    record_sessions = getattr(args, "record_sessions", None)
     if "claude-code" in clients:
-        _install_claude_code_capture(args.server_url, token, dry_run=args.dry_run)
+        _install_claude_code_capture(
+            args.server_url, token, dry_run=args.dry_run, record_sessions=record_sessions
+        )
     # Codex's capture plugin reads ~/.loom/config.json.
     if "codex" in clients:
-        _install_codex_capture(args.server_url, token, dry_run=args.dry_run)
+        _install_codex_capture(
+            args.server_url, token, dry_run=args.dry_run, record_sessions=record_sessions
+        )
     if not args.dry_run and len(failed) < len(clients):
         print(f"\nRestart the affected client(s) to load Loom (server: {args.server_url}/mcp).")
     if failed:

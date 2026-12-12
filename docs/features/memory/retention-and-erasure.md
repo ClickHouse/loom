@@ -15,10 +15,10 @@ it.
 
 No memory, embedding, version-history, conversation, entity, summary, working-memory or
 knowledge table has a TTL in `schemas/schema.sql`, and no worker retires rows by age.
-The link tables `entity_triple_rows` and `entity_edge_rows` follow `entity_triples` and
-`entity_edges`: no TTL. An erasure deletes the links of the memories it erases, and
-`loom erasure-re-verify --completed-since … --resume` the orphan links an older build's
-erasure left behind.
+The link tables `entity_triple_rows`, `entity_edge_rows` and `entity_type_rows` follow
+`entity_triples` and `entity_edges`: no TTL. An erasure deletes the links of the memories
+it erases, and `loom erasure-re-verify --completed-since … --resume` the orphan links an
+older build's erasure left behind.
 A row leaves the served set only when:
 
 - **its writer removes it**: `memory.delete`, a same-key rewrite that supersedes it,
@@ -207,6 +207,13 @@ Namespace `retention_days` never expires `audit_log` rows. Only
 indefinitely. Namespace `warm_days` can still move audit rows to warm storage. Removing a
 namespace retention window does not change the deployment's explicit audit retention.
 
+`namespace.get` answers `logging_never_set` from the namespace's
+`conversation_logging_set_at` and its audit rows. A Record conversations switch last set
+before that change time was stored, or by the previous build, is known only by its
+`conversation.set_logging` or `namespace.register` audit row. Once
+`LOOM_RETENTION_AUDIT_LOG_DAYS` removes that row, such a namespace with recording off
+reads as never set again.
+
 The `retention_reconcile` worker applies the last two rows as one idempotent
 `ALTER TABLE … MODIFY TTL` per table, per `(org, namespace)` when overrides exist, and
 removes a table's TTL once no namespace and no deployment window is left on it. On
@@ -327,6 +334,12 @@ and the `memory.import` audit rows that list them. For an imported item the link
 `import:` and a digest of its text, which confirms a guessed text; a `namespace` erasure
 removes the links.
 
+A regression suite's result set about a document carries no user either, so a `user_id`
+erasure leaves it, and so does deleting the document. The set holds the document's
+address and the unkeyed SHA-256 of one revision's title and text, and no title or text;
+a `namespace` erasure removes it
+([regression suites](../../architecture/regression-suites.md#erasure)).
+
 A `user_id` erasure removes the verbatim chunks stamped with the user, and the chunks
 stamped with no user (`-`) under one of the user's `(namespace, key)` pairs, whoever's
 memory they belong to: a `-` chunk can hold the user's text, and the write path retires
@@ -386,9 +399,10 @@ flowchart TD
 ```
 
 - **Checkpointed, idempotent steps.** Each finished step is recorded in
-  `steps_completed`. The `erasure_recovery` worker resumes a saga stranded
-  `in_progress` or `failed` from its checkpoint. A step waits up to
-  `LOOM_ERASURE_MUTATION_WAIT_S` for its mutation, then fails naming it.
+  `steps_completed`. The `erasure_recovery` worker resumes a saga stranded `in_progress`
+  or `failed` from its checkpoint. A step waits up to `LOOM_ERASURE_MUTATION_WAIT_S` for
+  its mutation, then fails naming it, and the server log names the last failure reason
+  ([a mutation that keeps failing](#a-mutation-that-keeps-failing)).
 - **Document sources stop before the documents go.** A namespace erasure retires the
   namespace's [document sources](../knowledge.md#document-sources) in
   `knowledge_sources.retire`, its first step, clearing their credentials, then waits for
@@ -694,12 +708,19 @@ their census and the rows of the history of shared copies stamped before it
 ### A mutation that keeps failing
 
 ClickHouse retries a mutation that fails and keeps it queued. The step waiting on it
-fails with `MutationFailed` in the saga's `failure_reason`, and the server log names the
-mutation and its reason. Each rerun of the saga finds that mutation still queued, waits
-on it and fails again. While one on `loom.memory_usage_events` is queued, every
-[credit retraction](../runs.md#taking-back-a-runs-credit) that is not a dry run answers
-`503 BACKEND_UNAVAILABLE`, in every namespace. This read names the mutation and its
-cause (`loom` is your `LOOM_CH_DATABASE`):
+fails with `MutationFailed` in the saga's `failure_reason` after three polls in a row
+report a failure, and the server log names the mutation and its reason. A poll that
+reports a part out of memory (code 241, `MEMORY_LIMIT_EXCEEDED`) is left out of the
+three: ClickHouse retries such a part once the server has room, so the step keeps
+waiting. Polls that report any failure for 45 seconds in a row fail the step with
+`MutationFailed` too. That is under any `erasure_recovery` pass deadline, so the worker
+counts the attempt and goes on to the next saga. A step still waiting at
+`LOOM_ERASURE_MUTATION_WAIT_S` fails with `MutationStillRunning`, and the server log
+names the last failure reason. Each rerun of the saga finds a failing mutation still
+queued, waits on it and fails again. While one on `loom.memory_usage_events` is queued,
+every [credit retraction](../runs.md#taking-back-a-runs-credit) that is not a dry run
+answers `503 BACKEND_UNAVAILABLE`, in every namespace. This read names the mutation and
+its cause (`loom` is your `LOOM_CH_DATABASE`):
 
 ```sql
 SELECT table, mutation_id, latest_fail_reason FROM system.mutations
@@ -770,6 +791,36 @@ A new table that can hold memory content needs a saga step and a census entry (o
 `STEP_ONLY_TABLES` with its reason; a unit test fails otherwise. The saga is
 `server/erasure/app/saga.py` (`run_saga`), the backends `server/erasure/app/backends.py`,
 the worker `server/erasure/workers/recovery.py`.
+
+## Prune what is never read
+
+`memory.health` (viewer) reports how many live rows nobody has read. A row is
+`silent` when it has no recall credit and no served read in the last
+`silent_after_days` (default 30, from 1 to 3650). `silent_share` is `silent` divided
+by `live`. `silent_older` counts the silent rows older than that window.
+`recalled_ever` and `used_ever` are separate: a reported use does not clear `silent`.
+`top_recalled` lists up to `top_k` keys (default 10) with the most recall credit. It
+does not list the silent keys.
+
+A namespace whose rows had never been recalled or served answered `live` 9,
+`recalled_ever` 0, `used_ever` 0, `silent` 9, `silent_older` 0, `silent_share` 1.0
+and `top_recalled` `[]`.
+
+Name the candidates with `memory.list`. Each entry has `recall_count`. A row at 0
+has no recall credit. A served read that did not grant recall credit is not on that
+field; the health count is the one that includes it. Which reads count is in
+[cost and usage](../observability/cost-and-usage.md).
+
+Remove a row with `memory.delete`. To keep the text but lower its rank after a
+deadline, set `ttl_seconds` and `on_expire` `demote` on `memory.set`, or change only
+the expiry with `memory.touch`. The sweep and the three endings are in
+[writer-set expiry](#writer-set-expiry). A fact that should leave search on a date,
+while a key read still returns it, uses `valid_to`. See
+[short-lived facts](./writing.md#short-lived-facts).
+
+`memory.outcome` (`outcome` `used`, `positive` or `negative`) and `run.complete`
+`memories_used` record that a run relied on a row. That updates `used_ever` once the
+totals catch up. It does not take the row out of `silent`.
 
 ## Limits
 

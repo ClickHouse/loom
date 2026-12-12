@@ -174,10 +174,13 @@ def test_claude_code_capture_writes_env_preserving_settings(
     }
     assert d["theme"] == "dark"  # unrelated settings preserved
     # The plugin's hooks follow its `server_url`, so the printed install names the endpoint.
+    out = capsys.readouterr().out
     assert (
         'claude plugin install clickhouse-loom@loom --config "server_url=https://hosted.example/mcp'
-        '?toolset=coding&schema_profile=plugin"' in capsys.readouterr().out
+        '?toolset=coding&schema_profile=plugin"' in out
     )
+    # a marketplace added before may not list clickhouse-loom until it is refreshed
+    assert out.index("claude plugin marketplace update loom") < out.index("plugin install")
 
 
 def test_install_one_toolset_rides_the_url(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1811,3 +1814,135 @@ def test_devin_install_targets_the_devin_user_file(
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(sys, "platform", platform)
     assert cli._resolve_install_path("devin") == tmp_path / ".config" / "devin" / "mcp_config.json"
+
+
+# ---- record_sessions: the one install question ----
+
+
+def test_record_sessions_copy_is_the_plugin_options() -> None:
+    """Codex's question and Claude Code's plugin option say the same words."""
+    from pathlib import Path
+
+    root = Path(cli.__file__).resolve().parents[2]
+    manifest = json.loads(
+        (root / "integrations/claude-code-plugin/.claude-plugin/plugin.json").read_text()
+    )
+    option = manifest["userConfig"]["record_sessions"]
+    assert option["description"] == cli.RECORD_SESSIONS_COPY
+    assert (option["type"], option["default"]) == ("boolean", False)
+
+
+@pytest.mark.parametrize(
+    ("answer", "word"), [(True, "true"), (False, "false"), (None, None)], ids=["on", "off", "unset"]
+)
+def test_claude_code_capture_carries_a_record_sessions_answer(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    answer: bool | None,
+    word: str | None,
+) -> None:
+    """The flag goes into the printed install line and into the settings `env`, which the
+    hooks read before the plugin option; unset, neither, and the plugin's option asks."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr("builtins.input", lambda *_: pytest.fail("claude-code asks nothing"))
+    assert cli._install_claude_code_capture("https://h", "T", dry_run=False, record_sessions=answer)
+    env = json.loads((tmp_path / ".claude" / "settings.json").read_text())["env"]
+    out = capsys.readouterr().out
+    install = next(line for line in out.splitlines() if "claude plugin install" in line)
+    if word is None:
+        assert "LOOM_RECORD_SESSIONS" not in env and "record_sessions" not in install
+    else:
+        assert env["LOOM_RECORD_SESSIONS"] == word
+        assert install.endswith(f'--config "record_sessions={word}"')
+
+
+def _codex_config(home) -> dict:
+    return json.loads((home / ".loom" / "config.json").read_text())
+
+
+@pytest.mark.parametrize("flag", [True, False])
+def test_codex_capture_writes_the_record_sessions_flag_without_asking(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, flag: bool
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda *_: pytest.fail("the flag answers"))
+    assert cli._install_codex_capture("https://h", "T", dry_run=False, record_sessions=flag)
+    assert _codex_config(tmp_path) == {"url": "https://h", "token": "T", "record_sessions": flag}
+    # A flag replaces a stored answer.
+    assert cli._install_codex_capture("https://h", "T", dry_run=False, record_sessions=not flag)
+    assert _codex_config(tmp_path)["record_sessions"] is (not flag)
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_codex_keeps_a_stored_answer_without_asking(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, stored: bool
+) -> None:
+    """A re-run to refresh the token, on a terminal and with no flag, keeps the answer the
+    file holds: an Enter at a [y/N] question would have turned a stored true off."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".loom").mkdir()
+    (tmp_path / ".loom" / "config.json").write_text(json.dumps({"record_sessions": stored}))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    asked: list[str] = []
+    monkeypatch.setattr("builtins.input", lambda prompt: asked.append(prompt) or "")
+    assert cli._install_codex_capture("https://new", "T2", dry_run=False, record_sessions=None)
+    assert _codex_config(tmp_path) == {
+        "url": "https://new",
+        "token": "T2",
+        "record_sessions": stored,
+    }
+    assert asked == []
+
+
+@pytest.mark.parametrize(
+    ("reply", "answer"), [("y", True), ("Yes", True), ("", False), ("n", False)]
+)
+def test_codex_asks_on_a_terminal(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    reply: str,
+    answer: bool,
+) -> None:
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    asked: list[str] = []
+    monkeypatch.setattr("builtins.input", lambda prompt: asked.append(prompt) or reply)
+    assert cli._codex_record_sessions(None, dry_run=False) is answer
+    assert asked == ["Keep full session transcripts? [y/N] "]
+    assert cli.RECORD_SESSIONS_COPY in capsys.readouterr().out
+
+
+def test_codex_without_a_terminal_or_in_a_dry_run_writes_no_answer(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr("builtins.input", lambda *_: pytest.fail("nobody to ask"))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    assert cli._codex_record_sessions(None, dry_run=True) is None
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    assert cli._codex_record_sessions(None, dry_run=False) is None
+    assert cli._install_codex_capture("https://h", "T", dry_run=False, record_sessions=None)
+    assert "record_sessions" not in _codex_config(tmp_path)
+
+
+def test_install_claude_code_with_the_flag_asks_nothing(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import argparse
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda *_: pytest.fail("claude-code asks nothing"))
+    _no_claude_binary(monkeypatch)
+    p = argparse.ArgumentParser()
+    cli._add_install_flags(p)
+    assert p.parse_args([]).record_sessions is None
+    args = p.parse_args(["--client", "claude-code", "--token", "T", "--record-sessions"])
+    assert cli._cmd_install(args) == 0
+    env = json.loads((tmp_path / ".claude" / "settings.json").read_text())["env"]
+    assert env["LOOM_RECORD_SESSIONS"] == "true"
+    assert '--config "record_sessions=true"' in capsys.readouterr().out
+    off = p.parse_args(["--client", "codex", "--token", "T", "--no-record-sessions"])
+    assert off.record_sessions is False

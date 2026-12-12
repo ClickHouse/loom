@@ -318,7 +318,8 @@ async def _set_record_from_messages(
 
     identity = input.model_dump(include={"org", "namespace", "agent", "user_id", "session_id"})
     kept, forgotten = await drop_deleted_values(get_client(), identity, bulk_input.entries)
-    results = (await handle_memory_bulk_set(bulk_input)).written if kept else []
+    bulk_out = await handle_memory_bulk_set(bulk_input) if kept else None
+    results = bulk_out.written if bulk_out is not None else []
     # A refused record (a value its writer deleted, a blacklisted value, a pinned or
     # locked key) gets no evidence, typed record or count: the message did not produce
     # the stored row. A restatement of the stored value keeps its evidence.
@@ -368,6 +369,7 @@ async def _set_record_from_messages(
     return MemorySetFromMessagesOutput(
         written=[r.model_copy() for r in written],
         refused=[*forgotten, *refused_facts(results)],
+        proposed=list(getattr(bulk_out, "proposed", None) or []),
         tokens_in=llm.tokens_in,
         tokens_out=llm.tokens_out,
         llm_provider=llm.provider,
@@ -412,30 +414,28 @@ def _pipeline_steps(input: MemorySetFromMessagesInput) -> list[Any]:
 
 
 async def _ontology_warnings(input: MemorySetFromMessagesInput, state: Any) -> list[str]:
-    """Ontology warnings: extracted entities + relation verbs not in the
-    namespace's accepted ontology each yield one soft warning. Cold (no
-    ontology) namespaces return empty."""
+    """Ontology warnings: each entity type the model gave and relation verb outside the
+    namespace's accepted ontology yields one soft warning (an unaccepted type is not
+    stored). Cold (no ontology) namespaces return empty."""
     ontology_warnings: list[str] = []
     try:
         from server.identity.app.namespace_ontology import load_namespace_ontology
 
         ont = await load_namespace_ontology(input.org, input.namespace)
         if ont.get("entity_type") or ont.get("relation_verb"):
-            accepted_entities = {n.lower() for n in ont.get("entity_type", [])}
+            accepted_types = {n.lower() for n in ont.get("entity_type", [])}
             accepted_verbs = {n.lower() for n in ont.get("relation_verb", [])}
-            seen_entity_warnings: set[str] = set()
+            seen_type_warnings: set[str] = set()
             seen_verb_warnings: set[str] = set()
             for fact in state.extracted_facts or []:
-                for ent in fact.get("entities") or []:
-                    e_lc = str(ent).strip().lower()
+                for t_lc in (fact.get("entity_types") or {}).values():
                     if (
-                        e_lc
-                        and accepted_entities
-                        and e_lc not in accepted_entities
-                        and e_lc not in seen_entity_warnings
+                        accepted_types
+                        and t_lc not in accepted_types
+                        and t_lc not in seen_type_warnings
                     ):
-                        seen_entity_warnings.add(e_lc)
-                        ontology_warnings.append(f"entity_type:{e_lc} not in accepted ontology")
+                        seen_type_warnings.add(t_lc)
+                        ontology_warnings.append(f"entity_type:{t_lc} not in accepted ontology")
                 for triple in fact.get("relations") or []:
                     if not isinstance(triple, (list, tuple)) or len(triple) < 3:
                         continue
@@ -723,6 +723,7 @@ async def _set_from_messages(
     return MemorySetFromMessagesOutput(
         written=[_BulkSetResult.model_validate(w) for w in state.written],
         refused=[_RefusedFact.model_validate(r) for r in state.refused],
+        proposed=list(state.proposed),
         tokens_in=state.tokens_in,
         tokens_out=state.tokens_out,
         llm_provider=state.llm_provider,

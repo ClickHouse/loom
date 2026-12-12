@@ -24,10 +24,13 @@ import pytest
 
 from server.core.paths import MIGRATIONS_DIR
 
-pytestmark = pytest.mark.skipif(
-    not os.environ.get("LOOM_CH_HOST"),
-    reason="LOOM_CH_HOST not set — integration tests require a live CH",
-)
+pytestmark = [
+    pytest.mark.oldest_clickhouse,
+    pytest.mark.skipif(
+        not os.environ.get("LOOM_CH_HOST"),
+        reason="LOOM_CH_HOST not set — integration tests require a live CH",
+    ),
+]
 
 ROOT = Path(__file__).resolve().parents[2]
 FILE = "173_memory_embeddings_dim_index.sql"
@@ -44,7 +47,7 @@ async def main():
     ch = get_client()
     await ch.connect()
     set_query_tag(sys.argv[1])
-    rows = await find_embedding_stubs(batch_size=100, max_attempts=5, ch=ch)
+    rows = await find_embedding_stubs(batch_size=100, max_attempts=5, exclude_orgs=(), ch=ch)
     print(json.dumps(sorted(r["memory_key"] for r in rows)))
 
 asyncio.run(main())
@@ -135,7 +138,8 @@ def _migrate_argv(mig_dir: Path) -> list[str]:
         sys.executable,
         "-u",
         "-m",
-        "server.core.schema.migrate",
+        "server.cli",
+        "migrate",
         "--migrations-dir",
         str(mig_dir),
     ]

@@ -33,6 +33,7 @@ from server.knowledge.app.mcp_worker_approval import (
     namespace_erasing,
     require_worker_writer,
 )
+from server.knowledge.app.mcp_worker_read import WorkerAccountScope
 from server.knowledge.app.mcp_worker_runtime import current_routes
 from server.knowledge.app.mcp_worker_selection import SelectionAuthority
 from server.knowledge.domain.mcp_identity import ResourceIdentity, resource_uri
@@ -66,7 +67,11 @@ if TYPE_CHECKING:
     from asyncpg import Connection
 
     from server.auth.jwt import AuthInfo
-    from server.knowledge.api.models_worker_setup import WorkerSourceSetup
+    from server.knowledge.api.models_worker_setup import (
+        WorkerCapabilitiesInput,
+        WorkerResourcesInput,
+        WorkerSourceSetup,
+    )
     from server.knowledge.app.mcp_worker_routes import WorkerRoutes
 
 _EVIDENCE_PURPOSE = "knowledge_sources.worker_setup_evidence"
@@ -185,27 +190,36 @@ class SetupAuthority:
         )
 
 
-async def resolve(
-    setup: WorkerSourceSetup, owner: str, routes: WorkerRoutes, *, conn: Connection | None = None
-) -> SetupAuthority:
-    """The collection's current approval within the routes file, and the caller's own
-    account linked under it; `unavailable` without the approval, `denied` without the
-    account. On `conn`, an authority transaction, both rows are read locked until it ends,
-    and a row a writer holds answers `overloaded`."""
+async def approved_account(
+    org: str,
+    namespace: str,
+    worker_id: UUID,
+    profile_digest: str,
+    connection_id: UUID,
+    owner: str,
+    routes: WorkerRoutes,
+    *,
+    conn: Connection | None = None,
+) -> tuple[approvals.WorkerApproval, frozenset[WorkerMode], accounts.AccountState]:
+    """The collection's current approval of the profile within the routes file, the modes
+    both allow, and `owner`'s own account linked under it: `unavailable` without an active
+    approval that allows `live`, `denied` when the account row is missing, inactive or on
+    another profile. The account row is keyed by `owner`, so another person's connection
+    is a missing row. On `conn`, an authority transaction, both rows are read locked
+    until it ends, and a row a writer holds answers `overloaded`."""
     if current_routes() is not routes:
         raise SetupRefused("unavailable")
-    org, worker, digest = setup.org, setup.worker_id, setup.profile_digest
-    key = approvals.ApprovalKey(org, setup.namespace, worker, digest)
+    key = approvals.ApprovalKey(org, namespace, worker_id, profile_digest)
     try:
         if conn is None:
             approval = await approvals.current(key)
             row = await accounts.current_reader_account(
-                org, setup.namespace, owner, worker, setup.connection_id
+                org, namespace, owner, worker_id, connection_id
             )
         else:
             approval = await approvals.current_on(conn, key, lock=True)
             row = await accounts.reader_account_on(
-                conn, org, setup.namespace, owner, worker, setup.connection_id, lock=True
+                conn, org, namespace, owner, worker_id, connection_id, lock=True
             )
     except WorkerRowBusy:
         raise SetupRefused("overloaded") from None
@@ -214,13 +228,50 @@ async def resolve(
         for mode, bit in approvals.MODE_BITS.items()
         if approval is not None
         and approval.modes & bit
-        and routes.permits(worker, org, digest, mode, False)
+        and routes.permits(worker_id, org, profile_digest, mode, False)
     )
     if approval is None or not approval.active or "live" not in modes:
         raise SetupRefused("unavailable")
-    if row is None or row[0] != digest or not row[1].active:
+    if row is None or row[0] != profile_digest or not row[1].active:
         raise SetupRefused("denied")
-    state = row[1]
+    return approval, modes, row[1]
+
+
+async def account_scope(
+    named: WorkerResourcesInput | WorkerCapabilitiesInput, owner: str, routes: WorkerRoutes
+) -> WorkerAccountScope:
+    """`owner`'s own account under the collection's approval (`approved_account`), as one
+    read found it, for a call that reads the account through its worker."""
+    approval, _, state = await approved_account(
+        named.org,
+        named.namespace,
+        named.worker_id,
+        named.profile_digest,
+        named.connection_id,
+        owner,
+        routes,
+    )
+    return WorkerAccountScope(
+        named.worker_id,
+        named.org,
+        named.namespace,
+        owner,
+        named.connection_id,
+        state.generation,
+        named.profile_digest,
+        approval.generation,
+    )
+
+
+async def resolve(
+    setup: WorkerSourceSetup, owner: str, routes: WorkerRoutes, *, conn: Connection | None = None
+) -> SetupAuthority:
+    """The collection's current approval within the routes file, and the caller's own
+    account linked under it (`approved_account`), as the authority of one setup step."""
+    org, worker, digest = setup.org, setup.worker_id, setup.profile_digest
+    approval, modes, state = await approved_account(
+        org, setup.namespace, worker, digest, setup.connection_id, owner, routes, conn=conn
+    )
     # Team reads need the provision's team access for the mode as well as the approval's:
     # each read checks both again (`CurrentRead`, `fence_live_delivery`).
     team = approval.team_access and routes.permits(worker, org, digest, setup.mode, True)

@@ -69,7 +69,9 @@ import { keepOpenOnToasts, toast, toastError, toastWithId } from "./Toast";
 import { committedAnyway, errorLine, toastCommitted } from "../lib/errorWords";
 import { IconButton } from "./IconButton";
 import { SkeletonText } from "./Skeleton";
-import { Chip, ExternalLink, fieldError, Loading, LoadingSkeleton, Tip, Unavailable } from "./ui";
+import { Alert, Chip, ExternalLink, fieldError, Loading, LoadingSkeleton, Tip, Unavailable } from "./ui";
+import { CopyButton } from "./CopyButton";
+import { inFile, refPath, refRepo } from "../lib/instructionRefs";
 import { AnchoredPopover } from "./ui/AnchoredPopover";
 import { CHIP_OUTLINE_CLASS } from "./ui/Chip";
 import { confirmAction } from "./ConfirmDialog";
@@ -1305,6 +1307,10 @@ export function MemoryInspector({
               {detail?.status === "duplicate" && detail.canonical_key && (
                 <RedirectBadge canonicalKey={detail.canonical_key} onFollow={openMemory} />
               )}
+              {/* The whole id: a rule Loom could not add names the memory by it. */}
+              {detail?.found && detail.memory_id && (
+                <CopyButton text={detail.memory_id} label="Copy id" ariaLabel="Copy memory id" className="shrink-0" />
+              )}
             </div>
             <div className="flex items-center gap-1 shrink-0">
               <IconButton
@@ -1345,6 +1351,7 @@ export function MemoryInspector({
                 <section>
                   {editing ? (
                     <div className="space-y-2">
+                      <InstructionFileWarning detail={detail} />
                       <TextAreaField
                         aria-label="Memory value"
                         value={draft}
@@ -1827,6 +1834,15 @@ export function MemoryInspector({
                                 </div>
                               )}
                             </button>
+                            {/* A reviewer's own words: text, with its line breaks kept. */}
+                            {h.rejection_reason && (
+                              <p
+                                data-testid="history-rejection-reason"
+                                className="px-2 pb-1.5 text-xs text-text-muted whitespace-pre-wrap [overflow-wrap:anywhere]"
+                              >
+                                Rejected: {h.rejection_reason}
+                              </p>
+                            )}
                             {isOpen && history[0] && (
                               <div className="px-2 pb-2">
                                 <DiffView
@@ -2572,6 +2588,20 @@ function ExpiryEditor({
         </Dropdown.Content>
       </Dropdown>
     </div>
+  );
+}
+
+/** Above the edit form of a memory a repository's instruction file carries: a new wording
+ *  makes the next plan rewrite the file's line. */
+function InstructionFileWarning({ detail }: { detail: MemoryDetail }) {
+  const ref = (detail.instruction_refs ?? []).find(inFile);
+  if (!ref) return null;
+  return (
+    <Alert
+      state="warning"
+      size="small"
+      text={`This memory is in ${refPath(ref)} of ${refRepo(ref)}; editing it makes the next plan rewrite that line.`}
+    />
   );
 }
 

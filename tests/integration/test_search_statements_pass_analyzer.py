@@ -29,6 +29,8 @@ from tests.unit.schema_ddl import view_select  # noqa: E402
 from tests.unit.test_chunk_two_stage import _stage2_row  # noqa: E402
 from tests.unit.test_memory_search_service import StubCH, _q  # noqa: E402
 
+pytestmark = pytest.mark.oldest_clickhouse
+
 
 def _cands_one_trip(*rows: tuple[str, int, float]) -> list[dict[str, Any]]:
     return [
@@ -1086,12 +1088,18 @@ async def test_budget_violation_reader_and_graph_reader_statements_pass_the_anal
 
     from server.memory.api.models_facts import FactsTraverseInput
     from server.memory.app import facts as facts_handlers
+    from server.memory.app import graph_support
+
+    async def before_the_sweep(org: str, namespace: str) -> bool:
+        # The stub holds no status row of the relink worker: no sweep has gone past.
+        return False
 
     stub = StubCH()
     import pytest as _pytest
 
     mp = _pytest.MonkeyPatch()
     mp.setattr(facts_handlers, "get_client", lambda: stub)
+    mp.setattr(graph_support, "applies", before_the_sweep)
     try:
         await facts_handlers.handle_facts_traverse(
             FactsTraverseInput(org="clickhouse", namespace=ns, seed_entity="user")
@@ -1108,6 +1116,7 @@ async def test_budget_violation_reader_and_graph_reader_statements_pass_the_anal
     stub = StubCH()
     mp = _pytest.MonkeyPatch()
     mp.setattr(facts_handlers, "get_client", lambda: stub)
+    mp.setattr(graph_support, "applies", before_the_sweep)
     try:
         await facts_handlers.handle_facts_path(
             FactsPathInput(org="clickhouse", namespace=ns, entity_a="user", entity_b="clickhouse")
@@ -1277,9 +1286,11 @@ async def test_threads_and_category_read_statements_pass_the_analyzer(
     ch_client, monkeypatch
 ) -> None:
     """Conversation.threads with an agent filter (the aggregate
-    alias that shadowed the WHERE predicate, code 184) and the two plain reads
-    behind namespace.list_categories (the correlated ORDER BY subquery, code
-    48) — captured through the stub with their real parameter types."""
+    alias that shadowed the WHERE predicate, code 184), the session reach read
+    it makes first (the namespace directory, with the org's retention as a
+    scalar subquery) and the two plain reads behind namespace.list_categories
+    (the correlated ORDER BY subquery, code 48) — captured through the stub
+    with their real parameter types."""
     from server.identity.api.models_namespace_catalog import NamespaceListCategoriesInput
     from server.identity.app import namespace_catalog as ns_handlers
     from server.knowledge.api.models_conversations import ConversationThreadsInput
@@ -1294,7 +1305,7 @@ async def test_threads_and_category_read_statements_pass_the_analyzer(
         NamespaceListCategoriesInput(org="o", namespace="ns")
     )
     await handle_conversation_threads(ConversationThreadsInput(org="o", namespace="ns", agent="a"))
-    assert len(ch.query_all_calls) == 3, [s[:40] for s, _ in ch.query_all_calls]
+    assert len(ch.query_all_calls) == 4, [s[:40] for s, _ in ch.query_all_calls]
     for sql, params in ch.query_all_calls:
         try:
             ch_client.query(f"EXPLAIN QUERY TREE {sql}", parameters=params)

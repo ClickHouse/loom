@@ -140,13 +140,11 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "entity_canonical_map": ("gap", "memory"),
     "entity_communities": ("gap", "memory"),
     "entity_edge_memories": ("gap", "memory"),
-    "entity_edge_rows": (
-        "insert_once",
-        "every column is in the sort key: a re-insert is the same row",
-    ),
+    "entity_edge_rows": ("builder", "test_triple_row_links.py"),
     "entity_summaries": ("gap", "memory"),
     "entity_triple_memories": ("gap", "memory"),
-    "entity_triple_rows": (
+    "entity_triple_rows": ("builder", "test_triple_row_links.py"),
+    "entity_type_rows": (
         "insert_once",
         "every column is in the sort key: a re-insert is the same row",
     ),
@@ -164,6 +162,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "memory_chunks": ("gap", "memory"),
     "memory_doc_stats": ("view", "memory_doc_stats_refresh"),
     "memory_embeddings": ("builder", "test_rmt_write_is_typed.py"),
+    "memory_event_refs": ("builder", "test_repository_column_sets_match_schema.py"),
     "memory_evidence": ("gap", "memory"),
     "memory_extraction_queue": ("gap", "memory"),
     "memory_record_conflicts": ("gap", "memory"),

@@ -79,6 +79,7 @@ chunks carry a vector; until then `code.search` answers lexically
 | `code.repo.add_branch`      | admin  | index another branch of a repository you maintain; it inherits remote, token, prefixes and access, and reuses its source's embeddings                     |
 | `code.repo.set_access`      | admin  | set `classification` (`standard` / `restricted`) and `join_policy` (`open` / `approval` / `closed`)                                                       |
 | `code.repo.set_source`      | admin  | link the tracker namespaces this repository reads, primary first ([tracker overview](../tracker/overview.md#linking-a-tracker-to-a-repository))           |
+| `code.repo.set_documents`   | admin  | turn the repository's Markdown files into documents, or off ([Markdown files as documents](#markdown-files-as-documents))                                 |
 | `code.repo.remove`          | admin  | retire a self-service index; `confirm` must equal the namespace                                                                                           |
 
 Arguments are in the [operations reference](../../reference/operations.md#code).
@@ -191,6 +192,107 @@ curl -fsS -X POST "$LOOM_BASE_URL/v1/code.repo.add" \
 The answer names each branch's namespace. Branches it could not add come back in
 `skipped` with the reason.
 
+## Markdown files as documents
+
+A repository's design notes, runbooks and docs folder answer questions a code search
+does not. `code.repo.set_documents` turns them into documents: the ingest pass keeps one
+document for each Markdown file (`.md`, `.markdown`) the option selects, in the
+repository's trunk code namespace, with a link to the code host and the date of the
+commit that last changed the file. The pass reads the files from the mirror it already
+holds, so the option needs no second clone, credential or reader. It works for a
+self-service entry and an operator-configured one; an entry another Loom instance
+indexes has no mirror here and gets no documents.
+
+```bash
+curl -fsS -X POST "$LOOM_BASE_URL/v1/code.repo.set_documents" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org":"acme","namespace":"code-widgets","enabled":true,
+       "paths":["docs/**/*.md","README.md"],
+       "link_template":"https://github.com/acme/widgets/blob/{commit}/{path}"}'
+```
+
+| Field           | Meaning                                                                                                                                                                                                                                                                                                                                              |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `namespace`     | the repository's trunk code namespace, which `code.repos` names in `documents.namespace`; a branch namespace is refused                                                                                                                                                                                                                              |
+| `enabled`       | `true` keeps the documents; `false` retires the ones the pass wrote                                                                                                                                                                                                                                                                                  |
+| `paths`         | at most 20 globs relative to the repository root, default `**/*.md`; `**/` matches any run of directories, `*` and `?` stay inside one path segment, and matching is case-sensitive                                                                                                                                                                  |
+| `link_template` | an https URL with `{branch}`, `{path}` and `{commit}` (the commit the file was read at), each path segment percent-encoded; a template that does not start with `https://` is refused; an empty one, or one whose filled value is not a link a document stores (no host, a user name, a space, over 2,048 characters), writes documents with no link |
+
+What the pass does with the option:
+
+- A document's address is `repo-doc:<repo id>:<path>`, where `<repo id>` is the id of
+  the repository's `repo:<id>` tag. It is tagged `source-kind:repo_file` and
+  `repo:<id>`, has the provenance class `imported`, and is written by the pass's own
+  actor, `worker:code-repo-documents`, which no token writes as. A writer's re-save of
+  such a document's text keeps the pass as its author and cannot change the `source_*`
+  keys of its metadata, its link among them (`SOURCE_METADATA_LOCKED`).
+- A path the entry's
+  [exclusions](../../operations/code-index-operations.md#configure-the-entry) keep out of
+  the code index is not a document, whatever the globs select: its `exclude` globs, a
+  line of its `.loomignore`, a `.gitattributes` `linguist-generated` or
+  `linguist-vendored` pattern, and the built-in rules when
+  `LOOM_CODE_INGEST_DENYLIST_BUILTIN` is on. A changed `exclude` list retires the
+  documents it refuses at the next pass. The entry's path prefixes do not narrow the
+  selection: a README and a docs folder sit outside a source scope.
+- At a commit, option and exclusions it already brought over, the pass reads nothing.
+  Otherwise it lists the tree once, compares the selected files with the stored
+  documents, and reads and writes only the files whose content or link changed. A pass
+  that runs out of time repeats the comparison at its next run and writes nothing twice.
+- A file that left the tree, or that the globs no longer select, has its document
+  retired, with a `knowledge.delete` audit row. A document another writer holds at such
+  an address is never overwritten or retired.
+- At most `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` files are documents. The selected paths
+  past it, in path order, are left out and counted in `documents.left_out`. A file
+  larger than `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES`, or an empty one, is not a
+  document.
+- `code.repo.remove` erases the repository's namespace, these documents and the option
+  included.
+
+Each row of `code.repos` carries `documents`: the option (`enabled`, `paths`,
+`link_template`), the `namespace` the documents are in, and what the last pass that
+brought the tree over left (`count`, `head`, `left_out`). The listing serves it from the
+repository's status, so a change shows within `LOOM_CODE_STATUS_TTL_S`.
+
+The documents are in a code namespace, so they are found in three ways:
+
+- `loom_search` under a code scope searches the repository's trunk namespace, so a
+  coding session in the repository finds them with no setup.
+- `knowledge.search` reads them when `namespaces` names `documents.namespace`, beside
+  any collection the same call names; one ranked list answers.
+- A deployment that wants them in every unscoped search adds `code` to
+  `LOOM_KNOWLEDGE_SEARCH_FANOUT_KINDS`. An unscoped search does not reach a code
+  namespace by default.
+
+They carry the repository's access: a reader of the trunk namespace reads them, and a
+restricted repository's documents are as restricted as its code. `code.search` still
+returns the same files' sections for someone reading code; no search op reads both
+stores, so no file answers twice.
+
+### On the repository's card
+
+The dashboard's **Repositories** page shows the option on an opened repository, under
+its attached documents, as **Markdown files as documents**:
+
+- A maintainer of the repository sets the switch, the paths (one glob to a line, at most 20) and the link template, whose three placeholders are named under the field, and
+  saves them together with `code.repo.set_documents`. A refusal is shown under the form
+  in the server's words, and the form keeps what was typed.
+- Turning the switch off asks for confirmation first: the next pass retires the
+  documents made from the repository's files, which removes them from search.
+- While the option is on, the section says how many files are documents and at which
+  commit, and how many the bound left out. Before the first pass that brings the files
+  over it says the next pass does.
+- A reader of the repository sees the same state with the switch disabled and the role
+  it needs. A server that does not serve the option shows no section.
+
+The repository's list of attached documents leaves the file documents out. The card's
+list and the `docs` section of `code.context_pack` call `knowledge.list` with
+[`tags_none`](../knowledge.md#leaving-tagged-documents-out-of-a-list) set to
+`["source-kind:repo_file"]`, so they hold what people attached, and the card's
+**Remove** is never offered on a document the next pass would write again. While the
+option is on the card says under the list that the Markdown files are searched as
+documents and are not listed there. `knowledge.list` on the trunk namespace without the
+field lists both kinds, and a search finds both.
+
 ## Repository profiles and compiler preflight
 
 Every entry reports a `profile` and `provider` in `code.index_status`. `generic` drives
@@ -278,9 +380,12 @@ with `kind: "code"`.
 
 `namespace.delete` keeps a repository's directory row, inactive: `namespace.browse` and
 `namespace.join` skip it, and `code.repos` lists it only to a caller who may read it. No
-ingest pass, `loom code init` or `code.repo.*` call makes it active again, an add over the
-deleted name included. An admin of the namespace reactivates it with `namespace.register`
-and `active: true`.
+ingest pass or `loom code init` makes it active again. An admin of the namespace
+reactivates it with `namespace.register` and `active: true`. Once no entry holds the name
+(`code.repo.remove`), `code.repo.add` or `code.repo.add_branch` by an admin of it registers
+it again as new, live, before it stores the entry, keeping a restriction it had, a `closed`
+rule included. A soft-deleted namespace of another kind under the name is in use to them
+(`REPO_EXISTS`).
 
 Both `namespace.register` calls send `tags` and `owner_email` as `namespace.get` returns
 them (`["code"]` and empty for a row the registry wrote). On a restricted row, each takes
@@ -300,7 +405,7 @@ and survives restarts. `code.refresh` (writer) and the admin ops always need a g
 | A self-service card stays at `error`                     | read `stage_detail` in `code.repos`; a failed clone retries next pass (timeout `LOOM_CODE_BOOTSTRAP_CLONE_TIMEOUT_S`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | A private self-service repository stops fetching         | `LOOM_JWT_SECRET` was rotated; re-enter the token                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | An entry is missing from `code.repos`                    | check `loom.code.repos_config_errors`; `code.repos` lists only what the caller may read, plus permitted request-only and adoption rows with `readable: false`. To a caller who may not read it, an entry is listed only once its namespace has an active directory row and, to a caller with no grant or request there, its rule is not `closed` (a flat admin still sees a standard one); a restricted one only as [who can read](#who-can-read) says. A failed read of the directory rows or of the repository's maintainers hides such an entry, and a failed read of the caller's grants hides one listed only for the caller's own grant or request, until a later read succeeds |
-| A deleted repository namespace cannot be found or joined | `namespace.delete` keeps its directory row, inactive, and nothing the code index runs makes it active again: an admin of the namespace reactivates it with `namespace.register` ([who can read](#who-can-read))                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| A deleted repository namespace cannot be found or joined | `namespace.delete` keeps its directory row, inactive, and no ingest pass makes it active again: an admin of the namespace reactivates it with `namespace.register`, or adds the repository again once no entry holds the name ([who can read](#who-can-read))                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | Revoking or lowering an admin answers busy               | a revoke on a code namespace first re-reads `loom.code_repos`, so it sees the branches added here from another process, and answers busy while that read fails; retry once the read succeeds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | A restricted branch added here has no admin              | its admins were all copies from branches added here, which the sync revokes; grant admin on one of the repository's operator entries (with none, the operator lists a branch of it in `LOOM_CODE_REPOS_JSON` first)                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | A new maintainer lacks the other branches                | the admin grant was made before this process read `loom.code_repos` (that process logs `not synced` the first time); the next admin grant or approval on a branch of the repository, or a branch added, copies it; or grant it again                                                                                                                                                                                                                                                                                                                                                                                                                                                  |

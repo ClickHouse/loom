@@ -283,6 +283,25 @@ def test_remove_without_confirm_sends_nothing(
     assert calls[-1][1] == {"name": "notes", "confirm": "other", "delete_documents": True}
 
 
+def test_exclude_sends_each_address_and_remove_lets_them_back(
+    calls: list[Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `exclude` sends its addresses under the wrong list, drops a repeated
+    `--id`, sends both lists, or calls the op with no address."""
+    named = ["exclude", "--namespace", "fleet-scout", "--name", "notes"]
+    first, second = "source-doc:1:" + "a" * 64, "source-doc:1:" + "b" * 64
+    assert _run([*named, "--id", first, "--id", second]) == 0
+    assert _run([*named, "--id", first, "--remove"]) == 0
+    assert calls == [
+        ("knowledge.source.exclude", {"name": "notes", "add": [first, second]}),
+        ("knowledge.source.exclude", {"name": "notes", "remove": [first]}),
+    ]
+    with pytest.raises(SystemExit) as refused:
+        _run(named)
+    assert refused.value.code == 2 and len(calls) == 2
+    assert "--id" in capsys.readouterr().err
+
+
 def _answers(
     monkeypatch: pytest.MonkeyPatch, status: int, answer: dict[str, Any]
 ) -> list[dict[str, Any]]:
@@ -347,6 +366,71 @@ def test_sync_now_prints_the_start(
     ]
     # Without --full the request asks for the changed documents only.
     assert _run(SYNC_NOW) == 0 and sent[-1]["full"] is False
+
+
+def test_sync_now_accept_absent_sends_a_full_acceptance(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--accept-absent` sends no acceptance or one that is not a full
+    request, when a call without the flag sends the field, when an accepted loss is
+    answered with the sentence that the copies are kept, when the sentence of an
+    accepted request tells a source worker's registration of a retirement, when a
+    server that did not read the field is not named, or when a source that keeps no
+    copies is told of a retirement."""
+    kept = {"name": "decks", "enabled": True, "copies": "kept"}
+    sent = _answers(monkeypatch, 200, kept)
+    assert _run([*SYNC_NOW, "--accept-absent"]) == 0
+    assert (sent[-1]["full"], sent[-1]["accept_absent"]) == (True, True)
+    printed = capsys.readouterr()
+    assert printed.err == ""
+    # `kept` is the answer of an assigned source and of a registration alike.
+    assert printed.out.splitlines()[3:] == [
+        "An assigned source's next full turn retires every copy its listing no longer "
+        "names; a source worker's registration keeps its copies."
+    ]
+    assert _run(SYNC_NOW) == 0 and "accept_absent" not in sent[-1]
+    assert capsys.readouterr().out.splitlines()[3:] == ["Stored copies are kept."]
+    _answers(monkeypatch, 200, kept | {"ignored_args": ["accept_absent"]})
+    assert _run([*SYNC_NOW, "--accept-absent"]) == 0
+    printed = capsys.readouterr()
+    # A server that did not read the field accepted nothing: its own sentence stands.
+    assert printed.out.splitlines()[3:] == ["Stored copies are kept."]
+    assert printed.err.strip() == (
+        "The server that answered holds no retirement: --accept-absent was not read, and "
+        "the request is a full sync."
+    )
+    # A source the sync worker reads answers no `copies` word and holds no retirement.
+    _answers(monkeypatch, 200, {"name": "decks", "enabled": True})
+    assert _run([*SYNC_NOW, "--accept-absent"]) == 0
+    assert capsys.readouterr().out.splitlines()[3:] == []
+
+
+def test_list_names_each_held_retirement_on_stderr(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a source whose turn held a retirement is not named with its two
+    counts and the command that accepts it, when a source that holds none or an answer
+    without the fields is named, or when stdout is no longer the op's answer."""
+    held = {"name": "wiki notes", "sync": {"status": "ok", "absent_held": 500, "copies": 1000}}
+    fine = {"name": "decks", "sync": {"status": "ok", "absent_held": 0, "copies": 0}}
+    answer = {"sources": [held, fine, {"name": "older", "sync": {"status": "ok"}}]}
+    _answers(monkeypatch, 200, answer)
+    assert _run(["list", "--namespace", "team docs", "--org", "acme"]) == 0
+    printed = capsys.readouterr()
+    assert json.loads(printed.out) == answer
+    line = (
+        "HELD wiki notes: 500 of 1000 documents are no longer listed and were not retired. "
+        "Check the source, then accept the loss: loom knowledge source sync-now "
+        "--namespace 'team docs' --name 'wiki notes' --accept-absent"
+    )
+    assert printed.err.splitlines() == [line]
+    # The command prints the op's answer as JSON: the mark of private source text is
+    # in that answer, and no line of the commands that word theirs is added to it.
+    _answers(monkeypatch, 200, answer | {"mirrored": True})
+    assert _run(["list", "--namespace", "team docs", "--org", "acme"]) == 0
+    printed = capsys.readouterr()
+    assert json.loads(printed.out) == answer | {"mirrored": True}
+    assert printed.err.splitlines() == [line]
 
 
 def test_sync_now_against_a_server_without_the_field_prints_the_next_pass(
@@ -493,3 +577,80 @@ def test_a_server_that_cannot_pause_says_not_changed(
     # An item change the server refuses for a worker source keeps the server's line.
     assert _run([*UPDATE, "--link", LINK]) == 1
     assert "HTTP 422 SOURCE_WORKER_OWNED" in capsys.readouterr().err
+
+
+SUITE_LIST = ["list", "--namespace", "docs", "--org", "acme"]
+RECORD_RESULTS = (
+    "record passing results for a hash with: loom call knowledge.suites.submit_results "
+    "--data @results.json (source_uri, content_sha256); the next sync writes the file"
+)
+
+
+def _suite_held(uri: str, sha: str, state: str = "missing") -> dict[str, Any]:
+    """One file a required suite holds, as a source's status serves it."""
+    counts = {"passed": 0, "failed": 1 if state == "failed" else 0, "unavailable": 0}
+    held = {"source_uri": uri, "suite": "finance", "revision": 3, "state": state}
+    return held | counts | {"content_sha256": sha}
+
+
+def test_source_list_prints_the_held_files_with_their_hashes(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when stdout is no longer the op's answer alone, when a source with held
+    files is not named with their count, when a listed file lacks its address, hash,
+    suite or state, when the files past the listed ones are not counted, when the
+    command that records results is missing or printed once a source, or when a source
+    that holds none, or an answer without the fields, prints a line."""
+    first, second = "51" * 32, "a7" * 32
+    files = [_suite_held("drive/refunds.md", first), _suite_held("drive/tax.md", second, "failed")]
+    decks = {"name": "decks", "sync": {"status": "ok", "checks_held": files}}
+    decks["sync"]["checks_held_total"] = 5
+    wiki = {"name": "wiki", "sync": {"status": "ok", "checks_held": files[:1]}}
+    wiki["sync"]["checks_held_total"] = 1
+    fine = {"name": "notes", "sync": {"status": "ok", "checks_held": [], "checks_held_total": 0}}
+    older = {"name": "older", "sync": {"status": "ok"}}
+    answer = {"sources": [decks, fine, wiki, older]}
+    _answers(monkeypatch, 200, answer)
+    assert _run(SUITE_LIST) == 0
+    printed = capsys.readouterr()
+    assert json.loads(printed.out) == answer
+    assert printed.err.splitlines() == [
+        "decks: 5 file(s) held by a required regression suite",
+        f"  drive/refunds.md  {first}  suite finance revision 3  missing",
+        f"  drive/tax.md  {second}  suite finance revision 3  failed",
+        "  and 3 more",
+        "wiki: 1 file(s) held by a required regression suite",
+        f"  drive/refunds.md  {first}  suite finance revision 3  missing",
+        RECORD_RESULTS,
+    ]
+    # No held file anywhere: stderr stays empty and stdout is the answer.
+    answer = {"sources": [fine, older]}
+    _answers(monkeypatch, 200, answer)
+    assert _run(SUITE_LIST) == 0
+    printed = capsys.readouterr()
+    assert json.loads(printed.out) == answer and printed.err == ""
+
+
+def test_source_list_prints_no_state_the_server_did_not_serve(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a held file served with no state (a token narrowed below the
+    namespace) is printed with one, or loses its address, hash or suite, or when an
+    address that holds a line break or an escape character breaks its line."""
+    sha = "51" * 32
+    unserved = dict.fromkeys(("passed", "failed", "unavailable"))
+    narrowed = _suite_held("drive/refunds.md", sha, "") | unserved
+    sync = {"status": "ok", "checks_held": [narrowed], "checks_held_total": 1}
+    _answers(monkeypatch, 200, {"sources": [{"name": "decks", "sync": sync}]})
+    assert _run(SUITE_LIST) == 0
+    assert capsys.readouterr().err.splitlines() == [
+        "decks: 1 file(s) held by a required regression suite",
+        f"  drive/refunds.md  {sha}  suite finance revision 3",
+        RECORD_RESULTS,
+    ]
+    sync["checks_held"] = [narrowed | {"source_uri": "drive/a\n\x1b[2Jb.md"}]
+    assert _run(SUITE_LIST) == 0
+    assert capsys.readouterr().err.split("\n")[1:3] == [
+        f"  drive/a  [2Jb.md  {sha}  suite finance revision 3",
+        RECORD_RESULTS,
+    ]

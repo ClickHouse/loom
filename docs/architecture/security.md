@@ -86,6 +86,13 @@ its caller names the same person as the delegated creator; an answer's child los
 Mirrored source registration remains unavailable while the document-access and session
 protections are incomplete ([document sources](document-sources.md#who-may-read)).
 
+The same rule names the person behind a credential for raw sessions
+(`server/auth/own_namespace.py`, `person_behind`): a sign-in, a personal token, or a root
+token that is not a service account and acts for nobody else (`loom mint-token --subject
+<email> --user-token`). A general service-account token (a Standard or capture dashboard
+token, `loom mint-token` without `--user-token`), an admin-minted token and every child
+token name nobody, so each is its own writer ([session reach](#session-reach)).
+
 **Signing keys.** `LOOM_JWT_SECRET` is the root secret: it signs as kid `default` and
 seals the private half of every other key in `loom.signing_keys`, so a database reader
 without it cannot mint tokens. Every process loads the keyring at boot and every
@@ -605,6 +612,66 @@ middle entity of a path, through the body the suite sends as another tenant, so 
 answer never passes. `curator.` is a covered group: `curator.status` needs the admin role,
 so it is not a read-only op, and the group is what brings it into the walk.
 
+### Session reach
+
+Every raw turn records its writer: a `loom.conversations` row, its `loom.conversation_embeddings`
+row and a `loom.memory_evidence` row carry `writer`, set to `session_owner()`
+(`server/memory/app/provenance.py`). That is `human:<subject>` for the person behind the
+credential (`person_behind`), else the token's own actor (`process:sa:...`). A deferred
+extraction stores the owner when it is queued and stamps it on replay. A row with no writer
+(`''`, written before writers were recorded or by the previous build) is nobody's.
+
+`conversation.search`, `conversation.search_saved_messages` (both legs), `conversation.get`,
+`conversation.list`, `conversation.threads` and `memory.recall` read inside the caller's
+session reach (`server/knowledge/app/session_reach.py`):
+
+- In a namespace that is the caller's own, or whose Record conversations switch is on, the
+  caller reads every session.
+- Elsewhere the caller reads only turns whose `writer` is in its writer list, and never a turn
+  with no writer.
+- A turn older than its namespace's retention window (the namespace's days, else the org's,
+  else the deployment's) is left out of search before the sweep removes it.
+- A thread is listed, counted and opened only from its turns in reach. Its thread row records
+  no writer, and the titler writes its title from the opening turns, so where the caller reads
+  only their own sessions `conversation.get` answers a thread with none of their turns as
+  missing rather than serve its title.
+
+The writer list is `session_owner()` alone for a token, so a token never reads its creator's
+or a sibling token's sessions. For a person it adds the unrevoked tokens the person made that
+read through the person's grants (`inherit_creator_grants`), read from
+`loom.service_accounts` and cached for the revocation refresh interval. Those tokens already
+read whatever the person reads. A registry that cannot be read leaves the person alone in the
+list, which shows fewer sessions, never more. A namespace directory that cannot be read
+refuses the read with 503.
+
+**Own.** `caller_owns` (`server/auth/own_namespace.py`) decides whether a namespace is the
+caller's own. It is own when the person behind the credential is its `owner_email` and the
+namespace is a personal one (`personal-`, `u-`, `col-me-`) or is named after its owner (self
+sign-up and single sign-on accounts, a claimed agent sign-up). An agent sign-up's own service
+account owns its namespace. With sign-in off every namespace is own. A registry that cannot be
+read is not own, and neither is a soft-deleted namespace. `namespace.get` answers `own`, and
+`own_with_personal_token` when the namespace is not own but the person who made this token, or
+whom a default `loom mint-token` token names, owns it: a "My coding agent" token would be own
+there. It grants nothing.
+`server.identity.app.namespace.namespace_is_own` reads the directory row for a caller that
+holds only the name.
+
+**The recording switch.** `conversation.set_logging` needs writer at the gate; its handler
+(`check_may_set_logging`, `server/identity/app/conversation_logging.py`) admits an admin of
+the namespace, or a caller for whom it is own (`caller_owns`), so a person turns recording
+on or off in their own namespace with a "My coding agent" token. A soft-deleted or
+unregistered namespace is nobody's own. Everyone else gets a 403: a token whose maker owns
+the namespace but which is not that person (`creator_owns`) is told it needs a "My coding
+agent" token, and anyone else that only an admin of the namespace can. A `loom mint-token
+--subject <person>` token holds that person's grants, so where she is an admin it passes as
+one. In a shared namespace the switch stays its admins', since turning it on lets every
+member read every session.
+
+**Why not the `creator` claim.** Every delegated token carries `creator`, including an org
+admin's shared CI token and a narrow token a person hands to a tool. Reading as the creator
+would give each of them the creator's private sessions. The signed `reads_as_creator` claim
+is the one statement that a token is the person.
+
 ### Authority kept past a request
 
 A consent to a copy rule's schedule keeps no token. Whether the rule may run for its owner
@@ -700,6 +767,30 @@ A token whose claim covers every name (`*`), or names the namespace, is admitted
 that does not exist, so for it the refusal itself sets a restricted namespace apart, and
 so can the note above.
 
+A person's sign-in names, besides their own namespaces, each restricted namespace they hold
+a live direct grant on (`login.widen_with_restricted_grants`), so its maintainers and
+approved readers need no second token. A soft-deleted one is named only where the grant is
+`admin`: its admins decide whether it comes back, and a sign-in after the delete names it
+to none of its readers and writers. Every op that brings a soft-deleted namespace back (`namespace.register` with
+`active: true`, `code.repo.add`, `code.repo.add_branch`, `tracker.source.add`) asks this
+gate at admin, so of those sign-ins an org admin's or platform admin's can; a `writer`
+sign-in's own role stays below admin there, as on a live restricted namespace, and a
+delegated token never holds a grant above `writer` on one
+(`token_grants.restricted_grant_role`). The name follows the grant alone, never the role:
+an OAuth refresh or a dashboard sign-in re-reads the role after the claim was resolved, and
+a role change alone never changes the names. The name serves calls that address it: no `all_mine`
+fan-out or `tracker.duplicate_check` sweep reads a soft-deleted namespace, no call that
+names none lands in one (the default namespace, `memory.instructions_sync` without
+namespaces), and `namespace.list_mine` does not list one, so once that list answers the
+dashboard neither offers it nor lands on it unless a link names it. Its admin can review it and bring it back
+without its memories reaching an agent's recall. These read the namespace-kind directory
+(`namespace_kinds.deleted`), which fails open: while it cannot be read and no snapshot is
+cached, nothing counts as deleted. A delete or a claim release reaches the server process
+that served it at once and every other process within 30 seconds, as a namespace brought
+back does.
+`code.search`'s tie-break still reads the file paths of the caller's recent memories in
+every namespace they may read.
+
 The org-admin routes that change who administers a namespace (`/v1/admin/namespace.adopt`,
 `/v1/admin/claim_release`) follow the same rule. On a restricted namespace where the
 restricted gate refuses the caller at admin (it needs a token naming the namespace and a
@@ -746,6 +837,68 @@ can be switched off.
 | ------------------------------ | ------- | ----------------------------------------------------------------- |
 | `LOOM_RESTRICTED_SERVE`        | `true`  | `false` refuses every restricted read while ingest continues.     |
 | `LOOM_RESTRICTED_AUDIT_INLINE` | `true`  | `false` writes the audit row beside the answer (a kill loses it). |
+
+### The review rule
+
+A namespace's `review_policy` (`loom.namespaces.review_policy`: `''` is off, `independent`
+is on, and any other stored value reads as on) refuses new shared memory from a writer
+who is not a person. It is enforced in the admission every memory commit passes
+(`server/memory/domain/admission.py::admit`, called by `checked_write` under ClickHouse
+and by `commit_versions` under the Postgres memory authority) and, for an op the
+admission does not hold, before that op's first write
+(`server/memory/app/review_routes.py::refuse_non_person`): a promotion to the shared
+tier and a guide save write no memory row, the settlement of a conflict keeps the text
+its rows serve, and a rollback, a restore into a namespace that exists and a
+consolidation would be refused after part of their work. Every op that is not read-only
+is named in `review_policy.ROUTES` or `review_policy.NO_SHARED_CONTENT`, and
+`tests/unit/test_review_policy_routes.py` fails for one that is not.
+
+- **The writer** is the request's (`provenance.writer_actor`): the token's actor, else
+  the actor of the running job. Only an actor that begins `human:` is a person; a
+  service account, a pipeline, a command, a call with no identity and a process whose
+  writer seam is not wired are not. No body field and no stored column is read.
+- **The check** (`review_policy.enforce_policy`) judges each row the whole namespace
+  would be served. It passes a row that serves what its key's head serves, compared by
+  the hash of the served value, and a row the review handler granted its exact permit;
+  it refuses every other with 403 `AUTH_INSUFFICIENT`, `reason: "review_required"`, and
+  nothing of the batch is stored.
+- **The outcome before the commit.** `memory.set` and `memory.bulk_set` read the rule
+  once a pass, before they build a row, and store a covered write as a proposal: a
+  row with status `proposed` serves nothing, so the check passes it. A key that holds
+  an accepted fact is refused (`memory.set`, 409 `KEY_HOLDS_FACT`) or skipped
+  (`memory.bulk_set`, the verdict `review_required`), and a covered batch retires,
+  supersedes and flags no other row. The pass hands the rule it read to the check
+  (`review_policy.known`), which reads it no second time. Extraction and
+  `memory.import` write through the bulk write. The check stays behind every route: a
+  covered row that would still be served is refused there
+  ([what each write answers](../features/memory/writing.md#the-review-rule)).
+- **The judging permit.** A correction plan's dry run of each item runs inside
+  `review_policy.judging()`: it is judged as the write of the person who will accept
+  the plan, whoever submits it. Only a dry run honours the permit, and nothing else
+  enters it.
+- **A write that replaces a row.** `memory.move` retires its old key for the row it
+  writes under the new one, so that write runs inside `review_policy.replacing()` and
+  is never stored as a proposal: the check refuses a covered move with 403 and the old
+  key stays served.
+- **Fail closed.** The commit function reads the rule before its commit section
+  (`server/memory/store/review_gate.py`), with sequential consistency and no cache. A
+  read that fails, and a row whose namespace the read did not answer, refuse the write
+  with 503 `OVERLOADED`, in a namespace with the rule on or off.
+- **The cost** is one point read of `loom.namespaces` on its key `(org, namespace)` for
+  every namespace-wide write by a writer who is not a person, in every namespace. A
+  person's write sends the statements it sent before. An op refused before its write adds
+  one such read for each call by a writer who is not a person, and `conflicts.bulk_accept`
+  one for each pair that names a shared row.
+- **The restore permit.** `loom instance import` restores rows that were served in the
+  instance they came from, and writes them inside `review_policy.restoring()`; nothing
+  else enters it.
+
+Only a person who administers the namespace changes the rule, and it turns on only on a
+server that requires sign-in, once every live replica runs the migration that adds the
+column ([rolling-upgrade rule 191](rolling-upgrades.md#the-rules)). The change is
+inserted with `wait_for_async_insert`, leaves an audit row `namespace.review_policy`,
+and moves the organisation's grant watermark and, under the Postgres memory authority,
+its policy generation.
 
 ### History policy
 
@@ -1335,19 +1488,24 @@ there (`steps_pg.pg_holds_namespace`). Every other table keyed by namespace is e
 with a reason (`tests/unit/test_in_use_coverage.py`), which a new table cannot skip. A
 namespace can hold such rows without a registry row when auto-registration failed or was
 off, for data older than it, and for a grant made before the first write. The ClickHouse
-read is one statement that stops at the first row in each table
-(`server/identity/store/namespace_census.py`, `in_use`), read under the name's claim and
-the account's (`account_change`, which `namespace.register` and `namespace.restore` hold
-too) with sequential consistency; when it cannot be read the sign-up fails and nothing
-is provisioned. The personal-namespace auto-claim passes over a name in use to its
-fallback name, a workload trust's exchange refuses an agent name in use, and a first
-write's auto-registration names no owner on a name in use (rows a read or a run leaves
-aside, `namespace_autoregister.READ_TRACES`, which a fresh `namespace.register` still
-counts), so only an admin of the name completes the registration, a writer that is one
-included. It names none either for a token of another org (a platform administrator's,
-`namespace_autoregister.maybe_autoregister`): a name in a tenant org is that org's to
-own. The exchange sets aside the rows a request writes about itself under the name it
-names (`namespace_census.REQUEST_TRACES`: a latency reading, an exposure, a search
+read is one statement with a branch per table (`server/identity/store/namespace_census.py`,
+`in_use`). A branch stops at its first row; a fresh name matches none, so each branch reads
+to the end of the name's range, or of the org's for the few tables keyed by org alone, and
+never another org's rows. `sso_links`, `sql_access` and `erasure_requests` are not sorted by
+the name: their branches list the name's keys from a projection sorted by it, then read
+those keys through the table's own key. The statement is read under the name's claim and the
+account's (`account_change`, which `namespace.register` and `namespace.restore` hold too)
+with sequential consistency, which costs one Keeper round trip per table read on a
+replicated or shared table and nothing on a plain MergeTree table; when it cannot be read
+the sign-up fails and nothing is provisioned. The personal-namespace auto-claim passes
+over a name in use to its fallback name, a workload trust's exchange refuses an agent name
+in use, and a first write's auto-registration names no owner on a name in use (rows a read
+or a run leaves aside, `namespace_autoregister.READ_TRACES`, which a fresh
+`namespace.register` still counts), so only an admin of the name completes the registration,
+a writer that is one included. It names none either for a token of another org (a platform
+administrator's, `namespace_autoregister.maybe_autoregister`): a name in a tenant org is
+that org's to own. The exchange sets aside the rows a request writes about itself under the
+name it names (`namespace_census.REQUEST_TRACES`: a latency reading, an exposure, a search
 trace), so a lookup of an agent's name before its first exchange does not take the name
 from the agent; a run's ledger row counts there. Every other path that registers a name
 as new and makes its caller admin (`namespace.register`, `namespace.restore` into a
@@ -1543,8 +1701,21 @@ applies the drafts a person selected. What the apply can reach is fixed:
   caller on the one namespace the call is authorized on, at the writer role both need,
   each with its own guard (the guide's expected revision, the category's `absent`
   precondition). No stored memory or document changes.
-- **No deployment setting.** Extraction instructions, the chunking settings and the
-  extractor routes keep their own route and are answered `not_applicable` without a read.
+- **No deployment setting.** Extraction instructions, the chunking settings, the
+  extractor routes and ontology entries (`namespace.ontology`) keep their own route and
+  are answered `not_applicable` without a read.
+
+Its ontology drafts (relation verbs, and entity types for an admin who asks with
+`draft_entity_types`) are applied by an admin's `namespace.register_ontology`, which the
+tune card calls on Accept or Reject. The entity types are the one draft a model writes:
+the server sends the namespace's untyped entity names and their relation profiles,
+framed as untrusted data, under the spend cap and the org's customer policy. It keeps a
+type only when its name is a plain name the server checks and no other entry holds it,
+blanks a definition that is not printable ASCII or that names a sampled entity (compared
+as entity names are folded, without the accents Unicode decomposition separates), and
+cuts a definition to 160 characters. An accepted definition goes into extraction
+prompts as written while its type is among the namespace's first 20 accepted types, so
+reading the definition before Accept is the control for what the model wrote.
 
 It fails closed: an id that is no longer proposed, a guide at another revision, a section
 that could not be read and, under the Postgres memory authority, a projection that is

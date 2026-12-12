@@ -3,7 +3,7 @@
 import { useId, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import { publishSuite, type SuiteCase } from "../../api/suites";
+import { documentsIgnored, publishSuite, type SuiteCase } from "../../api/suites";
 import { Alert, fieldError } from "../../components/ui";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { errorLine } from "../../lib/errorWords";
@@ -25,14 +25,17 @@ export function NewSuiteDialog({
   onCreated,
 }: {
   onClose: () => void;
-  /** The suite exists: its name and the revision the server answered. */
-  onCreated: (suite: string, revision: number) => void;
+  /** The suite exists: its name, the revision the server answered, and whether the server
+   *  named a document list the dialog sent as ignored. */
+  onCreated: (suite: string, revision: number, documentsIgnored: boolean) => void;
 }) {
   const identity = useIdentity();
   const id = useId();
   const [name, setName] = useState("");
   const [keys, setKeys] = useState<string[]>([]);
   const [prefixes, setPrefixes] = useState<string[]>([]);
+  const [documents, setDocuments] = useState<string[]>([]);
+  const [documentPrefixes, setDocumentPrefixes] = useState<string[]>([]);
   const [first, setFirst] = useState<SuiteCase>(NEW_CASE);
   // Errors show from the first Create on.
   const [checked, setChecked] = useState(false);
@@ -44,13 +47,23 @@ export function NewSuiteDialog({
   const firstCase = finished(first);
   const errors = caseErrors(firstCase, []);
   const nameError = SUITE_NAME.test(suite) ? null : "Use lower-case letters, digits, _ . and -, at most 64 characters.";
-  const suiteDocument = { memory_keys: keys, memory_key_prefixes: prefixes, cases: [firstCase] };
-  const coverError =
-    keys.length + prefixes.length > 0 ? documentProblem(suiteDocument) : "Add at least one memory key or key prefix.";
+  // A suite with no document goes out without the two document lists, as the request a
+  // server a release behind expects.
+  const selected = documents.length + documentPrefixes.length > 0;
+  const suiteDocument = {
+    memory_keys: keys,
+    memory_key_prefixes: prefixes,
+    ...(selected ? { source_uris: documents, source_uri_prefixes: documentPrefixes } : {}),
+    cases: [firstCase],
+  };
+  const covered = keys.length + prefixes.length > 0 || selected;
+  const coverError = covered
+    ? documentProblem(suiteDocument)
+    : "Add at least one memory key, key prefix or document address.";
 
   // Typed text is dropped only on a yes: by Escape, a click beside the dialog or Close,
   // and by leaving the page. Cancel says so itself.
-  const typed = name !== "" || keys.length + prefixes.length > 0 || first.case_id !== "" || !sameCase(first, NEW_CASE);
+  const typed = name !== "" || covered || first.case_id !== "" || !sameCase(first, NEW_CASE);
   // Once the suite is created nothing typed is unsent: opening its page asks nothing.
   const created = useRef(false);
   const discard = () => (created.current ? Promise.resolve(true) : discardTyped("for the new suite"));
@@ -70,7 +83,7 @@ export function NewSuiteDialog({
       if (answer.conflict) setRefusal(`A suite named ${suite} already exists in this namespace. Choose another name.`);
       else {
         created.current = true;
-        onCreated(suite, answer.revision);
+        onCreated(suite, answer.revision, documentsIgnored(answer));
       }
     } catch (e) {
       setRefusal(isOpAbsent(e) ? NOT_SERVED : `Couldn't create the suite: ${errorLine(e)}`);
@@ -114,6 +127,18 @@ export function NewSuiteDialog({
             names={prefixes}
             onAdd={(n) => setPrefixes((was) => [...without(was, n), n])}
             onRemove={(n) => setPrefixes((was) => without(was, n))}
+          />
+          <SelectionField
+            {...SELECTION.documents}
+            names={documents}
+            onAdd={(n) => setDocuments((was) => [...without(was, n), n])}
+            onRemove={(n) => setDocuments((was) => without(was, n))}
+          />
+          <SelectionField
+            {...SELECTION.documentPrefixes}
+            names={documentPrefixes}
+            onAdd={(n) => setDocumentPrefixes((was) => [...without(was, n), n])}
+            onRemove={(n) => setDocumentPrefixes((was) => without(was, n))}
           />
           {checked && coverError && <Alert role="alert" state="danger" text={coverError} />}
         </div>

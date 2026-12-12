@@ -436,6 +436,9 @@ def _history_row(r: HistoryVersion, guard: HistoryGuard) -> _MemoryHistoryRow:
     withheld = guard.withholds(r)
     valid_from, valid_basis = world_start(r)
     written_at = _version_time(r.version)
+    # The reason is a reviewer's own text and can quote the value: it is served only with
+    # the text. A redaction clears it; a build one release behind redacts and leaves it.
+    text_served = not withheld and r.redacted_at is None
     return _MemoryHistoryRow(
         memory_id=r.memory_id,
         version=r.version,
@@ -455,6 +458,9 @@ def _history_row(r: HistoryVersion, guard: HistoryGuard) -> _MemoryHistoryRow:
         agent=r.agent,
         written_at=written_at,
         status=r.status,
+        rejection_reason=(r.rejection_reason or None)
+        if r.status == "rejected" and text_served
+        else None,
         conflict_with=list(r.conflict_with),
         tags=list(r.tags),
         verified_at=r.verified_at,
@@ -616,11 +622,11 @@ async def fetch_timeline(
     }
     where_clauses.extend(scope_where(scope, params))
     if entity:
-        # the canonical form rows are stored in, and the lowercase one older rows kept
-        from server.memory.domain.graph_quality import canonical_entity_text
+        # every spelling a row can hold the name in: "Tomas" finds an older row's "toma"
+        from server.memory.domain.graph_quality import entity_spellings
 
         where_clauses.append("hasAny(entities, {entity:Array(String)})")
-        params["entity"] = sorted({canonical_entity_text(entity), entity.lower()} - {""})
+        params["entity"] = sorted({*entity_spellings(entity), entity.lower()})
     if tags:
         where_clauses.append("hasAny(tags, {tags:Array(String)})")
         params["tags"] = list(tags)

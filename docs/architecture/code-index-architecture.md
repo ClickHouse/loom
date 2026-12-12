@@ -296,6 +296,28 @@ flowchart LR
    entry's new commits; a round the budget ends resumes next pass at the entry (org and namespace) it missed.
 3. **Walks** with the share `LOOM_CODE_INGEST_WALK_BUDGET_SHARE` leaves: reconciliation
    heals and extractor re-chunks (below).
+4. **Brings the Markdown files over as documents** for a repository whose maintainer
+   turned them on (`code/app/index/repo_documents.py`), after the walk and inside the
+   same budget; an entry that never set the option is not in the step, so a pass the
+   budget cut before it names only the entries that hold one. The option is the `repo_documents` row
+   of the trunk namespace's `code_index_state`; `repo_documents_head` holds the commit
+   the documents were brought to, and the digest of the option and of the entry's deny
+   rules that pass ran under. At that commit, option and rules nothing is read.
+   Otherwise the pass lists the tree once, drops the paths the entry's deny rules refuse
+   (`denylist.Denylist.reason`: its `exclude` globs, its ignore file, the
+   `.gitattributes` patterns; not its path prefixes),
+   reads the documents stored under `repo-doc:<repo id>:` in keyset pages of the
+   documents table's sort key, writes only the files whose blob id or link differs
+   through `knowledge.upsert`'s handler, and retires the documents of files that left.
+   It writes as `worker:code-repo-documents` with the class `imported`, whatever token
+   started the pass, and touches no document another actor holds under the prefix. The
+   head row is written once the tree is brought over, and under the Postgres memory
+   authority only once none of its commits waits on its publication, so a pass the
+   budget cut repeats the comparison. The mirror is a cache: a replica that cloned it
+   again compares with the same stored documents and writes nothing twice. A file has
+   one document, in the trunk namespace only; its section chunks in `code_chunks` stay
+   for `code.search`, and no search op reads both stores. A build one release behind
+   that leads the pass runs no such step and leaves the documents as they are.
 
 | Bound                                   | Effect                                                                                        |
 | --------------------------------------- | --------------------------------------------------------------------------------------------- |
@@ -426,8 +448,16 @@ with bounded text (`embed_text.py`). With `LOOM_CODE_CONTEXT_DESCRIPTION_ENABLED
 default) a chunk gets a one-line LLM description prepended to its embedded text,
 best-effort and budget-gated. A provider failure leaves an `embedding_dim = 0` stub that
 `code_embed_recovery` fills, with per-text fallback and poisoning after
-`LOOM_CODE_EMBED_MAX_ATTEMPTS`. Until `LOOM_CODE_READY_EMBED_COVERAGE` of a namespace's
-chunks have vectors, `code.search` answers from its lexical legs and says so.
+`LOOM_CODE_EMBED_MAX_ATTEMPTS`. A key the provider does not accept (a 401 outside the
+workload-token bearer mode, or Gemini's 400 `API_KEY_INVALID`) charges none of its org's
+rows an attempt: the pass records it as a failed leg, and the org's repositories are
+left out of the scans until the oldest such refusal is one full-scan interval old
+(`LOOM_CODE_EMBED_RECOVERY_FULL_SCAN_SECONDS`, its default when that is 0), so its stubs
+do not fill the version-ordered page every pass reads. Every waiting org is then asked
+again in one scan from version 0. A 403 stays each text's failure, since a proxy can
+answer one text's content that way.
+Until `LOOM_CODE_READY_EMBED_COVERAGE` of a namespace's chunks have vectors,
+`code.search` answers from its lexical legs and says so.
 
 | Table                                     | Filled by                                          | Use                                                                                                   |
 | ----------------------------------------- | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
@@ -1333,7 +1363,7 @@ ancestry checks, and a namespace whose head moved meanwhile reads as unknown.
 
 | Path                                                                                                                               | What                                                                                          |
 | ---------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `server/code/app/index/ingest_pass.py`                                                                                             | The fast-tier pass.                                                                           |
+| `server/code/app/index/ingest_pass.py`, `repo_documents.py`                                                                        | The fast-tier pass and its documents step.                                                    |
 | `server/code/app/index/ingest.py`                                                                                                  | `ingest_file`, the per-file stages.                                                           |
 | `server/code/app/index/ingest_parse.py`, `ingest_chunks.py`, `ingest_edges.py`, `ingest_resolve.py`, `ingest_reconcile.py`         | `parse_for_ingest` and `_PARSERS`, chunks, edges, edge-resolution reads, the key-diff writes. |
 | `server/code/domain/extract/treesitter.py`, `lang_detect.py`, `lang_*.py`, `lane_units.py`                                         | Languages.                                                                                    |

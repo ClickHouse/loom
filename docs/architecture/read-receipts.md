@@ -20,7 +20,7 @@ flowchart LR
     R["the read's legs<br/>(hold the rows)"] -->|"note the revision held"| N["notes of the request"]
     A["the op's answer"] -->|"its items"| W["the op's wrapper"]
     N --> W
-    W -->|"after the answer"| Q["queue of the process"]
+    W -->|"after the answer"| Q["the process's read batch"]
     Q -->|"one sender, one insert each half second"| T["loom.read_receipts"]
 ```
 
@@ -421,6 +421,34 @@ readers uses. A receipt with no content hash is not counted. While
 when it is previewed or run, and its unattended run is recorded `refused`,
 `usage_unavailable`: stored receipts alone would undercount.
 
+A [knowledge report](knowledge-reports.md#the-search-a-report-names) that names a search
+and its hits reads the table once, as it is filed (`recorded` in
+`server/memory/app/read_receipts.py`, `request_items` in
+`server/memory/store/read_receipts.py`). One statement asks which of the hits, at most
+20 `(kind, item_key)` pairs, have a receipt of the last day in the report's namespace
+under the reference's `request_id` and, as `actor`, the subject of the token that files
+the report. Each pair with the day is a range of the sort key, so the statement reads
+the receipts of those items in that day and no others; `LIMIT 1 BY kind, item_key`
+answers one row a pair. The report marks the pairs found. The match has limits the
+report states by serving the mark as a hint:
+
+- It compares no version: a receipt holds the version of the row the answer's text came
+  from ([the version and the hash](#the-version-and-the-hash)), which can differ from the
+  one the search served.
+- A receipt is written after the answer, so a report filed before the receipt lands
+  finds none, and the report is not matched again.
+- A request id is the caller's to choose, so the match also holds the token's subject:
+  another caller's receipts under the same id match nothing. Two reads one caller made
+  under one request id are not told apart.
+- A hit of another namespace has its receipt in that namespace, which the statement does
+  not read.
+- A passage hit is recorded under its parent row's key, so a passage sent by its own key
+  is not marked.
+- A search that read a mirrored source writes no receipt, so none of its hits is marked.
+- With authentication off every caller has the empty subject, so a receipt any caller
+  left under the request id marks the hit.
+- With `read_receipts_enabled` off the statement does not run and nothing is marked.
+
 Which runs were served a revision, by its hash:
 
 ```sql
@@ -469,6 +497,24 @@ counts with both, and so does the `pin` section of `curator.status`, which count
 readers and sessions of each memory key's recall reads of the last 7 days
 ([curator status](curator.md#pin)). `run.reliance` does not filter on the consumer: it lists what was read
 under a run's label, whichever client read.
+
+`namespace.worklist` reads the table once a call, for the keys of the memory rows it
+lists and for nothing else
+([what each number on an item proves](../features/namespaces-and-sharing.md#what-each-number-on-an-item-proves)).
+For each key it counts the distinct run labels of the key's served receipts over the
+answer's window, exactly, and joins the newest 50 of them to the run rows of the same
+namespace for their grades (`runs_behind_keys`). It leaves out what `run.revision_runs`
+leaves out of its `runs`: a receipt under no run, a receipt under an MCP session's own
+run, and a receipt of an inspecting consumer (`SERVED`). The bound of 50 keeps the run
+rows one call reads to 50 a listed key, where an uncapped join would read most of a
+namespace's run rows on every call; the answer says when a key has more runs than were
+examined. A run label whose row is in another namespace is counted and never looked up
+there. Each key is one range of the table's sort key in the window's monthly parts, so
+the rows read grow with the receipts of the listed keys and not with the table. A
+statement of the read is refused past 2 seconds (`RUNS_MAX_SECONDS`), inside the
+operation's latency budget: the list then answers with `runs_evidence: unavailable`
+and no run number. While `read_receipts_enabled` is off the read is not made and the
+answer says the run numbers were not recorded.
 
 What a run read:
 
@@ -1018,11 +1064,11 @@ groups by the set of the two revisions each label was served.
   `model` and `consumer` an empty list takes every row and a listed value is compared
   exactly, so a run that recorded none matches the empty string. A label with one row
   the task set leaves out counts under `outside_task_set`.
-- **Every count of a side comes from the one statement**: the grades, the reliance,
-  the runs without a duration, the two `quantilesExact` of the durations above 0, and
-  for each field the runs of every value (`sumMap`), of which the answer lists the ten
-  most frequent. The values are counted whole, so the listed counts are exact and
-  `differs` compares the two sides' sets of values.
+- **Every count of a side but its cost comes from the one statement**: the grades, the
+  reliance, the runs without a duration, the two `quantilesExact` of the durations
+  above 0, and for each field the runs of every value (`sumMap`), of which the answer
+  lists the ten most frequent. The values are counted whole, so the listed counts are
+  exact and `differs` compares the two sides' sets of values.
 - **Python adds what a count needs to be read.** `comparison`
   (`server/tasks/domain/revision_comparison.py`) computes the pass share, its 95% Wilson
   interval (`wilson_interval` in `server/tracker/domain/test_signal.py`, the computation
@@ -1038,6 +1084,29 @@ groups by the set of the two revisions each label was served.
 - **A run the caller cannot read is one count.** The run rows are read in the item's
   namespace and the named ones the caller may read, so the answer is the same whether
   or not a row exists elsewhere, and it names no run.
+- **A side's cost is one more statement**, made when a side holds a run (`runs_cost`).
+  It reads the same run rows, keeps a side's runs that name a session, have ended and
+  share no part of their window with another run row read of their namespace and
+  session (two window functions over the rows of a session, in start order), and joins
+  them to `loom.agent_turn_usage FINAL` on the namespace and the session, a prefix of
+  that ledger's key. The runs kept never share a window, so an `ASOF` join gives each
+  turn the last run that started at or before it, and the turn counts when it is at or
+  before that run's end: no turn is counted under two runs. A run with no turn or with
+  an unpriced turn has no row, so its cost is unknown and never 0. The statement names
+  the run rows twice, once for the sessions and once for the windows. For 2,000 runs,
+  each in its own session of 256 characters, with 100,000 turns of those sessions among
+  1.1 million in the ledger, it reads about 112,000 rows
+  (`test_cost_over_two_thousand_sessions_of_256_characters_is_read`). The read takes
+  those sessions' turns of every month the ledger holds: `turn_at` is not in the
+  ledger's key, so ClickHouse applies a bound on it after `FINAL`
+  (`defer_partition_pruning_after_final`, on by default) and skips no part for it.
+  Past the caller-shaped ceilings it answers 422, which says to send a shorter window
+  or a narrower task set.
+- **Suite result sets are another plane's read.** For a memory, `sets_for_contents`
+  (`server/knowledge/app/suite_results.py`) answers the result-set groups of the key
+  under the two stored content hashes to an administrator of the namespace, the role
+  `knowledge.suites.results` takes, and nothing to any other caller. The hashes never
+  reach the answer.
 
 ## Cost
 
@@ -1048,17 +1117,19 @@ groups by the set of the two revisions each label was served.
   recent reads; `version` and `redacted_at` in the file read; `version` in the
   governed-definition read. No read is added. While `read_receipts_enabled` is off,
   nothing is noted either.
-- **After the answer**, the op queues its rows. One sender per process waits half a
-  second and sends what has queued in one insert (a waited async insert,
-  [batched inserts](clickhouse.md#batched-inserts)). Receipts therefore hold one pooled
-  connection and send at most two inserts a second whatever the read rate; the batch
-  grows with the rate instead. A receipt can be read about a second after its answer.
+- **After the answer**, the op queues its rows in the process's read batch
+  (`server/memory/app/read_batch.py`), which the exposure ledger's rows join. One sender
+  per process waits half a second and sends what each table has queued in one insert (a
+  waited async insert, [batched inserts](clickhouse.md#batched-inserts)), one table after
+  the other. Receipts therefore share one pooled connection with the exposure rows and send
+  at most two inserts a second whatever the read rate; the batch grows with the rate
+  instead. A receipt can be read about a second after its answer.
 - **CPU.** An insert costs the process about two milliseconds whatever it carries, which
   is why the answers of half a second share one. Measured in one process against a local
   ClickHouse with two items an answer, receipts cost 0.5 ms of process CPU a read at 18
   reads a second and 0.2 ms at 200 reads a second.
 - **A slow or failing store loses receipts, not reads.** The queue holds at most 10,000
-  rows; past that an answer's rows are dropped. The client sends an insert again once
+  receipts; past that an answer's rows are dropped. The client sends an insert again once
   when its connection drops; an insert that fails after that, or times out, loses its
   batch, which is not queued again: a store that is down gets no backlog, and a batch
   that landed late is not written twice. Dropped rows and failed inserts are counted
@@ -1091,8 +1162,8 @@ When reads answer and this returns nothing, the server log says why:
 | --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `read receipts not written: a live replica is older than migration …` | A replica of an older build still serves. The line carries the answers not recorded since the process started.                                                                                                                                      |
 | `read receipts not written: no recent read of the replica list`       | The process's heartbeat has no recent read of the list of live replicas. The line carries the answers not recorded since the process started.                                                                                                       |
-| `read receipts dropped past the queue bound`                          | The store is slower than the reads. The line carries the rows dropped since the process started.                                                                                                                                                    |
-| `read-receipt write failed`                                           | An insert failed. The line carries the inserts failed since the process started, the rows this insert lost and the error.                                                                                                                           |
+| `loom.read_receipts rows dropped past the queue bound`                | The store is slower than the reads. The line carries the rows dropped since the process started.                                                                                                                                                    |
+| `loom.read_receipts insert failed`                                    | An insert failed. The line carries the inserts failed since the process started, the rows this insert lost and the error.                                                                                                                           |
 | `read-receipt note failed`                                            | A note raised. The read answered, and that revision was not noted.                                                                                                                                                                                  |
 | `read receipts of <handler> not recorded`                             | Building or queueing one answer's receipts raised. The read answered, and that answer has none. The line names the handler function of the answer it is written for, and carries the answers lost this way since the process started and the error. |
 
@@ -1347,7 +1418,8 @@ and the rows an older build wrote stay as they are.
 ## Source entry points
 
 - `server/memory/app/read_receipts.py` (`records_receipts`, the `note_*` helpers, the
-  per-op item extractors, `document_item`, the sender)
+  per-op item extractors, `document_item`) and `server/memory/app/read_batch.py` (the
+  queue and the sender)
 - `server/memory/app/context_pack.py` (`_put_knowledge`, `_put_memory_stack`),
   `server/memory/app/stack.py` (`_render`) and `server/memory/app/ask/context_blocks.py`
   (`knowledge_block`, `AskBlock`): where a packed answer names the passages it shows
@@ -1355,8 +1427,8 @@ and the rows an older build wrote stay as they are.
 - `server/memory/store/read_receipts.py`
 - `server/memory/store/receipt_reads.py` (`READER`, `SERVED`, `served_params`: what
   every count of served reads shares; `revision_pairs`, `revision_counts`, `run_tally`: the
-  statements `run.revision_runs` runs over the record; `run_comparison`: the runs of two
-  revisions, for `run.compare_revisions`; `broad_readers`: the readers of every memory key
+  statements `run.revision_runs` runs over the record; `run_comparison` and `runs_cost`:
+  the runs of two revisions and what they cost, for `run.compare_revisions`; `broad_readers`: the readers of every memory key
   of a namespace, for the `pin` section of `curator.status`) and
   `server/memory/app/receipt_reads.py`, which serves them to another handler
 - `server/knowledge/app/read_receipts.py` (the document ops' wrapped handlers)
@@ -1370,7 +1442,8 @@ and the rows an older build wrote stay as they are.
   `server/tasks/domain/revision_outcomes.py` (`entries_of`, `window_of`, `run_outcomes`,
   `listed_runs`, the statements' sentences)
 - `server/tasks/app/revision_compare.py` (`handle_run_compare_revisions`) and
-  `server/tasks/domain/revision_comparison.py` (`named_revisions`, `comparison`)
+  `server/tasks/domain/revision_comparison.py` (`named_revisions`, `comparison`,
+  `suite_sets`)
 
 ## Related
 

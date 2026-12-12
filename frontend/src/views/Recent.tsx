@@ -52,6 +52,7 @@ import { roleOnNamespace, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { type GatedNamespaceOp, callReason, codeMember, needsLine } from "../lib/callReason";
 import { canCall } from "../lib/canCall";
 import { parseSearchQuery, type SearchQuery, namesWriter, rowIdOf, toggleQueryToken } from "../lib/memoriesSearch";
+import { inFile } from "../lib/instructionRefs";
 import { narrowedToken } from "./assistant/tokenScope";
 import { oneOf } from "../lib/oneOf";
 import { isPublicationPending } from "../lib/errors";
@@ -83,16 +84,27 @@ const ApplyReview = lazy(() => import("../flows/ApplyReview").then((m) => ({ def
 // DOM, same scroll, same find-in-page once it settles.
 const FIRST_SCREEN_CARDS = 12; // A screen shows eight or nine
 
-/** What the Status select shows. Pinned and Conflicted are server filters; Verified reads
- *  the newest 1,000 and keeps the matching rows. */
-type Status = "live" | "pinned" | "conflicted" | "verified" | "deleted";
+/** What the Status select shows. Pinned, Conflicted and the two instruction-file statuses
+ *  are server filters; Verified reads the newest 1,000 and keeps the matching rows.
+ *  "Verified by another person" is the search's filter: the list is read as Live, and the
+ *  rows shown are a search's hits. */
+type Status = "live" | "pinned" | "conflicted" | "verified" | "reviewed" | "in_file" | "declined_in_review" | "deleted";
 const STATUSES: ReadonlyArray<{ value: Status; label: string }> = [
   { value: "live", label: "Live" },
   { value: "pinned", label: "Pinned" },
   { value: "conflicted", label: "Conflicted" },
   { value: "verified", label: "Verified" },
+  { value: "reviewed", label: "Verified by another person" },
+  { value: "in_file", label: "In an instruction file" },
+  { value: "declined_in_review", label: "Declined in review" },
   { value: "deleted", label: "Recently deleted" },
 ];
+/** How the note on a list cut short names a status's rows, where its label does not read
+ *  as an adjective ("the pinned memories"). */
+const STATUS_ROWS: Partial<Record<Status, string>> = {
+  in_file: "memories in an instruction file",
+  declined_in_review: "memories declined in review",
+};
 const EVERY_AGENT = "*";
 /** Why a search's passage hit (`chunk:` key) opens no drawer: it is a piece of a conversation,
  *  with no writer and no revision, so the drawer has no row to read or act on. */
@@ -196,6 +208,9 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
   const [status, setStatus] = useState<Status>("live");
   // Surfaces tombstoned rows + a Restore action in the 14-day grace window.
   const showDeleted = status === "deleted";
+  // Only the server's search applies this rule, before it cuts the page: a listed row
+  // names no writer's actor, so the page judges none itself.
+  const reviewedOnly = status === "reviewed";
   // Tag filter from the global store — set by clicking a tag chip in the
   // Inspector; it joins the search as a `tag:` token.
   const memoryTagFilter = useStore((s) => s.memoryTagFilter);
@@ -302,7 +317,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
   const listFilter = useSameFilter({
     tags: typed.tags,
     agent: typedAgent || agentFilter || "",
-    status: showDeleted ? "live" : status,
+    status: showDeleted || reviewedOnly ? "live" : status,
   });
   const listFiltered = listFilter.tags.length > 0 || listFilter.agent !== "" || listFilter.status !== "live";
   // The keyword half of a search reads the rows holding the word that also pass the list's
@@ -403,7 +418,12 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
     keywordFor,
     searching,
     ranking,
-  } = useMemorySearch(identity, rawQuery, searchFilter, entries, memoriesVersion);
+    reviewFilter,
+    markerMissing,
+    retry: retrySearch,
+  } = useMemorySearch(identity, rawQuery, searchFilter, entries, memoriesVersion, reviewedOnly);
+  // The filter runs on a search: with none typed the choice shows no row.
+  const reviewedUnsearched = reviewedOnly && rawQuery.trim().length < 2;
   // Fetch conflicts once per identity change; cards consult this set to
   // flag rows that need review. One namespace-wide read beats N per-card calls.
   // Only when the role here is known to allow it: an unknown role sends nothing and the
@@ -431,6 +451,9 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
   }, [identity.org, identity.namespace, conflictsReadable]);
 
   const flatList = useMemo(() => {
+    // Under "Verified by another person" the rows are a filtered search's hits and nothing
+    // else: no listed row stands in while the search is on its way or was not filtered.
+    if (reviewedOnly && (searchHits == null || reviewFilter != null)) return [];
     let all = entries ?? [];
     // Fold in search hits fetched from outside the preloaded window so the
     // same filters + ranking below apply to them uniformly.
@@ -451,6 +474,10 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
     // conflicted.
     else if (status === "conflicted") all = all.filter((e) => e.status === "conflicted");
     else if (status === "verified") all = all.filter((e) => e.verification === "human" || e.verification === "process");
+    // Kept here too, by each row's refs: a server a release behind lists every row.
+    else if (status === "in_file") all = all.filter((e) => (e.instruction_refs ?? []).some(inFile));
+    else if (status === "declined_in_review")
+      all = all.filter((e) => (e.instruction_refs ?? []).some((ref) => ref.state === "declined"));
     // The agent chip and the `agent:` / `tag:` query syntax. What was typed keeps its case,
     // so a typed tag or agent and the rows' compare lowercased (humans and agents both
     // write tags).
@@ -474,7 +501,19 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
       all = all.filter((e) => at(e) !== Infinity).sort((a, b) => at(a) - at(b));
     }
     return all;
-  }, [entries, searchHits, searchExtra, status, showDeleted, agentFilter, typed.agent, activeTags, identity.namespace]);
+  }, [
+    entries,
+    searchHits,
+    searchExtra,
+    status,
+    showDeleted,
+    reviewedOnly,
+    reviewFilter,
+    agentFilter,
+    typed.agent,
+    activeTags,
+    identity.namespace,
+  ]);
 
   // Each row's scores and "Why this result", made when the results or the rows change rather
   // than in every render: an element made in render is a new prop each time, and every
@@ -714,8 +753,11 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
   // matches for a search or a filter, the last one while a read is in flight, nothing on an
   // error or before the first read.
   const matches = (n: number) => `${n.toLocaleString()} match${n === 1 ? "" : "es"}`;
+  // "Verified by another person" before its search has answered (none typed, or one on its
+  // way): no row is shown, so no count is, neither the browse range nor an earlier search's.
+  const reviewedUnanswered = reviewedUnsearched || (reviewedOnly && !searchActive);
   const countText =
-    entries === null || failed
+    entries === null || failed || reviewedUnanswered || reviewFilter != null
       ? ""
       : searchActive
         ? // What a search covers: the newest rows holding the word, when there are more.
@@ -735,7 +777,10 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
             )
           : `${rangeStart.toLocaleString()}–${rangeEnd.toLocaleString()} of ${listTotal.toLocaleString()}`;
   const lastCount = useRef("");
-  if (countText && !(searching || refreshing)) lastCount.current = countText;
+  // "Verified by another person" keeps no earlier count for its next search before its first
+  // answer or failure, or after an answer whose rows are withheld (`reviewFilter`).
+  if (reviewedUnanswered || reviewFilter != null) lastCount.current = "";
+  else if (countText && !(searching || refreshing)) lastCount.current = countText;
   const countShown = searching || refreshing ? lastCount.current : countText;
   const busyList = refreshing || searching || ranking;
 
@@ -916,7 +961,11 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
             value={query}
             onChange={(value) => setQuery(value)}
             // A phone's field holds the short form only.
-            placeholder={phone ? "Search, or tag:work" : "Search memories by keyword, tag:work, or agent:name"}
+            placeholder={
+              phone
+                ? "Search, or tag:work"
+                : "Search memories by keyword, tag:work, agent:name, or a rule's loom: marker"
+            }
             aria-label="Search memories"
           />
         </ListToolbarSearch>
@@ -962,12 +1011,43 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
           <PastTimeControl time={NO_TIME} onChange={onTime} />
         </div>
       )}
+      {reviewedOnly && !reviewedUnsearched && (
+        <p className="mb-3 text-xs text-text-muted">Keyword matches are hidden while this filter is on</p>
+      )}
       {!searching && !ranking && rankedError && (
-        <p role="status" className="mb-3 text-xs text-text-muted">
+        <p role="status" className="mb-3 flex flex-wrap items-center gap-x-3 text-xs text-text-muted">
           {flatList.length > 0
             ? `Ranked search failed (${rankedError}); showing the keyword matches only.`
             : `Search failed (${rankedError}).`}
+          {/* The filtered list has no keyword rows to fall back on: the search runs again. */}
+          {reviewedOnly && (
+            <Button type="empty" htmlType="button" onClick={retrySearch}>
+              Retry
+            </Button>
+          )}
         </p>
+      )}
+      {reviewFilter === "ignored" && (
+        <Alert
+          role="status"
+          state="warning"
+          size="small"
+          className="mb-3"
+          text={
+            <>
+              <strong>This server did not apply the filter.</strong> Its search does not know "Verified by another
+              person" yet.
+            </>
+          }
+        />
+      )}
+      {reviewFilter === "unchecked" && (
+        <div role="status" className="mb-3 flex flex-wrap items-center gap-x-3 text-sm text-text-muted">
+          <span>Reviews could not be checked, so no memory is shown.</span>
+          <Button type="empty" htmlType="button" onClick={retrySearch}>
+            Retry
+          </Button>
+        </div>
       )}
       {!searching && !ranking && searchAbstain && (
         <Alert
@@ -1060,9 +1140,55 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
 
       {/* Rows exist, or a filter was asked of the server, and none pass: one line and a way
           out, once the read for the filter in force has landed. */}
+      {/* "Verified by another person" with no search: the filter is the search's. */}
+      {entries !== null && !failed && !emptyNamespace && reviewedUnsearched && (
+        <ListState
+          kind="empty"
+          icon="search"
+          title="Search to see the memories another person verified"
+          description="This filter is applied by the search."
+        />
+      )}
+      {/* A filtered search that found nothing; an answer that was not filtered says so above. */}
       {entries !== null &&
         !failed &&
         !emptyNamespace &&
+        reviewedOnly &&
+        !reviewedUnsearched &&
+        searchActive &&
+        flatList.length === 0 &&
+        !searching &&
+        !ranking &&
+        !rankedError &&
+        reviewFilter == null &&
+        !filterPending && (
+          <ListState
+            kind="empty"
+            icon="search"
+            title="No memory here was verified by another person"
+            action={{
+              label: "Clear search",
+              onClick: () => {
+                searchInputRef.current?.focus();
+                applyQuery("");
+              },
+            }}
+          />
+        )}
+      {/* A pasted marker that no memory here carries: it may be another namespace's. */}
+      {entries !== null && !failed && !emptyNamespace && markerMissing && !searching && (
+        <ListState
+          kind="empty"
+          icon="search"
+          title={`No memory in ${identity.namespace} carries this marker.`}
+          description="It may be in another namespace you can read; switch namespace and paste the marker again."
+        />
+      )}
+      {entries !== null &&
+        !failed &&
+        !emptyNamespace &&
+        !reviewedOnly &&
+        !markerMissing &&
         flatList.length === 0 &&
         !searching &&
         !ranking &&
@@ -1095,7 +1221,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
         <p className="mb-3 text-xs text-text-muted">
           {listFilter.tags.length > 0 || listFilter.agent || statusServed
             ? "Showing the newest matches. Add a tag or a search word to narrow them."
-            : `Showing the ${filterNames.toLowerCase()} memories among the newest ones read.`}
+            : `Showing the ${STATUS_ROWS[status] ?? `${filterNames.toLowerCase()} memories`} among the newest ones read.`}
         </p>
       )}
       {/* Where a page change takes the reader: a heading a screen reader announces. */}
@@ -1204,7 +1330,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
 
       {/* A filtered list is paged here, so its page is the page asked for; a browsed one is
           read a page at a time, so the pager pages from the rows' page. */}
-      {!searchActive && !showDeleted && !failed && entries !== null && (
+      {!searchActive && !showDeleted && !reviewedOnly && !failed && entries !== null && (
         <ListPager
           label="Memories pages"
           page={!listFiltered && browsedCurrent ? entriesAt.page : page}

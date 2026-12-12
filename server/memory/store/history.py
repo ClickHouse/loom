@@ -63,6 +63,8 @@ class HistoryVersion:
     valid_to: Any = None
     temporal_anchor: Any = None
     invalid_at: Any = None
+    # The reason `memory.reject` or a rejected proposal stored; '' when none.
+    rejection_reason: str = ""
     # The next version of the key the history lists; None for the newest.
     next_version: int | None = None
 
@@ -100,6 +102,7 @@ class HistoryVersion:
             valid_to=r.get("valid_to"),
             temporal_anchor=r.get("temporal_anchor"),
             invalid_at=r.get("invalid_at"),
+            rejection_reason=str(r.get("rejection_reason") or ""),
             # leadInFrame answers 0 past the last row
             next_version=int(r.get("_next") or 0) or None,
         )
@@ -200,7 +203,7 @@ async def list_history(
                actor, source_class, agent, user_id, session_id, status, conflict_with, tags,
                sensitivity, verified_at, verified_by, verified_sha256,
                lock_mode, lock_reason, lock_until,
-               valid_at, valid_to, temporal_anchor, invalid_at"""
+               valid_at, valid_to, temporal_anchor, invalid_at, rejection_reason"""
     params = {
         "org": identity.org,
         "ns": identity.namespace,
@@ -331,7 +334,7 @@ async def find_history_target(
 # the same instant, the one its handler refused an earlier `as_of` against.
 _WINDOW_END = "created_at + INTERVAL {days:UInt32} DAY"
 _WINDOW_NOW = "toDateTime({now_s:UInt32}, 'UTC')"
-_RETAINED = f" AND {_WINDOW_END} > {_WINDOW_NOW}"
+RETAINED_SQL = f" AND {_WINDOW_END} > {_WINDOW_NOW}"
 
 
 async def rollback_change_rows(
@@ -369,7 +372,7 @@ async def rollback_change_rows(
         # version. A key with no head reads as `version_now` 0 and stays in the plan.
         kept = f""" AND NOT ({_WINDOW_END} <= {_WINDOW_NOW}
               AND (version_at = 0 OR version_now BETWEEN 1 AND {{v:UInt64}}))"""
-        retained = _RETAINED
+        retained = RETAINED_SQL
         params |= {"days": int(retention_days), "now_s": int(now_s)}
     return await ch.query_all(
         f"""
@@ -487,7 +490,7 @@ async def earliest_version_in_namespace(
     params: dict[str, Any] = {"org": org, "ns": namespace}
     where = scope_and(scope, params) + fenced_and(fenced_users, params)
     if retention_days:
-        where += _RETAINED
+        where += RETAINED_SQL
         params |= {"days": int(retention_days), "now_s": int(now_s)}
     row = await ch.query_one(
         f"""

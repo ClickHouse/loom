@@ -9,6 +9,20 @@ import { listTimeTitle, parseChTime } from "./format";
 import { wieldedRoles } from "./role";
 import type { AppState } from "./state";
 
+/** A file whose write a required regression suite holds, as a source's status lists it. */
+export interface HeldDocument {
+  source_uri: string;
+  suite: string;
+  revision: number;
+  /** "" for a token narrowed below the namespace, which is served no counts either. */
+  state: string;
+  passed?: number | null;
+  failed?: number | null;
+  unavailable?: number | null;
+  /** The hash results are recorded under. */
+  content_sha256: string;
+}
+
 /** A source's sync state: a request waiting for the worker, and what its last turn did. */
 export interface KnowledgeSourceSync {
   /** When `sync_now` asked for a pass the worker has not run yet; "" = none waiting. */
@@ -63,6 +77,11 @@ export interface KnowledgeSourceSync {
   error: string;
   /** Which bound cut the last turn short; empty or absent when none did. */
   cut_reason?: string;
+  /** The files a required regression suite holds, by address, at most 20. Absent from an
+   *  older server and empty for a source whose copies are in a mirror: read as none. */
+  checks_held?: HeldDocument[];
+  /** How many files a suite holds, the ones `checks_held` does not list included. */
+  checks_held_total?: number;
 }
 
 /** Who reads the copies a source stores, as the server states it in codes. A later server
@@ -83,14 +102,19 @@ export interface AccessRule {
 export interface KnowledgeSource {
   name: string;
   kind: string;
-  /** "shared", "connected" or "crawl"; a later build may write another, which this one
-   *  serves no action for but Retire; the server serves only removal for a worker
-   *  source, and the dashboard offers none. */
+  /** "shared", "connected", "crawl" or "worker"; a later build may write another, which
+   *  this one serves no action for but Retire. A worker source is paused, resumed,
+   *  refreshed and retired, and a registration's selection is edited (`sourceActions`). */
   credential_mode: string;
   /** Who connected a connected source, as the server answers its verified owner and the
    *  place's administrators; "" or absent to anyone else. */
   owner_subject?: string;
+  /** The caller is the verified owner of a connected source or of a source worker's
+   *  registration; false for a source assigned to a worker subject. */
   owned_by_caller?: boolean;
+  /** Whether a worker source is paused, as every reader of the place is answered; false
+   *  for any other source. Absent from a server that pauses none. */
+  paused?: boolean;
   /** "namespace" or "mirrored"; a later build may write another. */
   access: string;
   /** Who reads the source's copies; absent from an older server. */
@@ -122,6 +146,25 @@ export interface KnowledgeSource {
     mode: "live" | "snapshot" | "selected_refresh";
     interval_seconds?: number | null;
     resource_count?: number;
+    /** The worker and profile it runs on, answered to its owner with the writer role and
+     *  to a namespace administrator. */
+    worker_id?: string | null;
+    profile_digest?: string;
+    /** The owner's account on that profile, answered to that owner alone. */
+    connection_id?: string | null;
+    /** How its last turn ended, when, and when a refresh request that waits was made:
+     *  answered to its owner with the writer role and to a namespace administrator, ""
+     *  to them when nothing is recorded yet; null or absent to anyone else. */
+    status?: string | null;
+    last_synced_at?: string | null;
+    requested_at?: string | null;
+    /** The registration's id, which a replacement of its selection names, and whether
+     *  other members read it through their own accounts: answered to its owner with the
+     *  writer role alone, by a server that replaces selections. */
+    source_id?: string | null;
+    team_access?: boolean | null;
+    /** The selected resource ids in stored order: to that owner, on inspect alone. */
+    resources?: string[] | null;
   } | null;
 }
 
@@ -241,32 +284,53 @@ export interface KnowledgeSourceRotateResult {
   rotated_at: string;
 }
 
-export interface KnowledgeSourceRemoveResult {
+/** What a call that changes a worker source says of its stored copies: `kept`,
+ *  `retiring`, `expiring` (with the two times) or `none`; "" for any other source, and
+ *  absent from an older server. `copiesWords` words it. */
+export interface SourceCopies {
+  copies?: string;
+  /** With `expiring`: when the copies stop being served, and when they are deleted. */
+  copies_withheld_at?: string;
+  copies_delete_at?: string;
+}
+
+export interface KnowledgeSourceRemoveResult extends Pick<SourceCopies, "copies"> {
   name: string;
   /** Live documents the recorded delete request covers; 0 when they are kept. */
   documents_pending: number;
 }
 
-export interface KnowledgeSourceSyncNowResult {
+export interface KnowledgeSourceSyncNowResult extends Pick<SourceCopies, "copies"> {
   name: string;
-  /** Whether this deployment runs the sync worker; always true for an assigned source. */
+  /** Whether this deployment runs the sync worker, and for a source worker's registration
+   *  also keeps worker copies; always true for an assigned source. */
   enabled: boolean;
   /** The earliest time the source's turn starts, which it does within a minute of it; ""
    *  when the request waits for the sync worker's next pass. Absent from an older server. */
   starts_after?: string;
 }
 
+/** What `knowledge.source.update` answers a pause or a resume of a worker source. */
+export interface KnowledgeSourcePauseResult extends SourceCopies {
+  name: string;
+}
+
 export const SYNC_OFF = "Sync is off on this deployment: sources are stored and checked, but nothing pulls from them.";
 
-/** When the turn a recorded sync request asked for starts. `assigned`: a worker subject
- *  syncs the source, so its next check starts the turn. No time, or one that does not
- *  parse, is a request that waits for the sync worker's pass. */
+/** When the turn a recorded sync request asked for starts. `worker`: the kind of a worker
+ *  source. A worker subject syncs an assigned one, so its next check starts the turn; a
+ *  source worker's registration is read again at its next turn in the sync worker's pass,
+ *  which runs one only while the deployment also keeps worker copies. No time, or one
+ *  that does not parse, is a request that waits for the sync worker's pass. */
 export function syncRequestWords(
   out: Pick<KnowledgeSourceSyncNowResult, "enabled" | "starts_after">,
-  assigned = false,
+  worker: WorkerKind | null = null,
 ): string {
+  if (!out.enabled && worker === "registered")
+    return "Requested. Nothing runs until sync and stored worker copies are on for this deployment.";
   if (!out.enabled) return "Requested. Sync is off on this deployment: nothing runs until it is on.";
-  if (assigned) return "Requested. Its worker starts it at its next check.";
+  if (worker === "assigned") return "Requested. Its worker starts it at its next check.";
+  if (worker === "registered") return "Requested. It is read again at its next turn.";
   const at = parseChTime(out.starts_after);
   if (!at) return "Requested. It starts at the next scheduled pass.";
   return at.getTime() <= Date.now()
@@ -719,8 +783,8 @@ export function syncBadge(
   }
 }
 
-/** "40 documents listed · 3 written · 1 retired · 2 not converted · 1 skipped"; "" before a
- *  first turn. Every count is information: nothing here waits for a person. */
+/** "40 documents listed · 3 written · 1 retired · 2 not converted · 1 skipped · 2 held by a
+ *  suite"; "" before a first turn. The source's details list the held files. */
 export function syncCounts(sync: KnowledgeSourceSync): string {
   if (!sync.status) return "";
   const parts = [`${sync.documents_seen} ${sync.documents_seen === 1 ? "document" : "documents"} listed`];
@@ -728,6 +792,7 @@ export function syncCounts(sync: KnowledgeSourceSync): string {
   if (sync.removed) parts.push(`${sync.removed} retired`);
   if (sync.unconverted) parts.push(`${sync.unconverted} not converted`);
   if (sync.skipped) parts.push(`${sync.skipped} skipped`);
+  if (sync.checks_held_total) parts.push(`${sync.checks_held_total} held by a suite`);
   return parts.join(" · ");
 }
 
@@ -736,6 +801,7 @@ const REASON_LABEL: Record<string, string> = {
   no_extractor: "file type not readable",
   too_large: "over the size limit",
   extractor_unavailable: "file reading unavailable",
+  "write_refused:CHECKS_REQUIRED": "held by a required suite",
 };
 
 /** Why documents were not converted, most first: "file type not readable: 2; http_404: 1".
@@ -1123,17 +1189,126 @@ export function actorScope(s: Pick<AppState, "identity" | "whoami">): string {
   ]);
 }
 
-/** A row a source worker owns: the server serves no action on it and shows none of its
- *  details, and answers its kind as `mcp` whichever marker the row carries. */
+/** A row a source worker owns: the server pauses, resumes, refreshes and removes it and
+ *  replaces a registration's selection, serves no other change of it and shows none of
+ *  its details, and answers its kind as `mcp` whichever marker the row carries. */
 export function isWorkerSource(s: Pick<KnowledgeSource, "kind">): boolean {
   return s.kind === "mcp";
 }
 
 /** A worker row an administrator assigned to a worker subject: the server names who syncs
- *  it and who manages it, and it is changed only where it was assigned. */
+ *  it and who manages it. The subject that assigned it pauses, resumes and removes it. */
 export function isAssignedSource(s: Pick<KnowledgeSource, "kind" | "worker_subject" | "managed_by">): boolean {
   return isWorkerSource(s) && !!s.worker_subject && !!s.managed_by;
 }
+
+/** The two kinds of worker source: a source worker's registration, which its owner reads,
+ *  and a source assigned to a worker subject, which every reader of its place reads. */
+export type WorkerKind = "registered" | "assigned";
+
+/** A worker source's kind; null for any other source. */
+export function workerKind(s: Pick<KnowledgeSource, "kind" | "worker_subject" | "managed_by">): WorkerKind | null {
+  if (!isWorkerSource(s)) return null;
+  return isAssignedSource(s) ? "assigned" : "registered";
+}
+
+/** Who looks at a worker source's row. */
+export interface SourceCaller {
+  /** The signed-in subject. */
+  subject: string | undefined;
+  /** The place's administrator. */
+  admin: boolean;
+  /** Holds the writer role on the place. */
+  writer: boolean;
+  platformAdmin: boolean;
+  /** The place takes no new source: only a removal is served there. */
+  closed: boolean;
+}
+
+/** One item of a worker source's row menu. `reason`: why it cannot be used now. */
+export interface SourceAction {
+  action: "edit-selection" | "pause" | "resume" | "sync" | "retire";
+  reason?: string;
+}
+
+/** Why a request starts no turn on a source whose access the provider withdrew. */
+const WITHDRAWN = "Access was withdrawn at the provider. Assign the source again to sync it.";
+
+/** Why Sync now cannot be used on a worker source: its access was withdrawn, or it is
+ *  paused, the first winning; undefined when it can. */
+function syncRefusal(s: Pick<KnowledgeSource, "paused" | "managed_by" | "sync">, kind: WorkerKind): string | undefined {
+  if (kind === "assigned" && s.sync.status === "revoked") return WITHDRAWN;
+  if (s.paused !== true) return undefined;
+  return kind === "assigned" ? `Paused by ${s.managed_by}` : "Paused";
+}
+
+/** The items a worker source's row offers this caller, in menu order; none for any other
+ *  source and for a caller with no standing on it. It decides only what to offer: the
+ *  server authorizes each call and its refusal is shown.
+ *  - A source worker's registration, to its owner holding the writer role or to the
+ *    place's administrator: Pause or Resume, Sync now unless it reads live, Retire. To
+ *    that owner alone, Edit selection first, when the entry carries the registration's
+ *    id: the server answers it only where it replaces selections, and answers an
+ *    administrator's replacement `denied`.
+ *  - A source assigned to a worker subject: to the subject that assigned it, Pause with
+ *    the writer role and Resume with the admin role, as the server asks of each; Sync now
+ *    to any writer; Retire to that subject or a platform admin.
+ *  - Pause, Resume and a registration's Sync now need the entry's `paused`: a server that
+ *    sends none does not serve them. A registration's also need its `worker` block: a
+ *    worker row the server reads as neither kind carries none, and is only removed.
+ *  - A closed place: Retire alone. */
+export function sourceActions(
+  s: Pick<KnowledgeSource, "kind" | "worker_subject" | "managed_by" | "owned_by_caller" | "paused" | "worker" | "sync">,
+  caller: SourceCaller,
+): SourceAction[] {
+  const kind = workerKind(s);
+  if (!kind) return [];
+  const registrant = kind === "assigned" && !!caller.subject && s.managed_by === caller.subject;
+  const retires =
+    kind === "assigned"
+      ? registrant || caller.platformAdmin
+      : caller.admin || (s.owned_by_caller === true && caller.writer);
+  const retire: SourceAction[] = retires ? [{ action: "retire" }] : [];
+  if (caller.closed) return retire;
+  const pauses =
+    typeof s.paused === "boolean" &&
+    (kind === "assigned" ? registrant && (s.paused ? caller.admin : caller.writer) : retires && !!s.worker);
+  const syncs = kind === "assigned" ? caller.writer : pauses && s.worker?.mode !== "live";
+  const edits = kind === "registered" && s.owned_by_caller === true && caller.writer && !!s.worker?.source_id;
+  const reason = syncRefusal(s, kind);
+  return [
+    ...(edits ? [{ action: "edit-selection" } as const] : []),
+    ...(pauses ? [{ action: s.paused ? "resume" : "pause" } as const] : []),
+    ...(syncs ? [{ action: "sync", ...(reason ? { reason } : {}) } as const] : []),
+    ...retire,
+  ];
+}
+
+// A map, so a word that happens to name an object member has no sentence.
+const COPIES_WORDS = new Map([
+  ["kept", "Stored copies are kept."],
+  ["retiring", "Its stored copies will be removed."],
+  ["none", "Nothing is stored for this source."],
+]);
+
+/** What a call did to a worker source's stored copies, from the server's word alone:
+ *  "" for an answer without one, so nothing is claimed that the server did not say, and a
+ *  word this dashboard does not know as it was sent. `action`: the call was a pause,
+ *  after which kept copies are not served. */
+export function copiesWords(out: SourceCopies, action?: SourceAction["action"]): string {
+  const word = out.copies ?? "";
+  if (word === "expiring") {
+    const at = (time: string | undefined) => listTimeTitle(time) || (time ?? "");
+    return `Its copies are withheld after ${at(out.copies_withheld_at)} and deleted on ${at(out.copies_delete_at)} unless it is resumed and verified.`;
+  }
+  const words = COPIES_WORDS.get(word) ?? word;
+  return word === "kept" && action === "pause" ? `${words} They are not served while it is paused.` : words;
+}
+
+/** What a pause, a resume or a refresh of a worker source says when the server that
+ *  answered refuses it with `SOURCE_WORKER_OWNED`: a replica that does not serve them yet. */
+export const WORKER_CONTROL_UNSERVED =
+  "Not changed: the server that answered does not pause or refresh worker sources yet. Try again.";
 
 /** Whether the server withheld a source's private details from this caller: every source
  *  but a shared one holds at least one item, so one answered with none had them withheld. */

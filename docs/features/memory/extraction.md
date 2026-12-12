@@ -34,18 +34,18 @@ flowchart LR
    (`memory.recall`).
 2. The default pipeline runs these steps in order:
 
-   | Step                              | What it does                                                                                                                                                                    |
-   | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-   | `loom.fetch_namespace_categories` | Loads the namespace's categories, so extracted tags use that taxonomy.                                                                                                          |
-   | `loom.fetch_existing_memories`    | Shows the extractor the nearest existing memories, so it does not repeat them.                                                                                                  |
-   | `loom.llm_extract`                | The extraction call; long transcripts are split into segments, one call each.                                                                                                   |
-   | `loom.drop_recall_echoes`         | Drops a fact whose value names another memory key of the namespace.                                                                                                             |
-   | `loom.drop_session_echoes`        | Drops facts that restate what the session's own Loom calls wrote, asked or got (`session_values`).                                                                              |
-   | `loom.drop_activity_narration`    | Drops narration of tool activity with no outcome ("User read lines 1-1000 of X").                                                                                               |
-   | `loom.drop_non_durable`           | Coding captures only: drops status snapshots, housekeeping, first-person plans, in-batch repeats.                                                                               |
-   | `loom.verify_durable`             | Coding captures only: a model pass drops a fact that is non-durable, that another fact of the capture restates or replaces, or that a stored memory already states. Fails open. |
-   | `loom.hash_dedup`                 | Drops facts whose canonical content hash is already stored.                                                                                                                     |
-   | `loom.bulk_write`                 | Writes through `memory.bulk_set`, with verdicts and one hash-only audit row per write.                                                                                          |
+   | Step                              | What it does                                                                                                                                                                                                              |
+   | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | `loom.fetch_namespace_categories` | Loads the namespace's categories, so extracted tags use that taxonomy.                                                                                                                                                    |
+   | `loom.fetch_existing_memories`    | Shows the extractor the nearest existing memories, so it does not repeat them.                                                                                                                                            |
+   | `loom.llm_extract`                | The extraction call; long transcripts are split into segments, one call each. Outside a session capture it reads the namespace's accepted entity types and verbs first ([entity types](../entity-graph.md#entity-types)). |
+   | `loom.drop_recall_echoes`         | Drops a fact whose value names another memory key of the namespace.                                                                                                                                                       |
+   | `loom.drop_session_echoes`        | Drops facts that restate what the session's own Loom calls wrote, asked or got (`session_values`).                                                                                                                        |
+   | `loom.drop_activity_narration`    | Drops narration of tool activity with no outcome ("User read lines 1-1000 of X").                                                                                                                                         |
+   | `loom.drop_non_durable`           | Coding captures only: drops status snapshots, housekeeping, first-person plans, in-batch repeats.                                                                                                                         |
+   | `loom.verify_durable`             | Coding captures only: a model pass drops a fact that is non-durable, that another fact of the capture restates or replaces, or that a stored memory already states. Fails open.                                           |
+   | `loom.hash_dedup`                 | Drops facts whose canonical content hash is already stored.                                                                                                                                                               |
+   | `loom.bulk_write`                 | Writes through `memory.bulk_set`, with verdicts and one hash-only audit row per write.                                                                                                                                    |
 
 3. The handler then links each memory to its evidence, drafts a session digest and
    projects entities.
@@ -421,8 +421,20 @@ tagged as a claim the session's change ended
 ([facts the session's change ended](#facts-the-sessions-change-ended)). A cause that
 holds a code fence or a line that starts with `-` or `+` is not kept either.
 
+When the extractor's reply leaves no record (it wrote none, or none that passed the
+checks), the record is the one [stated without a model](#the-record-without-a-model),
+unless the session already holds a fix record from an earlier capture, deleted or not.
+The stated record has the key of a record that names the same definitions in the same
+files, so it would revise one that states a cause and bring back one its writer deleted.
+When the session's records cannot be read, none is stated, and the capture notes
+`fix_record_unread` among its degraded effects. A deployment that asks no extractor does
+not hold the record back: every record of a session there is a stated one, and a later
+capture of the session revises it.
+
 `loom.verify_durable` is not shown the record: its rules drop a report of an edit, and the
-session's tool calls are what vouch for this one. A capture whose only fact is the record
+session's tool calls are what vouch for this one. `loom.drop_recall_echoes` and
+`loom.drop_session_echoes` keep it too: it names every changed definition, and a session
+often asked Loom for one of them before it changed it. A capture whose only fact is the record
 makes no verifier call. A fact tagged `fix-record` in any other capture, such as a
 trajectory replay, is judged like every fact. The record is written through
 `memory.bulk_set` like every extracted fact, with the capture's actor and source class.
@@ -430,9 +442,10 @@ trajectory replay, is judged like every fact. The record is written through
 #### The record without a model
 
 On a deployment with `LOOM_MEMORY_EXTRACT_SESSION_CAPTURES=false` no extractor is asked
-for the record. When the capture's client named the definitions the change is in (the
-`definitions` of its `changed_files`), the record is stated from them, at most six files
-and four names of each, and from the commands that passed:
+for the record, and on any deployment the extractor may leave none. When the capture's
+client named the definitions the change is in (the `definitions` of its `changed_files`),
+the record is then stated from them, at most six files and four names of each, and from
+the commands that passed:
 
 ```text
 Fixed in `parse_header` and `Parser` in http/parse.py. Tests passed after the change:
@@ -455,8 +468,9 @@ and counted in the `evidence.link` drop ledger as a fallback. It carries the tag
 `fix-record` and `code`, and is checked, keyed and
 [marked](#facts-the-sessions-change-ended) like the record a model writes. A name
 or a path that cannot stand in such a sentence (a space, a backtick) is left out, and a
-record left with no definition is not written. A default deployment does not use the
-names: its extractor writes the record, with the cause.
+record left with no definition is not written. A default deployment uses the names
+only for a session its extractor left no record of: the extractor's record states the
+cause.
 
 #### The record and the code on trunk
 
@@ -791,11 +805,12 @@ lifetime, a Claude model on `bedrock` included, and inline extraction and every 
 caller keep five minutes.
 
 The provider reads a cached system prompt only when all of it matches: the instructions,
-the namespace's categories, the request's `extraction_instructions` and the operator
-policy. With five minutes, a replay that starts more than five minutes after the last one
-with the same system prompt writes it again. A one-hour write costs 2x the input rate
-against 1.25x, and a call that finds the prompt reads it at 0.1x or less: `1h` costs less
-once about four in ten of the calls that would write again find it inside the hour.
+the namespace's categories and accepted entity types and verbs, the request's
+`extraction_instructions` and the operator policy. With five minutes, a replay that starts
+more than five minutes after the last one with the same system prompt writes it again. A
+one-hour write costs 2x the input rate against 1.25x, and a call that finds the prompt
+reads it at 0.1x or less: `1h` costs less once about four in ten of the calls that would
+write again find it inside the hour.
 
 Set `5m` when calls with the same system prompt start less than five minutes apart, or
 more than an hour apart: a namespace with its own categories or policy that is replayed
@@ -840,6 +855,26 @@ whether another principal's batch exists:
   batches only. A token whose scope needs a session, or a user it does not pin, is
   refused: these ops take no `user_id` or `session_id` to complete it.
 - **Auth off.** A call carries no principal and sees the batches queued without one.
+
+### Under the review rule
+
+In a namespace whose `review_policy` is `independent`
+([the review rule](./writing.md#the-review-rule)), an extraction into the
+namespace-wide scope by a writer who is not a person finishes and serves nothing new:
+
+- **Inline.** The call answers 200. Each new fact is stored as a proposal: it is in
+  `written[]` and its key in `proposed[]`. A fact over a key that holds an accepted fact
+  is not written and is listed in `refused[]` with the verdict `review_required`.
+  Evidence links attach to a proposal as to any written fact.
+- **Deferred.** The replay writes as the writer who queued it. A job a service account
+  queued stores proposals and ends `done`: a skipped key is a final answer, never an
+  error and never retried, and the job's written count includes its proposals. The
+  queue keeps no list of refusals: the server log line of the bulk write counts the
+  entries skipped under the rule, and `loom.memory.writes` counts them under the
+  outcome `rejected`. A job a person queued is served as that person's write.
+- **A job delivered twice** leaves one proposal a key: the second delivery restates it.
+- **A typed record** (`record_schema`) is outside the rule: its memory row is stored as
+  a proposal or skipped as above, and the record is written whenever the row is.
 
 ## Operator extraction policy
 
@@ -946,6 +981,97 @@ chunks and recorded observations keep the turns as sent, and `memory.set` and
 the one model-written part, and they follow the policy). Pair it with the
 [blacklist](./conflicts-and-refusal.md) for exact patterns that must never be written.
 
+## Stage and speaker
+
+Every memory read (`memory.get`, `memory.list`, `memory.search`, `memory.brief`) carries
+two fields derived from the row's tags, type, pin and attestation. Nothing new is stored.
+
+- `said_by` names who said it, from the `source_role:` tags a capture writes: `user`,
+  `assistant`, `mixed` (both) or `""` for a row with no role tag, such as a direct
+  `memory.set`. A tool or system turn says nothing about who decided. A bare
+  `source_role:mixed`, as older captures wrote it, reads `mixed`.
+- `stage` is `undecided`, `decided` or `""`. An unpinned row is `undecided` when it holds
+  `decision:proposed`, or when a coding capture stored it (a `source:claude-code`,
+  `source:codex` or `source:cursor` tag, in any case and with any suffix), the assistant
+  alone said it, it reads as a rule (a `preference`, a `decision` or a row tagged
+  `constraint`) and no person attests its current text. Any other coding capture and any
+  `decision` row is `decided`, and every other row is `""`. A pinned row is always
+  `decided`: a pin is a person standing behind it.
+
+A line printed for an agent (the `context.pack` sections, `loom_search`, the reader block,
+the pre-edit block) carries one label before an undecided memory's text, `(undecided)` or
+`(undecided, said=assistant)`, and its section opens with one legend line naming each
+label it printed:
+
+```text
+undecided: put forward, never decided; said=assistant: said by the assistant, adopted by no user turn; lines marked undecided are not rules: ask the user before acting on one.
+```
+
+Where a line names its writer (`by=`), the said part adds "(by names whose session saved
+it, not who said it)". A raw `context.pack` reply prints each legend part once. A
+labelled line has no `[use: …]` tail, and `use_guidance.reasons` carries
+`stage_undecided`. The `memory.ask` window marks the row in its type parenthesis,
+`(decision; undecided, not a rule)`.
+
+A capture stores a floated idea as the option, then the hedge: "Move CI caching to a
+Redis sidecar — floated by the assistant; the user said maybe later". A decided row
+prints the option alone, so a pinned idea loses the hedge on every line, and an
+undecided decision record's statement prints without its "Proposed" verb. The JSON
+`value` stays the stored text; `stage` says how to read it.
+
+No undecided memory reaches the session-start primer (its pinned and recent listings and
+its search), the memory stack, the profile, a symbol's lessons, the review brief's
+decision listing or the memory excerpts of `code.ask`. A search still finds it,
+labelled, and `memory.list undecided_only=true` lists every one. An agent that meets an
+undecided line asks the user before acting on it and never rewrites it as decided; the
+user decides it by pinning it.
+
+### Why a memory no longer appears at session start
+
+A memory a coding session stored from an option nobody decided (an assistant's
+suggestion, or a user's "maybe") reads `stage=undecided`. Loom leaves it out of the
+session-start primer, the profile and the memory stack, and a search still finds it,
+labelled `(undecided)` or `(undecided, said=assistant)`. Older memories said by the
+assistant alone are read the same way. To make one standing context, decide it: pin it.
+`memory.get` shows a memory's `stage` and `said_by`, and `memory.list undecided_only`
+lists them.
+
+## When captures keep task-only instructions
+
+A coding-agent session capture already drops a task-only ask. What the user states
+that holds beyond the session is kept. What the user asks for the task alone is not.
+That rule is in [what a call does](#what-a-call-does). It is the capture prompt plus
+the durable-fact filter on that path. There is no counter of the sentences it dropped.
+
+When a namespace wants a tighter rule, an org admin sets it with `extraction_policy.set`.
+The call's `effective` field is the text an extraction on that namespace is given.
+The policy is an instruction to the model, not a check after the write: a row that
+lands is stored even when it ignores the text. The request and the scopes are in
+[operator extraction policy](#operator-extraction-policy).
+
+```console
+$ loom call extraction_policy.set org=dev scope=namespace namespace=local \
+    policy='Keep a standing rule, a preference, or a fact about the setup. Do not keep an instruction that applies only to the current task.'
+```
+
+`namespace.guide_set` (writer) stores the same convention where the next session can
+read it. Pass `expected_revision` from `namespace.guide_get` (`0` when the namespace
+has no guide yet). A write that lands returns `written: true` and the new `revision`.
+When the guide has moved past `expected_revision` and the new text differs, the call
+returns `conflict: true` and does not write.
+
+A row that landed anyway is removed by key, with the `agent` stored on the row.
+`memory.history` lists the versions. `memory.reject` returns `rejected: true` even
+when no row matched, so read the row back. A call with a different `agent` leaves
+`status` `active`. A call with the row's `agent` sets `status` `rejected`.
+`memory.list` and `memory.search` then leave the key out. `memory.get` still returns
+it, with that status, and `memory.history` lists the rejected version with the call's
+`rejection_reason`.
+
+```console
+$ loom call memory.reject org=dev namespace=local agent=coder memory_key=always-redis
+```
+
 ## Operations
 
 | Op                              | Role      | Does                                                                             |
@@ -983,10 +1109,13 @@ Field lists: [operations reference](../../reference/operations.md#memory),
 ### Response fields
 
 - `written[]`: key, version, `conflict_verdict`, `peers`.
+- `proposed[]`: the keys among `written[]` stored as a proposal
+  ([under the review rule](#under-the-review-rule)).
 - `refused[]`: the facts not written, each with its `memory_key` and `verdict`:
-  `blacklisted`, `blacklist_unchecked`, `pinned`, `locked`, `rejected`, or `forgotten` for
+  `blacklisted`, `blacklist_unchecked`, `pinned`, `locked`, `rejected`, `forgotten` for
   a value that is, or contains, one its writer deleted
-  ([refusal](./conflicts-and-refusal.md#refusal-the-blacklist)).
+  ([refusal](./conflicts-and-refusal.md#refusal-the-blacklist)), or `review_required`
+  for a key that holds an accepted fact ([under the review rule](#under-the-review-rule)).
 - `tokens_in`, `tokens_out`, `cached_tokens_in`: cost attribution.
 - `segments`, `segmenter` (`whole` or `size`).
 - `forgotten`, `forgotten_keys`, `evidence_ids`.

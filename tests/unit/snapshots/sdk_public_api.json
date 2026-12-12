@@ -462,6 +462,10 @@
               "body",
               "options"
             ],
+            "repo_set_documents": [
+              "body",
+              "options"
+            ],
             "repo_set_source": [
               "body",
               "options"
@@ -901,6 +905,10 @@
             "query": [
               "body",
               "options"
+            ],
+            "sql_access": [
+              "body",
+              "options"
             ]
           }
         },
@@ -1120,6 +1128,10 @@
               "body",
               "options"
             ],
+            "source_exclude": [
+              "body",
+              "options"
+            ],
             "source_inspect": [
               "body",
               "options"
@@ -1176,6 +1188,10 @@
               "body",
               "options"
             ],
+            "source_worker_capabilities": [
+              "body",
+              "options"
+            ],
             "source_worker_claim": [
               "body",
               "options"
@@ -1209,6 +1225,10 @@
               "options"
             ],
             "source_worker_register": [
+              "body",
+              "options"
+            ],
+            "source_worker_resources": [
               "body",
               "options"
             ],
@@ -1475,6 +1495,10 @@
               "options"
             ],
             "inspect": [
+              "body",
+              "options"
+            ],
+            "instructions_sync": [
               "body",
               "options"
             ],
@@ -2678,6 +2702,7 @@
           "only_sections",
           "include_decisions",
           "namespace_scope",
+          "reviewed_only",
           "user_id",
           "session_id",
           "run_id",

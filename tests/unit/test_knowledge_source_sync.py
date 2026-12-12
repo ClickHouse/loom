@@ -40,6 +40,7 @@ from server.knowledge.domain.sources import (
     KnowledgeSource,
     WorkerSourceHistory,
     items_from_config,
+    sync_of,
 )
 from server.knowledge.store import documents
 from server.memory.domain.corpus_synthesis import ground_citations
@@ -866,6 +867,32 @@ def test_a_failed_listing_keeps_the_stamp_and_retires_nothing(
     assert "Exceeded" not in detail["error"]
     assert world.states["decks"]["state_value"] == "2026-01-01T00:00:00.000Z"
     assert len(world.docs) == 1
+
+
+def test_an_exclusion_list_that_does_not_decode_keeps_the_stamp_and_stores_nothing(
+    world: _World, exclusion_rows: Any
+) -> None:
+    """Fails when a turn under an exclusion list that does not decode moves the stamp
+    past a file it did not store (a later turn, which lists what changed after the
+    stamp, would never store it), fetches the file, or does not say why it failed; and
+    when the turn after the list is written again does not store the file."""
+    world.files = [_file("doc1", DOCS, "2026-01-01T00:00:00.000Z")]
+    asyncio.run(source_sync.run_sync())
+    stamp = world.states["decks"]["state_value"]
+    assert stamp == "2026-01-01T00:00:00.000Z"
+    exclusion_rows.rows[(ORG, NS, "decks")] = ("id-decks", "{not json")
+    world.files.append(_file("doc2", DOCS, "2026-01-02T00:00:00.000Z"))
+    world.requests.clear()
+    result = asyncio.run(source_sync.run_sync())
+    assert result.failed == 1 and _uri("doc2") not in world.docs
+    assert world.states["decks"]["state_value"] == stamp
+    detail = _detail(world)
+    assert (detail["status"], detail["error"]) == ("failed", "exclusions_unreadable")
+    assert not [r for r in world.requests if r.url.path.endswith("/export")]
+    # The list written again: the next turn lists the file once more and stores it.
+    exclusion_rows.rows.clear()
+    asyncio.run(source_sync.run_sync())
+    assert _uri("doc2") in world.docs and _detail(world)["status"] == "ok"
 
 
 def test_a_credential_that_no_longer_opens_fetches_nothing(world: _World) -> None:
@@ -3703,3 +3730,379 @@ def test_a_quiet_turn_sends_the_stated_number_of_requests(world: _World) -> None
     assert (result.changed, result.removed, world.upserts) == (0, 0, [])
     assert "modifiedTime >" in _listings(world)[-1]  # no full listing was due
     assert len(world.requests) == by_name("gdrive").requests
+
+
+# ---- files a required regression suite holds ------------------------------------
+
+HELD_REASON = {source_sync.CHECKS_HELD_REASON: 1}
+
+
+def _suite_holds(world: _World, monkeypatch: pytest.MonkeyPatch, *uris: str) -> dict[str, Any]:
+    """A required regression suite covers `uris`: a write of one is refused until its
+    text is `satisfied`. Returns the suite: `state` by address, each read's pairs in
+    `reads`, and `down` to make the read fail."""
+    from server.core.errors import ChecksRequiredError
+    from server.core.hashing import sha256_document_text
+    from server.knowledge.app import suite_checks
+    from server.knowledge.domain.document_gate import HeldDocument
+
+    suite: dict[str, Any] = {"covers": set(uris), "state": {}, "reads": [], "down": False}
+    write = writes.handle_knowledge_upsert
+
+    async def upsert(inp: Any, *a: Any, **kw: Any) -> Any:
+        state = suite["state"].get(inp.source_uri, "missing")
+        if inp.source_uri in suite["covers"] and state != "satisfied":
+            sha = sha256_document_text(f"{inp.title}\n{inp.content}")
+            raise ChecksRequiredError(
+                [HeldDocument(inp.source_uri, "billing", 2, state, 0, 0, 0, sha)]
+            )
+        return await write(inp, *a, **kw)
+
+    async def for_documents(org: str, ns: str, contents: Any, **kw: Any) -> dict[Any, Any]:
+        assert kw == {"required_only": True} and sequential_reads_active()
+        suite["reads"].append(sorted(contents))
+        if suite["down"]:
+            raise TimeoutError("replica behind")
+        return {
+            pair: suite_checks.Checks(
+                "billing", 3, suite["state"].get(pair[0], "missing"), 1, 0, 0, True
+            )
+            for pair in contents
+            if pair[0] in suite["covers"]
+        }
+
+    monkeypatch.setattr(writes, "handle_knowledge_upsert", upsert)
+    monkeypatch.setattr(suite_checks, "for_documents", for_documents)
+    return suite
+
+
+def _three_with_the_second_held(world: _World, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    suite = _suite_holds(world, monkeypatch, _uri("doc2"))
+    world.files = [
+        _file("doc1", DOCS, "2026-01-01T00:00:00.000Z"),
+        _file("doc2", DOCS, "2026-01-02T00:00:00.000Z"),
+        _file("doc3", DOCS, "2026-01-03T00:00:00.000Z"),
+    ]
+    result = asyncio.run(source_sync.run_sync())
+    assert (result.failed, result.checks_held) == (0, 1)
+    assert sorted(world.docs) == [_uri("doc1"), _uri("doc3")]
+    return suite
+
+
+def _fetches(world: _World, file_id: str) -> list[str]:
+    return [r.url.path for r in world.requests if file_id in r.url.path]
+
+
+def test_a_held_file_is_recorded_with_its_address_and_hash(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core.hashing import sha256_document_text
+
+    _three_with_the_second_held(world, monkeypatch)
+    detail = _detail(world)
+    sha = sha256_document_text("doc2 title\n# Design\n\nWe chose the planner.")
+    assert detail["checks_held"] == {
+        "doc2": {
+            "revision": "2026-01-02T00:00:00.000Z",
+            "source_uri": _uri("doc2"),
+            "content_sha256": sha,
+            "suite": "billing",
+            "suite_revision": 2,
+            "state": "missing",
+            "passed": 0,
+            "failed": 0,
+            "unavailable": 0,
+        }
+    }
+    # Held is neither a failure nor given up: the turn is ok and the stamp moves.
+    assert (detail["status"], detail["unconverted"]) == ("ok", 1)
+    assert detail["unconverted_reasons"] == HELD_REASON
+    assert "doc2" not in _waits(world) and "checks_released" not in detail
+    assert world.states["decks"]["state_value"] == "2026-01-03T00:00:00.000Z"
+    status = sync_of(world.states["decks"]["detail"])
+    assert status["checks_held_total"] == 1
+    assert status["checks_held"] == [
+        {
+            "source_uri": _uri("doc2"),
+            "suite": "billing",
+            "revision": 2,
+            "state": "missing",
+            "passed": 0,
+            "failed": 0,
+            "unavailable": 0,
+            "content_sha256": sha,
+        }
+    ]
+
+
+def test_a_held_file_costs_no_fetch_and_no_embedding_at_the_next_turn(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    suite = _three_with_the_second_held(world, monkeypatch)
+    assert _fetches(world, "doc2") == ["/drive/v3/files/doc2/export"] and suite["reads"] == []
+    world.requests.clear()
+    world.upserts.clear()
+    asyncio.run(source_sync.run_sync(full=True))
+    # The full listing names the file at the revision recorded: it is counted, with no
+    # download, no conversion and no write, on one read of the suites for the turn.
+    assert _fetches(world, "doc2") == [] and world.upserts == []
+    assert [len(pairs) for pairs in suite["reads"]] == [1]
+    detail = _detail(world)
+    assert (detail["status"], detail["unconverted_reasons"]) == ("ok", HELD_REASON)
+    # The record takes what the suite says now: its current revision and counts.
+    record = detail["checks_held"]["doc2"]
+    assert (record["suite_revision"], record["passed"]) == (3, 1)
+
+
+def test_a_held_file_is_written_on_the_first_turn_after_results(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    suite = _three_with_the_second_held(world, monkeypatch)
+    suite["state"][_uri("doc2")] = "satisfied"
+    world.upserts.clear()
+    # An incremental turn would not list a file unchanged since the stamp: the release
+    # makes this one list everything.
+    asyncio.run(source_sync.run_sync())
+    assert "modifiedTime >" not in _listings(world)[-1]
+    assert [inp.source_uri for inp, _ in world.upserts] == [_uri("doc2")]
+    detail = _detail(world)
+    assert "checks_held" not in detail and "checks_released" not in detail
+    assert (detail["status"], detail["unconverted"]) == ("ok", 0)
+    assert "checks_held" not in sync_of(world.states["decks"]["detail"])
+
+
+def test_an_upstream_change_drops_the_record(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    suite = _three_with_the_second_held(world, monkeypatch)
+    # Nothing is released: the suites cannot be read, and the suite stops holding
+    # writes only so the changed file's write can be seen.
+    suite["down"] = True
+    suite["covers"].clear()
+    world.files[1] = _file("doc2", DOCS, "2026-01-09T00:00:00.000Z")
+    world.requests.clear()
+    asyncio.run(source_sync.run_sync())
+    assert "modifiedTime > '2026-01-03T00:00:00.000Z'" in _listings(world)[-1]
+    assert _fetches(world, "doc2") == ["/drive/v3/files/doc2/export"]
+    assert _uri("doc2") in world.docs and "checks_held" not in _detail(world)
+
+
+def test_a_held_file_is_not_counted_against_the_wait_passes(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    suite = _three_with_the_second_held(world, monkeypatch)
+    for _ in range(4):  # more turns than a waiting file gets before it is given up
+        asyncio.run(source_sync.run_sync(full=True))
+        detail = _detail(world)
+        assert (detail["status"], detail["unconverted_reasons"]) == ("ok", HELD_REASON)
+        assert "doc2" not in _waits(world)
+    suite["state"][_uri("doc2")] = "satisfied"
+    asyncio.run(source_sync.run_sync())
+    assert _uri("doc2") in world.docs
+
+
+def test_a_release_survives_a_turn_that_ends_before_the_file(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    suite = _three_with_the_second_held(world, monkeypatch)
+    suite["state"][_uri("doc2")] = "satisfied"
+    # An older new file, listed first, uses the whole pass bound.
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 1)
+    world.files.insert(0, _file("doc0", DOCS, "2025-12-01T00:00:00.000Z"))
+    asyncio.run(source_sync.run_sync())
+    assert _uri("doc0") in world.docs and _uri("doc2") not in world.docs
+    assert list(_detail(world)["checks_held"]) == ["doc2"]
+    asyncio.run(source_sync.run_sync())
+    assert _uri("doc2") in world.docs and "checks_held" not in _detail(world)
+
+
+def test_a_failed_state_read_releases_nothing(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    suite = _three_with_the_second_held(world, monkeypatch)
+    suite["state"][_uri("doc2")] = "satisfied"
+    suite["down"] = True
+    before = _detail(world)["checks_held"]
+    world.requests.clear()
+    asyncio.run(source_sync.run_sync(full=True))
+    assert len(suite["reads"]) == 1 and _fetches(world, "doc2") == []
+    detail = _detail(world)
+    assert _uri("doc2") not in world.docs and detail["checks_held"] == before
+    assert (detail["status"], detail["unconverted_reasons"]) == ("ok", HELD_REASON)
+
+
+def test_past_500_a_held_file_is_counted_and_not_recorded(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(source_sync, "CHECKS_HELD_RECORDED", 2)
+    suite = _suite_holds(world, monkeypatch, _uri("doc1"), _uri("doc2"), _uri("doc3"))
+    world.files = [
+        _file("doc1", DOCS, "2026-01-01T00:00:00.000Z"),
+        _file("doc2", DOCS, "2026-01-02T00:00:00.000Z"),
+        _file("doc3", DOCS, "2026-01-03T00:00:00.000Z"),
+    ]
+    asyncio.run(source_sync.run_sync())
+    detail = _detail(world)
+    assert sorted(detail["checks_held"]) == ["doc1", "doc2"]
+    assert detail["checks_held_over"] == 1
+    assert detail["unconverted_reasons"] == {source_sync.CHECKS_HELD_REASON: 3}
+    status = sync_of(world.states["decks"]["detail"])
+    assert (len(status["checks_held"]), status["checks_held_total"]) == (2, 3)
+    # The file past the bound is fetched again by a listing that names it; the recorded
+    # two are not.
+    world.requests.clear()
+    asyncio.run(source_sync.run_sync(full=True))
+    assert [len(_fetches(world, f)) for f in ("doc1", "doc2", "doc3")] == [0, 0, 1]
+    assert _detail(world)["checks_held_over"] == 1 and len(suite["reads"]) == 1
+
+
+def test_the_pass_counts_the_held_files_the_status_counts(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(source_sync, "CHECKS_HELD_RECORDED", 2)
+    _suite_holds(world, monkeypatch, _uri("doc1"), _uri("doc2"), _uri("doc3"))
+    world.files = [
+        _file("doc1", DOCS, "2026-01-01T00:00:00.000Z"),
+        _file("doc2", DOCS, "2026-01-02T00:00:00.000Z"),
+        _file("doc3", DOCS, "2026-01-03T00:00:00.000Z"),
+    ]
+    # The file past the record's bound is held like the recorded two.
+    assert asyncio.run(source_sync.run_sync()).checks_held == 3
+    # A turn whose listing names no file leaves the three held, and the pass says so.
+    world.requests.clear()
+    result = asyncio.run(source_sync.run_sync())
+    assert [len(_fetches(world, f)) for f in ("doc1", "doc2", "doc3")] == [0, 0, 0]
+    assert sync_of(world.states["decks"]["detail"])["checks_held_total"] == 3
+    assert result.checks_held == 3
+
+
+def test_every_sync_kind_holds_a_checks_refusal() -> None:
+    """Fails when a sync kind writes a document where a `CHECKS_REQUIRED` refusal would
+    leave its `try` unhandled: the turn would fail on a file an administrator must
+    record results for, and fetch it again every pass."""
+    import ast
+
+    app = Path(source_sync.__file__).parent
+    writers: dict[str, int] = {}
+    for path in sorted(app.glob("source_sync*.py")):
+        tree = ast.parse(path.read_text())
+        for attempt in (n for n in ast.walk(tree) if isinstance(n, ast.Try)):
+            calls = [
+                c
+                for statement in attempt.body
+                for c in ast.walk(statement)
+                if isinstance(c, ast.Call)
+                and (
+                    (isinstance(c.func, ast.Attribute) and c.func.attr == "write_document")
+                    or (isinstance(c.func, ast.Name) and c.func.id == "write_document")
+                )
+            ]
+            if not calls:
+                continue
+            caught = {
+                name.id
+                for handler in attempt.handlers
+                if handler.type is not None
+                for name in ast.walk(handler.type)
+                if isinstance(name, ast.Name)
+            }
+            assert "ChecksRequiredError" in caught, f"{path.name}:{attempt.lineno}"
+            writers[path.name] = writers.get(path.name, 0) + 1
+    assert writers == {
+        "source_sync.py": 1,
+        "source_sync_linear.py": 1,
+        "source_sync_notion.py": 1,
+        "source_sync_recording.py": 1,
+        "source_sync_worker.py": 1,
+    }
+    # Every call of `write_document` sits in one of those `try` blocks.
+    for path in sorted(app.glob("source_sync*.py")):
+        named = sum(
+            1
+            for n in ast.walk(ast.parse(path.read_text()))
+            if isinstance(n, ast.Call)
+            and (
+                (isinstance(n.func, ast.Attribute) and n.func.attr == "write_document")
+                or (isinstance(n.func, ast.Name) and n.func.id == "write_document")
+            )
+        )
+        assert named == writers.get(path.name, 0), path.name
+
+
+def test_a_released_file_the_turn_cannot_write_makes_one_full_listing(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A released file whose address another writer took since is skipped: the turn
+    drops its record, so the turn after is incremental and not one more full listing."""
+    suite = _three_with_the_second_held(world, monkeypatch)
+    suite["state"][_uri("doc2")] = "satisfied"
+    world.docs[_uri("doc2")] = {"actor": "human:someone", "tags": []}
+    asyncio.run(source_sync.run_sync())
+    assert "modifiedTime >" not in _listings(world)[-1]
+    detail = _detail(world)
+    assert "checks_held" not in detail and detail["skipped"] == 1
+    assert world.docs[_uri("doc2")]["actor"] == "human:someone"
+    asyncio.run(source_sync.run_sync())
+    assert "modifiedTime > '2026-01-03T00:00:00.000Z'" in _listings(world)[-1]
+
+
+def _a_held_pdf_released(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    suite = _suite_holds(world, monkeypatch, _uri("pdf1", "file"))
+    world.files = [
+        _file("doc1", DOCS, "2026-01-01T00:00:00.000Z"),
+        _file("pdf1", PDF, "2026-01-02T00:00:00.000Z", size="14"),
+    ]
+    asyncio.run(source_sync.run_sync())
+    assert list(_detail(world)["checks_held"]) == ["pdf1"]
+    suite["state"][_uri("pdf1", "file")] = "satisfied"
+
+
+def test_a_released_file_keeps_its_record_while_its_extractor_cannot_be_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An extractor that cannot be read fails the turn and settles no file: the
+    released file keeps its record, so the turn after lists every file and writes it."""
+    _a_held_pdf_released(world, monkeypatch)
+    world.extractor_down = True
+    asyncio.run(source_sync.run_sync())
+    detail = _detail(world)
+    assert detail["status"] == "failed" and "extractor_unavailable" in detail["error"]
+    assert list(detail["checks_held"]) == ["pdf1"]
+    assert _uri("pdf1", "file") not in world.docs
+    world.extractor_down = False
+    asyncio.run(source_sync.run_sync())
+    assert "modifiedTime >" not in _listings(world)[-1]
+    assert _uri("pdf1", "file") in world.docs and "checks_held" not in _detail(world)
+
+
+def test_a_released_file_no_extractor_serves_drops_its_record(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A released file whose format no extractor serves any more is settled as
+    unconverted: its record goes, and the turn after is incremental."""
+    _a_held_pdf_released(world, monkeypatch)
+    world.routes = set()
+    asyncio.run(source_sync.run_sync())
+    detail = _detail(world)
+    assert detail["status"] == "ok" and detail["unconverted_reasons"] == {"no_extractor": 1}
+    assert "checks_held" not in detail and _uri("pdf1", "file") not in world.docs
+    asyncio.run(source_sync.run_sync())
+    assert "modifiedTime >" in _listings(world)[-1]
+
+
+def test_a_released_file_listed_with_no_address_drops_its_record(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A released file the listing names with no usable address is counted
+    `no_address` and nothing can be written for it: its record goes, so the turn after
+    is incremental and not one more full listing."""
+    suite = _three_with_the_second_held(world, monkeypatch)
+    suite["state"][_uri("doc2")] = "satisfied"
+    world.files[1] = _file("doc2", DOCS, "2026-01-02T00:00:00.000Z", webViewLink="")
+    asyncio.run(source_sync.run_sync())
+    assert "modifiedTime >" not in _listings(world)[-1]
+    detail = _detail(world)
+    assert detail["unconverted_reasons"] == {"no_address": 1}
+    assert "checks_held" not in detail and _uri("doc2") not in world.docs
+    asyncio.run(source_sync.run_sync())
+    assert "modifiedTime >" in _listings(world)[-1]

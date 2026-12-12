@@ -93,6 +93,23 @@ def _cursor_batches(paths: list[str], start: int = 0, *, size: int) -> list[tupl
     return [(a, paths[a:b]) for a, b in itertools.pairwise(sorted(c for c in cuts if c >= start))]
 
 
+async def _refused_credential(embedder: Any, org: str, ns: str) -> str:
+    """The provider's refusal of the credentials (`refused_credentials`) to one call
+    made as the run's are, or '' when it answered or failed any other way, which the
+    run's per-batch handling covers. A local model has no credential to check."""
+    from server.clients._http_errors import refused_credentials
+    from server.embedding.embedder import provider_for
+
+    if provider_for(embedder.model_name) == "local":
+        return ""
+    try:
+        with customer.for_org(org, namespace=ns):
+            await embedder.embed("loom code backfill: credential check")
+    except Exception as e:  # noqa: BLE001 — only a refused credential stops the run here
+        return refused_credentials(e)
+    return ""
+
+
 def index_counters() -> dict[str, int]:
     return {"files": 0, "chunks": 0, "symbols": 0, "edges": 0, "errors": 0}
 
@@ -488,6 +505,14 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
                 f"refusing to backfill with the fallback embedder {embedder.model_name!r}: "
                 "the vectors would be unusable. Set OPENAI_API_KEY (or a local model) "
                 "or pass --allow-fake-embedder for a dev run.",
+                file=sys.stderr,
+            )
+            return 2
+        if refused := await _refused_credential(embedder, org, ns):
+            print(
+                f"the embedding provider refused the credentials for {embedder.model_name!r} "
+                f"({refused}): every chunk would be stored as a stub. Fix the key, or run "
+                "without --embed and fill the stubs with --phase embed after.",
                 file=sys.stderr,
             )
             return 2
@@ -1129,6 +1154,8 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
             reused=result.reused,
             failed=result.failed,
             poisoned=result.poisoned,
+            switched_off=result.switched_off,
+            credentials_refused=result.credentials_refused,
         )
         await _compact_after_bulk(total, embedder.model_name)
         if declared:
@@ -1140,12 +1167,13 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
             started=started,
             done=total,
             rows_written=total,
-            errors=result.failed,
+            errors=result.failed + result.credentials_refused,
             counters={
                 "embedded": total,
                 "embed_reused": result.reused,
                 "failed": result.failed,
                 "poisoned": result.poisoned,
+                "credentials_refused": result.credentials_refused,
             },
             phase="embed",
         )
@@ -1198,6 +1226,15 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
         if result.switched_off:
             # Its rows stay as they are, so the next page would be the same one.
             print(f"  {org}'s model calls are switched off — stopping", file=sys.stderr)
+            return await _finish(1)
+        if result.credentials_refused:
+            # Its rows stay as they are, so the next page would be the same one.
+            print(
+                f"  the embedding provider refused the credentials "
+                f"({result.key_refused.get(org, '')}) — "
+                "stopping; fix the key and re-run",
+                file=sys.stderr,
+            )
             return await _finish(1)
         if n == 0 and result.failed:
             print("  stalling on failures — stopping; re-run to retry", file=sys.stderr)
