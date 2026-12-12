@@ -204,7 +204,8 @@ function Part({ label, children }: { label: string; children: ReactNode }) {
  * report's words are on screen: while it is read, when the read failed and when it is gone.
  * While the report read is open or taken, a tick, on at first, offers to resolve it with the
  * accepted fact: Accept then passes the report's id and the version read to `onDecide`.
- * Neither decision is available from a press until `onDecide` has settled.
+ * Neither decision is available from a press until `onDecide` has settled, nor after a
+ * decision that was written, until the list is read again.
  */
 export function CuratorDraftPanel({
   entry,
@@ -227,8 +228,9 @@ export function CuratorDraftPanel({
   reviewReason: string | null;
   /** Why the caller cannot accept as a person, or null. */
   personReason: string | null;
-  /** `report`: the report to resolve once the acceptance is written, as the review read it. */
-  onDecide: (decision: "promote" | "reject", report?: { reportId: string; version: number }) => Promise<void>;
+  /** `report`: the report to resolve once the acceptance is written, as the review read it.
+   *  Answers whether the decision was written. */
+  onDecide: (decision: "promote" | "reject", report?: { reportId: string; version: number }) => Promise<boolean>;
 }) {
   const region = useId();
   const hint = useId();
@@ -240,6 +242,9 @@ export function CuratorDraftPanel({
   const [busy, setBusy] = useState(false);
   // Set before the first render that shows `busy`: a second press in the same turn sends nothing.
   const inFlight = useRef(false);
+  // The list row a decision was written for. The row stays on screen until the list is read
+  // again, and a press there would repeat the resolve at the version read before the first.
+  const [decided, setDecided] = useState<LearningEntry | null>(null);
   const mounted = useMounted();
   useAbortableEffect(
     (signal, live) => {
@@ -260,7 +265,8 @@ export function CuratorDraftPanel({
   const shown = read !== null && "report" in read && !!read.report.problem;
   const reportReason = !reportId || shown ? null : read !== null && "gone" in read ? REPORT_GONE : REPORT_NOT_READ;
   const changed = entry.content_sha256 !== draft.content_sha256;
-  const sending = busy ? WRITING : null;
+  const settling = busy || decided === entry;
+  const sending = settling ? WRITING : null;
   const acceptReason = reviewReason ?? personReason ?? reportReason ?? (changed ? DRAFT_CHANGED : null) ?? sending;
   const rejectReason = reviewReason ?? sending ?? (reason.trim() ? null : DRAFT_REJECT_NEEDS_REASON);
   // The report still waits on a maintainer, at the version this review read.
@@ -271,7 +277,8 @@ export function CuratorDraftPanel({
     setBusy(true);
     try {
       const withReport = decision === "promote" && resolve && waiting !== null;
-      await onDecide(decision, withReport ? { reportId, version: waiting } : undefined);
+      const written = await onDecide(decision, withReport ? { reportId, version: waiting } : undefined);
+      if (written && mounted.current) setDecided(entry);
     } finally {
       inFlight.current = false;
       if (mounted.current) setBusy(false);
@@ -353,7 +360,7 @@ export function CuratorDraftPanel({
                 label={RESOLVE_WITH_FACT}
                 checked={resolve}
                 onCheckedChange={(checked) => setResolve(checked === true)}
-                disabled={busy}
+                disabled={settling}
                 className="mr-auto"
               />
             )}

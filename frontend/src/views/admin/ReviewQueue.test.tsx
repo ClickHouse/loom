@@ -3844,6 +3844,8 @@ describe("ReviewQueue: a curator draft in Learnings", () => {
     await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1), WAIT);
     expect(toastError.mock.calls[0][0]).toBe("Failed");
     expect(updateReport).not.toHaveBeenCalled();
+    // The draft is not decided: Accept takes another press.
+    await waitFor(() => expect(accept()).not.toHaveAttribute("aria-disabled"), WAIT);
     expect(toast).not.toHaveBeenCalled();
     expect(screen.queryByRole("alert")).toBeNull();
   }, 30_000);
@@ -4030,5 +4032,29 @@ describe("ReviewQueue: a curator draft in Learnings", () => {
     await waitFor(() => expect(toast).toHaveBeenCalledWith(RESOLVED_LINE, "ok"), WAIT);
     expect(reviewLearning).toHaveBeenCalledTimes(1);
     expect(updateReport).toHaveBeenCalledTimes(1);
+  }, 30_000);
+
+  // Both calls have ended and the accepted draft is still listed, while the list is read
+  // again. Fails when a press there sends a second review or a second resolve, whose version
+  // is the one read before the first and would read as a report that is still open; fails
+  // when a list read that still holds the draft leaves its decisions unavailable.
+  it("sends nothing more until the list is read again", async () => {
+    vi.mocked(updateReport).mockResolvedValue(written(5));
+    const { user } = await reviewing();
+    let listed: (value: { rows: LearningEntry[] }) => void = () => {};
+    vi.mocked(listLearnings).mockReturnValue(new Promise((done) => (listed = done)));
+
+    await user.click(accept());
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(RESOLVED_LINE, "ok"), WAIT);
+    expect(accept()).toHaveAttribute("aria-disabled", "true");
+    expect(accept()).toHaveAccessibleDescription("Wait for the change that is being made.");
+    await user.click(accept());
+    expect(reviewLearning).toHaveBeenCalledTimes(1);
+    expect(updateReport).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    // A read behind the write still lists the draft: its review takes a decision again.
+    await act(async () => listed({ rows: [served()] }));
+    await waitFor(() => expect(accept()).not.toHaveAttribute("aria-disabled"), WAIT);
   }, 30_000);
 });

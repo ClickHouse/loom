@@ -1628,9 +1628,10 @@ function LearningsPanel({
 
   // `resolve`: the report an accepted draft answers, resolved with the fact in a second
   // call once the review is written. The report is the one the reviewed draft names, so an
-  // answer of the review that names none still resolves it.
+  // answer of the review that names none still resolves it. Answers whether the decision
+  // was written.
   const decide = async (id: string, decision: "promote" | "reject", approvedSha256?: string, resolve?: FactResolve) => {
-    if (reviewReason) return;
+    if (reviewReason) return false;
     try {
       const scope = { org: identity.org, namespace: identity.namespace };
       // The hash goes only with a draft's acceptance: it names the text the reviewer read.
@@ -1638,12 +1639,13 @@ function LearningsPanel({
       else await reviewLearning(scope, id, decision, reason[id] || "");
     } catch (e) {
       toastError("Failed", e);
-      return;
+      return false;
     }
     // The acceptance stands whatever the resolve answers: a resolve that fails is a notice.
     if (!resolve) toast(decision === "promote" ? "Promoted" : "Rejected", "ok");
     else if (await resolves.send(resolve)) toast(ACCEPTED_AND_RESOLVED, "ok");
     setReload((n) => n + 1);
+    return true;
   };
 
   return (
