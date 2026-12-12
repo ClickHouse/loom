@@ -21,6 +21,7 @@ from typing import Any
 from pydantic import BaseModel, Field, PrivateAttr
 
 from server.memory.api.models_common import _Identity
+from server.memory.domain.memory_stage import MemoryStage, SaidBy
 
 
 class BriefEvidence(BaseModel):
@@ -34,7 +35,11 @@ class BriefEvidence(BaseModel):
     verified: bool = False
     when: str = ""  # temporal_anchor, else valid_at; "" when undated
     session_id: str = ""
+    # The anchor's text as a printed line serves it (`served_label.text`).
     excerpt: str = ""
+    # Who said it and whether anyone decided it, from the memory.ask hit (`memory_stage`).
+    said_by: SaidBy = ""
+    stage: MemoryStage = ""
 
 
 class MemoryBriefInput(_Identity):

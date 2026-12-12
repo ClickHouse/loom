@@ -431,3 +431,36 @@ def test_task_mode_without_query_recalls_nothing(monkeypatch: pytest.MonkeyPatch
     )
     assert "memories" not in out.sections
     assert called["list"] == 0  # no recall fan-out for non-startup no-query
+
+
+def _captured(key: str, value: str, age_s: int, tags: list[str], *, pinned: bool = False) -> str:
+    """A coding capture's preference in `loom.memory`, its value as memory.set encodes it."""
+    import json
+
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_type, value, tags, version, status, pinned, created_at) VALUES "
+        f"('o', 'ns', 'a', '-', '-', '{key}', 'preference', '{json.dumps(value)}', {tags}, 1, "
+        f"'active', {int(pinned)}, now() - INTERVAL {age_s} SECOND)"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_startup_listing_excludes_undecided(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An idea nobody decided answers a search, never the primer; a pinned one is decided
+    and prints the option alone."""
+    assistant = ["source:claude-code", "source_role:assistant"]
+    hedge = " — floated by the assistant; the user said maybe later"
+    memories, meta = _startup_memories(
+        monkeypatch,
+        tmp_path,
+        _captured("idea", "Move CI caching to a Redis sidecar" + hedge, 10, assistant),
+        _captured("pinned_idea", "Pin exact versions" + hedge, 20, assistant, pinned=True),
+        _captured("rule", "Run pytest before each commit", 30, [*assistant, "source_role:user"]),
+    )
+    assert "Redis sidecar" not in memories
+    assert "Pin exact versions" in memories and "floated by" not in memories
+    assert "Run pytest before each commit" in memories
+    assert meta["source_count"] == 2

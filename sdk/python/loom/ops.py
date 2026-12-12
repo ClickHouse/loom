@@ -7532,6 +7532,7 @@ class UseGuidance(TypedDict, total=False):
                 "code_unchanged",
                 "freshness_unknown",
                 "dispute_unknown",
+                "stage_undecided",
             ]
         ]
     ]
@@ -12238,6 +12239,8 @@ class FactRow(TypedDict, total=False):
     object: Required[str]
     co_occur: Required[int]
     last_seen: Required[str]  # date-time as ISO-8601 text
+    subject_type: NotRequired[str]
+    object_type: NotRequired[str]
     provenance: NotRequired[str]
     source_keys: NotRequired[list[str]]
     sources: NotRequired[list["SourceRef"]]
@@ -12408,6 +12411,7 @@ class FactsRelatedBody(TypedDict, total=False):
 
 class FactsRelatedOutput(TypedDict, total=False):
     entity: Required[str]
+    entity_type: NotRequired[str]
     related: Required[list["RelatedEntity"]]
     coverage: NotRequired[Optional["Coverage"]]
 
@@ -18066,6 +18070,8 @@ class MemorySearchHit(TypedDict, total=False):
     session_id: NotRequired[str]
     speaker: NotRequired[str]
     about_other: NotRequired[bool]
+    said_by: NotRequired[Literal["", "user", "assistant", "mixed"]]
+    stage: NotRequired[Literal["", "decided", "undecided"]]
     derived_from: NotRequired[list[str]]
     score_components: NotRequired[dict[str, float]]
     resolved_from: NotRequired[Optional[str]]
@@ -18264,6 +18270,8 @@ class BriefEvidence(TypedDict, total=False):
     when: NotRequired[str]
     session_id: NotRequired[str]
     excerpt: NotRequired[str]
+    said_by: NotRequired[Literal["", "user", "assistant", "mixed"]]
+    stage: NotRequired[Literal["", "decided", "undecided"]]
 
 
 class MemoryBulkGetInput(TypedDict, total=False):
@@ -18372,6 +18380,9 @@ class MemoryGetOutput(TypedDict, total=False):
     verified_by: NotRequired[str]
     verified_at: NotRequired[Optional[str]]
     verification: NotRequired[str]
+    said_by: NotRequired[Literal["", "user", "assistant", "mixed"]]
+    stage: NotRequired[Literal["", "decided", "undecided"]]
+    kept_tags: NotRequired[list[str]]
     lock_mode: NotRequired[str]
     lock_reason: NotRequired[str]
     lock_until: NotRequired[Optional[str]]
@@ -20393,6 +20404,7 @@ class MemoryListInput(TypedDict, total=False):
     contains: NotRequired[Optional[str]]
     pinned_only: NotRequired[bool]
     conflicted_only: NotRequired[bool]
+    undecided_only: NotRequired[bool]
     fields: NotRequired[list[str]]
     known_version: NotRequired[Union[int, str, None]]
 
@@ -20428,6 +20440,7 @@ class MemoryListBody(TypedDict, total=False):
     contains: NotRequired[Optional[str]]
     pinned_only: NotRequired[bool]
     conflicted_only: NotRequired[bool]
+    undecided_only: NotRequired[bool]
     fields: NotRequired[list[str]]
     known_version: NotRequired[Union[int, str, None]]
 
@@ -20484,6 +20497,8 @@ class MemoryListEntry(TypedDict, total=False):
     pinned: NotRequired[bool]
     verified_by: NotRequired[str]
     verification: NotRequired[str]
+    said_by: NotRequired[Literal["", "user", "assistant", "mixed"]]
+    stage: NotRequired[Literal["", "decided", "undecided"]]
     evidence_count: NotRequired[int]
     recall_count: NotRequired[int]
     last_recalled_at: NotRequired[Optional[str]]

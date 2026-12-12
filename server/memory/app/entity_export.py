@@ -79,13 +79,16 @@ async def fetch_graph(ch: Any, *, org: str, namespace: str, live_only: bool = Tr
     """Read the (live) entity graph for one namespace. `live_only` keeps rows
     with `invalid_at IS NULL` and an unexpired `valid_to`."""
     params = {"org": org, "namespace": namespace}
-    live = " AND (valid_to IS NULL OR valid_to > now())" if live_only else ""
+    # Each statement aliases an aggregate under its column's name (`valid_to`, `last_seen`),
+    # and a bare name beside it reads the alias: a column read is named by its table.
+    live = " AND ({t}.valid_to IS NULL OR {t}.valid_to > now())" if live_only else ""
     edge_rows = await ch.query_all(
         f"""
         SELECT entity_a, entity_b, sum(co_occur) AS co_occur, max(last_seen) AS last_seen,
                min(valid_from) AS valid_from, max(valid_to) AS valid_to
         FROM loom.entity_edges
-        WHERE org = {{org:String}} AND namespace = {{namespace:String}} AND invalid_at IS NULL{live}
+        WHERE org = {{org:String}} AND namespace = {{namespace:String}}
+          AND invalid_at IS NULL{live.format(t="entity_edges")}
         GROUP BY entity_a, entity_b
         ORDER BY co_occur DESC, entity_a, entity_b
         """,
@@ -94,10 +97,12 @@ async def fetch_graph(ch: Any, *, org: str, namespace: str, live_only: bool = Tr
     triple_rows = await ch.query_all(
         f"""
         SELECT subject, relation, object, sum(co_occur) AS co_occur,
-               max(confidence) AS confidence, argMax(provenance, last_seen) AS provenance,
+               max(confidence) AS confidence,
+               argMax(provenance, entity_triples.last_seen) AS provenance,
                max(last_seen) AS last_seen
         FROM loom.entity_triples
-        WHERE org = {{org:String}} AND namespace = {{namespace:String}} AND invalid_at IS NULL{live}
+        WHERE org = {{org:String}} AND namespace = {{namespace:String}}
+          AND invalid_at IS NULL{live.format(t="entity_triples")}
         GROUP BY subject, relation, object
         ORDER BY co_occur DESC, subject, relation, object
         """,
