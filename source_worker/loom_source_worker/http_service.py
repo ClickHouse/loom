@@ -1,11 +1,14 @@
-"""Private HTTP callbacks for Loom's transient reads, connection enrollment and a
-person's own authorization."""
+"""Private HTTP callbacks for Loom's transient reads, an account's listing, search and
+capability report, a source's watch, connection enrollment and a person's own
+authorization."""
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import asdict
-from typing import Literal
+from typing import Any, Literal
 
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -15,12 +18,13 @@ from starlette.types import Message, Receive, Scope, Send
 
 from .authorization import AuthorizationService
 from .enrollment import AuthorizationOperation, EnrollmentGrant, EnrollmentService
-from .read_service import ReadFailure, ReadService
+from .read_service import MAX_WATCH_BODY_BYTES, InvalidBody, ReadFailure, ReadService
 
 _CACHE_HEADERS = {"Cache-Control": "no-store"}
 # Loom sends exactly this body to the enrollment route, and nothing else.
 _ENROLL_BODY = b"{}"
 _ENROLL_BODY_SECONDS = 5
+_WATCH_BODY_SECONDS = 5
 _STATUSES = {
     "denied": 403,
     "reconnect": 409,
@@ -63,10 +67,65 @@ def _bodyless_grant(request: Request) -> str | JSONResponse:
     return auth[0][7:]
 
 
+_Answer = AbstractAsyncContextManager[tuple[dict[str, Any], float]]
+
+
+def _read_answer(
+    service: ReadService, operation: Literal["live", "check_access"]
+) -> Callable[[str], _Answer]:
+    @asynccontextmanager
+    async def answer(token: str) -> AsyncIterator[tuple[dict[str, Any], float]]:
+        async with service.admitted_read(token, operation) as (reading, deadline):
+            body = {
+                "status": "ok",
+                "request_id": str(reading.request_id),
+                "fetched_at": reading.fetched_at,
+                "content_sha256": reading.content_sha256,
+                "document": asdict(reading.document) if reading.document else None,
+            }
+            yield body, deadline
+
+    return answer
+
+
+def _listing_answer(service: ReadService) -> Callable[[str], _Answer]:
+    @asynccontextmanager
+    async def answer(token: str) -> AsyncIterator[tuple[dict[str, Any], float]]:
+        async with service.admitted_listing(token) as (result, deadline):
+            listing = result.listing
+            # Ids and titles only: nothing else of the upstream's reply leaves the worker.
+            body = {
+                "status": "ok",
+                "request_id": str(result.request_id),
+                "items": [{"id": identity, "title": title} for identity, title in listing.items],
+                "next_cursor": listing.next_cursor,
+                "complete": listing.complete,
+            }
+            yield body, deadline
+
+    return answer
+
+
+def _capabilities_answer(service: ReadService) -> Callable[[str], _Answer]:
+    @asynccontextmanager
+    async def answer(token: str) -> AsyncIterator[tuple[dict[str, Any], float]]:
+        async with service.admitted_capabilities(token) as (result, deadline):
+            body = {
+                "status": "ok",
+                "request_id": str(result.request_id),
+                "capabilities": result.report.model_dump(),
+            }
+            yield body, deadline
+
+    return answer
+
+
 class _ReadRoute:
-    def __init__(self, service: ReadService, operation: Literal["live", "check_access"]) -> None:
-        self.service = service
-        self.operation = operation
+    """One bodiless route that answers a grant. It holds the grant's slot until the
+    answer is delivered and cancels the upstream request when Loom disconnects."""
+
+    def __init__(self, answer: Callable[[str], _Answer]) -> None:
+        self.answer = answer
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         request = Request(scope, receive)
@@ -96,14 +155,7 @@ class _ReadRoute:
             await send(message)
 
         try:
-            async with self.service.admitted_read(token, self.operation) as (reading, deadline):
-                body = {
-                    "status": "ok",
-                    "request_id": str(reading.request_id),
-                    "fetched_at": reading.fetched_at,
-                    "content_sha256": reading.content_sha256,
-                    "document": asdict(reading.document) if reading.document else None,
-                }
+            async with self.answer(token) as (body, deadline):
                 response = JSONResponse(body, headers=_CACHE_HEADERS)
                 if asyncio.get_running_loop().time() >= deadline:
                     raise ReadFailure("timeout")
@@ -116,16 +168,16 @@ class _ReadRoute:
                 await _error("unavailable", 503)(scope, receive, send)
 
 
-async def _enroll_body(receive: Receive) -> bytes | None:
-    """The request body, cut short once it is longer than Loom's, or None if the client
-    leaves first."""
+async def _body(receive: Receive, maximum: int) -> bytes | None:
+    """The request body, cut short once it is longer than `maximum`, or None if the
+    client leaves first."""
     body = bytearray()
     while True:
         message = await receive()
         if message["type"] != "http.request":
             return None
         body.extend(message.get("body", b""))
-        if len(body) > len(_ENROLL_BODY) or not message.get("more_body", False):
+        if len(body) > maximum or not message.get("more_body", False):
             return bytes(body)
 
 
@@ -153,7 +205,7 @@ class _EnrollRoute:
             async with self.service.admitted(auth[0][7:]) as grant:
                 try:
                     async with asyncio.timeout(_ENROLL_BODY_SECONDS):
-                        body = await _enroll_body(receive)
+                        body = await _body(receive, len(_ENROLL_BODY))
                 except TimeoutError:
                     body = b""
                 if body is None:
@@ -188,9 +240,74 @@ class _EnrollRoute:
             await asyncio.gather(result, disconnect, return_exceptions=True)
 
 
+def _watch_length(headers: list[str]) -> bool:
+    """Whether a request states one content length a watch body can have."""
+    return (
+        len(headers) == 1
+        and headers[0].isascii()
+        and headers[0].isdecimal()
+        and len(headers[0]) <= 6
+        and 2 <= int(headers[0]) <= MAX_WATCH_BODY_BYTES
+    )
+
+
+class _WatchRoute:
+    """Watch the resources one source names and answer what its server said changed.
+    It is the one route whose body carries data: the ids, whose digest the grant
+    signs. The call runs to its own deadline when the caller leaves, because the
+    upstream session it uses is shared by every source of the connection."""
+
+    def __init__(self, service: ReadService) -> None:
+        self.service = service
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        response = await self._answer(Request(scope, receive), receive)
+        if response is not None:
+            await response(scope, receive, send)
+
+    async def _answer(self, request: Request, receive: Receive) -> JSONResponse | None:
+        headers = request.headers
+        if (
+            request.url.query
+            or not _watch_length(headers.getlist("content-length"))
+            or headers.getlist("content-type") != ["application/json"]
+            or "transfer-encoding" in headers
+            or "content-encoding" in headers
+        ):
+            return _error("invalid", 400)
+        auth = headers.getlist("authorization")
+        if len(auth) != 1 or not auth[0].startswith("Bearer "):
+            return _error("denied", 403)
+        try:
+            async with asyncio.timeout(_WATCH_BODY_SECONDS):
+                body = await _body(receive, MAX_WATCH_BODY_BYTES)
+        except TimeoutError:
+            return _error("invalid", 400)
+        if body is None:
+            return None
+        try:
+            result = await self.service.admitted_watch(auth[0][7:], body)
+        except InvalidBody:
+            return _error("invalid", 400)
+        except ReadFailure as error:
+            return _error(error.code, _STATUSES[error.code])
+        except Exception:  # noqa: BLE001 — adapter failure text can expose credential data
+            return _error("unavailable", 503)
+        watched = result.watched
+        answer = {
+            "status": "ok",
+            "request_id": str(result.request_id),
+            "watching": watched.watching,
+            "resumed": watched.resumed,
+            "changed": list(watched.changed),
+            "list_changed": watched.list_changed,
+        }
+        return JSONResponse(answer, headers=_CACHE_HEADERS)
+
+
 class _AuthorizeRoute:
-    """Start or finish a person's authorization. Everything it needs is inside the
-    signed grant, so the request has no body and no query string."""
+    """Start, finish or revoke a person's authorization. Everything it needs is inside
+    the signed grant, so the request has no body and no query string."""
 
     def __init__(self, service: AuthorizationService, operation: AuthorizationOperation) -> None:
         self.service = service
@@ -206,11 +323,16 @@ class _AuthorizeRoute:
             async with self.service.admitted(token, self.operation) as grant:
                 if self.operation == "authorize_start":
                     response = JSONResponse(self.service.start(grant), headers=_CACHE_HEADERS)
-                else:
+                elif self.operation == "authorize_finish":
                     # A finish runs to its answer, which the grant's expiry bounds, even
                     # when the caller has left: its code is spent either way.
                     answer = await self.service.finish(grant)
                     response = JSONResponse(answer, headers=_CACHE_HEADERS)
+                else:
+                    # A revocation runs to its answer too: Loom stopped reading before
+                    # it asked, and a caller that left asks again.
+                    revoked = await self.service.revoke(grant)
+                    response = JSONResponse(revoked, headers=_CACHE_HEADERS)
         except ReadFailure as error:
             response = _error(error.code, _STATUSES[error.code])
         except Exception:  # noqa: BLE001 — failure text can expose the code, the verifier or a token
@@ -223,16 +345,26 @@ def create_app(
     enrollment: EnrollmentService | None = None,
     authorization: AuthorizationService | None = None,
 ) -> Starlette:
-    """Serve the read routes, the enrollment route only with an enrollment key, and the
-    two authorization routes only when a profile carries an authorization block."""
+    """Serve the read routes, the listing route, the capabilities route and the watch
+    route, the enrollment route only with an enrollment key, and the three
+    authorization routes only when a profile carries an authorization block."""
     routes = [
-        Route("/v1/live", _ReadRoute(service, "live"), methods=["POST"], name="live"),
+        Route("/v1/live", _ReadRoute(_read_answer(service, "live")), methods=["POST"], name="live"),
         Route(
             "/v1/check-access",
-            _ReadRoute(service, "check_access"),
+            _ReadRoute(_read_answer(service, "check_access")),
             methods=["POST"],
             name="check_access",
         ),
+        # One route serves a listing and a search: the grant names which.
+        Route("/v1/list", _ReadRoute(_listing_answer(service)), methods=["POST"], name="list"),
+        Route(
+            "/v1/capabilities",
+            _ReadRoute(_capabilities_answer(service)),
+            methods=["POST"],
+            name="capabilities",
+        ),
+        Route("/v1/watch", _WatchRoute(service), methods=["POST"], name="watch"),
     ]
     if enrollment is not None:
         routes.append(
@@ -242,6 +374,7 @@ def create_app(
         operations: tuple[tuple[str, AuthorizationOperation], ...] = (
             ("/v1/authorize/start", "authorize_start"),
             ("/v1/authorize/finish", "authorize_finish"),
+            ("/v1/authorize/revoke", "authorize_revoke"),
         )
         routes.extend(
             Route(path, _AuthorizeRoute(authorization, operation), methods=["POST"], name=operation)

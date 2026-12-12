@@ -13,18 +13,21 @@ stubs are hidden until filled.
 A row whose embed raises deterministically (content-policy, token limit)
 accrues `embed_attempts` and retries; after `max_attempts` it's poisoned
 (`embed_failed_at` set, skipped by the query filter) so one bad row can't
-stall the batch.
+stall the batch. A key the provider refuses (401, Gemini's 400 API_KEY_INVALID)
+is not a row's failure: the identity's rows wait
+`inference_refusal_cooldown_seconds` with no attempt spent.
 """
 
 from __future__ import annotations
 
 import logging
-import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import server.memory.store as memory_repo
+from server.clients._http_errors import CredentialsRefused, refused_credentials, refused_key
+from server.core import org_registry
 from server.core.datetimes import utc_now
 from server.core.hashing import hash_text
 from server.core.repo_base import query_all_sliced
@@ -34,6 +37,8 @@ from server.memory.app.model_attribution import attribution_for, memory_writers
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.memory_types import is_searchable_type
 from server.memory.domain.redaction_lineage import is_content_hash
+from server.memory.store import refusals
+from server.memory.workers import repair_walk
 from server.workers import pass_context
 from server.workers.holds import Held, hold_seconds
 from server.workers.status import record_pass
@@ -283,6 +288,17 @@ async def _embed_rows(
         except customer.GROUP_HOLDS as e:
             _hold([rows[i] for i in positions], writers, hold_seconds(e))
             embedded = [(None, HELD)] * len(positions)
+        except CredentialsRefused as e:
+            from server.settings import settings
+
+            # The key, not a row: an attempt spent per row would poison every one of
+            # them before an operator fixes it.
+            log.warning(
+                "embedding worker: the provider refused org %s's key (%s)", who.org, e.args[0]
+            )
+            pass_context.note_failure(e, f"embed:{who.org}")
+            _hold(group, writers, settings.inference_refusal_cooldown_seconds)
+            embedded = [(None, HELD)] * len(positions)
         for i, one in zip(positions, embedded, strict=True):
             out[i] = one
     return out
@@ -313,7 +329,8 @@ async def _embed_batch(embedder: Any, texts: list[str]) -> list[tuple[list[float
     `embed_many` raises for the whole batch, so batching alone would fail 100
     rows for one bad input and lose every individual error.
 
-    Hence: batch first, and on ANY batch failure fall back to per-text embeds so
+    Hence: batch first, and on a batch failure other than a hold or a refused key
+    (`CredentialsRefused`, which holds the group) fall back to per-text embeds so
     one poison row cannot fail its 99 neighbours and each row still gets its own
     error string. Every vector here is stored, so both paths call `embed_many`
     (the raw text); `embed` is the query path and normalises whitespace.
@@ -338,6 +355,8 @@ async def _embed_batch(embedder: Any, texts: list[str]) -> list[tuple[list[float
         except customer.HOLDS:
             raise  # the org is switched off, or may be: no row's attempt is spent
         except Exception as e:  # noqa: BLE001 — batch failure falls back to per-row
+            if refused := refused_key(e):
+                raise CredentialsRefused(refused) from None
             log.info(
                 "embedding worker: batch of %d failed (%s: %s); isolating per row",
                 len(texts),
@@ -355,7 +374,10 @@ async def _embed_batch(embedder: Any, texts: list[str]) -> list[tuple[list[float
         except customer.HOLDS:
             raise
         except Exception as e:  # noqa: BLE001 — per-row isolation is the point
-            out.append((None, f"{type(e).__name__}: {e}"[:512]))
+            if refused := refused_key(e):
+                raise CredentialsRefused(refused) from None
+            # A 403 as its status and code: the provider's message can quote the key.
+            out.append((None, refused_credentials(e) or f"{type(e).__name__}: {e}"[:512]))
     return out
 
 
@@ -466,31 +488,50 @@ def _replacement_rows(
     return rows
 
 
-# The orphan reconciliation looks at what just arrived on
-# every pass and at everything on a slow clock. Module state, like the
-# entity heal's clock: one full scan per interval per
-# process, wherever the supervisor runs the pass.
-_last_full_orphan_scan: float = 0.0
+# The orphan reconciliation reads the memories that just arrived on every pass, and one
+# slice of its walk over every memory (`repair_walk`).
+_walk = repair_walk.Walk("embedding_worker")
 
 
-def _orphan_scan_window(*, now: float | None = None) -> int | None:
-    """`None` when this pass owes the full anti-join (first pass, or the
-    slow clock has elapsed, or the clock is disabled); otherwise the recent
-    window in seconds. Settings: `embedding_worker_orphan_full_scan_seconds`
-    (0 = every pass is full) and
-    `embedding_worker_orphan_recent_seconds`."""
-    global _last_full_orphan_scan
+async def _queue_orphans(
+    cfg: EmbeddingWorkerConfig, model: str, refused: list[str]
+) -> list[dict[str, Any]]:
+    """Queue a stub for each head of the window (`embedding_worker_orphan_recent_seconds`,
+    0 = none) and of the walk's slice that holds no live embedding row of its text,
+    leaving the `refused` orgs' heads; returns the stubs written. The walk passes the
+    `refused` orgs, and moves past the slice once its stubs are queued."""
     from server.settings import settings
 
-    full_every = int(settings.embedding_worker_orphan_full_scan_seconds)
+    orphans: list[dict[str, Any]] = []
     recent = int(settings.embedding_worker_orphan_recent_seconds)
-    if full_every <= 0 or recent <= 0:
-        return None
-    t = time.monotonic() if now is None else now
-    if _last_full_orphan_scan <= 0.0 or t - _last_full_orphan_scan >= full_every:
-        _last_full_orphan_scan = t
-        return None
-    return recent
+    if recent > 0:
+        orphans = await memory_repo.find_memories_without_embedding_rows(
+            batch_size=cfg.batch_size,
+            embedding_model=model,
+            since_seconds=recent,
+            org_filter=cfg.org_filter,
+            namespace_filter=cfg.namespace_filter,
+        )
+    step = await _walk.next_slice(
+        passed_over=frozenset(refused),
+        org_filter=cfg.org_filter,
+        namespace_filter=cfg.namespace_filter,
+    )
+    stopped_at = None
+    if step is not None:
+        scan = await memory_repo.find_orphans_in_slice(
+            batch_size=cfg.batch_size,
+            key_slice=step.key_slice,
+            namespace_filter=cfg.namespace_filter,
+        )
+        stopped_at = scan.stopped_at
+        seen = {memory_repo.identity_key(o) for o in orphans}
+        orphans += [h for h in scan.heads if memory_repo.identity_key(h) not in seen]
+    orphans = [o for o in orphans if org_registry.takes_work(o["org"], refused)]
+    queued = await memory_repo.queue_heads_for_embedding(orphans, embedding_model=model)
+    if step is not None:
+        await _walk.finish(step, stopped_at=stopped_at)
+    return queued
 
 
 def _outcome(result: EmbeddingWorkerResult, *, idle: bool, rows_written: int) -> dict[str, Any]:
@@ -533,6 +574,63 @@ def _record_fill_outcomes(
         )
 
 
+async def _insert(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`insert_embedding_rows` of a pass's rows, sent together. When an erasure holds one
+    of their scopes (`refusals.RefusalLocked`), they are sent again a namespace at a time:
+    the vectors already paid for land for every other namespace, and the held one's stubs
+    wait for the next pass."""
+    try:
+        return await memory_repo.insert_embedding_rows(rows)
+    except refusals.RefusalLocked:
+        log.info("embedding worker: an erasure holds a scope; one namespace at a time")
+    groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for row in rows:
+        groups.setdefault((str(row["org"]), str(row["namespace"])), []).append(row)
+    inserted: list[dict[str, Any]] = []
+    for (org, namespace), group in groups.items():
+        try:
+            inserted += await memory_repo.insert_embedding_rows(group)
+        except refusals.RefusalLocked:
+            log.info("embedding worker: an erasure holds %s/%s; its stubs wait", org, namespace)
+    return inserted
+
+
+async def _reconcile(
+    cfg: EmbeddingWorkerConfig, embedder: Any, refused: list[str], result: EmbeddingWorkerResult
+) -> None:
+    """Queue a stub for each memory whose key holds no live embedding row, so the stub
+    drain picks it up. `find_embedding_stubs` only sees `embedding_dim = 0` rows; a
+    memory with no sibling row is invisible to it, so nothing would ever embed it and it
+    would stay unsearchable while the embed gauge reads 0. Never raises."""
+    # This is the repair, not the path: a writer that stores a memory without its vector
+    # queues the stub itself (`queue_for_embedding`), and this scan covers a write that
+    # failed between its memory insert and its stub and left the key with no live
+    # embedding row or, among the memories of the window, with a served row of other
+    # text. It takes a head only once it is older than the grace (`in_flight_cutoff`): a
+    # younger one may be a write between its two inserts, and a stub over that writer's
+    # vector is filled without its conflict mark. Under the Postgres authority a head
+    # whose search document a delivery still owes is left to that delivery at any age
+    # (`keys_owed_document`). The stub is the one a writer queues, under the model this
+    # embedder fills it with, and the writer's rule decides each key
+    # (`queue_heads_for_embedding`): a head the scan returned whose served slot holds
+    # its text by now gets none.
+    try:
+        reconciled = await _queue_orphans(cfg, embedder.model_name, refused)
+        if reconciled:
+            result.reconciled = [
+                {"namespace": o["namespace"], "memory_key": o["memory_key"]} for o in reconciled
+            ]
+            log.warning(
+                "embedding worker: reconciled %d memories that had NO embedding "
+                "row of their text (unsearchable by it until now)",
+                len(reconciled),
+            )
+    except Exception as e:  # noqa: BLE001 — repair is additive; never break the pass
+        # The pass goes on, the supervisor hears about it.
+        log.warning("embedding worker: reconciliation pass failed: %s", e)
+        pass_context.note_failure(e, "reconciliation")
+
+
 async def run_pass(
     cfg: EmbeddingWorkerConfig | None = None,
 ) -> EmbeddingWorkerResult:
@@ -548,56 +646,20 @@ async def run_pass(
         # and the drain fills them), so the vector value is irrelevant. Empty:
         # the insert pads it to the width a coded column takes.
         stub_embedding: list[float] = []
+        refused = await org_registry.work_refused()
+        if refused is None:  # a shut cell gate: nothing may be taken
+            return result
 
-        # Reconcile memories whose key holds no live embedding row, so the stub drain
-        # below picks them up. `find_embedding_stubs` only sees `embedding_dim = 0`
-        # rows; a memory with no sibling row is invisible to it, so nothing would
-        # ever embed it and it would stay unsearchable while the embed gauge reads 0.
-        #
-        # This is the repair, not the path: a writer that stores a memory without its
-        # vector queues the stub itself (`queue_for_embedding`), and this scan covers a
-        # write that failed between its memory insert and its stub and left the key with
-        # no live embedding row or, on a windowed pass, with a served row of other text.
-        # It takes a head only once it is older than the grace (`in_flight_cutoff`): a
-        # younger one may be a write between its two inserts, and a stub over that
-        # writer's vector is filled without its conflict mark. Under the Postgres
-        # authority a head whose search document a delivery still owes is left to that
-        # delivery at any age (`keys_owed_document`). The stub is the one a
-        # writer queues, under the model this embedder fills it with, and the writer's
-        # rule decides each key (`queue_heads_for_embedding`): a head the scan returned
-        # whose served slot holds its text by now gets none.
-        try:
-            orphans = await memory_repo.find_memories_without_embedding_rows(
-                batch_size=cfg.batch_size,
-                embedding_model=embedder.model_name,
-                org_filter=cfg.org_filter,
-                namespace_filter=cfg.namespace_filter,
-                since_seconds=_orphan_scan_window(),
-            )
-            reconciled = await memory_repo.queue_heads_for_embedding(
-                orphans, embedding_model=embedder.model_name
-            )
-            if reconciled:
-                result.reconciled = [
-                    {"namespace": o["namespace"], "memory_key": o["memory_key"]} for o in reconciled
-                ]
-                log.warning(
-                    "embedding worker: reconciled %d memories that had NO embedding "
-                    "row of their text (unsearchable by it until now)",
-                    len(reconciled),
-                )
-        except Exception as e:  # noqa: BLE001 — repair is additive; never break the pass
-            # The pass goes on, the supervisor hears about it.
-            log.warning("embedding worker: reconciliation pass failed: %s", e)
-            pass_context.note_failure(e, "reconciliation")
+        await _reconcile(cfg, embedder, refused, result)
 
         rows = await memory_repo.find_embedding_stubs(
             batch_size=cfg.batch_size,
             max_attempts=cfg.max_attempts,
             org_filter=cfg.org_filter,
             namespace_filter=cfg.namespace_filter,
-            exclude_orgs=await customer.switched_off_orgs(),
+            exclude_orgs=await customer.switched_off_orgs() | set(refused),
         )
+        rows = [r for r in rows if org_registry.takes_work(r["org"], refused)]
 
         replacements: list[dict[str, Any]] = []
         retries: list[dict[str, Any]] = []
@@ -608,7 +670,7 @@ async def run_pass(
         heads = await _stub_heads(rows)
         rows, dropped = await _stubs_still_served(rows, heads, stub_embedding, now)
         if dropped:
-            dropped = await memory_repo.insert_embedding_rows(dropped)
+            dropped = await _insert(dropped)
         writers = await memory_writers(rows) if rows and identity.reads_writer() else {}
         if rows:
             # The texts memory.set stores and embeds for each stub's memory.
@@ -670,10 +732,10 @@ async def run_pass(
                 replacements.extend(_replacement_rows(r, vec, embedder, stub_embedding, now, fill))
             # Refresh mutable facets, then report only acknowledged publications.
             await _refresh_entities(replacements + retries)
-            replacements = await memory_repo.insert_embedding_rows(replacements)
+            replacements = await _insert(replacements)
             await memory_repo.retire_copies_under_unembedded_heads(replacements)
             await memory_repo.index_late_rows(replacements)
-            retries = await memory_repo.insert_embedding_rows(retries)
+            retries = await _insert(retries)
             _record_fill_outcomes(replacements, retries, result)
 
         rec.outcome = _outcome(

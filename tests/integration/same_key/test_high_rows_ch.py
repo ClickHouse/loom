@@ -1066,7 +1066,7 @@ async def test_a_bulk_making_hundreds_of_rows_high_drops_every_mined_link(
     execute = type(ch).execute
 
     async def counted(self: Any, sql: str, *args: Any, **kwargs: Any) -> Any:
-        if "DELETE FROM loom.entity_edge_rows" in sql:
+        if "ALTER TABLE loom.entity_edge_rows DELETE" in sql:
             deletes.append(sql)
         return await execute(self, sql, *args, **kwargs)
 
@@ -1238,6 +1238,7 @@ async def test_a_drop_replayed_after_a_write_that_kept_the_row_high_still_drops(
     from server.memory.app.handlers import handle_memory_unpin
     from server.memory.app.projection_failures import retry_projection_failures
     from server.memory.app.verify import handle_memory_verify
+    from tests.integration._resources import as_person
 
     first = "Alice Smith met Bob Lane and Carol King in Berlin"
     out = await _high_set(org, "s1", "contact", first)
@@ -1257,9 +1258,10 @@ async def test_a_drop_replayed_after_a_write_that_kept_the_row_high_still_drops(
         key = {"org": org, "namespace": NS, "agent": "bot", "user_id": USER, "session_id": "s1"}
         assert (await handle_memory_unpin(MemoryUnpinInput(**key, memory_key="contact"))).unpinned
     if later == "verify":
-        verified = await handle_memory_verify(
-            MemoryVerifyInput(org=org, memory_id=str(out.memory_id), actor="human:itest")
-        )
+        with as_person("itest", org, NS):
+            verified = await handle_memory_verify(
+                MemoryVerifyInput(org=org, memory_id=str(out.memory_id))
+            )
         assert verified.changed
     results = await retry_projection_failures(
         org=org, projection="entity_edges_drop_undeclared", ch=ch

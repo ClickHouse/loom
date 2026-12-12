@@ -22,6 +22,7 @@ The design, its invariants and the code paths are in [memory architecture](../..
 - `memory.set` / `memory.update_by_id` honour `if_match_sha256`; the current hash rides `memory.get` / `memory.get_by_id`.
 - `namespace.snapshot` / `restore` carry `version`, `content_sha256` and the attestation columns; a restore never strips `verified_by`.
 - Working memory (`working_memory.*`) is not embedded or ranked; a durable fact goes through `memory.set`.
+- A change to `server/memory/domain/extraction_prompts.py`, `server/memory/domain/durable_facts.py`, `server/memory/app/durability_verifier.py` or `server/memory/app/extract/` pastes a `make bench-capture-precision` report (before and after) in its PR body; the run spends provider money, so ask the owner first (`loom-bench`).
 
 ## Ranking
 
@@ -30,6 +31,6 @@ The design, its invariants and the code paths are in [memory architecture](../..
 
 ## Deletion and erasure
 
-- No TTL, retention sweep or cleanup removes durable memory (`loom.memory`, `loom.shared`, `loom.memory_versions`) its writer did not ask to remove. A cache, queue or trace that copies content may expire.
+- No TTL, retention sweep or cleanup removes durable memory (`loom.memory`, `loom.shared`, `loom.memory_versions`) its writer did not ask to remove, except the memory retention window, off by default, that the operator (`retention_memory_days`) or a namespace's administrator (`retention_days`) sets: it removes a key from `loom.memory` and its versions from `loom.memory_versions` (`server/storage/retention_overrides.py`). A cache, queue or trace that copies content may expire.
 - A table that can hold memory content gets an erasure saga step and a `Substrate(...)` row in `server/erasure/store/census.py::_CENSUS`; a step with no census row goes in `STEP_ONLY_TABLES`, a table with no memory content in `NO_MEMORY_CONTENT`, each with its reason.
 - The saga fails closed: a backend that cannot confirm a deletion records `failed`, and the final residue census fails the saga on any live row in scope ([erasure saga](../../docs/architecture/memory-architecture.md#erasure-saga)).

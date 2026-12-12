@@ -19,6 +19,7 @@ import ast
 import asyncio
 import inspect
 import json
+import re
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -35,6 +36,8 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.api.models_citations import CitationAnswer
 from server.knowledge.app import gap_drafts, gaps
 from server.knowledge.app.citation_passage import Passage
+from server.knowledge.app.document_state import HeadState
+from server.knowledge.app.report_counts import OpenReportCounts, ReportedTarget, ReportedTargets
 from server.knowledge.domain.citations import EXCERPT_BREAK, joined_passages
 from server.memory.api.models_curator import (
     CuratorFinding,
@@ -43,12 +46,14 @@ from server.memory.api.models_curator import (
 )
 from server.memory.api.models_stewardship import StewardshipListInput
 from server.memory.app import (
+    curator_citing,
     curator_draft_status,
     curator_drafts,
     curator_opinions,
     curator_questions,
     curator_status,
     finding_evidence,
+    receipt_reads,
     stewardship,
 )
 from server.memory.app import curator_gates as gates
@@ -59,6 +64,7 @@ from server.memory.domain import reminders as reminder_rules
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.store import curator as store
 from server.memory.store import learnings, reads
+from server.memory.store import receipt_reads as receipt_store
 from server.memory.workers import curator as worker
 from server.observability import budget, degradations
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -66,7 +72,12 @@ from server.settings import settings
 from server.tasks.app import reminders as reminder_tasks
 from server.tasks.app import run
 from server.tasks.app.reminders import LastReminder
-from server.tasks.domain.session_runs import PASS_AGENT, PASS_VERSION_BASE, pass_run_id
+from server.tasks.domain.session_runs import (
+    PASS_AGENT,
+    PASS_VERSION_BASE,
+    pass_run_id,
+    request_run_id,
+)
 from server.workers import registry
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, view
 from tests.unit.clock_fake import ManualClock
@@ -126,10 +137,30 @@ def _revision(row: dict[str, Any]) -> dict[str, Any]:
         "memory_id": row["id"],
         "memory_key": row["memory_key"],
         "agent": "writer",
-        "user_id": "-",
+        "user_id": row.get("user_id", "-"),
         "session_id": "-",
         "content_sha256": row["sha"],
     }
+
+
+def _reported(
+    key: str,
+    reports: int = 1,
+    ref: str = "r-1",
+    *,
+    user: str = "-",
+    held: bool | None = None,
+    mirrored: bool = False,
+) -> ReportedTarget:
+    """A reported target as the knowledge plane answers it: the memory row `user` holds
+    at `key` under the agent `writer`; with `held` given, the namespace's own document
+    at `key` and whether the namespace holds it; with `mirrored`, a mirrored copy,
+    which is answered without its address."""
+    if mirrored:
+        return ReportedTarget("document", "", "", "", "", reports, ref, True)
+    if held is not None:
+        return ReportedTarget("document", key, "", "", "", reports, ref, False, held)
+    return ReportedTarget("memory", key, "writer", user, "-", reports, ref, False)
 
 
 def _snapshot(cap: float = 0.0, spent: float = 0.0, own: float = 0.0) -> budget.BudgetSnapshot:
@@ -388,6 +419,7 @@ def _store(
     links: list[dict[str, Any]] | None = None,
     pinned: list[tuple[int, int]] | None = None,
     served: list[tuple[int, int]] | None = None,
+    broad: list[tuple[str, int, int]] | Exception | None = None,
     used: dict[int, int] | None = None,
     labelled: bool = True,
     guide: NamespaceGuideGetOutput | None = None,
@@ -396,17 +428,35 @@ def _store(
     switch: bool = True,
     fleet: bool = True,
     newest: dict[str, Any] | None = None,
-) -> None:
-    """Answer the handler's reads from lists: `harmed` as (row number, reports), `failed`
+    request: dict[str, Any] | None = None,
+    citing: list[dict[str, Any]] | None = None,
+    heads: dict[str, HeadState] | Exception | None = None,
+    open_reports: tuple[int, int, int] | Exception = (0, 0, 0),
+    oldest: datetime | None = None,
+    targets: list[ReportedTarget] | Exception | None = None,
+) -> list[str]:
+    """Answer the handler's reads from lists: `open_reports` as the namespace's open
+    reports that are missing knowledge, incorrect and outdated, filed since `oldest`, or
+    the error the count read raises, and `targets` as the memory rows and documents the
+    open incorrect and outdated reports are about, most reports first (`_reported`), or
+    the error the target read raises. Returns the report reads made, in the order they
+    started. `harmed` as (row number, reports), `failed`
     as (key, failed runs that relied on it), `rows` as the rows the namespace holds,
     `pinned` as (row number, characters the startup context prints of its value) in key
     order, `unmeasured` as the pinned row numbers whose listed version is gone when its
-    value is read, `served` as (row number, days served on) with the most days first,
+    value is read, `served` as (row number, days served on) with the most days first
+    (the days the served-read log holds, whether or not they reach the day rule),
+    `broad` as (key, readers, sessions) for each key the read record counts, the most
+    readers first, or the error that read raises,
     `used` as the `used` labels of a row number inside the window, `labelled` as whether
     any fact has such a label at all. `mode` is the word the registry row holds,
     `switch` the deployment's, `fleet` whether every replica has the mode's migration
-    and `newest` the namespace's newest pass row; the clock reads NOW and the cadence is
-    a day. Every other prerequisite is met but the guide, which is `guide`."""
+    and `newest` the namespace's newest pass row, `request` its newest request row; the
+    clock reads NOW and the cadence is a day. Every other prerequisite is met but the
+    guide, which is `guide`. `citing` holds the facts that cite a document or are a
+    definition taken from one, newest write first (`_cites`, `_defined_from`), and
+    `heads` the head of each shared document by address, or the error the head read
+    raises."""
     live = rows or []
     pins = pinned or []
 
@@ -418,6 +468,11 @@ def _store(
         assert (org, namespaces, lower, limit) == (ORG, [NS], 0, 1)
         return [newest] if newest else []
 
+    async def request_rows(org: str, namespaces: list[str], lower: int, each: int) -> list[Any]:
+        # The newest request of any age, of this namespace alone: one statement.
+        assert (org, namespaces, lower, each) == (ORG, [NS], 0, 1)
+        return [request] if request else []
+
     async def opinion_rows(org: str, ns: str, *, limit: int, **_: Any) -> list[Any]:
         # No pending proposal a model may be sent: the opinions are read in `assist`
         # mode alone (tests/unit/test_curator_opinions.py).
@@ -427,6 +482,7 @@ def _store(
     monkeypatch.setattr(store, "opinion_rows", opinion_rows)
     monkeypatch.setattr(store, "pass_mode", pass_mode)
     monkeypatch.setattr(run, "pass_rows", pass_rows)
+    monkeypatch.setattr(run, "request_rows", request_rows)
     # The fleet is read in every mode: the `setup` list says whether it is ready.
     _gates(monkeypatch, fleet=fleet, guide=guide)
     # Nothing under stewardship and no reminder inbox, until a test says otherwise.
@@ -464,6 +520,25 @@ def _store(
     ) -> list[dict[str, Any]]:
         assert (window_days, min_days) == (7, 3)
         return [{"id": _id(n), "days": d} for n, d in (served or []) if d >= min_days][:limit]
+
+    async def served_days_of(
+        org: str, ns: str, ids: list[str], *, window_days: int, **_: Any
+    ) -> dict[str, int]:
+        assert window_days == 7 and len(ids) <= store.SCAN_CAP
+        return {_id(n): d for n, d in (served or []) if _id(n) in ids and d > 0}
+
+    async def broad_readers(
+        org: str, ns: str, *, window_days: int, min_readers: int, min_days: int, limit: int
+    ) -> list[dict[str, Any]]:
+        assert (window_days, min_readers, min_days) == (7, 3, 3)
+        if isinstance(broad, Exception):
+            raise broad
+        return [
+            {"item_key": key, "readers": readers, "sessions": sessions}
+            for key, readers, sessions in (broad or [])
+        ][:limit]
+
+    monkeypatch.setattr(curator_status, "broad_readers", broad_readers)
 
     async def usage_labelled(org: str, ns: str, **_: Any) -> bool:
         return labelled
@@ -507,6 +582,51 @@ def _store(
     ) -> list[dict[str, Any]]:
         return [r for r in live if r["memory_key"] in keys and r["status"] in statuses][:limit]
 
+    report_reads: list[str] = []
+
+    async def open_report_counts(org: str, ns: str) -> OpenReportCounts:
+        assert (org, ns) == (ORG, NS)
+        report_reads.append("counts")
+        if isinstance(open_reports, Exception):
+            raise open_reports
+        return OpenReportCounts(*open_reports, oldest)
+
+    async def reported_targets(org: str, ns: str, cap: int) -> ReportedTargets:
+        assert (org, ns, cap) == (ORG, NS, store.SCAN_CAP)
+        report_reads.append("targets")
+        if isinstance(targets, Exception):
+            raise targets
+        return ReportedTargets(tuple((targets or [])[:cap]), filled=len(targets or []) > cap)
+
+    async def rows_by_identity(
+        org: str,
+        ns: str,
+        identities: list[tuple[str, str, str, str]],
+        *,
+        statuses: tuple[str, ...],
+        **_: Any,
+    ) -> list[dict[str, Any]]:
+        """The row at each identity, as the statement answers: every row of the fakes
+        is the agent `writer`'s, in no session, and the namespace's unless it names a
+        user."""
+        assert (org, ns) == (ORG, NS) and len(identities) <= store.SCAN_CAP
+        report_reads.append("rows")
+        held = {("writer", r.get("user_id", "-"), "-", r["memory_key"]): r for r in live}
+        return [
+            {
+                "id": held[i]["id"],
+                "memory_key": i[3],
+                "agent": i[0],
+                "user_id": i[1],
+                "session_id": i[2],
+            }
+            for i in identities
+            if i in held and held[i]["status"] in statuses
+        ]
+
+    monkeypatch.setattr(curator_status, "open_report_counts", open_report_counts)
+    monkeypatch.setattr(curator_status, "reported_targets", reported_targets)
+
     async def rows_tagged(
         org: str, ns: str, tag: str, *, statuses: tuple[str, ...], limit: int, **_: Any
     ) -> list[dict[str, Any]]:
@@ -515,6 +635,28 @@ def _store(
 
     async def stale_links(org: str, ns: str, *, limit: int) -> list[dict[str, Any]]:
         return (links or [])[:limit]
+
+    async def citing_rows(
+        org: str, ns: str, *, statuses: tuple[str, ...], limit: int, **_: Any
+    ) -> list[dict[str, Any]]:
+        assert statuses == ("active", "conflicted")
+        return [{k: v for k, v in r.items() if k != "refs"} for r in (citing or [])][:limit]
+
+    async def cited_evidence(
+        org: str, ns: str, rows: list[dict[str, Any]], **_: Any
+    ) -> dict[str, list[tuple[str, str]]]:
+        # The evidence of the `cited` rows alone, and of no more than the scan cap.
+        assert all(r["grounding"] == "cited" for r in rows) and len(rows) <= store.SCAN_CAP
+        asked = {(r["id"], r["version"]) for r in rows}
+        return {r["id"]: r["refs"] for r in (citing or []) if (r["id"], r["version"]) in asked}
+
+    async def head_states(org: str, ns: str, keys: set[str]) -> dict[str, HeadState]:
+        assert keys, "no head is read for a namespace whose facts name no document"
+        if isinstance(heads, Exception):
+            raise heads
+        return {key: head for key, head in (heads or {}).items() if key in keys}
+
+    monkeypatch.setattr(curator_citing, "head_states", head_states)
 
     async def revisions_for(
         org: str, ns: str, samples: list[dict[str, Any]], *, scope: Any
@@ -531,11 +673,15 @@ def _store(
         ("harmed", harmed_ids),
         ("failed_keys", failed_keys),
         ("rows_by_key", rows_by_key),
+        ("rows_by_identity", rows_by_identity),
         ("rows_tagged", rows_tagged),
+        ("citing_rows", citing_rows),
+        ("cited_evidence", cited_evidence),
         ("pinned_rows", pinned_rows),
         ("shown_chars", shown_chars),
         ("unpinned_ids", unpinned_ids),
         ("served_days", served_days),
+        ("served_days_of", served_days_of),
         ("usage_labelled", usage_labelled),
         ("used_since", used_since),
     ):
@@ -544,10 +690,35 @@ def _store(
     monkeypatch.setattr(curator_status, "statuses_by_ids", statuses_by_ids)
     monkeypatch.setattr(curator_status, "stale_links", stale_links)
     monkeypatch.setattr(curator_status, "revisions_for", revisions_for)
+    return report_reads
 
 
 def _link(n: int, key: str, path: str, symbol: str = "") -> dict[str, Any]:
     return {"memory_id": _id(n), "memory_key": key, "path": path, "qualified_name": symbol}
+
+
+def _cites(n: int, *refs: tuple[str, str], version: int = 1) -> dict[str, Any]:
+    """A fact graded `cited` as the locate lists it, with what the evidence read
+    returns of its stored references: (document address, cited document hash)."""
+    return {
+        "id": _id(n),
+        "version": version,
+        "grounding": "cited",
+        "memory_type": "semantic",
+        "source_resource_id": refs[0][0] if refs else "",
+        "refs": list(refs),
+    }
+
+
+def _defined_from(n: int, source: str, version: int) -> dict[str, Any]:
+    """A definition that names `source` and stores no reference, as the locate lists it."""
+    return {
+        "id": _id(n),
+        "version": version,
+        "grounding": "",
+        "memory_type": "definition",
+        "source_resource_id": source,
+    }
 
 
 async def _status(**body: Any) -> CuratorStatusOutput:
@@ -580,8 +751,10 @@ async def test_a_section_not_asked_for_makes_no_read(monkeypatch: pytest.MonkeyP
 
     for name in ("harmed", "failed_keys", "rows_tagged", "pinned_rows", "served_days"):
         monkeypatch.setattr(store, name, unread)
-    for name in ("stale_links", "current_guide"):
+    # The open reports are read for `flagged` alone.
+    for name in ("stale_links", "current_guide", "open_report_counts", "reported_targets"):
         monkeypatch.setattr(curator_status, name, unread)
+    monkeypatch.setattr(curator_status, "broad_readers", unread)
     out = (await _status(sections=["proposals"])).model_dump()
     assert {name for name in codes.STATUS_SECTIONS if out[name] is not None} == {"proposals"}
 
@@ -604,10 +777,26 @@ async def test_an_empty_namespace_answers_zeros_and_empty_lists(
             "decided_7d": 0,
             "over_scan_cap": False,
             "with_opinion": 0,
+            "opinion_withheld": 0,
             "unavailable": "",
         },
-        "flagged": {"items": [], "unavailable": ""},
-        "stale": {"items": [], "unavailable": ""},
+        "flagged": {
+            "items": [],
+            "unavailable": "",
+            "partial": None,
+            "citing_unavailable": "",
+            # No report is open: the counts were read, and each is zero.
+            "reports": {
+                "missing": 0,
+                "incorrect": 0,
+                "outdated": 0,
+                "oldest_at": None,
+                "documents": [],
+                "not_listed": 0,
+                "unavailable": "",
+            },
+        },
+        "stale": {"items": [], "unavailable": "", "partial": None, "citing_unavailable": ""},
         "primer": {
             "guide_tokens": 0,
             "guide_budget_tokens": 200,
@@ -617,11 +806,11 @@ async def test_an_empty_namespace_answers_zeros_and_empty_lists(
             "over": False,
             "unavailable": "",
         },
-        "pin": {"items": [], "unavailable": ""},
+        "pin": {"items": [], "unavailable": "", "partial": None, "citing_unavailable": ""},
         # No pin, so nothing to lift: the namespace's usage labels are not asked about.
-        "unpin": {"items": [], "unavailable": ""},
+        "unpin": {"items": [], "unavailable": "", "partial": None, "citing_unavailable": ""},
         # The mode is not `assist`: no pass stored an opinion, and none is read.
-        "opinions": {"items": [], "unavailable": ""},
+        "opinions": {"items": [], "withheld": [], "unavailable": "", "request": None},
         # No cap and nothing spent.
         "budget": {
             "cap_usd": 0.0,
@@ -1208,17 +1397,26 @@ async def test_the_section_is_in_the_default_set_and_gathered_with_the_others(
 _READS = (
     (store, "pass_mode"),
     (run, "pass_rows"),
+    (run, "request_rows"),
     (store, "proposal_queue"),
     (store, "proposals_filed"),
     (store, "proposals_decided"),
     (store, "harmed"),
     (store, "failed_keys"),
     (store, "rows_by_key"),
+    (store, "rows_by_identity"),
+    (curator_status, "open_report_counts"),
+    (curator_status, "reported_targets"),
     (store, "rows_tagged"),
     (store, "served_days"),
+    (store, "served_days_of"),
+    (curator_status, "broad_readers"),
     (store, "unpinned_ids"),
     (store, "pinned_rows"),
     (store, "shown_chars"),
+    (store, "citing_rows"),
+    (store, "cited_evidence"),
+    (curator_citing, "head_states"),
     (store, "usage_labelled"),
     (store, "used_since"),
     (curator_status, "statuses_by_ids"),
@@ -1630,6 +1828,159 @@ async def test_a_fact_served_often_is_a_pin_candidate_while_served_and_not_pinne
     assert cut is not None and [i.memory_key for i in cut.items] == ["b"]
 
 
+def _pinnable(pin: Any) -> list[tuple[str, int, int | None, int | None]]:
+    """Each pin candidate's key with its days, readers and sessions, in the order listed."""
+    return [(i.memory_key, i.count, i.readers, i.sessions) for i in pin.items]
+
+
+async def test_breadth_unread_keeps_the_day_candidates_and_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A read record that cannot be counted hides the facts read by many readers: the
+    section lists the day candidates, says what is missing and the answer is degraded.
+    An empty list, or a failed op, would read as no broad fact."""
+    live = [_row(1, "a"), _row(2, "b")]
+    _store(monkeypatch, rows=live, served=[(1, 5), (2, 3)], broad=RuntimeError("refused"))
+    degradations.begin()
+    pin = (await _status(sections=["pin"])).pin
+    assert pin is not None and pin.unavailable == ""
+    assert _pinnable(pin) == [("a", 5, None, None), ("b", 3, None, None)]
+    assert pin.partial is not None
+    assert (pin.partial.code, pin.partial.title) == (
+        "breadth_unread",
+        "Facts read by many readers are not listed: the read record could not be counted",
+    )
+    assert [note.split(" (")[0] for note in degradations.current()] == [
+        "curator.status: breadth_unread"
+    ]
+
+
+async def test_receipts_off_gives_null_readers_and_breadth_unread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A deployment that keeps no read record chose it: no statement is sent for one,
+    and the answer is not degraded."""
+    live = [_row(1, "a"), _row(2, "b")]
+    # The breadth read raises if it is made at all.
+    _store(monkeypatch, rows=live, served=[(1, 4)], broad=AssertionError("statement sent"))
+    monkeypatch.setattr(settings, "read_receipts_enabled", False)
+    degradations.begin()
+    pin = (await _status(sections=["pin"])).pin
+    assert pin is not None and _pinnable(pin) == [("a", 4, None, None)]
+    assert pin.partial is not None and pin.partial.code == codes.BREADTH_UNREAD
+    assert degradations.current() == []
+
+
+async def test_a_day_candidate_with_no_receipt_has_null_readers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Null is "not counted": a fact the read record holds no counted read of was not
+    read by 0 readers. The section is whole, so it carries no `partial`."""
+    live = [_row(1, "a"), _row(2, "b")]
+    _store(monkeypatch, rows=live, served=[(1, 4), (2, 3)], broad=[("b", 1, 0)])
+    pin = (await _status(sections=["pin"])).pin
+    assert pin is not None and pin.partial is None
+    assert _pinnable(pin) == [("a", 4, None, None), ("b", 3, 1, 0)]
+
+
+async def test_a_breadth_candidate_takes_its_days_from_the_served_log(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    live = [_row(n, key) for n, key in enumerate("abcdef", start=1)]
+    live.append(_row(7, "c", "conflicted"))
+    _store(
+        monkeypatch,
+        rows=live,
+        # Rows 1 and 2 are below the day rule; the log holds nothing for row 4.
+        served=[(1, 2), (2, 1)],
+        # `c` is held by two live rows, `d` was read by evaluations alone, `e` has two
+        # readers and `f` is pinned.
+        broad=[("a", 5, 9), ("c", 4, 4), ("d", 3, 0), ("f", 3, 3), ("b", 2, 2), ("e", 2, 1)],
+        pinned=[(6, 40)],
+    )
+    pin = (await _status(sections=["pin"])).pin
+    assert pin is not None and pin.partial is None
+    assert _pinnable(pin) == [("a", 2, 5, 9), ("d", 0, 3, 0)]
+    assert {i.code for i in pin.items} == {"served_often"}
+    assert all(i.apply is not None and i.apply.op == "memory.pin" for i in pin.items)
+
+
+async def test_candidates_are_ordered_by_days_then_readers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    live = [_row(n, key) for n, key in enumerate("abcdef", start=1)]
+    _store(
+        monkeypatch,
+        rows=live,
+        served=[(3, 5), (1, 3), (2, 3), (4, 3), (5, 3), (6, 1)],
+        # `a` has no counted read: its null readers sort as 0, after `e` and before
+        # nothing of its days. `b` and `d` tie and are listed by memory id.
+        broad=[("f", 9, 9), ("b", 4, 1), ("d", 4, 2), ("e", 1, 1)],
+    )
+    pin = (await _status(sections=["pin"])).pin
+    assert pin is not None
+    assert _pinnable(pin) == [
+        ("c", 5, None, None),
+        ("b", 3, 4, 1),
+        ("d", 3, 4, 2),
+        ("e", 3, 1, 1),
+        ("a", 3, None, None),
+        ("f", 1, 9, 9),
+    ]
+    cut = (await _status(sections=["pin"], limit=2)).pin
+    assert cut is not None and [i.memory_key for i in cut.items] == ["c", "b"]
+
+
+@pytest.mark.parametrize("over", ["keys", "rows"])
+async def test_more_broad_keys_than_the_scan_cap_say_breadth_unread(
+    monkeypatch: pytest.MonkeyPatch, over: str
+) -> None:
+    """Past the scan cap the broad facts are a cut list, which would read as complete:
+    the day candidates are known and shown, and the section says what it leaves out."""
+    monkeypatch.setattr(store, "SCAN_CAP", 2)
+    live = [_row(1, "a"), _row(2, "b"), _row(3, "c")]
+    if over == "keys":
+        broad = [("a", 5, 5), ("b", 4, 4), ("c", 3, 3)]
+    else:
+        # Two keys, and three live rows under them.
+        live.append(_row(4, "b"))
+        broad = [("a", 5, 5), ("b", 4, 4)]
+    _store(monkeypatch, rows=live, served=[(3, 3)], broad=broad)
+    degradations.begin()
+    pin = (await _status(sections=["pin"])).pin
+    assert pin is not None and pin.unavailable == ""
+    assert _pinnable(pin) == [("c", 3, None, None)]
+    assert pin.partial is not None and pin.partial.code == "breadth_unread"
+    # Nothing failed: the read answered, with more than the section lists.
+    assert degradations.current() == []
+    _store(monkeypatch, rows=live[:3], served=[(3, 3)], broad=broad[:2])
+    at = (await _status(sections=["pin"])).pin
+    assert at is not None and at.partial is None
+    assert _pinnable(at) == [("c", 3, None, None), ("a", 0, 5, 5), ("b", 0, 4, 4)]
+
+
+def test_the_title_is_built_from_the_three_constants() -> None:
+    assert (codes.PIN_MIN_DAYS, codes.PIN_WINDOW_DAYS, codes.PIN_MIN_READERS) == (3, 7, 3)
+    assert codes.FINDING_TITLES[codes.SERVED_OFTEN] == (
+        f"Served on {codes.PIN_MIN_DAYS} or more of the last {codes.PIN_WINDOW_DAYS} days, "
+        f"or to {codes.PIN_MIN_READERS} or more readers in them; a pin stamps the fact "
+        "with the person who pins it"
+    )
+    assert codes.FINDING_TITLES[codes.SERVED_OFTEN].startswith(
+        "Served on 3 or more of the last 7 days, or to 3 or more readers in them; "
+    )
+
+
+def test_both_surfaces_print_the_servers_pin_window() -> None:
+    """The command and the dashboard print "of 7 days" from a constant of their own:
+    one that drifts from the server's states a window the count was not made over."""
+    from loom import cli_curator
+
+    assert cli_curator.PIN_WINDOW_DAYS == codes.PIN_WINDOW_DAYS
+    page = Path(__file__).parents[2] / "frontend/src/views/admin/Curator.tsx"
+    assert f"const PIN_WINDOW_DAYS = {codes.PIN_WINDOW_DAYS};" in page.read_text()
+
+
 async def test_unpin_without_usage_labels_is_unavailable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1847,13 +2198,836 @@ async def test_only_accepted_facts_are_flagged_and_limit_cuts_each_section(
     assert [i.memory_key for i in cut.stale.items] == ["e", "a"]
 
 
-async def _one_finding_per_code(monkeypatch: pytest.MonkeyPatch) -> list[CuratorFinding]:
-    """The report's findings for a namespace that holds one fact for each code, in the
-    order the report lists them: rows 1, 2, 4, 3, 5, 6 and 7. Row 5 is served often,
-    row 6 is a pin nobody used, and row 7 a used pin larger than the pinned budget."""
-    live = [_row(n, key) for n, key in enumerate("abcdefg", start=1)]
+# ---------------------------------------------------------------- the open reports
+
+# What an answer says of the open reports of a namespace with none.
+NO_REPORTS = {
+    "missing": 0,
+    "incorrect": 0,
+    "outdated": 0,
+    "oldest_at": None,
+    "documents": [],
+    "not_listed": 0,
+    "unavailable": "",
+}
+FILED = datetime(2026, 1, 5, 9, 30, 0, 123000)
+# What a reporter wrote, in each field of a report that holds words.
+WORDS = "the reporter says the refund window is thirty days"
+HANDBOOK = "kb://handbook/returns.md"
+
+
+async def test_a_memory_with_an_open_report_is_flagged_problem_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the code, the title, the newest report's id, the count of open
+    reports or the guarded write is missing from the finding, or when the open reports
+    are not counted by kind with the time the oldest was filed."""
     _store(
         monkeypatch,
+        rows=[_row(1, "refund-window")],
+        open_reports=(0, 1, 1),
+        oldest=FILED,
+        targets=[_reported("refund-window", 2, "r-9")],
+    )
+    flagged = (await _status(sections=["flagged"])).flagged
+    assert flagged is not None and flagged.unavailable == ""
+    (item,) = flagged.items
+    assert item.model_dump(exclude={"apply"}) == {
+        "memory_id": _id(1),
+        "memory_key": "refund-window",
+        "code": "problem_reported",
+        "title": "Reported incorrect or outdated",
+        "count": 2,
+        "readers": None,
+        "sessions": None,
+        "ref": "r-9",
+    }
+    assert item.apply is not None and item.apply.op == "memory.update_by_id"
+    assert item.apply.args == {"org": ORG, "memory_id": _id(1), "if_match_sha256": _sha(1)}
+    assert flagged.reports is not None
+    assert flagged.reports.model_dump() == NO_REPORTS | {
+        "incorrect": 1,
+        "outdated": 1,
+        "oldest_at": "2026-01-05T09:30:00.123Z",
+    }
+
+
+async def test_a_report_on_one_user_s_row_flags_no_other_row_at_the_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A key is held once by each identity that wrote it, and a report names one of
+    them. Fails when the namespace's row at the key is listed for a report on a user's."""
+    _store(
+        monkeypatch,
+        rows=[_row(1, "tone"), {**_row(2, "tone"), "user_id": "dana"}],
+        open_reports=(0, 1, 0),
+        targets=[_reported("tone", user="dana")],
+    )
+    flagged = (await _status(sections=["flagged"])).flagged
+    assert flagged is not None and flagged.reports is not None
+    assert [(i.memory_id, i.code) for i in flagged.items] == [(_id(2), "problem_reported")]
+    assert flagged.reports.not_listed == 0
+
+
+async def test_a_mirrored_copy_is_counted_and_not_listed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the address of a document the namespace does not hold is in the
+    answer, when a mirrored copy gives a row, or when either is not counted."""
+    _store(
+        monkeypatch,
+        open_reports=(0, 2, 1),
+        targets=[
+            _reported(HANDBOOK, 2, "r-2", held=True),
+            _reported("", ref="r-3", mirrored=True),
+            _reported("kb://gone.md", ref="r-4", held=False),
+        ],
+    )
+    out = await _status(sections=["flagged"])
+    assert out.flagged is not None and out.flagged.reports is not None
+    assert out.flagged.reports.model_dump() == NO_REPORTS | {
+        "incorrect": 2,
+        "outdated": 1,
+        "documents": [{"source_uri": HANDBOOK, "count": 2, "ref": "r-2"}],
+        "not_listed": 2,
+    }
+    assert out.flagged.items == []
+    served = out.model_dump_json()
+    assert "kb://gone.md" not in served and "r-3" not in served and "r-4" not in served
+
+
+async def test_a_conflicted_target_is_counted_and_not_listed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a reported fact that is in a conflict, is a proposal, was deleted or
+    is gone is an item, or when `not_listed` does not count it."""
+    _store(
+        monkeypatch,
+        rows=[
+            _row(1, "a"),
+            _row(2, "b", "conflicted"),
+            _row(3, "c", "proposed"),
+            _row(4, "d", "deleted"),
+        ],
+        open_reports=(0, 5, 0),
+        targets=[_reported(key, ref=f"r-{key}") for key in "abcde"],
+    )
+    flagged = (await _status(sections=["flagged"])).flagged
+    assert flagged is not None and flagged.reports is not None
+    assert [(i.memory_key, i.ref) for i in flagged.items] == [("a", "r-a")]
+    assert flagged.reports.not_listed == 4
+
+
+async def test_reported_facts_lead_the_flagged_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A harm report and a failed run never age out. Fails when one precedes a reported
+    fact, when the reported facts are not most reports first, or when `limit` cuts a
+    reported fact before a harm report."""
+    live = [_row(n, key) for n, key in enumerate("abcd", start=1)]
+
+    def answered() -> None:
+        _store(
+            monkeypatch,
+            rows=live,
+            harmed=[(1, 9)],
+            failed=[("b", 3)],
+            open_reports=(0, 3, 0),
+            targets=[_reported("c", 2, "r-2"), _reported("d", 1, "r-1")],
+        )
+
+    answered()
+    flagged = (await _status(sections=["flagged"])).flagged
+    assert flagged is not None
+    assert [(i.code, i.memory_key, i.count) for i in flagged.items] == [
+        ("problem_reported", "c", 2),
+        ("problem_reported", "d", 1),
+        ("harm_reported", "a", 9),
+        ("graded_fails", "b", 3),
+    ]
+    answered()
+    cut = (await _status(sections=["flagged"], limit=3)).flagged
+    assert cut is not None and [i.memory_key for i in cut.items] == ["c", "d", "a"]
+    # The documents are cut at the limit too, and a cut one is not "not listed".
+    _store(
+        monkeypatch,
+        open_reports=(0, 3, 0),
+        targets=[_reported(f"kb://{n}.md", 3 - n, f"r-{n}", held=True) for n in range(3)],
+    )
+    two = (await _status(sections=["flagged"], limit=2)).flagged
+    assert two is not None and two.reports is not None
+    assert [d.source_uri for d in two.reports.documents] == ["kb://0.md", "kb://1.md"]
+    assert two.reports.not_listed == 0
+
+
+async def test_too_many_reported_targets_keep_the_other_findings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when one target over the cap lists a part of the reported facts, drops the
+    counts by kind, reads a memory for them, or loses a harm or failed-run item."""
+    monkeypatch.setattr(store, "SCAN_CAP", 2)
+    reads = _store(
+        monkeypatch,
+        rows=[_row(n, key) for n, key in enumerate("abc", start=1)],
+        harmed=[(1, 4)],
+        failed=[("b", 1)],
+        open_reports=(1, 2, 1),
+        oldest=FILED,
+        targets=[
+            _reported("a"),
+            _reported("c"),
+            _reported(HANDBOOK, held=True),
+        ],
+    )
+    flagged = (await _status(sections=["flagged"])).flagged
+    assert flagged is not None and flagged.reports is not None
+    assert flagged.reports.model_dump() == NO_REPORTS | {
+        "missing": 1,
+        "incorrect": 2,
+        "outdated": 1,
+        "oldest_at": "2026-01-05T09:30:00.123Z",
+        "unavailable": "too_large",
+    }
+    assert flagged.unavailable == ""
+    assert [(i.code, i.memory_key) for i in flagged.items] == [
+        ("harm_reported", "a"),
+        ("graded_fails", "b"),
+    ]
+    assert sorted(reads) == ["counts", "targets"]
+
+
+async def test_a_flagged_section_over_its_scan_cap_still_serves_the_reports(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a section that lists nothing because its harm reports pass the scan
+    cap loses the open reports' counts or the reported document, or lists a reported
+    fact beside `too_large`: a list is whole or absent."""
+    _store(
+        monkeypatch,
+        rows=[_row(1, "a")],
+        harmed=[(n, 1) for n in range(1, store.SCAN_CAP + 2)],
+        open_reports=(0, 4, 0),
+        targets=[_reported(HANDBOOK, 3, "r-3", held=True), _reported("a", 1, "r-1")],
+    )
+    flagged = (await _status(sections=["flagged"])).flagged
+    assert flagged is not None and flagged.reports is not None
+    assert (flagged.unavailable, flagged.items) == ("too_large", [])
+    assert flagged.reports.model_dump() == NO_REPORTS | {
+        "incorrect": 4,
+        "documents": [{"source_uri": HANDBOOK, "count": 3, "ref": "r-3"}],
+    }
+
+
+@pytest.mark.parametrize("unread", ["open_reports", "targets"])
+async def test_an_unreadable_report_table_keeps_the_other_findings(
+    monkeypatch: pytest.MonkeyPatch, unread: str
+) -> None:
+    """Fails when a report read that raises fails the status, loses the harm or
+    failed-run items, fills a count from the read that answered, or is not named in
+    `degraded`: zeros would read as no open report."""
+    answers: dict[str, Any] = {"open_reports": (3, 2, 1), "targets": [_reported("a", 2)]}
+    answers[unread] = BackendUnavailableError("the report table did not answer")
+    _store(
+        monkeypatch,
+        rows=[_row(1, "a"), _row(2, "b")],
+        harmed=[(1, 4)],
+        failed=[("b", 1)],
+        oldest=FILED,
+        **answers,
+    )
+    degradations.begin()
+    flagged = (await _status(sections=["flagged"])).flagged
+    assert flagged is not None and flagged.reports is not None
+    assert flagged.reports.model_dump() == NO_REPORTS | {"unavailable": "unreadable"}
+    assert flagged.unavailable == ""
+    assert [(i.code, i.memory_key) for i in flagged.items] == [
+        ("harm_reported", "a"),
+        ("graded_fails", "b"),
+    ]
+    assert [note.split(" (")[0] for note in degradations.current()] == [
+        "curator.status: reports_unread"
+    ]
+
+
+def _report(report_id: str, kind: str, state: str = "open", **kw: Any) -> str:
+    """One version of a report on the memory row or the document at `target`, WORDS in
+    each of its fields that hold a person's words."""
+    cols = {
+        "org": kw.get("org", ORG),
+        "namespace": kw.get("ns", NS),
+        "agent": kw.get("agent", "writer"),
+        "user_id": kw.get("user", "-"),
+        "session_id": kw.get("session", "-"),
+        "report_id": report_id,
+        "kind": kind,
+        "state": state,
+        "target_kind": kw.get("target_kind", "memory"),
+        "target_key": kw.get("target", "refund-window"),
+        "target_copy": kw.get("copy", ""),
+        "problem": WORDS,
+        "suggested_correction": WORDS,
+        "reason": WORDS,
+        "reporter": kw.get("reporter", "human:alice"),
+    }
+    values = ", ".join(f"'{v}'" for v in cols.values())
+    return (
+        f"INSERT INTO loom.knowledge_reports ({', '.join(cols)}, version, created_at) VALUES "
+        f"({values}, {kw.get('version', 1)}, now64(3) - toIntervalMinute({kw.get('age_min', 0)}))"
+    )
+
+
+class _Reports:
+    """The report table on clickhouse-local, with each statement sent to it."""
+
+    def __init__(self, *setup: str) -> None:
+        self.ch = LocalCH(ddl("knowledge_reports"), *setup)
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        self.sent.append((sql, dict(params or {})))
+        rows = await self.ch.query_all(sql, params)
+        # The server's client answers a time as a datetime; clickhouse-local as text.
+        return [
+            r | {"oldest_at": datetime.fromisoformat(r["oldest_at"])} if r.get("oldest_at") else r
+            for r in rows
+        ]
+
+
+def _knowledge_reads(
+    monkeypatch: pytest.MonkeyPatch, reports: _Reports, held: tuple[str, ...] = ()
+) -> None:
+    """Put the knowledge plane's two report reads back over `reports`, after `_store`:
+    the statements run, and the namespace holds a document at each address of `held`."""
+    from server.knowledge.app import report_counts
+    from server.knowledge.store import reports as reports_store
+
+    async def known_uris(org: str, ns: str, source_uris: list[str]) -> set[str]:
+        assert (org, ns) == (ORG, NS)
+        return set(source_uris) & set(held)
+
+    monkeypatch.setattr(reports_store, "_default_client", lambda: reports)
+    monkeypatch.setattr(report_counts.documents_store, "known_uris", known_uris)
+    monkeypatch.setattr(curator_status, "open_report_counts", report_counts.open_report_counts)
+    monkeypatch.setattr(curator_status, "reported_targets", report_counts.reported_targets)
+
+
+@needs_clickhouse
+async def test_a_resolved_or_dismissed_report_flags_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a report in a final state is counted or its fact is listed, or when a
+    report that was taken or waits for evidence is not."""
+    reports = _Reports(
+        _report("r1", "incorrect", target="a", age_min=9),
+        _report("r2", "outdated", "taken", target="a"),
+        _report("r3", "incorrect", "needs_evidence", target="b"),
+        # Each of these was open, and its newest version is final.
+        _report("r4", "incorrect", target="c"),
+        _report("r4", "incorrect", "resolved", target="c", version=2),
+        _report("r5", "outdated", target="d"),
+        _report("r5", "outdated", "dismissed", target="d", version=2),
+        # Another namespace's and another org's report on the same key.
+        _report("r6", "incorrect", target="a", ns="other"),
+        _report("r7", "incorrect", target="a", org="other"),
+    )
+    _store(monkeypatch, rows=[_row(n, key) for n, key in enumerate("abcd", start=1)])
+    _knowledge_reads(monkeypatch, reports)
+    flagged = (await _status(sections=["flagged"])).flagged
+    assert flagged is not None and flagged.reports is not None
+    assert [(i.memory_key, i.count, i.ref) for i in flagged.items] == [
+        ("a", 2, "r2"),
+        ("b", 1, "r3"),
+    ]
+    counted = flagged.reports.model_dump()
+    # The oldest open report is r1, filed nine minutes before the others.
+    filed = datetime.fromisoformat(str(counted["oldest_at"]))
+    assert 8 * 60 < (datetime.now(UTC) - filed).total_seconds() < 15 * 60
+    assert counted == NO_REPORTS | {
+        "incorrect": 2,
+        "outdated": 1,
+        "oldest_at": counted["oldest_at"],
+    }
+
+
+@needs_clickhouse
+async def test_a_missing_report_is_counted_and_flags_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a report of missing knowledge that names a fact lists the fact, or is
+    left out of the count by kind."""
+    reports = _Reports(
+        _report("r1", "missing", target="a"),
+        _report("r2", "missing", target_kind="", target=""),
+    )
+    _store(monkeypatch, rows=[_row(1, "a")])
+    _knowledge_reads(monkeypatch, reports)
+    flagged = (await _status(sections=["flagged"])).flagged
+    assert flagged is not None and flagged.reports is not None
+    assert flagged.items == []
+    assert (flagged.reports.missing, flagged.reports.not_listed) == (2, 0)
+    assert (flagged.reports.incorrect, flagged.reports.outdated) == (0, 0)
+
+
+@needs_clickhouse
+async def test_a_reported_document_is_listed_once_with_no_apply(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A report on a document stores its reporter's identity. Fails when three reporters
+    in three sessions give the document more than one row, when its count is not their
+    three reports, or when a finding, which carries a write, stands for the document."""
+    reports = _Reports(
+        *[
+            _report(
+                f"r{n}",
+                "outdated",
+                target_kind="document",
+                target=HANDBOOK,
+                agent=f"agent-{n}",
+                user=f"user-{n}",
+                session=f"session-{n}",
+                age_min=9 - n,
+            )
+            for n in range(1, 4)
+        ]
+    )
+    _store(monkeypatch)
+    _knowledge_reads(monkeypatch, reports, held=(HANDBOOK,))
+    flagged = (await _status(sections=["flagged"])).flagged
+    assert flagged is not None and flagged.reports is not None
+    assert flagged.items == []
+    assert [d.model_dump() for d in flagged.reports.documents] == [
+        {"source_uri": HANDBOOK, "count": 3, "ref": "r3"}
+    ]
+    assert (flagged.reports.outdated, flagged.reports.not_listed) == (3, 0)
+
+
+@needs_clickhouse
+async def test_a_finding_carries_no_word_of_a_report(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when what a reporter wrote in `problem`, `suggested_correction` or `reason`
+    is in the answer, in what a pass stores of the section or in the command's lines."""
+    from loom import cli_curator
+
+    reports = _Reports(
+        _report("r1", "incorrect", target="a"),
+        _report("r2", "outdated", target_kind="document", target=HANDBOOK),
+    )
+    _store(monkeypatch, rows=[_row(1, "a")])
+    _knowledge_reads(monkeypatch, reports, held=(HANDBOOK,))
+    out = await _status(sections=["flagged"])
+    assert out.flagged is not None and out.flagged.reports is not None
+    assert [i.ref for i in out.flagged.items] == ["r1"]
+    assert [d.ref for d in out.flagged.reports.documents] == ["r2"]
+    counted = await curator_status.count_sections(ORG, NS, ("flagged",), 20)
+    stored = run._dumps(
+        worker._metadata(codes.OUTCOME_OK, {k: n for k, (n, _) in counted.items()}, {}, 0.0)
+    )
+    printed = cli_curator.render(out.model_dump(), "loom curator status", NS)
+    assert "Reported document (1)" in printed and "(report r1)" in printed
+    for text in (out.model_dump_json(), stored, printed):
+        assert WORDS not in text and "refund window is" not in text
+    # The pass row holds numbers alone: no report id, key or address.
+    assert not any(word in stored for word in ("r1", "r2", HANDBOOK))
+    # Neither statement selects a column that holds a person's words.
+    assert len(reports.sent) == 4 and all("*" not in sql for sql, _ in reports.sent)
+    assert not any(
+        column in sql
+        for sql, _ in reports.sent
+        for column in ("problem", "suggested_correction", "reason", "evidence")
+    )
+
+
+@needs_clickhouse
+async def test_status_over_the_scan_cap_of_reported_targets_stays_bounded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a namespace with one reported fact over the scan cap sends a read of
+    `loom.memory` for them, more than the count and one target statement, or a target
+    statement with no `LIMIT`."""
+    over = store.SCAN_CAP + 1
+    reports = _Reports(
+        "INSERT INTO loom.knowledge_reports (org, namespace, agent, report_id, version, kind,"
+        " state, target_kind, target_key, problem, reporter, created_at)"
+        f" SELECT '{ORG}', '{NS}', 'writer', concat('r', toString(number)), 1, 'incorrect',"
+        " 'open', 'memory', concat('k', toString(number)), 'p', 'human:alice', now64(3)"
+        f" FROM numbers({over})"
+    )
+    reads = _store(monkeypatch, rows=[_row(1, "k1")])
+    _knowledge_reads(monkeypatch, reports)
+    flagged = (await _status(sections=["flagged"])).flagged
+    assert flagged is not None and flagged.reports is not None
+    assert (flagged.reports.incorrect, flagged.reports.unavailable) == (over, "too_large")
+    assert (flagged.items, flagged.reports.documents) == ([], [])
+    # No memory is read for the reported facts, and no document is looked up.
+    assert reads == []
+    count, target = sorted(reports.sent, key=lambda sent: "GROUP BY" in sent[0])
+    assert len(reports.sent) == 2 and "GROUP BY" not in count[0]
+    assert "LIMIT {n:UInt32}" in target[0] and target[1]["n"] == over
+
+
+@needs_clickhouse
+async def test_reported_rows_are_read_by_identity_inside_the_namespace_and_the_statuses() -> None:
+    """Fails when the read returns another identity's row at a reported key, a row of
+    another namespace, a conflicted, proposed or deleted row, or a value or a hash."""
+    ch = LocalCH(
+        ddl("memory"),
+        _fact(1, "a"),
+        _fact(2, "a", user="dana"),
+        _fact(3, "a", agent="other-writer"),
+        _fact(4, "b", "conflicted"),
+        _fact(5, "c", "proposed"),
+        _fact(6, "d"),
+        _fact(6, "d", version=2, deleted=True),
+        _fact(7, "a", ns="other", user="erin"),
+        _fact(8, "e"),
+    )
+    wanted = [
+        ("writer", "dana", "-", "a"),
+        ("writer", "-", "-", "b"),
+        ("writer", "-", "-", "c"),
+        ("writer", "-", "-", "d"),
+        ("writer", "erin", "-", "a"),
+        ("writer", "-", "-", "e"),
+        ("writer", "-", "-", "e"),
+        ("writer", "-", "-", "nothing-here"),
+    ]
+    rows = await store.rows_by_identity(ORG, NS, wanted, statuses=("active",), ch=ch)
+    assert sorted(rows, key=lambda r: r["id"]) == [
+        {"id": _id(2), "memory_key": "a", "agent": "writer", "user_id": "dana", "session_id": "-"},
+        {"id": _id(8), "memory_key": "e", "agent": "writer", "user_id": "-", "session_id": "-"},
+    ]
+    served = await store.rows_by_identity(ORG, NS, wanted, statuses=("active", "conflicted"), ch=ch)
+    assert sorted(r["id"] for r in served) == [_id(2), _id(4), _id(8)]
+    # No identity, no statement.
+    assert await store.rows_by_identity(ORG, NS, [], statuses=("active",), ch=None) == []
+
+
+# ---------------------------------------------------------------- a cited document
+
+
+def test_a_changed_hash_is_source_changed_and_no_head_is_source_gone() -> None:
+    """Fails when the rule answers another code, or lists a head whose hash equals the
+    reference's."""
+    assert codes.citation_state(_sha(1), _sha(1)) == ""
+    assert codes.citation_state(_sha(1), _sha(2)) == "source_changed"
+    # A head stored without a hash differs from every reference.
+    assert codes.citation_state(_sha(1), "") == "source_changed"
+    assert codes.citation_state(_sha(1), None) == "source_gone"
+    # A reference without the document's hash is not judged, whatever the head.
+    assert [codes.citation_state("", head) for head in (None, "", _sha(2))] == ["", "", ""]
+    assert (codes.SOURCE_CHANGED, codes.SOURCE_GONE) == ("source_changed", "source_gone")
+    assert codes.document_ref("handbook/returns") == "document:handbook/returns"
+
+
+async def test_the_citing_facts_are_judged_against_the_heads_newest_write_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a fact whose document holds the cited hash is listed, a deleted or
+    absent head is not `source_gone`, a fact is listed twice, or the finding names
+    another reference than the first stale one in stored order."""
+    kept, changed, deleted = "docs/kept", "docs/changed", "docs/deleted"
+    _store(
+        monkeypatch,
+        citing=[
+            _cites(1, (kept, _sha(1)), version=9),
+            _cites(2, (changed, _sha(2)), version=8),
+            _cites(3, (deleted, _sha(3)), version=7),
+            _cites(4, ("docs/erased", _sha(4)), version=6),
+            # The first stale reference in stored order names the finding, once.
+            _cites(5, (kept, _sha(1)), (deleted, _sha(3)), (changed, _sha(2)), version=5),
+            # A `cited` row whose stored references name no document to compare.
+            _cites(6, version=4),
+        ],
+        heads={
+            kept: HeadState(3, _sha(1), False),
+            changed: HeadState(3, _sha(9), False),
+            # A deleted head is no live head, though it stores the cited hash.
+            deleted: HeadState(3, _sha(3), True),
+        },
+    )
+    findings, cut = await curator_citing.stale_citing(ORG, NS, store.SCAN_CAP)
+    assert cut is False
+    assert [(f.memory_id, f.code, f.ref) for f in findings] == [
+        (_id(2), "source_changed", "document:docs/changed"),
+        (_id(3), "source_gone", "document:docs/deleted"),
+        (_id(4), "source_gone", "document:docs/erased"),
+        (_id(5), "source_gone", "document:docs/deleted"),
+    ]
+
+
+async def test_a_definition_whose_source_value_names_no_document_is_not_listed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a definition whose source is a gap id or a query group is listed, a
+    definition written after its document's head is listed, a deleted head included,
+    or one whose document was written again or deleted since is not."""
+    _store(
+        monkeypatch,
+        citing=[
+            # Written after the document was deleted: the newer row, so not listed.
+            _defined_from(5, "docs/deleted", 70),
+            _defined_from(1, "gap-00000000", 50),
+            _defined_from(2, "docs/glossary", 50),
+            _defined_from(3, "docs/rewritten", 50),
+            _defined_from(4, "docs/deleted", 50),
+        ],
+        heads={
+            "docs/glossary": HeadState(40, _sha(1), False),
+            "docs/rewritten": HeadState(60, _sha(2), False),
+            "docs/deleted": HeadState(60, _sha(3), True),
+        },
+    )
+    findings, cut = await curator_citing.stale_citing(ORG, NS, store.SCAN_CAP)
+    assert cut is False
+    assert [(f.memory_id, f.code, f.ref) for f in findings] == [
+        (_id(3), "source_changed", "document:docs/rewritten"),
+        (_id(4), "source_gone", "document:docs/deleted"),
+    ]
+
+
+async def test_a_namespace_with_no_citing_fact_reads_no_evidence_and_no_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the empty case issues more than the locate: the fake head read
+    refuses a call without keys, and the fake evidence read is not reached."""
+    _store(monkeypatch)
+
+    async def unreached(*_: Any, **__: Any) -> Any:
+        raise AssertionError("no head is read")
+
+    monkeypatch.setattr(curator_citing, "head_states", unreached)
+    assert await curator_citing.stale_citing(ORG, NS, store.SCAN_CAP) == ([], False)
+
+
+async def test_a_fact_tagged_and_citing_is_listed_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a fact the tag lists as `source_changed` is listed a second time for
+    its cited document, or the citing facts are not after the two existing kinds."""
+    live = [_row(1, "a"), _row(2, "b"), _row(3, "c"), _row(4, "d")]
+    _store(
+        monkeypatch,
+        rows=live,
+        links=[_link(1, "a", "src/app.py")],
+        tagged=[live[1]],
+        citing=[
+            _cites(2, ("docs/changed", _sha(2)), version=9),
+            _cites(3, ("docs/changed", _sha(2)), version=8),
+            _cites(4, ("docs/gone", _sha(4)), version=7),
+        ],
+        heads={"docs/changed": HeadState(3, _sha(9), False)},
+    )
+    stale = (await _status(sections=["stale"])).stale
+    assert stale is not None and stale.citing_unavailable == ""
+    assert [(i.memory_key, i.code, i.title, i.ref) for i in stale.items] == [
+        ("a", "stale_link", "Linked code changed", "src/app.py"),
+        ("b", "source_changed", "Source document changed", ""),
+        ("c", "source_changed", "Source document changed", "document:docs/changed"),
+        ("d", "source_gone", "Source document gone", "document:docs/gone"),
+    ]
+    # The write a stale fact carries: the fact's id and the hash the report read.
+    for n, item in zip((1, 2, 3, 4), stale.items, strict=True):
+        assert item.apply is not None and item.apply.op == "memory.update_by_id"
+        assert item.apply.args == {"org": ORG, "memory_id": _id(n), "if_match_sha256": _sha(n)}
+    # The section is cut at `limit`, as before.
+    cut = (await _status(sections=["stale"], limit=3)).stale
+    assert cut is not None and [i.memory_key for i in cut.items] == ["a", "b", "c"]
+
+
+async def test_a_failed_head_read_is_not_nothing_stale(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails unless a head read that raises is served as `citing_unavailable:
+    unavailable`, the two existing kinds keep their items and the failure is noted."""
+    live = [_row(1, "a"), _row(2, "b"), _row(3, "c")]
+    _store(
+        monkeypatch,
+        rows=live,
+        links=[_link(1, "a", "src/app.py")],
+        tagged=[live[1]],
+        citing=[_cites(3, ("docs/changed", _sha(3)))],
+        heads=BackendUnavailableError("the store did not answer"),
+    )
+    degradations.begin()
+    out = await _status()
+    assert out.stale is not None
+    assert (out.stale.unavailable, out.stale.citing_unavailable) == ("", "unavailable")
+    assert [(i.memory_key, i.code) for i in out.stale.items] == [
+        ("a", "stale_link"),
+        ("b", "source_changed"),
+    ]
+    assert [note.split(" (")[0] for note in degradations.current()] == [
+        "curator.status: citing_unread"
+    ]
+    # No other section carries the code.
+    for other in (out.flagged, out.pin, out.unpin):
+        assert other is not None and other.citing_unavailable == ""
+    # A scheduled pass counts what the section lists.
+    counted = await curator_status.count_sections(ORG, NS, ["stale"], 20)
+    assert counted == {"stale": (2, "")}
+
+
+async def test_past_the_scan_cap_no_citing_fact_is_listed_and_the_section_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when more citing facts than the scan cap are served as a cut list, when the
+    locate asks for more than one row over the cap, or when the two existing kinds lose
+    their items."""
+    monkeypatch.setattr(store, "SCAN_CAP", 2)
+    live = [_row(n, key) for n, key in enumerate("abcde", start=1)]
+    citing = [_cites(n, ("docs/gone", _sha(n)), version=9 - n) for n in (3, 4, 5)]
+    _store(
+        monkeypatch, rows=live, links=[_link(1, "a", "src/app.py")], tagged=[live[1]], citing=citing
+    )
+    findings, cut = await curator_citing.stale_citing(ORG, NS, store.SCAN_CAP)
+    # The newest `cap` are judged, and the answer says they are not all.
+    assert cut is True and [f.memory_id for f in findings] == [_id(3), _id(4)]
+    stale = (await _status(sections=["stale"])).stale
+    assert stale is not None
+    assert (stale.unavailable, stale.citing_unavailable) == ("", "too_large")
+    assert [(i.memory_key, i.code) for i in stale.items] == [
+        ("a", "stale_link"),
+        ("b", "source_changed"),
+    ]
+    # At the cap nothing is cut.
+    _store(monkeypatch, rows=live, citing=citing[:2])
+    whole = (await _status(sections=["stale"])).stale
+    assert whole is not None and whole.citing_unavailable == ""
+    assert [i.memory_key for i in whole.items] == ["c", "d"]
+
+
+def _cited_fact(n: int, evidence: str, **kw: Any) -> str:
+    """One version of a memory row with a grade and a stored `evidence`."""
+    cols = {
+        "org": f"'{ORG}'",
+        "namespace": f"'{kw.get('ns', NS)}'",
+        "agent": "'writer'",
+        "user_id": f"'{kw.get('user_id', '-')}'",
+        "session_id": f"'{kw.get('session_id', '-')}'",
+        "memory_key": f"'k{n}'",
+        "memory_type": f"'{kw.get('memory_type', 'semantic')}'",
+        "value": f"'{VALUE}'",
+        "version": str(kw.get("version", n)),
+        "status": f"'{kw.get('status', 'active')}'",
+        "memory_id": f"'{_id(n)}'",
+        "grounding": f"'{kw.get('grounding', 'cited')}'",
+        "evidence": "'" + evidence.replace("\\", "\\\\").replace("'", "\\'") + "'",
+        "source_resource_id": f"'{kw.get('source', '')}'",
+        "tombstoned_at": "now()" if kw.get("deleted") else "NULL",
+    }
+    return f"INSERT INTO loom.memory ({', '.join(cols)}) VALUES ({', '.join(cols.values())})"
+
+
+def _document(uri: str, *, ns: str = NS, deleted: bool = False) -> str:
+    """A document row of the org at the address `uri`."""
+    return (
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, version, "
+        f"superseded_at) VALUES ('{ORG}', '{ns}', '{uri}', 'text', 1, "
+        f"{'now()' if deleted else 'NULL'})"
+    )
+
+
+def _reference(key: str, **over: Any) -> dict[str, Any]:
+    """A stored reference to a document, with the document row's hash."""
+    ref = {"kind": "document", "key": key, "version": 3, "sha256": _sha(7), "recheck": []}
+    return {**ref, "doc_sha256": _sha(8), **over}
+
+
+def _stored(*references: dict[str, Any]) -> str:
+    return json.dumps({"citations": list(references)}, sort_keys=True, separators=(",", ":"))
+
+
+@needs_clickhouse
+async def test_a_reference_without_a_document_hash_is_not_judged() -> None:
+    """Fails when the evidence read returns a reference that has no document hash, is
+    of another kind or names another namespace, loses the stored order, or reads a
+    value that is not the stored shape."""
+    ch = LocalCH(
+        *MEMORY,
+        _cited_fact(
+            1,
+            _stored(
+                _reference("docs/unhashed", doc_sha256=""),
+                _reference("docs/second", namespace=NS),
+                _reference("https://example.test/page", kind="web"),
+                _reference("docs/elsewhere", namespace="other"),
+                _reference("docs/first", doc_sha256=_sha(9)),
+            ),
+        ),
+        # A pointer stored before a reference held the document's hash.
+        _cited_fact(
+            2, _stored({k: v for k, v in _reference("docs/old").items() if k != "doc_sha256"})
+        ),
+        # A transcript quote, another shape and a value over the bound hold no reference.
+        _cited_fact(3, "the returns window is 30 days"),
+        _cited_fact(4, json.dumps({"citations": "docs/first"})),
+        _cited_fact(5, _stored(*[_reference(f"docs/{'x' * 400}{i}") for i in range(40)])),
+        # Another namespace's row under an id the namespace asks for.
+        _cited_fact(6, _stored(_reference("docs/first")), ns="other"),
+    )
+    rows = [{"id": _id(n), "version": n} for n in range(1, 7)]
+    assert await store.cited_evidence(ORG, NS, rows, ch=ch) == {
+        _id(1): [("docs/second", _sha(8)), ("docs/first", _sha(9))],
+        _id(2): [],
+        _id(3): [],
+        _id(4): [],
+        _id(5): [],
+    }
+    # A version the table does not hold is not read, and no row asks nothing.
+    gone = [{"id": _id(1), "version": 70}]
+    assert await store.cited_evidence(ORG, NS, gone, ch=ch) == {}
+    assert await store.cited_evidence(ORG, NS, [], ch=ch) == {}
+
+
+@needs_clickhouse
+async def test_the_locate_lists_the_served_namespace_wide_citing_facts_newest_first() -> None:
+    """Fails when the locate lists a fact of one user or session, a deleted, proposed
+    or rejected one, a row of another grade that is no definition with a source, a
+    definition whose source is no document's address in its namespace, or another
+    namespace's row, or when it orders by anything but the newest write."""
+    ch = LocalCH(
+        *MEMORY,
+        ddl("documents"),
+        _document("docs/b"),
+        # A deleted document is still an address: its head decides what is listed.
+        _document("docs/deleted", deleted=True),
+        _document("docs/elsewhere", ns="other"),
+        _cited_fact(1, _stored(_reference("docs/a")), version=10),
+        _cited_fact(2, "", grounding="", memory_type="definition", source="docs/b", version=30),
+        _cited_fact(3, _stored(_reference("docs/a")), status="conflicted", version=20),
+        # Not judged: a user's and a session's fact, a deleted one, a proposal.
+        _cited_fact(4, _stored(_reference("docs/a")), user_id="u1"),
+        _cited_fact(5, _stored(_reference("docs/a")), session_id="s1"),
+        _cited_fact(6, _stored(_reference("docs/a")), deleted=True),
+        _cited_fact(7, _stored(_reference("docs/a")), status="proposed"),
+        # A quoted fact, a definition without a source, a fact that names a source.
+        _cited_fact(8, "a quote", grounding="verbatim", source="docs/a"),
+        _cited_fact(9, "", grounding="", memory_type="definition"),
+        _cited_fact(11, _stored(_reference("docs/a")), ns="other"),
+        # Revised since: the live version is no longer `cited`.
+        _cited_fact(12, _stored(_reference("docs/a")), version=1),
+        _cited_fact(12, "", grounding="", version=2),
+        # Definitions whose source is a gap id, or an address only another namespace holds.
+        _cited_fact(13, "", grounding="", memory_type="definition", source="gap-00000000"),
+        _cited_fact(14, "", grounding="", memory_type="definition", source="docs/elsewhere"),
+        _cited_fact(15, "", grounding="", memory_type="definition", source="docs/deleted"),
+    )
+    served = ("active", "conflicted")
+    rows = await store.citing_rows(ORG, NS, statuses=served, limit=10, ch=ch)
+    assert [(r["id"], int(r["version"]), r["grounding"], r["memory_type"]) for r in rows] == [
+        (_id(2), 30, "", "definition"),
+        (_id(3), 20, "cited", "semantic"),
+        (_id(15), 15, "", "definition"),
+        (_id(1), 10, "cited", "semantic"),
+    ]
+    assert [rows[0]["source_resource_id"], rows[2]["source_resource_id"]] == [
+        "docs/b",
+        "docs/deleted",
+    ]
+    assert len(await store.citing_rows(ORG, NS, statuses=served, limit=2, ch=ch)) == 2
+
+
+async def _one_finding_per_code(monkeypatch: pytest.MonkeyPatch) -> list[CuratorFinding]:
+    """The report's findings for a namespace that holds one fact for each code, in the
+    order the report lists them: rows 9, 1, 2, 4, 3, 8, 5, 6 and 7. Row 5 is served
+    often, row 6 is a pin nobody used, row 7 a used pin larger than the pinned budget,
+    row 8 cites a document that is gone and row 9 has an open report."""
+    live = [_row(n, key) for n, key in enumerate("abcdefghi", start=1)]
+    _store(
+        monkeypatch,
+        open_reports=(0, 1, 0),
+        targets=[_reported("i")],
         harmed=[(1, 1)],
         failed=[("b", 1)],
         rows=live,
@@ -1862,6 +3036,7 @@ async def _one_finding_per_code(monkeypatch: pytest.MonkeyPatch) -> list[Curator
         served=[(5, 4)],
         pinned=[(6, 40), (7, 4000)],
         used={7: 3},
+        citing=[_cites(8, ("handbook/returns", _sha(80)))],
     )
     out = await _status()
     lists = (out.flagged, out.stale, out.pin, out.unpin)
@@ -1874,7 +3049,7 @@ async def test_every_apply_names_a_registered_op_with_its_declared_role(
     items = await _one_finding_per_code(monkeypatch)
     assert sorted(i.code for i in items) == sorted(codes.FINDING_TITLES)
     row = {"namespace": NS, "agent": "writer", "user_id": "-", "session_id": "-"}
-    for n, item in zip((1, 2, 4, 3, 5, 6, 7), items, strict=True):
+    for n, item in zip((9, 1, 2, 4, 3, 8, 5, 6, 7), items, strict=True):
         assert item.apply is not None
         op = OPERATIONS_BY_NAME[item.apply.op]
         fields = op.input_model.model_fields
@@ -1946,7 +3121,7 @@ async def test_the_pin_sections_at_their_scan_cap_say_too_large(
     assert out.primer is not None and out.pin is not None and out.unpin is not None
     # Three served rows and three pins against a cap of two: a part of either list
     # would read as the whole, and the tokens of a part are not the primer's.
-    assert (out.pin.unavailable, out.pin.items) == ("too_large", [])
+    assert (out.pin.unavailable, out.pin.items, out.pin.partial) == ("too_large", [], None)
     assert (out.unpin.unavailable, out.unpin.items) == ("too_large", [])
     # More pins than the section reads are over the pinned budget, counted or not, and
     # the guide is measured all the same.
@@ -2055,7 +3230,7 @@ def _fact(n: int, key: str, status: str = "active", **kw: Any) -> str:
         "org": f"'{ORG}'",
         "namespace": f"'{kw.get('ns', NS)}'",
         "agent": f"'{kw.get('agent', 'writer')}'",
-        "user_id": "'-'",
+        "user_id": f"'{kw.get('user', '-')}'",
         "session_id": "'-'",
         "memory_key": f"'{key}'",
         "memory_type": "'semantic'",
@@ -2260,6 +3435,87 @@ async def test_served_days_are_counted_over_days_and_not_over_agent_labels() -> 
 
 
 @needs_clickhouse
+async def test_served_days_of_counts_the_days_of_the_named_ids() -> None:
+    ch = LocalCH(
+        ddl("memory_served_daily"),
+        # Two days of the window, one of them under two agent labels, and one before it.
+        _served_on(1, 0),
+        _served_on(1, 0, agent="other-reader"),
+        _served_on(1, 2),
+        _served_on(1, 7),
+        # Served, and not asked for.
+        _served_on(2, 1),
+        # Asked for, and served in another namespace alone.
+        _served_on(3, 0, ns="other"),
+    )
+    days = await store.served_days_of(ORG, NS, [_id(1), _id(3), _id(4)], window_days=7, ch=ch)
+    assert days == {_id(1): 2}
+    assert await store.served_days_of(ORG, NS, [], window_days=7, ch=ch) == {}
+
+
+def _receipt(key: str, actor: str, days_ago: int = 0, **kw: str) -> str:
+    """One receipt of a read of `key` by the token subject `actor`; `user` and `session`
+    are the ones the read named, `op` its operation and `consumer` the client's name."""
+    cols = {
+        "ts": f"now() - toIntervalDay({days_ago})",
+        "org": f"'{ORG}'",
+        "namespace": f"'{kw.get('ns', NS)}'",
+        "kind": f"'{kw.get('kind', 'memory')}'",
+        "item_key": f"'{key}'",
+        "operation": f"'{kw.get('op', 'memory.search')}'",
+        "actor": f"'{actor}'",
+        "user_id": f"'{kw.get('user', '-')}'",
+        "session_id": f"'{kw.get('session', '-')}'",
+        "consumer": f"'{kw.get('consumer', '')}'",
+    }
+    return f"INSERT INTO loom.read_receipts ({', '.join(cols)}) VALUES ({', '.join(cols.values())})"
+
+
+@needs_clickhouse
+async def test_broad_readers_counts_readers_sessions_and_days_of_recall_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The rule of the breadth read lives in its statement: who is one reader, which
+    reads count, which sessions are distinct and which keys come back."""
+    ch = LocalCH(
+        ddl("read_receipts"),
+        # One reader under a user id and under the same name as a token subject, in
+        # either case; a second reader in the session id the first one named; a third
+        # that named no session.
+        _receipt("wide", "sa:desk", user="Ann", session="s1"),
+        _receipt("wide", "ann", session="s1"),
+        _receipt("wide", "bob", session="s1"),
+        _receipt("wide", "cat", op="context.pack"),
+        # Reads that count for nobody: a fetch by key, an inspecting client, a document
+        # of the same name, a read before the window and one in another namespace.
+        _receipt("wide", "dan", op="memory.get", session="s2"),
+        _receipt("wide", "eve", consumer="loom-ui", session="s3"),
+        _receipt("wide", "fay", kind="document", session="s4"),
+        _receipt("wide", "gus", 7, session="s5"),
+        _receipt("wide", "hal", ns="other", session="s6"),
+        # Two readers on two days reach neither rule.
+        _receipt("narrow", "ann", 0),
+        _receipt("narrow", "bob", 1),
+        # One reader on three days of the window, the first of them included.
+        *[_receipt("daily", "ann", day) for day in (0, 1, 6)],
+        # Three readers in another namespace.
+        *[_receipt("elsewhere", who, ns="other") for who in ("ann", "bob", "cat")],
+    )
+    monkeypatch.setattr(receipt_store, "_default_client", lambda: ch)
+
+    async def broad(limit: int) -> list[tuple[str, int, int, int]]:
+        rows = await receipt_reads.broad_readers(
+            ORG, NS, window_days=7, min_readers=3, min_days=3, limit=limit
+        )
+        return [
+            (r["item_key"], int(r["readers"]), int(r["sessions"]), int(r["days"])) for r in rows
+        ]
+
+    assert await broad(10) == [("wide", 3, 2, 1), ("daily", 1, 0, 3)]
+    assert await broad(1) == [("wide", 3, 2, 1)]
+
+
+@needs_clickhouse
 async def test_pins_and_pin_candidates_are_live_served_rows_of_the_namespace() -> None:
     ch = LocalCH(
         ddl("memory"),
@@ -2413,6 +3669,7 @@ async def test_the_report_runs_its_statements_and_cites_the_hash_a_read_serves(
         "decided_7d": 1,
         "over_scan_cap": False,
         "with_opinion": 0,
+        "opinion_withheld": 0,
         "unavailable": "",
     }
     assert [(i.code, i.memory_id, i.memory_key, i.count) for i in out.flagged.items] == [
@@ -2828,3 +4085,208 @@ async def test_an_unread_drafts_section_is_said(monkeypatch: pytest.MonkeyPatch)
     assert [note.split(" (")[0] for note in degradations.current()] == [
         "curator.status: drafts_unread"
     ]
+
+
+# ---------------------------------------------------------------- a request for opinions
+
+
+def _request(
+    age_s: int, status: str = "active", metadata: Any = None, **stored: Any
+) -> dict[str, Any]:
+    """The row of a request filed `age_s` seconds before NOW, as `request_rows` reads
+    it. `metadata` is the stored text; else the open row of three proposals with
+    `stored` over it."""
+    filed = NOW - age_s
+    chosen = [(_id(n), f"{n:016x}") for n in (1, 2, 3)]
+    held = {**codes.request_open_metadata(chosen), **stored}
+    return {
+        "org": ORG,
+        "namespace": NS,
+        "agent": PASS_AGENT,
+        "run_id": request_run_id(filed),
+        "status": status,
+        "started_at": datetime.fromtimestamp(filed, UTC).replace(tzinfo=None),
+        "duration_ms": 0 if status == "active" else 1500,
+        "metadata": json.dumps(held) if metadata is None else metadata,
+        "version": PASS_VERSION_BASE + 1,
+    }
+
+
+def _closed(outcome: str, answered: int = 0, **stored: Any) -> dict[str, Any]:
+    """What a closed request row's metadata holds: no id list, and `answered` opinions."""
+    opinion = {"hash_prefix": "0" * 16, "verdict": "fits", "reason": "in_scope"}
+    return {
+        "asked": 3,
+        "taken_s": NOW - 100,
+        "outcome": outcome,
+        "priced": True,
+        "prompt_version": 1,
+        "model": "ok",
+        "llm_calls": answered,
+        "spend_usd": 0.002 * answered,
+        "opinions": [
+            {**opinion, "memory_id": _id(n), "guide_revision": 3} for n in range(answered)
+        ],
+        "unanswered": [],
+        **stored,
+    }
+
+
+async def _served_request(monkeypatch: pytest.MonkeyPatch, row: Any, **more: Any) -> Any:
+    _store(monkeypatch, request=row, **more)
+    out = await _status(sections=["opinions"])
+    assert out.opinions is not None
+    return out.opinions.request
+
+
+async def test_the_status_reports_the_newest_request_and_its_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a state is read from the row's status alone, when a request no worker
+    closed reads as open for good, when the spend of an unpriced model reads as 0, or
+    when a stop code has no words."""
+    # A namespace with no request answers null, not an empty object.
+    assert await _served_request(monkeypatch, None, mode="assist") is None
+    queued, taken = codes.REQUEST_QUEUED_SECONDS, codes.PASS_ABANDONED_SECONDS
+    cases: list[tuple[str, dict[str, Any]]] = [
+        ("queued", _request(queued)),
+        ("expired", _request(queued + 1)),
+        ("running", _request(5000, taken_s=NOW - taken)),
+        ("abandoned", _request(5000, taken_s=NOW - taken - 1)),
+        ("done", _request(900, "completed", json.dumps(_closed("done", 3)))),
+        ("mode_changed", _request(900, "completed", json.dumps(_closed("mode_changed")))),
+        ("expired", _request(5000, "failed", json.dumps(_closed("expired", taken_s=0)))),
+        ("abandoned", _request(900, "failed", json.dumps(_closed("abandoned")))),
+        # A closed row whose outcome is not one of the four reads by its status.
+        ("abandoned", _request(900, "failed", json.dumps(_closed("error")))),
+        ("done", _request(900, "completed", json.dumps(_closed("")))),
+    ]
+    for state, row in cases:
+        said = await _served_request(monkeypatch, row, mode="assist")
+        assert said.state == state, (state, row["metadata"])
+        assert said.request_id == row["run_id"]
+    # Every state the wire names has a case.
+    assert {state for state, _ in cases} == {
+        "queued",
+        "running",
+        "done",
+        "mode_changed",
+        "expired",
+        "abandoned",
+    }
+
+    # The whole object of a request that answered two of three and then stopped.
+    row = _request(900, "completed", json.dumps(_closed("done", 2, model="over_cap")))
+    said = await _served_request(monkeypatch, row, mode="assist")
+    assert said.model_dump() == {
+        "request_id": request_run_id(NOW - 900),
+        "state": "done",
+        "filed_at": "2027-01-15T07:45:00.000Z",
+        "asked": 3,
+        "answered": 2,
+        "calls": 2,
+        "usd": 0.004,
+        "model": "over_cap",
+        "model_title": "The curator's share of the namespace's daily cost cap is spent",
+    }
+    # An open row answers its count and nothing of the model.
+    said = await _served_request(monkeypatch, _request(10), mode="assist")
+    assert (said.asked, said.answered, said.calls, said.usd) == (3, 0, 0, 0.0)
+    assert (said.model, said.model_title) == ("", "")
+    # A call of a model without a price: the spend is not known, and not 0.
+    row = _request(900, "completed", json.dumps(_closed("done", 3, priced=False)))
+    said = await _served_request(monkeypatch, row, mode="assist")
+    assert (said.calls, said.usd) == (3, None)
+    # Each code that ends the model work early has its words; `ok` and `not_called`
+    # are no stop.
+    for code, title in codes.REQUEST_MODEL_TITLES.items():
+        row = _request(900, "completed", json.dumps(_closed("done", model=code)))
+        said = await _served_request(monkeypatch, row, mode="assist")
+        assert (said.model, said.model_title) == (code, title) and title
+    assert set(codes.REQUEST_MODEL_TITLES) == {"no_provider", "off", "over_cap", "unavailable"}
+    for code in ("ok", "not_called", "a-code-of-a-later-build"):
+        row = _request(900, "completed", json.dumps(_closed("done", model=code)))
+        said = await _served_request(monkeypatch, row, mode="assist")
+        assert (said.model, said.model_title) == ("", "")
+    # A row whose metadata cannot be read still answers, with zeros.
+    for unread in ("not json", "[1, 2]", '{"asked": "3", "taken_s": true, "priced": 1}'):
+        said = await _served_request(monkeypatch, _request(900, "completed", unread))
+        assert (said.state, said.asked, said.answered, said.calls, said.usd) == (
+            "done",
+            0,
+            0,
+            0,
+            0.0,
+        )
+
+
+async def test_the_last_pass_of_the_status_skips_a_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the scheduled state, the next due time or the last pass is read from
+    a request's row: a request filed a minute ago would read as the namespace's newest
+    pass and push its next pass a cadence out."""
+    request = _request(60, "completed", json.dumps(_closed("done", 3)))
+    _store(monkeypatch, mode="assist", newest=_pass(DAY - 600), request=request)
+    out = await _status(sections=["opinions"])
+    assert out.last_pass is not None and out.last_pass.run_id == pass_run_id(NOW - DAY + 600)
+    assert (out.state, out.next_due_at) == ("ok", "2027-01-15T08:10:00.000Z")
+    assert out.opinions is not None and out.opinions.request.request_id == request["run_id"]
+    # With no pass the namespace waits for one, whatever its requests say.
+    _store(monkeypatch, mode="assist", request=request)
+    out = await _status(sections=["opinions"])
+    assert (out.state, out.last_pass) == ("waiting", None)
+    # The request is read only with the section that serves it.
+    _store(monkeypatch, mode="assist", request=request)
+    monkeypatch.setattr(run, "request_rows", None)
+    out = await _status(sections=["proposals"])
+    assert out.opinions is None and out.proposals is not None
+
+
+async def test_the_request_is_reported_outside_assist_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the request is served only where the opinions are: a request closed
+    because the namespace left `assist` could never be read as `mode_changed`, and one
+    past the scan cap would vanish with the lists."""
+    row = _request(900, "completed", json.dumps(_closed("mode_changed")))
+    for mode in ("off", "findings"):
+        said = await _served_request(monkeypatch, row, mode=mode)
+        assert (said.state, said.asked) == ("mode_changed", 3), mode
+    # A section that answers `too_large` still reports the request.
+    _store(monkeypatch, mode="assist", request=row)
+
+    async def too_many(org: str, ns: str, *, limit: int, **_: Any) -> list[Any]:
+        return [
+            {"id": _id(n), "memory_key": f"k{n}", "version": 1, "content_sha256": "0" * 64}
+            for n in range(limit)
+        ]
+
+    monkeypatch.setattr(store, "opinion_rows", too_many)
+    out = await _status(sections=["opinions"])
+    assert out.opinions is not None and out.opinions.unavailable == "too_large"
+    assert out.opinions.request is not None and out.opinions.request.state == "mode_changed"
+    # A call that names proposals gets the request with its narrowed lists.
+    out = await _status(sections=["opinions"], memory_ids=[_id(1)])
+    assert out.opinions is not None and out.opinions.request is not None
+
+
+def test_the_rolling_upgrades_page_states_the_request_rule() -> None:
+    """Fails when the rule on a request for opinions leaves the page, or stops stating
+    what a replica a release behind does with the row and what a rollback leaves."""
+    page = (
+        Path(__file__).resolve().parents[2] / "docs/architecture/rolling-upgrades.md"
+    ).read_text()
+    rule = re.search(
+        r"^\d+\. \*\*A request for the curator's opinions\*\*(.*?)(?=^\d+\. \*\*|^## )",
+        page,
+        re.S | re.M,
+    )
+    assert rule is not None
+    text = " ".join(rule.group(1).split())
+    assert "no migration" in text
+    assert "`curq-`" in text
+    assert "never reads the range as a pass" in text
+    assert "reads `expired`" in text
+    assert "below the version floor" in text
+    assert "A rollback needs no step" in text

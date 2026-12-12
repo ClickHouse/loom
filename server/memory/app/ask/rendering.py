@@ -13,6 +13,8 @@ from server.memory.app.ask.question_shapes import (
     _is_first_person_question,
 )
 from server.memory.app.ask.result import _keys_of
+from server.memory.domain import served_label
+from server.memory.domain.ask_definitions import WindowClaims, window_claims
 from server.memory.domain.search_types import is_computed_row
 
 logger = logging.getLogger(__name__)
@@ -104,12 +106,22 @@ _TIMELINE_HEAD = (
 )
 
 
+_UNDECIDED_MARK = "undecided, not a rule"
+
+
 def _memory_text(m: Any) -> str:
-    return (getattr(m, "content_excerpt", "") or "")[:_EXCERPT_CHAR_LIMIT]
+    """The row's served text (`served_label.text`), capped."""
+    excerpt = getattr(m, "content_excerpt", "") or ""
+    stage = getattr(m, "stage", "") or ""
+    served = served_label.text(excerpt, stage, getattr(m, "memory_type", "") or "", json_text=True)
+    return served[:_EXCERPT_CHAR_LIMIT]
 
 
-def _memory_line(m: Any, *, nonce: str) -> str:
-    """One window line: date, key, type, the fenced body."""
+def _memory_line(m: Any, *, nonce: str, mark: str = "") -> str:
+    """One window line: date, key, type, the fenced body. `mark` says how a definition
+    stands to another definition of its name in the window. An undecided row says so in
+    its type parenthesis; the synthesis model reads the words, so the window has no
+    legend."""
     from server.memory.domain.prompt_fence import fence
 
     body = fence(m.memory_key, _memory_text(m), nonce)
@@ -131,11 +143,24 @@ def _memory_line(m: Any, *, nonce: str) -> str:
     from server.memory.app.served_superseded import superseded_label
 
     old = f" {superseded_label(m)}" if superseded_label(m) else ""
-    return (
-        f"[{_recorded_date(m)}] [{m.memory_key}] "
-        f"({getattr(m, 'memory_type', '') or 'memory'}){whose}"
-        f"{old} {body}"
-    )
+    undecided = _UNDECIDED_MARK if getattr(m, "stage", "") == "undecided" else ""
+    marks = [x for x in (mark, undecided) if x]
+    kind = "; ".join([getattr(m, "memory_type", "") or "memory", *marks])
+    return f"[{_recorded_date(m)}] [{m.memory_key}] ({kind}){whose}{old} {body}"
+
+
+def _window_lines(memories: list[Any], nonce: str, claims: WindowClaims) -> list[str]:
+    """Each window row's text, in order: its line and, under a definition, a line for
+    each other definition of its names that is no row of the window."""
+    return [
+        "\n\n".join(
+            [
+                _memory_line(m, nonce=nonce, mark=claims.row_marks.get(i, "")),
+                *claims.lines(i, nonce),
+            ]
+        )
+        for i, m in enumerate(memories)
+    ]
 
 
 def _is_assistant_row(m: Any) -> bool:
@@ -172,8 +197,12 @@ def _render_window(
     # The nonce is keyed on the prompt's own bodies, not drawn
     # per call, so an identical window renders an identical prompt (the
     # response cache keys on it) and a body still cannot forge its marker.
-    nonce = new_nonce(question, *(f"{m.memory_key}\x00{_memory_text(m)}" for m in memories))
-    excerpts = "\n\n".join(_memory_line(m, nonce=nonce) for m in memories)
+    # Another claim's text is fenced as a row's is, so it is one of those bodies.
+    claims = window_claims(memories)
+    nonce = new_nonce(
+        question, *(f"{m.memory_key}\x00{_memory_text(m)}" for m in memories), *claims.bodies()
+    )
+    excerpts = "\n\n".join(_window_lines(memories, nonce, claims))
     return memories, excerpts, order_mode, nonce
 
 
@@ -231,9 +260,8 @@ def _assemble_prompt(
         tally["notes"] = notes_chars
         tally["question"] = len("Question: ") + len(question) + len(attribution_block)
         tally["raw_turns"] = len(_SOURCE_TURNS_HEAD) + len(raw_evidence) if raw_evidence else 0
-        for kind, chars in _pb.row_chars(
-            (m, _memory_line(m, nonce=nonce)) for m in memories
-        ).items():
+        lines = _window_lines(memories, nonce, window_claims(memories))
+        for kind, chars in _pb.row_chars(zip(memories, lines, strict=True)).items():
             tally[kind] = tally.get(kind, 0) + chars
         _pb.add(_pb.block_tokens(total_chars=len(system) + len(user), parts=tally))
     except Exception as e:  # noqa: BLE001 — accounting never fails the answer

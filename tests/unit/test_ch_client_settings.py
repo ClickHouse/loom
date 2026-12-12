@@ -4,6 +4,8 @@ ships it off — and the knob to turn that off exists."""
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from typing import Any
 
@@ -11,6 +13,7 @@ import pytest
 
 import server.core.ch as ch_mod
 from server.core import ch_writes
+from server.memory.store import refusals
 from server.settings import settings
 
 
@@ -61,6 +64,9 @@ async def test_session_settings_enable_filesystem_cache(monkeypatch: pytest.Monk
     assert captured["settings"]["session_timezone"] == "UTC"
     # ...and reads a bare DateTime in the client's zone (UTC), not the host's.
     assert captured["tz_source"] == "server"
+    # Text parsed into the JSON type keeps a string that reads as a date as a string.
+    assert captured["settings"]["input_format_try_infer_dates"] == 0
+    assert captured["settings"]["input_format_try_infer_datetimes"] == 0
 
 
 @pytest.mark.asyncio
@@ -163,3 +169,48 @@ def test_background_inserts_take_the_longer_wait_and_ignore_the_switch(
     assert ch_writes.batched_insert_settings() == committed
     assert ch_writes.async_insert_settings(background=True) == s
     assert ch_writes.async_insert_settings()["async_insert_busy_timeout_max_ms"] == 50
+
+
+VIEW_SETTING = "deduplicate_blocks_in_dependent_materialized_views"
+
+
+class _Inserts:
+    """A client that keeps the table and settings of each insert."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, dict[str, Any] | None]] = []
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def insert(self, table: str, rows: Any, settings: Any = None, **_: Any) -> None:
+        self.sent.append((table, settings))
+
+
+async def test_memory_insert_sends_the_view_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The `loom.memory` insert pins the setting that deduplicates a retried block in
+    the tables its views fill, so the server's profile does not decide it. The
+    embedding insert, whose table has no view, sends the committed settings alone."""
+    from server.memory import store as M
+
+    assert ch_writes.mirrored_insert_settings() == {
+        **ch_writes.committed_insert_settings(),
+        VIEW_SETTING: 1,
+    }
+    row = {**dict.fromkeys(M.MEMORY_PERSISTED_COLS), "org": "o", "namespace": "n"}
+    row.update(memory_key="k", version=1)
+    ch = _Inserts()
+    assert await M.insert_memory_versions([row], ch=ch) == 1
+    assert ch.sent == [("loom.memory", ch_writes.mirrored_insert_settings())]
+
+    @contextlib.asynccontextmanager
+    async def admitted(ch: Any, rows: Any, **_: Any) -> AsyncIterator[Any]:
+        yield rows
+
+    # The admission reads the head of each vector; this test is about the send.
+    monkeypatch.setattr(refusals, "publication", admitted)
+    vector = {"org": "o", "namespace": "n", "memory_key": "k", "scope": "private"}
+    ch = _Inserts()
+    await M.insert_embedding_rows([vector], ch=ch)
+    assert ch.sent == [("loom.memory_embeddings", ch_writes.committed_insert_settings())]
+    assert VIEW_SETTING not in ch_writes.committed_insert_settings()

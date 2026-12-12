@@ -256,7 +256,7 @@ impl Assistant<'_> {
         );
         let opened = call.await?;
         let CallResult {
-            data: response,
+            data: (response, permit),
             metadata,
         } = opened;
         let content_type = response
@@ -277,7 +277,9 @@ impl Assistant<'_> {
                 &metadata,
             ));
         }
-        Ok(AssistantStream::new(response, metadata, options, deadline))
+        let mut stream = AssistantStream::new(response, metadata, options, deadline);
+        stream.run_permit = permit;
+        Ok(stream)
     }
 
     pub async fn ask(&self, question: &str) -> Result<AssistantAnswer, CallFailure> {
@@ -335,6 +337,7 @@ fn failure(error: Error, metadata: &CallMetadata) -> CallFailure {
 /// Drop closes the body; no background reads run.
 pub struct AssistantStream {
     inner: Option<Output>,
+    run_permit: Option<crate::run::RunPermit>,
     metadata: CallMetadata,
     deadline: Option<Instant>,
     deadline_sleep: Option<Pin<Box<tokio::time::Sleep>>>,
@@ -419,6 +422,7 @@ impl AssistantStream {
             }
         });
         Self {
+            run_permit: None,
             inner: Some(Box::pin(output)),
             metadata,
             deadline,
@@ -466,6 +470,7 @@ impl Stream for AssistantStream {
                 .is_some_and(|sleep| sleep.as_mut().poll(cx).is_ready())
         {
             self.inner.take();
+            self.run_permit.take();
             return Poll::Ready(Some(Err(failure(Error::Timeout, &self.metadata))));
         }
         // The deadline must wake an actively pending poll as well as a later poll.
@@ -482,6 +487,7 @@ impl Stream for AssistantStream {
                 | Poll::Ready(Some(Ok(AssistantEvent::Answer(_))))
         ) {
             self.inner.take();
+            self.run_permit.take();
         }
         result
     }

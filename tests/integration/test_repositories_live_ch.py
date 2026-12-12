@@ -14,8 +14,9 @@ from typing import Any
 
 import pytest
 
-from server.core.hashing import sha256_value
+from server.core.hashing import sha256_document_text, sha256_value
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from tests.unit.document_admission import admitting
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get("LOOM_CH_HOST"),
@@ -271,23 +272,21 @@ async def test_documents_and_chunks_roundtrip(
     uri = "itest://doc1"
     now = datetime.now(UTC).replace(tzinfo=None)
 
-    await documents_repo.insert_one(
-        {
-            "org": org,
-            "namespace": ns,
-            "source_uri": uri,
-            "doc_id": str(uuid.uuid4()),
-            "title": "T",
-            "content": "C",
-            "tags": ["itest"],
-            "metadata": "{}",
-            "version": 1,
-            "superseded_at": None,
-            "ingested_at": now,
-        },
-        over=0,
-        ch=ch,
-    )
+    row = {
+        "org": org,
+        "namespace": ns,
+        "source_uri": uri,
+        "doc_id": str(uuid.uuid4()),
+        "title": "T",
+        "content": "C",
+        "tags": ["itest"],
+        "metadata": "{}",
+        "version": 1,
+        "superseded_at": None,
+        "ingested_at": now,
+        "content_sha256": sha256_document_text("T\nC"),
+    }
+    await documents_repo.insert_one(row, admission=admitting(row), over=0, sources_added=1, ch=ch)
 
     await knowledge_repo.insert_chunks(
         [
@@ -398,10 +397,10 @@ async def test_retention_apply_emits_multiif_with_per_namespace_overrides(
                 namespace_overrides=overrides,
                 leader=True,
             )
-            if n >= 7:
+            if n >= 9:
                 break
             await _drain()
-        assert n == 7  # Audit retention is configured independently.
+        assert n == 9  # Audit retention is configured independently.
 
         audit = await ch.query_one(
             "SELECT engine_full FROM system.tables WHERE database='loom' AND name='audit_log'",
@@ -603,6 +602,7 @@ async def test_conversation_repo_append_list_thread(
     ch: Any,
     isolated_id: str,
 ) -> None:
+    from server.knowledge.domain.session_reach import NamespaceReach, Reach
     from server.knowledge.store import conversations as conversation_repo
 
     org, ns = "itest-org", isolated_id
@@ -620,18 +620,25 @@ async def test_conversation_repo_append_list_thread(
     )
     await conversation_repo.append(msg, ch=ch)
 
+    # A writer-less turn reads in a namespace where every session is read.
+    reach = Reach(
+        me="",
+        mine=(),
+        by_ns={ns: NamespaceReach(ns, True, True, False, 0, "")},
+    )
     msgs = await conversation_repo.list_thread(
         org,
         ns,
         agent,
         thread_id,
+        reach=reach,
         ch=ch,
         limit=10,
     )
     assert len(msgs) >= 1
     assert msgs[-1].content == "hello"
 
-    n = await conversation_repo.count_thread_msgs(org, ns, agent, thread_id, ch=ch)
+    n = await conversation_repo.count_thread_msgs(org, ns, agent, thread_id, reach=reach, ch=ch)
     assert n >= 1
 
 

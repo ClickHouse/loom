@@ -118,6 +118,17 @@ class Space:
         assert result["decided"], result
         return result
 
+    def oldest_first(self) -> list[str]:
+        """The keys of the pending proposals in the order `order="oldest"` lists them: by
+        first write, to the second, then by id, which is random."""
+        rows = self.ch.query(
+            "SELECT memory_key FROM loom.memory FINAL"
+            " WHERE org = {org:String} AND namespace = {ns:String} AND status = 'proposed'"
+            " AND tombstoned_at IS NULL ORDER BY created_at, memory_id",
+            parameters={"org": self.org, "ns": self.ns},
+        ).result_rows
+        return [str(r[0]) for r in rows]
+
     def stored(self, key: str) -> list[tuple[str, str, str, str, str]]:
         """`(status, grounding, evidence, actor, source_class)` of the live row of `key`."""
         rows = self.ch.query(
@@ -420,9 +431,13 @@ async def test_a_proposal_named_by_key_is_checked_on_a_page_past_the_budget(spac
     for n in range(6):
         await space.propose(f"rule_{n}", cited)
     page = await space.listed(order="oldest")
-    assert list(page) == [f"rule_{n}" for n in range(6)]
+    order = space.oldest_first()
+    assert sorted(order) == [f"rule_{n}" for n in range(6)]
+    assert list(page) == order
     assert [p["citation_check"]["checked"] for p in page.values()] == [True] * 5 + [False]
-    assert page["rule_5"]["citation_check"] == {
+    # The check takes the page's rows in order: the one it does not reach is the last.
+    last = order[-1]
+    assert page[last]["citation_check"] == {
         "checked": False,
         "reason": "over_budget",
         "verdict_counts": {},
@@ -430,7 +445,7 @@ async def test_a_proposal_named_by_key_is_checked_on_a_page_past_the_budget(spac
         "note": "",
         "documents": [],
     }
-    alone = (await space.listed(memory_keys=["rule_5"]))["rule_5"]["citation_check"]
+    alone = (await space.listed(memory_keys=[last]))[last]["citation_check"]
     assert alone["checked"] is True
     assert alone["verdict_counts"] == {**NO_COUNTS, "found": 10}
 
@@ -447,7 +462,9 @@ async def test_a_page_holding_more_citations_than_one_check_takes_makes_one_call
     assert space.document_reads("memory.proposals") == 0
 
     page = await space.listed(order="oldest", limit=100)
-    assert list(page) == [f"rule_{n:02d}" for n in range(60)]
+    order = space.oldest_first()
+    assert sorted(order) == [f"rule_{n:02d}" for n in range(60)]
+    assert list(page) == order
     checks = [p["citation_check"] for p in page.values()]
     assert [c["checked"] for c in checks] == [True] * 5 + [False] * 55
     assert all(c["verdict_counts"] == {**NO_COUNTS, "found": 10} for c in checks[:5])
@@ -594,3 +611,80 @@ async def test_a_failed_check_degrades_the_listing_and_fails_no_decision(
         set_current_auth(None)
         await client.disconnect()
     assert [r[0] for r in space.stored("returns_window")] == ["active"]
+
+
+async def test_a_located_version_merged_away_before_its_text_is_read_is_unavailable(
+    space: Space, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a citing proposal whose located version is written again and merged
+    away between the listing's two reads is served as one that cites nothing: no text,
+    a null `citation_check` and no degradation. The proposal is written through the
+    server; the listing runs here, on the same store, with the row's next version
+    written and merged right after the locate. The next listing reads the row whole."""
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.core.ch import get_client
+    from server.memory.api.models_proposals import MemoryProposalsInput
+    from server.memory.app import proposals_ops
+    from server.memory.store import proposals as proposals_repo
+    from server.observability import degradations
+    from server.operations.base import Role
+
+    nonce = _nonce()
+    uri = await space.add(_handbook(nonce))
+    quote = f"accepted within thirty days of delivery by {nonce}"
+    await space.propose("returns_window", [_cite(uri, quote)])
+    [(_, grounding, evidence, _, _)] = space.stored("returns_window")
+    locate = proposals_repo.locate_pending
+    rewritten: list[int] = []
+
+    async def then_rewritten(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        """The locate, then once the row's next version with the same references, as a
+        copy writer stores it, and the merge that keeps only that version."""
+        rows = await locate(*args, **kwargs)
+        if not rewritten:
+            rewritten.extend(int(r["version"]) for r in rows)
+            space.restamp("returns_window", grounding, evidence)
+            space.ch.command("OPTIMIZE TABLE loom.memory FINAL")
+        return rows
+
+    monkeypatch.setattr(proposals_repo, "locate_pending", then_rewritten)
+    client = get_client()
+    await client.connect()
+    set_current_auth(
+        AuthInfo(
+            subject="reviewer",
+            org=space.org,
+            namespaces=(space.ns,),
+            roles=(Role.ADMIN,),
+            is_service_account=False,
+        )
+    )
+    asked = MemoryProposalsInput(org=space.org, namespace=space.ns)
+    try:
+        degradations.begin()
+        [listed] = (await proposals_ops.handle_memory_proposals(asked)).proposals
+        [located] = rewritten
+        assert listed.memory_key == "returns_window" and listed.value_preview == ""
+        assert listed.citation_check is not None, "served as a proposal that cites nothing"
+        assert listed.citation_check.model_dump(exclude_defaults=True) == {
+            "checked": False,
+            "reason": "unavailable",
+        }
+        assert any("citations_unread" in note for note in degradations.current())
+
+        # The row is whole at its next version: the following listing reads and checks it.
+        degradations.begin()
+        [listed] = (await proposals_ops.handle_memory_proposals(asked)).proposals
+        assert listed.value_preview and listed.citation_check is not None
+        assert listed.citation_check.checked
+        assert listed.citation_check.verdict_counts["found"] == 1
+        assert not any("citations_unread" in note for note in degradations.current())
+    finally:
+        set_current_auth(None)
+        await client.disconnect()
+    versions = space.ch.query(
+        "SELECT version FROM loom.memory WHERE org = {org:String} AND namespace = {ns:String}",
+        parameters={"org": space.org, "ns": space.ns},
+    ).result_rows
+    assert [int(v) for (v,) in versions] == [located + 1], "the located version stayed readable"

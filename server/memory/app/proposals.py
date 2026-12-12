@@ -10,9 +10,12 @@ where a regrade replaces the run's verdict, so a count can never drift from
 the grades it was made of.
 
 An authenticated human administrator independent of the proposer accepts with
-`memory.proposal_decide`. The namespace's automatic policy only rejects proposals
-at `reject_after_fails` fails (0 = never). Pass thresholds mark a proposal ready for
-review. A decision writes a full version and mirrors its status onto embeddings.
+`memory.proposal_decide`; on a single-user server only this machine reaches, the one user
+does, from the HTTP op transport, with no proposer to be independent of
+(`reviewers.Reviewer.single_user`), and its audit rows say `single_user`. The namespace's
+automatic policy only rejects proposals at `reject_after_fails` fails (0 = never). Pass
+thresholds mark a proposal ready for review. A decision writes a full version and mirrors
+its status onto embeddings.
 
 Where the regression suite that covers a proposal's key is required, an acceptance
 also needs the suite's checks satisfied for the exact content accepted, at the suite's
@@ -24,6 +27,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Iterable, Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -32,13 +36,13 @@ from fastapi import HTTPException
 
 from server.core.ch import sequential_reads
 from server.core.errors import ChecksRequiredError, ValidationError
-from server.core.hashing import sha256_value
+from server.core.hashing import hash_text, sha256_value
 from server.core.repo_base import query_all_sliced
-from server.identity.app.reviewers import NotAReviewer, independent, reviewer_subjects
+from server.identity.app.reviewers import NotAReviewer, Reviewer, reviewer_subjects
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
 from server.knowledge.app import suite_checks
 from server.knowledge.domain import citation_pointer
-from server.memory.app import webhooks
+from server.memory.app import graph_write_marks, webhooks
 from server.memory.domain import proposal_triage as triage
 from server.memory.domain.proposal_policy import ProposalPolicy, parse_policy
 from server.memory.domain.trust import hash_is_set
@@ -50,8 +54,8 @@ PROPOSED = "proposed"
 Decision = Literal["accept", "reject"]
 
 
-async def _accepting_reviewer(org: str, namespace: str, actor: str) -> set[str]:
-    """The subjects of the caller accepting a proposal (`reviewer_subjects`), internal
+async def _accepting_reviewer(org: str, namespace: str, actor: str) -> Reviewer:
+    """The caller accepting a proposal (`reviewer_subjects`), internal
     callers included. Every refusal is one answer: it does not say which test failed."""
     try:
         return await reviewer_subjects(org, namespace, actor)
@@ -105,44 +109,94 @@ def invalidate_policy(org: str, namespace: str) -> None:
 
 @dataclass(frozen=True)
 class GradedCounts:
+    """The graded runs of one key: the passes and fails of the runs that started at or
+    after the key's floor, the newest grade among them, and the runs before the floor,
+    which are set aside."""
+
     passes: int = 0
     fails: int = 0
     last_graded_at: str = ""
+    set_aside: int = 0
 
 
+# A run counts when it started in the floor's second or later: a version's write time
+# holds whole seconds. The floor of a key with none is 0, which every run is at or after.
 _GRADED_COUNTS_SQL = """
+    WITH {pairs:Array(Tuple(String, UInt32))} AS pairs,
+         arrayMap(p -> p.1, pairs) AS ks, arrayMap(p -> p.2, pairs) AS fs
     SELECT key,
-           countIf(grade = 'pass') AS passes,
-           countIf(grade = 'fail') AS fails,
-           toString(max(graded_at)) AS last_graded_at
-    FROM loom.agent_runs FINAL
-    ARRAY JOIN memories_used AS key
-    WHERE org = {org:String} AND namespace = {ns:String}
-      AND grade IN ('pass', 'fail')
-      AND key IN {keys:Array(String)}"""
+           countIf(grade = 'pass' AND at >= floor) AS passes,
+           countIf(grade = 'fail' AND at >= floor) AS fails,
+           countIf(at < floor) AS set_aside,
+           toString(maxIf(graded_at, at >= floor)) AS last_graded_at
+    FROM (
+        SELECT key, grade, graded_at, toUnixTimestamp(started_at) AS at,
+               fs[indexOf(ks, key)] AS floor
+        FROM loom.agent_runs FINAL
+        ARRAY JOIN memories_used AS key
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND grade IN ('pass', 'fail') AND has(ks, key)"""
 
 
 async def graded_counts(
-    ch: Any, org: str, namespace: str, keys: list[str], scope: ReadFilters
+    ch: Any,
+    org: str,
+    namespace: str,
+    keys: list[str],
+    scope: ReadFilters,
+    *,
+    floors: Mapping[str, int] | None = None,
 ) -> dict[str, GradedCounts]:
     """Graded runs inside `scope` that relied on each key: `memories_used` of every
-    such run with a pass / fail grade. A run counts once per key. The keys are bound a
-    slice at a time, so a full listing of long keys stays under the field limit; a key
-    is in one slice, which answers its whole count."""
+    such run with a pass / fail grade. A run counts once per key. `floors` gives, in
+    epoch seconds, when the current text of a key's proposal was written (`text_floors`):
+    a run that started before it is set aside and counts as neither a pass nor a fail.
+    Each key is bound with its floor, a slice at a time, so a full listing of long keys
+    stays under the field limit; a key is in one slice, which answers its whole count."""
     wanted = sorted({k for k in keys if k})
     if not wanted:
         return {}
-    params: dict[str, Any] = {"org": org, "ns": namespace, "keys": wanted}
-    sql = f"{_GRADED_COUNTS_SQL}{scope_and(scope, params)}\n    GROUP BY key"
-    rows = await query_all_sliced(ch, sql, params, "keys")
+    pairs = [(k, int((floors or {}).get(k, 0))) for k in wanted]
+    params: dict[str, Any] = {"org": org, "ns": namespace, "pairs": pairs}
+    sql = f"{_GRADED_COUNTS_SQL}{scope_and(scope, params)}\n    )\n    GROUP BY key"
+    rows = await query_all_sliced(ch, sql, params, "pairs")
     return {
         str(r["key"]): GradedCounts(
             passes=int(r.get("passes") or 0),
             fails=int(r.get("fails") or 0),
             last_graded_at=str(r.get("last_graded_at") or ""),
+            set_aside=int(r.get("set_aside") or 0),
         )
         for r in rows
     }
+
+
+async def text_floors(
+    ch: Any, org: str, namespace: str, rows: Iterable[Mapping[str, Any]]
+) -> dict[str, int]:
+    """For each key of the pending `rows` that held other text before, the floor of its
+    graded counts in epoch seconds: when the row's current text was first written in its
+    present unbroken run of versions (`proposals_repo.text_floors`). Each row names its
+    `agent`, `user_id`, `session_id`, `memory_key` and stored `content_sha256`. A key
+    that never held other text has no entry, and neither has a row with no stored hash:
+    every run of such a key counts. The graded counts are by key, so when several pending
+    rows share one the latest floor among them decides. A history that cannot be read
+    raises: counts of unknown text are not served."""
+    from server.memory.store import proposals as proposals_repo
+
+    identities = sorted(
+        {
+            (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"]), sha)
+            for r in rows
+            # A fixed-width hash read as text keeps its padding.
+            if hash_is_set(sha := hash_text(r.get("content_sha256")).rstrip("\x00"))
+        }
+    )
+    floors: dict[str, int] = {}
+    # A key's rows may fall in two slices of the read, so the latest is taken here.
+    for key, floor in await proposals_repo.text_floors(ch, org, namespace, identities):
+        floors[key] = max(floors.get(key, 0), floor)
+    return floors
 
 
 def policy_verdict(policy: ProposalPolicy, counts: GradedCounts) -> Decision | None:
@@ -229,7 +283,7 @@ async def decide(
     ordinary conflict flow now (`mark_peers_conflicted`)."""
     import server.memory.store as memory_repo
 
-    reviewers = await _accepting_reviewer(org, namespace, actor) if decision == "accept" else set()
+    reviewer = await _accepting_reviewer(org, namespace, actor) if decision == "accept" else None
 
     if ch is None:
         from server.core.ch import get_client
@@ -253,9 +307,7 @@ async def decide(
         if isinstance(row, DecideResult):
             out.append(row)
             continue
-        code = _refusal(
-            row, decision, reviewers, None if sent is None else sent.get(key, ""), checks.get(key)
-        )
+        code = _refusal(row, reviewer, None if sent is None else sent.get(key, ""), checks.get(key))
         if code:
             out.append(_undecided(key, code, row, checks.get(key)))
             continue
@@ -281,7 +333,15 @@ async def decide(
     # non-active flips, and an accepted proposal's mirror still says proposed.
     await memory_repo.mirror_status_to_embeddings(to_write, ch=ch)
     await _audit_decisions(
-        org, namespace, decided, decision, checks, actor=actor, reason=reason, policy=policy
+        org,
+        namespace,
+        decided,
+        decision,
+        checks,
+        actor=actor,
+        reason=reason,
+        policy=policy,
+        single_user=reviewer is not None and reviewer.single_user,
     )
     if decision == "accept":
         await _surface_conflicts(org, decided)
@@ -326,6 +386,8 @@ async def _write_unrefused(
             return
         with reviewed_changes(heads, rows) if decision == "accept" else nullcontext():
             await memory_repo.insert_versions_over_heads(rows, heads, ch=ch, exact=True)
+        if decision == "accept":
+            graph_write_marks.note_rows(rows)  # an accepted row holds its pairs
 
     try:
         await insert(to_write, decided)
@@ -446,31 +508,34 @@ async def _not_pending(org: str, namespace: str, keys: list[str], *, ch: Any) ->
 
 def _refusal(
     row: Any,
-    decision: Decision,
-    reviewers: set[str],
+    reviewer: Reviewer | None,
     sent: str | None,
     checks: suite_checks.Checks | None = None,
 ) -> str:
-    """The code that leaves the picked `row` pending, '' when the decision stands. `sent`
-    is the hash the reviewer read; None for a decision that names no text. `checks` is
-    the state of the row's content under the suite that covers its key, None when no
-    suite does.
+    """The code that leaves the picked `row` pending, '' when the decision stands.
+    `reviewer` is who accepts (`_accepting_reviewer`); None for a rejection. `sent` is the
+    hash the reviewer read; None for a decision that names no text. `checks` is the state
+    of the row's content under the suite that covers its key, None when no suite does.
 
     An acceptance binds the whole value. A rejection is bound by the stored hash, which
     the listing serves, or by the hash of the served value, which a full read serves:
     the two differ for an object with a null field, which the JSON column drops.
 
     A required suite refuses last, after the reviewer and the hash: its checks hold an
-    acceptance the other rules allow and allow none they refuse."""
+    acceptance the other rules allow and allow none they refuse.
+
+    The reviewer's independence of the proposer is `Reviewer.independent_of`, which an
+    unknown proposer never passes but the single user always does: with one person there
+    is no proposer to be independent of, and a proposal written without a token names
+    none."""
     from server.core.hashing import hash_text, served_content_sha256
     from server.memory.domain.trust import is_valid_actor, subject_of
 
-    if decision == "accept":
+    if reviewer is not None:
         proposer = str(row.actor or "")
-        if not is_valid_actor(proposer):
-            return triage.PROPOSER_UNKNOWN
-        if not independent(reviewers, {subject_of(proposer)}):
-            return triage.NOT_INDEPENDENT
+        known = is_valid_actor(proposer)
+        if not reviewer.independent_of({subject_of(proposer)} if known else ()):
+            return triage.NOT_INDEPENDENT if known else triage.PROPOSER_UNKNOWN
         if row.value_truncated or sent != sha256_value(row.value):
             return triage.CHANGED
         held = checks is not None and checks.required and checks.state != "satisfied"
@@ -515,10 +580,12 @@ async def _audit_decisions(
     actor: str,
     reason: str,
     policy: ProposalPolicy | None,
+    single_user: bool,
 ) -> None:
     """One audit row per decided row. `checks` holds the suite checks an acceptance read,
     by key: the row of a key a suite covers records the suite, its revision and the
-    state the content was accepted in."""
+    state the content was accepted in. `single_user` marks an acceptance by the one user
+    of a single-user server, which no independent person reviewed."""
     from server.observability import audit as _audit
 
     # A caller's reason is kept on a rejected row (`rejection_reason`), which erasure
@@ -541,6 +608,7 @@ async def _audit_decisions(
                 "memory_id": str(row.memory_id),
                 "content_sha256": str(getattr(row, "content_sha256", "") or ""),
                 **why,
+                **({"single_user": True} if single_user else {}),
                 **(
                     {"checks": {"suite": c.suite, "revision": c.revision, "state": c.state}}
                     if (c := checks.get(str(row.memory_key))) is not None
@@ -589,8 +657,14 @@ async def apply_policy(
     among `keys` whose failed graded runs reach `reject_after_fails`
     (0 = never). It accepts nothing: `decide` takes an acceptance only from
     a human administrator who is not the proposer. The policy names no text,
-    so a key that several pending proposals hold is left to a person. Returns
-    what was rejected; nothing under `manual`."""
+    so a key that several pending proposals hold is left to a person. The
+    failed runs are those of a proposal's current text, as `memory.proposals`
+    counts them (`text_floors`); a history that cannot be read raises, and
+    nothing is rejected. A key whose pending row the capped read did not answer
+    is not judged at this grade. Returns what was rejected; nothing under
+    `manual`."""
+    import server.memory.store as memory_repo
+
     if ch is None:
         from server.core.ch import get_client
 
@@ -598,15 +672,21 @@ async def apply_policy(
     policy = await policy_for(org, namespace, ch=ch, fresh=True)
     if policy.mode != "auto" or not keys:
         return []
-    proposed = await proposal_keys_among(ch, org, namespace, keys)
-    if not proposed:
+    # The pending rows under the graded keys, of every identity: each names the text
+    # whose runs count.
+    heads = await memory_repo.pending_heads_by_keys(
+        org, namespace, keys, cap=settings.memory_proposals_scan_cap, ch=ch
+    )
+    if not heads:
         return []
+    floors = await text_floors(ch, org, namespace, heads)
+    # The read of the pending rows is capped. A key with no row in its answer has no known
+    # text: counted without a floor, the fails of text it replaced would reject it.
+    judged = sorted({str(h["memory_key"]) for h in heads})
     # The owner's rule judges for the namespace, whatever scope the grading request reads.
-    counts = await graded_counts(ch, org, namespace, proposed, WHOLE_NAMESPACE)
+    counts = await graded_counts(ch, org, namespace, judged, WHOLE_NAMESPACE, floors=floors)
     rejected = [
-        key
-        for key in proposed
-        if policy_verdict(policy, counts.get(key, GradedCounts())) == "reject"
+        key for key in judged if policy_verdict(policy, counts.get(key, GradedCounts())) == "reject"
     ]
     if not rejected:
         return []
@@ -625,24 +705,3 @@ async def apply_policy(
         for r in results
         if r.decided
     ]
-
-
-async def proposal_keys_among(ch: Any, org: str, namespace: str, keys: list[str]) -> list[str]:
-    """The keys that are live proposals now (sequentially consistent: the
-    answer gates a write)."""
-    import server.memory.store as memory_repo
-
-    wanted = sorted({k for k in keys if k})
-    if not wanted:
-        return []
-    rows = await ch.query_all(
-        """
-        SELECT DISTINCT memory_key FROM loom.memory FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND memory_key IN {keys:Array(String)}
-          AND tombstoned_at IS NULL AND status = 'proposed'
-        """
-        + (memory_repo._SEQUENTIAL if memory_repo.read_your_writes_enabled() else ""),
-        params={"org": org, "ns": namespace, "keys": wanted},
-    )
-    return [str(r["memory_key"]) for r in rows]

@@ -8,6 +8,29 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 <!-- prettier-ignore-start -->
 
+## `curator.opinions_request`
+
+Ask the deployment's model whether each named pending proposal fits the namespace's guide, for a namespace admin.
+
+`POST /v1/curator.opinions_request` · MCP `loom_curator_opinions_request` · role `admin` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `memory_ids` | `list[str]` | required | The proposals to ask about, 1 to 20, by the id `memory.proposals` lists each under. |
+| `dry_run` | `bool` | `True` | True (the default) answers the plan and the estimated cost and stores nothing; false files the request. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `dry_run` | `bool` | As sent. |
+| `asked` | `list[CuratorAsked]` | The proposals the request asks about, in the order sent, each id once. |
+| `passed_over` | `list[CuratorPassedOver]` | The ids it does not ask about, each with why. |
+| `estimate` | `CuratorEstimate` | What the calls for the proposals asked about are estimated to cost: `calls`, `usd` (null for a model with no listed price) and `priced`. |
+| `starts_within_s` | `int` | The longest the request waits before the curator's worker reads it, in seconds. |
+| `request_id` | `str` | The id of the request filed, which `curator.status` reports under `opinions.request`; "" for a plan and when nothing was asked. |
+| `state` | `str` | `queued` when the request was filed; `nothing_to_ask` when every id was passed over, which files nothing; "" for a plan. |
+
 ## `curator.status`
 
 Report what in a namespace needs a person and what its sessions start with.
@@ -19,8 +42,8 @@ Report what in a namespace needs a person and what its sessions start with.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `sections` | `list[Literal['proposals', 'flagged', 'stale', 'primer', 'pin', 'unpin', 'opinions', 'budget', 'stewardship', 'drafts']]` | *(computed)* | The sections to compute: `proposals`, `flagged`, `stale`, `primer`, `pin`, `unpin`, `opinions`, `budget`, `stewardship`, `drafts`; empty (the default) computes all of them. |
-| `limit` | `int` | `20` | Findings returned per section, 1 to 50 (default 20). |
-| `memory_ids` | `list[str]` | *(computed)* | The proposals whose opinions the `opinions` section returns, at most 100: every one of them that has an opinion, whatever `limit` is. |
+| `limit` | `int` | `20` | Findings returned per section, 1 to 50 (default 20); the `opinions` section returns that many opinions and that many withheld entries. |
+| `memory_ids` | `list[str]` | *(computed)* | The proposals whose opinions the `opinions` section returns, at most 100: every one of them that has an opinion or a withheld one, whatever `limit` is. |
 | `candidate_ids` | `list[str]` | *(computed)* | The review candidates the `drafts` section lists, at most 100: those of them that are drafted answers waiting for review. |
 
 | Output field | Type | Meaning |
@@ -31,13 +54,13 @@ Report what in a namespace needs a person and what its sessions start with.
 | `last_pass` | `CuratorLastPass \| None` | The newest pass, whatever the mode is now; null when the namespace has none. |
 | `setup` | `list[CuratorSetup]` | What the curator needs before it runs in the namespace, each with whether it is met and who can change it; empty from a build that does not state it. |
 | `proposals` | `CuratorProposals \| None` | The proposal queue in counts: how many wait, how long the oldest has waited, and how many were filed and decided in the last 7 days. |
-| `flagged` | `CuratorFindings \| None` | Accepted facts with a harm report, most reports first, then those that runs graded `fail` relied on, most failed runs first. |
-| `stale` | `CuratorFindings \| None` | Served facts with a stale code link, newest check first, then those tagged `source-changed`, newest write first. |
+| `flagged` | `CuratorFlagged \| None` | Accepted facts with an open `incorrect` or `outdated` report, most open reports first, then those with a harm report, most reports first, then those that runs graded `fail` relied on, most failed runs first. |
+| `stale` | `CuratorFindings \| None` | Served facts with a stale code link, newest check first, then those tagged `source-changed`, newest write first, then those whose cited document changed or is gone, newest write first. |
 | `primer` | `CuratorPrimer \| None` | The tokens the guide and the pinned facts spend of the startup context's budgets. |
-| `pin` | `CuratorFindings \| None` | Served facts that are not pinned and were served on at least 3 of the last 7 days, most days first. |
+| `pin` | `CuratorFindings \| None` | Served facts that are not pinned and were served on at least 3 of the last 7 days, or to at least 3 readers in them: most days first, then most readers. |
 | `unpin` | `CuratorFindings \| None` | Pinned facts with no `used` label in 30 days, then, while the other pins are over the budget, the least used of them first. |
-| `opinions` | `CuratorOpinions \| None` | What the deployment's model answered about each pending proposal, from the passes of a namespace in `assist` mode; empty in any other mode, without a guide and with no pending proposal. |
-| `budget` | `CuratorBudget \| None` | The namespace's daily cost cap and its spend of the last 24 hours, with the curator's share of each. |
+| `opinions` | `CuratorOpinions \| None` | What the model answered about each pending proposal of a namespace in `assist` mode, from its passes and requests for opinions, and its newest request; both lists are empty in any other mode, without a guide and with no pending proposal. |
+| `budget` | `CuratorBudget \| None` | The namespace's daily cost cap and its spend over the current hour and the 24 before it, with the curator's share of each. |
 | `stewardship` | `CuratorStewardship \| None` | The items under stewardship by state, the inbox of the namespace's weekly reminder and the newest reminder posted there. |
 | `drafts` | `CuratorDrafts \| None` | The curator's drafted answers that wait for review, each with the question it answers and whether its quotes still stand in the document it cites, with the passage around them. |
 

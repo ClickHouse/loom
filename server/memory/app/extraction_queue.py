@@ -30,9 +30,11 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Collection
 from datetime import timedelta
 from typing import Any, NamedTuple
 
+from server.core import org_registry
 from server.core.ch import sequential_reads
 from server.core.ch_names import split_table
 from server.core.datetimes import UNIX_EPOCH
@@ -115,6 +117,12 @@ ENQUEUED_BY_KEY = "enqueued_by"
 # (`agent_rules.request_rule_agent`), so the replay files as the inline
 # call would; '' (or a payload without it) files nothing.
 RULE_AGENT_KEY = "rule_agent"
+# The enqueuing token's verified capture origin, so the replay stamps its rows as
+# the inline call would; N-1's replay ignores the key and writes them caller-written.
+CAPTURE_ORIGIN_KEY = "capture_origin"
+# Whom the request's raw turns belong to (`session_owner()` at enqueue), so the replay
+# stamps the evidence rows as the inline call would; N-1's replay ignores the key.
+SESSION_OWNER_KEY = "session_owner"
 
 
 def payload_for(
@@ -122,10 +130,11 @@ def payload_for(
 ) -> tuple[str, int, int]:
     """Serialize a MemorySetFromMessagesInput for storage: the request minus
     `defer` (the replay must run inline), plus the enqueuing principal
-    (`enqueued_by`, else the current request's `writer_actor()`) and the
-    request's resolved read `scope` and the agent a filed rule is for
-    (`rule_agent`, '' files nothing). Returns (json, messages, chars)."""
-    from server.memory.app.provenance import writer_actor
+    (`enqueued_by`, else the current request's `writer_actor()`), whom its raw
+    turns belong to (`session_owner()`), the request's resolved read `scope`
+    and the agent a filed rule is for (`rule_agent`, '' files nothing).
+    Returns (json, messages, chars)."""
+    from server.memory.app.provenance import capture_origin, session_owner, writer_actor
 
     data = input.model_dump(mode="json", exclude={"defer"})
     msgs = data.get("messages") or []
@@ -133,6 +142,10 @@ def payload_for(
     actor = writer_actor() if enqueued_by is None else str(enqueued_by)
     if actor:
         data[ENQUEUED_BY_KEY] = actor
+    if origin := capture_origin():
+        data[CAPTURE_ORIGIN_KEY] = origin
+    if owner := session_owner():
+        data[SESSION_OWNER_KEY] = owner
     data[RULE_AGENT_KEY] = rule_agent
     data[READ_SCOPE_KEY] = stored_read_scope(scope)
     return json.dumps(data, ensure_ascii=False, separators=(",", ":")), len(msgs), chars
@@ -297,12 +310,13 @@ async def claim_batch(
     ch: Any | None = None,
     org_filter: str | None = None,
     namespace_filter: str | None = None,
-    exclude_orgs: frozenset[str] = frozenset(),
+    exclude_orgs: Collection[str],
 ) -> list[dict[str, Any]]:
     """The oldest claimable rows (pending, lease-expired running, or held past
     their hold, each past its `lease_until`), rewritten `running` with a fresh
     lease. Returns the claimed rows (post-rewrite projection). `exclude_orgs`
-    (orgs whose model calls are switched off) leaves their rows unclaimed, and so
+    (orgs whose model calls are switched off, and those `org_registry.work_refused`
+    lists) leaves their rows unclaimed, and so
     does a request held now its enqueuer's other requests in that namespace and
     for that user: the batch is other work, never rows that would only be held
     again.
@@ -326,9 +340,7 @@ async def claim_batch(
     if namespace_filter is not None:
         scope += " AND namespace = {ns_f:String}"
         params["ns_f"] = namespace_filter
-    if exclude_orgs:
-        scope += " AND org NOT IN {xo:Array(String)}"
-        params["xo"] = sorted(exclude_orgs)
+    scope += org_registry.ch_refused_sql("org", sorted(exclude_orgs), params, "xo")
     cols = ", ".join(COLUMNS)
     rows = await ch.query_all(
         f"""
@@ -421,10 +433,10 @@ async def mark_unreachable(row: dict[str, Any], *, error: str, ch: Any | None = 
 async def mark_held(
     row: dict[str, Any], *, reason: str, seconds: float, ch: Any | None = None
 ) -> None:
-    """The replay's model call was held (its org switched off, its identity refused,
-    asked to wait or unread): `held` with the reason, no attempt spent, claimable
-    once the hold ends; meanwhile no other request of its enqueuer, namespace and
-    user is claimed (`claim_batch`)."""
+    """The replay's model call was held (its org switched off or at its memories limit,
+    its identity refused, asked to wait or unread): `held` with the reason, no attempt
+    spent, claimable once the hold ends; meanwhile no other request of its enqueuer,
+    namespace and user is claimed (`claim_batch`)."""
     from server.core.ch import get_client
 
     ch = ch or get_client()
@@ -913,10 +925,12 @@ async def _retries_unapplied(ch: Any, versions: list[tuple[str, int]]) -> set[st
 
 __all__ = [
     "COLUMNS",
+    "CAPTURE_ORIGIN_KEY",
     "ENQUEUED_BY_KEY",
     "READ_SCOPE_KEY",
     "RULE_AGENT_KEY",
     "Requeued",
+    "SESSION_OWNER_KEY",
     "STATUS_DONE",
     "STATUS_FAILED",
     "STATUS_HELD",
@@ -949,6 +963,8 @@ def rebuild_input(row: dict[str, Any]) -> Any:
     data.pop(ENQUEUED_BY_KEY, None)  # server stamps, not request fields
     data.pop(READ_SCOPE_KEY, None)
     data.pop(RULE_AGENT_KEY, None)
+    data.pop(CAPTURE_ORIGIN_KEY, None)
+    data.pop(SESSION_OWNER_KEY, None)
     return MemorySetFromMessagesInput.model_validate(data)
 
 
@@ -979,9 +995,14 @@ async def replay_row(row: dict[str, Any]) -> int:
 
     # The worker has no auth bound; replay the stored scope and name the enqueuer
     # for every model call.
-    scope = replayed_read_scope(json.loads(row["payload"]).get(READ_SCOPE_KEY))
+    payload = json.loads(row["payload"])
+    scope = replayed_read_scope(payload.get(READ_SCOPE_KEY))
+    origin = str(payload.get(CAPTURE_ORIGIN_KEY) or "")
+    # The owner stored at enqueue, else the enqueuer: a payload N-1 queued names only its
+    # token's own actor. With neither, the replay stamps `process:extraction-worker`.
+    owner = str(payload.get(SESSION_OWNER_KEY) or "") or enqueued_actor(row)
     with (
-        _prov.pipeline_actor(replay_actor(row)),
+        _prov.pipeline_actor(replay_actor(row), capture_origin=origin, session_owner=owner),
         read_filters_bound(None, scope),
         customer.for_org(
             str(row.get("org") or ""),

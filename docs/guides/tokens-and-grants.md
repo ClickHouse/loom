@@ -115,7 +115,11 @@ loom mint-token --service-account --subject sa:ci --org acme \
 | `iss`, `aud`, `iat`                                    | `LOOM_JWT_ISSUER` (`loom`), `LOOM_JWT_AUDIENCE` (`loom-platform`), issued-at.                                                                                                                                                                 |
 
 The JWT header's `kid` names the signing key. `GET /v1/whoami` shows what the server
-verified for a token: the first thing to check when a call is refused.
+verified for a token: the first thing to check when a call is refused. Its `roles` are
+the claim as minted, and its `wielded_roles` the flat roles the checks count: a
+`platform_admin` the token does not
+[wield](../architecture/security.md#who-wields-platform_admin) counts as `writer` there,
+and a token with `ns_roles` acts by those.
 
 > **Warning: wildcards are wide.** `org="*"` or `namespaces=["*"]` reads everything below
 > it. Mint them only for operator tooling. They never count for a
@@ -290,11 +294,28 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
 - **Restoring into a namespace needs its admin.** `namespace.restore` into an existing
   namespace, active or soft-deleted, needs an admin of it. A collection name (`col-…`, or
   `@me`) is refused, as `namespace.register` refuses one.
+- **Taking back a soft-deleted name needs its admin.** `code.repo.add`,
+  `code.repo.add_branch` and `tracker.source.add` register a soft-deleted namespace of
+  their own kind again only for a caller the gate admits there at admin, as
+  `namespace.register` does; a soft-deleted namespace of another kind is in use to them,
+  as its data keeps that kind's rules. On a restricted name that is a token that names it,
+  its own role at admin and a direct admin grant; a sign-in names only active restricted
+  namespaces, so it never takes one back.
+  The name comes back live, registered as the add asks, with the retention, review rule,
+  cost caps and capture choice it had. A restricted name stays restricted, with a `closed`
+  join rule it had: a repository is widened with `code.repo.set_access` and its `confirm`;
+  a tracker source is refused a standard namespace there (`BAD_NAMESPACE`), since a tracker
+  namespace's restriction also decides what its source reads. Its grants come back with
+  it, as they stay with a live namespace that is narrowed: an admin who takes a standard
+  name back restricted lists its members with `grants.list` and revokes those it no
+  longer wants.
 - **Service accounts inherit.** An `sa:` subject with no grant of its own on a namespace
   uses its creator's grant there, so a token minted from the dashboard follows the person
   who made it, including into namespaces they join later. Restricted namespaces are the
   exception. Tokens minted since delegation landed do this through their `creator` claim
-  ([delegated tokens](#delegated-tokens)).
+  ([delegated tokens](#delegated-tokens)). Such an account's `namespace.join` for its
+  creator's role or less, off a restricted namespace, changes nothing: a grant of its own
+  would replace the creator's.
 - **Pending grants do nothing** until approved.
 
 ### List every grant
@@ -327,6 +348,11 @@ to `max_pages`.
 - **Every page reads the whole namespace.** A page groups all of the namespace's live grants
   and scans the org's account directory for their ties, so a late page costs what the first
   does.
+
+`grants.list_invites`, `admin.users`, `namespace.list` and `erasure.list` page the same
+way: send `next_cursor` back as `cursor` with the same filters until it is null. A cursor
+issued under other filters is refused with 422. The [operations
+reference](../reference/operations.md) gives each list's order.
 
 ## One token for every use
 
@@ -439,6 +465,35 @@ root's, so a child minted after the cutoff from an older token dies with it; a d
 token without aligned `parent_iats` is refused. `loom mint-token` signs with the key and is
 not a delegation.
 
+A delegated token is admitted by the person's grant, so that is the grant that matters:
+
+- A namespace the token creates (`code.repo.add`, `code.repo.add_branch`,
+  `tracker.source.add`, `namespace.register`, a snapshot restore) gets its first admin
+  grant for the person, as if the person had created it. A snapshot restore into a
+  namespace that exists writes that grant again.
+- A collection the token creates keeps the grant for the token. The token reaches a
+  collection only where its claim names it, which no token minted before the collection
+  does.
+- The token's own grant counts on a restricted namespace, beside the person's grant and a
+  claim naming the namespace, and on a collection. Elsewhere a join or request of its own
+  admits nothing, so where the token cannot read, the Repositories page offers it none
+  and says the account that created it joins.
+- `code.repo.add`, `code.repo.add_branch` and `tracker.source.add` register a
+  soft-deleted name again for the token where the token's own admin check passes: the
+  person administers it and the token's claim reaches admin there, and on a restricted
+  name the token also holds an admin grant of its own and a claim naming it.
+
+### Captured credentials
+
+`service_accounts.create` with `capture_origin` (`claude-code` or `codex`; the **Credential
+type** of the dashboard's **New token** form) mints a service-account token whose
+writes are stamped as that integration's captures, for the namespace's
+[captured conflict policy](../features/memory/conflicts-and-refusal.md#the-conflict-resolver).
+It names one namespace with the `writer` role, the caller administers that namespace, the
+server requires sign-in, and a captured token cannot issue another; a token it delegates
+carries no origin. A token whose `capture_origin` claim names another integration, or that
+is not a service account's, is refused.
+
 ### Personal-agent reader identity
 
 `POST /v1/me/personal_tokens.create` accepts the same token options as
@@ -544,9 +599,12 @@ subject to deployment tenancy, token validity, classification availability and
 `LOOM_RESTRICTED_SERVE`. It does not extend to writes or restricted namespaces that are
 not repositories
 ([repository read authority](../architecture/security.md#restricted-namespaces)).
-No org-readable rule, `visibility=public` or `org_admin` bypasses restriction. A refusal is
-the generic "cannot access" message, so it does not reveal whether the namespace exists.
-If the classification cannot be read, access is denied.
+No org-readable rule, `visibility=public` or `org_admin` bypasses restriction. A token
+whose claim does not cover the namespace is refused in the words a name that does not
+exist gets, so the refusal does not reveal whether the namespace exists; one whose claim
+covers it gets the generic "cannot access" message
+([restricted namespaces](../architecture/security.md#restricted-namespaces)). If the
+classification cannot be read, access is denied.
 
 - Search fan-out, context packs and org-wide rollups skip the restricted namespaces the
   caller cannot read. `code.repos` returns readable metadata only when its authorization

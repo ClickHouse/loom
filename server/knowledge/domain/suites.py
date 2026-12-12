@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from bisect import bisect_left
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -29,6 +29,16 @@ DRAFT_PREFIX = "draft-"
 # are two statements under no claim, so drafts filed at once pass it by at most the
 # write bucket's burst.
 MAX_PENDING_DRAFTS = 200  # not a setting: `get` serves every pending draft in one answer
+# A report an origin names is stored in the run id's place, under this prefix: a build
+# that knows only runs keeps the entry through its own publish. No run id takes it.
+REPORT_PREFIX = "report:"
+# The two columns of a suite's head that select what the suite covers, by the kind a
+# result set is about (`target_kind` of loom.knowledge_suite_results): memory keys, or
+# documents by address.
+_SELECTION_COLUMNS = {
+    "memory": ("memory_keys", "memory_key_prefixes"),
+    "document": ("source_uris", "source_uri_prefixes"),
+}
 
 
 def selection(values: Iterable[str]) -> list[str]:
@@ -43,15 +53,22 @@ def requirement_change(
     keys: tuple[Sequence[str], Sequence[str]],
     prefixes: tuple[Sequence[str], Sequence[str]],
     case_ids: tuple[Sequence[str], Sequence[str]],
+    *,
+    addresses: tuple[Sequence[str], Sequence[str]],
+    address_prefixes: tuple[Sequence[str], Sequence[str]],
 ) -> dict[str, Any] | None:
     """What a publish records about its suite's requirement, None when it records
     nothing. `was` and `required` are the requirement before and after; each of `keys`,
-    `prefixes` and `case_ids` is the current revision's list and the next one's. A record
-    is due when the requirement changes, and when a required suite loses a key, a prefix
-    or a case: each lets through a proposal the suite held. It names the keys and the
-    prefixes and counts the cases: a case id can say what its case checks, and every
-    reader of the namespace reads the audit log."""
-    gone = [sorted(set(before) - set(after)) for before, after in (keys, prefixes, case_ids)]
+    `prefixes`, `case_ids`, `addresses` and `address_prefixes` is the list in force
+    before the publish and the one after it. A record is due when the requirement
+    changes, and when a required suite loses a key, a key prefix, a document address,
+    an address prefix or a case: each lets through a write the suite held. It names the
+    keys, the addresses and the prefixes and counts the cases: a case id can say what
+    its case checks, and every reader of the namespace reads the audit log."""
+    gone = [
+        sorted(set(before) - set(after))
+        for before, after in (keys, prefixes, case_ids, addresses, address_prefixes)
+    ]
     if required == was and not (was and any(gone)):
         return None
     return {
@@ -59,6 +76,8 @@ def requirement_change(
         "required": required,
         "keys_removed": gone[0],
         "prefixes_removed": gone[1],
+        "addresses_removed": gone[3],
+        "address_prefixes_removed": gone[4],
         "cases_removed": len(gone[2]),
     }
 
@@ -77,10 +96,8 @@ def check_case(case: Case, label: str) -> None:
         )
 
 
-def check_document(
-    expected_revision: int, keys: Sequence[str], prefixes: Sequence[str], cases: Sequence[Case]
-) -> None:
-    """Refuse a document no revision may hold, naming the case id and the field."""
+def check_cases(cases: Sequence[Case]) -> None:
+    """Refuse cases no revision may hold, naming the case id and the field."""
     seen: set[str] = set()
     for case in cases:
         case_id = case["case_id"]
@@ -88,24 +105,60 @@ def check_document(
             raise ValidationError(f"case {case_id!r}: `case_id` appears twice in `cases`")
         seen.add(case_id)
         check_case(case, f"case {case_id!r}")
-    covers = bool(keys or prefixes)
+
+
+def check_coverage(expected_revision: int, covers: bool, cases: Sequence[Case]) -> None:
+    """Refuse a revision whose selections and cases do not fit. `covers` says whether a
+    key, a key prefix, a document address or an address prefix is in force after the
+    publish: a new suite covers something, and a suite that covers something holds a
+    case."""
     if not covers and expected_revision == 0:
         raise ValidationError(
-            "a new suite covers a memory key: `memory_keys` and `memory_key_prefixes` are "
-            "both empty"
+            "a new suite covers a memory key or a document: every selection is empty"
         )
     if covers and not cases:
-        raise ValidationError("a suite that covers a memory key holds a case: `cases` is empty")
+        raise ValidationError(
+            "a suite that covers a memory key or a document holds a case: `cases` is empty"
+        )
 
 
 def _pair(origin: dict[str, Any]) -> tuple[str, str]:
     return str(origin["namespace"]), str(origin["run_id"])
 
 
-def stored_origin(origin: Iterable[dict[str, Any]]) -> list[dict[str, str]]:
-    """An origin as it is stored: each run once, sorted."""
-    pairs = sorted({_pair(o) for o in origin})
+def sent_pair(origin: dict[str, Any], label: str) -> tuple[str, str]:
+    """The stored pair of an origin entry as a request sent it, naming the case by
+    `label` in a refusal. An entry names a run or a report, and a report is stored in
+    the run id's place under `REPORT_PREFIX`."""
+    run_id, report_id = str(origin.get("run_id") or ""), str(origin.get("report_id") or "")
+    if bool(run_id) == bool(report_id):
+        raise ValidationError(
+            f"{label}: an `origin` entry names a run (`run_id`) or a report (`report_id`), "
+            "exactly one; leave an entry out to keep the stored one"
+        )
+    if run_id.startswith(REPORT_PREFIX):
+        raise ValidationError(f"{label}: a `run_id` cannot start with `{REPORT_PREFIX}`")
+    return str(origin["namespace"]), run_id or REPORT_PREFIX + report_id
+
+
+def stored_origin(origin: Iterable[dict[str, Any]], label: str) -> list[dict[str, str]]:
+    """An origin as it is stored: each run and each report once, sorted. No `report_id`
+    key is stored: a build that reads only `namespace` and `run_id` keeps the entry."""
+    pairs = sorted({sent_pair(o, label) for o in origin})
     return [{"namespace": ns, "run_id": run_id} for ns, run_id in pairs]
+
+
+def served_entry(pair: tuple[str, str]) -> dict[str, str]:
+    """A stored pair as a read serves it: a run under `run_id`, a report under
+    `report_id`, the other field empty."""
+    namespace, stored = pair
+    if stored.startswith(REPORT_PREFIX):
+        return {
+            "namespace": namespace,
+            "run_id": "",
+            "report_id": stored.removeprefix(REPORT_PREFIX),
+        }
+    return {"namespace": namespace, "run_id": stored, "report_id": ""}
 
 
 def with_stored_origins(
@@ -121,17 +174,18 @@ def with_stored_origins(
     for case in sorted(cases, key=lambda case: str(case["case_id"])):
         case_id = case["case_id"]
         kept = stored.get(case_id)
+        label = f"case {case_id!r}"
         if kept is None:
             if case_id.startswith(DRAFT_PREFIX):
                 raise ValidationError(
                     f"case {case_id!r}: a new `case_id` cannot start with {DRAFT_PREFIX!r} "
                     "unless it is the id of a pending draft of this suite"
                 )
-            kept = stored_origin(case["origin"])
-        elif not {_pair(o) for o in case["origin"]} <= {_pair(o) for o in kept}:
+            kept = stored_origin(case["origin"], label)
+        elif not {sent_pair(o, label) for o in case["origin"]} <= {_pair(o) for o in kept}:
             raise ValidationError(
-                f"case {case_id!r}: `origin` is set when a case is drafted or first "
-                "published and takes no new entry"
+                f"{label}: `origin` is set when a case is drafted or first published and "
+                "takes no new entry"
             )
         out.append({**case, "origin": kept})
     return out
@@ -181,7 +235,9 @@ def kind_counts(kinds: Iterable[str]) -> dict[str, int]:
 @dataclass(frozen=True)
 class Coverage:
     """Which suite covers a memory key, over the current revisions of a namespace's
-    suites: the exact keys, the prefixes, and the prefixes' distinct lengths."""
+    suites: the exact keys, the prefixes, and the prefixes' distinct lengths. Document
+    addresses are a second space matched the same way: a coverage holds keys or
+    addresses, never both."""
 
     keys: dict[str, str]
     prefixes: dict[str, str]
@@ -202,13 +258,21 @@ class Coverage:
 
 
 def coverage(heads: Iterable[tuple[str, Sequence[str], Sequence[str]]]) -> Coverage:
-    """The coverage of `(suite, memory_keys, memory_key_prefixes)` heads."""
+    """The coverage of `(suite, memory_keys, memory_key_prefixes)` heads, or of
+    `(suite, source_uris, source_uri_prefixes)` heads for documents."""
     keys: dict[str, str] = {}
     prefixes: dict[str, str] = {}
     for suite, memory_keys, memory_key_prefixes in heads:
         keys.update(dict.fromkeys(memory_keys, suite))
         prefixes.update(dict.fromkeys(memory_key_prefixes, suite))
     return Coverage(keys, prefixes, tuple(sorted({len(p) for p in prefixes})))
+
+
+def coverage_of(heads: Iterable[Mapping[str, Any]], kind: str) -> Coverage:
+    """The coverage of suite heads as the store reads them, over the selection of
+    `kind`: `memory` for keys, `document` for addresses."""
+    exact, prefixes = _SELECTION_COLUMNS[kind]
+    return coverage((h["suite"], h[exact], h[prefixes]) for h in heads)
 
 
 def overlap(

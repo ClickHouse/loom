@@ -45,8 +45,9 @@ export interface CodeRepoSummary {
    *  is `member` with a live grant, `pending` with a request on file, else `none`. */
   join_policy?: "open" | "approval" | "closed";
   my_status?: "none" | "pending" | "member";
-  /** The caller's active role on the entry ("admin" = maintainer), where the entry came
-   *  from, and a self-service entry's first-index stage (queued → cloning → indexing →
+  /** The caller's active role on the entry ("admin" = maintainer; a delegated token's is
+   *  the role its gate admits it at, so its own grant alone may leave it ""), where the entry
+   *  came from, and a self-service entry's first-index stage (queued → cloning → indexing →
    *  ready | error) with a JSON detail. */
   my_role?: "" | "viewer" | "writer" | "admin";
   source?: "config" | "registry";
@@ -75,6 +76,22 @@ export interface CodeRepoSummary {
   /** The trackers this branch links, primary first ([] = none), on a row the caller
    *  maintains; null/absent for a reader. */
   bound_trackers?: string[] | null;
+  /** The repository's Markdown files as documents, the same on every branch row; absent on
+   *  a row the caller may not read and from a server without the option. */
+  documents?: CodeRepoDocuments | null;
+}
+
+/** The option (`code.repo.set_documents`) and what the last ingest pass that brought the
+ *  files over left: `count` documents at commit `head` ("" before the first such pass),
+ *  `left_out` selected files past the deployment's bound on one source's documents. */
+export interface CodeRepoDocuments {
+  enabled: boolean;
+  paths: string[];
+  link_template: string;
+  namespace: string;
+  count: number;
+  head: string;
+  left_out: number;
 }
 
 export interface CodeRepoAddResult {
@@ -94,7 +111,8 @@ export interface CodeRepoAddResult {
   skipped?: { branch: string; reason: string }[];
 }
 
-/** Any signed-in person adds a repository index and becomes its first maintainer; the worker clones and builds it. */
+/** Any signed-in person adds a repository index and becomes its first maintainer (through a delegated token,
+ *  the account that created it does); the worker clones and builds it. */
 export async function addCodeRepo(
   org: string,
   body: {
@@ -214,6 +232,25 @@ export async function setCodeRepoSource(
   tracker_namespaces: string[],
 ): Promise<CodeRepoSetSourceResult> {
   return post<CodeRepoSetSourceResult>("/v1/code.repo.set_source", { org, namespace, tracker_namespaces });
+}
+
+/** The option as stored: the server trims the globs, and stores its default glob (every
+ *  `.md` file) when none is sent. */
+export interface CodeRepoSetDocumentsResult {
+  org: string;
+  namespace: string;
+  enabled: boolean;
+  paths: string[];
+  link_template: string;
+}
+/** A maintainer turns the repository's Markdown files into documents, or off, on its trunk
+ *  code namespace; the ingest pass brings the files over, or retires the documents it wrote. */
+export async function setCodeRepoDocuments(
+  org: string,
+  namespace: string,
+  option: { enabled: boolean; paths: string[]; link_template: string },
+): Promise<CodeRepoSetDocumentsResult> {
+  return post<CodeRepoSetDocumentsResult>("/v1/code.repo.set_documents", { org, namespace, ...option });
 }
 
 /** A maintainer indexes another branch of a repository they maintain. */

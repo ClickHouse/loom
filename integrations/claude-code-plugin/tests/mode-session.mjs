@@ -290,10 +290,11 @@ export async function runSession({
       }
     });
     return {
-      // A bug report's read of the command conventions row is left out of
-      // `ops`: it is not sent on Windows (plugin-modes.test.mjs counts it from
-      // `requests`, and command-flags.test.mjs holds it).
-      ops: [...new Set(server.requests.filter((r) => !/\/command-flags\//.test(r.raw)).map((r) => r.op))]
+      // A bug report's reads of the command conventions row and of the command
+      // cost row are left out of `ops`: they are not sent on Windows
+      // (plugin-modes.test.mjs counts them from `requests`, and
+      // command-flags.test.mjs and command-cost.test.mjs hold them).
+      ops: [...new Set(server.requests.filter((r) => !/\/command-(?:flags|cost)\//.test(r.raw)).map((r) => r.op))]
         .filter((op) => op !== "health")
         .sort(),
       requests: server.requests.filter((r) => r.op !== "health"),

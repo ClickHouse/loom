@@ -154,7 +154,7 @@ def _widest_worklist_answer(named: str, limit: int) -> dict[str, Any]:
         WorklistKind,
         WorklistNotListed,
     )
-    from server.memory.domain.worklist import KINDS, SERVED_COVERS
+    from server.memory.domain.worklist import GRADED_COVERS, KINDS, RUNS_EXAMINED, SERVED_COVERS
 
     served = "2026-01-01T00:00:00"
     listed = next(k for k in KINDS if k.kind == named)
@@ -176,6 +176,16 @@ def _widest_worklist_answer(named: str, limit: int) -> dict[str, Any]:
         harm_count=10**6,
         verified_by="process:" + "v" * 64,
         verified_at=served,
+        # The longer of the two states an item of changed evidence carries.
+        state="source_changed",
+        steward="group:" + "g" * 64,
+        responsible="r" * 64,
+        steward_problem="steward_no_grant",
+        runs=10**6,
+        runs_examined=RUNS_EXAMINED,
+        runs_readable=RUNS_EXAMINED,
+        grades={"pass": RUNS_EXAMINED, "fail": RUNS_EXAMINED, "ungraded": RUNS_EXAMINED},
+        runs_sampled=False,
     )
     entry = WorklistEntry(
         kind=named,
@@ -187,6 +197,9 @@ def _widest_worklist_answer(named: str, limit: int) -> dict[str, Any]:
         state="s" * 64,
         label="l" * 200,
         waiting_since=served,
+        steward="group:" + "g" * 64,
+        responsible="r" * 64,
+        steward_problem="steward_no_grant",
     )
     output = NamespaceWorklistOutput(
         org="o" * 64,
@@ -217,6 +230,11 @@ def _widest_worklist_answer(named: str, limit: int) -> dict[str, Any]:
         unknown_kinds=["x" * 64],
         served_recorded=True,
         served_covers=SERVED_COVERS,
+        served_total=10**9,
+        runs_evidence="not_recorded",
+        graded_covers=GRADED_COVERS,
+        fallback_steward="f" * 64,
+        fallback_problem="steward_no_grant",
     )
     return output.model_dump(mode="json")
 
@@ -1421,6 +1439,50 @@ def test_history_citations_bind_the_requested_key_and_returned_value(
     assert not evidence.verify(text, [])[0].verified
 
 
+def test_a_version_or_key_no_read_returned_is_never_a_verified_citation():
+    """Receipts that hold `kept` at one version and no row of `gone`, as `memory.get`
+    answers once the authority lost a rewrite of `kept` and the commit of `gone`. A
+    citation of another version of `kept`, or of `gone`, is unverified with its reason,
+    and the answer is not `supported`. A read that returned the lost version would
+    verify it: `memory.search` and `memory.history` can, for a key the authority still
+    holds (docs/architecture/storage-authority.md)."""
+    served, lost, born = 1796831003868681647, 1796831004201869016, 1796831004827207655
+    head = {"version": served, "version_text": str(served), "value": "as first written"}
+    receipts = [
+        Receipt("memory.get", {"memory_key": "kept"}, {"found": True, **head}, "model_tool", 1),
+        Receipt("memory.get", {"memory_key": "gone"}, {"found": False}, "model_tool", 1),
+        Receipt(
+            "memory.search",
+            {"query": "first written"},
+            {"results": [{"memory_key": "kept", **head}]},
+            "model_tool",
+            2,
+        ),
+        Receipt(
+            "memory.history",
+            {"memory_key": "kept"},
+            {"rows": [{**head, "redacted_at": None}]},
+            "model_tool",
+            3,
+        ),
+        Receipt("memory.history", {"memory_key": "gone"}, {"rows": []}, "model_tool", 3),
+    ]
+    # The control: the head the authority serves is a verified citation of these receipts.
+    current = f"It reads as first written [memory:kept@v{served}]."
+    assert [c.verified for c in evidence.verify(current, receipts)] == [True]
+    assert evidence.support(current, receipts, evidence.verify(current, receipts)) == "supported"
+
+    for cited in (f"[memory:kept@v{lost}]", f"[memory:gone@v{born}]"):
+        text = f"It was rewritten {cited}."
+        citations = evidence.verify(text, receipts)
+        assert [(c.text, c.verified) for c in citations] == [(cited, False)]
+        assert citations[0].reason == "this answer did not read this source"
+        assert evidence.support(text, receipts, citations) != "supported"
+    # A verified citation beside it does not verify the lost one.
+    both = f"{current} It was rewritten [memory:kept@v{lost}]."
+    assert [c.verified for c in evidence.verify(both, receipts)] == [True, False]
+
+
 @pytest.mark.parametrize("rows", [[], [{"version": 1, "value": "prior value"}]])
 def test_uncited_history_is_citable_evidence(rows):
     receipt = Receipt("memory.history", {"memory_key": "policy"}, {"rows": rows}, "model_tool", 1)
@@ -1593,7 +1655,7 @@ def test_a_worklist_row_is_not_a_memory_citation():
 
 # The most lines the worklist paragraph of the instructions holds: every answer pays for
 # each of them.
-_WORKLIST_PARAGRAPH_LINES = 10
+_WORKLIST_PARAGRAPH_LINES = 16
 
 
 def _worklist_paragraph() -> str:
@@ -1614,18 +1676,52 @@ def test_the_instructions_give_a_worklist_row_no_citation_form():
     assert "call again with kinds set to that one kind" in said
     # A kind that was not read is reported without a number.
     assert 'say "not shown to your role" or "could not be read" and give no number' in said
+    # Each number keeps its own denominator, and a number that was not read is no zero.
+    assert (
+        "Report served, used, graded runs and harm apart, each with what it is a share of; "
+        "for a null say not recorded."
+    ) in said
 
 
 def test_the_worklist_paragraph_names_the_curator_tab():
     paragraph = _worklist_paragraph()
-    # The worklist holds no curator finding: an admin's answer ends with where they are,
-    # in one fixed sentence that needs no read.
+    # The worklist holds no curator finding and no word of a report: an admin's answer
+    # ends with where they are, in two fixed sentences that need no read.
     said = " ".join(paragraph.split())
     assert said.endswith(
-        "For an admin, end with: Facts reported as harmful or out of date are on the "
-        "Review queue's Curator tab."
+        "For an admin, end with: Reports that a fact is missing, incorrect or outdated are "
+        "on the Review queue's Reports tab. Facts reported as harmful or out of date are on "
+        "the Review queue's Curator tab."
     )
     assert len(paragraph.splitlines()) <= _WORKLIST_PARAGRAPH_LINES
+
+
+def test_the_worklist_paragraph_says_how_a_dispute_and_a_skill_draft_are_named():
+    """Fails when an answer may pick the right definition of a disputed name, or names a
+    skill draft without the revision an admin decides."""
+    said = " ".join(_worklist_paragraph().split())
+    assert (
+        "For a disputed definition, give the names it holds and its state, and do not say "
+        "which definition is right."
+    ) in said
+    assert (
+        "Name a skill draft by its skill and revision; an admin publishes it or sends it "
+        "back on the skill's Changes tab."
+    ) in said
+
+
+def test_the_worklist_paragraph_says_how_changed_evidence_and_a_drafted_answer_are_named():
+    """Fails when an answer may name the document a fact cites, which the row does not
+    carry, or may say what a drafted answer holds, which the worklist never reads."""
+    said = " ".join(_worklist_paragraph().split())
+    assert (
+        "For changed evidence, say from state whether the cited document changed or is gone; "
+        "the row does not name the document."
+    ) in said
+    assert (
+        "Name a drafted answer by its key; its text is read in the Review queue, and the "
+        "worklist never carries it."
+    ) in said
 
 
 @pytest.mark.parametrize("cited", [False, True], ids=("plain words", "memory citations"))

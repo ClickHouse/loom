@@ -34,6 +34,7 @@ from server.code.domain.successor import (
     retaken,
     successor,
 )
+from server.core import org_registry
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.memory.app import code_link_pass as link_pass
@@ -82,9 +83,10 @@ _LOST_STATES = ("unresolved", "missing")
 async def recheck_all(result: link_pass.PassResult) -> None:
     """Follow every code namespace's links from the head they were checked at to its
     indexed head, settle its pending names, then run the policy of every memory a change
-    left due. A repository that fails is retried from the same head next pass. Nothing
-    while the code registry has never been read: which repositories are configured is
-    not known yet."""
+    left due. A repository that fails is retried from the same head next pass, and so is
+    one whose mirror is not on this host, which is no failure: the pass names it and why
+    (`_no_mirror`). Nothing while the code registry has never been read: which
+    repositories are configured is not known yet."""
     from server.code.domain.index.repos import registry_unread
 
     if registry_unread():
@@ -96,11 +98,16 @@ async def recheck_all(result: link_pass.PassResult) -> None:
     repositories = repositories[start:] + repositories[:start]
     # an even share of the judgements left each; what one leaves goes to the next
     left = int(settings.memory_code_links_revise_per_pass)
+    refused = await org_registry.work_refused()
     for i, (org, cns) in enumerate(repositories):
         rest = len(repositories) - i
         granted = (left + rest - 1) // rest
         budget = link_pass.Budget(judgements=granted)
+        if not org_registry.takes_work(org, refused):
+            continue  # its org is not active on this cell
         try:
+            if await _no_mirror(org, cns, result):
+                continue
             # sequential reads see a link another replica inserted under the lease
             with sequential_reads():
                 async with link_pass.repository_locks.lease(link_pass.lock_name(org, cns)):
@@ -113,20 +120,35 @@ async def recheck_all(result: link_pass.PassResult) -> None:
         left -= granted - budget.judgements
 
 
+async def _no_mirror(org: str, cns: str, result: link_pass.PassResult) -> bool:
+    """Whether this host has no mirror of the repository (`code.mirror_gap`): every step
+    of its recheck reads the mirror, so none is run and no lease is taken. `result`
+    names the repository and why; its links stay at the head last checked."""
+    gap = await code.mirror_gap(org, cns)
+    if gap:
+        result.skip(f"recheck {org}/{cns}", gap)
+    return bool(gap)
+
+
 async def recheck_repository(org: str, cns: str) -> link_pass.PassResult | None:
     """Follow one configured repository's links to its indexed head now, for the caller
     that moved it: `recheck_all`'s work for that repository, with no judgement and no
     revised text, so a `revise` claim and a memory whose link followed a rename stay due
     for the link worker. None where that worker would recheck nothing: links are off,
-    or no memory links to the repository. LeaseBusy while another pass checks it."""
+    or no memory links to the repository. On a host without the repository's mirror
+    nothing is rechecked, and the result names why. LeaseBusy while another pass checks
+    it."""
     if not settings.memory_code_links_enabled or (org, cns) not in await store.code_namespaces():
         return None
     result = link_pass.PassResult()
-    with sequential_reads():
-        async with link_pass.repository_locks.lease(link_pass.lock_name(org, cns)):
-            budget = link_pass.Budget(judgements=0, revises=False)
-            # each git read and file read asks for the entry, each moved link for its trunk
-            with derived_once():
+    # the mirror check, each git read and file read asks for the entry, each moved link
+    # for its trunk
+    with derived_once():
+        if await _no_mirror(org, cns, result):
+            return result
+        with sequential_reads():
+            async with link_pass.repository_locks.lease(link_pass.lock_name(org, cns)):
+                budget = link_pass.Budget(judgements=0, revises=False)
                 await _recheck_repository(org, cns, budget, result)
     return result
 
@@ -853,7 +875,7 @@ async def _resolve_pending(
     waiting: list[PendingLink] = []
     dropped: list[PendingLink] = []
     for r in rows:
-        (dropped if r["expired"] or links.is_observation(r) else waiting).append(r)
+        (dropped if r["expired"] or link_pass.is_observation(r) else waiting).append(r)
     await store.insert(store.tombstones(dropped))
     rows = waiting
     if not head or not rows:

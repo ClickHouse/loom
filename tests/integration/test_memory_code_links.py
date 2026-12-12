@@ -18,6 +18,7 @@ import asyncio
 import json
 import os
 import subprocess
+import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -147,6 +148,9 @@ async def env(ch_client, tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "code_self_service_enabled", True)
     # the writes below land at once; no in-flight write to wait for
     monkeypatch.setattr(settings, "memory_code_links_settle_seconds", 0)
+    # a lessons read is not cut by its wall-clock bound: these tests assert which
+    # lessons are served, and tests/unit/test_code_result_lessons.py covers the bound
+    monkeypatch.setattr(settings, "code_enrich_timeout_s", 30.0)
     set_registry_repos(entries, frozenset())
 
     async def _no_refresh() -> None:
@@ -245,7 +249,7 @@ async def _pass() -> Any:
     cursor = QUEUE_START
     while True:
         read = result.queued
-        cursor = await code_links.link_queued(cursor, 10_000, result)
+        cursor = await code_links.link_queued(cursor, 10_000, result, refused=[])
         if result.queued - read < 10_000:
             break
     await code_link_recheck.recheck_all(result)
@@ -1144,14 +1148,14 @@ async def test_a_write_landing_after_later_ones_is_still_linked(env) -> None:
     early_version = memory_repo.next_version()  # a writer takes its version, then embeds
     await _remember(MEM, "later", "an unrelated later write")
     first = code_link_pass.PassResult()
-    cursor = await code_links.link_queued(QUEUE_START, 10_000, first)  # past both
+    cursor = await code_links.link_queued(QUEUE_START, 10_000, first, refused=[])  # past both
     head = await _row(mid)
     row = memory_repo.build_memory_version_row(
         head, value='"`late_value` is nine"', content_sha256="late", version=early_version
     )
     await memory_repo.insert_memory_versions([row])  # lands now, with an older version
     second = code_link_pass.PassResult()
-    await code_links.link_queued(cursor, 10_000, second)
+    await code_links.link_queued(cursor, 10_000, second, refused=[])
     assert [link["symbol"].rsplit("::", 1)[-1] for link in await _links(mid)] == ["late_value"]
 
 
@@ -1270,7 +1274,7 @@ async def test_a_bulk_write_larger_than_a_page_is_linked_whole(env) -> None:
     )
     result = code_link_pass.PassResult()
     for _ in range(10):
-        nxt = await code_links.link_queued(cursor, 5, result)
+        nxt = await code_links.link_queued(cursor, 5, result, refused=[])
         if nxt == cursor:
             break
         cursor = nxt
@@ -1563,7 +1567,7 @@ async def test_the_backfill_drops_links_of_a_memory_that_no_longer_names_a_repos
     ch_client.command("OPTIMIZE TABLE loom.memory FINAL")  # and the tagged version merged away
     cursor: tuple[str, ...] | None = None
     while True:
-        cursor = await code_links.backfill(cursor, 500, code_link_pass.PassResult())
+        cursor = await code_links.backfill(cursor, 500, code_link_pass.PassResult(), refused=[])
         if cursor is None:
             break
     assert await _links(mid) == []
@@ -1852,13 +1856,10 @@ async def test_validate_counts_unlinked_code_memories_by_cause(env) -> None:
 
 
 async def test_links_trail_an_indexed_commit_until_the_next_pass(env, monkeypatch) -> None:
-    """With no pass since a commit was indexed, the repository's links are one commit
-    behind its index: the lag series read so from the stored watermarks and the mirror,
-    the health snapshot counts the repository once that has lasted, and one pass clears
-    both."""
-    from server.core.ch import get_client
+    """With no pass since a commit was indexed, the repository's links are behind its
+    index: the health snapshot counts the repository once that has lasted, and one pass
+    clears it."""
     from server.memory.app import code_link_lag
-    from server.observability import otel_probes
     from server.settings import settings
 
     repo = env
@@ -1868,21 +1869,6 @@ async def test_links_trail_an_indexed_commit_until_the_next_pass(env, monkeypatc
     mid = await _remember(MEM, "lag", "`lagging_value` returns one")
     await _pass()
 
-    async def lag() -> dict[str, float]:
-        rows = await get_client().query_all(otel_probes._CODE_STATE_SQL)
-        series = otel_probes._code_lag_series(
-            [(r["org"], r["namespace"], r["k"], r["v"], r["s"]) for r in rows],
-            tip_of=lambda git_dir, branch: "",
-        )
-        return {
-            name: value
-            for name, points in series.items()
-            for value, attrs in points
-            if (attrs["loom.org"], attrs["loom.namespace"]) == (ORG, TRUNK)
-        }
-
-    current = {"memory_link_lag_commits": 0.0, "memory_link_lag_seconds": 0.0}
-    assert await lag() == current
     # a link pass may take this long: past it, a repository still behind is a warning
     monkeypatch.setattr(settings, "memory_code_links_enabled", True)
     monkeypatch.setattr(settings, "memory_code_links_interval_seconds", 0)
@@ -1891,17 +1877,15 @@ async def test_links_trail_an_indexed_commit_until_the_next_pass(env, monkeypatc
     try:
         await code_link_lag.refresh()
         assert code_link_lag.behind() == 0
+        assert code_link_lag.followed() >= 1
 
         c2 = repo.commit({"src/lag.py": src.replace("1", "2")})
         await _index(TRUNK, repo, c2, ["src/lag.py"])  # indexed, and no pass since
-        behind = await lag()
-        assert behind["memory_link_lag_commits"] == 1.0 and behind["memory_link_lag_seconds"] >= 0
         await code_link_lag.refresh()
         await asyncio.sleep(0.05)
         assert code_link_lag.behind() == 1
 
         await _pass()
-        assert await lag() == current
         await code_link_lag.refresh()
         assert code_link_lag.behind() == 0
         assert [link["state"] for link in await _links(mid)] == ["changed"]
@@ -2122,7 +2106,9 @@ async def test_an_unreadable_mirror_is_retried_not_read_as_removed_code(env) -> 
     try:
         result = code_link_pass.PassResult()
         await code_link_recheck.recheck_all(result)
-        assert result.errors  # reported, not read as a deletion
+        # the mirror is not on this host: named and left alone, not read as a deletion
+        assert any(s.startswith(f"recheck {ORG}/{TRUNK}: ") for s in result.skipped)
+        assert not result.errors
     finally:
         (repo.root / ".git-away").rename(git_dir)
     assert [link["state"] for link in await _links(mid)] == ["fresh"]
@@ -2306,7 +2292,7 @@ async def test_a_memory_whose_file_does_not_parse_holds_back_no_other(env, monke
     for _ in range(2):  # the first link, then the retry of the one left waiting
         result = code_link_pass.PassResult()
         cursor = QUEUE_START
-        cursor = await code_links.link_queued(cursor, 10_000, result)
+        cursor = await code_links.link_queued(cursor, 10_000, result, refused=[])
         await code_link_recheck.recheck_all(result)
     assert [x["state"] for x in await _links(alpha)] == ["fresh"]
     assert await _links(beta) == []
@@ -2329,7 +2315,7 @@ async def test_a_late_link_of_an_older_value_is_relinked_to_the_newest(env) -> N
     assert await _remember(MEM, "late", "`fetch_rows` returns one, always") == mid
     await _pass()
     # a worker that read the older value before the rewrite writes its links last
-    await code_links.link_memories([older], code_link_pass.PassResult())
+    await code_links.link_memories([older], code_link_pass.PassResult(), refused=[])
     got = await handle_memory_get(
         MemoryGetInput(org=ORG, namespace=MEM, agent="claude-code", memory_key="late")
     )
@@ -3169,7 +3155,7 @@ async def test_a_pass_that_fails_after_a_repository_is_configured_still_backfill
     c1 = env.commit({"src/k.py": "def fetch_rows():\n    return 1\n"})
     await _index(TRUNK, env, c1, ["src/k.py"])
 
-    async def down(*args: Any) -> Any:
+    async def down(*args: Any, **kwargs: Any) -> Any:
         raise RuntimeError("queue read failed")
 
     with monkeypatch.context() as m:
@@ -4462,6 +4448,10 @@ async def test_the_sweep_reads_page_after_page(env, monkeypatch) -> None:
 async def test_a_memory_stored_without_a_user_or_session_keeps_its_links_through_backfill(
     env, ch_client, monkeypatch
 ) -> None:
+    """A row stored under the empty user and session, which `memory.set` reads as `-`
+    and so writes no more: the row is built from a written head and inserted through
+    the store."""
+    import server.memory.store as memory_repo
     from server.code.app import memory_links
     from server.memory.workers.code_links import run_pass
     from server.settings import settings
@@ -4469,7 +4459,21 @@ async def test_a_memory_stored_without_a_user_or_session_keeps_its_links_through
     repo = env
     c1 = repo.commit({"src/old.py": "def legacy_value():\n    return 8\n"})
     await _index(TRUNK, repo, c1, ["src/old.py"])
-    mid = await _remember(MEM, "anon", "`legacy_value` is eight", user_id="", session_id="")
+    written = await _row(await _remember(MEM, "anon-written", "plain words that name no code"))
+    mid = str(uuid.uuid4())
+    row = memory_repo.build_memory_version_row(
+        written,
+        memory_id=mid,
+        memory_key="anon",
+        user_id="",
+        session_id="",
+        value='"`legacy_value` is eight"',
+        content_sha256="anon",
+        version=memory_repo.next_version(),
+    )
+    await memory_repo.insert_memory_versions([row])
+    stored = await _row(mid)
+    assert (stored.user_id, stored.session_id) == ("", "")
     await _pass()
     assert await _links(mid)
     monkeypatch.setattr(settings, "memory_code_links_batch", 1)  # one identity a page
@@ -4871,6 +4875,7 @@ async def test_a_user_erasure_waits_out_a_pass_about_to_publish_its_cursor(
     assert not [v for (v,) in cursors if user in v]
 
 
+@pytest.mark.lite_zero_server_uuid
 @pytest.mark.parametrize(
     ("scoped", "tag_kind"),
     [

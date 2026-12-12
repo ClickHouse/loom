@@ -21,6 +21,8 @@ from server.identity.api import ops_grants as grants
 from server.identity.api import ops_instance as instance
 from server.identity.api import ops_model_calls as model_calls
 from server.identity.api import ops_namespace as namespace
+from server.identity.api import ops_org as org_admin
+from server.identity.api import ops_org_retention as org_retention
 from server.identity.api import ops_policy as policy
 from server.identity.api import ops_skills as skills
 from server.insights.api import ops_agents as agents
@@ -44,6 +46,7 @@ from server.knowledge.api import ops_source_push as knowledge_source_push
 from server.knowledge.api import ops_source_worker as knowledge_source_worker
 from server.knowledge.api import ops_sources as knowledge_sources
 from server.knowledge.api import ops_suites as knowledge_suites
+from server.knowledge.api import ops_vector_search as knowledge_vector_search
 from server.knowledge.api import ops_worker_setup as knowledge_worker_setup
 from server.memory.api import ops_blacklist as blacklist
 from server.memory.api import ops_brief as memory_brief
@@ -117,7 +120,9 @@ _OPERATION_MODULES = (
     agents,
     admin_users,
     instance,
+    org_admin,
     model_calls,
+    org_retention,
     facts,
     profile,
     working_memory,
@@ -138,6 +143,7 @@ _OPERATION_MODULES = (
     skills,
     stewardship,
     knowledge_suites,
+    knowledge_vector_search,
 )
 
 

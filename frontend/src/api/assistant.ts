@@ -1,6 +1,9 @@
 // The Assistant page's reads: namespace.inventory, memory.inspect, knowledge.inspect,
-// namespace.tune and namespace.worklist. All five are VIEWER, read-only and call no model;
-// the types mirror their server models.
+// namespace.tune, namespace.worklist and namespace.findings_history. All six are VIEWER
+// and read-only, and the page never asks namespace.tune for the one draft that calls a
+// model; the types mirror their server models. Its writes are namespace.tune_apply
+// (WRITER), sent from the tune card's dialog, and namespace.register_ontology (ADMIN),
+// an ontology draft's Accept or Reject.
 import { post } from "../api";
 import type { RequestOpts } from "../api";
 
@@ -143,6 +146,7 @@ export type TuneTarget =
   | "extraction_instructions.request"
   | "namespace.category"
   | "namespace.guide"
+  | "namespace.ontology"
   | "settings.knowledge_chunking"
   | "settings.document_extractors_json";
 
@@ -192,6 +196,9 @@ export interface TuneProposal {
   apply: TuneApply;
   /** Further writes the change needs, in order after `apply`. */
   apply_also?: TuneApply[];
+  /** For an ontology draft, the write that declines it: the name registered as tombstoned,
+   *  which no later draft proposes again; absent or null for other drafts. */
+  reject?: TuneApply | null;
   /** The deterministic before/after a chunking draft rests on; null for other drafts. */
   preview?: { before: ChunkStats; after: ChunkStats } | null;
   limits: string;
@@ -260,21 +267,80 @@ export interface NamespaceTune {
   model_used: boolean;
 }
 
+/** The inputs the tune card reads its drafts with. `applyTune` sends the same object, so the
+ *  server computes again the drafts the person saw; the card has no control that changes
+ *  them. */
+export const TUNE_INPUTS = { min_rows: 5, max_category_proposals: 5 } as const;
+
 export async function tuneNamespace(scope: Scope, opts: RequestOpts = {}): Promise<NamespaceTune> {
-  return post<NamespaceTune>("/v1/namespace.tune", { org: scope.org, namespace: scope.namespace }, opts.signal);
+  return post<NamespaceTune>(
+    "/v1/namespace.tune",
+    { org: scope.org, namespace: scope.namespace, ...TUNE_INPUTS },
+    opts.signal,
+  );
+}
+
+/** An ontology draft's own write, its `apply` (accepted) or its `reject` (tombstoned), sent
+ *  as namespace.tune drafted it to POST /v1/namespace.register_ontology, an admin's op. */
+export async function decideOntologyDraft(write: TuneApply): Promise<{ registered: boolean }> {
+  return post("/v1/namespace.register_ontology", write.args);
+}
+
+// ===== namespace.tune_apply (server/identity/api/models_namespace_tune.py) =====
+
+export type TuneApplyStatus = "applied" | "noop" | "refused" | "not_proposed" | "not_applicable" | "failed";
+
+/** What happened to one selected draft (server: TuneApplyResult). */
+export interface TuneApplyResult {
+  id: string;
+  target: TuneTarget;
+  status: TuneApplyStatus;
+  code: string;
+  /** What happened in words, or "". It holds no guide text and no category description. */
+  detail: string;
+  revision: number | null;
+  /** For an applied guide draft, the guarded write that puts the guide back: its
+   *  `expected_revision` is the revision the draft wrote. */
+  undo: { op: string; restore_revision: number; expected_revision: number } | null;
+}
+
+/** Apply the drafts a person selected, each named by its id: the body carries no value and
+ *  no argument, and the server writes only a draft it still proposes. One result per
+ *  proposal, in the order sent. A call sent again with the same `idempotencyKey` answers
+ *  what the first one did. */
+export async function applyTune(
+  scope: Scope,
+  proposals: ReadonlyArray<Pick<TuneProposal, "target" | "id" | "current_revision">>,
+  idempotencyKey: string,
+): Promise<{ results: TuneApplyResult[] }> {
+  return post(
+    "/v1/namespace.tune_apply",
+    {
+      org: scope.org,
+      namespace: scope.namespace,
+      proposals: proposals.map((p) => ({ target: p.target, id: p.id, current_revision: p.current_revision })),
+      ...TUNE_INPUTS,
+    },
+    undefined,
+    { idempotencyKey },
+  );
 }
 
 // ===== namespace.worklist (server/identity/api/models_worklist.py) =====
 
 export interface WorklistKind {
-  /** `conflict`, `proposal`, `stale_verification`, or a kind added later. */
+  /** `conflict`, `stale_verification`, `review`, `proposal`, or a kind added later. */
   kind: string;
-  /** Every waiting row of the kind, listed or not. */
+  /** Everything of the kind that waits, listed or not. */
   total: number;
   truncated: boolean;
   reason: string;
   settle_op: string;
   settle_role: string;
+  /** The lowest role that may list the kind. */
+  listing_role?: string;
+  /** True when the kind's read stopped at a scan cap: `total` is a floor. */
+  capped?: boolean;
 }
 
 /** One waiting row under one kind; a key with several live copies lists each copy. */
@@ -300,6 +366,60 @@ export interface WorklistItem {
   /** `human:<subject>` or `process:<subject>`; empty when nobody verified the row. */
   verified_by: string;
   verified_at: string | null;
+  /** What the kind found on the row: `source_changed` or `source_gone` for changed
+   *  evidence, empty for every other kind, absent from a server a release behind. */
+  state?: string;
+  /** The steward named for the row's key, the account that should act and what keeps the
+   *  steward from acting: empty for none, null when the stewards could not be read, absent
+   *  from a server a release behind. */
+  steward?: string | null;
+  responsible?: string | null;
+  steward_problem?: string | null;
+  /** The distinct runs the key was served to over the window; null unless the answer's
+   *  `runs_evidence` is `recorded`, as the four below are. */
+  runs?: number | null;
+  /** The newest of those runs whose run rows were looked for. */
+  runs_examined?: number | null;
+  /** The examined runs stored in this namespace, which the three grades sum to. */
+  runs_readable?: number | null;
+  grades?: { pass: number; fail: number; ungraded: number } | null;
+  /** True when fewer runs were examined than the key was served to. */
+  runs_sampled?: boolean | null;
+}
+
+/** One waiting thing that is not a memory row. It carries no count and no value or text of
+ *  the thing it names. */
+export interface WorklistEntry {
+  kind: string;
+  /** What waits: `memory`, `document`, `definition`, `skill`, `report`, `correction`, or a
+   *  target added later. */
+  target_kind: string;
+  target_key: string;
+  /** `-` when the target has no agent. */
+  agent: string;
+  /** The id the settling operation takes; empty when the target's key is the address. */
+  ref: string;
+  revision: number | null;
+  /** The kind's own state word. */
+  state: string;
+  /** The short name a list shows. */
+  label: string;
+  waiting_since: string;
+  /** As on an item, for a target that is a memory or a document; empty for any other. */
+  steward?: string | null;
+  responsible?: string | null;
+  steward_problem?: string | null;
+}
+
+/** A kind that was not read for the caller. It has no total: nothing here says whether
+ *  anything of the kind waits. */
+export interface WorklistNotListed {
+  kind: string;
+  /** `role`: the kind's listing role is above the caller's. `unavailable`: its read failed. */
+  cause: string;
+  listing_role: string;
+  /** The error code of the failed read; empty when the cause is the role. */
+  code: string;
 }
 
 export interface NamespaceWorklist {
@@ -307,18 +427,98 @@ export interface NamespaceWorklist {
   namespace: string;
   computed_at: string;
   window_days: number;
-  /** One per kind, in a fixed order, with a total of 0 when nothing waits. */
+  /** One per kind read for the caller, in a fixed order, with a total of 0 when nothing
+   *  waits. */
   kinds: WorklistKind[];
   items: WorklistItem[];
+  /** The listed things that are not memory rows, kinds in the order of `kinds`. A server a
+   *  release behind sends none of the next three. */
+  entries?: WorklistEntry[];
+  /** The kinds that were not read for the caller, in the fixed order. */
+  not_listed?: WorklistNotListed[];
+  unknown_kinds?: string[];
   /** False when the namespace recorded no served read in the window: every count is 0 and
    *  the order is by last write. */
   served_recorded: boolean;
   served_covers: string;
+  /** Every served read the namespace recorded in the window, of any key. A server a
+   *  release behind sends none of the fields below. */
+  served_total?: number | null;
+  /** Whether the items' run numbers could be read: `recorded`, `not_recorded` or
+   *  `unavailable`. */
+  runs_evidence?: string | null;
+  /** What a grade on an item says and which runs were graded. */
+  graded_covers?: string;
+  /** The namespace's fallback steward and what keeps it from acting: empty for none, null
+   *  when the stewards could not be read. */
+  fallback_steward?: string | null;
+  fallback_problem?: string | null;
 }
 
 /** The op's defaults: served reads over 30 days, 10 rows of each kind. */
 export async function namespaceWorklist(scope: Scope, opts: RequestOpts = {}): Promise<NamespaceWorklist> {
   return post<NamespaceWorklist>("/v1/namespace.worklist", { org: scope.org, namespace: scope.namespace }, opts.signal);
+}
+
+// ===== namespace.findings_history (server/identity/api/models_findings_history.py) =====
+
+/** One code the answered days counted. */
+export interface StoredFindingCode {
+  /** `<source>.<code>`: the key every list and map of the answer names it by. */
+  key: string;
+  /** `audit`, `validate` or `worklist`. */
+  source: string;
+  code: string;
+  /** Empty for a worklist kind. */
+  severity: string;
+  /** The server's sentence for the code; empty for a code it does not know. */
+  meaning: string;
+  rule_version: number;
+}
+
+/** One stored day: the counts of the newest pass that started on it. */
+export interface StoredFindingDay {
+  /** The UTC date, `YYYY-MM-DD`. */
+  day: string;
+  computed_at: string;
+  /** False when the pass skipped a rule or a report. */
+  complete: boolean;
+  /** Each key counted above zero. A key of `codes` that is neither here nor in `not_run`
+   *  counted zero on this day. */
+  counts: Record<string, number>;
+  /** The keys whose rule did not run on this day: not counted. */
+  not_run: string[];
+  rules_skipped: string[];
+  /** The keys counted higher than on the previous stored day, under the same rule version. */
+  rose: string[];
+  /** The keys counted on this day and the previous stored day under different rule versions. */
+  rule_changed: string[];
+}
+
+export interface NamespaceFindingsHistory {
+  org: string;
+  namespace: string;
+  window_days: number;
+  /** Whether a count is stored from now on; it says nothing about the days already stored. */
+  scheduled: boolean;
+  cadence_seconds: number;
+  codes: StoredFindingCode[];
+  /** The stored days of the window, newest first; a day with no stored count is absent. */
+  days: StoredFindingDay[];
+  /** The stored keys of worklist kinds whose count the caller is not shown: named, with no count. */
+  not_shown: string[];
+}
+
+/** The op's default window: the 30 days that end today. */
+export async function namespaceFindingsHistory(
+  scope: Scope,
+  opts: RequestOpts = {},
+): Promise<NamespaceFindingsHistory> {
+  return post<NamespaceFindingsHistory>(
+    "/v1/namespace.findings_history",
+    { org: scope.org, namespace: scope.namespace },
+    opts.signal,
+  );
 }
 
 // ===== knowledge.inspect (server/knowledge/api/models_inspect.py) =====

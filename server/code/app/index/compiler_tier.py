@@ -30,8 +30,9 @@ from server.code.app.index.repo_modes import PRIVATE_DIR_MODE, set_repo_dir_mode
 from server.code.app.index.sandbox import JobOptions, run_job, sandbox_available
 from server.code.app.index.untrusted_files import FileRefused
 from server.code.domain.index import tier_health as tier_health_rules
-from server.code.domain.index.repos import checkout_for
+from server.code.domain.index.repos import checkout_for, externally_indexed
 from server.code.domain.index.tier_health import REFUSAL_HELD
+from server.core import org_registry
 from server.core.errors import caller_text
 from server.settings import settings
 from server.workers import pass_context
@@ -43,6 +44,11 @@ if TYPE_CHECKING:
     from server.code.store.index import CodeRepo
 
 logger = logging.getLogger("loom.code_index.compiler_tier")
+
+# The line the converter (scripts/scip_harness/scip_to_delta.py) writes for each
+# document it skipped; a harness run logs the first few of them and the count.
+SKIPPED_WARNING = "scip_to_delta: warning: skipped document"
+_SKIPPED_LOGGED = 5
 
 # The exit code every tier harness gives when the window's base commit is
 # not in the checkout (history rewritten, a squashed or force-pushed branch):
@@ -97,9 +103,11 @@ async def run_tier[R: TierResult](
     that tree. A failed gc (a checkout this user cannot search) is logged, not recorded:
     a later pass with nothing due could not clear it. Each entry's outcome is its
     `health_tier` record (default: `producer`; `tier_health.record`): a failure, or a
-    success unless `run_repo` returned False (it attempted nothing: the entry was not
-    due) or added a skip. An entry the tier does not own drops its record
-    (`tier_health.forget`)."""
+    success unless `run_repo` added a skip; when it returned False (it attempted nothing:
+    the entry was not due) the entry gets an ok record only if it holds none
+    (`tier_health.owned`), so the tier's records count the entries it owns. An entry
+    the tier does not own, or one another Loom instance indexes (no tier of this
+    deployment runs it), drops its record (`tier_health.forget`)."""
     from server.code.domain.index.repos import configured_repos
     from server.code.store.index import CodeRepo
 
@@ -118,8 +126,7 @@ async def run_tier[R: TierResult](
         except TierDegraded as e:
             await tier_health.record(repo, cfg.org, cfg.namespace, tier, e)
         else:
-            if ran and len(result.skipped) == skips:
-                await tier_health.record(repo, cfg.org, cfg.namespace, tier)
+            await _record_success(repo, cfg, tier, ran=ran, skipped=len(result.skipped) > skips)
         if gc_checkout:
             await _gc_checkout(cfg, producer)
 
@@ -127,8 +134,11 @@ async def run_tier[R: TierResult](
     # stalled tier is diagnosable.
     with record_pass(worker) as rec:
         repo = CodeRepo()
-        for cfg in configured_repos():
-            if not await worker_owns(repo, cfg, producer):
+        # A repo whose org is not active on this cell waits.
+        for cfg in org_registry.taken(
+            configured_repos(), await org_registry.work_refused(), lambda c: c.org
+        ):
+            if externally_indexed(cfg) or not await worker_owns(repo, cfg, producer):
                 await tier_health.forget(repo, cfg.org, cfg.namespace, not_run)
                 continue
             erased = await erasing.being_erased(cfg.org, cfg.namespace)
@@ -161,6 +171,20 @@ async def run_tier[R: TierResult](
         log_pass_errors(logger, worker, result.errors)
         rec.outcome = tier_outcome(result, **(extras(result) if extras else {}))
     return result
+
+
+async def _record_success(
+    repo: CodeRepo, cfg: RepoConfig, tier: str, *, ran: bool, skipped: bool
+) -> None:
+    """The entry's record after a run that raised nothing: a skipped entry keeps it as it
+    was, a run records its success, and one that found the entry not due gives it an ok
+    record when it holds none (`tier_health.owned`)."""
+    if skipped:
+        return
+    if ran:
+        await tier_health.record(repo, cfg.org, cfg.namespace, tier)
+    else:
+        await tier_health.owned(repo, cfg.org, cfg.namespace, tier)
 
 
 async def _gc_checkout(cfg: RepoConfig, producer: str) -> None:
@@ -604,12 +628,13 @@ def gone_documents(live: set[str], delta: DeltaFile, producer: str) -> list[str]
     """The live compiler-tier paths of `producer`'s languages the full-run delta does
     not mention, joined with the paths it already marks deleted — sorted, so the apply
     is deterministic. Another tier's documents in the same namespace are never gone:
-    a full TypeScript run must not retire the Python tier's rows."""
+    a full TypeScript run must not retire the Python tier's rows. Neither is a document
+    the converter skipped (`skipped_files`): the file is there, and its rows stay."""
     from server.code.domain.index.compiler_tiers import owns_path
 
     present = set(delta.paths)
     mine = {p for p in live if owns_path(producer, p)}
-    return sorted((mine - present) | set(delta.deleted_files))
+    return sorted(((mine - present) | set(delta.deleted_files)) - set(delta.skipped_files))
 
 
 def resolve_binary(configured: str) -> Path:
@@ -868,13 +893,16 @@ async def run_harness(
     repository's own build files, so only the checkout, `out_dir` and `writable`
     are writable; the checkout's .git stays read-only (a hook or config planted
     there would run outside the sandbox later), as do the harness scripts.
-    RuntimeError naming the timeout past `timeout_s`."""
+    RuntimeError naming the timeout past `timeout_s`. The converter skips a document
+    that fails, or stops on it with `code_scip_stop_on_failed_document`; the first
+    skipped documents' warning lines are logged here, and how many there were."""
     from server.core.paths import SCIP_HARNESS_DIR
 
+    stop = "1" if settings.code_scip_stop_on_failed_document else "0"
     try:
         done = await run_job(
             ["bash", str(harness), str(checkout), *args],
-            env=env,
+            env={**env, "SCIP_STOP_ON_FAILED_DOCUMENT": stop},
             timeout_s=timeout_s,
             writable=[checkout, out_dir, *writable],
             readonly=[checkout / ".git", SCIP_HARNESS_DIR, *readonly],
@@ -884,4 +912,10 @@ async def run_harness(
         )
     except TimeoutError:
         raise tier_health.ToolOutputError(f"harness timed out after {timeout_s}s") from None
-    return done.returncode, done.stdout.decode("utf-8", "replace"), done.printed()
+    out = done.stdout.decode("utf-8", "replace")
+    skipped = list(dict.fromkeys(ln for ln in out.splitlines() if ln.startswith(SKIPPED_WARNING)))
+    for line in skipped[:_SKIPPED_LOGGED]:
+        logger.warning("%s: %s", harness.name, line)
+    if len(skipped) > _SKIPPED_LOGGED:
+        logger.warning("%s: %d documents skipped in all", harness.name, len(skipped))
+    return done.returncode, out, done.printed()

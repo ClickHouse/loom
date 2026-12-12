@@ -8,7 +8,7 @@ import json
 import re
 import time
 from dataclasses import asdict, dataclass
-from typing import Protocol
+from typing import Literal, Protocol
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -24,8 +24,23 @@ from .mcp_client import (
     MCPSourceError,
     _endpoint_url,
 )
-from .protocol import ConnectionBinding, ReadBinding
-from .read_service import BoundReader, CurrentAccess, Document, FailureCode, ReadFailure
+from .protocol import (
+    AccountBinding,
+    CapabilityReport,
+    ConnectionBinding,
+    ReadBinding,
+    WatchGrant,
+)
+from .read_service import (
+    BoundReader,
+    CurrentAccess,
+    Document,
+    FailureCode,
+    Listing,
+    ReadFailure,
+    Watched,
+)
+from .watch import Notice, WatchRegistry
 
 # The MCP client codes a caller can act on; every other code reads as unsupported.
 _FAILURES: dict[ErrorCode, FailureCode] = {
@@ -135,10 +150,12 @@ class ApprovedProfile:
     @property
     def digest(self) -> str:
         fields = asdict(self)
+        # An absent block is not hashed: a profile without one has the digest its
+        # records and approvals are bound to, whatever build computes it.
         if self.authorization is None:
-            # An absent block is not hashed: a profile without one has the digest its
-            # records and approvals are bound to, whatever build computes it.
             del fields["authorization"]
+        if self.config.search is None:
+            del fields["config"]["search"]
         payload = json.dumps(
             fields, allow_nan=False, ensure_ascii=False, sort_keys=True, separators=(",", ":")
         ).encode()
@@ -163,17 +180,28 @@ class CredentialStore(Protocol):
     async def get_token(self, connection_id: UUID) -> tuple[TokenRecord | None, int] | None: ...
 
 
-def _authorized_audience(record: CredentialRecord, profile: ApprovedProfile) -> str:
-    """The audience of an account a person authorized, which reads only through a
-    profile that carries an authorization block and has the record's own audience."""
-    audience = record.audience
-    if (
-        profile.authorization is None
-        or audience is None
-        or audience != profile.config.bearer_audience
-    ):
+class TokenRefresh(Protocol):
+    """Answers the token record a load goes on with, given the one it read and its
+    version: the same record, or a newer one stored in its place."""
+
+    async def __call__(
+        self,
+        connection_id: UUID,
+        block: Authorization,
+        audience: str,
+        token: TokenRecord,
+        version: int,
+    ) -> TokenRecord: ...
+
+
+def _authorized(record: CredentialRecord, profile: ApprovedProfile) -> tuple[Authorization, str]:
+    """The block and the audience of an account a person authorized, which reads only
+    through a profile that carries an authorization block and has the record's own
+    audience."""
+    block, audience = profile.authorization, record.audience
+    if block is None or audience is None or audience != profile.config.bearer_audience:
         raise ReadFailure("denied")
-    return audience
+    return block, audience
 
 
 def _bearer(
@@ -186,7 +214,7 @@ def _bearer(
             raise ReadFailure("denied")
         return None
     if record.auth == "oauth":
-        authorized = _authorized_audience(record, profile)
+        _, authorized = _authorized(record, profile)
         # The person authorizes again once the token record is gone or past its expiry.
         if token is None or token.expires_at <= time.time():
             raise ReadFailure("reconnect")
@@ -204,18 +232,20 @@ class _MCPReader:
     profile: ApprovedProfile
     # The token record of an `oauth` record, loaded when the read was resolved.
     token: TokenRecord | None = None
+    # The worker's watching sessions; without one the account is not watched.
+    watches: WatchRegistry | None = None
 
     @property
     def binding(self) -> ConnectionBinding:
         return self.record.binding
 
-    async def read_exact(
-        self, resource_id: str, *, authorize: CurrentAccess, deadline: float
-    ) -> Document:
-        bearer = _bearer(self.record, self.profile, self.token)
-        if bearer is not None and bearer.token in resource_id:
-            raise ReadFailure("denied")
-
+    def _client(
+        self,
+        bearer: MCPBearer | None,
+        authorize: CurrentAccess,
+        deadline: float,
+        on_notice: Notice | None = None,
+    ) -> MCPSourceClient:
         async def require_current() -> None:
             try:
                 await authorize()
@@ -223,10 +253,95 @@ class _MCPReader:
                 # Keep the check's own code: a backend outage is not a revocation.
                 raise MCPSourceError(_CHECK_CODES.get(failure.code, "denied")) from None
 
-        try:
-            async with MCPSourceClient(
+        if on_notice is None:
+            return MCPSourceClient(
                 self.profile.config, bearer, validate_access=require_current, deadline=deadline
-            ) as client:
+            )
+        return MCPSourceClient(
+            self.profile.config,
+            bearer,
+            validate_access=require_current,
+            deadline=deadline,
+            watching=True,
+            on_notice=on_notice,
+        )
+
+    async def watch(
+        self, grant: WatchGrant, ids: tuple[str, ...], *, authorize: CurrentAccess, deadline: float
+    ) -> Watched:
+        """Watch `ids` on the connection's session, opened with the credential a read
+        resolves and checked by `authorize` before every upstream request."""
+        bearer = _bearer(self.record, self.profile, self.token)
+        if bearer is not None and any(bearer.token in identity for identity in ids):
+            raise ReadFailure("denied")
+        # A subscription names a resource address, and a mapped read's ids are not
+        # addresses.
+        if self.watches is None or self.profile.config.read is not None:
+            return Watched(watching=False)
+
+        def open_client(on_notice: Notice) -> MCPSourceClient:
+            return self._client(bearer, authorize, deadline, on_notice)
+
+        try:
+            return await self.watches.watch(grant, ids, open_client, deadline=deadline)
+        except MCPSourceError as error:
+            raise ReadFailure(_FAILURES.get(error.code, "unsupported")) from None
+
+    async def list_page(
+        self,
+        operation: Literal["list", "search"],
+        query: str,
+        cursor: str | None,
+        *,
+        authorize: CurrentAccess,
+        deadline: float,
+    ) -> Listing:
+        config = self.profile.config
+        bearer = _bearer(self.record, self.profile, self.token)
+        if bearer is not None and any(bearer.token in sent for sent in (query, cursor or "")):
+            raise ReadFailure("denied")
+        # A search needs the mapping. A listed id is the id a read takes, and a mapped
+        # read takes no resource URI.
+        if operation == "search":
+            supported = config.search is not None
+        else:
+            supported = config.read is None
+        if not supported:
+            raise ReadFailure("unsupported")
+        try:
+            async with self._client(bearer, authorize, deadline) as client:
+                if operation == "search":
+                    page = await client.search(query, cursor)
+                else:
+                    page = await client.list_resources(cursor)
+        except MCPSourceError as error:
+            # `forbidden` is the upstream's verdict on one resource, and a listing names
+            # none: its 403 is a plain refusal.
+            code = "denied" if error.code == "forbidden" else error.code
+            raise ReadFailure(_FAILURES.get(code, "unsupported")) from None
+        returned = (*(value for item in page.items for value in item), page.next_cursor or "")
+        if bearer is not None and any(bearer.token in value for value in returned):
+            raise ReadFailure("unsupported")
+        return Listing(page.items, page.next_cursor, page.complete)
+
+    async def capabilities(self, *, authorize: CurrentAccess, deadline: float) -> CapabilityReport:
+        """What the account's server offers, with the credential a read resolves and
+        under the profile's limits."""
+        bearer = _bearer(self.record, self.profile, self.token)
+        try:
+            async with self._client(bearer, authorize, deadline) as client:
+                return await client.capabilities()
+        except MCPSourceError as error:
+            raise ReadFailure(_FAILURES.get(error.code, "unsupported")) from None
+
+    async def read_exact(
+        self, resource_id: str, *, authorize: CurrentAccess, deadline: float
+    ) -> Document:
+        bearer = _bearer(self.record, self.profile, self.token)
+        if bearer is not None and bearer.token in resource_id:
+            raise ReadFailure("denied")
+        try:
+            async with self._client(bearer, authorize, deadline) as client:
                 item = await client.read(resource_id)
         except MCPSourceError as error:
             if error.code == "forbidden":
@@ -247,10 +362,23 @@ class _MCPReader:
 
 
 class DirectBackend:
-    def __init__(self, store: CredentialStore, profiles: tuple[ApprovedProfile, ...]) -> None:
+    def __init__(
+        self,
+        store: CredentialStore,
+        profiles: tuple[ApprovedProfile, ...],
+        watches: WatchRegistry | None = None,
+    ) -> None:
         # Startup refuses an empty, oversized or duplicated profile list.
         self._store = store
+        self._watches = watches
         self._profiles = {profile.digest: profile for profile in copy.deepcopy(profiles)}
+        self._refresh: TokenRefresh | None = None
+
+    def refresh_with(self, refresh: TokenRefresh) -> None:
+        """Pass every token record a read, an access check or an enrollment loads
+        through `refresh`. It is set after construction: the service that refreshes is
+        built on the enrollment service, which is built on this backend."""
+        self._refresh = refresh
 
     async def _resolve(
         self, org: str, profile_digest: str, connection_id: UUID
@@ -259,28 +387,37 @@ class DirectBackend:
         if profile is None or org not in profile.organizations:
             raise ReadFailure("denied")
         record = await self._store.get(connection_id)
+        # A record answers only under the organization and profile it is bound to: for
+        # any other, no token is loaded and none is refreshed with another profile's
+        # block.
+        if record.binding.org != org or record.binding.profile_digest != profile_digest:
+            raise ReadFailure("denied")
         return record, profile
 
     async def _token(
         self, record: CredentialRecord, profile: ApprovedProfile
     ) -> TokenRecord | None:
         """The token record beside an `oauth` record, read only for a profile that suits
-        the record; None for any other record and for a token record that is gone."""
+        the record and refreshed when it is about to expire; None for any other record
+        and for a token record that is gone."""
         if record.auth != "oauth":
             return None
-        _authorized_audience(record, profile)
-        found = await self._store.get_token(record.binding.connection_id)
-        return None if found is None else found[0]
+        block, audience = _authorized(record, profile)
+        connection_id = record.binding.connection_id
+        token, version = await self._store.get_token(connection_id) or (None, 0)
+        if token is None or self._refresh is None:
+            return token
+        return await self._refresh(connection_id, block, audience, token, version)
 
-    async def resolve(self, binding: ReadBinding) -> BoundReader:
+    async def resolve(self, binding: ReadBinding | AccountBinding) -> BoundReader:
         record, profile = await self._resolve(
             binding.org, binding.profile_digest, binding.connection_id
         )
-        return _MCPReader(record, profile, await self._token(record, profile))
+        return _MCPReader(record, profile, await self._token(record, profile), self._watches)
 
-    async def current(self, binding: ReadBinding) -> ConnectionBinding:
+    async def current(self, binding: ReadBinding | AccountBinding) -> ConnectionBinding:
         """The binding record alone: the recheck before each upstream request reads no
-        token record."""
+        token record and refreshes none."""
         record, _ = await self._resolve(binding.org, binding.profile_digest, binding.connection_id)
         return record.binding
 

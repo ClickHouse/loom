@@ -70,29 +70,57 @@ async def private_candidate_namespaces(where: str, params: dict[str, Any]) -> li
     return [str(r["namespace"]) for r in rows]
 
 
+# What an open drafted answer is, for the count and for both lists: a pending candidate
+# of the kind that still holds its text. A rejected or promoted draft is not open, and
+# neither is one an erasure blanked.
+_OPEN_DRAFT_SQL = (
+    "org = {org:String} AND namespace = {ns:String} "
+    "AND source_kind = {kind:String} AND status = 'pending' AND proposed_value != ''"
+)
+
+
 async def open_curator_drafts(
     org: str, namespace: str, *, limit: int, ch: _CHClient | None = None
 ) -> int:
-    """The curator's drafted answers of the namespace that wait for review, counted up
-    to `limit`: a pending candidate of the kind that still holds its text. A rejected or
-    promoted draft is not open, and neither is one an erasure blanked."""
+    """The curator's drafted answers of the namespace that wait for review
+    (`_OPEN_DRAFT_SQL`), counted up to `limit`."""
     from server.core.ch import sequential_reads
 
     # As of every write that landed: a draft this pass just wrote is counted.
     with sequential_reads():
         row = await (ch or _default_client()).query_one(
-            """
+            f"""
             SELECT count() AS n FROM (
                 SELECT 1 FROM loom.learnings_queue FINAL
-                WHERE org = {org:String} AND namespace = {ns:String}
-                  AND source_kind = {kind:String} AND status = 'pending'
-                  AND proposed_value != ''
-                LIMIT {lim:UInt32}
+                WHERE {_OPEN_DRAFT_SQL}
+                LIMIT {{lim:UInt32}}
             )
             """,
             params={"org": org, "ns": namespace, "kind": CURATOR_DRAFT_KIND, "lim": int(limit)},
         )
     return int(row["n"]) if row else 0
+
+
+async def open_curator_draft_rows(
+    org: str, namespace: str, *, limit: int, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The rows `open_curator_drafts` counts, the oldest proposed first, at most `limit`:
+    each with its candidate id, key, agent and the time it was proposed. No text of a
+    draft leaves the statement."""
+    from server.core.ch import sequential_reads
+
+    # As of every write that landed: a draft just written or just decided is seen.
+    with sequential_reads():
+        return await (ch or _default_client()).query_all(
+            f"""
+            SELECT toString(candidate_id) AS candidate_id, memory_key, agent, proposed_at
+            FROM loom.learnings_queue FINAL
+            WHERE {_OPEN_DRAFT_SQL}
+            ORDER BY proposed_at ASC, candidate_id ASC
+            LIMIT {{lim:UInt32}}
+            """,
+            params={"org": org, "ns": namespace, "kind": CURATOR_DRAFT_KIND, "lim": int(limit)},
+        )
 
 
 async def pending_curator_drafts(
@@ -122,9 +150,7 @@ async def pending_curator_drafts(
         f"""
         SELECT candidate_id, memory_key, proposed_value, source_resource_id, evidence
         FROM loom.learnings_queue FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND source_kind = {{kind:String}} AND status = 'pending'
-          AND proposed_value != ''{narrowed}
+        WHERE {_OPEN_DRAFT_SQL}{narrowed}
         ORDER BY proposed_at DESC, candidate_id
         LIMIT {{lim:UInt32}}
         """,
@@ -193,6 +219,32 @@ async def find_candidate(
         """,
             params={"org": org, "ns": namespace, "cid": candidate_id},
         )
+
+
+async def candidate_kinds(
+    org: str,
+    namespace: str,
+    candidate_ids: list[str],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[str, str]:
+    """candidate id → `source_kind` of the candidates among `candidate_ids` the
+    namespace holds. The caller binds UUIDs, in a list that fits one parameter."""
+    if not candidate_ids:
+        return {}
+    ch = ch or _default_client()
+    # `AS cid`, not `AS candidate_id`: a same-named alias shadows the column in WHERE.
+    rows = await ch.query_all(
+        """
+        SELECT toString(candidate_id) AS cid, source_kind
+        FROM loom.learnings_queue FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND candidate_id IN {ids:Array(UUID)}
+        LIMIT {n:UInt32}
+        """,
+        params={"org": org, "ns": namespace, "ids": candidate_ids, "n": len(candidate_ids)},
+    )
+    return {str(r["cid"]): str(r.get("source_kind") or "") for r in rows}
 
 
 async def rule_promoted(

@@ -14,15 +14,27 @@ by a field of the same answer (`tests/fixtures/proposal_triage_rules.py`), and t
 listing of a token narrowed to one user serves no graded count, contradiction or suite
 state from outside its scope.
 
+The set's `recommendations` are four cases of a recommendation that follows its inputs,
+each in a fresh org with a namespace in `assist` mode that has a guide: a stored opinion
+is withheld, with the reason, once the proposal's text or the guide changes; unchanged
+inputs cost no second model call; and a reader who cannot read a proposal's stated
+source is served only that it is unavailable. A scripted model stands in for the
+deployment's and the curator's tick runs in-process, as
+`tests/integration/test_curator_pass.py` runs it, so no case calls a provider.
+
 Skips without LOOM_BASE_URL (tests/integration/conftest.py). The server may run under
-either storage authority; a case whose seed the server cannot hold is left out and named.
+either storage authority; a case whose seed the server cannot hold is left out and named,
+and the three recommendation cases that run a tick are skipped under the Postgres one.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import time
+import uuid
 from collections import Counter
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -32,11 +44,16 @@ import httpx
 import pytest
 
 from server.auth.jwt import mint_token
+from server.memory.app import curator_opinions
+from server.memory.domain.curator_prompts import WITHHELD_TITLES
+from server.memory.workers import curator as curator_worker
 from server.settings import settings
 from tests.fixtures.proposal_triage_rules import RULES, unbacked
 from tests.fixtures.proposal_triage_table import BATCH, ONE_KEY, table
-from tests.integration._eventually import wait_until
+from tests.integration._curator import _asks, _Model, _opinion_counts, _Org, _propose
+from tests.integration._eventually import eventually, wait_until
 from tests.integration._resources import ch_client_from_env, unique_org
+from tests.integration.test_graded_runs_proposals import _a_later_second
 
 SET: dict[str, Any] = json.loads(
     Path(__file__).parents[1].joinpath("fixtures", "proposal_triage_set.json").read_text("utf-8")
@@ -155,7 +172,8 @@ class _Queue:
 
     def __init__(self, http: httpx.Client, store: Any = None) -> None:
         self.http = http
-        # A client on the server's ClickHouse, for the cases that record a conflict.
+        # A client on the server's ClickHouse, for the cases that record a conflict or
+        # grade runs.
         self.store = store
         self.org = unique_org("triage-set")
         self.scope = {"org": self.org, "namespace": "facts"}
@@ -192,8 +210,23 @@ class _Queue:
         answer: dict[str, Any] = r.json()
         return answer
 
+    def _stored(self, key: str, agent: str) -> None:
+        """Wait until ClickHouse holds the proposal of `key`. Under the Postgres authority
+        a write is published after it answers, and what reads the row next reads
+        ClickHouse: a run's close keeps only the keys of `memories_used` it finds there,
+        and the conflict mark is recorded on the stored row."""
+        memory_id, _ = self.rows[(key, agent)]
+        row = {"org": self.org, "ns": self.scope["namespace"], "mid": memory_id}
+        wait_until(
+            lambda: self.store.query(_STORED, parameters=row).first_row[0] == 1,
+            max_wait=15,
+            description=f"the store to hold the proposal of {key}",
+        )
+
     def _grade(self, key: str, step: dict[str, Any], who: str, agent: str) -> None:
-        """Runs under no user that relied on `key`, graded together."""
+        """Runs under no user that relied on `key`, graded together, once the proposal
+        they rely on is stored: a run closed before would not count it."""
+        self._stored(key, agent)
         session = f"graded-{key}"
         for n in range(step["runs"]):
             asked = {"agent": agent, "goal": f"rely on {key}, run {n + 1}", "session_id": session}
@@ -211,13 +244,9 @@ class _Queue:
         body = {**self.scope, "agent": agent, "memory_key": step["conflict"]}
         fact = self.call("memory.set", {**body, "value": step["value"]}, who)
         assert fact["status"] == "active", (step, fact)
+        self._stored(key, agent)
         memory_id, _ = self.rows[(key, agent)]
         row = {"org": self.org, "ns": self.scope["namespace"], "mid": memory_id}
-        wait_until(
-            lambda: self.store.query(_STORED, parameters=row).first_row[0] == 1,
-            max_wait=15,
-            description=f"the store to hold the proposal of {key}",
-        )
         self.store.command(_RECORD_CONFLICT, parameters={**row, "peer": fact["memory_id"]})
         self.facts[key] = {
             "memory_id": fact["memory_id"],
@@ -411,7 +440,9 @@ def _run(queue: _Queue, *, one_key: bool) -> _Route:
 @pytest.fixture(scope="module")
 def routes(control_plane_url: str) -> dict[str, _Route]:
     """The set decided twice, each time in a fresh org: as batches, and one key per call."""
-    records = any("conflict" in step for case in _cases() for step in case["seed"])
+    records = any(
+        "conflict" in step or "graded" in step for case in _cases() for step in case["seed"]
+    )
     # Synchronous inserts, as the `ch_client` fixture makes them: the conflict is stored
     # before the listing is read.
     store = ch_client_from_env(settings=_SYNCHRONOUS) if records else None
@@ -600,3 +631,272 @@ def test_the_run_counts_equal_the_table_of_the_labels(routes: dict[str, _Route])
     for route in routes.values():
         undecided = Counter(answer["code"] for answer in route.answers.values() if answer["code"])
         assert dict(sorted(undecided.items())) == want.undecided, route.name
+
+
+# ---- a recommendation follows its inputs ----
+
+_GUIDE = "This namespace holds how the team ships a release."
+_FITS = '{"verdict": "fits", "reason": "in_scope"}'
+_SECTIONS = ["proposals", "opinions"]
+
+
+@dataclass
+class _Followed:
+    """One case of the set's `recommendations`: its labels, a namespace in `assist` mode
+    with a guide, the scripted model the tick asks, and a mark that every text of the
+    case's proposal carries and no other proposal of the store does."""
+
+    org: _Org
+    team: str
+    model: _Model
+    mark: str
+    expect: dict[str, Any]
+
+    def asked(self) -> int:
+        """The prompts about the case's proposal the scripted model was sent. A tick
+        reads every namespace of the store, so the count is taken by the mark."""
+        return sum(self.mark in prompt for prompt in self.model.prompts)
+
+    async def propose(self, key: str, text: str, **more: Any) -> dict[str, Any]:
+        return await _propose(self.org, self.team, key, f"{self.mark} {text}", **more)
+
+    async def status(self) -> dict[str, Any]:
+        answer: dict[str, Any] = await self.org.call(
+            "curator.status", namespace=self.team, sections=_SECTIONS
+        )
+        return answer
+
+    async def listed(self, key: str) -> dict[str, Any]:
+        """The one proposal of `key` in the admin's listing."""
+        answer = await self.org.call("memory.proposals", namespace=self.team, memory_keys=[key])
+        (proposal,) = answer["proposals"]
+        row: dict[str, Any] = proposal
+        return row
+
+    async def opinion(self, key: str, text: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        """File a proposal and run one tick: the write's answer and the opinion
+        `curator.status` then serves for it, which cost one scripted call."""
+        filed = await self.propose(key, text)
+        assert (await curator_worker.run_pass())["failed"] == 0
+        served = await self.status()
+        (opinion,) = served["opinions"]["items"]
+        assert (opinion["memory_id"], opinion["memory_key"]) == (filed["memory_id"], key)
+        assert (served["opinions"]["withheld"], _opinion_counts(served)) == ([], (1, 0))
+        assert self.asked() == 1
+        return filed, opinion
+
+    async def withheld(self, filed: dict[str, Any], key: str) -> None:
+        """`curator.status` lists no verdict for the proposal and one withheld entry,
+        with the reason the case is labelled with and that reason's title."""
+        after = await self.status()
+        assert after["opinions"]["items"] == []
+        reason = self.expect["withheld"]
+        assert after["opinions"]["withheld"] == [
+            {
+                "memory_id": filed["memory_id"],
+                "memory_key": key,
+                "reason": reason,
+                "title": WITHHELD_TITLES[reason],
+            }
+        ]
+        assert _opinion_counts(after) == (0, 1)
+
+
+def _ticks_in_process() -> None:
+    """Leave out a case that runs the curator's tick under the Postgres memory
+    authority. The tick runs in the test process, which the suite does against a server
+    under the ClickHouse authority only: there the rows the tick reads are stored when
+    the write answers, and under Postgres they are published afterwards."""
+    if os.environ.get("LOOM_PG_DSN"):
+        pytest.skip(
+            "The case runs the curator's tick in the test process, which the suite does "
+            "under the ClickHouse memory authority only; run it against a server under "
+            "that authority"
+        )
+
+
+@pytest.fixture
+async def followed(
+    control_plane_url: str, mint_test_token: Callable[..., str], monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[Callable[[str], Awaitable[_Followed]]]:
+    """Starts the recommendation case of a `change`, in a fresh org over HTTP. The
+    in-process ClickHouse client is connected, as the fixture of the pass tests connects
+    it: the tick and the model step read through it."""
+    from server.core.ch import get_client
+
+    ch = get_client()
+    await ch.connect()
+
+    async def start(change: str) -> _Followed:
+        (case,) = [c for c in SET["recommendations"] if c["change"] == change]
+        org, model = _Org(client, mint_test_token), _Model(_FITS)
+        _asks(monkeypatch, model)
+        team = await org.namespace("assist")
+        await org.call("namespace.guide_set", namespace=team, content=_GUIDE, expected_revision=0)
+        return _Followed(org, team, model, f"MARK-{uuid.uuid4().hex[:12]}", case["expect"])
+
+    try:
+        async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as client:
+            yield start
+    finally:
+        await ch.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_an_edit_removes_the_recommendation_with_proposal_changed(
+    followed: Callable[[str], Awaitable[_Followed]],
+) -> None:
+    """Fails when a verdict is served for the edited proposal, when the withheld entry is
+    missing or carries another reason, when the advice still reads `accept`, when the
+    runs of the earlier text are still counted, or when a pass row is written after the
+    edit."""
+    _ticks_in_process()
+    case = await followed("edit")
+    expect, key, scope = case.expect, "release-freeze", {"namespace": case.team}
+    filed, _ = await case.opinion(key, "Releases freeze on Thursday at noon.")
+    # Graded runs that relied on the text the model read.
+    session = f"graded-{key}"
+    for n in range(expect["set_aside"]):
+        asked = {"agent": "bot", "goal": f"rely on {key}, run {n + 1}", "session_id": session}
+        run = await case.org.call("run.begin", **scope, **asked)
+        done = {"run_id": run["run_id"], "status": "completed", "memories_used": [key]}
+        await case.org.call("run.complete", **scope, **done)
+    grade = {"session_id": session, "grade": "pass", "source": "maintainer"}
+    assert (await case.org.call("run.grade", **scope, **grade))["graded"] == expect["set_aside"]
+    before = await case.listed(key)
+    assert (before["graded_passes"], before["graded_set_aside"]) == (expect["set_aside"], 0)
+    assert (before["ready"], before["advice"]) == ("accept", "accept")
+    passes = await case.org.passes(case.team)
+
+    # A version's write time holds whole seconds: the edit is written in a later second
+    # than the runs started.
+    await _a_later_second()
+    edited = await case.propose(key, "Releases freeze on Wednesday at noon.")
+    assert edited["memory_id"] == filed["memory_id"]
+
+    await case.withheld(filed, key)
+    after = await case.listed(key)
+    assert after["content_sha256"] != before["content_sha256"]
+    assert (after["graded_passes"], after["graded_set_aside"]) == (0, expect["set_aside"])
+    assert (after["ready"], after["advice"]) == ("", expect["advice"])
+    assert expect["advice_reason"] in _codes(after)
+    # No call after the edit: no prompt about the proposal, and no pass ran to make one.
+    assert case.asked() - 1 == expect["calls"]
+    assert await case.org.passes(case.team) == passes
+
+
+@pytest.mark.asyncio
+async def test_a_new_evidence_revision_removes_it_with_evidence_changed(
+    followed: Callable[[str], Awaitable[_Followed]],
+) -> None:
+    """Fails when the verdict given under the earlier revision of the guide is still
+    served, when the entry reads `proposal_changed`, when the proposal's text, hash or
+    advice moved with the guide, or when a pass row is written after the new revision."""
+    _ticks_in_process()
+    case = await followed("guide")
+    key = "rollback-first"
+    filed, opinion = await case.opinion(key, "Roll back before you debug a failed release.")
+    assert opinion["guide_revision"] == 1
+    before, passes = await case.listed(key), await case.org.passes(case.team)
+
+    saved = await case.org.call(
+        "namespace.guide_set", namespace=case.team, content=_GUIDE + " Two.", expected_revision=1
+    )
+    assert saved["revision"] == 2
+
+    await case.withheld(filed, key)
+    unmoved = ("value_preview", "content_sha256", "advice", "advice_reasons")
+    after = await case.listed(key)
+    assert {at: after[at] for at in unmoved} == {at: before[at] for at in unmoved}
+    assert case.mark in after["value_preview"]
+    assert case.asked() - 1 == case.expect["calls"]
+    assert await case.org.passes(case.team) == passes
+
+
+@pytest.mark.asyncio
+async def test_unchanged_inputs_return_the_stored_recommendation_with_no_call(
+    followed: Callable[[str], Awaitable[_Followed]],
+) -> None:
+    """Fails when the model step asks again about a proposal whose text and guide are
+    the ones it holds an opinion on, when it stores a second opinion, or when the served
+    verdict, reason or guide revision differs from the stored one."""
+    _ticks_in_process()
+    case = await followed("none")
+    key = "review-before-merge"
+    _, opinion = await case.opinion(key, "A release waits for a second review.")
+
+    # The step a pass runs, for this namespace alone and with no chosen ids.
+    work = await curator_opinions.run_step(case.org.org, case.team, time.monotonic())
+    assert (work.llm_calls, work.opinions, work.unanswered) == (case.expect["calls"], [], [])
+    assert case.asked() - 1 == case.expect["calls"]
+
+    served = await case.status()
+    assert (served["opinions"]["items"] == [opinion]) is case.expect["served"]
+    assert (served["opinions"]["withheld"], _opinion_counts(served)) == ([], (1, 0))
+
+
+@pytest.mark.asyncio
+async def test_a_reader_without_the_source_is_served_only_that_it_is_unavailable(
+    followed: Callable[[str], Awaitable[_Followed]], mint_test_token: Callable[..., str]
+) -> None:
+    """Fails when the narrowed reader's answer holds the thread's id or the mark of the
+    conversation's text, when its `source` differs from a deleted source's, or when the
+    reason is missing."""
+    case = await followed("reader")
+    expect, key, scope = case.expect, "ship-day", {"namespace": case.team}
+    who = SET["people"]["narrowed"]
+    reader = mint_test_token(
+        org=case.org.org,
+        namespaces=[case.team],
+        roles=[who["role"]],
+        subject=who["subject"],
+        is_service_account=not who["human"],
+        read_scope=who["read_scope"],
+        read_user_id=who["read_user_id"],
+    )
+    thread, said = f"thr-{uuid.uuid4().hex[:12]}", f"SAID-{uuid.uuid4().hex[:12]}"
+    # The conversation is another user's; the proposal is filed where the reader lists it.
+    await case.org.call("conversation.set_logging", **scope, enabled=True)
+    turn = {"agent": "bot", "thread_id": thread, "role": "user", "user_id": "user-other"}
+    await case.org.call("conversation.append", **scope, **turn, content=f"{said} We ship Tuesdays.")
+    stated = {"source_trace": f"conversation:{thread}", "user_id": who["read_user_id"]}
+    await case.propose(key, "Releases ship on Tuesday mornings.", **stated)
+
+    async def source_state(state: str) -> dict[str, Any] | None:
+        # Under the Postgres authority a write reaches the list after it answers.
+        answer = await case.org.call("memory.proposals", **scope, memory_keys=[key])
+        found = [p["source"] for p in answer["proposals"] if p["source"]["state"] == state]
+        return found[0] if found else None
+
+    whole = await eventually(
+        lambda: source_state("readable"), description="the conversation read as the source"
+    )
+    assert (whole["kind"], whole["refs"]) == ("conversation", [thread])
+
+    r = await case.org.client.post(
+        "/v1/memory.proposals",
+        json={"org": case.org.org, **scope},
+        headers={"Authorization": f"Bearer {reader}"},
+    )
+    assert r.status_code == 200, r.text[:400]
+    (served,) = r.json()["proposals"]
+    assert served["memory_key"] == key and case.mark in served["value_preview"]
+    assert (served["source"]["state"], len(served["source"]["refs"])) == (
+        expect["source_state"],
+        expect["refs"],
+    )
+    assert expect["advice_reason"] in _codes(served)
+    # Nothing of the source in the answer as sent: neither its id nor its text.
+    assert thread not in r.text and said not in r.text
+
+    # A deleted source reads the same to the administrator as this one did to the reader.
+    gone = {"agent": "bot", "thread_id": thread, "confirm_thread_id": thread}
+    await case.org.call("conversation.delete", **scope, **gone, user_id="user-other")
+    deleted = await eventually(
+        lambda: source_state(expect["source_state"]),
+        description="the deleted conversation read as unavailable",
+    )
+    assert deleted == served["source"]
+    assert expect["advice_reason"] in _codes(await case.listed(key))
+    # The case runs no pass: the scripted model was sent nothing about the proposal.
+    assert case.asked() == expect["calls"]

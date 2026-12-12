@@ -17,6 +17,7 @@ import contextlib
 import logging
 import time
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
@@ -25,18 +26,22 @@ from server.core.ch_writes import batched_insert_settings
 from server.core.error_summary import error_summary
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
-from server.memory.store import pg_memory
+from server.insights.domain.audit_verify import REQUEUE_EVENT
+from server.memory.store import pg_memory, review_gate
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.pg_memory import (
     AUDIT_ROW,
     MEMORY_ROW,
     Admission,
+    AdmissionContendedError,
+    AdmissionMoved,
     Committed,
 )
 from server.memory.store.records import tombstone_decision_records
 from server.memory.store.rows import identity_key, next_version
 from server.memory.store.sql import _SEQUENTIAL
 from server.observability import pg_pipeline
+from server.settings import settings
 
 log = logging.getLogger(__name__)
 
@@ -100,23 +105,52 @@ async def commit(
     """The commit alone; `publish` sends it. `idempotent`: these are the op's own rows,
     which the request's idempotency key records as committed (another write the request
     makes is not the op's answer).
-    `publisher_lease` False: nobody publishes it here, so the delivery worker may at once."""
+    `publisher_lease` False: nobody publishes it here, so the delivery worker may at once.
+
+    A batch the namespace review rule judges holds its organisation's policy generations
+    from before the read of the rule to the commit. A rule turned on in between moves
+    them: generations this function took answer 503 `ADMISSION_CONTENDED`, and ones the
+    caller captured go to the caller as `AdmissionMoved`."""
     from server.core import idempotency
 
     if _writer is None:
         raise WriterNotWired("no audit writer is wired into this process")
     rid, writer = _request_id(), _writer()
-    return await pg_memory.commit_versions(
-        rows,
-        # the caller, never the earlier writer a copy carries
-        [audit_row_for(r, request_id=rid, writer=writer) for r in rows],
-        targets=targets,
-        admission=admission,
-        request_id=rid,
-        idempotency=idempotency.bound_key() if idempotent else None,
-        publisher_lease=publisher_lease,
-        refuse_values=refuse_values,
-    )
+    # Before the read of the rule, so a change of it after the read moves a generation
+    # the commit holds. An admission that captured the organisation's policy scopes
+    # already holds them from before this point, so nothing is read for it.
+    held = admission.generations if admission is not None else {}
+    added: dict[tuple[str, str], int] = {}
+    for org in review_gate.orgs_asked(rows, writer=writer):
+        if all(scope in held for scope in pg_memory.policy_scopes(org)):
+            continue
+        for scope, generation in (await pg_memory.policy_generations(org)).items():
+            if scope not in held:
+                added[scope] = generation
+    if added:
+        admission = replace(admission or Admission(), generations={**held, **added})
+    rules = await review_gate.rules_for(rows, writer=writer, ch=None)
+    try:
+        return await pg_memory.commit_versions(
+            rows,
+            # the caller, never the earlier writer a copy carries
+            [audit_row_for(r, request_id=rid, writer=writer) for r in rows],
+            writer=writer,
+            rules=rules,
+            targets=targets,
+            admission=admission,
+            request_id=rid,
+            idempotency=idempotency.bound_key() if idempotent else None,
+            publisher_lease=publisher_lease,
+            refuse_values=refuse_values,
+        )
+    except AdmissionMoved as moved:
+        # Generations the caller captured are the caller's to capture again.
+        if moved.generations and all(scope in added for scope in moved.generations):
+            raise AdmissionContendedError(
+                "the review policy changed while the write was checked"
+            ) from None
+        raise
 
 
 async def publish(
@@ -292,16 +326,45 @@ async def insert_audit_rows(
         )
         stored = {hash_text(h["row_hash"]) for h in have}
         rows = [r for r in rows if r["row_hash"] not in stored]
-    if rows and start_by is not None and time.monotonic() > start_by:
-        raise ClaimExpired
     if not rows:
         return
+    if start_by is not None and time.monotonic() > start_by:
+        raise ClaimExpired
+    await _queue_late_windows(rows, ch)
+    if start_by is not None and time.monotonic() > start_by:
+        raise ClaimExpired
     # Durable in Postgres already: ClickHouse's copy shares a flush with other writes,
     # except one sent under a lease or a claim, which starts and ends within it.
     claim = rmt_carry.under_lease(start_by) if start_by is not None else contextlib.nullcontext()
     with claim:
         await ch.insert("loom.audit_log", rows, settings=batched_insert_settings())
         pg_pipeline.record_insert("audit_log", len(rows))
+
+
+async def _queue_late_windows(rows: Sequence[Mapping[str, Any]], ch: _CHClient) -> None:
+    """Queue the windows of rows that land after the audit verifier may have verified
+    them (a parked row retried by hand, a restore's row published again with the ts of
+    its first commit) for it to verify again. Written before the rows: until they land,
+    Postgres owes them, which keeps the verifier off their windows."""
+    from server.observability.audit import emit_strict
+
+    window = int(settings.audit_checkpoint_window_seconds)
+    closed_by = time.time() - settings.audit_checkpoint_grace_seconds
+    starts = set()
+    for r in rows:
+        ts = r["ts"] if r["ts"].tzinfo else r["ts"].replace(tzinfo=UTC)
+        start = int(ts.timestamp()) // window * window
+        if start + window <= closed_by:
+            starts.add(start)
+    if starts:
+        await emit_strict(
+            REQUEUE_EVENT,
+            org="-",
+            namespace="-",
+            actor="pg-publish",
+            subject={"starts": sorted(starts)},
+            ch=ch,
+        )
 
 
 def document_id(row: Mapping[str, Any]) -> tuple[Any, ...]:

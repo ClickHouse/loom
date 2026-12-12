@@ -13,9 +13,11 @@ back in time through `ch_client`, as a silent worker and a waited-out entry leav
 them: two pages of the retirement queue, so each drain pages across passes).
 `LOOM_LOAD_LEG=deep` or `saturation` runs one measured leg, which no CI job runs;
 `LOOM_LOAD_BUSY`, `LOOM_LOAD_LATE` and `LOOM_LOAD_LISTED` size the saturation leg (50, 5
-and 200 without them). `LOOM_LOAD_OTHERS` sizes the upload-reads test (2000 without
-it). The first test, the upload-reads test and each leg print one `document-worker-load`
-line of JSON with what they measured."""
+and 200 without them); the same run at 18, 2 and 10 is a test of every run, which bounds
+what a trust domain that starts late waits beside a busy one. `LOOM_LOAD_OTHERS` sizes
+the upload-reads test (2000 without it). The first test, the upload-reads test, the late
+trust domain's test and each leg print one `document-worker-load` line of JSON with what
+they measured."""
 
 from __future__ import annotations
 
@@ -38,6 +40,7 @@ from unittest import mock
 import httpx
 import pytest
 
+from server.auth.agents import trust_of
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
 from server.core import pg, ratelimit
@@ -63,7 +66,7 @@ from server.memory.domain.provenance import pipeline_actor
 from server.operations.base import Role
 from server.settings import settings
 from server.workers import pass_context
-from tests.integration._eventually import overrides_adopted
+from tests.integration._eventually import overrides_adopted, within_cache_life
 from tests.integration._resources import unique_org
 
 SOURCES = int(os.environ.get("LOOM_LOAD_SOURCES", "80"))
@@ -78,6 +81,8 @@ POLLS, WRITES = "source.worker.poll", "source.worker.write"
 # The worker package's bounds: uploads a turn sends, the longest wait a refused op is
 # given before it is sent once more, and what a turn keeps of its bound for its last commit.
 PER_TURN, MAX_RATE_WAIT_S, COMMIT_RESERVE_S = 40, 60, 30
+# What an op costs on the simulated clock in the late trust domain's test.
+OP_SECONDS = 0.25
 # Passes the queue is given for one visit of every entry, against the passes one sweep
 # takes: a pass's scan queues entries behind the queue's cursor, which a second sweep reads.
 SWEEPS = 2
@@ -269,9 +274,12 @@ class _Sim:
         return waiter
 
     def _wake(self) -> None:
-        if self._parked:
-            self.now, _, waiter = heapq.heappop(self._parked)
-            waiter.set_result(None)
+        while self._parked:
+            at, _, waiter = heapq.heappop(self._parked)
+            if not waiter.done():  # a done one is the wait of a worker that was cut
+                self.now = at
+                waiter.set_result(None)
+                return
 
     async def spend(self, seconds: float) -> None:
         waiter = self._park(self.now + seconds)
@@ -298,8 +306,11 @@ class _Sim:
 
 class _InProcess:
     """The turn ops' handlers in this process, behind the buckets the transport draws
-    for them, on `sim`'s clock. A refused op waits as the worker package's client does:
-    once, for at most MAX_RATE_WAIT_S, and is then sent again."""
+    for them, the share of the caller's trust domain among them, on `sim`'s clock. A
+    refused op waits as the worker package's client does: once, for at most
+    MAX_RATE_WAIT_S, and is then sent again. With `op_seconds` an op costs that many
+    simulated seconds, not the real seconds its statements took: the workers then take
+    the same turns in the same order on every machine."""
 
     _HANDLERS = {
         "claim": (turns.handle_knowledge_source_worker_claim, wire.KnowledgeSourceWorkerClaimInput),
@@ -314,8 +325,8 @@ class _InProcess:
         ),
     }
 
-    def __init__(self, sim: _Sim) -> None:
-        self._sim = sim
+    def __init__(self, sim: _Sim, op_seconds: float | None = None) -> None:
+        self._sim, self._op_seconds = sim, op_seconds
         self.refused: Counter[str] = Counter()
         self.sent: Counter[str] = Counter()
 
@@ -333,7 +344,11 @@ class _InProcess:
             try:
                 if op != "claim":  # a claim draws its own buckets
                     ratelimit.admit_route(
-                        OPS + op, source.namespace, org=source.org, actor=source.subject
+                        OPS + op,
+                        source.namespace,
+                        org=source.org,
+                        actor=source.subject,
+                        group=trust_of(source.subject),
                     )
                 answer = await handler(model(org=source.org, **body))  # type: ignore[operator]
                 self.sent[op] += 1
@@ -343,7 +358,8 @@ class _InProcess:
                 wait = int(e.extra["retry_after_s"])
             finally:
                 current_auth_var.reset(token)
-                await self._sim.spend(time.monotonic() - started)
+                took = time.monotonic() - started
+                await self._sim.spend(took if self._op_seconds is None else self._op_seconds)
             if attempt == 2 or wait > MAX_RATE_WAIT_S:
                 break
             await self._sim.spend(wait)
@@ -645,8 +661,10 @@ async def test_every_source_imports_expires_and_imports_again(
     """Fails when a source's first turn does not import its documents, a second claim of
     a source in its turn is answered one, a poll is refused, a copy or a chunk of one
     survives its source's expiry, a member's own document inside or outside a source's
-    key range does not, a drain of the queue needs more passes than it is given or a
-    pass outruns its bound, or an expired source's next turn is not a full import."""
+    key range does not, a member's document inside an expired source's key range is
+    found before that source's next turn ends without an error or is not found after
+    it, a drain of the queue needs more passes than it is given or a pass outruns its
+    bound, or an expired source's next turn is not a full import."""
     if "LOOM_LOAD_SOURCES" not in os.environ:
         # At one page of the queue or less no drain reads a second page across passes.
         assert SOURCES > queue.PAGE_SIZE
@@ -683,10 +701,14 @@ async def test_every_source_imports_expires_and_imports_again(
         assert _copies(ch_client, org) == (0, 0), retired
         assert _live(ch_client, org) == (own, own)
         assert _entries(ch_client, org) == SOURCES
+        # A member's document inside an expired source's key range is stored (`_live`
+        # above) and not found until the source's next turn ends without an error.
         for source in sample:
-            assert _found(control_plane_url, mint_test_token, source) == {
-                uri for home, uri in own if home == source.namespace
-            }
+            assert await within_cache_life(
+                lambda source=source: (  # type: ignore[misc]
+                    _found(control_plane_url, mint_test_token, source) == {"ledgers/signal.md"}
+                )
+            )
         waits = await _turn(call, sources[0], DOCUMENTS)
         assert waits.outcome == "none"  # no turn while an upload may still be in flight
 
@@ -705,7 +727,12 @@ async def test_every_source_imports_expires_and_imports_again(
         }
         assert _copies(ch_client, org) == (total, total)
         for source in sample:  # its copies beside the member's two documents
-            assert len(_found(control_plane_url, mint_test_token, source)) == min(DOCUMENTS + 2, 50)
+            assert await within_cache_life(
+                lambda source=source: (  # type: ignore[misc]
+                    len(_found(control_plane_url, mint_test_token, source))
+                    == min(DOCUMENTS + 2, 50)
+                )
+            )
         assert not call.refused, call.refused
     _say(
         "import-expire-import",
@@ -940,9 +967,14 @@ async def _saturated(
     tenants: list[list[_Source]],
     documents: int,
     limit: ratelimit.Limit,
+    op_seconds: float | None = None,
+    stop_s: float = 0,
 ) -> dict[str, Any]:
     """Import every source of `tenants` through the handlers in this process on a
-    simulated clock, the org's write bucket at `limit`. The first tenant starts at once,
+    simulated clock, the org's write bucket at `limit`, an op costing its real seconds
+    or `op_seconds` (`_InProcess`). Fails after `stop_s` real seconds, when set, with
+    the turns taken so far: a source that never ends would run to the job's limit and
+    report nothing. The first tenant starts at once,
     each later one when a write was first refused, or when a source of the first ended
     with none refused. A worker claims again at once after
     a turn and after the wait a claim that answers none names; a turn whose last commit
@@ -954,7 +986,7 @@ async def _saturated(
     limiter.set_org_limit(tenants[0][0].org, WRITES, limit)
     monkeypatch.setattr(ratelimit, "_limiter", limiter)
     monkeypatch.setattr(turns, "utc_now", lambda: base + timedelta(seconds=sim.now))
-    call = _InProcess(sim)
+    call = _InProcess(sim, op_seconds)
     turns_by: Counter[str] = Counter()
     started: dict[int, float] = {}
     ended: dict[int, float] = {}
@@ -987,7 +1019,13 @@ async def _saturated(
                 return
 
     real = time.monotonic()
-    await sim.run([worker(n, source) for n, tenant in enumerate(tenants) for source in tenant])
+    workers = [worker(n, source) for n, tenant in enumerate(tenants) for source in tenant]
+    try:
+        await asyncio.wait_for(sim.run(workers), stop_s or None)
+    except TimeoutError:
+        pytest.fail(
+            f"cut after {stop_s} real seconds: turns {dict(turns_by)}, refused {dict(call.refused)}"
+        )
     return {
         "sources": [len(tenant) for tenant in tenants],
         "documents": documents,
@@ -1001,32 +1039,97 @@ async def _saturated(
     }
 
 
+async def _late_beside_busy(
+    monkeypatch: pytest.MonkeyPatch,
+    mint_test_token: Any,
+    ch_client: Any,
+    worker_source_org: Any,
+    *,
+    busy: int,
+    late: int,
+    listed: int,
+    op_seconds: float | None = None,
+    stop_s: float = 0,
+) -> dict[str, Any]:
+    """`late` sources of one trust domain, each of `listed` documents, imported alone
+    and then, in a second org, beside `busy` sources of another domain that start first
+    and empty the org's write bucket, which is a hundredth of the default in both runs.
+    What each run measured, and `late_ratio`: the late domain's simulated seconds
+    beside the busy one over its seconds alone. Fails when a source does not end `ok`,
+    or when a run is still going after `stop_s` real seconds, when set."""
+    limit = ratelimit.DEFAULT_ORG_LIMITS[WRITES]
+    scaled = ratelimit.Limit(capacity=limit.capacity / 100, rate=limit.rate / 100)
+    alone = worker_source_org(unique_org("worker-load-alone"))
+    org = worker_source_org(unique_org("worker-load-busy"))
+    async with _in_process():
+        only = await _fleet(ch_client, mint_test_token, alone, late, trust="late")
+        measured: dict[str, Any] = {
+            "alone": await _saturated(monkeypatch, [only], listed, scaled, op_seconds, stop_s)
+        }
+        assert _copies(ch_client, alone) == (late * listed,) * 2
+        tenants = [
+            await _fleet(ch_client, mint_test_token, org, busy),
+            await _fleet(ch_client, mint_test_token, org, late, trust="late"),
+        ]
+        measured["together"] = await _saturated(
+            monkeypatch, tenants, listed, scaled, op_seconds, stop_s
+        )
+        assert _copies(ch_client, org) == ((busy + late) * listed,) * 2
+        states = ch_client.query(
+            f"SELECT JSONExtractString(detail, 'status') FROM {STATE} FINAL "
+            "WHERE org = {org:String} AND state_key = {key:String}",
+            parameters={"org": org, "key": f"knowledge_source:{NAME}"},
+        ).result_rows
+        assert [row[0] for row in states] == ["ok"] * (busy + late)
+    together, by_itself = (
+        measured["together"]["simulated_s"][1],
+        measured["alone"]["simulated_s"][0],
+    )
+    measured["late_ratio"] = round(together / max(1, by_itself), 2)
+    return measured
+
+
+@pytest.mark.slow
+@pytest.mark.asyncio
+async def test_a_late_trust_domain_gets_its_share_at_ci_size(
+    mint_test_token: Any, ch_client: Any, worker_source_org: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when two sources of a trust domain that start once the org's write bucket
+    is empty take three times as long beside eighteen sources of another domain as they
+    take alone, or more, or when a source does not end `ok`, in either run within 600
+    real seconds. With the org's bucket alone between them the two are two of twenty
+    equal contenders. Each op costs OP_SECONDS on the simulated clock, so which worker
+    a refusal ends, and with it both times, is the same on every machine."""
+    measured = await _late_beside_busy(
+        monkeypatch,
+        mint_test_token,
+        ch_client,
+        worker_source_org,
+        busy=18,
+        late=2,
+        listed=10,
+        op_seconds=OP_SECONDS,
+        stop_s=600,
+    )
+    _say("late-trust-domain", **measured)
+    assert measured["late_ratio"] < 3, measured
+
+
 @pytest.mark.skipif(LEG != "saturation", reason="a measured leg: LOOM_LOAD_LEG=saturation runs it")
 @pytest.mark.asyncio
 async def test_a_saturated_org_bucket_ends_every_import(
     mint_test_token: Any, ch_client: Any, worker_source_org: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Measures BUSY sources of LISTED documents against an org write bucket a hundredth
-    of the default, beside LATE sources of a second tenant that start once the bucket is
-    empty, and those alone. Fails when a source does not end `ok`."""
-    limit = ratelimit.DEFAULT_ORG_LIMITS[WRITES]
-    scaled = ratelimit.Limit(capacity=limit.capacity / 100, rate=limit.rate / 100)
-    alone = worker_source_org(unique_org("worker-load-alone"))
-    org = worker_source_org(unique_org("worker-load-busy"))
-    async with _in_process():
-        late = await _fleet(ch_client, mint_test_token, alone, LATE, trust="late")
-        measured = {"alone": await _saturated(monkeypatch, [late], LISTED, scaled)}
-        assert _copies(ch_client, alone) == (LATE * LISTED,) * 2
-        tenants = [
-            await _fleet(ch_client, mint_test_token, org, BUSY),
-            await _fleet(ch_client, mint_test_token, org, LATE, trust="late"),
-        ]
-        measured["together"] = await _saturated(monkeypatch, tenants, LISTED, scaled)
-        assert _copies(ch_client, org) == ((BUSY + LATE) * LISTED,) * 2
-        states = ch_client.query(
-            f"SELECT JSONExtractString(detail, 'status') FROM {STATE} FINAL "
-            "WHERE org = {org:String} AND state_key = {key:String}",
-            parameters={"org": org, "key": f"knowledge_source:{NAME}"},
-        ).result_rows
-        assert [row[0] for row in states] == ["ok"] * (BUSY + LATE)
+    of the default, beside LATE sources of a second trust domain that start once the
+    bucket is empty, and those alone. Fails when a source does not end `ok`."""
+    measured = await _late_beside_busy(
+        monkeypatch,
+        mint_test_token,
+        ch_client,
+        worker_source_org,
+        busy=BUSY,
+        late=LATE,
+        listed=LISTED,
+    )
     _say("saturation", **measured)

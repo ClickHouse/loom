@@ -91,6 +91,39 @@ def test_budgets_adopt_per_op_and_per_consumer_overrides() -> None:
     assert b.get_for_consumer("bad", "*") is None
 
 
+def test_the_other_adopters_ignore_the_in_flight_kind(monkeypatch: pytest.MonkeyPatch) -> None:
+    """What a build that predates `tenant.inflight` does with its rows: each adopter takes
+    only its own kind, so the rows change nothing there and nothing drops them."""
+    from server.core import org_quota, settings_overrides
+
+    monkeypatch.setattr(org_quota, "_limits", {})
+    monkeypatch.setattr(settings_overrides, "_applied", {})
+    monkeypatch.setattr(settings_overrides, "_adopted", False)
+    own: ro.Snapshot = {
+        ro.RATELIMIT_ORG: {("o", "memory"): {"capacity": 2, "rate": 1}},
+        ro.BUDGET_OP: {("memory.get",): 40},
+        ro.TENANT_QUOTA: {("o", "memories"): {"limit": 5}},
+    }
+    mixed: ro.Snapshot = {**own, ro.TENANT_INFLIGHT: {("o",): {"per_process": 2}}}
+    seen = []
+    for snapshot in (own, mixed):
+        lim, budgets = Limiter(clock=lambda: 0.0), BudgetOverrides()
+        lim.adopt(snapshot)
+        budgets.adopt(snapshot)
+        settings_overrides.adopt(snapshot)
+        org_quota.adopt(snapshot)
+        seen.append(
+            (
+                lim._org_overrides,
+                lim._ns_overrides,
+                budgets.effective("memory.get", 100),
+                dict(settings_overrides._applied),
+                dict(org_quota._limits),
+            )
+        )
+    assert seen[0] == seen[1]
+
+
 async def test_every_process_adopts_the_table_at_boot_and_on_its_cadence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -215,12 +248,14 @@ def test_an_override_on_a_live_bucket_is_the_replica_share(monkeypatch: pytest.M
 
     monkeypatch.setattr(settings, "replica_count", 4)
     lim = Limiter(clock=lambda: 0.0)
+    key = ("o", "ns", "memory.read")
     lim.check("ns", "memory.get", org="o")  # a live bucket
     lim.adopt({ro.RATELIMIT_NAMESPACE: {("ns", "memory.read"): {"capacity": 40, "rate": 4}}})
-    live = lim.check("ns", "memory.get", org="o").limit
+    live = lim._ns_buckets[key]
     lim.reset()
-    fresh = lim.check("ns", "memory.get", org="o").limit
-    assert live == fresh == 10
+    lim.check("ns", "memory.get", org="o")
+    fresh = lim._ns_buckets[key]
+    assert (live.capacity, live.rate) == (fresh.capacity, fresh.rate) == (40, 1)
 
 
 def test_an_unchanged_override_leaves_the_live_bucket_as_it_is() -> None:

@@ -12,6 +12,79 @@ virtualenv on the path, the harness silently runs that checkout's code. The `mak
 targets set `PYTHONPATH` this way (`BENCH_PYTHON` in the `Makefile`), and the commands
 below assume it is exported. `python bench/<name>.py --help` lists a harness's flags.
 
+## Stale recall of code-linked notes
+
+The exposure tier of [stale-recall-bench](https://github.com/alchimestre/stale-recall-bench)
+checks out each note's revision, asks the adapter to store it, then checks out the task
+base and scores the text the adapter prints. A note is shown when its excerpt appears
+verbatim. The tier makes no model call. The adapter is `bench/stale_recall_loom.py`: it
+writes each note with `memory.set` and the repository tag, reindexes that commit with
+`loom code backfill --no-fetch`, and prints the notes whose code links are not all
+`missing`.
+
+The bench's own clone is blobless. The code index needs a full bare mirror of
+`https://github.com/sphinx-doc/sphinx.git`, and `git_remote` must be that URL so the
+repository tag matches the one the adapter writes. Every note path in the corpus is under
+`sphinx/`, and the index prefix is that directory. Leave code ingest off: a refresh would
+fetch the remote and walk forward to its tip. The link worker has to be on. The bench
+kills an adapter call after 120 seconds, and `code.index_status` can serve a head for
+`code_status_ttl_s` after the backfill writes it, so this run sets that TTL to 1 second.
+
+The commands below are the run that produced the
+[measured results](./results.md#stale-recall-of-code-linked-notes). ClickHouse was
+`clickhouse/clickhouse-server@sha256:87d1e66deb68b6a080a8e3821dae3e536dfe2b5c84cb0b8015c8a95f65c790d8`
+(server 26.11.14.9). The bench commit was `604f422ee6d84000735f69393114612e2a5406ec`
+(bun 1.4.4). The server's build commit was `0c882608e747d59afc4e6a093247d13033ad64cc`.
+
+```bash
+git clone --bare https://github.com/sphinx-doc/sphinx.git /tmp/sphinx.git
+git clone https://github.com/alchimestre/stale-recall-bench.git /tmp/stale-recall-bench
+git -C /tmp/stale-recall-bench checkout 604f422ee6d84000735f69393114612e2a5406ec
+( cd /tmp/stale-recall-bench && bun install )
+export LOOM_REPO="$PWD"
+export LOOM_CH_CONTAINER=ch-stale-recall LOOM_CH_HOST_PORT=18123 LOOM_CH_NATIVE_HOST_PORT=19000
+export LOOM_CLICKHOUSE_IMAGE=clickhouse/clickhouse-server@sha256:87d1e66deb68b6a080a8e3821dae3e536dfe2b5c84cb0b8015c8a95f65c790d8
+bash dev/ci_start_clickhouse.sh
+export LOOM_CH_HOST=127.0.0.1 LOOM_CH_PORT=18123 LOOM_CH_USER=loom LOOM_CH_PASSWORD=loomdev
+export LOOM_AUTH_REQUIRED=false LOOM_JWT_SECRET="$(openssl rand -hex 32)"
+export LOOM_EMBEDDING_MODEL=fake-ngram-3072 LOOM_EMBEDDING_DIM=3072 LOOM_LLM_PROVIDER=fake
+export LOOM_BACKGROUND_WORKERS=on LOOM_CODE_INGEST_ENABLED=false
+export LOOM_MEMORY_CODE_LINKS_ENABLED=true
+export LOOM_MEMORY_CODE_LINKS_INTERVAL_SECONDS=5 LOOM_MEMORY_CODE_LINKS_SETTLE_SECONDS=10
+export LOOM_CODE_STATUS_TTL_S=1
+export LOOM_CODE_REPOS_JSON='[{"org":"bench","namespace":"code-sphinx","repo":"sphinx-doc/sphinx","git_dir":"/tmp/sphinx.git","git_remote":"https://github.com/sphinx-doc/sphinx.git","git_branch":"master","path_prefixes":"sphinx/","public":true,"org_readable":true}]'
+export LOOM_INSTANCE_LABEL=iso:stale-recall LOOM_BUILD_COMMIT="$(git rev-parse HEAD)"
+export LOOM_BASE_URL=http://127.0.0.1:7790
+.venv/bin/python -m uvicorn server.main:app --host 127.0.0.1 --port 7790 --loop asyncio &
+server_pid=$!
+trap 'kill "$server_pid" 2>/dev/null || true; docker rm -f "$LOOM_CH_CONTAINER" >/dev/null' EXIT
+until curl -fsS http://127.0.0.1:7790/v1/health/ready >/dev/null; do
+  kill -0 "$server_pid" || exit 1
+  sleep 2
+done
+export LOOM_ORG=bench LOOM_CODE_NAMESPACE=code-sphinx
+export LOOM_REPO_REMOTE=https://github.com/sphinx-doc/sphinx.git
+export LOOM_BIN="$PWD/.venv/bin/loom"
+export LOOM_STALE_RECALL_STATUS_WAIT=5 LOOM_STALE_RECALL_LINK_TIMEOUT=45
+cd /tmp/stale-recall-bench
+bun run exposure "$LOOM_REPO/bench/stale_recall_loom.py"
+bun run exposure adapters/flat.ts adapters/truthiness.ts adapters/kage.ts
+```
+
+`$LOOM_REPO` is this checkout. Set `LOOM_STALE_RECALL_OUT` to a path outside the bench's
+state directory to keep the adapter's per-call link counts; the bench deletes that
+directory when the case ends. The adapter exits when an ingest links fewer notes than it
+wrote, or a recall's link check has not reached the base commit, so that run is not scored.
+
+The same `bun run exposure` command runs the bench's local similarity adapter. That
+adapter's name is a product name this repository does not carry; the
+[result table](./results.md#stale-recall-of-code-linked-notes) records what it scored.
+
+Copying `bench/stale_recall_loom.py` into the bench's `adapters/` directory is the
+upstream adapter. It needs a running Loom, `LOOM_BASE_URL`, a code index of the task
+repository and the link worker. Nothing in the bench's protocol changes. This repository
+does not open that change.
+
 ## Scoped glossary retrieval
 
 The glossary experiment reads reviewed aliases in a single collection. Each link names a
@@ -202,6 +275,7 @@ These prove the scorers, not Loom. They exit non-zero when a self-check fails.
 | `make bench-quality-gate`                 | `quality.py --top-k 10 --min-recall 0.80`                            | `/tmp/loom_quality_gate_<ts>.csv` and a `.meta.json` (instrument, recall, MRR, precision@10, rank@1) | recall@10 < `MIN_RECALL` (0.80), or no questions |
 | `MIN_RECALL=0.85 make bench-quality-gate` | the same, stricter                                                   | as above                                                                                             |                                                  |
 | `make bench-algorithm-gate`               | `extraction_eval.py` then `graph_eval.py` on the regression fixtures | `/tmp/loom_extraction_gate_<ts>.csv`, `/tmp/loom_graph_gate_<ts>.csv`                                | a harness fails                                  |
+| `make bench-capture-precision`            | `capture_precision.py`, three repeats, real LLM provider             | `/tmp/loom_capture_precision_<ts>.csv` (one row per item per repeat); the rates on stdout            | a threshold or `must_pass` miss                  |
 | `make bench-quick`                        | `longmemeval.py --limit 30 --shuffle --answer-judge --concurrency 1` | `/tmp/bench_quick_<ts>.csv`; per-category recall@30 and judged accuracy on stdout                    | a harness fails                                  |
 | `make bench-quick LIMIT=100`              | a tighter interval                                                   | as above                                                                                             |                                                  |
 
@@ -219,6 +293,49 @@ oracle split is the cheap smoke run and is not comparable to S:
 
 Run `make bench-quick` before changing the `LOOM_LLM_MODEL` or `LOOM_EMBEDDING_MODEL`
 default, or making another LLM provider the default.
+
+### Replaying a ranking-neutral change
+
+A change that claims not to move ranking replays `memory.search` on main and on the
+change over the served-status fixture, `bench/fixtures/served_status/`: a committed corpus
+of active rows, run restatements, moved keys, orphaned duplicates, conflicted pairs, keys
+superseded from a second session and proposals, with stale mirror rows among the
+duplicates. Both builds run the `local` embedder, so no step calls a provider. Run the
+procedure once with `LOOM_STORAGE_AUTHORITY=postgres` and once on the ClickHouse
+authority. The servers keep `memory_conflict_resolver_enabled` off, its default.
+
+`bench/served_status_fixture.py` keeps each copy's state in the file `--state` names.
+`seed` needs `LOOM_CH_*` for the store the server writes to: no op writes a stale mirror,
+so it inserts one. It exits 1, and erases the copy, when a status, the restamp, the
+`memory.dedup_collapse` counts, a moved key's seated canonical or an orphan's drop is not
+what the corpus expects.
+
+```bash
+SSF="env PYTHONPATH=$PWD .venv/bin/python bench/served_status_fixture.py"
+RR="env PYTHONPATH=$PWD .venv/bin/python bench/retrieval_recall.py"
+$SSF seed --org bench --state m1.json
+$RR --dataset bench/fixtures/served_status/queries.json \
+  --org bench --namespace "$(jq -r .namespace m1.json)" \
+  --param reinforcement_weight=0 --param auto_touch=false --out m1-queries-default.csv
+$SSF verify --state m1.json
+```
+
+1. On main, seed copies `m1` and `m2`.
+2. Run `retrieval_recall.py` on each copy over `queries.json` and `replay_only.json`, with
+   three parameter sets: the defaults, `--param include_duplicates=true`, and
+   `--param include_superseded=true --param include_proposed=true`. Every run passes
+   `--param reinforcement_weight=0 --param auto_touch=false`, so no search moves a later
+   one. Then `verify` each copy: a status or dedup count that moved voids the run.
+3. For each file and parameter set,
+   `$SSF compare m1-X.csv m2-X.csv --write-stable stable-X.json` keeps the queries whose
+   returned keys agree. Ties sort arbitrarily, so only those are held.
+4. On the change's build, seed copy `p`, make the same runs and `verify` it.
+5. The replay gate: `$SSF compare m1-X.csv p-X.csv --only-stable stable-X.json` exits 0
+   for every file and parameter set.
+6. The recall gate: `$SSF recall m1-queries-default.csv p-queries-default.csv` exits 1
+   when recall, MRR or rank@1 falls, or when either run has an errored query.
+   `replay_only.json` holds the queries with no served answer, so it is never scored.
+7. `$SSF erase --state` each copy.
 
 ### Sweeps and A/B
 
@@ -746,6 +863,125 @@ Every other harness is `python bench/<name>.py --base-url … --token …` plus 
 flag. [`bench/README.md`](../../bench/README.md) lists them by area with a "when to run
 what" table.
 
+## Run an agent as a command
+
+A harness that measures what an agent does runs the agent as a command
+(`bench/agent_command.py`). The command reads one JSON document, the request, on standard
+input and writes one JSON document, the reply, on standard output. Any program that does
+both can be the agent under test: the contract names no agent product and no provider, and
+`task` and `answer` belong to the harness.
+
+### The request
+
+`build_request(task, endpoint, budget)` builds it and raises `ValueError` for a missing
+required key or a budget out of range.
+
+| Field      | Value                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `contract` | The integer 1.                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `task`     | The harness's object, passed through. The knowledge outcome evaluation sends `case_id`, `arm`, `request`, `scope`, `asks` (each `{"id", "line"}`) and, for an arm that retrieves nothing, `context`.                                                                                                                                                                                                                           |
+| `endpoint` | The access the task has; absent for a task with none. `base_url`, `org` and `run_id` are required strings. Optional: `namespace` (the namespace of the run and of a memory read), `namespaces` (the document collections), `ops` (the operations the task may call, in order), `fields` (a map from operation name to the request fields to send with it), `agent` (the `agent` value of a call that takes one) and `mcp_url`. |
+| `budget`   | `max_seconds` (a number above 0) and `max_calls` (an integer, 0 or more).                                                                                                                                                                                                                                                                                                                                                      |
+
+### The reply
+
+`parse_reply(text)` validates it and raises `ReplyError` naming the defect. The whole
+output is this one document, surrounding whitespace aside.
+
+| Field           | Value                                                                                                                                                                                                                                           |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `contract`      | Required: 1. Another number is refused.                                                                                                                                                                                                         |
+| `answer`        | Required: the harness's object. The knowledge outcome evaluation reads `action`, `parts` (a map from part id to text or null) and `text`.                                                                                                       |
+| `relied_on`     | A list of `{"kind", "namespace", "key"}`: what the agent says it relied on. Empty when absent.                                                                                                                                                  |
+| `models`        | Required: the names of the models the command used; empty for a scripted command.                                                                                                                                                               |
+| `configuration` | A flat map whose values are numbers, booleans or strings of at most 200 characters, at most 4 KiB as JSON. A harness prints it in its report. Empty when absent.                                                                                |
+| `usage`         | Required: `calls`, `input_tokens` and `output_tokens` (integers, 0 or more) and an optional `by_model` map from model name to `{"input_tokens", "output_tokens"}`. `calls` is the agent's own count: a harness cannot count a child's requests. |
+
+`bench/fixtures/agent_command/request.json` and `reply.json` hold one sample of each
+document, with made-up names. An implementation of the contract tests against these two
+files.
+
+### The command's environment
+
+`child_environment(parent, held_tokens, agent_token, base_url, org)` builds it from the
+harness's own:
+
+- every variable whose name starts `LOOM_` is left out, and so is every variable whose
+  value is or holds a token the harness holds;
+- `LOOM_API_KEY` is the agent's own token, with `LOOM_BASE_URL` and `LOOM_ORG`, so the
+  command reads what that token reads and nothing the harness's token adds;
+- a task with no endpoint gets no `LOOM_API_KEY`, and `LOOM_BASE_URL` is
+  `http://127.0.0.1:9`, an address that refuses connections;
+- every other variable, such as the provider key of the agent, reaches the command.
+
+A token is never in an argument or a document: `run_command` refuses a command line or a
+request that holds one before the command starts.
+
+### Outcomes
+
+`run_command(cmd, request, env, max_seconds, secrets=...)` splits the command line without
+a shell, runs it in a process group of its own, writes the request to its standard input
+and answers one of three outcomes:
+
+| Outcome       | When                                                                                                                      | Reads as                         |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------- | -------------------------------- |
+| `reply`       | The command exits with status 0 and its output is a reply.                                                                | The task's answer                |
+| `agent_error` | A non-zero exit, no output, an output `parse_reply` refuses, or more than 1 MiB of output, at which the command is ended. | A broken run, not a wrong answer |
+| `over_budget` | No reply within `max_seconds`: the process group gets the termination signal and, 2 seconds later, the kill signal.       | A failed task, not a broken run  |
+
+A reply is complete when the command's first process has exited and its standard output
+and standard error have ended. A command whose first process exits while a process it
+started still holds either open is not complete: the task runs until `max_seconds` and is
+`over_budget`, so a command ends what it started before it exits. Whatever the outcome,
+the process group is killed before the call returns, so no process of the group outlives
+it; a process that left the group is not ended. The result names the program (the base
+name of the first argument, never the arguments), the seconds the run took and, for the
+two failures, why: the detail ends with the last 2,000 characters of standard error, with
+every token replaced by `***`. Process groups and signals are POSIX: the module runs on
+Linux and macOS.
+
+### The run label
+
+A command's reads are HTTP requests that carry the header `X-Loom-Run-Id` with
+`endpoint.run_id`, so what it was served can be read from the run afterwards
+(`run.reliance`). A read over MCP is filed under the MCP session's run and leaves nothing
+under this one: a command whose reads must count for the task reads over HTTP.
+
+### The shipped agent
+
+`bench/knowledge_outcomes_agent.py` implements the contract with a rule and no model, and
+is the example of one:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python -m bench.knowledge_outcomes_agent \
+  < bench/fixtures/agent_command/request.json
+```
+
+As a command it takes its token from `LOOM_API_KEY` and posts to `endpoint.base_url`;
+`run_agent(request, post, token)` is the same agent in process.
+
+- It makes one call of each operation in `endpoint.ops`, in order, with the task's
+  `request` as `query`: `memory.search` on `endpoint.namespace` for `endpoint.agent` (else
+  every agent), and `knowledge.search` on the first of `endpoint.namespaces` (else
+  `endpoint.namespace`) with the rest as `namespaces`. Both send `namespace_scope: "this"`
+  and then the fields `endpoint.fields` names for the operation, which win. Every call
+  carries the run label. Another operation name is an error: the command exits non-zero.
+- It stops before the call that would pass `budget.max_calls`, and says so:
+  `configuration.stopped` is `max_calls`.
+- It reads the served items in served order, memory hits (`content_excerpt`) before
+  document hits (`content`). A text that parses as a JSON object gives one candidate per
+  top-level key with a string or number value, and each of its string values is read as
+  lines; any other text is read as lines. A line `label: value`, with a leading list mark
+  dropped and split at the first colon, is a candidate. Labels and part ids are compared
+  folded: lower case, `_` and `-` as spaces, every run of spaces one.
+- The value of a part is the first candidate whose label is the part's `id`; a part with
+  no candidate is abstained (null). `action` is `answer` when every part has a value,
+  `abstain` when none has and `answer_part` otherwise, and `relied_on` names the items a
+  value came from.
+- With no `endpoint` it makes no call and abstains on every part.
+
+The tests are in `tests/unit/test_bench_agent_command.py`.
+
 ## Datasets
 
 The repository commits only data written for it: one synthetic memory QA set, fixtures
@@ -762,8 +998,12 @@ skips paths with a `datasets` segment.
 | `bench/datasets/synthetic_memory_qa.json`                                        | 5 conversations, 15 questions                                                   | `quality.py`, `make bench-quality-gate`                                 | Invented conversations; no third-party text, no real person                                               |
 | `bench/fixtures/extraction_regressions.json`                                     | 19 cases (`id`, `messages`, `expected`)                                         | `extraction_eval.py`, `make bench-algorithm-gate`                       | Hand-written regressions; a `_note` names the failure class                                               |
 | `bench/fixtures/graph_regressions.json`                                          | 2 cases (`messages`, `expected_triples`, `as_of`)                               | `graph_eval.py`, `make bench-algorithm-gate`                            | Hand-written                                                                                              |
+| `bench/fixtures/capture_precision.json`                                          | 62 cases in 7 classes, 78 sessions, 73 labelled items                           | `capture_precision.py`, `make bench-capture-precision`                  | Hand-written coding sessions; fictional code, no real person                                              |
 | `bench/fixtures/service_notes.jsonl`                                             | 240 notes in 6 categories (`text`, `entities`, `relations`, `denied`)           | `local_relation_extraction.py`                                          | Synthetic: generated from the harness's templates (`--write-fixture`); fictional names                    |
+| `bench/fixtures/service_notes_typed.jsonl`                                       | 320 notes: the 240, half with an `untyped` clause, and 80 `cue_free`            | `local_relation_extraction.py --typed`                                  | Synthetic: generated from the harness's templates (`--write-fixture --typed`); fictional names            |
 | `bench/fixtures/knowledge_retrieval/`                                            | 21 documents, 81 queries (76 in 5 kinds, 5 unanswerable)                        | `knowledge_retrieval.py`                                                | Synthetic: fictional products, runbooks, policies and notes                                               |
+| `bench/fixtures/served_status/`                                                  | 280 write steps, 46 labelled queries, 12 replay-only queries                    | `served_status_fixture.py`, `retrieval_recall.py`                       | Synthetic: fictional places; every status a search serves or hides                                        |
+| `bench/fixtures/agent_command/`                                                  | 1 request, 1 reply                                                              | `tests/unit/test_bench_agent_command.py`                                | Hand-written samples of the [agent command contract](#run-an-agent-as-a-command); made-up names           |
 | `bench/fixtures/coding_agent_qa.json`                                            | 13 lessons, 16 questions                                                        | `coding_agent_qa.py`                                                    | Generic coding lessons                                                                                    |
 | `bench/fixtures/dialogue_consistency_smoke.json`                                 | 7 dialogues                                                                     | `dialogue_consistency.py --dataset smoke`                               | Synthetic; a lost fact shows as a contradiction                                                           |
 | `bench/fixtures/op_planning_tasks.jsonl`                                         | 42 tasks (retired ones in `op_planning_tasks_retired.jsonl`)                    | `op_planning.py`                                                        | Hand-written tasks with a gold plan and store assertions                                                  |

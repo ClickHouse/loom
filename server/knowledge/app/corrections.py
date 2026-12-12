@@ -23,10 +23,12 @@ import json
 import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import datetime
 from typing import Any, NamedTuple
 
 from server.auth import machines
+from server.auth.single_user import single_user_subject
 from server.core import ch
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.datetimes import naive_utc_now, to_naive_utc
@@ -40,7 +42,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import served_content_sha256
-from server.identity.app.reviewers import NotAReviewer, independent, reviewer_subjects
+from server.identity.app.reviewers import NotAReviewer, Reviewer, reviewer_subjects
 from server.knowledge.api.models_corrections import (
     Correction,
     CorrectionInput,
@@ -68,7 +70,7 @@ from server.knowledge.app import correction_plan as plans
 from server.knowledge.domain import correction_plan as plan_rules
 from server.knowledge.domain import corrections as rules
 from server.knowledge.store import corrections as corrections_store
-from server.memory.app.provenance import writer_actor
+from server.memory.app.provenance import acting_actor, deciding_actor
 from server.memory.domain.sensitivity import reads_high
 from server.memory.domain.trust import subject_of
 
@@ -77,10 +79,18 @@ LIST_OP = "knowledge.corrections.list"
 
 class Caller(NamedTuple):
     """Who opens or reads a correction. `opener` is the token's principal as
-    `writer_actor()` names it, or the pipeline actor of a server job, '' when no token
-    names a caller. `person` is the person the token stands for, folded onto one spelling:
-    '' when none stands behind it, None when the directory could not name one; neither
-    matches a report's filer. `admin` is whether the caller administers the namespace."""
+    `acting_actor()` names it, the pipeline actor of a server job, or for the single user
+    of a single-user server only this machine reaches `human:you` from its own HTTP call
+    and `process:you`, its agent, from any other; '' when none names a caller. `person`
+    is the person the token stands for, folded onto one spelling; the token's own subject
+    when no person stands behind it (an agent's own account). A call without a token gets
+    `you` on a single-user server only this machine reaches, unless it is an HTTP request
+    that arrived on an address other than loopback (`single_user_subject`), and '' on any
+    other. `person` is None only for an admin's read when the directory could not name
+    the person, and for a listing, which reads none; any other call the directory cannot
+    resolve is refused when it ties the token to two accounts, and answered with a retry
+    when it cannot be read (`record_writes.person`). Neither '' nor None matches a
+    report's filer. `admin` is whether the caller administers the namespace."""
 
     opener: str
     person: str | None
@@ -329,13 +339,14 @@ def _opened(row: dict[str, Any], caller: Caller) -> bool:
     return bool(caller.opener) and row["opened_by"] == caller.opener
 
 
-async def not_independent(row: dict[str, Any], reviewers: set[str], person: str | None) -> str:
-    """Why the reviewer whose subjects are `reviewers` and whose person is `person` is
-    not independent of the plan on `row`, '' when they are: `actor` for the one who
-    prepared it, `filer` when an item that kept no citation token rests on a report they
-    filed. A report that cannot be read may be the reviewer's own, so an item that rests
-    on one refuses too, whoever filed its other reports."""
-    if not independent(reviewers, {subject_of(row["opened_by"])}):
+async def not_independent(row: dict[str, Any], reviewer: Reviewer, person: str | None) -> str:
+    """Why `reviewer`, whose person is `person`, is not independent of the plan on `row`,
+    '' when they are: `actor` for the one who prepared it, `filer` when an item that kept
+    no citation token rests on a report they filed. A report that cannot be read may be
+    the reviewer's own, so an item that rests on one refuses too, whoever filed its other
+    reports. Each test is `Reviewer.independent_of`, which the single user always
+    passes: it has no second person to be independent of."""
+    if not reviewer.independent_of({subject_of(row["opened_by"])}):
         return "actor"
     namespace = row["namespace"]
     rests = [
@@ -349,11 +360,17 @@ async def not_independent(row: dict[str, Any], reviewers: set[str], person: str 
     reports = await report_refs.readable_reports(
         row["org"], namespace, wanted, admin=True, person=None
     )
-    mine = reviewers | ({person.casefold()} if person else set())
+    mine = (
+        replace(reviewer, subjects=reviewer.subjects | {person.casefold()}) if person else reviewer
+    )
     for ids in rests:
-        if any(ident not in reports for ident in ids):
-            return "filer"
-        if not independent(mine, {str(reports[ident]["reporter"]) for ident in ids}):
+        # A report that cannot be read names no filer to be independent of.
+        filers = (
+            {str(reports[ident]["reporter"]) for ident in ids}
+            if all(ident in reports for ident in ids)
+            else set()
+        )
+        if not mine.independent_of(filers):
             return "filer"
     return ""
 
@@ -365,7 +382,7 @@ async def accept_refusal(row: dict[str, Any], caller: Caller) -> str:
     if not rules.decidable(row):
         return "state"
     try:
-        reviewers = await reviewer_subjects(row["org"], row["namespace"], writer_actor())
+        reviewers = await reviewer_subjects(row["org"], row["namespace"], deciding_actor())
     except NotAReviewer as e:
         return e.reason
     return await not_independent(row, reviewers, caller.person)
@@ -488,7 +505,7 @@ async def _claimed(org: str, namespace: str, correction_id: str) -> AsyncIterato
 def _cancelled(row: dict[str, Any], reason: str, caller: Caller) -> dict[str, Any]:
     """The next version of `row`, cancelled by `caller` for `reason`: every other column
     is the one read. `decided_by` is the canceller's person, whom a user erasure matches,
-    '-' when the call carries no token."""
+    '-' when the call names none."""
     changed = {
         **row,
         "version": int(row["version"]) + 1,
@@ -805,7 +822,11 @@ async def token_caller(org: str, namespace: str, *, reads: bool) -> Caller:
         if not (reads and admin):
             raise
         person = None
-    return Caller(writer_actor(), person, admin)
+    if person == "":
+        # With no token the single user is the person the row rests on, so its erasure
+        # finds it.
+        person = single_user_subject()
+    return Caller(acting_actor(), person, admin)
 
 
 async def handle_knowledge_corrections_open(
@@ -829,7 +850,7 @@ async def handle_knowledge_corrections_list(
 ) -> KnowledgeCorrectionsListOutput:
     # A listing matches the principal alone: no directory read names the caller's person.
     admin = await record_writes.maintainer(input.org, input.namespace)
-    return await list_corrections(input, Caller(writer_actor(), None, admin))
+    return await list_corrections(input, Caller(acting_actor(), None, admin))
 
 
 async def handle_knowledge_corrections_cancel(

@@ -5,6 +5,7 @@ import { useStore } from "../lib/state";
 import { HeaderSearch } from "./HeaderSearch";
 import { sharedMine } from "../lib/sharedReads";
 import { listKnowledge, listMemories, searchMemory } from "../api";
+import { ApiError } from "../lib/errors";
 
 // The header search is a WAI-ARIA combobox: focus stays in the input while ↑↓ move the
 // highlighted option, which the input names through aria-activedescendant.
@@ -273,6 +274,42 @@ describe("HeaderSearch", () => {
     expect(first).toBeInTheDocument();
   });
 
+  // Fails when the header search drops the dispute object on the way to the label, or
+  // puts a control inside the option.
+  it("renders the chip from the hit's guidance", async () => {
+    const use_guidance = {
+      next_step: "clarify_dispute",
+      reasons: ["dispute_unresolved"],
+      dispute: "unresolved",
+      definition_dispute: {
+        state: "suspected",
+        names: ["active user"],
+        applies_to: {},
+        others: [
+          {
+            memory_key: "definition/active-user-finance",
+            memory_id: "m-2",
+            content_sha256: "b".repeat(64),
+            actor: "human:dana@example.com",
+            term: "Active User",
+            applies_to: {},
+            body: "Signed in during the last 90 days.",
+          },
+        ],
+        incomplete: false,
+      },
+    };
+    catalog.hits = [{ ...written, memory_key: "definition/active-user", content_excerpt: "30 days", use_guidance }];
+    const user = userEvent.setup();
+    render(<HeaderSearch />);
+    await user.type(screen.getByRole("combobox", { name: "Search Loom" }), "active");
+    await screen.findByRole("group", { name: "Best matches" });
+    const [first] = screen.getAllByRole("option");
+    expect(within(first).getByText("Disputed")).toBeInTheDocument();
+    expect(within(first).queryByRole("button")).toBeNull();
+    expect(first).not.toHaveTextContent("Signed in during the last 90 days.");
+  });
+
   it("names each best match's agent, so two agents' rows of one key tell apart", async () => {
     const user = userEvent.setup();
     render(<HeaderSearch />);
@@ -281,6 +318,45 @@ describe("HeaderSearch", () => {
     await user.type(input, "coffee");
     const best = await screen.findByRole("group", { name: "Best matches" });
     expect(within(best).getAllByText(/^a · /).length).toBeGreaterThan(0);
+  });
+
+  it("says what to narrow when the namespace is too large to search whole, until the next query", async () => {
+    const refusal = "The namespace holds more than 1,000,000 vector rows, too many to search whole.";
+    vi.mocked(searchMemory).mockRejectedValueOnce(
+      new ApiError({ status: 422, code: "SCOPE_TOO_LARGE", message: refusal, detail: { field: "read_scope" } }),
+    );
+    const user = userEvent.setup();
+    render(<HeaderSearch />);
+    const input = screen.getByRole("combobox", { name: "Search Loom" });
+    await user.click(input);
+    await user.type(input, "coffee");
+    expect(
+      await screen.findByText("This namespace is too large to search whole; filter the Memories list by agent."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/No matches/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/read_scope|vector rows/)).not.toBeInTheDocument();
+    await user.type(input, "s");
+    expect(await screen.findByRole("group", { name: "Best matches" })).toBeInTheDocument();
+    expect(screen.queryByText(/too large to search whole/)).not.toBeInTheDocument();
+  });
+
+  it("shows why any other memory search failed, not an empty list", async () => {
+    vi.mocked(searchMemory).mockRejectedValueOnce(
+      new ApiError({
+        status: 422,
+        code: "VECTOR_INPUT_TOO_LARGE",
+        message: "entity_filter accepts at most 64 raw names",
+      }),
+    );
+    const user = userEvent.setup();
+    render(<HeaderSearch />);
+    const input = screen.getByRole("combobox", { name: "Search Loom" });
+    await user.click(input);
+    await user.type(input, "coffee");
+    expect(
+      await screen.findByText(/^Memory search failed: .*entity_filter accepts at most 64 raw names/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/No matches/)).not.toBeInTheDocument();
   });
 
   it("highlights options with the arrow keys and opens the highlighted one on Enter", async () => {

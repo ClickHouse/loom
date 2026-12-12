@@ -68,6 +68,16 @@ class OpFacts:
 
 # The request fields that ask an op to answer for another time.
 _TIME_FIELDS = ("known_as_of", "as_of")
+# A further request field that asks one op for a state other than today's: the answer
+# to it carries the block too.
+_OTHER_STATE_FIELDS = {"knowledge.get": ("revision",)}
+
+
+def _sent_when_set(annotation: Any) -> bool:
+    """Whether a client can tell a time field that was sent from one that was not by
+    testing it for null. A string field whose empty value means now (the `as_of` of
+    `tracker.duplicate_check`) cannot be told so: `""` is sent and asks for today."""
+    return annotation is not str
 
 
 def _is_coverage(annotation: Any) -> bool:
@@ -78,18 +88,24 @@ def _is_coverage(annotation: Any) -> bool:
 
 def past_time_ops() -> dict[str, tuple[tuple[str, ...], str]]:
     """Each served op whose answer carries the shared `Coverage` block, by name: the
-    request fields that ask it for another time (`known_as_of`, `as_of`, and `version`
-    where the input also has `known_as_of`) and the output field that holds the block.
+    request fields that ask it for another time (`known_as_of`, `as_of`, `version`
+    where the input also has `known_as_of`, and `revision` on `knowledge.get`) and the
+    output field that holds the block.
     The block is found by its type, since other outputs use the name `coverage` for
     something else. Every client raises when a request sent one of the fields and the
     answer has no block: a server that did not read the time fields served today's
-    state. An op whose output has no block is absent and keeps its `as_of` unchecked."""
+    state. An op whose output has no block is absent and keeps its `as_of` unchecked,
+    and so is one whose only time field is a string that is empty for now."""
     from server.operations.registry import ALL_OPERATIONS
 
     out: dict[str, tuple[tuple[str, ...], str]] = {}
     for op in sorted(ALL_OPERATIONS, key=lambda o: o.name):
         asked = op.input_model.model_fields
-        fields = [name for name in _TIME_FIELDS if name in asked]
+        fields = [
+            name
+            for name in _TIME_FIELDS
+            if name in asked and _sent_when_set(asked[name].annotation)
+        ]
         block = next(
             (n for n, f in op.output_model.model_fields.items() if _is_coverage(f.annotation)),
             None,
@@ -98,6 +114,7 @@ def past_time_ops() -> dict[str, tuple[tuple[str, ...], str]]:
             continue
         if "known_as_of" in fields and "version" in asked:
             fields.append("version")
+        fields += [name for name in _OTHER_STATE_FIELDS.get(op.name, ()) if name in asked]
         out[op.name] = (tuple(fields), block)
     return out
 

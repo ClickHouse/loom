@@ -50,7 +50,7 @@ class _World:
             "gone": {"databases": ["sales"], "tombstoned_at": datetime(2026, 1, 1)},
         }
         self.memory: dict[tuple[str, str], Head] = {("-", KEY): Head(content_sha256=SHA, version=7)}
-        self.documents: dict[str, tuple[int, str, str]] = {URI: (3, SHA, "-")}
+        self.documents: dict[str, tuple[int, str, str, int]] = {URI: (3, SHA, "-", 1)}
         self.fleet = app.SCHEMA_CHECKS_MIGRATION
         self.busy = False
         self.erasure = False
@@ -111,6 +111,11 @@ class _World:
         )
         return [{"target_kind": k, "target_key": key, "agent": a} for k, key, a in targets][:cap]
 
+    async def results(self, *_: Any, **__: Any) -> list[dict[str, Any]]:
+        """No target of this file was run."""
+        self.calls.append("result")
+        return []
+
     async def find(self, org: str, ns: str, name: str, **_: Any) -> dict[str, Any] | None:
         self.calls.append("registration")
         return self.sources.get(name) if (org, ns) == (ORG, NS) else None
@@ -123,7 +128,7 @@ class _World:
 
     async def document_heads(
         self, org: str, ns: str, uris: list[str]
-    ) -> dict[str, tuple[int, str, str]]:
+    ) -> dict[str, tuple[int, str, str, int]]:
         self.calls.append("head")
         return {u: self.documents[u] for u in uris if u in self.documents}
 
@@ -152,7 +157,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.askers.append(set(askers))
         return w.erasure
 
-    for name in ("insert_event", "newest_definition_event", "attached"):
+    for name in ("insert_event", "newest_definition_event", "attached", "results"):
         monkeypatch.setattr(app.store, name, getattr(w, name))
     monkeypatch.setattr(app.registrations, "find", w.find)
     monkeypatch.setattr(app, "stewardship_heads", w.stewardship_heads)
@@ -199,12 +204,12 @@ async def test_a_stale_hash_is_409_and_writes_nothing(world: _World) -> None:
 async def test_one_users_document_is_not_a_target(world: _World) -> None:
     """Fails when a document one user owns takes a check: its refusal reads as for a
     document that does not exist."""
-    world.documents["wiki://mine"] = (1, SHA, "u1")
+    world.documents["wiki://mine"] = (1, SHA, "u1", 1)
     for uri in ("wiki://mine", "wiki://nowhere"):
         with pytest.raises(NotFoundError) as refused:
             await _set(uri, target_kind="document")
         assert refused.value.message == f"no live document {uri} in team"
-    world.documents["wiki://unhashed"] = (1, "", "-")
+    world.documents["wiki://unhashed"] = (1, "", "-", 1)
     with pytest.raises(ValidationError, match="without a content hash takes no check"):
         await _set("wiki://unhashed", target_kind="document")
     assert world.written() == []
@@ -425,6 +430,8 @@ async def test_the_row_carries_the_callers_label_and_asserted(world: _World) -> 
         "defined_by": "human:bo@example.com",
         "defined_at": row["at"].replace(tzinfo=out.item.defined_at.tzinfo),
         "of_current_content": True,
+        "state": "never_run",
+        "last_result": None,
     }
     assert world.calls == [
         "fleet",
@@ -433,6 +440,7 @@ async def test_the_row_carries_the_callers_label_and_asserted(world: _World) -> 
         "registration",
         "head",
         "newest",
+        "result",
         "attached",
         "erasure",
         "insert",

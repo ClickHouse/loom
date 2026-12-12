@@ -11,6 +11,7 @@ from typing import Any
 
 from server.cli._apply import add_apply_flags
 from server.cli.access import _add_mint_token_parser, _add_revoke_token_parser, _cmd_claim_release
+from server.cli.authority_migrate import add_parser as _add_authority_parser
 from server.cli.cell import _add_cell_parser
 from server.cli.dispatch import run_parsed
 from server.cli.doctor import _DOCTOR_HELP, _add_doctor_flags, _cmd_doctor, _cmd_report, _version
@@ -33,6 +34,7 @@ from server.cli.ops import (
     _cmd_lexical_stats_rebuild,
     _cmd_rechunk,
 )
+from server.cli.org_usage import add_parser as _add_org_usage_parser
 from server.cli.reports import (
     _add_audit_namespace_parser,
     _add_deploy_delta_parser,
@@ -40,7 +42,7 @@ from server.cli.reports import (
     _add_mentor_parser,
     _cmd_export_actions,
 )
-from server.cli.restore import _add_reconcile_parser
+from server.cli.restore import _add_reconcile_parser, _add_restore_cleanup_parser
 from server.cli.router import _add_router_parser
 from server.cli.serve import _add_serve_and_migrate_parsers
 from server.cli.shell import _add_shell_client_parsers
@@ -103,7 +105,7 @@ _SPLIT_PARSERS: tuple[Any, ...] = (
 def _add_module_parsers(sub: Any) -> None:
     """Subcommands registered by their own modules: code, decisions, knowledge,
     okf, up, ch-setup, participant, deployment, settings, secrets, signing-key,
-    provider-lock, export-analytics, sql-access and instance."""
+    provider-lock, export-analytics, sql-access, instance and workers."""
     from server.cli.code import register_code_cli
 
     register_code_cli(sub)
@@ -163,6 +165,10 @@ def _add_module_parsers(sub: Any) -> None:
     from server.cli.instance import register_instance_cli
 
     register_instance_cli(sub)
+
+    from server.cli.workers_cmd import register_workers_cli
+
+    register_workers_cli(sub)
 
 
 def _add_claim_release_parser(sub: Any) -> None:
@@ -314,6 +320,9 @@ _SUBCOMMAND_BUILDERS: tuple[Any, ...] = (
     _add_doctor_report_parsers,
     _add_namespace_hygiene_parsers,
     _add_reconcile_parser,
+    _add_restore_cleanup_parser,
+    _add_authority_parser,
+    _add_org_usage_parser,
     _add_router_parser,
     _add_cell_parser,
     *_TRACKER_REGISTRARS,
@@ -332,7 +341,10 @@ def main(argv: list[str] | None = None) -> int:
         # Before the checkout's .env, which describes the server and would
         # otherwise override the user's own session (LOOM_API_KEY, LOOM_BASE_URL).
         return run_sdk_command(raw)
-    _load_dotenv_like_the_container()
+    if raw[:1] != ["lite"]:
+        # Loom Lite's server reads its data directory's settings file (`server.cli.lite`),
+        # never the start directory's.
+        _load_dotenv_like_the_container()
     parser = argparse.ArgumentParser(
         prog="loom",
         description="Loom — vendor-neutral agent memory plane on ClickHouse.",

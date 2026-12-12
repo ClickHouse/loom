@@ -134,8 +134,8 @@ async def run_has_labels(
 def compensating_rows(
     org: str, namespace: str, groups: list[dict[str, Any]], *, now: datetime
 ) -> list[dict[str, Any]]:
-    """One event of -net per group, under the group's own keys. Its `ts` is now, so
-    the totals' `bumped_at` moves and the usage fold re-folds the memory; the fold
+    """One event of -net per group, under the group's own keys, at `ts` now. Its arrival
+    moves the totals' `bumped_at`, so the usage fold re-folds the memory; the fold
     takes the memory's last activity from its credits' `credited_at`, never from a
     compensation, nor from the positive row that puts back an over-cancel."""
     return [

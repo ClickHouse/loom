@@ -69,8 +69,12 @@ answer was lost is such a repeat. Once the newest attempt is finished, the next 
 creates the next attempt, up to 20; a twenty-first is refused with 409
 `PRECONDITION_FAILED` and `reason: "attempts_exhausted"`.
 
-The opener is the token's principal. A server without sign-in has no token that names a
-caller, so it opens no correction: the open answers 422 with `reason: "signed_out"`.
+The opener is the token's principal. On a single-user server that only its own machine
+reaches ([the one user](security.md#the-one-user)), a call without a token opens for the
+one user: as `human:you` over HTTP from this machine, and as the user's agent,
+`process:you`, over MCP or from anywhere else. Any other server without sign-in has no
+token that names a caller, so it opens no correction: the open answers 422 with
+`reason: "signed_out"`.
 
 ## Who reads a correction
 
@@ -188,11 +192,9 @@ A revision moves on every write of a record, including one that leaves its text 
 was, such as a rechunk of a document or a pin of a fact. `true` therefore says that the
 record was written again; compare the content to learn whether it differs.
 
-A memory row's revision is read from ClickHouse under either storage authority. Under
-the Postgres memory authority ClickHouse holds a version only after the publish delay,
-so for that moment `changed_since` reads `false` after a write, `true` for a row a stage
-read at a version ClickHouse does not hold yet, and `null` for a row it does not hold at
-all. It is a hint to look, never a gate.
+A memory row's revision is read from the store its read by id reads: Postgres under the
+Postgres memory authority, ClickHouse otherwise. A stage and a later reader of the
+correction therefore compare versions from the same store.
 
 A read issues one statement for the correction, one for all its reports, one for all its
 memory rows and one for all its documents, and one read for each run, gap and reflection,
@@ -331,7 +333,10 @@ the call, names the item in `item`, and stores nothing: the correction stays `op
    refusal of the write (the blacklist, a lock, a value over the row's `char_limit`)
    refuses the plan with the write's own status and code. A text another key already
    states is 409 `already_stated` with that key, and a pinned row that holds or is close
-   to the value is 409 `PINNED_CONFLICT`. The dry run writes nothing. A `procedure`
+   to the value is 409 `PINNED_CONFLICT`. The dry run writes nothing, and it is judged as
+   the write of the person who will accept the plan: in a namespace whose
+   [review rule](security.md#the-review-rule) is on, a service account's plan is not
+   refused for revising a fact. A `procedure`
    item's dry run is the write a revision makes: the procedure's value with the proposed
    graph and its steps, under the row's hash, so the blacklist and the sensitivity gate
    judge the graph's texts before the plan is stored.
@@ -419,7 +424,8 @@ that text. Each item becomes a memory write of the reviewer's own, a definition 
 also its promotion, and a procedure item a revision of the procedure
 ([definition and procedure items](#definition-and-procedure-items)); the correction
 itself writes no memory. The op is not served over MCP: a session that read a plan does not
-publish it. It is called over HTTP, through an SDK, or with `loom corrections accept`.
+publish it. It is called over HTTP, through an SDK, with `loom corrections accept`, or from
+the dashboard's Review queue ([the Review queue](../features/dashboard.md#the-review-queue)).
 
 ### Who accepts
 
@@ -438,6 +444,14 @@ this order. A caller who fails it gets 403 `AUTH_INSUFFICIENT` with `reason`:
 `apply` only for a caller who passes the rule while the plan is `awaiting_review` or
 `partly_applied`. Otherwise `action_reasons.apply` is the reason above, or `state` for a
 plan that takes no decision.
+
+On a single-user server only its own machine reaches, the one user accepts over HTTP
+from this machine, as `human:you`, with no admin role read and with `actor` and `filer`
+waived: one person has no second person to be independent of, so the plan's opener, the
+filers of its reports and a report that cannot be read do not refuse it. Every other
+step below applies, and each audit row of the accept (the op's own, a definition's
+promotion and a report's resolution) says `single_user: true`
+([the one user](security.md#the-one-user)).
 
 ### The order of an accept
 
@@ -717,6 +731,11 @@ page. A cursor reads back only for the org and the namespace it was issued for; 
 value is refused with 422 `VALIDATION_FAILED`. An empty namespace and a filter nothing
 matches answer no items and an empty `next_cursor`.
 
+A correction that is interrupted, or whose change plan is `awaiting_review` or
+`partly_applied`, is also listed in
+[the namespace's worklist](../features/namespaces-and-sharing.md#corrections-in-the-worklist),
+to the same callers and oldest change first.
+
 ## States and `interrupted`
 
 A correction is `open`, `closed` or `cancelled`. `interrupted` is true when it is `open`
@@ -757,8 +776,9 @@ rejecter's reason is stored as `decision_reason`. After it the next open of the 
 inputs is a new attempt.
 
 `decided_by` is the person behind the cancelling or rejecting token, folded onto one
-spelling, also when the opener cancels. A token no person stands behind (an agent's own account) stores
-its own subject, and a call with no token stores `-`. The answer is the
+spelling, also when the opener cancels. A token no person stands behind (an agent's own
+account) stores its own subject. A call with no token stores `you` on a single-user server
+(the person's own call and its agent's alike) and `-` on any other. The answer is the
 correction as `knowledge.corrections.get` serves it to the caller. The call is audited.
 
 A cancelled correction is not resumed: the next open of the same inputs by the same
@@ -807,7 +827,8 @@ store it is planned for.
 Each version carries the identity tuple, `opened_by`, and the `actor` and `source_class`
 the server stamped on the write; the version a redaction stores keeps those of the
 version before it. `people` holds the persons the row rests on: the person
-behind the opener's token and the filer of each report among the inputs, each folded onto
+behind the opener's token, or `you` for a call without one on a single-user server, and
+the filer of each report among the inputs, each folded onto
 one spelling, and, as stored, the user of each memory row or reflection among the inputs
 that is stored for one user and the row's own `user_id`. The version that stores a
 stage adds the same persons for the records the stage read. A user erasure compares each
@@ -902,7 +923,9 @@ accept a plan that holds such an item through the build that stored it.
 
 ## Without the dashboard
 
-No dashboard page shows corrections. The generated SDKs carry the seven ops
+The Review queue's Corrections tab lists corrections, opens one, cancels an open one and
+accepts or rejects a plan ([the Review queue](../features/dashboard.md#the-review-queue)); a
+host's own steps have no dashboard control. The generated SDKs carry the seven ops
 (`agent.client.knowledge.corrections_open(...)`, `.corrections_checkpoint(...)`,
 `.corrections_close(...)`, `.corrections_get(...)`, `.corrections_list(...)`,
 `.corrections_cancel(...)` and `.corrections_apply(...)` in Python). `loom corrections`

@@ -16,10 +16,12 @@ from typing import Any
 from uuid import UUID
 
 import server.memory.store as store
-from server.core import pg, pg_lease
+from server.core import pg, pg_lease, usage_counters
 from server.core.datetimes import fits_datetime_column
-from server.core.errors import PreconditionFailedError, ValidationError
+from server.core.errors import ChecksRequiredError, PreconditionFailedError, ValidationError
 from server.core.hashing import hash_text
+from server.identity.app.request_scope import request_narrowed
+from server.memory.app import suite_holds
 from server.memory.domain.delete_marks import copied_trace
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.store import pg_memory
@@ -33,22 +35,25 @@ def persisted_columns() -> tuple[str, ...]:
 
 
 SNAPSHOT_COLUMNS: tuple[str, ...] = tuple(
-    c for c in persisted_columns() if c not in ("org", "namespace", "memory_id")
+    c
+    for c in persisted_columns()
+    # Capture provenance holds only for a write this deployment verified: a restored row
+    # is the restorer's import, of no captured origin.
+    if c not in ("org", "namespace", "memory_id", "capture_origin", "capture_sha256")
 )
-SNAPSHOT_SELECT = ",\n            ".join(
-    (
+# Columns a snapshot selects as other than themselves: the usage counters a read serves
+# (a statement selecting them joins `usage_counters.usage_join`), and ids and JSON as text.
+_SELECTED_AS = {
+    **{c: f"{expr} AS {c}" for c, expr in usage_counters.COUNTER_COLUMNS.items()},
+    "cross_promoted_from_memory_id": (
         "toString(cross_promoted_from_memory_id) AS cross_promoted_from_memory_id"
-        if c == "cross_promoted_from_memory_id"
-        else "arrayMap(x -> toString(x), conflict_with) AS conflict_with"
-        if c == "conflict_with"
-        # The JSON column comes back as a dict from the client; the payload carries its text,
-        # as the repository projection does (`toString(value_json)`).
-        else "toString(value_json) AS value_json"
-        if c == "value_json"
-        else c
-    )
-    for c in SNAPSHOT_COLUMNS
-)
+    ),
+    "conflict_with": "arrayMap(x -> toString(x), conflict_with) AS conflict_with",
+    # The JSON column comes back as a dict from the client; the payload carries its text,
+    # as the repository projection does (`toString(value_json)`).
+    "value_json": "toString(value_json) AS value_json",
+}
+SNAPSHOT_SELECT = ",\n            ".join(_SELECTED_AS.get(c, c) for c in SNAPSHOT_COLUMNS)
 # Columns a restore sets itself; the rest are the source row's.
 RESTORE_IDENTITY_OVERRIDES: frozenset[str] = frozenset(
     {
@@ -60,6 +65,9 @@ RESTORE_IDENTITY_OVERRIDES: frozenset[str] = frozenset(
         "version",
         "tombstoned_at",
         "content_sha256",
+        # A restored row is the restorer's import, of no captured origin (`SNAPSHOT_COLUMNS`).
+        "capture_origin",
+        "capture_sha256",
     }
 )
 
@@ -88,6 +96,7 @@ async def read_namespace(ch: Any, *, org: str, namespace: str) -> list[dict[str,
                 toString(memory_id) AS memory_id,
                 {SNAPSHOT_SELECT}
             FROM loom.memory FINAL
+            {usage_counters.usage_join("namespace")}
             WHERE org = {{org:String}}
               AND namespace = {{ns:String}}
               AND tombstoned_at IS NULL
@@ -179,6 +188,18 @@ async def without_erased(
     erased = await pg_memory.erased_ids(org, namespace, [m.memory_id for m in memories])
     kept = [m for m in memories if m.memory_id not in erased]
     return kept, len(memories) - len(kept)
+
+
+async def refuse_held(rows: Sequence[Mapping[str, Any]], *, ch: Any) -> None:
+    """Refuse a restore whose rows a required regression suite holds, with the 409
+    `CHECKS_REQUIRED` of a direct write, before the restore changes anything: its
+    batches would otherwise stop at the held row with the earlier ones written. The
+    payload carried every value, so the hash of a row graded `high` is served. Only the
+    heads of the rows the suites would hold are read: a row that restates what its key
+    serves is not held, and a namespace with no required suite costs one statement."""
+    held = await suite_holds.held_now(rows, ch=ch)
+    if held:
+        raise ChecksRequiredError(held, narrowed=request_narrowed()).mark_value_carried()
 
 
 async def insert_version_rows(

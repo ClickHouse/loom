@@ -16,7 +16,7 @@ import pytest
 
 from server.memory.api.models_for_file import MemoryForFileInput
 from server.memory.app import for_file as mff
-from server.memory.domain import code_change
+from server.memory.domain import code_change, served_label
 
 
 class _CH:
@@ -156,11 +156,11 @@ async def test_printed_names_each_row_of_the_block_with_its_line(
     history = _row("history", json.dumps("x" * 900), namespace="ns")
     elsewhere = _row("fix", json.dumps("Reads the flag first."), namespace="records", own=True)
 
-    async def merged(*_: Any, **__: Any) -> tuple[list[dict[str, Any]], bool]:
-        return [mine, team, lesson, history], False
+    async def merged(*_: Any, **__: Any) -> tuple[list[dict[str, Any]], bool, int]:
+        return [mine, team, lesson, history], False, 0
 
-    async def others(*_: Any) -> list[dict[str, Any]]:
-        return [elsewhere]
+    async def others(*_: Any) -> tuple[list[dict[str, Any]], int]:
+        return [elsewhere], 0
 
     monkeypatch.setattr(mff, "_merged_rows", merged)
     monkeypatch.setattr(mff, "_own_rows", others)
@@ -577,7 +577,7 @@ def test_a_more_line_from_a_constraint_left_out_by_its_sentence_fits_the_budget(
     newer = _superseding(
         "rules/new", older, "n" * 100, "me", tags=["constraint"], code_state="moved"
     )
-    line = len(mff._row_line(newer, _NOW, "me")) + 1
+    line = len(mff._row_line(newer, _NOW, "me", mff._stage_of(newer))) + 1
     assert line <= 200 < line + len(_INDEXED) + 1
     header = "Loom: 3 memories anchored to src/a.cpp — read before editing:"
     used = len(header) + len("- notes/old: Keep 32.") + 1
@@ -1411,8 +1411,8 @@ async def test_the_listing_and_the_block_keep_the_commit_a_changed_link_names(
         "rules/x", json.dumps("Keep 32."), code_state="changed", code_changed_since="ab" * 20
     )
 
-    async def _merged(*_a: Any, **_k: Any) -> tuple[list[dict[str, Any]], bool]:
-        return [dict(row)], False
+    async def _merged(*_a: Any, **_k: Any) -> tuple[list[dict[str, Any]], bool, int]:
+        return [dict(row)], False, 0
 
     monkeypatch.setattr(mff, "_merged_rows", _merged)
     request = MemoryForFileInput(org="o", namespace="ns", path="src/a.cpp")
@@ -1820,8 +1820,151 @@ async def test_a_failed_extra_namespace_read_is_dropped_and_named(
     monkeypatch.setattr(mff, "_rows_for", rows_for)
     request = MemoryForFileInput(org="o", namespace="ns", path="src/a.cpp")
     with degradations.unit():
-        rows, skipped = await mff._merged_rows(request, "src/a.cpp")
+        rows, skipped, _dropped = await mff._merged_rows(request, "src/a.cpp")
         assert degradations.current() == [
             "memory.for_file: other_namespaces_dropped (TimeoutError)"
         ]
     assert [r["memory_key"] for r in rows] == ["style"] and not skipped
+
+
+# --- undecided rows -------------------------------------------------------------
+
+_ASSISTANT = ["source:claude-code", "source_role:assistant"]
+_IDEA = "Move CI caching to a Redis sidecar — floated by the assistant; the user said maybe later"
+_HEAD = "Loom: 1 memory anchored to src/a.cpp — read before editing:"
+
+
+def _idea(key: str = "ci_cache_redis_sidecar", **over: Any) -> dict[str, Any]:
+    """The Redis-sidecar idea a coding session floated, as `loom.memory` holds it."""
+    tags = [*_ASSISTANT, "decision", "decision:proposed"]
+    fields = {"memory_type": "decision", "tags": tags, "source_resource_id": ""}
+    return _row(key, json.dumps(_IDEA), **(fields | over))
+
+
+def test_an_own_undecided_row_is_labelled_under_the_legend() -> None:
+    text, _, _ = mff.render_block("src/a.cpp", [_idea()], 10_000, home="me", now=_NOW)
+    assert text.splitlines() == [
+        _HEAD,
+        served_label.legend(["(undecided, said=assistant)"]),
+        # the label says what it is, so no `[decision]` marker
+        f"- ci_cache_redis_sidecar: (undecided, said=assistant) {_IDEA}",
+    ]
+
+
+def test_a_team_undecided_row_names_whose_session_saved_it() -> None:
+    team = _idea(namespace="code-repo", actor="human:dana", updated_at=datetime(2026, 9, 22, 12))
+    lines = _lines([team])
+    assert lines[1] == served_label.legend(["(undecided, said=assistant)"], writer_shown=True)
+    assert lines[2] == (
+        f"- Team memory (by dana, 3 days ago): (undecided, said=assistant) {_IDEA}"
+        " [id: ci_cache_redis_sidecar]"
+    )
+
+
+def test_team_head_for_labelled_rows() -> None:
+    team = {"namespace": "code-repo", "actor": "human:dana"}
+    rows = [
+        _idea("a", **team, memory_type="preference", tags=_ASSISTANT),
+        _idea("b", **team),
+        _idea("c", **team, pinned=True),
+        _idea(
+            "d", **team, memory_type="preference", tags=["source:claude-code", "source_role:user"]
+        ),
+    ]
+    heads = {line.split(" (")[0] for line in _lines(rows) if line.startswith("- ")}
+    by_key = {
+        line.rsplit("[id: ", 1)[1].rstrip("]"): line.split(" (")[0]
+        for line in _lines(rows)
+        if "[id: " in line
+    }
+    assert heads >= {"- Team memory", "- Decision", "- Team rule"}
+    assert by_key == {
+        "a": "- Team memory",
+        "b": "- Team memory",
+        "c": "- Decision",
+        "d": "- Team rule",
+    }
+
+
+def test_a_pinned_idea_prints_the_option_alone() -> None:
+    lines = _lines([_idea(pinned=True)])
+    assert (
+        lines[1]
+        == "- ci_cache_redis_sidecar [decision] (pinned): Move CI caching to a Redis sidecar"
+    )
+
+
+def test_a_decided_value_opening_with_a_quote_loses_only_its_hedge() -> None:
+    """Fails when the block reads a decided row's text as JSON a second time: a value that
+    opens with a quoted phrase would then keep its hedge."""
+    value = '"pnpm" for every package — floated by the assistant'
+    pinned = _row(
+        "ci_cache_redis_sidecar",
+        json.dumps(value),
+        memory_type="preference",
+        tags=_ASSISTANT,
+        pinned=True,
+    )
+    assert _lines([pinned])[1] == '- ci_cache_redis_sidecar (pinned): "pnpm" for every package'
+
+
+def test_attested_row_reads_verification() -> None:
+    # The block prints served hits, which hold `verification` and no attestation columns.
+    row = _idea(memory_type="preference", tags=_ASSISTANT, verification="human")
+    lines = _lines([row])
+    assert len(lines) == 2 and "undecided" not in lines[1]
+
+
+def test_labelled_rows_stay_inside_the_budget() -> None:
+    own = [_row(f"k{i}", json.dumps("r" * (20 + 37 * i % 200)), memory_type="preference",
+                tags=_ASSISTANT) for i in range(6)]  # fmt: skip
+    team = [
+        _row(
+            f"t{i}",
+            json.dumps("t" * 60),
+            memory_type="preference",
+            tags=_ASSISTANT,
+            namespace="team",
+            actor="human:dana",
+        )  # fmt: skip
+        for i in range(3)
+    ]
+    plain = [_row(f"p{i}", json.dumps("p" * 40)) for i in range(3)]
+    # A block of team rows needs room for its removal footer first, labelled or not.
+    for hits, least in (([*plain, *own], 50), ([*plain, *team, *own], 100)):
+        for budget in range(least, 700):
+            text, tokens, truncated = mff.render_block("src/a.cpp", hits, budget, home="me")
+            assert len(text) <= budget * mff.CHARS_PER_TOKEN and tokens <= budget, budget
+            assert truncated is any(line.startswith("- … ") for line in text.splitlines())
+
+
+@pytest.mark.asyncio
+async def test_listing_rows_leave_out_undecided(monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = [_idea("idea"), _row("rule", json.dumps("Keep 32."), tags=["source_role:user"])]
+
+    async def _merged(*_a: Any, **_k: Any) -> tuple[list[dict[str, Any]], bool, int]:
+        return [dict(r) for r in rows], False, 0
+
+    async def _states(_org: str, found: list[dict[str, Any]]) -> list[str]:
+        return ["unknown"] * len(found)
+
+    monkeypatch.setattr(mff, "_merged_rows", _merged)
+    monkeypatch.setattr(mff, "guidance_code_states", _states)
+    monkeypatch.setattr(mff, "guidance_source_states", _states)
+    listed, _ = await mff.listing_rows(
+        MemoryForFileInput(org="o", namespace="ns", path="src/a.cpp")
+    )
+    assert [r["memory_key"] for r in listed] == ["rule"]
+
+
+@pytest.mark.asyncio
+async def test_a_labelled_row_guidance_says_undecided(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _states(_org: str, found: list[dict[str, Any]]) -> list[str]:
+        return ["unknown"] * len(found)
+
+    monkeypatch.setattr(mff, "guidance_code_states", _states)
+    monkeypatch.setattr(mff, "guidance_source_states", _states)
+    rows = [_idea("idea"), _row("rule", json.dumps("Keep 32."))]
+    await mff.guided_file_rows("o", rows)
+    assert "stage_undecided" in rows[0]["use_guidance"].reasons
+    assert "stage_undecided" not in rows[1]["use_guidance"].reasons

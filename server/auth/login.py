@@ -17,19 +17,20 @@ import asyncio
 import functools
 import logging
 import secrets
+import time
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from server.auth import attempts
+from server.auth import attempts, org_host
 from server.auth.attempts import Attempts, address_key, client_address
 from server.auth.claim_codes import UNCLAIMED_SQL
 from server.auth.jwt import mint_token
 from server.auth.passwords import hash_password, verify_password_off_loop
-from server.core.ch import get_client
+from server.core.ch import get_client, own_write_reads
 
 log = logging.getLogger(__name__)
 router = APIRouter()
@@ -108,10 +109,12 @@ async def resolve_user_credentials(
     drift on identity / namespace-set / admin-role resolution. Returns None on
     bad credentials (caller picks the error shape); raises LoginThrottled past
     the failure limit for the identifier or `address`. Always runs one
-    password hash so response timing doesn't leak account existence.
+    password hash so response timing doesn't leak account existence. On an org
+    host only that org's accounts are candidates (`server.auth.org_host`).
     """
     ident = identifier.strip().lower()
-    return await throttled(ident, address, lambda: _check_credentials(ident, password))
+    org = org_host.current()
+    return await throttled(ident, address, lambda: _check_credentials(ident, password, org))
 
 
 async def throttled[T](
@@ -147,7 +150,7 @@ async def _release_quietly(admitted: attempts.Admission) -> None:
         log.warning("login: could not release a crashed attempt: %s", e)
 
 
-async def _check_credentials(ident: str, password: str) -> Identity | None:
+async def _check_credentials(ident: str, password: str, org: str = "") -> Identity | None:
     if not ident:
         # Agent accounts name no email: a blank identifier would test the
         # password against every one of them. Timed as an unknown account.
@@ -157,14 +160,18 @@ async def _check_credentials(ident: str, password: str) -> Identity | None:
     # An unclaimed agent's claim code is no password: it only claims
     # (`server.identity.app.agent_claim`), and its row is timed as unknown here.
     # Email first (one email may own several namespaces → mint with all of them).
+    # An org host's sign-in reads only its org's rows, so another org's row that the same
+    # password verifies is never the one picked.
+    in_org = " AND org = {org:String}" if org else ""
+    params = {"ident": ident, "org": org} if org else {"ident": ident}
     rows = await ch.query_all(
         """
         SELECT namespace, owner_email, org, password_hash, contact_email
         FROM loom.namespaces FINAL
         WHERE contact_email = {ident:String} AND active = 1 AND password_hash != ''
-          AND NOT {unclaimed}
-        """.replace("{unclaimed}", UNCLAIMED_SQL),
-        params={"ident": ident},
+          AND NOT {unclaimed}{in_org}
+        """.replace("{unclaimed}", UNCLAIMED_SQL).replace("{in_org}", in_org),
+        params=params,
     )
     if not rows:  # fallback: identifier is a namespace name
         rows = await ch.query_all(
@@ -172,9 +179,9 @@ async def _check_credentials(ident: str, password: str) -> Identity | None:
             SELECT namespace, owner_email, org, password_hash, contact_email
             FROM loom.namespaces FINAL
             WHERE namespace = {ident:String} AND active = 1 AND password_hash != ''
-              AND NOT {unclaimed}
-            """.replace("{unclaimed}", UNCLAIMED_SQL),
-            params={"ident": ident},
+              AND NOT {unclaimed}{in_org}
+            """.replace("{unclaimed}", UNCLAIMED_SQL).replace("{in_org}", in_org),
+            params=params,
         )
     if not rows:
         await verify_as_unknown(password)
@@ -207,7 +214,45 @@ async def _with_restricted_grants(
     identity (password and OIDC share it so the two never drift on the
     namespace set)."""
     subject, org, namespaces, roles = identity
-    return subject, org, await widen_with_restricted_grants(subject, org, namespaces), roles
+    namespaces = await widen_with_restricted_grants(subject, org, namespaces)
+    if roles == ["writer"] and await _org_admin(subject, org):
+        roles = ["org_admin"]
+    return subject, org, namespaces, roles
+
+
+async def roles_at_issue(
+    subject: str, org: str, roles: list[str], *, read_must_answer: bool = False
+) -> tuple[list[str], int]:
+    """`roles` as a token issued now may carry them, and that issue time: org_admin only
+    when the org admin row, read after the time was taken, is live. For a mint whose roles
+    an earlier request read. A removal the read misses landed after the issue time, so its
+    cutoff ends the token. A failed read answers writer, or with `read_must_answer` raises:
+    a mint that saves its roles for later refreshes must not save a demotion."""
+    issued_at = int(time.time())
+    if "org_admin" in roles:
+        read = _holds_org_admin if read_must_answer else _org_admin
+        roles = ["org_admin"] if await read(subject, org) else ["writer"]
+    return roles, issued_at
+
+
+async def _holds_org_admin(subject: str, org: str) -> bool:
+    """Whether `subject` holds a live org admin row of `org` (an owner claim it redeemed,
+    docs/architecture/cells.md "Owner claims"), read as of every removal that returned.
+    A failed read raises."""
+    from server.core import org_admins
+
+    with own_write_reads():
+        return await org_admins.is_admin(org, subject)
+
+
+async def _org_admin(subject: str, org: str) -> bool:
+    """`_holds_org_admin`, with a failed read answering no: the sign-in goes on with writer,
+    the lesser role."""
+    try:
+        return await _holds_org_admin(subject, org)
+    except Exception:  # noqa: BLE001 — a sign-in never fails on this read; writer is the lesser role
+        log.warning("login: org admin read failed for %r in %r; signing in as writer", subject, org)
+        return False
 
 
 async def widen_with_restricted_grants(subject: str, org: str, namespaces: list[str]) -> list[str]:
@@ -296,8 +341,9 @@ def platform_roles(subject: str, *, verified_email: str = "") -> list[str]:
 async def refreshed_roles(subject: str, org: str, roles: list[str]) -> list[str] | None:
     """The roles an OAuth refresh may carry now, or None when the subject has
     no active account left in `org` (deactivated, claim-released) — the refresh
-    chain ends there. Re-derived from LOOM_PLATFORM_ADMINS, so removing a host
-    demotes their next refresh; a refresh never promotes. An account's stored
+    chain ends there. Re-derived from LOOM_PLATFORM_ADMINS, so removing a host demotes
+    their next refresh; org_admin is kept as the grant carried it, and the mint reads
+    its row (`roles_at_issue`). A refresh never promotes. An account's stored
     email counts only when it is verified (`VERIFIED_EMAIL_SQL`), as at sign-in
     (`platform_roles`)."""
     from server.core.grant_sql import VERIFIED_EMAIL_SQL
@@ -316,7 +362,7 @@ async def refreshed_roles(subject: str, org: str, roles: list[str]) -> list[str]
     if not int(row.get("accounts") or 0):
         return None
     if "platform_admin" not in roles:
-        return ["writer"]
+        return ["org_admin"] if "org_admin" in roles else ["writer"]
     return platform_roles(subject, verified_email=str(row.get("verified_email") or ""))
 
 
@@ -378,6 +424,9 @@ async def login(input: LoginInput, request: Request) -> LoginOutput:
                 "message": "this deployment uses SSO; sign in via your identity provider",
             },
         )
+    # Before the role read in `resolve_user_credentials`: a removal of the org admin row
+    # that read misses postdates the token, so its cutoff ends it.
+    issued_at = int(time.time())
     try:
         resolved = await resolve_user_credentials(
             input.identifier, input.password, address=client_address(request)
@@ -401,10 +450,9 @@ async def login(input: LoginInput, request: Request) -> LoginOutput:
         roles=roles,
         ttl_seconds=_JWT_TTL_SECONDS,
         is_service_account=False,
+        issued_at=issued_at,
     )
-    expires_at = datetime.now(UTC).replace(tzinfo=None, microsecond=0) + timedelta(
-        seconds=_JWT_TTL_SECONDS
-    )
+    expires_at = datetime.fromtimestamp(issued_at + _JWT_TTL_SECONDS, UTC).replace(tzinfo=None)
     return LoginOutput(
         token=token,
         subject=subject,

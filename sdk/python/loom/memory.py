@@ -23,7 +23,7 @@ import asyncio
 import builtins
 import contextvars
 import json
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
@@ -276,6 +276,7 @@ class _SetCoalescer:
         held_by_key: dict[str, list[dict[str, Any]]] = {}
         for listed in res.get("skipped_checks_required") or []:
             held_by_key.setdefault(str(listed.get("memory_key")), []).append(listed)
+        proposed = {str(key) for key in res.get("proposed") or []}
         unchecked: list[tuple[dict[str, Any], asyncio.Future[dict[str, Any]]]] = []
         checked = 0
         for entry, fut in batch:
@@ -312,6 +313,12 @@ class _SetCoalescer:
                     detail["held"], detail["held_total"] = held, len(held)
                 fut.set_exception(from_response({"detail": detail}, status))
                 continue
+            # The list names a key, so the row decides: one that wrote nothing, and a
+            # duplicate, wait for nobody.
+            waits = row["version"] and row["conflict_verdict"] != "duplicate"
+            if waits and str(row["memory_key"]) in proposed:
+                row["status"] = "proposed"
+                row["advisories"] = [_REVIEW_ADVISORY, *(row.get("advisories") or [])]
             fut.set_result(row)
         return unchecked, checked
 
@@ -392,7 +399,20 @@ _COALESCED_REFUSALS: dict[str, tuple[int, str, str]] = {
         "CHECKS_REQUIRED",
         "the value is held by a required regression suite",
     ),
+    "review_required": (
+        409,
+        "KEY_HOLDS_FACT",
+        "the key holds an accepted fact and the namespace requires independent review; "
+        "prepare a correction (knowledge.corrections.open) for an admin to accept",
+    ),
 }
+
+# The line memory.set alone puts first in `advisories` for a write the namespace's review
+# rule stored as a proposal; a coalesced result of such a write carries it too.
+_REVIEW_ADVISORY = (
+    "review_required: This namespace requires independent review: the write is stored as a "
+    "proposal and is served after an admin accepts it."
+)
 
 
 def _refusal_detail(
@@ -459,6 +479,9 @@ class MemorySearchHit:
     # True on a governed definition, served first because the query names its term or
     # an alias; the server sends the key only when set.
     governed: bool = field(default=False, kw_only=True)
+    # On a hit of `taken_up_results`: the recorded writer of the row the hit came
+    # from, "" when the row names none. None on every other hit.
+    author: str | None = field(default=None, kw_only=True)
     # Date metadata from the row; empty when the row had no date dimension.
     temporal_anchor: str = ""
     # How precisely the source pinned temporal_anchor (0..1; 0 = unscored).
@@ -528,6 +551,23 @@ class MemorySearchHit:
     evidence_count: int | None = None
     acted_count: int | None = None
     pinned: bool | None = None
+    # A hit of a search at another time (`known_as_of` / `as_of`); empty otherwise.
+    # `matched_on`: `vector` (the stored vector of a text unchanged since) or `words`.
+    # `recorded_at`: when the version served was recorded. `since`: `current` when the
+    # key still holds that text, `changed` when it does not. `withheld`: `refused` on a
+    # hit whose text a later deletion withholds; its `content_excerpt` is empty.
+    # `actor` wrote the version; `valid_from`, `valid_to` and `valid_basis` say when its
+    # content holds and whether its writer stated that; `status_dated` whether the
+    # status served is the one of the time asked.
+    matched_on: str = field(default="", kw_only=True)
+    recorded_at: str = field(default="", kw_only=True)
+    actor: str = field(default="", kw_only=True)
+    valid_from: str = field(default="", kw_only=True)
+    valid_to: str = field(default="", kw_only=True)
+    valid_basis: str = field(default="", kw_only=True)
+    since: str = field(default="", kw_only=True)
+    status_dated: bool | None = field(default=None, kw_only=True)
+    withheld: str = field(default="", kw_only=True)
 
 
 class HistoryRows(list[dict[str, Any]]):
@@ -565,12 +605,21 @@ class MemorySearchResult(list[MemorySearchHit]):
         store read or a gate), each ``source: effect (kind)``, such as
         ``rerank: input_order_kept (ReadTimeout)``; empty when nothing was noted.
       • ``next`` — inside a run, how to report the hits the agent relied on.
+      • ``coverage`` — on a search at another time, what the answer covers: the
+        time read, the one namespace searched, ``complete``, the ``gaps`` and
+        what is today's (the ranking, the vectors, the access check). None on
+        a search with no time field.
+      • ``taken_up_results`` — ``namespace_scope="taken_up"`` only: up to three
+        hits of the namespaces the caller took up, highest similarity first,
+        each with its ``namespace`` and ``author``. They are apart from the
+        list itself, which holds the addressed namespace's hits. Empty otherwise.
     """
 
     def __init__(
         self,
         hits: list[MemorySearchHit],
         *,
+        taken_up_results: tuple[MemorySearchHit, ...] = (),
         abstain: bool = False,
         abstain_reason: str = "",
         abstain_code: str = "",
@@ -580,8 +629,11 @@ class MemorySearchResult(list[MemorySearchHit]):
         pending_extraction: int = 0,
         degraded: tuple[str, ...] = (),
         next: str = "",
+        coverage: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(hits)
+        self.taken_up_results = taken_up_results
+        self.coverage = coverage
         self.abstain = abstain
         self.abstain_reason = abstain_reason
         self.abstain_code = abstain_code
@@ -688,6 +740,7 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         rank_score=float(r.get("rank_score") or 0.0),
         below_threshold=bool(r.get("below_threshold") or False),
         governed=bool(r.get("governed") or False),
+        author=_opt_str(r.get("author")),
         temporal_anchor=str(r.get("temporal_anchor") or ""),
         temporal_confidence=float(r.get("temporal_confidence") or 0.0),
         valid_at=str(r.get("valid_at") or ""),
@@ -728,12 +781,24 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         evidence_count=_opt_int(r.get("evidence_count")),
         acted_count=_opt_int(r.get("acted_count")),
         pinned=(None if r.get("pinned") is None else bool(r.get("pinned"))),
+        matched_on=str(r.get("matched_on") or ""),
+        recorded_at=str(r.get("recorded_at") or ""),
+        actor=str(r.get("actor") or ""),
+        valid_from=str(r.get("valid_from") or ""),
+        valid_to=str(r.get("valid_to") or ""),
+        valid_basis=str(r.get("valid_basis") or ""),
+        since=str(r.get("since") or ""),
+        status_dated=(None if r.get("status_dated") is None else bool(r.get("status_dated"))),
+        withheld=str(r.get("withheld") or ""),
     )
 
 
 def _search_result(result: dict[str, Any]) -> MemorySearchResult:
     return MemorySearchResult(
         [_parse_search_hit(r) for r in result.get("results", [])],
+        taken_up_results=tuple(
+            _parse_search_hit(r) for r in (result.get("taken_up_results") or ())
+        ),
         abstain=bool(result.get("abstain", False)),
         abstain_reason=str(result.get("abstain_reason") or ""),
         abstain_code=str(result.get("abstain_code") or ""),
@@ -743,6 +808,7 @@ def _search_result(result: dict[str, Any]) -> MemorySearchResult:
         pending_extraction=int(result.get("pending_extraction") or 0),
         degraded=tuple(str(x) for x in (result.get("degraded") or ())),
         next=str(result.get("next") or ""),
+        coverage=result.get("coverage"),
     )
 
 
@@ -970,7 +1036,12 @@ class MemoryClient:
         the `ValidationError` (`BLACKLISTED`, 422); a new value for a pinned
         key, or a close write against a pinned row, the `PreconditionFailed`
         (`PINNED_CONFLICT`, 409); a write to a `read_only` key a `LoomError`
-        with code `LOCKED` (423); coalesced or not.
+        with code `LOCKED` (423); coalesced or not. Where the namespace
+        requires independent review, a service account's set of a new key is
+        stored as a proposal (`status: "proposed"` and a `review_required:`
+        line in `advisories`), and its set over a key that holds a fact
+        raises a `LoomError` with code `KEY_HOLDS_FACT` (409), coalesced or
+        not.
 
         The response also carries the write-time conflict verdict
         (`conflict_verdict`: clear | merge | duplicate | conflict | refines),
@@ -1037,8 +1108,10 @@ class MemoryClient:
         user_id: str | None = None,
         session_id: str | None = None,
         run_id: str | None = None,
+        known_as_of: datetime | None = None,
         as_of: datetime | None = None,
         as_of_basis: str | None = None,
+        stated_dates_only: bool = False,
         tags: builtins.list[str] | None = None,
         tags_soft: bool = False,
         tag_boost: float | None = None,
@@ -1056,6 +1129,15 @@ class MemoryClient:
         synthesized from to rows carrying any of them — the same predicate
         `search(tags=...)` applies; `tags_soft=True` turns it into a rank
         boost of `tag_boost` instead of a filter.
+
+        A time field answers from the version history of this namespace alone.
+        `known_as_of` is a record time: the answer is written from what was
+        recorded by then. `as_of` is a world time: from what held on that date,
+        among what was recorded by `known_as_of` (now when it is not sent);
+        `as_of_basis="knowledge_time"` reads `as_of` as a record time.
+        `stated_dates_only=True` leaves out a memory whose writer stated no date.
+        The answer then carries `coverage`, each hit the version it served, and
+        nothing is credited to a run; `namespace_scope="all_mine"` is refused.
 
         Returns the server response: `answer`, `source` (synthesized /
         retrieval_only / abstained / record / precedent), `abstain` and
@@ -1084,8 +1166,7 @@ class MemoryClient:
             payload["namespace_scope"] = namespace_scope
         if read_scope != "namespace":
             payload["read_scope"] = read_scope
-        if as_of is not None:
-            payload["as_of"] = as_of.isoformat()
+        at_a_time = _time_fields(payload, known_as_of, as_of, None, stated_dates_only)
         if as_of_basis is not None:
             payload["as_of_basis"] = as_of_basis
         if tags:
@@ -1095,7 +1176,8 @@ class MemoryClient:
             if tag_boost is not None:
                 payload["tag_boost"] = float(tag_boost)
         result = await self._agent.transport.post("/v1/memory.ask", payload, timeout_s=timeout_s)
-        credit_answer(result)
+        if not at_a_time:
+            credit_answer(result)
         return result
 
     async def pin(
@@ -1279,6 +1361,7 @@ class MemoryClient:
         keys: Sequence[str] | None = None,
         filter: dict[str, Any] | None = None,
         search: str | dict[str, Any] | None = None,
+        rows: Sequence[Mapping[str, Any]] | None = None,
         limit: int | None = None,
         dry_run: bool = True,
         expire: dict[str, Any] | None = None,
@@ -1291,10 +1374,13 @@ class MemoryClient:
         """One scope-bounded write over many rows.
 
         Exactly one of `keys`, `filter` (e.g. {"tags_any": ["q3-migration"]},
-        {"created_before": ..., "confidence_lte": 0.3}) or `search` (a query
-        string or {"query", "min_score"}); `limit` is required for filter and
-        search. `dry_run` defaults to True: the first call previews the rows,
-        the second call with dry_run=False writes. Per-row statuses come back
+        {"created_before": ..., "confidence_lte": 0.3}), `search` (a query
+        string or {"query", "min_score"}) or `rows` (previewed rows, each
+        {"memory_key", "version"}); `limit` is required for filter and
+        search. `dry_run` defaults to True, and a write takes `rows`: preview,
+        then `apply(action, reason=..., rows=MemoryClient.rows_of(preview),
+        dry_run=False)` with the same action block. A row written since the
+        preview is refused, not written over. Per-row statuses come back
         in `rows` (would_apply | applied | refused | noop | failed); a lock or
         policy refusal is a row status, never a failed batch.
 
@@ -1310,6 +1396,8 @@ class MemoryClient:
             target["filter"] = filter
         if search is not None:
             target["search"] = {"query": search} if isinstance(search, str) else search
+        if rows is not None:
+            target["rows"] = [dict(row) for row in rows]
         payload.update({"target": target, "action": action, "reason": reason, "dry_run": dry_run})
         if limit is not None:
             payload["limit"] = limit
@@ -1318,6 +1406,24 @@ class MemoryClient:
             if block is not None:
                 payload[name] = block
         return await self._agent.transport.post("/v1/memory.apply", payload)
+
+    @staticmethod
+    def rows_of(preview: Mapping[str, Any]) -> list[dict[str, str]]:
+        """The rows of an `apply` preview that would apply, as `apply(rows=...)` takes
+        them: each {"memory_key", "version"}, the version as the row's `version_text`
+        (the exact decimal text of a number above 2^53). Raises ValueError for a row
+        without `version_text`: that server cannot apply a reviewed preview."""
+        rows: list[dict[str, str]] = []
+        for row in preview.get("rows") or []:
+            if row.get("status") != "would_apply":
+                continue
+            if not row.get("version_text"):
+                raise ValueError(
+                    "the preview's rows carry no `version_text`: this server cannot apply "
+                    "a reviewed preview"
+                )
+            rows.append({"memory_key": row["memory_key"], "version": row["version_text"]})
+        return rows
 
     async def unlock(
         self,
@@ -2160,6 +2266,60 @@ class MemoryClient:
             payload["run_id"] = run_id
         return await self._agent.transport.post("/v1/memory.update", payload)
 
+    async def amend(
+        self,
+        memory_key: str,
+        value: Any,
+        *,
+        valid_from: datetime | str,
+        valid_to: datetime | str,
+        reason: str = "",
+        source_trace: str = "",
+        if_match_sha256: str | None = None,
+        agent: str = "",
+        user_id: str = "",
+        session_id: str = "",
+        namespace: str | None = None,
+    ) -> dict[str, Any]:
+        """Correct what a memory says about a past period that is over. `value` is
+        recorded as what the key held in the half-open span `[valid_from, valid_to)`:
+        from `valid_from` up to, not including, `valid_to`. The head keeps its text
+        and stays the newest version, so a read with no time field answers as before;
+        a read about a date inside the span answers `value`. When the span ends after
+        the head's stated start, that start moves to the span's end.
+
+        The key is resolved as `update()` resolves it. `valid_to` may not be in the
+        future or after the head's own end. A time with no zone is UTC.
+
+        Returns `{"amended": True, "memory_id", "memory_key", "correction_version",
+        "head_version", "content_sha256", "head_valid_from"}`, `{"amended": False,
+        "reason": "not_found"}` when no live row carries the key, and raises on 409
+        AMBIGUOUS_KEY, PRECONDITION_FAILED or EXPIRED, 422 for a refused span or
+        value, and 423 LOCKED. A repeated call writes a second correction.
+        """
+        payload: dict[str, Any] = {
+            "org": self._agent.org,
+            "namespace": namespace or self._agent.namespace,
+            "memory_key": memory_key,
+            "value": value,
+            "valid_from": valid_from.isoformat()
+            if isinstance(valid_from, datetime)
+            else valid_from,
+            "valid_to": valid_to.isoformat() if isinstance(valid_to, datetime) else valid_to,
+        }
+        for k, v in (
+            ("agent", agent),
+            ("user_id", user_id),
+            ("session_id", session_id),
+            ("reason", reason),
+            ("source_trace", source_trace),
+        ):
+            if v:
+                payload[k] = v
+        if if_match_sha256 is not None:
+            payload["if_match_sha256"] = if_match_sha256
+        return await self._agent.transport.post("/v1/memory.amend", payload)
+
     async def share(
         self,
         memory_key: str,
@@ -2239,7 +2399,10 @@ class MemoryClient:
         `blacklist_unchecked` (too long for this request's blacklist regexes:
         send it in a smaller request), `pinned`, `locked`, `rejected` (close to
         a pinned row; `pinned_blocker_id` names the pinned row for `pinned` and
-        `rejected`) or `checks_required`.
+        `rejected`), `checks_required` or `review_required`. Where the
+        namespace requires independent review, a service account's batch also
+        answers `proposed` (the keys stored as a proposal an admin accepts) and
+        `skipped_review_required` (the keys that hold a fact, not written).
 
         `idempotency_key`: unlike `set` (idempotent on identity+memory_key),
         a bulk insert is replayed verbatim — an app-level retry of a failed
@@ -2502,7 +2665,9 @@ class MemoryClient:
         demote_tags: builtins.list[str] | None = None,
         reinforcement_weight: float | None = None,
         reinforcement_half_life_days: float | None = None,
+        known_as_of: datetime | None = None,
         as_of: datetime | None = None,
+        stated_dates_only: bool = False,
         include_tags: bool = False,
         include_usage: bool = False,
         include_duplicates: bool = False,
@@ -2522,7 +2687,9 @@ class MemoryClient:
             "bm25_hybrid", "related", "graph", "temporal".
           • `namespace_scope=None` — the deployment default (`this`).
             "all_mine" also reads the caller's own namespaces, up to the
-            fan-out cap; "this" pins the addressed one.
+            fan-out cap; "this" pins the addressed one; "taken_up" reads the
+            addressed one as "this" does and answers up to three hits of the
+            namespaces the caller took up in `taken_up_results`.
 
         Every other knob rides only when set, so the server's default governs
         an unset one; `loom.ops.MemorySearchInput` documents each field, and a
@@ -2544,9 +2711,18 @@ class MemoryClient:
         filters the read to rows written under it; a run opened by
         `run_scope` / `auto_run` labels the read without filtering it.
 
-        `as_of` replays valid time: rows whose `coalesce(valid_at,
-        created_at) > as_of` are excluded. `as_of_basis="knowledge_time"`
-        (through `**extra`) replays what Loom had recorded by then instead.
+        A time field searches the version history of this namespace alone.
+        `known_as_of` is a record time: the hits are the versions recorded by
+        then. `as_of` is a world time: the versions that held on that date,
+        among those recorded by `known_as_of` (now when it is not sent);
+        `as_of_basis="knowledge_time"` (through `**extra`) reads `as_of` as a
+        record time. `stated_dates_only=True` leaves out a hit whose writer
+        stated no date. The result then carries `coverage`, and each hit
+        `matched_on` (`vector` or `words`), `recorded_at` and `since`. The
+        ranking is one fusion of the stored vectors and the words; nothing is
+        touched or credited; `namespace_scope="all_mine"` or `"taken_up"` and
+        the options only today's state answers are refused (422
+        PAST_TIME_UNSUPPORTED).
 
         Above `top_k` 15 an unpinned `bodies` serves the excerpt tier and hits
         carry no `explanation` / `score_components`; `bodies="full"` and/or
@@ -2599,6 +2775,7 @@ class MemoryClient:
             exclude_keys=exclude_keys,
             explain=explain,
         )
+        _time_fields(payload, known_as_of, None, None, stated_dates_only)
         # Any further server field rides the body as-is; see
         # loom.ops.MemorySearchInput for the names.
         payload.update(extra)

@@ -18,16 +18,20 @@ _NAMES_THE_TABLE = {
 }
 # The modules that import a stewardship module: the group's own, the registry that
 # lists its ops, the reminder, which counts the items that wait and writes a task,
-# `curator.status`, which reports the same counts to a namespace admin, and the
-# schema-check handler, which reads a target's head through the head readers and
-# never a state.
+# `curator.status`, which reports the same counts to a namespace admin, the
+# worklist, which lists the items whose review waits for a person and serves no
+# content, and the schema-check handler and its rules, which read a target's head
+# through the head readers (the rules name the `Head` type alone) and never a
+# stewardship state.
 _IMPORTS_STEWARDSHIP = {
     "knowledge/app/schema_checks.py",
+    "knowledge/domain/schema_checks.py",
     "memory/api/models_stewardship.py",
     "memory/api/ops_stewardship.py",
     "memory/app/curator_status.py",
     "memory/app/reminders.py",
     "memory/app/stewardship.py",
+    "memory/app/worklist.py",
     "memory/domain/reminders.py",
     "operations/registry.py",
 }

@@ -66,7 +66,7 @@ def test_record_drop_buffers_a_bounded_row_and_ticks_the_counter(
     )
     assert len(row["item"]) == drops._ITEM_MAX_LEN
     assert row["ts"] is not None
-    assert ticks == [{"namespace": "n", "stage": "extract.judge", "reason": "wrong", "n": 2}]
+    assert ticks == [{"stage": "extract.judge", "reason": "wrong", "n": 2}]
 
 
 def test_record_drop_ignores_non_positive_n() -> None:
@@ -274,7 +274,7 @@ async def test_pipeline_records_key_collision(monkeypatch: pytest.MonkeyPatch) -
     from server.memory.app.pipeline import _step_bulk_write
     from server.memory.app.pipeline_state import WorkflowState
 
-    async def _bulk(bulk_input):
+    async def _bulk(bulk_input, **_kw: Any):
         class _Out:
             written: list = []
             skipped_blacklisted: list = []
@@ -365,6 +365,19 @@ async def test_consolidate_records_failed_merge(monkeypatch: pytest.MonkeyPatch)
     assert set(rows[0]["item"].split(",")) == {"dog_name", "dog_food"}
 
 
+@pytest.mark.asyncio
+async def test_consolidate_records_a_refused_merge_under_its_own_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A merge the guard refused as lossy is a `failed` run in the run ledger and a
+    `refused_lossy` drop here: the drop's reason is the cause."""
+    from tests.unit.test_memory_consolidate_handler import _runs, _unmerged_run
+
+    ch = await _unmerged_run(monkeypatch, lossy=True)
+    assert [r["status"] for r in _runs(ch)] == ["failed"]
+    assert _pairs() == [("consolidate.merge", "refused_lossy")]
+
+
 async def handle_consolidate(inp):
     from server.memory.app.consolidate import handle_memory_consolidate
 
@@ -382,7 +395,7 @@ async def test_schema_mode_records_stubbed_fields(monkeypatch: pytest.MonkeyPatc
 
     _stub_projections(monkeypatch)
 
-    async def _fake_bulk(bulk_input):
+    async def _fake_bulk(bulk_input, **_kw: Any):
         class _Out:
             written: list = []
             skipped_blacklisted: list = []

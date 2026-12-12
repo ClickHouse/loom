@@ -16,6 +16,7 @@ import {
   type TokenEntry,
   type TokenCreated,
   type TokenNamespace,
+  type WhoAmI,
 } from "../api";
 import { useStore, useIdentity } from "../lib/state";
 import { Skeleton } from "../components/Skeleton";
@@ -100,6 +101,43 @@ function writableWhenNamed(ns: string, mine: readonly MyNamespaceEntry[] | null)
 
 /** What the token reads: everything you belong to, or only what is ticked. */
 type Reach = "everything" | "listed";
+/** What a token is for: the person's own coding agent, a general token that writes as
+ *  itself, or a namespace admin's capture credential. */
+type CredentialType = "personal" | "standard" | "claude-code" | "codex";
+
+const isCapture = (t: CredentialType | ""): t is "claude-code" | "codex" => t === "claude-code" || t === "codex";
+
+const CREDENTIAL_OPTIONS = [
+  {
+    value: "personal",
+    label: "My coding agent (acts as you)",
+    hint: "For your own Claude Code or Codex, on any machine. Its sessions count as yours, as when you sign in.",
+  },
+  { value: "standard", label: "Standard token", hint: "For a script, a CI job or a shared bot: it writes as itself." },
+  {
+    value: "claude-code",
+    label: "Claude Code capture",
+    hint: "Mark its writes as captures, which the namespace's captured conflict policy can settle.",
+  },
+  {
+    value: "codex",
+    label: "Codex capture",
+    hint: "Mark its writes as captures, which the namespace's captured conflict policy can settle.",
+  },
+] as const;
+
+/** Whether this session may make a "My coding agent" token: a person signed in with
+ *  sign-in on. `me/personal_tokens.create` refuses sign-in off, a service account and a
+ *  delegated token (a pasted one). */
+function offersPersonal(whoami: WhoAmI | null): boolean {
+  return !isAuthDisabled() && whoami != null && !whoami.is_service_account && !whoami.delegated;
+}
+
+/** The credential type the connect flows preselect: the person's own coding agent where
+ *  this session may make one, else a Standard token. */
+function defaultCredentialType(whoami: WhoAmI | null): CredentialType {
+  return offersPersonal(whoami) ? "personal" : "standard";
+}
 
 const REACH_OPTIONS = [
   {
@@ -184,6 +222,7 @@ export function TokensSection({
 
   const [created, setCreated] = useState<TokenCreated | null>(null);
   const setView = useStore((s) => s.setView);
+  const whoami = useStore((s) => s.whoami);
   // Poll while a token made IN THIS VISIT is waiting for its first call, for at most ten
   // minutes after it was made (so a stale never-used token does not keep every later
   // visit polling forever). Sleeps while the tab is hidden.
@@ -249,6 +288,9 @@ export function TokensSection({
         {formVisible && (
           <TokenForm
             formRef={tokenFormRef}
+            // Tokens made here are mostly for scripts and bots: the type is picked, never
+            // assumed, where a "My coding agent" token is on offer.
+            defaultType={offersPersonal(whoami) ? undefined : "standard"}
             onCancel={liveTokens.length > 0 ? () => toggleForm(false) : undefined}
             onCreated={(r) => {
               setCreated(r);
@@ -275,6 +317,7 @@ function SearchOrder({
   isRepo,
   role,
   grant,
+  fixedRole,
   onRole,
   onMove,
   touch,
@@ -284,6 +327,7 @@ function SearchOrder({
   isRepo: (ns: string) => boolean;
   role: (ns: string) => GrantRole;
   grant: (ns: string) => GrantRole;
+  fixedRole: boolean;
   onRole: (ns: string, r: GrantRole) => void;
   onMove: (ns: string, to: number) => void;
   /** A touch screen: no grip, since a long-press drag is not what a touch user expects; the
@@ -382,6 +426,8 @@ function SearchOrder({
               </span>
               {repo ? (
                 <span className="text-xs text-text-muted shrink-0">read-only</span>
+              ) : fixedRole ? (
+                <span className="text-xs text-text-muted shrink-0">{ROLE_LABELS[role(ns)]}</span>
               ) : (
                 <Tip content={`At most your own role (${ROLE_LABELS[grant(ns)]})`}>
                   <div className="w-28 shrink-0">
@@ -442,6 +488,7 @@ export function QuickConnect({
 }) {
   const formRef = useRef<HTMLElement>(null);
   const [created, setCreated] = useState<TokenCreated | null>(null);
+  const whoami = useStore((s) => s.whoami);
   // It opens in place of the button that asked for it: focus moves to the form's title,
   // which is there at once (its fields follow their reads), not its header's Cancel, which
   // one key press would take to close the form again.
@@ -453,6 +500,7 @@ export function QuickConnect({
       <TokenForm
         formRef={formRef}
         titleAs="h4"
+        defaultType={defaultCredentialType(whoami)}
         onCancel={onClose}
         onCreated={(r) => {
           setCreated(r);
@@ -519,11 +567,14 @@ function nsLabeler(
 
 function TokenForm({
   formRef,
+  defaultType,
   onCancel,
   onCreated,
   titleAs: Title = "h2",
 }: {
   formRef: React.RefObject<HTMLElement>;
+  /** The credential type picked at first; none (the person picks one) when absent. */
+  defaultType?: CredentialType;
   /** The title's level: a checklist step's form sits under its h3. */
   titleAs?: "h2" | "h4";
   /** Absent while no live token exists: the form is the page's first step. */
@@ -537,6 +588,8 @@ function TokenForm({
   const [rows, setRows] = useState<MyNamespaceEntry[] | null>(null);
   const mine = useMemo(() => rows?.filter((r) => r.status !== "pending") ?? null, [rows]);
   const [reach, setReach] = useState<Reach>("everything");
+  const [type, setType] = useState<CredentialType | "">(defaultType ?? "");
+  const capture = isCapture(type);
   const [name, setName] = useState("");
   const [ttlDays, setTtlDays] = useState("90");
   const [busy, setBusy] = useState(false);
@@ -580,10 +633,16 @@ function TokenForm({
   // where you hold a grant on it yourself, the one the mint accepts (not one you read
   // through a parent, a group or everyone).
   const eligibleNs = useMemo(
-    () => (mine ?? []).filter((n) => n.kind !== "code" && !isCollectionName(n.namespace)),
-    [mine],
+    () =>
+      (mine ?? []).filter(
+        (n) =>
+          n.kind !== "code" &&
+          !isCollectionName(n.namespace) &&
+          (!capture || (n.role === "admin" && n.status === "active" && canSaveIn(n.namespace, mine))),
+      ),
+    [mine, capture],
   );
-  const eligibleCollections = useMemo(() => (mine ?? []).filter(offersCollection), [mine]);
+  const eligibleCollections = useMemo(() => (capture ? [] : (mine ?? []).filter(offersCollection)), [mine, capture]);
   // The titles and places it shows, and whether the person reads a collection at all.
   const collections = useSharedCollections(identity.org);
   const readsAny = readsCollections(collections, mine);
@@ -592,9 +651,10 @@ function TokenForm({
     () => withTwinNames((ns) => collectionTitleOf(ns, collections, mine), knownCollections(collections, mine)),
     [collections, mine],
   );
-  const eligibleRepos = useMemo(() => (mine ?? []).filter((n) => n.kind === "code"), [mine]);
+  const eligibleRepos = useMemo(() => (capture ? [] : (mine ?? []).filter((n) => n.kind === "code")), [mine, capture]);
   // A repository is read-only: the list says so and the request sends viewer.
   const isRepo = (ns: string) => eligibleRepos.some((r) => r.namespace === ns);
+  const effectiveRole = (ns: string): GrantRole => (isRepo(ns) ? "viewer" : capture ? "writer" : nsRole[ns]);
   const repoInfo = useRepoInfo(mine ?? storedMine);
   const repoGroups = useMemo(() => {
     const by = new Map<string, { repo: string; restricted: boolean; rows: { namespace: string; branch: string }[] }>();
@@ -618,11 +678,11 @@ function TokenForm({
   const writableMemory = eligibleNs
     .filter((n) => canSaveIn(n.namespace, mine) && writes(grantRoleOf(mine, n.namespace)))
     .map((n) => n.namespace);
-  const listTargets = selectedNs.filter((ns) => canSaveIn(ns, mine) && writes(nsRole[ns]));
+  const listTargets = selectedNs.filter((ns) => canSaveIn(ns, mine) && writes(effectiveRole(ns)));
   const listSaves = listTargets.includes(listPick) ? listPick : (listTargets[0] ?? "");
   // It writes somewhere (a collection, say) even with no default target; a repository is
   // always read.
-  const listWrites = selectedNs.some((ns) => !isRepo(ns) && writes(nsRole[ns]));
+  const listWrites = selectedNs.some((ns) => writes(effectiveRole(ns)));
   // A memory namespace you write, for Everything mode's "nowhere": a `*` claim names no
   // collection, so a token of it reads none and writes none.
   const youWriteSomewhere = eligibleNs.some(
@@ -653,6 +713,7 @@ function TokenForm({
       setSelectedNs((prev) => prev.filter((x) => x !== ns));
       setNsRole(({ [ns]: _, ...rest }) => rest);
     } else {
+      if (capture && selectedNs.length > 0) return;
       setSelectedNs((prev) => [...prev, ns]);
       setNsRole((m) => ({ ...m, [ns]: grantRoleOf(mine, ns) }));
     }
@@ -716,6 +777,13 @@ function TokenForm({
   };
 
   const onCreate = async () => {
+    if (
+      capture &&
+      (reach !== "listed" || selectedNs.length !== 1 || !eligibleNs.some((n) => n.namespace === selectedNs[0]))
+    ) {
+      toast("Capture credentials need one named namespace", "error");
+      return;
+    }
     const ttl = parseTtl(ttlDays);
     if (ttl === "invalid") {
       toast("Expiry must be 1-3650 days, 0 for never, or blank for 90", "error");
@@ -729,17 +797,30 @@ function TokenForm({
       namespaces = [...(everythingHome ? [everythingHome] : []), "*", ...restricted];
     } else {
       if (selectedNs.length === 0) return;
+      if (capture && selectedNs.length !== 1) {
+        toast("Choose exactly one namespace for a capture token", "error");
+        return;
+      }
       // Ordered = read priority; repositories are read-only.
       namespaces = selectedNs.map((ns) => ({
         namespace: ns,
-        role: isRepo(ns) ? "viewer" : nsRole[ns],
+        role: effectiveRole(ns),
       }));
     }
     // A list token's target goes as `saves_to`; with none, the field is left out.
     const savesTo = reach === "listed" && listSaves ? { saves_to: listSaves } : {};
     setBusy(true);
     try {
-      onCreated(await createToken({ name: name.trim() || undefined, namespaces, ttl_days: ttl, ...savesTo }));
+      onCreated(
+        await createToken({
+          name: name.trim() || undefined,
+          namespaces,
+          ttl_days: ttl,
+          ...savesTo,
+          ...(isCapture(type) ? { capture_origin: type } : {}),
+          ...(type === "personal" ? { personal: true } : {}),
+        }),
+      );
       setName("");
     } catch (e) {
       toastError("Failed", e);
@@ -751,7 +832,7 @@ function TokenForm({
   const nothingListed =
     mine !== null && eligibleNs.length === 0 && eligibleCollections.length === 0 && eligibleRepos.length === 0;
   // Not before the memberships load: the form would describe a token it cannot know.
-  const canCreate = rows !== null && (reach === "everything" || selectedNs.length > 0);
+  const canCreate = rows !== null && type !== "" && (reach === "everything" || selectedNs.length > 0);
   // What the ticked list means; how to reorder it is the list's own description (SearchOrder).
   const listHint =
     selectedNs.length === 0
@@ -775,7 +856,35 @@ function TokenForm({
         )}
       </div>
 
-      <ChoiceGroup<Reach> label="Can read" value={reach} onChange={setReach} options={REACH_OPTIONS} />
+      <ChoiceGroup<Reach>
+        label="Can read"
+        value={reach}
+        onChange={(value) => {
+          if (!capture || value === "listed") setReach(value);
+        }}
+        options={capture ? REACH_OPTIONS.filter((option) => option.value === "listed") : REACH_OPTIONS}
+      />
+
+      <ChoiceGroup<CredentialType | "">
+        label="Credential type"
+        value={type}
+        onChange={(value) => {
+          setType(value);
+          if (isCapture(value)) {
+            setReach("listed");
+            setSelectedNs((current) =>
+              current.filter((ns) => canSaveIn(ns, mine) && grantRoleOf(mine, ns) === "admin").slice(0, 1),
+            );
+          }
+        }}
+        options={offersPersonal(whoami) ? CREDENTIAL_OPTIONS : CREDENTIAL_OPTIONS.filter((o) => o.value !== "personal")}
+      />
+      {type === "" && <p className="m-0 text-xs text-text-muted">Pick what this token is for.</p>}
+      {capture && (
+        <p className="m-0 text-xs text-text-muted">
+          A capture token needs sign-in enabled, one namespace and writer access. A namespace admin issues it.
+        </p>
+      )}
 
       {reach === "everything" ? (
         <TokenReadScopePanel
@@ -925,7 +1034,8 @@ function TokenForm({
               order={selectedNs}
               label={rowName}
               isRepo={isRepo}
-              role={(ns) => nsRole[ns]}
+              role={effectiveRole}
+              fixedRole={capture}
               grant={(ns) => grantRoleOf(mine, ns)}
               onRole={(ns, r) => {
                 setPickNote("");
@@ -937,26 +1047,32 @@ function TokenForm({
           <p className="sr-only" role="status">
             {moved}
           </p>
-          <div className="flex gap-2">
-            <div className="min-w-0 flex-1">
-              <TextField
-                aria-label="New namespace name"
-                value={newNs}
-                onChange={(value) => setNewNs(value.replace(/[^a-zA-Z0-9_-]/g, ""))}
-                placeholder="A namespace of its own, e.g. nightly-bot"
-              />
+          {capture ? (
+            <p className="text-xs text-text-muted">
+              A capture token writes to a namespace that exists: create it in Namespace settings first.
+            </p>
+          ) : (
+            <div className="flex gap-2">
+              <div className="min-w-0 flex-1">
+                <TextField
+                  aria-label="New namespace name"
+                  value={newNs}
+                  onChange={(value) => setNewNs(value.replace(/[^a-zA-Z0-9_-]/g, ""))}
+                  placeholder="A namespace of its own, e.g. nightly-bot"
+                />
+              </div>
+              <Button
+                type="secondary"
+                htmlType="button"
+                iconLeft="plus"
+                onClick={onCreateNamespace}
+                disabled={!newNs.trim() || !whoami?.subject}
+                loading={addingNs}
+              >
+                Create namespace
+              </Button>
             </div>
-            <Button
-              type="secondary"
-              htmlType="button"
-              iconLeft="plus"
-              onClick={onCreateNamespace}
-              disabled={!newNs.trim() || !whoami?.subject}
-              loading={addingNs}
-            >
-              Create namespace
-            </Button>
-          </div>
+          )}
           <p className="text-xs text-text-muted">{listHint}</p>
         </fieldset>
       )}
@@ -1146,8 +1262,9 @@ function CreatedDialog({ created, onClose }: { created: TokenCreated | null; onC
     ...(created?.namespaces ?? []),
     ...knownCollections(collections, mine),
   ]);
-  // The last target picked; none yet: a script for a token that reads only some
-  // namespaces, Claude Code for one that reads everything.
+  const whoami = useStore((s) => s.whoami);
+  // The last target picked; none yet: Claude Code for a "My coding agent" token or one that
+  // reads everything, a script for one that reads only some namespaces.
   const [stored, setStored] = useState<ConnectTarget | null>(() => {
     // Blocked storage throws on read; the default stands in.
     try {
@@ -1157,7 +1274,16 @@ function CreatedDialog({ created, onClose }: { created: TokenCreated | null; onC
       return null;
     }
   });
-  const target: ConnectTarget = stored ?? (created && !created.reads_everything ? "script" : "claude-code");
+  const target: ConnectTarget =
+    stored ?? (created && !created.personal && !created.reads_everything ? "script" : "claude-code");
+  // A Standard token set up in a coding agent is its own writer: it does not find the
+  // sessions its maker's sign-in or other machines wrote.
+  const standardForAgent =
+    !!created &&
+    !created.personal &&
+    !created.capture_origin &&
+    (target === "claude-code" || target === "codex") &&
+    offersPersonal(whoami);
   const pick = (t: ConnectTarget) => {
     setStored(t);
     try {
@@ -1219,6 +1345,11 @@ function CreatedDialog({ created, onClose }: { created: TokenCreated | null; onC
             />
           ) : (
             <ClientConnect client={target} token={created.token} mcpUrl={created.mcp_url} />
+          )}
+          {standardForAgent && (
+            <div className="text-xs text-text-muted leading-relaxed" data-testid="standard-token-writes-as-itself">
+              This token writes as itself, not as you. For your own coding agent, create a "My coding agent" token.
+            </div>
           )}
           <div className="text-xs text-text-muted leading-relaxed">
             Revoke it in Settings › Tokens to disconnect every tool that uses it at once.

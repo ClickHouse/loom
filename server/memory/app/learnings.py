@@ -28,7 +28,8 @@ from server.memory.app.learning_access import (
     private_candidates_visible,
     private_candidates_visible_in,
 )
-from server.memory.app.provenance import writer_actor
+from server.memory.app.provenance import deciding_actor
+from server.memory.app.review_routes import refuse_non_person
 from server.memory.domain import assistant_rules
 from server.memory.domain.definitions import (
     CURATOR_DRAFT_KIND,
@@ -221,6 +222,11 @@ async def handle_learnings_review(
     if row is not None and row.get("source_kind") in PRIVATE_CANDIDATE_KINDS:
         if not await private_candidates_visible(input.org, input.namespace):
             raise HTTPException(status_code=404, detail={"code": "RESOURCE_NOT_FOUND"})
+    if row is not None and input.decision == "promote":
+        # Past the caller's reach on the candidate and before its claim: the candidate
+        # stays pending, whatever the destination.
+        await refuse_non_person(input.org, input.namespace)
+    if row is not None and row.get("source_kind") in PRIVATE_CANDIDATE_KINDS:
         from server.core import leases
         from server.core.errors import OverloadedError
 
@@ -331,7 +337,7 @@ async def _review(
             "status": target_status,
             "proposed_at": row.get("proposed_at") if private else row.get("proposed_at") or now,
             "decided_at": now,
-            "decided_by": writer_actor("learnings-reviewer") if private else input.approver,
+            "decided_by": (deciding_actor() or "learnings-reviewer") if private else input.approver,
             "decision_reason": input.reason,
             "version": version_over(int(row.get("version") or 0)),
         }
@@ -525,12 +531,16 @@ async def _promote_via_memory_set(
     (`curator_draft_review.fact`), and once: a repeat that finds it written writes nothing.
     A write that stored no row, because another row states the text, is refused."""
     from server.memory.app.write import handle_memory_set
+    from server.memory.domain.provenance import pipeline_actor
 
     if candidate_row.get("source_kind") == CURATOR_DRAFT_KIND:
         write = curator_draft_review.fact(org, namespace, candidate_row)
         if not await curator_draft_review.written(write):
-            # 409 PRECONDITION_FAILED (a row now under the key) bubbles up.
-            curator_draft_review.require_stored(await handle_memory_set(write))
+            # The reviewer is the row's actor: the token's, else the single user deciding
+            # from the HTTP op transport, whom no token names (`deciding_actor`).
+            with pipeline_actor(deciding_actor()):
+                # 409 PRECONDITION_FAILED (a row now under the key) bubbles up.
+                curator_draft_review.require_stored(await handle_memory_set(write))
         return
     deserialized = _proposed_value(candidate_row)
 
@@ -633,4 +643,4 @@ async def _do_promote_to_knowledge(
 def learnings_review_audit_subject(input: LearningsReviewInput, response: Any) -> dict[str, Any]:
     from server.observability import audit
 
-    return {**audit.input_subject(input), "approver": writer_actor("learnings-reviewer")}
+    return {**audit.input_subject(input), "approver": (deciding_actor() or "learnings-reviewer")}

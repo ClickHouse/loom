@@ -197,7 +197,7 @@ test("where prompts get pointers a checkout holds no block: none is not missing,
     assert.equal(
       said,
       `Loom: ${file} holds a Loom instruction block, which a checkout whose prompts get Loom's code pointers ` +
-        "does not need; `/loom:loom-setup` removes it. Tell the user once.",
+        "does not need; `/clickhouse-loom:loom-setup` removes it. Tell the user once.",
     );
     assert.equal(instructionStatus(root, "claude-code", true).state, "unneeded");
   }
@@ -206,10 +206,13 @@ test("where prompts get pointers a checkout holds no block: none is not missing,
   assert.equal(pointed(root, true), "");
   assert.equal(instructionStatus(root, "claude-code", true, true).state, "current");
   fs.writeFileSync(file, `${rules}\n${POINTED}\n`);
-  assert.match(pointed(root, true), /`\/loom:loom-setup` removes it/);
+  assert.match(pointed(root, true), /`\/clickhouse-loom:loom-setup` removes it/);
   // Without pointers that text is an older plugin's: one to update.
   assert.equal(blockState(fs.readFileSync(file, "utf8")), "outdated");
-  assert.match(setupNotice(root, { client: "claude-code", tmp: scratch() }), /`\/loom:loom-setup` updates it/);
+  assert.match(
+    setupNotice(root, { client: "claude-code", tmp: scratch() }),
+    /`\/clickhouse-loom:loom-setup` updates it/,
+  );
   assert.deepEqual(applyInstructions(root, { client: "claude-code" }), { file, action: "updated" });
   assert.equal(fs.readFileSync(file, "utf8"), `${rules}\n${BLOCK}\n`);
 
@@ -651,7 +654,7 @@ test("a current block in an AGENTS.md this machine leaves unread: the checks say
     setupNotice(root, { client: "claude-code", tmp: scratch() }),
     `Loom: ${agents} holds the Loom instruction block, and Claude Code does not read that file on this machine, ` +
       `where ${because} holds text; ` +
-      "`/loom:loom-setup` adds the line that imports it to the root's CLAUDE.md. Tell the user once.",
+      "`/clickhouse-loom:loom-setup` adds the line that imports it to the root's CLAUDE.md. Tell the user once.",
   );
   assert.equal(fs.existsSync(claude), false, "the notice changes no file");
   // Codex reads AGENTS.md whatever is above the checkout.
@@ -685,7 +688,7 @@ test("a CLAUDE.md that holds only the block beside AGENTS.md: the checks say AGE
   assert.equal(
     said,
     `Loom: ${claude} holds only the Loom instruction block, so Claude Code reads it and not this repository's AGENTS.md; ` +
-      "`/loom:loom-setup` moves the block into AGENTS.md. Tell the user once.",
+      "`/clickhouse-loom:loom-setup` moves the block into AGENTS.md. Tell the user once.",
   );
   assert.equal(setupNotice(root, { client: "claude-code", tmp }), "", "said once");
   assert.deepEqual(tree(root), { "AGENTS.md": RULES, "CLAUDE.md": `${BLOCK}\n` }, "the notice changes no file");
@@ -756,7 +759,10 @@ test("setup replaces a block that puts the search ahead of the agent's own, and 
     const file = path.join(root, "CLAUDE.md");
     fs.writeFileSync(file, `# House rules\n\nUse tabs.\n\n${old}\n\n## After\n\nKept.\n`);
     assert.equal(blockState(fs.readFileSync(file, "utf8")), "outdated");
-    assert.match(setupNotice(root, { client: "claude-code", tmp: scratch() }), /`\/loom:loom-setup` updates it/);
+    assert.match(
+      setupNotice(root, { client: "claude-code", tmp: scratch() }),
+      /`\/clickhouse-loom:loom-setup` updates it/,
+    );
     assert.deepEqual(applyInstructions(root, { client: "claude-code" }), { file, action: "updated" });
     const text = fs.readFileSync(file, "utf8");
     assert.equal(text, `# House rules\n\nUse tabs.\n\n${BLOCK}\n\n## After\n\nKept.\n`);
@@ -869,7 +875,7 @@ test("setupNotice: one line for a checkout without the current block, once until
   const opts = { client: "claude-code", tmp };
   const first = setupNotice(root, opts);
   assert.match(first, /^Loom: .*CLAUDE\.md has no Loom instruction block/);
-  assert.match(first, /; `\/loom:loom-setup` writes it\. Tell the user once\.$/);
+  assert.match(first, /; `\/clickhouse-loom:loom-setup` writes it\. Tell the user once\.$/);
   assert.doesNotMatch(first, /\n/);
   assert.equal(setupNotice(root, opts), "", "said once");
   assert.equal(fs.existsSync(path.join(root, "CLAUDE.md")), false, "the notice writes nothing to the repository");
@@ -1109,7 +1115,7 @@ test("a home folder spelled another way: the client's own CLAUDE.md is known by 
       const unread =
         `Loom: ${agents} holds the Loom instruction block, and Claude Code does not read that file on this ` +
         `machine, where ${mine} holds text${note}; ` +
-        "`/loom:loom-setup` adds the line that imports it to the root's CLAUDE.md. Tell the user once.";
+        "`/clickhouse-loom:loom-setup` adds the line that imports it to the root's CLAUDE.md. Tell the user once.";
       assert.equal(notice, unread, at);
     }
     // Under another spelling a CLAUDE.md above the checkout that links to the client's own is not the client's
@@ -1470,7 +1476,7 @@ test("the status check warns about a checkout without the current block and pass
   assert.equal(missing.grade, "WARN");
   assert.match(
     missing.detail,
-    /has no Loom instruction block, so the agent rarely calls Loom's code tools here; `\/loom:loom-setup` writes it/,
+    /has no Loom instruction block, so the agent rarely calls Loom's code tools here; `\/clickhouse-loom:loom-setup` writes it/,
   );
   const outdated = await line({ file: "/r/AGENTS.md", state: "outdated", client: "codex" });
   assert.equal(outdated.grade, "WARN");
@@ -1503,14 +1509,14 @@ test("the status check warns about a checkout without the current block and pass
     detail:
       "/r/AGENTS.md holds the Loom instruction block, and Claude Code does not read that file on this machine, " +
       "where /CLAUDE.md holds text; " +
-      "`/loom:loom-setup` adds the line that imports it to the root's CLAUDE.md",
+      "`/clickhouse-loom:loom-setup` adds the line that imports it to the root's CLAUDE.md",
   });
   assert.deepEqual(await line({ file: "/r/CLAUDE.md", state: "alone", client: "claude-code" }), {
     name: "instructions",
     grade: "WARN",
     detail:
       "/r/CLAUDE.md holds only the Loom instruction block, so Claude Code reads it and not this repository's " +
-      "AGENTS.md; `/loom:loom-setup` moves the block into AGENTS.md",
+      "AGENTS.md; `/clickhouse-loom:loom-setup` moves the block into AGENTS.md",
   });
 });
 

@@ -13,7 +13,9 @@ import {
   curatorStatus,
   type CuratorDraft,
   type CuratorFinding,
+  type CuratorFlagged,
   type CuratorLastPass,
+  type CuratorReports,
   type CuratorSetup,
   type CuratorStatus,
   type CuratorStewardship,
@@ -92,7 +94,14 @@ const held = (id: string, key: string, over: Partial<MemoryById> = {}): MemoryBy
   ...over,
 });
 
-const PIN_TITLE = "Served on 3 or more of the last 7 days; a pin stamps the fact with the person who pins it";
+const PIN_TITLE =
+  "Served on 3 or more of the last 7 days, or to 3 or more readers in them; a pin stamps the fact with the person who pins it";
+const BREADTH_UNREAD = {
+  code: "breadth_unread",
+  title: "Facts read by many readers are not listed: the read record could not be counted",
+};
+/** A pin candidate as the server lists it. */
+const candidate = (key: string, over: Partial<CuratorFinding>) => finding(key, "served_often", PIN_TITLE, over);
 
 /** Every section, as a server on this build answers an admin. One finding carries a code
  *  and a title this build has no words for. */
@@ -129,6 +138,29 @@ const FULL: CuratorStatus = {
 
 const CARDS = ["Proposals", "Needs a second look", "Out of date", "Startup budget", "Worth pinning", "Pins to remove"];
 
+/** A namespace's reports as the server answers them when it read them and none is open. */
+const NO_REPORTS: CuratorReports = {
+  missing: 0,
+  incorrect: 0,
+  outdated: 0,
+  oldest_at: null,
+  documents: [],
+  not_listed: 0,
+  unavailable: "",
+};
+/** Reports the server did not read: it sends the code and no count. */
+const unread = (code: string): CuratorReports => ({ ...NO_REPORTS, unavailable: code });
+const REPORTED = "Reported incorrect or outdated";
+/** A fact with `count` open reports, the newest of them `ref`. */
+const problem = (key: string, count: number, ref: string) => finding(key, "problem_reported", REPORTED, { count, ref });
+/** Every section, with `flagged` as given over a section that lists nothing. */
+const reported = (flagged: Partial<CuratorFlagged>): CuratorStatus => ({
+  ...FULL,
+  flagged: { items: [], unavailable: "", ...flagged },
+});
+/** A time `hours` from now (before it when negative), as the server serves one. */
+const at = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
+
 beforeEach(() => {
   window.history.replaceState(null, "", "/admin/review_queue?tab=curator");
   resetNamespaceRoleCache();
@@ -159,6 +191,16 @@ async function show(status: CuratorStatus) {
   await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
   return view;
 }
+
+/** Renders the panel over `status` in place of the one a test drew before. */
+async function showNext(status: CuratorStatus) {
+  cleanup();
+  vi.mocked(curatorStatus).mockClear();
+  return show(status);
+}
+
+/** The address of the Reports tab for the namespace on screen, with `rest` of its query. */
+const reportsHref = (rest = "") => `/admin/review_queue?namespace=team&tab=reports${rest}`;
 
 const card = (title: string) => screen.getByRole("region", { name: title });
 const cards = () => screen.queryAllByRole("heading", { level: 2 }).map((h) => h.textContent);
@@ -248,6 +290,136 @@ describe("CuratorPanel", () => {
     expect(cards()).toEqual(CARDS);
   });
 
+  it("lists a fact whose cited document is gone", async () => {
+    // Fails when the card drops either title or the document, a row does not open its
+    // fact, or the rule that lists such a fact is missing.
+    const stale = {
+      items: [
+        finding("refund-window", "source_changed", "Source document changed", { ref: "document:kb://refunds.md" }),
+        finding("returns-label", "source_gone", "Source document gone", { ref: "document:kb://returns.md" }),
+      ],
+      unavailable: "",
+      citing_unavailable: "",
+    };
+    vi.mocked(getMemoryById).mockResolvedValue(held("id-returns-label", "returns-label"));
+    await show({ ...FULL, stale });
+    const changed = rowOf("Out of date", "refund-window");
+    expect(within(changed).getByText("Source document changed")).toBeInTheDocument();
+    expect(within(changed).getByText("document:kb://refunds.md")).toBeInTheDocument();
+    const gone = rowOf("Out of date", "returns-label");
+    expect(within(gone).getByText("Source document gone")).toBeInTheDocument();
+    expect(within(gone).getByText("document:kb://returns.md")).toBeInTheDocument();
+    const out = within(card("Out of date"));
+    expect(
+      out.getByText(
+        "A fact that cites a document is listed when the document's title or text changes or the document is deleted. Saving the fact's text takes it off the list.",
+      ),
+    ).toBeInTheDocument();
+    expect(out.queryByText(/are not shown/)).toBeNull();
+    // The rule belongs to this card alone.
+    expect(within(card("Needs a second look")).queryByText(/cites a document/)).toBeNull();
+    // The row opens its fact, as every finding does.
+    await userEvent.click(out.getByRole("button", { name: "returns-label" }));
+    await waitFor(() => expect(useStore.getState().inspectedMemoryKey).toBe("returns-label"));
+    expect(vi.mocked(getMemoryById).mock.calls[0]?.slice(0, 2)).toEqual(["acme", "id-returns-label"]);
+  });
+
+  it("says when the citing facts were not read", async () => {
+    // Fails when a list that leaves out the facts citing a document reads as the whole
+    // list, or drops the facts it does hold.
+    const kept = must(FULL.stale, "the stale section").items;
+    const said: Record<string, string> = {
+      too_large:
+        "More facts cite a document than this list reads, so facts whose cited document changed or was deleted are not shown.",
+      unavailable:
+        "The cited documents could not be read, so facts whose cited document changed or was deleted are not shown.",
+      // A code a later server sends still says those facts are missing.
+      paused: "Facts whose cited document changed or was deleted are not shown.",
+    };
+    for (const [code, words] of Object.entries(said)) {
+      const view = await show({ ...FULL, stale: { items: kept, unavailable: "", citing_unavailable: code } });
+      const out = within(card("Out of date"));
+      expect(out.getByText(words)).toBeInTheDocument();
+      expect(out.getByText(/Saving the fact's text takes it off the list/)).toBeInTheDocument();
+      expect(within(rowOf("Out of date", "upload-backoff")).getByText("Linked code changed")).toBeInTheDocument();
+      view.unmount();
+      vi.mocked(curatorStatus).mockClear();
+    }
+    // With no other stale fact the card says so, and still what it leaves out.
+    await show({ ...FULL, stale: { items: [], unavailable: "", citing_unavailable: "too_large" } });
+    const empty = within(card("Out of date"));
+    expect(empty.getByText("Nothing to do")).toBeInTheDocument();
+    expect(empty.getByText(said.too_large as string)).toBeInTheDocument();
+  });
+
+  it("shows days, readers and sessions", async () => {
+    const { container } = await show({
+      pin: {
+        items: [
+          candidate("deploy-checklist", { count: 5, readers: 4, sessions: 9 }),
+          candidate("oncall-rota", { count: 1, readers: 4, sessions: 0 }),
+          candidate("vpn-setup", { count: 0, readers: 1, sessions: 1 }),
+        ],
+        unavailable: "",
+        partial: null,
+      },
+    });
+    // The sentence under the title; the Count column keeps the days.
+    const both = within(rowOf("Worth pinning", "deploy-checklist"));
+    expect(both.getByText(PIN_TITLE)).toBeInTheDocument();
+    expect(both.getByText("Served on 5 of 7 days to 4 readers in 9 sessions")).toBeInTheDocument();
+    expect(both.getByText("5")).toBeInTheDocument();
+    // No read named a session: none is printed as 0.
+    expect(
+      within(rowOf("Worth pinning", "oncall-rota")).getByText("Served on 1 of 7 days to 4 readers"),
+    ).toBeInTheDocument();
+    expect(
+      within(rowOf("Worth pinning", "vpn-setup")).getByText("Served on 0 of 7 days to 1 reader in 1 session"),
+    ).toBeInTheDocument();
+    // A whole section says nothing above its table.
+    expect(within(card("Worth pinning")).queryByText(BREADTH_UNREAD.title)).toBeNull();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("shows days alone when readers were not read", async () => {
+    await show({
+      ...FULL,
+      pin: {
+        items: [
+          candidate("not-counted", { count: 5, readers: null, sessions: null }),
+          // A server one release behind sends neither field.
+          candidate("from-an-older-server", { count: 4 }),
+        ],
+        unavailable: "",
+      },
+    });
+    const pins = within(card("Worth pinning"));
+    expect(within(rowOf("Worth pinning", "not-counted")).getByText("Served on 5 of 7 days")).toBeInTheDocument();
+    expect(
+      within(rowOf("Worth pinning", "from-an-older-server")).getByText("Served on 4 of 7 days"),
+    ).toBeInTheDocument();
+    expect(pins.queryByText(/days to \d/)).toBeNull();
+    // A finding of another code carries no such line.
+    expect(within(card("Pins to remove")).queryByText(/Served on \d/)).toBeNull();
+  });
+
+  it("prints the section line when breadth was not read", async () => {
+    await show({
+      pin: {
+        items: [candidate("deploy-checklist", { count: 3, readers: null, sessions: null })],
+        unavailable: "",
+        partial: BREADTH_UNREAD,
+      },
+      unpin: { items: [], unavailable: "", partial: null },
+    });
+    const pins = within(card("Worth pinning"));
+    // Above the table, in the server's words: the list is not every candidate.
+    const line = pins.getByText(BREADTH_UNREAD.title);
+    expect(line.compareDocumentPosition(pins.getByRole("table")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(rowOf("Worth pinning", "deploy-checklist")).getByText("Served on 3 of 7 days")).toBeVisible();
+    expect(within(card("Pins to remove")).queryByText(BREADTH_UNREAD.title)).toBeNull();
+  });
+
   it("skips a section the server did not send", async () => {
     // A server on an earlier build answers three sections; a null is a section not computed.
     await show({
@@ -308,6 +480,29 @@ describe("CuratorPanel", () => {
 
     expect(container.textContent).not.toMatch(/memory\.|curator\.|_by_id/);
     expect(container.textContent).not.toMatch(/\b(admin|writer|viewer)\b/i);
+  });
+
+  // Fails when a flagged finding has no way to its served revisions, when that way opens
+  // another holder's fact than the key does, or when a card of another kind offers it.
+  it("links a flagged fact to its served revisions", async () => {
+    vi.mocked(getMemoryById).mockResolvedValue(held("id-refund-window", "refund-window", { user_id: "alice" }));
+    await show(FULL);
+    const row = within(rowOf("Needs a second look", "refund-window"));
+    await userEvent.click(row.getByRole("button", { name: "Served revisions of refund-window" }));
+    await waitFor(() => expect(useStore.getState().inspectedMemoryKey).toBe("refund-window"));
+    const { inspectedAgent, inspectedOwner, inspectedSection } = useStore.getState();
+    expect([inspectedAgent, inspectedOwner]).toEqual(["support", { user_id: "alice", session_id: "-" }]);
+    expect(inspectedSection).toBe("served");
+    expect(vi.mocked(getMemoryById).mock.calls[0]?.slice(0, 2)).toEqual(["acme", "id-refund-window"]);
+
+    // The key opens the same fact with no section asked for.
+    act(() => useStore.getState().inspect(null));
+    await userEvent.click(row.getByRole("button", { name: "refund-window" }));
+    await waitFor(() => expect(useStore.getState().inspectedMemoryKey).toBe("refund-window"));
+    expect(useStore.getState().inspectedSection).toBeUndefined();
+    for (const title of ["Out of date", "Worth pinning", "Pins to remove"]) {
+      expect(within(card(title)).queryByRole("button", { name: /^Served revisions/ })).toBeNull();
+    }
   });
 
   it("says on the row that a finding's fact did not open, and why a read of it failed", async () => {
@@ -395,6 +590,236 @@ describe("CuratorPanel", () => {
     expect(fireEvent.keyDown(document.body, { key: "ArrowUp" })).toBe(true);
   });
 
+  it("lists a reported memory with its open reports", async () => {
+    // Fails when a reported fact is not drawn as a finding, when its count is not said, or
+    // when its row no longer opens the fact.
+    vi.mocked(getMemoryById).mockResolvedValue(held("id-refund-window", "refund-window"));
+    const { container } = await show(
+      reported({ items: [problem("refund-window", 3, "r-9")], reports: { ...NO_REPORTS, incorrect: 2, outdated: 1 } }),
+    );
+    const row = within(rowOf("Needs a second look", "refund-window"));
+    expect(row.getByText(REPORTED)).toBeInTheDocument();
+    expect(row.getByRole("link", { name: "3 open reports on refund-window" })).toHaveTextContent(/^3$/);
+    await userEvent.click(row.getByRole("button", { name: "refund-window" }));
+    await waitFor(() => expect(useStore.getState().inspectedMemoryKey).toBe("refund-window"));
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("links one open report to the report, several to the filtered tab", async () => {
+    // Fails when one report does not open by its id, when several do not open the tab
+    // filtered to the key, or when a plain click reloads the page in place of moving.
+    await show(
+      reported({
+        items: [problem("refund-window", 1, "r-1"), problem("sla-hours", 3, "r-7"), problem("no-id", 1, "")],
+        reports: { ...NO_REPORTS, incorrect: 5 },
+      }),
+    );
+    const link = (key: string, name: string) => within(rowOf("Needs a second look", key)).getByRole("link", { name });
+    const one = link("refund-window", "1 open report on refund-window");
+    expect(one).toHaveAttribute("href", reportsHref("&report=r-1"));
+    expect(link("sla-hours", "3 open reports on sla-hours")).toHaveAttribute("href", reportsHref("&key=sla-hours"));
+    // One report whose id the answer does not carry opens the tab at the key.
+    expect(link("no-id", "1 open report on no-id")).toHaveAttribute("href", reportsHref("&key=no-id"));
+    // A finding of another code keeps its plain count.
+    await showNext(FULL);
+    expect(within(rowOf("Needs a second look", "refund-window")).queryByRole("link")).toBeNull();
+    await showNext(reported({ items: [problem("refund-window", 1, "r-1")], reports: { ...NO_REPORTS, incorrect: 1 } }));
+    const count = within(rowOf("Needs a second look", "refund-window")).getByRole("link");
+    const tab = () => new URLSearchParams(window.location.search).get("tab");
+    // A click with a modifier is the browser's, which opens the address in a new tab: the
+    // page stays where it is.
+    expect(fireEvent.click(count, { ctrlKey: true })).toBe(true);
+    expect(tab()).toBe("curator");
+    // A plain click moves to the report without a page load.
+    expect(fireEvent.click(count)).toBe(false);
+    expect(useStore.getState().view).toBe("admin:review_queue");
+    expect(tab()).toBe("reports");
+    expect(new URLSearchParams(window.location.search).get("report")).toBe("r-1");
+  });
+
+  it("lists a reported document with no apply control", async () => {
+    // Fails when a reported document is not listed, when its address does not open it, when
+    // its count does not link to its reports, or when the row grows a control that changes it.
+    const { container } = await show(
+      reported({
+        reports: {
+          ...NO_REPORTS,
+          outdated: 4,
+          documents: [
+            { source_uri: "handbook/returns.md", count: 1, ref: "r-4" },
+            { source_uri: "handbook/sla.md", count: 3, ref: "r-8" },
+          ],
+        },
+      }),
+    );
+    const look = within(card("Needs a second look"));
+    // No fact is listed: the documents are the card's one table.
+    const table = within(look.getByRole("table", { name: "Reported documents" }));
+    expect(look.getAllByRole("table")).toHaveLength(1);
+    expect(table.getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["Document", "Count"]);
+    expect(table.getByRole("link", { name: "1 open report on handbook/returns.md" })).toHaveAttribute(
+      "href",
+      reportsHref("&report=r-4"),
+    );
+    expect(table.getByRole("link", { name: "3 open reports on handbook/sla.md" })).toHaveAttribute(
+      "href",
+      reportsHref(`&key=${encodeURIComponent("handbook/sla.md")}`),
+    );
+    // The address and the count are the row's only controls.
+    expect(table.getAllByRole("button").map((b) => b.textContent)).toEqual(["handbook/returns.md", "handbook/sla.md"]);
+    expect(table.getAllByRole("link")).toHaveLength(2);
+    // A reported document is a row the arrow keys reach.
+    expect(fireEvent.keyDown(document.body, { key: "ArrowDown" })).toBe(false);
+    expect(table.getByRole("button", { name: "handbook/returns.md" })).toHaveFocus();
+    expect(await axeViolations(container)).toEqual([]);
+    // Its address opens the document in Knowledge.
+    await userEvent.click(table.getByRole("button", { name: "handbook/sla.md" }));
+    expect(useStore.getState().view).toBe("knowledge");
+    expect(new URLSearchParams(window.location.search).get("doc")).toBe("handbook/sla.md");
+    act(() => useStore.setState({ pendingDocSourceUri: null }));
+  });
+
+  it("says the reported documents are the first when the table is as long as the tab asked for", async () => {
+    // Fails when a table cut at the tab's limit reads as every reported document.
+    const documents = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({ source_uri: `handbook/page-${i}.md`, count: 1, ref: `r-${i}` }));
+    const said = () => within(card("Needs a second look")).queryByText("The first 20 documents are listed.");
+    await show(reported({ reports: { ...NO_REPORTS, outdated: 30, documents: documents(20) } }));
+    expect(said()).toBeInTheDocument();
+    // The sentence of a cut list of facts is not drawn for the documents.
+    expect(within(card("Needs a second look")).queryByText("The first 20 are listed.")).toBeNull();
+    await showNext(reported({ reports: { ...NO_REPORTS, outdated: 19, documents: documents(19) } }));
+    expect(said()).toBeNull();
+  });
+
+  it("links the open report counts to the Reports tab", async () => {
+    // Fails when a kind's count is dropped, when the oldest report's age is not said, or
+    // when the line no longer leads to the Reports tab.
+    await show(
+      reported({
+        items: [problem("refund-window", 2, "r-2")],
+        reports: { ...NO_REPORTS, missing: 4, incorrect: 2, outdated: 1, oldest_at: at(-72) },
+      }),
+    );
+    const look = within(card("Needs a second look"));
+    const line = must(look.getByText(/^Open reports:/).closest("p"), "the report line");
+    expect(line).toHaveTextContent("Open reports: 2 incorrect, 1 outdated, 4 missing knowledge.");
+    expect(line).toHaveTextContent(/The oldest was filed .+\. Open the Reports tab$/);
+    expect(within(line).getByRole("link", { name: "Open the Reports tab" })).toHaveAttribute("href", reportsHref());
+    expect(line).not.toHaveTextContent("not listed");
+
+    // With no oldest time the line says none.
+    await showNext(reported({ reports: { ...NO_REPORTS, missing: 1 } }));
+    const bare = must(
+      within(card("Needs a second look"))
+        .getByText(/^Open reports:/)
+        .closest("p"),
+      "the report line",
+    );
+    expect(bare).toHaveTextContent(
+      /^Open reports: 0 incorrect, 0 outdated, 1 missing knowledge\. Open the Reports tab$/,
+    );
+  });
+
+  it("says how many reported items are not listed", async () => {
+    // Fails when a reported item the card does not list goes unsaid, or one is said as many.
+    const line = () =>
+      within(card("Needs a second look"))
+        .getByText(/^Open reports:/)
+        .closest("p");
+    await show(reported({ reports: { ...NO_REPORTS, incorrect: 6, not_listed: 3 } }));
+    expect(line()).toHaveTextContent(/Open the Reports tab 3 reported items are not listed here\.$/);
+    await showNext(reported({ reports: { ...NO_REPORTS, incorrect: 2, not_listed: 1 } }));
+    expect(line()).toHaveTextContent(/Open the Reports tab 1 reported item is not listed here\.$/);
+  });
+
+  it("keeps the counts when there are too many reported items to list", async () => {
+    // Fails when the counts are dropped with the list, or a number of unlisted items is
+    // said for a list that was not built.
+    await show(
+      reported({
+        items: [finding("refund-window", "harm_reported", "Reported harmful", { count: 4 })],
+        reports: { ...NO_REPORTS, incorrect: 900, outdated: 400, unavailable: "too_large", not_listed: 0 },
+      }),
+    );
+    const look = within(card("Needs a second look"));
+    const line = must(look.getByText(/^Too many reported items to list here\./).closest("p"), "the report line");
+    expect(line).toHaveTextContent(
+      /^Too many reported items to list here\. Open reports: 900 incorrect, 400 outdated, 0 missing knowledge\. Open the Reports tab$/,
+    );
+    expect(line).not.toHaveTextContent("not listed");
+    // The section's other findings are still listed.
+    expect(within(rowOf("Needs a second look", "refund-window")).getByText("Reported harmful")).toBeInTheDocument();
+
+    // The section over its own cap says so and still says the reports.
+    await showNext(
+      reported({ items: [], unavailable: "too_large", reports: { ...NO_REPORTS, incorrect: 2, oldest_at: at(-3) } }),
+    );
+    const over = within(card("Needs a second look"));
+    expect(over.getByText("Too many rows to list here")).toBeInTheDocument();
+    expect(over.getByText(/^Open reports:/).closest("p")).toHaveTextContent("Open reports: 2 incorrect");
+  });
+
+  it("draws no report line for a server that sends none", async () => {
+    // Fails when an answer without the reports draws a line, a table or a zero for them.
+    for (const flagged of [
+      { items: [], unavailable: "" },
+      { items: [], unavailable: "", reports: null },
+    ]) {
+      await showNext({ ...FULL, flagged });
+      const look = within(card("Needs a second look"));
+      expect(look.getByText("Nothing to do")).toBeInTheDocument();
+      expect(look.queryByText(/report/i)).toBeNull();
+      expect(look.queryByRole("table")).toBeNull();
+      expect(look.queryByRole("link")).toBeNull();
+    }
+    // Its findings are drawn as before.
+    await showNext(FULL);
+    const look = within(card("Needs a second look"));
+    expect(look.getAllByRole("table")).toHaveLength(1);
+    expect(look.queryByText(/report/i, { ignore: "td, td *" })).toBeNull();
+  });
+
+  it("says nothing to do only when no report is open", async () => {
+    // Fails when an open report, an unlisted item or a reported document reads as nothing
+    // to do, or when no open report draws a line.
+    const said = () => within(card("Needs a second look")).queryByText("Nothing to do");
+    await show(reported({ reports: NO_REPORTS }));
+    expect(said()).toBeInTheDocument();
+    expect(within(card("Needs a second look")).queryByText(/report/i)).toBeNull();
+    for (const reports of [
+      { ...NO_REPORTS, missing: 1 },
+      { ...NO_REPORTS, incorrect: 1 },
+      { ...NO_REPORTS, outdated: 1 },
+      { ...NO_REPORTS, not_listed: 1 },
+      { ...NO_REPORTS, outdated: 1, documents: [{ source_uri: "handbook/sla.md", count: 1, ref: "r-1" }] },
+      { ...NO_REPORTS, unavailable: "unreadable" },
+      { ...NO_REPORTS, unavailable: "too_large" },
+    ]) {
+      await showNext(reported({ reports }));
+      expect(said()).toBeNull();
+    }
+  });
+
+  it("shows no count when the reports could not be read", async () => {
+    // Fails when reports that were not read show a number, which would read as none open.
+    for (const [code, words] of [
+      ["unreadable", "The open reports could not be read."],
+      ["a_code_of_a_later_build", "The open reports are not available."],
+    ]) {
+      await showNext(
+        reported({ items: [finding("refund-window", "harm_reported", "Reported harmful")], reports: unread(code) }),
+      );
+      const look = within(card("Needs a second look"));
+      const line = must(look.getByText(new RegExp(`^${words.replace(".", "\\.")}`)).closest("p"), "the report line");
+      expect(line).toHaveTextContent(new RegExp(`^${words.replace(".", "\\.")} Open the Reports tab$`));
+      expect(line).not.toHaveTextContent(/\d/);
+      expect(within(line).getByRole("link", { name: "Open the Reports tab" })).toHaveAttribute("href", reportsHref());
+      // The findings that were read are listed.
+      expect(within(rowOf("Needs a second look", "refund-window")).getByText("Reported harmful")).toBeInTheDocument();
+    }
+  });
+
   it("says the findings are not available when the server lacks the op", async () => {
     vi.mocked(curatorStatus).mockRejectedValueOnce(new ApiError({ status: 404 }));
     seed("admin");
@@ -418,9 +843,6 @@ describe("CuratorPanel", () => {
     expect(curatorStatus).toHaveBeenCalledTimes(2);
   });
 });
-
-/** A time `hours` from now (before it when negative), as the run ledger serves one. */
-const at = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
 
 /** The newest pass as the report serves it: started an hour and a half ago. */
 const lastPass = (over: Partial<CuratorLastPass> = {}): CuratorLastPass => ({
@@ -614,7 +1036,7 @@ describe("CuratorPanel's scheduled pass", () => {
     await show({ ...FULL, mode: "assist", state: "ok", next_due_at: at(22.5), last_pass: assist, budget });
     expect(passCard().getByText(/^Model work of the last pass/)).toHaveTextContent(
       "Model work of the last pass: the curator's share of the daily cost cap was spent; 3 calls, $0.1200. " +
-        "The curator spent $0.1200 of its $0.1000 share of the daily cost cap in the last 24 hours.",
+        "The curator spent $0.1200 of its $0.1000 share of the daily cost cap over the current hour and the 24 before it.",
     );
     again();
     // A code this build has no words for is shown as it is; no cap and an unread budget say so.
@@ -623,7 +1045,7 @@ describe("CuratorPanel's scheduled pass", () => {
     await show({ ...FULL, mode: "assist", state: "ok", next_due_at: at(22.5), last_pass: later, budget: uncapped });
     expect(passCard().getByText(/^Model work of the last pass/)).toHaveTextContent(
       "Model work of the last pass: queued; 1 call, $0.0000. " +
-        "The curator spent $0.1200 in the last 24 hours. This namespace has no daily cost cap.",
+        "The curator spent $0.1200 over the current hour and the 24 before it. This namespace has no daily cost cap.",
     );
     again();
     const unread = { ...budget, unavailable: "unreadable" };

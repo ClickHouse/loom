@@ -174,11 +174,35 @@ async def test_a_namespace_whose_misses_left_the_window_gets_an_empty_build() ->
     assert await heads() == ["what is arr"]
 
     # The live build still lists the namespace, and its pass writes an empty build.
-    assert (org, NS) in await gaps_store.namespaces_to_build(gaps_store.MISS_DAYS, 10_000)
+    assert (org, NS) in await gaps_store.namespaces_to_build(
+        gaps_store.MISS_DAYS, 10_000, refused=()
+    )
     assert await worker.build_namespace(org, NS) == 0
     assert await heads() == []
     # Its latest build holds no gap now, so later passes leave it alone.
-    assert (org, NS) not in await gaps_store.namespaces_to_build(gaps_store.MISS_DAYS, 10_000)
+    assert (org, NS) not in await gaps_store.namespaces_to_build(
+        gaps_store.MISS_DAYS, 10_000, refused=()
+    )
+
+
+async def test_a_suspended_orgs_namespaces_take_no_build_slot() -> None:
+    from server.core.datetimes import naive_utc_now_seconds
+
+    active, held, kept = unique_org("gapsa"), unique_org("gapsh"), unique_org("gapsk")
+    await _seed(active)
+    await _seed(held)
+    # An org with no recent miss whose latest build still holds a gap: the second arm.
+    built = naive_utc_now_seconds()
+    base = {"org": kept, "namespace": NS, "build": 1, "built_at": built, "last_at": built}
+    gap = {**base, "gap_id": "g", "head": "what is arr", "samples": [], "askers": 3, "asks": 3}
+    marker = {**base, "gap_id": "", "head": "", "samples": [], "askers": 0, "asks": 0}
+    await gaps_store.insert_build([gap, marker])
+
+    pairs = await gaps_store.namespaces_to_build(gaps_store.MISS_DAYS, 10_000, refused=[held, kept])
+    assert (active, NS) in pairs
+    assert (held, NS) not in pairs and (kept, NS) not in pairs
+    every = await gaps_store.namespaces_to_build(gaps_store.MISS_DAYS, 10_000, refused=())
+    assert {(active, NS), (held, NS), (kept, NS)} <= set(every)
 
 
 async def test_a_user_erasure_matches_a_mixed_case_subject() -> None:

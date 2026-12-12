@@ -183,6 +183,7 @@ def test_claim_commit_and_list_agree(
         "name": "notes",
         "enabled": True,
         "starts_after": "",
+        "copies": "kept",
     }
     assert _shown(control_plane_url, viewer, org)["requested_at"]
     second = _post(
@@ -210,6 +211,48 @@ def test_claim_commit_and_list_agree(
     assert '"error": "server_off"' in text
     for secret in (turn["claim"], second["claim"], "cursor-1"):
         assert secret not in text
+
+
+def test_a_partial_listing_reads_reader_bound(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when the list shows no cut reason for a turn whose listing goes on, keeps
+    one after the listing completed, or shows another word than the rate limit for a
+    turn the upstream limited."""
+    org, worker = _assigned(
+        control_plane_url, mint_test_token, ch_client, worker_source_org, "worker-cut"
+    )
+    viewer = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
+    at = {"org": org, "namespace": HOME, "name": "notes"}
+    commit = "knowledge.source.worker.commit"
+    assert _shown(control_plane_url, viewer, org)["cut_reason"] == ""
+
+    def end(claim: str, **outcome: Any) -> dict[str, Any]:
+        """The sync block a viewer is shown once the turn's last commit landed."""
+        body = {**at, "claim": claim, "seq": 1, "done": True, **outcome}
+        ended = _post(control_plane_url, worker, commit, body)
+        assert ended.status_code == 200, ended.text[:300]
+        return _shown(control_plane_url, viewer, org)
+
+    first = _claimed(control_plane_url, worker, org)
+    sync = end(first["claim"], listing="partial")
+    assert (sync["status"], sync["reason"], sync["cut_reason"]) == ("importing", "", "reader_bound")
+
+    # A listing that goes on is due at once, and the turn that completes it clears the word.
+    second = _claimed(control_plane_url, worker, org)
+    sync = end(second["claim"], listing="complete")
+    assert (sync["status"], sync["cut_reason"]) == ("ok", "")
+
+    writer = mint_test_token(org=org, namespaces=[HOME], roles=["writer"], subject="wes")
+    asked = _post(control_plane_url, writer, "knowledge.source.sync_now", at)
+    assert asked.status_code == 200, asked.text[:300]
+    third = _claimed(control_plane_url, worker, org)
+    sync = end(third["claim"], listing="partial", error="rate_limited")
+    assert (sync["status"], sync["reason"], sync["cut_reason"]) == (
+        "failed",
+        "rate_limited",
+        "rate_limited",
+    )
 
 
 def test_two_concurrent_claims_give_one_turn(
@@ -288,7 +331,7 @@ def test_a_claim_by_another_subject_answers_as_missing(
 async def test_a_claim_reads_only_the_callers_home(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
-    """Fails when a claim's read of the registry or of the sync states is not bounded to
+    """Fails when a claim's read of the registry or of the sync-state table is not bounded to
     the caller's own `(org, namespace)` key range."""
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
     from server.auth.context import current_auth_var
@@ -329,9 +372,9 @@ async def test_a_claim_reads_only_the_callers_home(
         for r in reads
         if {"loom.knowledge_sources", "loom.code_index_state"} & set(r["tables"])
     ]
-    # The registry rows, their states, the retirement entry of the one due source, and
-    # that source's state once more under its turn lease.
-    assert len(scoped) == 4, scoped
+    # The registry rows, their states, the due source's retirement entry and, under its
+    # turn lease, its state once more and its exclusion list.
+    assert len(scoped) == 5, scoped
     for query in scoped:
         assert f"(org = '{org}') AND (namespace = '{HOME}')" in query, query
 
@@ -766,6 +809,116 @@ def test_a_hit_of_an_uploaded_document_names_its_source(
     assert resaved.json()["detail"]["code"] == "SOURCE_METADATA_LOCKED"
     after = _hit(control_plane_url, member, org, query, uri)
     assert (after["synced_from"], after["source_link"]) == (before, link)
+
+
+def _copy_row(ch_client: Any, org: str, uri: str) -> dict[str, Any]:
+    """Every column of the live document row at `uri`."""
+    (row,) = ch_client.query(
+        "SELECT * FROM loom.documents FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String} "
+        "AND superseded_at IS NULL",
+        parameters={"org": org, "ns": HOME, "uri": uri},
+    ).named_results()
+    return dict(row)
+
+
+def _chunk_rows(ch_client: Any, org: str, uri: str) -> int:
+    """How many chunk rows `uri` holds, live or retired."""
+    ((count,),) = ch_client.query(
+        "SELECT count() FROM loom.chunks "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}",
+        parameters={"org": org, "ns": HOME, "uri": uri},
+    ).result_rows
+    return int(count)
+
+
+def test_a_new_revision_of_the_same_text_writes_one_row_and_keeps_the_chunks(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when an upload of a new revision of a document whose title, text and tags
+    did not change writes a chunk row or retires the copy's chunks, when its row does
+    not name the upload's revision and link, loses the date the copy held or differs in
+    another column, when the page of stored copies does not list the copy as searchable
+    at the new revision, when a member's search no longer finds it, when the same
+    upload repeated writes again, when a changed tag keeps the old chunks, or when a
+    new revision that differs from the copy only in spacing keeps the copy's text."""
+    org, worker = _assigned(
+        control_plane_url, mint_test_token, ch_client, worker_source_org, "worker-same-text"
+    )
+    member = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
+    at = {"org": org, "namespace": HOME}
+    mine = {**at, "name": "notes", "claim": _claimed(control_plane_url, worker, org)["claim"]}
+    # Line ends, a tab and spaces at the end: the copy is compared as it is stored.
+    text = "# Slipway rota\r\n\r\nThe thistlewharf winch is greased\ton the first tide.  \n"
+    query = "thistlewharf winch first tide"
+    sent = {"tags": ["label:slipway"], "title": "Slipway rota"}
+
+    def put(content: str = text, **fields: Any) -> dict[str, Any]:
+        answer = _post(
+            control_plane_url,
+            worker,
+            "knowledge.source.worker.put",
+            {**mine, **_upload("page-1", content, **{**sent, **fields})},
+        )
+        assert answer.status_code == 200, answer.text[:300]
+        return dict(answer.json())
+
+    first = put(
+        modified_at="2026-02-27T10:00:00+02:00", source_link="https://pages.example.com/page-1"
+    )
+    uri = first["source_uri"]
+    assert first["status"] == "stored"  # the sentinel: the copy and its chunks are written
+    before = _copy_row(ch_client, org, uri)
+    chunk_rows = _chunk_rows(ch_client, org, uri)
+    assert chunk_rows > 0 and _live_chunk_versions(ch_client, org, uri) == [before["version"]]
+
+    moved = "https://pages.example.com/slipway/page-1"
+    again = put(revision="r2", modified_at="2026-03-01T09:30:00+00:00", source_link=moved)
+    assert again == {"status": "unchanged", "source_uri": uri}
+    # One document row and nothing else: no chunk row, and the copy's chunks still live.
+    assert _chunk_rows(ch_client, org, uri) == chunk_rows
+    assert _live_chunk_versions(ch_client, org, uri) == [before["version"]]
+    after = _copy_row(ch_client, org, uri)
+    assert after["version"] > before["version"]
+    assert json.loads(after["metadata"]) == {
+        **json.loads(before["metadata"]),
+        "source_revision": "r2",
+        "source_link": moved,
+    }
+    assert json.loads(after["metadata"])["source_modified_at"] == "2026-02-27T08:00:00+00:00"
+    carried = [column for column in before if column not in ("metadata", "version")]
+    assert {c: after[c] for c in carried} == {c: before[c] for c in carried}
+
+    # The worker's next listing finds the copy at the new revision, a member still finds
+    # its text, and the hit names the upload's link.
+    stored = _post(control_plane_url, worker, "knowledge.source.worker.stored", mine)
+    assert stored.status_code == 200, stored.text[:300]
+    (item,) = stored.json()["items"]
+    assert (item["document_id"], item["revision"], item["searchable"]) == ("page-1", "r2", True)
+    assert item["content_sha256"] == before["content_sha256"]
+    hit = _hit(control_plane_url, member, org, query, uri)
+    assert (hit["title"], hit["source_link"]) == ("Slipway rota", moved)
+    # The same upload again writes nothing.
+    assert put(revision="r2", source_link=moved) == {"status": "unchanged", "source_uri": uri}
+    assert _copy_row(ch_client, org, uri)["version"] == after["version"]
+
+    # A changed tag is stored on the row and on new chunks, and the old ones are retired.
+    retagged = put(revision="r3", tags=["label:slipway", "state:open"], source_link=moved)
+    assert retagged == {"status": "stored", "source_uri": uri}
+    last = _copy_row(ch_client, org, uri)
+    assert last["tags"][3:] == ["label:slipway", "state:open"]
+    assert _live_chunk_versions(ch_client, org, uri) == [last["version"]]
+    assert _chunk_rows(ch_client, org, uri) > chunk_rows
+    assert _hit(control_plane_url, member, org, query, uri)["source_uri"] == uri
+
+    # A new revision that differs from the copy only in spacing has the copy's hash and
+    # another text: it is stored whole, as sent.
+    respaced = text.replace("is greased", "is  greased")
+    spaced = put(respaced, revision="r4", tags=["label:slipway", "state:open"], source_link=moved)
+    assert spaced == {"status": "stored", "source_uri": uri}
+    final = _copy_row(ch_client, org, uri)
+    assert (final["content"], final["content_sha256"]) == (respaced, last["content_sha256"])
+    assert _live_chunk_versions(ch_client, org, uri) == [final["version"]]
 
 
 @pytest.mark.parametrize(

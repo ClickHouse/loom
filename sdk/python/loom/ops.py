@@ -91,6 +91,7 @@ OpName = Literal[
     "code.repo.remote_branches",
     "code.repo.remove",
     "code.repo.set_access",
+    "code.repo.set_documents",
     "code.repo.set_source",
     "code.repos",
     "code.review_brief",
@@ -113,6 +114,7 @@ OpName = Literal[
     "collection.move",
     "conflicts.allowlist_list",
     "conflicts.allowlist_remove",
+    "conflicts.bulk_accept",
     "conflicts.list",
     "conflicts.propose_revision",
     "conflicts.resolve",
@@ -127,6 +129,7 @@ OpName = Literal[
     "conversation.create",
     "conversation.delete",
     "conversation.get",
+    "conversation.import",
     "conversation.list",
     "conversation.list_saved_messages",
     "conversation.save_message",
@@ -141,6 +144,7 @@ OpName = Literal[
     "cost.budget_status",
     "cost.record_turns",
     "cost.summary",
+    "curator.opinions_request",
     "curator.status",
     "decision.chain",
     "decision.outcome",
@@ -223,10 +227,14 @@ OpName = Literal[
     "knowledge.reports.submit",
     "knowledge.reports.update",
     "knowledge.restore",
+    "knowledge.schema_checks.get",
+    "knowledge.schema_checks.list",
+    "knowledge.schema_checks.run",
     "knowledge.schema_checks.set",
     "knowledge.search",
     "knowledge.source.add",
     "knowledge.source.check",
+    "knowledge.source.exclude",
     "knowledge.source.inspect",
     "knowledge.source.list",
     "knowledge.source.live",
@@ -245,11 +253,14 @@ OpName = Literal[
     "knowledge.source.worker_accounts",
     "knowledge.source.worker_approve",
     "knowledge.source.worker_assign",
+    "knowledge.source.worker_capabilities",
+    "knowledge.source.worker_disconnect",
     "knowledge.source.worker_enroll",
     "knowledge.source.worker_link",
     "knowledge.source.worker_preview",
     "knowledge.source.worker_profiles",
     "knowledge.source.worker_register",
+    "knowledge.source.worker_resources",
     "knowledge.source.worker_unlink",
     "knowledge.suites.add_draft",
     "knowledge.suites.dismiss_drafts",
@@ -261,11 +272,14 @@ OpName = Literal[
     "knowledge.synthesize",
     "knowledge.update_metadata",
     "knowledge.upsert",
+    "knowledge.vector_search_set",
+    "knowledge.vector_search_status",
     "learnings.list",
     "learnings.quality",
     "learnings.review",
     "memory.agents_list",
     "memory.aggregate",
+    "memory.amend",
     "memory.append_batch",
     "memory.apply",
     "memory.ask",
@@ -278,6 +292,7 @@ OpName = Literal[
     "memory.changes",
     "memory.clear",
     "memory.consolidate",
+    "memory.consolidate_apply",
     "memory.copy_rule.delete",
     "memory.copy_rule.list",
     "memory.copy_rule.run",
@@ -309,6 +324,7 @@ OpName = Literal[
     "memory.import_curated",
     "memory.import_evidence",
     "memory.inspect",
+    "memory.instructions_sync",
     "memory.keys",
     "memory.lineage",
     "memory.link",
@@ -360,6 +376,7 @@ OpName = Literal[
     "namespace.browse",
     "namespace.cancel_request",
     "namespace.delete",
+    "namespace.findings_history",
     "namespace.get",
     "namespace.guide_get",
     "namespace.guide_history",
@@ -383,6 +400,7 @@ OpName = Literal[
     "namespace.summary",
     "namespace.taxonomy",
     "namespace.tune",
+    "namespace.tune_apply",
     "namespace.validate",
     "namespace.worklist",
     "observe.crystallize",
@@ -393,8 +411,14 @@ OpName = Literal[
     "ops.projection_failures.list",
     "ops.projection_failures.resolve",
     "ops.projection_failures.retry",
+    "org.create",
+    "org.get",
+    "org.list",
     "org.model_calls",
+    "org.retention",
     "org.set_model_calls",
+    "org.set_retention",
+    "org.update",
     "policy.check",
     "policy.decisions",
     "policy.delete",
@@ -418,6 +442,7 @@ OpName = Literal[
     "profile_schema.get",
     "profile_schema.set",
     "run.begin",
+    "run.compare_revisions",
     "run.complete",
     "run.get",
     "run.grade",
@@ -433,6 +458,7 @@ OpName = Literal[
     "skill.check",
     "skill.decide",
     "skill.delete",
+    "skill.fork",
     "skill.get",
     "skill.list",
     "skill.save",
@@ -543,6 +569,7 @@ OP_NAMES: tuple[str, ...] = (
     "code.repo.remote_branches",
     "code.repo.remove",
     "code.repo.set_access",
+    "code.repo.set_documents",
     "code.repo.set_source",
     "code.repos",
     "code.review_brief",
@@ -565,6 +592,7 @@ OP_NAMES: tuple[str, ...] = (
     "collection.move",
     "conflicts.allowlist_list",
     "conflicts.allowlist_remove",
+    "conflicts.bulk_accept",
     "conflicts.list",
     "conflicts.propose_revision",
     "conflicts.resolve",
@@ -579,6 +607,7 @@ OP_NAMES: tuple[str, ...] = (
     "conversation.create",
     "conversation.delete",
     "conversation.get",
+    "conversation.import",
     "conversation.list",
     "conversation.list_saved_messages",
     "conversation.save_message",
@@ -593,6 +622,7 @@ OP_NAMES: tuple[str, ...] = (
     "cost.budget_status",
     "cost.record_turns",
     "cost.summary",
+    "curator.opinions_request",
     "curator.status",
     "decision.chain",
     "decision.outcome",
@@ -675,10 +705,14 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.reports.submit",
     "knowledge.reports.update",
     "knowledge.restore",
+    "knowledge.schema_checks.get",
+    "knowledge.schema_checks.list",
+    "knowledge.schema_checks.run",
     "knowledge.schema_checks.set",
     "knowledge.search",
     "knowledge.source.add",
     "knowledge.source.check",
+    "knowledge.source.exclude",
     "knowledge.source.inspect",
     "knowledge.source.list",
     "knowledge.source.live",
@@ -697,11 +731,14 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.worker_accounts",
     "knowledge.source.worker_approve",
     "knowledge.source.worker_assign",
+    "knowledge.source.worker_capabilities",
+    "knowledge.source.worker_disconnect",
     "knowledge.source.worker_enroll",
     "knowledge.source.worker_link",
     "knowledge.source.worker_preview",
     "knowledge.source.worker_profiles",
     "knowledge.source.worker_register",
+    "knowledge.source.worker_resources",
     "knowledge.source.worker_unlink",
     "knowledge.suites.add_draft",
     "knowledge.suites.dismiss_drafts",
@@ -713,11 +750,14 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.synthesize",
     "knowledge.update_metadata",
     "knowledge.upsert",
+    "knowledge.vector_search_set",
+    "knowledge.vector_search_status",
     "learnings.list",
     "learnings.quality",
     "learnings.review",
     "memory.agents_list",
     "memory.aggregate",
+    "memory.amend",
     "memory.append_batch",
     "memory.apply",
     "memory.ask",
@@ -730,6 +770,7 @@ OP_NAMES: tuple[str, ...] = (
     "memory.changes",
     "memory.clear",
     "memory.consolidate",
+    "memory.consolidate_apply",
     "memory.copy_rule.delete",
     "memory.copy_rule.list",
     "memory.copy_rule.run",
@@ -761,6 +802,7 @@ OP_NAMES: tuple[str, ...] = (
     "memory.import_curated",
     "memory.import_evidence",
     "memory.inspect",
+    "memory.instructions_sync",
     "memory.keys",
     "memory.lineage",
     "memory.link",
@@ -812,6 +854,7 @@ OP_NAMES: tuple[str, ...] = (
     "namespace.browse",
     "namespace.cancel_request",
     "namespace.delete",
+    "namespace.findings_history",
     "namespace.get",
     "namespace.guide_get",
     "namespace.guide_history",
@@ -835,6 +878,7 @@ OP_NAMES: tuple[str, ...] = (
     "namespace.summary",
     "namespace.taxonomy",
     "namespace.tune",
+    "namespace.tune_apply",
     "namespace.validate",
     "namespace.worklist",
     "observe.crystallize",
@@ -845,8 +889,14 @@ OP_NAMES: tuple[str, ...] = (
     "ops.projection_failures.list",
     "ops.projection_failures.resolve",
     "ops.projection_failures.retry",
+    "org.create",
+    "org.get",
+    "org.list",
     "org.model_calls",
+    "org.retention",
     "org.set_model_calls",
+    "org.set_retention",
+    "org.update",
     "policy.check",
     "policy.decisions",
     "policy.delete",
@@ -870,6 +920,7 @@ OP_NAMES: tuple[str, ...] = (
     "profile_schema.get",
     "profile_schema.set",
     "run.begin",
+    "run.compare_revisions",
     "run.complete",
     "run.get",
     "run.grade",
@@ -885,6 +936,7 @@ OP_NAMES: tuple[str, ...] = (
     "skill.check",
     "skill.decide",
     "skill.delete",
+    "skill.fork",
     "skill.get",
     "skill.list",
     "skill.save",
@@ -1523,6 +1575,18 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "code.repo.set_documents": OpSpec(
+        "code.repo.set_documents",
+        "CodeRepoSetDocumentsInput",
+        "CodeRepoSetDocumentsBody",
+        "CodeRepoSetDocumentsOutput",
+        True,
+        "admin",
+        "experimental",
+        3000,
+        True,
+        False,
+    ),
     "code.repo.set_source": OpSpec(
         "code.repo.set_source",
         "CodeRepoSetSourceInput",
@@ -1788,6 +1852,18 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "conflicts.bulk_accept": OpSpec(
+        "conflicts.bulk_accept",
+        "ConflictsBulkAcceptInput",
+        "ConflictsBulkAcceptBody",
+        "ConflictsBulkAcceptOutput",
+        True,
+        "admin",
+        "experimental",
+        5000,
+        True,
+        False,
+    ),
     "conflicts.list": OpSpec(
         "conflicts.list",
         "ConflictsListInput",
@@ -1955,6 +2031,18 @@ OPS: dict[str, OpSpec] = {
         100,
         False,
         True,
+    ),
+    "conversation.import": OpSpec(
+        "conversation.import",
+        "ConversationImportInput",
+        "ConversationImportBody",
+        "ConversationAppendOutput",
+        True,
+        "writer",
+        "experimental",
+        130,
+        False,
+        False,
     ),
     "conversation.list": OpSpec(
         "conversation.list",
@@ -2124,6 +2212,18 @@ OPS: dict[str, OpSpec] = {
         False,
         True,
     ),
+    "curator.opinions_request": OpSpec(
+        "curator.opinions_request",
+        "CuratorOpinionsRequestInput",
+        "CuratorOpinionsRequestBody",
+        "CuratorOpinionsRequestOutput",
+        True,
+        "admin",
+        "experimental",
+        1000,
+        False,
+        False,
+    ),
     "curator.status": OpSpec(
         "curator.status",
         "CuratorStatusInput",
@@ -2252,11 +2352,11 @@ OPS: dict[str, OpSpec] = {
         "ExtractionPolicyGetBody",
         "ExtractionPolicyOutput",
         True,
-        "org_admin",
+        "viewer",
         "experimental",
         50,
         False,
-        False,
+        True,
     ),
     "extraction_policy.set": OpSpec(
         "extraction_policy.set",
@@ -3108,9 +3208,46 @@ OPS: dict[str, OpSpec] = {
         "writer",
         "experimental",
         200,
-        True,
+        False,
         False,
         client_timeout_s=300,
+    ),
+    "knowledge.schema_checks.get": OpSpec(
+        "knowledge.schema_checks.get",
+        "KnowledgeSchemaChecksGetInput",
+        "KnowledgeSchemaChecksGetBody",
+        "KnowledgeSchemaChecksGetOutput",
+        True,
+        "viewer",
+        "experimental",
+        300,
+        False,
+        True,
+    ),
+    "knowledge.schema_checks.list": OpSpec(
+        "knowledge.schema_checks.list",
+        "KnowledgeSchemaChecksListInput",
+        "KnowledgeSchemaChecksListBody",
+        "KnowledgeSchemaChecksListOutput",
+        True,
+        "viewer",
+        "experimental",
+        1500,
+        False,
+        True,
+    ),
+    "knowledge.schema_checks.run": OpSpec(
+        "knowledge.schema_checks.run",
+        "KnowledgeSchemaChecksRunInput",
+        "KnowledgeSchemaChecksRunBody",
+        "KnowledgeSchemaChecksRunOutput",
+        False,
+        "writer",
+        "experimental",
+        32000,
+        False,
+        False,
+        client_timeout_s=135,
     ),
     "knowledge.schema_checks.set": OpSpec(
         "knowledge.schema_checks.set",
@@ -3158,6 +3295,18 @@ OPS: dict[str, OpSpec] = {
         "experimental",
         30000,
         False,
+        False,
+    ),
+    "knowledge.source.exclude": OpSpec(
+        "knowledge.source.exclude",
+        "KnowledgeSourceExcludeInput",
+        "KnowledgeSourceExcludeBody",
+        "KnowledgeSourceExcludeOutput",
+        False,
+        "writer",
+        "experimental",
+        5000,
+        True,
         False,
     ),
     "knowledge.source.inspect": OpSpec(
@@ -3376,6 +3525,30 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "knowledge.source.worker_capabilities": OpSpec(
+        "knowledge.source.worker_capabilities",
+        "KnowledgeSourceWorkerCapabilitiesInput",
+        "KnowledgeSourceWorkerCapabilitiesBody",
+        "KnowledgeSourceWorkerCapabilitiesOutput",
+        True,
+        "viewer",
+        "experimental",
+        8000,
+        False,
+        True,
+    ),
+    "knowledge.source.worker_disconnect": OpSpec(
+        "knowledge.source.worker_disconnect",
+        "KnowledgeSourceWorkerDisconnectInput",
+        "KnowledgeSourceWorkerDisconnectBody",
+        "KnowledgeSourceWorkerDisconnectOutput",
+        True,
+        "viewer",
+        "experimental",
+        5000,
+        True,
+        False,
+    ),
     "knowledge.source.worker_enroll": OpSpec(
         "knowledge.source.worker_enroll",
         "KnowledgeSourceWorkerEnrollInput",
@@ -3435,6 +3608,18 @@ OPS: dict[str, OpSpec] = {
         "experimental",
         1000,
         True,
+        False,
+    ),
+    "knowledge.source.worker_resources": OpSpec(
+        "knowledge.source.worker_resources",
+        "KnowledgeSourceWorkerResourcesInput",
+        "KnowledgeSourceWorkerResourcesBody",
+        "KnowledgeSourceWorkerResourcesOutput",
+        True,
+        "writer",
+        "experimental",
+        8000,
+        False,
         False,
     ),
     "knowledge.source.worker_unlink": OpSpec(
@@ -3569,6 +3754,30 @@ OPS: dict[str, OpSpec] = {
         False,
         False,
     ),
+    "knowledge.vector_search_set": OpSpec(
+        "knowledge.vector_search_set",
+        "KnowledgeVectorSearchSetInput",
+        "KnowledgeVectorSearchSetBody",
+        "KnowledgeVectorSearchSetOutput",
+        True,
+        "admin",
+        "experimental",
+        3500,
+        True,
+        False,
+    ),
+    "knowledge.vector_search_status": OpSpec(
+        "knowledge.vector_search_status",
+        "KnowledgeVectorSearchStatusInput",
+        "KnowledgeVectorSearchStatusBody",
+        "KnowledgeVectorSearchStatusOutput",
+        True,
+        "viewer",
+        "experimental",
+        1500,
+        False,
+        True,
+    ),
     "learnings.list": OpSpec(
         "learnings.list",
         "LearningsListInput",
@@ -3629,6 +3838,18 @@ OPS: dict[str, OpSpec] = {
         False,
         True,
     ),
+    "memory.amend": OpSpec(
+        "memory.amend",
+        "MemoryAmendInput",
+        "MemoryAmendBody",
+        "MemoryAmendOutput",
+        False,
+        "writer",
+        "experimental",
+        170,
+        True,
+        False,
+    ),
     "memory.append_batch": OpSpec(
         "memory.append_batch",
         "MemoryAppendBatchInput",
@@ -3646,7 +3867,7 @@ OPS: dict[str, OpSpec] = {
         "MemoryApplyInput",
         "MemoryApplyBody",
         "MemoryApplyOutput",
-        False,
+        True,
         "writer",
         "experimental",
         3000,
@@ -3770,6 +3991,18 @@ OPS: dict[str, OpSpec] = {
         "writer",
         "stable",
         15000,
+        True,
+        False,
+    ),
+    "memory.consolidate_apply": OpSpec(
+        "memory.consolidate_apply",
+        "MemoryConsolidateApplyInput",
+        "MemoryConsolidateApplyBody",
+        "MemoryConsolidateApplyOutput",
+        True,
+        "writer",
+        "experimental",
+        35000,
         True,
         False,
     ),
@@ -4145,6 +4378,18 @@ OPS: dict[str, OpSpec] = {
         False,
         True,
     ),
+    "memory.instructions_sync": OpSpec(
+        "memory.instructions_sync",
+        "MemoryInstructionsSyncInput",
+        "MemoryInstructionsSyncBody",
+        "MemoryInstructionsSyncOutput",
+        True,
+        "viewer",
+        "experimental",
+        500,
+        True,
+        False,
+    ),
     "memory.keys": OpSpec(
         "memory.keys",
         "MemoryKeysInput",
@@ -4177,7 +4422,7 @@ OPS: dict[str, OpSpec] = {
         False,
         "writer",
         "stable",
-        60,
+        110,
         True,
         False,
     ),
@@ -4502,7 +4747,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "writer",
         "stable",
-        200,
+        250,
         False,
         False,
     ),
@@ -4757,6 +5002,18 @@ OPS: dict[str, OpSpec] = {
         60,
         True,
         False,
+    ),
+    "namespace.findings_history": OpSpec(
+        "namespace.findings_history",
+        "NamespaceFindingsHistoryInput",
+        "NamespaceFindingsHistoryBody",
+        "NamespaceFindingsHistoryOutput",
+        True,
+        "viewer",
+        "experimental",
+        300,
+        False,
+        True,
     ),
     "namespace.get": OpSpec(
         "namespace.get",
@@ -5034,6 +5291,18 @@ OPS: dict[str, OpSpec] = {
         False,
         True,
     ),
+    "namespace.tune_apply": OpSpec(
+        "namespace.tune_apply",
+        "NamespaceTuneApplyInput",
+        "NamespaceTuneApplyBody",
+        "NamespaceTuneApplyOutput",
+        True,
+        "writer",
+        "experimental",
+        5000,
+        True,
+        False,
+    ),
     "namespace.validate": OpSpec(
         "namespace.validate",
         "NamespaceValidateInput",
@@ -5154,11 +5423,59 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "org.create": OpSpec(
+        "org.create",
+        "OrgCreateInput",
+        "OrgCreateBody",
+        "OrgClaimed",
+        True,
+        "platform_admin",
+        "experimental",
+        300,
+        True,
+        False,
+    ),
+    "org.get": OpSpec(
+        "org.get",
+        "OrgGetInput",
+        "OrgGetBody",
+        "OrgGetOutput",
+        True,
+        "platform_admin",
+        "experimental",
+        100,
+        False,
+        False,
+    ),
+    "org.list": OpSpec(
+        "org.list",
+        "OrgListInput",
+        "OrgListBody",
+        "OrgListOutput",
+        True,
+        "platform_admin",
+        "experimental",
+        200,
+        False,
+        False,
+    ),
     "org.model_calls": OpSpec(
         "org.model_calls",
         "OrgModelCallsInput",
         "OrgModelCallsBody",
         "OrgModelCallsOutput",
+        True,
+        "org_admin",
+        "experimental",
+        50,
+        False,
+        False,
+    ),
+    "org.retention": OpSpec(
+        "org.retention",
+        "OrgRetentionInput",
+        "OrgRetentionBody",
+        "OrgRetentionOutput",
         True,
         "org_admin",
         "experimental",
@@ -5175,6 +5492,30 @@ OPS: dict[str, OpSpec] = {
         "org_admin",
         "experimental",
         100,
+        True,
+        False,
+    ),
+    "org.set_retention": OpSpec(
+        "org.set_retention",
+        "OrgSetRetentionInput",
+        "OrgSetRetentionBody",
+        "OrgRetentionOutput",
+        True,
+        "org_admin",
+        "experimental",
+        400,
+        True,
+        False,
+    ),
+    "org.update": OpSpec(
+        "org.update",
+        "OrgUpdateInput",
+        "OrgUpdateBody",
+        "OrgClaimed",
+        True,
+        "platform_admin",
+        "experimental",
+        300,
         True,
         False,
     ),
@@ -5454,6 +5795,18 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "run.compare_revisions": OpSpec(
+        "run.compare_revisions",
+        "RunCompareRevisionsInput",
+        "RunCompareRevisionsBody",
+        "RunCompareRevisionsOutput",
+        True,
+        "viewer",
+        "experimental",
+        800,
+        False,
+        True,
+    ),
     "run.complete": OpSpec(
         "run.complete",
         "RunCompleteInput",
@@ -5558,7 +5911,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "writer",
         "experimental",
-        200,
+        250,
         True,
         False,
     ),
@@ -5632,6 +5985,18 @@ OPS: dict[str, OpSpec] = {
         "experimental",
         600,
         False,
+        False,
+    ),
+    "skill.fork": OpSpec(
+        "skill.fork",
+        "SkillForkInput",
+        "SkillForkBody",
+        "SkillForkOutput",
+        True,
+        "writer",
+        "experimental",
+        800,
+        True,
         False,
     ),
     "skill.get": OpSpec(
@@ -6278,7 +6643,7 @@ OPS: dict[str, OpSpec] = {
         False,
         "writer",
         "experimental",
-        80,
+        160,
         False,
         False,
     ),
@@ -6290,7 +6655,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "writer",
         "experimental",
-        40,
+        160,
         False,
         False,
     ),
@@ -6326,7 +6691,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "writer",
         "experimental",
-        80,
+        160,
         False,
         False,
     ),
@@ -6338,7 +6703,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "writer",
         "stable",
-        40,
+        160,
         False,
         False,
     ),
@@ -6349,6 +6714,25 @@ OPS: dict[str, OpSpec] = {
 # for another time, and the answer field that holds the block. A request that
 # sent one of the fields and got no block was not answered for that time.
 PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
+    "facts.list": (("as_of",), "coverage"),
+    "facts.path": (("as_of",), "coverage"),
+    "facts.related": (("as_of",), "coverage"),
+    "facts.traverse": (("as_of",), "coverage"),
+    "knowledge.get": (
+        (
+            "known_as_of",
+            "revision",
+        ),
+        "history_coverage",
+    ),
+    "knowledge.search": (("known_as_of",), "coverage"),
+    "memory.ask": (
+        (
+            "known_as_of",
+            "as_of",
+        ),
+        "coverage",
+    ),
     "memory.bulk_get": (
         (
             "known_as_of",
@@ -6356,6 +6740,7 @@ PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
         ),
         "coverage",
     ),
+    "memory.definitions.list": (("known_as_of",), "coverage"),
     "memory.get": (
         (
             "known_as_of",
@@ -6378,6 +6763,21 @@ PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
         ),
         "coverage",
     ),
+    "memory.record.query": (
+        (
+            "known_as_of",
+            "as_of",
+        ),
+        "coverage",
+    ),
+    "memory.search": (
+        (
+            "known_as_of",
+            "as_of",
+        ),
+        "coverage",
+    ),
+    "namespace.guide_get": (("known_as_of",), "coverage"),
     "namespace.history_coverage": (
         (
             "known_as_of",
@@ -6385,6 +6785,14 @@ PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
         ),
         "coverage",
     ),
+    "search.query": (
+        (
+            "known_as_of",
+            "as_of",
+        ),
+        "coverage",
+    ),
+    "skill.get": (("known_as_of",), "coverage"),
 }
 
 
@@ -6401,6 +6809,7 @@ class AdminUsersInput(TypedDict, total=False):
     namespace: NotRequired[Optional[str]]
     include_service_accounts: NotRequired[bool]
     limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
 
 
 class AdminUsersBody(TypedDict, total=False):
@@ -6408,11 +6817,14 @@ class AdminUsersBody(TypedDict, total=False):
     namespace: NotRequired[Optional[str]]
     include_service_accounts: NotRequired[bool]
     limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
 
 
 class AdminUsersOutput(TypedDict, total=False):
     users: Required[list["UserSummary"]]
     total: Required[int]
+    next_cursor: NotRequired[Optional[str]]
+    truncated: NotRequired[bool]
     total_pending_elevations: NotRequired[int]
     total_active_last_7d: NotRequired[int]
     platform_admins_configured: Required[list[str]]
@@ -7120,6 +7532,7 @@ class UseGuidance(TypedDict, total=False):
                 "code_unchanged",
                 "freshness_unknown",
                 "dispute_unknown",
+                "stage_undecided",
             ]
         ]
     ]
@@ -7150,7 +7563,9 @@ class GuidanceLifecycle(TypedDict, total=False):
 
 
 class GuidanceFreshness(TypedDict, total=False):
-    source: Required[Literal["unchanged", "changed", "missing", "not_applicable", "unknown"]]
+    source: Required[
+        Literal["unchanged", "changed", "missing", "not_syncing", "not_applicable", "unknown"]
+    ]
     code: Required[
         Literal["fresh", "moved", "changed", "unresolved", "missing", "not_applicable", "unknown"]
     ]
@@ -7159,7 +7574,7 @@ class GuidanceFreshness(TypedDict, total=False):
 class DefinitionDisputeDetail(TypedDict, total=False):
     "The other live definitions of a served definition's names, in its namespace."
 
-    state: Required[Literal["suspected", "alternatives", "allowed"]]
+    state: Required[Literal["suspected", "alternatives", "allowed", "confirmed"]]
     names: Required[list[str]]
     applies_to: Required[dict[str, str]]
     others: Required[list["OtherClaim"]]
@@ -7571,6 +7986,7 @@ class CodeEditContextInput(TypedDict, total=False):
     include_related_source: NotRequired[bool]
     at_commit: NotRequired[str]
     diff: NotRequired[str]
+    token_budget: NotRequired[int]
 
 
 class CodeEditContextBody(TypedDict, total=False):
@@ -7587,6 +8003,7 @@ class CodeEditContextBody(TypedDict, total=False):
     include_related_source: NotRequired[bool]
     at_commit: NotRequired[str]
     diff: NotRequired[str]
+    token_budget: NotRequired[int]
 
 
 class CodeSymbolOutput(TypedDict, total=False):
@@ -8044,6 +8461,7 @@ class CodeImpactInput(TypedDict, total=False):
     offset: NotRequired[int]
     pr_number: NotRequired[int]
     new_side_sha: NotRequired[str]
+    touched_ids: NotRequired[bool]
 
 
 class CodeImpactBody(TypedDict, total=False):
@@ -8071,6 +8489,7 @@ class CodeImpactBody(TypedDict, total=False):
     offset: NotRequired[int]
     pr_number: NotRequired[int]
     new_side_sha: NotRequired[str]
+    touched_ids: NotRequired[bool]
 
 
 class CodeImpactOutput(TypedDict, total=False):
@@ -8081,6 +8500,7 @@ class CodeImpactOutput(TypedDict, total=False):
     co_change_files: Required[list[dict[str, Any]]]
     blast_radius_score: NotRequired[float]
     touched_symbols: NotRequired[list[dict[str, Any]]]
+    touched_source_left_out: NotRequired[int]
     co_change_missing: NotRequired[list[dict[str, Any]]]
     owners: NotRequired[list[dict[str, Any]]]
     reverts: NotRequired[list[dict[str, Any]]]
@@ -8161,6 +8581,7 @@ class CodeIndexStatusOutput(TypedDict, total=False):
     namespace: Required[str]
     provider: NotRequired[str]
     profile: NotRequired[str]
+    indexer: NotRequired[str]
     compiler_candidates: NotRequired[list[str]]
     quality_warnings: NotRequired[list[str]]
     git_head: NotRequired[str]
@@ -8755,6 +9176,37 @@ class CodeRepoSetAccessOutput(TypedDict, total=False):
     effective_within_s: Required[int]
 
 
+class CodeRepoSetDocumentsInput(TypedDict, total=False):
+    "A maintainer turns a repository's Markdown files into documents, or off again."
+
+    org: Required[str]
+    namespace: Required[str]
+    enabled: Required[bool]
+    paths: NotRequired[list[str]]
+    link_template: NotRequired[str]
+
+
+class CodeRepoSetDocumentsBody(TypedDict, total=False):
+    "A maintainer turns a repository's Markdown files into documents, or off again."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    enabled: Required[bool]
+    paths: NotRequired[list[str]]
+    link_template: NotRequired[str]
+
+
+class CodeRepoSetDocumentsOutput(TypedDict, total=False):
+    org: Required[str]
+    namespace: Required[str]
+    enabled: Required[bool]
+    paths: NotRequired[list[str]]
+    link_template: NotRequired[str]
+    previous_enabled: NotRequired[bool]
+    previous_paths: NotRequired[list[str]]
+    previous_link_template: NotRequired[str]
+
+
 class CodeRepoSetSourceInput(TypedDict, total=False):
     "A maintainer sets the trackers this repository reads (records of issues, PRs,"
 
@@ -8837,6 +9289,7 @@ class CodeRepoSummary(TypedDict, total=False):
     source: NotRequired[str]
     stage: NotRequired[str]
     stage_detail: NotRequired[str]
+    indexer: NotRequired[str]
     chunks_total: NotRequired[int]
     chunks_embedded: NotRequired[int]
     embedding_coverage: NotRequired[float]
@@ -8846,8 +9299,21 @@ class CodeRepoSummary(TypedDict, total=False):
     docs_namespace: NotRequired[str]
     primary_namespace: NotRequired[str]
     bound_trackers: NotRequired[Optional[list[str]]]
+    documents: NotRequired[Optional["CodeRepoDocuments"]]
     matched_via: NotRequired[Optional[str]]
     checkout_slug: NotRequired[Optional[str]]
+
+
+class CodeRepoDocuments(TypedDict, total=False):
+    "A repository's Markdown files as documents: the option, where the documents are"
+
+    enabled: NotRequired[bool]
+    paths: NotRequired[list[str]]
+    link_template: NotRequired[str]
+    namespace: NotRequired[str]
+    count: NotRequired[int]
+    head: NotRequired[str]
+    left_out: NotRequired[int]
 
 
 class CodeReviewBriefInput(TypedDict, total=False):
@@ -8884,6 +9350,7 @@ class CodeReviewBriefInput(TypedDict, total=False):
     token_budget: NotRequired[int]
     store: NotRequired[bool]
     open: NotRequired[bool]
+    history_at_merge: NotRequired[bool]
 
 
 class CodeReviewBriefBody(TypedDict, total=False):
@@ -8920,6 +9387,7 @@ class CodeReviewBriefBody(TypedDict, total=False):
     token_budget: NotRequired[int]
     store: NotRequired[bool]
     open: NotRequired[bool]
+    history_at_merge: NotRequired[bool]
 
 
 class CodeReviewBriefOutput(TypedDict, total=False):
@@ -8932,6 +9400,7 @@ class CodeReviewBriefOutput(TypedDict, total=False):
     source: NotRequired[Literal["precomputed", "built", "built_from_mirror", "missing"]]
     ledger: NotRequired[Literal["", "present", "absent"]]
     stored: NotRequired[bool]
+    complete: NotRequired[bool]
     provenance: NotRequired[dict[str, Any]]
     overlay: NotRequired[bool]
     overlay_head_sha: NotRequired[str]
@@ -9254,6 +9723,7 @@ class CodeSymbolHistoryInput(TypedDict, total=False):
     name: NotRequired[str]
     symbol_id: NotRequired[str]
     limit: NotRequired[int]
+    before: NotRequired[str]
 
 
 class CodeSymbolHistoryBody(TypedDict, total=False):
@@ -9267,6 +9737,7 @@ class CodeSymbolHistoryBody(TypedDict, total=False):
     name: NotRequired[str]
     symbol_id: NotRequired[str]
     limit: NotRequired[int]
+    before: NotRequired[str]
 
 
 class CodeSymbolHistoryOutput(TypedDict, total=False):
@@ -9283,6 +9754,7 @@ class CodeSymbolHistoryOutput(TypedDict, total=False):
     regression_prs: NotRequired[list[dict[str, Any]]]
     tracker_namespace: NotRequired[str]
     tracker_unavailable: NotRequired[bool]
+    before: NotRequired[str]
     trace_run_id: NotRequired[str]
 
 
@@ -9732,6 +10204,40 @@ class ConflictsAllowlistRemoveOutput(TypedDict, total=False):
     removed: Required[bool]
 
 
+class ConflictsBulkAcceptInput(TypedDict, total=False):
+    org: Required[str]
+    namespace: Required[str]
+    items: Required[list["ConflictsResolverAcceptItem"]]
+
+
+class ConflictsResolverAcceptItem(TypedDict, total=False):
+    memory_id: Required[str]
+    peer_id: Required[str]
+    memory_sha256: Required[str]
+    peer_sha256: Required[str]
+
+
+class ConflictsBulkAcceptBody(TypedDict, total=False):
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    items: Required[list["ConflictsResolverAcceptItem"]]
+
+
+class ConflictsBulkAcceptOutput(TypedDict, total=False):
+    results: Required[list["ConflictBulkResult"]]
+    requested: Required[int]
+    resolved: Required[int]
+    stale: Required[int]
+    failed: Required[int]
+
+
+class ConflictBulkResult(TypedDict, total=False):
+    memory_id: Required[str]
+    peer_id: Required[str]
+    status: Required[Literal["resolved", "stale", "failed"]]
+    reason: NotRequired[str]
+
+
 class ConflictsListInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
@@ -9759,6 +10265,7 @@ class ConflictsListOutput(TypedDict, total=False):
     next_before_version: NotRequired[Optional[int]]
     total: NotRequired[Optional[int]]
     proposals: NotRequired[Optional[int]]
+    backlog: NotRequired[Optional["ConflictBacklog"]]
     keys: NotRequired[Optional[list[str]]]
 
 
@@ -9773,6 +10280,23 @@ class ConflictRow(TypedDict, total=False):
     conflict_with: Required[list[str]]
     content_sha256: NotRequired[str]
     sensitivity: NotRequired[str]
+    capture_origin: NotRequired[str]
+
+
+class ConflictBacklog(TypedDict, total=False):
+    "Conflicted rows split by resolver state and conservative provenance."
+
+    pending_judgement: NotRequired["ConflictSourceCounts"]
+    resolver_judged: NotRequired["ConflictSourceCounts"]
+    cosine_only: NotRequired["ConflictSourceCounts"]
+
+
+class ConflictSourceCounts(TypedDict, total=False):
+    "Conflicted row counts for one resolver state, not pair counts."
+
+    plugin_captured: NotRequired[int]
+    caller_written: NotRequired[int]
+    unknown: NotRequired[int]
 
 
 class ConflictsProposeRevisionInput(TypedDict, total=False):
@@ -9817,7 +10341,7 @@ class ConflictsResolveInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     memory_id: Required[str]
-    decision: Required[Literal["revise", "contract", "allow"]]
+    decision: Required[Literal["revise", "contract", "allow", "confirm"]]
     peer_id: NotRequired[Optional[str]]
     reason: NotRequired[str]
     resolved_by: NotRequired[str]
@@ -9829,7 +10353,7 @@ class ConflictsResolveBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     memory_id: Required[str]
-    decision: Required[Literal["revise", "contract", "allow"]]
+    decision: Required[Literal["revise", "contract", "allow", "confirm"]]
     peer_id: NotRequired[Optional[str]]
     reason: NotRequired[str]
     resolved_by: NotRequired[str]
@@ -9839,7 +10363,7 @@ class ConflictsResolveBody(TypedDict, total=False):
 
 class ConflictsResolveOutput(TypedDict, total=False):
     resolved: Required[bool]
-    decision: Required[Literal["revise", "contract", "allow"]]
+    decision: Required[Literal["revise", "contract", "allow", "confirm"]]
     affected_memory_ids: Required[list[str]]
     resolved_at: NotRequired[Optional[str]]
     total: NotRequired[Optional[int]]
@@ -10029,7 +10553,9 @@ class ContextPackInput(TypedDict, total=False):
     procedure_explore_rate: NotRequired[Optional[float]]
     token_budget: NotRequired[int]
     top_k: NotRequired[int]
+    exclude_keys: NotRequired[list[str]]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
+    namespace_scope: NotRequired[Optional[Literal["taken_up"]]]
     mode: NotRequired[Literal["startup", "task", "debug", "handoff"]]
     include_knowledge: NotRequired[bool]
     include_conversations: NotRequired[bool]
@@ -10060,6 +10586,7 @@ class ContextPackInput(TypedDict, total=False):
         ]
     ]
     include_decisions: NotRequired[bool]
+    reviewed_only: NotRequired[bool]
     deadline_ms: NotRequired[int]
 
 
@@ -10075,7 +10602,9 @@ class ContextPackBody(TypedDict, total=False):
     procedure_explore_rate: NotRequired[Optional[float]]
     token_budget: NotRequired[int]
     top_k: NotRequired[int]
+    exclude_keys: NotRequired[list[str]]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
+    namespace_scope: NotRequired[Optional[Literal["taken_up"]]]
     mode: NotRequired[Literal["startup", "task", "debug", "handoff"]]
     include_knowledge: NotRequired[bool]
     include_conversations: NotRequired[bool]
@@ -10106,6 +10635,7 @@ class ContextPackBody(TypedDict, total=False):
         ]
     ]
     include_decisions: NotRequired[bool]
+    reviewed_only: NotRequired[bool]
     deadline_ms: NotRequired[int]
 
 
@@ -10183,6 +10713,8 @@ class ConversationAppendOutput(TypedDict, total=False):
     ts: Required[str]  # date-time as ISO-8601 text
     stored: NotRequired[bool]
     reason: NotRequired[Literal["", "duplicate", "logging_disabled", "deleted"]]
+    indexed: NotRequired[bool]
+    not_indexed: NotRequired[Literal["", "embed_failed", "high_sensitivity", "role"]]
 
 
 class ConversationCompactInput(TypedDict, total=False):
@@ -10326,6 +10858,44 @@ class ConversationEntry(TypedDict, total=False):
     metadata: Required[dict[str, Any]]
     tokens: Required[int]
     ts: Required[str]  # date-time as ISO-8601 text
+
+
+class ConversationImportInput(TypedDict, total=False):
+    "Historical turn import payload (keeps `conversation.append` wire-unchanged)."
+
+    org: Required[str]
+    namespace: Required[str]
+    agent: Required[str]
+    thread_id: Required[str]
+    msg_id: NotRequired[str]
+    role: Required[Literal["user", "assistant", "system", "tool"]]
+    content: Required[str]
+    reasoning: NotRequired[str]
+    user_id: NotRequired[str]
+    run_id: NotRequired[str]
+    metadata: NotRequired[dict[str, Any]]
+    tokens: NotRequired[int]
+    ts: NotRequired[Optional[str]]
+    source_class: NotRequired[Literal["imported"]]
+
+
+class ConversationImportBody(TypedDict, total=False):
+    "Historical turn import payload (keeps `conversation.append` wire-unchanged)."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    thread_id: Required[str]
+    msg_id: NotRequired[str]
+    role: Required[Literal["user", "assistant", "system", "tool"]]
+    content: Required[str]
+    reasoning: NotRequired[str]
+    user_id: NotRequired[str]
+    run_id: NotRequired[str]
+    metadata: NotRequired[dict[str, Any]]
+    tokens: NotRequired[int]
+    ts: NotRequired[Optional[str]]
+    source_class: NotRequired[Literal["imported"]]
 
 
 class ConversationListInput(TypedDict, total=False):
@@ -10559,6 +11129,7 @@ class ConversationSetLoggingBody(TypedDict, total=False):
 class ConversationSetLoggingOutput(TypedDict, total=False):
     namespace: Required[str]
     enabled: Required[bool]
+    set_at: NotRequired[int]
 
 
 class ConversationThreadsInput(TypedDict, total=False):
@@ -10876,6 +11447,60 @@ class CostSummaryRow(TypedDict, total=False):
     cache_saved_usd: NotRequired[float]
 
 
+class CuratorOpinionsRequestInput(TypedDict, total=False):
+    "Ask the deployment's model whether each named pending proposal fits the"
+
+    org: Required[str]
+    namespace: Required[str]
+    memory_ids: Required[list[str]]
+    dry_run: NotRequired[bool]
+
+
+class CuratorOpinionsRequestBody(TypedDict, total=False):
+    "Ask the deployment's model whether each named pending proposal fits the"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    memory_ids: Required[list[str]]
+    dry_run: NotRequired[bool]
+
+
+class CuratorOpinionsRequestOutput(TypedDict, total=False):
+    "The plan of a request for opinions, and for a sent one the row that was filed."
+
+    dry_run: Required[bool]
+    asked: NotRequired[list["CuratorAsked"]]
+    passed_over: NotRequired[list["CuratorPassedOver"]]
+    estimate: NotRequired["CuratorEstimate"]
+    starts_within_s: Required[int]
+    request_id: NotRequired[str]
+    state: NotRequired[str]
+
+
+class CuratorAsked(TypedDict, total=False):
+    "A proposal a request asks about."
+
+    memory_id: Required[str]
+    memory_key: Required[str]
+
+
+class CuratorPassedOver(TypedDict, total=False):
+    "A named id a request does not ask about; it costs nothing."
+
+    memory_id: Required[str]
+    memory_key: NotRequired[str]
+    code: Required[str]
+    title: Required[str]
+
+
+class CuratorEstimate(TypedDict, total=False):
+    "What the model calls of a request are estimated to cost: four characters a token"
+
+    calls: NotRequired[int]
+    usd: NotRequired[Optional[float]]
+    priced: NotRequired[bool]
+
+
 class CuratorStatusInput(TypedDict, total=False):
     "Report what in a namespace needs a person and what its sessions start with."
 
@@ -10939,7 +11564,7 @@ class CuratorStatusOutput(TypedDict, total=False):
     last_pass: NotRequired[Optional["CuratorLastPass"]]
     setup: NotRequired[list["CuratorSetup"]]
     proposals: NotRequired[Optional["CuratorProposals"]]
-    flagged: NotRequired[Optional["CuratorFindings"]]
+    flagged: NotRequired[Optional["CuratorFlagged"]]
     stale: NotRequired[Optional["CuratorFindings"]]
     primer: NotRequired[Optional["CuratorPrimer"]]
     pin: NotRequired[Optional["CuratorFindings"]]
@@ -10993,14 +11618,18 @@ class CuratorProposals(TypedDict, total=False):
     decided_7d: NotRequired[int]
     over_scan_cap: NotRequired[bool]
     with_opinion: NotRequired[int]
+    opinion_withheld: NotRequired[int]
     unavailable: NotRequired[str]
 
 
-class CuratorFindings(TypedDict, total=False):
-    "One section's findings, or why it has none to show."
+class CuratorFlagged(TypedDict, total=False):
+    "The `flagged` section: its findings, and the namespace's open problem reports."
 
     items: NotRequired[list["CuratorFinding"]]
     unavailable: NotRequired[str]
+    partial: NotRequired[Optional["CuratorCode"]]
+    citing_unavailable: NotRequired[str]
+    reports: NotRequired[Optional["CuratorReports"]]
 
 
 class CuratorFinding(TypedDict, total=False):
@@ -11011,6 +11640,8 @@ class CuratorFinding(TypedDict, total=False):
     code: Required[str]
     title: Required[str]
     count: NotRequired[int]
+    readers: NotRequired[Optional[int]]
+    sessions: NotRequired[Optional[int]]
     ref: NotRequired[str]
     apply: NotRequired[Optional["TuneApply"]]
 
@@ -11024,6 +11655,42 @@ class TuneApply(TypedDict, total=False):
     args_complete: NotRequired[bool]
     required_role: Required[str]
     guard: Required[str]
+
+
+class CuratorCode(TypedDict, total=False):
+    "A code of a closed set and the words for it, the same on every surface."
+
+    code: Required[str]
+    title: Required[str]
+
+
+class CuratorReports(TypedDict, total=False):
+    "The namespace's open problem reports in counts, and the documents they are about."
+
+    missing: NotRequired[int]
+    incorrect: NotRequired[int]
+    outdated: NotRequired[int]
+    oldest_at: NotRequired[Optional[str]]
+    documents: NotRequired[list["CuratorReportedDocument"]]
+    not_listed: NotRequired[int]
+    unavailable: NotRequired[str]
+
+
+class CuratorReportedDocument(TypedDict, total=False):
+    "A document of the namespace with an open `incorrect` or `outdated` report."
+
+    source_uri: Required[str]
+    count: Required[int]
+    ref: Required[str]
+
+
+class CuratorFindings(TypedDict, total=False):
+    "One section's findings, or why it has none to show."
+
+    items: NotRequired[list["CuratorFinding"]]
+    unavailable: NotRequired[str]
+    partial: NotRequired[Optional["CuratorCode"]]
+    citing_unavailable: NotRequired[str]
 
 
 class CuratorPrimer(TypedDict, total=False):
@@ -11042,7 +11709,9 @@ class CuratorOpinions(TypedDict, total=False):
     "The opinions on the namespace's pending proposals, the newest proposal first."
 
     items: NotRequired[list["CuratorOpinion"]]
+    withheld: NotRequired[list["CuratorWithheldOpinion"]]
     unavailable: NotRequired[str]
+    request: NotRequired[Optional["CuratorRequest"]]
 
 
 class CuratorOpinion(TypedDict, total=False):
@@ -11054,14 +11723,29 @@ class CuratorOpinion(TypedDict, total=False):
     reason: Required["CuratorCode"]
     guide_revision: Required[int]
     prompt_version: Required[int]
-    earlier_guide: NotRequired[bool]
 
 
-class CuratorCode(TypedDict, total=False):
-    "A code of a closed set and the words for it, the same on every surface."
+class CuratorWithheldOpinion(TypedDict, total=False):
+    "A pending proposal whose stored opinion is not served: the model read other text"
 
-    code: Required[str]
+    memory_id: Required[str]
+    memory_key: Required[str]
+    reason: Required[str]
     title: Required[str]
+
+
+class CuratorRequest(TypedDict, total=False):
+    "The namespace's newest request for the model's opinion on chosen proposals, from"
+
+    request_id: Required[str]
+    state: Required[str]
+    filed_at: Required[str]
+    asked: NotRequired[int]
+    answered: NotRequired[int]
+    calls: NotRequired[int]
+    usd: NotRequired[Optional[float]]
+    model: NotRequired[str]
+    model_title: NotRequired[str]
 
 
 class CuratorBudget(TypedDict, total=False):
@@ -11325,16 +12009,20 @@ class ErasureListInput(TypedDict, total=False):
     org: Required[str]
     limit: NotRequired[int]
     status: NotRequired[Optional[Literal["in_progress", "completed", "failed"]]]
+    cursor: NotRequired[Optional[str]]
 
 
 class ErasureListBody(TypedDict, total=False):
     org: NotRequired[str]
     limit: NotRequired[int]
     status: NotRequired[Optional[Literal["in_progress", "completed", "failed"]]]
+    cursor: NotRequired[Optional[str]]
 
 
 class ErasureListOutput(TypedDict, total=False):
     rows: Required[list["ErasureListRow"]]
+    next_cursor: NotRequired[Optional[str]]
+    truncated: NotRequired[bool]
 
 
 class ErasureListRow(TypedDict, total=False):
@@ -11418,6 +12106,14 @@ class ErasureStatusOutput(TypedDict, total=False):
     verified_at: NotRequired[Optional[str]]
     census: NotRequired[Optional[dict[str, int]]]
     purge: NotRequired[bool]
+    sources_without_reader: NotRequired[Optional[list["SourceWithoutReader"]]]
+    sources_without_reader_truncated: NotRequired[bool]
+
+
+class SourceWithoutReader(TypedDict, total=False):
+    namespace: Required[str]
+    name: Required[str]
+    kind: Required[str]
 
 
 class ExtractionPolicyClearInput(TypedDict, total=False):
@@ -11439,6 +12135,7 @@ class ExtractionPolicyOutput(TypedDict, total=False):
     policy: NotRequired[str]
     updated_by: NotRequired[str]
     updated_at: NotRequired[Optional[str]]
+    org_policy: NotRequired[str]
     effective: NotRequired[str]
     namespace_policies: NotRequired[list["NamespacePolicy"]]
 
@@ -11533,6 +12230,7 @@ class FactsListBody(TypedDict, total=False):
 class FactsListOutput(TypedDict, total=False):
     rows: Required[list["FactRow"]]
     truncated: NotRequired[bool]
+    coverage: NotRequired[Optional["Coverage"]]
 
 
 class FactRow(TypedDict, total=False):
@@ -11541,6 +12239,8 @@ class FactRow(TypedDict, total=False):
     object: Required[str]
     co_occur: Required[int]
     last_seen: Required[str]  # date-time as ISO-8601 text
+    subject_type: NotRequired[str]
+    object_type: NotRequired[str]
     provenance: NotRequired[str]
     source_keys: NotRequired[list[str]]
     sources: NotRequired[list["SourceRef"]]
@@ -11550,6 +12250,96 @@ class FactRow(TypedDict, total=False):
 class SourceRef(TypedDict, total=False):
     memory_key: Required[str]
     status: Required[str]
+
+
+class Coverage(TypedDict, total=False):
+    "What an answer about the past covers, and what it may leave out."
+
+    clock: Required[Literal["record", "world", "both"]]
+    known_as_of: Required[str]  # date-time as ISO-8601 text
+    record_defaulted: Required[bool]
+    as_of: Required[Optional[str]]
+    namespace: Required[str]
+    complete: Required[bool]
+    kinds: Required[list["KindCoverage"]]
+    gaps: Required[list["Gap"]]
+    todays: Required[list[str]]
+    precision: Required["Precision"]
+    retention_days: Required[Optional[int]]
+    valid_basis: NotRequired[Optional["ValidBasis"]]
+    summary: Required[str]
+
+
+class KindCoverage(TypedDict, total=False):
+    "How well one kind of content is answered for at the instants asked."
+
+    kind: Required[
+        Literal[
+            "memory",
+            "shared",
+            "documents",
+            "skills",
+            "guides",
+            "receipts",
+            "graph",
+            "conversations",
+            "code",
+            "tracker",
+        ]
+    ]
+    level: Required[Literal["exact", "identified", "today_only", "none"]]
+    retained_from: NotRequired[Optional[str]]
+    reason: NotRequired[Optional[str]]
+
+
+class Gap(TypedDict, total=False):
+    "One reason the answer may leave something out."
+
+    kind: Required[
+        Literal[
+            "memory",
+            "shared",
+            "documents",
+            "skills",
+            "guides",
+            "receipts",
+            "graph",
+            "conversations",
+            "code",
+            "tracker",
+        ]
+    ]
+    reason: Required[
+        Literal[
+            "before_retained_history",
+            "retention_window",
+            "not_recorded",
+            "pending",
+            "cut",
+            "date_not_stated",
+            "below_precision",
+            "todays",
+        ]
+    ]
+    count: NotRequired[Optional[int]]
+
+
+class Precision(TypedDict, total=False):
+    "The precision of the record clock the answer was read on."
+
+    record_clock: NotRequired[Literal["server_stamp_ns"]]
+    tolerance_s: NotRequired[int]
+    settle_s: Required[float]
+    documents_s: NotRequired[int]
+    settled: Required[bool]
+
+
+class ValidBasis(TypedDict, total=False):
+    "How many items took their world start from each source."
+
+    stated: NotRequired[int]
+    anchor: NotRequired[int]
+    first_write: NotRequired[int]
 
 
 class FactsPathInput(TypedDict, total=False):
@@ -11590,6 +12380,7 @@ class FactsPathOutput(TypedDict, total=False):
     edges: Required[list["PathEdge"]]
     hops: Required[int]
     truncated: Required[bool]
+    coverage: NotRequired[Optional["Coverage"]]
 
 
 class PathEdge(TypedDict, total=False):
@@ -11620,7 +12411,9 @@ class FactsRelatedBody(TypedDict, total=False):
 
 class FactsRelatedOutput(TypedDict, total=False):
     entity: Required[str]
+    entity_type: NotRequired[str]
     related: Required[list["RelatedEntity"]]
+    coverage: NotRequired[Optional["Coverage"]]
 
 
 class RelatedEntity(TypedDict, total=False):
@@ -11671,6 +12464,7 @@ class FactsTraverseOutput(TypedDict, total=False):
     nodes: Required[list["TraversalNode"]]
     truncated: NotRequired[bool]
     hubs: NotRequired[list[str]]
+    coverage: NotRequired[Optional["Coverage"]]
 
 
 class TraversalNode(TypedDict, total=False):
@@ -11852,6 +12646,8 @@ class GrantsListInvitesInput(TypedDict, total=False):
 
     org: Required[str]
     namespace: Required[str]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
 
 
 class GrantsListInvitesBody(TypedDict, total=False):
@@ -11859,10 +12655,13 @@ class GrantsListInvitesBody(TypedDict, total=False):
 
     org: NotRequired[str]
     namespace: NotRequired[str]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
 
 
 class GrantsListInvitesOutput(TypedDict, total=False):
     rows: Required[list["InviteEntry"]]
+    next_cursor: NotRequired[Optional[str]]
     truncated: NotRequired[bool]
 
 
@@ -12493,6 +13292,7 @@ class KnowledgeBulkAddBody(TypedDict, total=False):
 class KnowledgeBulkAddOutput(TypedDict, total=False):
     written: Required[list["KnowledgeBulkEntryResult"]]
     unchanged: NotRequired[list[str]]
+    skipped_checks_required: NotRequired[list["DocumentChecksHeld"]]
     embedding_model: Required[str]
     embedding_dim: Required[int]
 
@@ -12501,6 +13301,19 @@ class KnowledgeBulkEntryResult(TypedDict, total=False):
     source_uri: Required[str]
     doc_id: Required[str]
     chunks_created: Required[int]
+
+
+class DocumentChecksHeld(TypedDict, total=False):
+    "A document text a required regression suite holds."
+
+    source_uri: Required[str]
+    suite: Required[str]
+    revision: Required[int]
+    state: NotRequired[str]
+    passed: NotRequired[Optional[int]]
+    failed: NotRequired[Optional[int]]
+    unavailable: NotRequired[Optional[int]]
+    content_sha256: NotRequired[str]
 
 
 class KnowledgeBulkDeleteInput(TypedDict, total=False):
@@ -13302,6 +14115,8 @@ class KnowledgeGetInput(TypedDict, total=False):
     namespace: Required[str]
     source_uri: Required[str]
     include_superseded: NotRequired[bool]
+    known_as_of: NotRequired[Optional[str]]
+    revision: NotRequired[Optional[int]]
 
 
 class KnowledgeGetBody(TypedDict, total=False):
@@ -13311,6 +14126,8 @@ class KnowledgeGetBody(TypedDict, total=False):
     namespace: NotRequired[str]
     source_uri: Required[str]
     include_superseded: NotRequired[bool]
+    known_as_of: NotRequired[Optional[str]]
+    revision: NotRequired[Optional[int]]
 
 
 class KnowledgeGetOutput(TypedDict, total=False):
@@ -13330,6 +14147,24 @@ class KnowledgeGetOutput(TypedDict, total=False):
     content_sha256: NotRequired[Optional[str]]
     source_link: NotRequired[Optional[str]]
     source_modified_at: NotRequired[Optional[str]]
+    as_recorded: NotRequired[Literal["", "exact", "identified"]]
+    passages: NotRequired[Optional[list["DocumentPassage"]]]
+    doc_version: NotRequired[Optional[int]]
+    recorded_at: NotRequired[Optional[str]]
+    since: NotRequired[Optional[Literal["current", "changed", "deleted"]]]
+    superseded_at: NotRequired[Optional[str]]
+    restored_since: NotRequired[Optional[bool]]
+    history_coverage: NotRequired[Optional["Coverage"]]
+
+
+class DocumentPassage(TypedDict, total=False):
+    "One passage of a document as an earlier ingestion wrote it."
+
+    chunk_idx: Required[int]
+    content: Required[str]
+    section_path: NotRequired[list[str]]
+    doc_version: Required[int]
+    revision: NotRequired[int]
 
 
 class KnowledgeIngestInput(TypedDict, total=False):
@@ -13449,6 +14284,7 @@ class KnowledgeInspectInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     sample_limit: NotRequired[int]
+    source_uri: NotRequired[str]
 
 
 class KnowledgeInspectBody(TypedDict, total=False):
@@ -13457,6 +14293,7 @@ class KnowledgeInspectBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     sample_limit: NotRequired[int]
+    source_uri: NotRequired[str]
 
 
 class KnowledgeInspectOutput(TypedDict, total=False):
@@ -13538,7 +14375,7 @@ class DecisionStage(TypedDict, total=False):
 
 
 class InspectDocument(TypedDict, total=False):
-    "One live document."
+    "One live document, or with `source_uri` the one asked for, live or deleted."
 
     source_uri: Required[str]
     title: Required[str]
@@ -13553,6 +14390,8 @@ class InspectDocument(TypedDict, total=False):
     decisions: NotRequired[Optional["DocumentDecisions"]]
     extraction: NotRequired[Optional["ExtractionCoverage"]]
     jobs: NotRequired[Optional["SourceJobs"]]
+    revisions: NotRequired[Optional[list["DocumentRevision"]]]
+    deleted_at: NotRequired[Optional[str]]
 
 
 class DocumentChunks(TypedDict, total=False):
@@ -13618,6 +14457,16 @@ class IngestJob(TypedDict, total=False):
     ended_at: NotRequired[Optional[str]]
     next_attempt_at: NotRequired[Optional[str]]
     stalled: NotRequired[bool]
+
+
+class DocumentRevision(TypedDict, total=False):
+    "One ingestion of a document: the chunks one write published."
+
+    doc_version: Required[int]
+    revision: Required[int]
+    recorded_at: Required[str]  # date-time as ISO-8601 text
+    retired_at: NotRequired[Optional[str]]
+    passages: Required[int]
 
 
 class DocumentFinding(TypedDict, total=False):
@@ -13742,6 +14591,7 @@ class KnowledgeListInput(TypedDict, total=False):
     namespaces: NotRequired[list[str]]
     tags: NotRequired[list[str]]
     tags_every: NotRequired[bool]
+    tags_none: NotRequired[list[str]]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
     uri_prefix: NotRequired[list[str]]
@@ -13760,6 +14610,7 @@ class KnowledgeListBody(TypedDict, total=False):
     namespaces: NotRequired[list[str]]
     tags: NotRequired[list[str]]
     tags_every: NotRequired[bool]
+    tags_none: NotRequired[list[str]]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
     uri_prefix: NotRequired[list[str]]
@@ -14167,6 +15018,28 @@ class KnowledgeReportDetail(TypedDict, total=False):
     target_agent: NotRequired[str]
     target_user_id: NotRequired[str]
     target_session_id: NotRequired[str]
+    search: NotRequired[Optional["KnowledgeReportSearchServed"]]
+
+
+class KnowledgeReportSearchServed(TypedDict, total=False):
+    "The search a report names, as its reporter stated it. The server confirms no field"
+
+    client_reported: NotRequired[bool]
+    request_id: Required[str]
+    op: Required[str]
+    abstain_code: NotRequired[str]
+    term_leg: NotRequired[str]
+    retrieval_risk: NotRequired[str]
+    degraded: NotRequired[list[str]]
+    hits: NotRequired[list["KnowledgeReportSearchHitServed"]]
+
+
+class KnowledgeReportSearchHitServed(TypedDict, total=False):
+    kind: Required[str]
+    key: Required[str]
+    version: NotRequired[int]
+    version_text: NotRequired[str]
+    recorded: NotRequired[bool]
 
 
 class KnowledgeReportsListInput(TypedDict, total=False):
@@ -14240,6 +15113,27 @@ class KnowledgeReportsSubmitInput(TypedDict, total=False):
     suggested_correction: NotRequired[str]
     evidence: NotRequired[list[str]]
     related: NotRequired[list[str]]
+    search: NotRequired[Optional["KnowledgeReportSearch"]]
+
+
+class KnowledgeReportSearch(TypedDict, total=False):
+    "What a search that found nothing usable answered, as its caller reports it: the"
+
+    request_id: Required[str]
+    op: Required[Literal["search.query", "memory.search", "knowledge.search"]]
+    abstain_code: NotRequired[str]
+    term_leg: NotRequired[str]
+    retrieval_risk: NotRequired[str]
+    degraded: NotRequired[list[str]]
+    hits: NotRequired[list["KnowledgeReportSearchHit"]]
+
+
+class KnowledgeReportSearchHit(TypedDict, total=False):
+    "One hit of the search a report names."
+
+    kind: Required[Literal["memory", "document"]]
+    key: Required[str]
+    version: NotRequired[Union[int, str]]
 
 
 class KnowledgeReportsSubmitBody(TypedDict, total=False):
@@ -14261,6 +15155,7 @@ class KnowledgeReportsSubmitBody(TypedDict, total=False):
     suggested_correction: NotRequired[str]
     evidence: NotRequired[list[str]]
     related: NotRequired[list[str]]
+    search: NotRequired[Optional["KnowledgeReportSearch"]]
 
 
 class KnowledgeReportsSubmitOutput(TypedDict, total=False):
@@ -14340,6 +15235,192 @@ class KnowledgeRestoreOutput(TypedDict, total=False):
     original: NotRequired[Literal["kept", "gone", "none"]]
 
 
+class KnowledgeSchemaChecksGetInput(TypedDict, total=False):
+    "The schema check attached to a shared memory or a document, with its state."
+
+    org: Required[str]
+    namespace: Required[str]
+    target_kind: Required[Literal["memory", "document"]]
+    target_key: Required[str]
+    agent: NotRequired[str]
+    before: NotRequired[Optional[str]]
+    limit: NotRequired[int]
+
+
+class KnowledgeSchemaChecksGetBody(TypedDict, total=False):
+    "The schema check attached to a shared memory or a document, with its state."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    target_kind: Required[Literal["memory", "document"]]
+    target_key: Required[str]
+    agent: NotRequired[str]
+    before: NotRequired[Optional[str]]
+    limit: NotRequired[int]
+
+
+class KnowledgeSchemaChecksGetOutput(TypedDict, total=False):
+    found: Required[bool]
+    item: NotRequired[Optional["SchemaCheckItem"]]
+    results: NotRequired[list["SchemaCheckResult"]]
+    next_before: NotRequired[Optional[str]]
+
+
+class SchemaCheckItem(TypedDict, total=False):
+    target_kind: Required[Literal["memory", "document"]]
+    target_key: Required[str]
+    agent: NotRequired[str]
+    source: Required[str]
+    objects: Required[list["SchemaCheckObject"]]
+    definition_id: Required[str]
+    defined_by: Required[str]
+    defined_at: Required[str]  # date-time as ISO-8601 text
+    of_current_content: Required[bool]
+    state: Required[Literal["missing", "out_of_date", "never_run", "passed", "drift", "unable"]]
+    last_result: NotRequired[Optional["SchemaCheckLastResult"]]
+
+
+class SchemaCheckObject(TypedDict, total=False):
+    "One column the content depends on."
+
+    database: Required[str]
+    table: Required[str]
+    column: Required[str]
+    type: NotRequired[str]
+
+
+class SchemaCheckLastResult(TypedDict, total=False):
+    "The target's newest result without its findings, which"
+
+    result_id: Required[str]
+    outcome: Required[Literal["passed", "drift", "unable"]]
+    reason: NotRequired[
+        Optional[
+            Literal[
+                "source_unavailable",
+                "access_refused",
+                "grants_unreadable",
+                "timeout",
+                "source_removed",
+            ]
+        ]
+    ]
+    checked_at: Required[str]  # date-time as ISO-8601 text
+    of_current_content: Required[bool]
+    of_current_definition: Required[bool]
+
+
+class SchemaCheckResult(TypedDict, total=False):
+    "One run of a schema check: what the source said of the declared objects."
+
+    result_id: Required[str]
+    definition_id: Required[str]
+    source: Required[str]
+    source_id: NotRequired[str]
+    outcome: Required[Literal["passed", "drift", "unable"]]
+    reason: NotRequired[
+        Optional[
+            Literal[
+                "source_unavailable",
+                "access_refused",
+                "grants_unreadable",
+                "timeout",
+                "source_removed",
+            ]
+        ]
+    ]
+    checked_at: Required[str]  # date-time as ISO-8601 text
+    checked_by: Required[str]
+    of_current_content: Required[bool]
+    of_current_definition: Required[bool]
+    target_version: Required[int]
+    target_version_text: Required[str]
+    ok_count: Required[int]
+    findings: NotRequired[list["SchemaCheckFinding"]]
+
+
+class SchemaCheckFinding(TypedDict, total=False):
+    "One declared object a run found not as declared."
+
+    database: Required[str]
+    table: Required[str]
+    column: Required[str]
+    finding: Required[Literal["not_granted", "table_missing", "column_missing", "type_changed"]]
+    expected: NotRequired[str]
+    live_type: NotRequired[str]
+
+
+class KnowledgeSchemaChecksListInput(TypedDict, total=False):
+    "Every schema check attached in the namespace, ordered by target, each with its"
+
+    org: Required[str]
+    namespace: Required[str]
+    state: NotRequired[
+        list[Literal["missing", "out_of_date", "never_run", "passed", "drift", "unable"]]
+    ]
+
+
+class KnowledgeSchemaChecksListBody(TypedDict, total=False):
+    "Every schema check attached in the namespace, ordered by target, each with its"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    state: NotRequired[
+        list[Literal["missing", "out_of_date", "never_run", "passed", "drift", "unable"]]
+    ]
+
+
+class KnowledgeSchemaChecksListOutput(TypedDict, total=False):
+    items: NotRequired[list["SchemaCheckSummary"]]
+    counts: NotRequired["SchemaCheckCounts"]
+
+
+class SchemaCheckSummary(TypedDict, total=False):
+    "An attached check as the list serves it: the item without `objects` and"
+
+    target_kind: Required[Literal["memory", "document"]]
+    target_key: Required[str]
+    agent: NotRequired[str]
+    source: Required[str]
+    definition_id: Required[str]
+    defined_at: Required[str]  # date-time as ISO-8601 text
+    of_current_content: Required[bool]
+    state: Required[Literal["missing", "out_of_date", "never_run", "passed", "drift", "unable"]]
+    last_result: NotRequired[Optional["SchemaCheckLastResult"]]
+
+
+class SchemaCheckCounts(TypedDict, total=False):
+    "Counts over every attached check of the namespace, whatever the `state` filter."
+
+    total: NotRequired[int]
+    by_state: NotRequired[dict[str, int]]
+
+
+class KnowledgeSchemaChecksRunInput(TypedDict, total=False):
+    "Run the schema check attached to a shared memory or a document against its"
+
+    org: Required[str]
+    namespace: Required[str]
+    target_kind: Required[Literal["memory", "document"]]
+    target_key: Required[str]
+    agent: NotRequired[str]
+
+
+class KnowledgeSchemaChecksRunBody(TypedDict, total=False):
+    "Run the schema check attached to a shared memory or a document against its"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    target_kind: Required[Literal["memory", "document"]]
+    target_key: Required[str]
+    agent: NotRequired[str]
+
+
+class KnowledgeSchemaChecksRunOutput(TypedDict, total=False):
+    item: Required["SchemaCheckItem"]
+    result: Required["SchemaCheckResult"]
+
+
 class KnowledgeSchemaChecksSetInput(TypedDict, total=False):
     "Attach a schema check to a shared memory or a document: the tables and columns of"
 
@@ -14351,15 +15432,6 @@ class KnowledgeSchemaChecksSetInput(TypedDict, total=False):
     if_match_sha256: NotRequired[Optional[str]]
     source: NotRequired[str]
     objects: Required[list["SchemaCheckObject"]]
-
-
-class SchemaCheckObject(TypedDict, total=False):
-    "One column the content depends on."
-
-    database: Required[str]
-    table: Required[str]
-    column: Required[str]
-    type: NotRequired[str]
 
 
 class KnowledgeSchemaChecksSetBody(TypedDict, total=False):
@@ -14380,18 +15452,6 @@ class KnowledgeSchemaChecksSetOutput(TypedDict, total=False):
     item: NotRequired[Optional["SchemaCheckItem"]]
 
 
-class SchemaCheckItem(TypedDict, total=False):
-    target_kind: Required[Literal["memory", "document"]]
-    target_key: Required[str]
-    agent: NotRequired[str]
-    source: Required[str]
-    objects: Required[list["SchemaCheckObject"]]
-    definition_id: Required[str]
-    defined_by: Required[str]
-    defined_at: Required[str]  # date-time as ISO-8601 text
-    of_current_content: Required[bool]
-
-
 class KnowledgeSearchInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
@@ -14407,6 +15467,8 @@ class KnowledgeSearchInput(TypedDict, total=False):
     search_mode: NotRequired[Literal["hybrid", "semantic", "lexical"]]
     order: NotRequired[Literal["relevance", "recent"]]
     cursor: NotRequired[Optional[str]]
+    match: NotRequired[Literal["any", "all"]]
+    contains: NotRequired[Optional[str]]
     lexical_weight: NotRequired[float]
     narrow_spans: NotRequired[bool]
     collapse_sections: NotRequired[bool]
@@ -14416,6 +15478,8 @@ class KnowledgeSearchInput(TypedDict, total=False):
     formats: NotRequired[list[str]]
     block_types: NotRequired[list[str]]
     rerank: NotRequired[str]
+    brute_force: NotRequired[bool]
+    known_as_of: NotRequired[Optional[str]]
     live_sources: NotRequired[list["LiveSourceRef"]]
 
 
@@ -14441,6 +15505,8 @@ class KnowledgeSearchBody(TypedDict, total=False):
     search_mode: NotRequired[Literal["hybrid", "semantic", "lexical"]]
     order: NotRequired[Literal["relevance", "recent"]]
     cursor: NotRequired[Optional[str]]
+    match: NotRequired[Literal["any", "all"]]
+    contains: NotRequired[Optional[str]]
     lexical_weight: NotRequired[float]
     narrow_spans: NotRequired[bool]
     collapse_sections: NotRequired[bool]
@@ -14450,6 +15516,8 @@ class KnowledgeSearchBody(TypedDict, total=False):
     formats: NotRequired[list[str]]
     block_types: NotRequired[list[str]]
     rerank: NotRequired[str]
+    brute_force: NotRequired[bool]
+    known_as_of: NotRequired[Optional[str]]
     live_sources: NotRequired[list["LiveSourceRef"]]
 
 
@@ -14459,8 +15527,11 @@ class KnowledgeSearchOutput(TypedDict, total=False):
     embedding_model: Required[str]
     namespaces_skipped: NotRequired[list[str]]
     stale_dropped: NotRequired[int]
+    vector_methods: NotRequired[list[str]]
+    vector_index_skipped: NotRequired[list["VectorIndexSkip"]]
     next_cursor: NotRequired[Optional[str]]
     live: NotRequired[Optional["KnowledgeLiveResults"]]
+    coverage: NotRequired[Optional["Coverage"]]
 
 
 class SearchHit(TypedDict, total=False):
@@ -14496,6 +15567,11 @@ class SearchHit(TypedDict, total=False):
     keys_matched: NotRequired[list[str]]
     noise: NotRequired[bool]
     synced_from: NotRequired[Optional["SyncedFrom"]]
+    doc_version: NotRequired[Optional[int]]
+    recorded_at: NotRequired[Optional[str]]
+    since: NotRequired[Optional[Literal["current", "changed"]]]
+    superseded_at: NotRequired[Optional[str]]
+    restored_since: NotRequired[Optional[bool]]
 
 
 class SyncedFrom(TypedDict, total=False):
@@ -14505,6 +15581,11 @@ class SyncedFrom(TypedDict, total=False):
     document_id: NotRequired[str]
     synced_at: NotRequired[str]
     uploaded_by: NotRequired[str]
+
+
+class VectorIndexSkip(TypedDict, total=False):
+    namespace: Required[str]
+    reason: Required[str]
 
 
 class KnowledgeLiveResults(TypedDict, total=False):
@@ -14656,6 +15737,32 @@ class KnowledgeSourceCheckOutput(TypedDict, total=False):
     checked_at: NotRequired[str]
 
 
+class KnowledgeSourceExcludeInput(TypedDict, total=False):
+    "Keep documents of one source out of it, or let them back in. `add` and `remove`"
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    add: NotRequired[list[str]]
+    remove: NotRequired[list[str]]
+
+
+class KnowledgeSourceExcludeBody(TypedDict, total=False):
+    "Keep documents of one source out of it, or let them back in. `add` and `remove`"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    add: NotRequired[list[str]]
+    remove: NotRequired[list[str]]
+
+
+class KnowledgeSourceExcludeOutput(TypedDict, total=False):
+    name: Required[str]
+    excluded: NotRequired[int]
+    retired: NotRequired[list[str]]
+
+
 class KnowledgeSourceInspectInput(TypedDict, total=False):
     "One document source: its items, sync state, documents and who reads its copies."
 
@@ -14677,6 +15784,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     kind: Required[str]
     credential_mode: NotRequired[str]
     owned_by_caller: NotRequired[bool]
+    paused: NotRequired[bool]
     access: NotRequired[str]
     crawl_options: NotRequired[dict[str, Any]]
     owner_subject: NotRequired[str]
@@ -14696,6 +15804,8 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     uri_prefix: NotRequired[str]
     mine_decisions: NotRequired[bool]
     worker: NotRequired[Optional["KnowledgeSourceWorker"]]
+    assignment: NotRequired[Optional["KnowledgeSourceAssignment"]]
+    exclusions: NotRequired[list["KnowledgeSourceExclusion"]]
 
 
 class KnowledgeSourceSync(TypedDict, total=False):
@@ -14707,6 +15817,15 @@ class KnowledgeSourceSync(TypedDict, total=False):
     reason: NotRequired[str]
     verified_at: NotRequired[str]
     copies_expired_at: NotRequired[str]
+    last_full_at: NotRequired[str]
+    absent_held: NotRequired[int]
+    copies: NotRequired[int]
+    silent: NotRequired[bool]
+    copies_withheld_at: NotRequired[str]
+    copies_delete_at: NotRequired[str]
+    copies_withheld: NotRequired[Optional[int]]
+    verified_gap_seconds: NotRequired[int]
+    outside_bound: NotRequired[str]
     next_due_at: NotRequired[str]
     documents_seen: NotRequired[int]
     changed: NotRequired[int]
@@ -14715,6 +15834,9 @@ class KnowledgeSourceSync(TypedDict, total=False):
     unconverted_reasons: NotRequired[dict[str, int]]
     skipped: NotRequired[int]
     error: NotRequired[str]
+    checks_held: NotRequired[list["DocumentChecksHeld"]]
+    checks_held_total: NotRequired[int]
+    cut_reason: NotRequired[str]
     pending_extract: NotRequired[int]
     last_extracted_at: NotRequired[str]
     extracted: NotRequired[int]
@@ -14728,6 +15850,7 @@ class KnowledgeSourceDocument(TypedDict, total=False):
     title: NotRequired[str]
     source_revision: NotRequired[str]
     ingested_at: NotRequired[str]
+    document_id: NotRequired[str]
 
 
 class KnowledgeSourceWorker(TypedDict, total=False):
@@ -14740,9 +15863,31 @@ class KnowledgeSourceWorker(TypedDict, total=False):
     profile_digest: NotRequired[str]
     connection_id: NotRequired[Optional[str]]
     connection_generation: NotRequired[str]
+    status: NotRequired[Optional[str]]
+    last_synced_at: NotRequired[Optional[str]]
+    requested_at: NotRequired[Optional[str]]
+    resources: NotRequired[Optional[list[str]]]
+    source_id: NotRequired[Optional[str]]
+    team_access: NotRequired[Optional[bool]]
 
 
 WorkerMode = Literal["live", "snapshot", "selected_refresh"]
+
+
+class KnowledgeSourceAssignment(TypedDict, total=False):
+    "What the subject that assigned a source to a worker subject wrote for it, answered"
+
+    ref: Required[str]
+    generation: Required[int]
+    profile_digest: Required[str]
+    selection: Required[str]
+    changed_since: Required[bool]
+
+
+class KnowledgeSourceExclusion(TypedDict, total=False):
+    source_uri: Required[str]
+    document_id: NotRequired[str]
+    title: NotRequired[str]
 
 
 class KnowledgeSourceListInput(TypedDict, total=False):
@@ -14761,6 +15906,7 @@ class KnowledgeSourceListBody(TypedDict, total=False):
 
 class KnowledgeSourceListOutput(TypedDict, total=False):
     sources: NotRequired[list["KnowledgeSourceEntry"]]
+    copy_counts: NotRequired["KnowledgeSourceCopyCounts"]
     enabled: NotRequired[bool]
     accepts_sources: NotRequired[bool]
     self_service: NotRequired[bool]
@@ -14771,6 +15917,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     kind: Required[str]
     credential_mode: NotRequired[str]
     owned_by_caller: NotRequired[bool]
+    paused: NotRequired[bool]
     access: NotRequired[str]
     crawl_options: NotRequired[dict[str, Any]]
     owner_subject: NotRequired[str]
@@ -14788,6 +15935,15 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     uri_prefix: NotRequired[str]
     mine_decisions: NotRequired[bool]
     worker: NotRequired[Optional["KnowledgeSourceWorker"]]
+    excluded: NotRequired[int]
+
+
+class KnowledgeSourceCopyCounts(TypedDict, total=False):
+    "What the namespace's sources assigned to a worker subject count, from the sync"
+
+    expired_sources_week: NotRequired[int]
+    silent_sources: NotRequired[int]
+    withheld_sources: NotRequired[int]
 
 
 class KnowledgeSourceLiveInput(TypedDict, total=False):
@@ -14956,6 +16112,7 @@ class KnowledgeSourceRemoveBody(TypedDict, total=False):
 class KnowledgeSourceRemoveOutput(TypedDict, total=False):
     name: Required[str]
     documents_pending: NotRequired[int]
+    copies: NotRequired[str]
 
 
 class KnowledgeSourceRotateInput(TypedDict, total=False):
@@ -14990,6 +16147,7 @@ class KnowledgeSourceSyncNowInput(TypedDict, total=False):
     namespace: Required[str]
     name: Required[str]
     full: NotRequired[bool]
+    accept_absent: NotRequired[bool]
 
 
 class KnowledgeSourceSyncNowBody(TypedDict, total=False):
@@ -14999,12 +16157,14 @@ class KnowledgeSourceSyncNowBody(TypedDict, total=False):
     namespace: NotRequired[str]
     name: Required[str]
     full: NotRequired[bool]
+    accept_absent: NotRequired[bool]
 
 
 class KnowledgeSourceSyncNowOutput(TypedDict, total=False):
     name: Required[str]
     enabled: NotRequired[bool]
     starts_after: NotRequired[str]
+    copies: NotRequired[str]
 
 
 class KnowledgeSourceUpdateInput(TypedDict, total=False):
@@ -15020,6 +16180,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     include: NotRequired[Optional[list[str]]]
     mine_decisions: NotRequired[Optional[bool]]
+    paused: NotRequired[Optional[bool]]
 
 
 class KnowledgeSourceUpdateBody(TypedDict, total=False):
@@ -15035,6 +16196,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     include: NotRequired[Optional[list[str]]]
     mine_decisions: NotRequired[Optional[bool]]
+    paused: NotRequired[Optional[bool]]
 
 
 class KnowledgeSourceUpdateOutput(TypedDict, total=False):
@@ -15046,6 +16208,9 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     added: NotRequired[list[dict[str, Any]]]
     removed: NotRequired[list[dict[str, Any]]]
     probe: NotRequired["KnowledgeSourceProbe"]
+    copies: NotRequired[str]
+    copies_withheld_at: NotRequired[str]
+    copies_delete_at: NotRequired[str]
 
 
 class KnowledgeSourceWorkerClaimInput(TypedDict, total=False):
@@ -15089,6 +16254,7 @@ class KnowledgeSourceWorkerTurn(TypedDict, total=False):
     full: Required[bool]
     checkpoint: NotRequired[str]
     remaining_documents: NotRequired[int]
+    excluded: NotRequired[list[str]]
 
 
 class KnowledgeSourceWorkerItem(TypedDict, total=False):
@@ -15130,6 +16296,7 @@ class KnowledgeSourceWorkerCounts(TypedDict, total=False):
     failed: NotRequired[int]
     over_cap: NotRequired[int]
     over_budget: NotRequired[int]
+    absent: NotRequired[int]
 
 
 class KnowledgeSourceWorkerObservation(TypedDict, total=False):
@@ -15160,6 +16327,7 @@ class KnowledgeSourceWorkerCommitOutput(TypedDict, total=False):
     next_due_s: NotRequired[int]
     source_id: NotRequired[str]
     retired: NotRequired[int]
+    absent_held: NotRequired[int]
 
 
 class KnowledgeSourceWorkerPutInput(TypedDict, total=False):
@@ -15278,6 +16446,8 @@ class WorkerAccountChoice(TypedDict, total=False):
     approved_modes: Required[list["WorkerMode"]]
     approved_team_access: Required[bool]
     enrollment_configured: Required[bool]
+    authorization: Required[Literal["person", "operator"]]
+    connect_url: NotRequired[Optional[str]]
     account_linked: Required[bool]
     connection_id: NotRequired[Optional[str]]
     connection_generation: Required[str]
@@ -15359,6 +16529,65 @@ class KnowledgeSourceWorkerAssignOutput(TypedDict, total=False):
     changed: NotRequired[bool]
 
 
+class KnowledgeSourceWorkerCapabilitiesInput(TypedDict, total=False):
+    "Read what the server behind the caller's own worker account supports; nothing is stored."
+
+    org: Required[str]
+    namespace: Required[str]
+    worker_id: Required[str]
+    profile_digest: Required[str]
+    connection_id: Required[str]
+
+
+class KnowledgeSourceWorkerCapabilitiesBody(TypedDict, total=False):
+    "Read what the server behind the caller's own worker account supports; nothing is stored."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    worker_id: Required[str]
+    profile_digest: Required[str]
+    connection_id: Required[str]
+
+
+class KnowledgeSourceWorkerCapabilitiesOutput(TypedDict, total=False):
+    status: Required[
+        Literal["ok", "denied", "reconnect", "unsupported", "overloaded", "timeout", "unavailable"]
+    ]
+    listing: NotRequired[Optional[Literal["supported", "unsupported", "unknown"]]]
+    search: NotRequired[Optional[Literal["supported", "unsupported", "unknown"]]]
+    revisions: NotRequired[Optional[Literal["supported", "unsupported", "unknown"]]]
+    removal_evidence: NotRequired[Optional[Literal["supported", "unsupported", "unknown"]]]
+    subscriptions: NotRequired[Optional[Literal["supported", "unsupported", "unknown"]]]
+    list_changes: NotRequired[Optional[Literal["supported", "unsupported", "unknown"]]]
+    complete_enumeration: NotRequired[Optional[Literal["supported", "unsupported", "unknown"]]]
+    document_permissions: NotRequired[Optional[Literal["supported", "unsupported", "unknown"]]]
+
+
+class KnowledgeSourceWorkerDisconnectInput(TypedDict, total=False):
+    "Disconnect the caller's own worker accounts on one profile of a collection."
+
+    org: Required[str]
+    namespace: Required[str]
+    worker_id: Required[str]
+    profile_digest: Required[str]
+
+
+class KnowledgeSourceWorkerDisconnectBody(TypedDict, total=False):
+    "Disconnect the caller's own worker accounts on one profile of a collection."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    worker_id: Required[str]
+    profile_digest: Required[str]
+
+
+class KnowledgeSourceWorkerDisconnectOutput(TypedDict, total=False):
+    status: Required[Literal["ok", "denied", "overloaded", "unavailable"]]
+    accounts: NotRequired[int]
+    credential: NotRequired[Literal["deleted", "kept", "pending", "none"]]
+    copies: NotRequired[Literal["kept", "none"]]
+
+
 class KnowledgeSourceWorkerEnrollInput(TypedDict, total=False):
     "Link the caller's own operator-provisioned worker account to an approved profile."
 
@@ -15423,6 +16652,7 @@ class KnowledgeSourceWorkerPreviewInput(TypedDict, total=False):
     interval_seconds: NotRequired[Optional[int]]
     team_access: NotRequired[bool]
     selection: Required[list["ResourceIdentity"]]
+    replaces: NotRequired[Optional[str]]
 
 
 class ResourceIdentity(TypedDict, total=False):
@@ -15443,6 +16673,7 @@ class KnowledgeSourceWorkerPreviewBody(TypedDict, total=False):
     interval_seconds: NotRequired[Optional[int]]
     team_access: NotRequired[bool]
     selection: Required[list["ResourceIdentity"]]
+    replaces: NotRequired[Optional[str]]
 
 
 class KnowledgeSourceWorkerPreviewOutput(TypedDict, total=False):
@@ -15454,6 +16685,11 @@ class KnowledgeSourceWorkerPreviewOutput(TypedDict, total=False):
     fingerprint: NotRequired[Optional[str]]
     evidence: NotRequired[Optional[str]]
     expires_at: NotRequired[Optional[int]]
+    adds: NotRequired[Optional[int]]
+    removes: NotRequired[Optional[int]]
+    keeps: NotRequired[Optional[int]]
+    team_links_end: NotRequired[Optional[bool]]
+    retiring: NotRequired[Optional[int]]
 
 
 ReaderPolicy = Literal["owner_only", "current_team_access"]
@@ -15508,6 +16744,7 @@ class KnowledgeSourceWorkerRegisterInput(TypedDict, total=False):
     interval_seconds: NotRequired[Optional[int]]
     team_access: NotRequired[bool]
     selection: Required[list["ResourceIdentity"]]
+    replaces: NotRequired[Optional[str]]
     fingerprint: Required[str]
     evidence: Required[str]
 
@@ -15525,6 +16762,7 @@ class KnowledgeSourceWorkerRegisterBody(TypedDict, total=False):
     interval_seconds: NotRequired[Optional[int]]
     team_access: NotRequired[bool]
     selection: Required[list["ResourceIdentity"]]
+    replaces: NotRequired[Optional[str]]
     fingerprint: Required[str]
     evidence: Required[str]
 
@@ -15533,6 +16771,46 @@ class KnowledgeSourceWorkerRegisterOutput(TypedDict, total=False):
     status: Required[Literal["ok", "denied", "name_taken", "stale", "overloaded", "unavailable"]]
     source_id: NotRequired[Optional[str]]
     name: NotRequired[Optional[str]]
+    copies: NotRequired[Optional[str]]
+    retiring: NotRequired[Optional[int]]
+
+
+class KnowledgeSourceWorkerResourcesInput(TypedDict, total=False):
+    "List or search the resources of the caller's own worker account; nothing is stored."
+
+    org: Required[str]
+    namespace: Required[str]
+    worker_id: Required[str]
+    profile_digest: Required[str]
+    connection_id: Required[str]
+    query: NotRequired[str]
+    cursor: NotRequired[Optional[str]]
+
+
+class KnowledgeSourceWorkerResourcesBody(TypedDict, total=False):
+    "List or search the resources of the caller's own worker account; nothing is stored."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    worker_id: Required[str]
+    profile_digest: Required[str]
+    connection_id: Required[str]
+    query: NotRequired[str]
+    cursor: NotRequired[Optional[str]]
+
+
+class KnowledgeSourceWorkerResourcesOutput(TypedDict, total=False):
+    status: Required[
+        Literal["ok", "denied", "reconnect", "unsupported", "overloaded", "timeout", "unavailable"]
+    ]
+    items: NotRequired[list["WorkerResourceChoice"]]
+    next_cursor: NotRequired[Optional[str]]
+    complete: NotRequired[bool]
+
+
+class WorkerResourceChoice(TypedDict, total=False):
+    id: Required[str]
+    title: Required[str]
 
 
 class KnowledgeSourceWorkerUnlinkInput(TypedDict, total=False):
@@ -15578,7 +16856,8 @@ class SuiteCaseDraft(TypedDict, total=False):
 
 class SuiteOrigin(TypedDict, total=False):
     namespace: Required[str]
-    run_id: Required[str]
+    run_id: NotRequired[str]
+    report_id: NotRequired[str]
 
 
 class KnowledgeSuitesAddDraftBody(TypedDict, total=False):
@@ -15635,6 +16914,8 @@ class KnowledgeSuitesGetOutput(TypedDict, total=False):
     revision: NotRequired[int]
     memory_keys: NotRequired[list[str]]
     memory_key_prefixes: NotRequired[list[str]]
+    source_uris: NotRequired[list[str]]
+    source_uri_prefixes: NotRequired[list[str]]
     cases: NotRequired[list["SuiteCase"]]
     written_by: NotRequired[str]
     written_at: NotRequired[Optional[str]]
@@ -15677,6 +16958,8 @@ class SuiteHead(TypedDict, total=False):
     revision: Required[int]
     memory_keys: Required[list[str]]
     memory_key_prefixes: Required[list[str]]
+    source_uris: NotRequired[list[str]]
+    source_uri_prefixes: NotRequired[list[str]]
     case_counts: Required[dict[str, int]]
     written_by: Required[str]
     written_at: Required[str]  # date-time as ISO-8601 text
@@ -15685,7 +16968,7 @@ class SuiteHead(TypedDict, total=False):
 
 
 class KnowledgeSuitesPublishInput(TypedDict, total=False):
-    "Publish one frozen revision of a namespace's regression suite: the memory keys"
+    "Publish one frozen revision of a namespace's regression suite: the memory keys,"
 
     org: Required[str]
     namespace: Required[str]
@@ -15693,12 +16976,14 @@ class KnowledgeSuitesPublishInput(TypedDict, total=False):
     expected_revision: Required[int]
     memory_keys: Required[list[str]]
     memory_key_prefixes: Required[list[str]]
+    source_uris: NotRequired[Optional[list[str]]]
+    source_uri_prefixes: NotRequired[Optional[list[str]]]
     cases: Required[list["SuiteCase"]]
     required: NotRequired[Optional[bool]]
 
 
 class KnowledgeSuitesPublishBody(TypedDict, total=False):
-    "Publish one frozen revision of a namespace's regression suite: the memory keys"
+    "Publish one frozen revision of a namespace's regression suite: the memory keys,"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -15706,6 +16991,8 @@ class KnowledgeSuitesPublishBody(TypedDict, total=False):
     expected_revision: Required[int]
     memory_keys: Required[list[str]]
     memory_key_prefixes: Required[list[str]]
+    source_uris: NotRequired[Optional[list[str]]]
+    source_uri_prefixes: NotRequired[Optional[list[str]]]
     cases: Required[list["SuiteCase"]]
     required: NotRequired[Optional[bool]]
 
@@ -15720,14 +17007,16 @@ class KnowledgeSuitesPublishOutput(TypedDict, total=False):
 class KnowledgeSuitesResultsInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
-    memory_key: Required[str]
+    memory_key: NotRequired[Optional[str]]
+    source_uri: NotRequired[Optional[str]]
     content_sha256: Required[str]
 
 
 class KnowledgeSuitesResultsBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
-    memory_key: Required[str]
+    memory_key: NotRequired[Optional[str]]
+    source_uri: NotRequired[Optional[str]]
     content_sha256: Required[str]
 
 
@@ -15764,7 +17053,8 @@ class KnowledgeSuitesSubmitResultsInput(TypedDict, total=False):
     namespace: Required[str]
     suite: Required[str]
     revision: Required[int]
-    memory_key: Required[str]
+    memory_key: NotRequired[Optional[str]]
+    source_uri: NotRequired[Optional[str]]
     content_sha256: Required[str]
     outcomes: Required[list["SuiteCaseOutcome"]]
     config: Required[dict[str, str]]
@@ -15783,7 +17073,8 @@ class KnowledgeSuitesSubmitResultsBody(TypedDict, total=False):
     namespace: NotRequired[str]
     suite: Required[str]
     revision: Required[int]
-    memory_key: Required[str]
+    memory_key: NotRequired[Optional[str]]
+    source_uri: NotRequired[Optional[str]]
     content_sha256: Required[str]
     outcomes: Required[list["SuiteCaseOutcome"]]
     config: Required[dict[str, str]]
@@ -15945,6 +17236,132 @@ class KnowledgeUpsertOutput(TypedDict, total=False):
     duplicate_chunk_count: NotRequired[int]
     namespace: NotRequired[str]
     source_uri: NotRequired[str]
+
+
+class KnowledgeVectorSearchSetInput(TypedDict, total=False):
+    "Set a namespace's document vector search method. Setting the method the"
+
+    org: Required[str]
+    namespace: Required[str]
+    method: Required[Literal["brute_force", "hnsw"]]
+    dry_run: NotRequired[bool]
+
+
+class KnowledgeVectorSearchSetBody(TypedDict, total=False):
+    "Set a namespace's document vector search method. Setting the method the"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    method: Required[Literal["brute_force", "hnsw"]]
+    dry_run: NotRequired[bool]
+
+
+class KnowledgeVectorSearchSetOutput(TypedDict, total=False):
+    method: Required[Literal["brute_force", "hnsw"]]
+    state: Required[Literal["off", "building", "ready", "failed"]]
+    serving: Required[bool]
+    reason: NotRequired[
+        Literal[
+            "",
+            "building",
+            "merging",
+            "page_size",
+            "filtered",
+            "unverified",
+            "erasure",
+            "fleet_upgrading",
+            "recall_check_failed",
+            "cache_too_small",
+            "disabled",
+        ]
+    ]
+    detail: NotRequired[str]
+    embedding_model: Required[str]
+    embedding_dim: Required[int]
+    chunks_live: Required[int]
+    chunks_indexed: NotRequired[int]
+    dead_share: NotRequired[float]
+    parts: NotRequired[int]
+    checked_recall: NotRequired[Optional[float]]
+    built_at: NotRequired[Optional[str]]
+    verified_at: NotRequired[Optional[str]]
+    index_bytes: NotRequired[int]
+    memory_bytes: NotRequired[int]
+    estimate: Required["VectorSearchEstimate"]
+    reference: NotRequired[Optional["VectorSearchReference"]]
+    eligible: Required[bool]
+    refusal: NotRequired[str]
+    changed: NotRequired[bool]
+
+
+class VectorSearchEstimate(TypedDict, total=False):
+    "What an HNSW index of the namespace's live chunks takes."
+
+    storage_bytes: Required[int]
+    memory_bytes: Required[int]
+    build_seconds: Required[int]
+
+
+class VectorSearchReference(TypedDict, total=False):
+    "The published benchmark row nearest the namespace's size, at the deployment's"
+
+    chunks: Required[int]
+    dims: Required[int]
+    recall_hnsw: Required[float]
+    recall_brute_force: Required[float]
+    p95_hnsw_ms: Required[float]
+    p95_brute_force_ms: Required[float]
+
+
+class KnowledgeVectorSearchStatusInput(TypedDict, total=False):
+    "Read a namespace's document vector search method and the status of its index."
+
+    org: Required[str]
+    namespace: Required[str]
+
+
+class KnowledgeVectorSearchStatusBody(TypedDict, total=False):
+    "Read a namespace's document vector search method and the status of its index."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+
+
+class KnowledgeVectorSearchStatusOutput(TypedDict, total=False):
+    method: Required[Literal["brute_force", "hnsw"]]
+    state: Required[Literal["off", "building", "ready", "failed"]]
+    serving: Required[bool]
+    reason: NotRequired[
+        Literal[
+            "",
+            "building",
+            "merging",
+            "page_size",
+            "filtered",
+            "unverified",
+            "erasure",
+            "fleet_upgrading",
+            "recall_check_failed",
+            "cache_too_small",
+            "disabled",
+        ]
+    ]
+    detail: NotRequired[str]
+    embedding_model: Required[str]
+    embedding_dim: Required[int]
+    chunks_live: Required[int]
+    chunks_indexed: NotRequired[int]
+    dead_share: NotRequired[float]
+    parts: NotRequired[int]
+    checked_recall: NotRequired[Optional[float]]
+    built_at: NotRequired[Optional[str]]
+    verified_at: NotRequired[Optional[str]]
+    index_bytes: NotRequired[int]
+    memory_bytes: NotRequired[int]
+    estimate: Required["VectorSearchEstimate"]
+    reference: NotRequired[Optional["VectorSearchReference"]]
+    eligible: Required[bool]
+    refusal: NotRequired[str]
 
 
 class LearningsListInput(TypedDict, total=False):
@@ -16113,6 +17530,51 @@ class AggregateRow(TypedDict, total=False):
     metric: Required[float]
 
 
+class MemoryAmendInput(TypedDict, total=False):
+    "Correct what a memory says about a past period that is over."
+
+    org: Required[str]
+    namespace: Required[str]
+    memory_key: Required[str]
+    value: Required[Union[dict[str, Any], list[Any], str, int, float, bool]]
+    valid_from: Required[str]  # date-time as ISO-8601 text
+    valid_to: Required[str]  # date-time as ISO-8601 text
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    reason: NotRequired[str]
+    source_trace: NotRequired[str]
+    if_match_sha256: NotRequired[Optional[str]]
+
+
+class MemoryAmendBody(TypedDict, total=False):
+    "Correct what a memory says about a past period that is over."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    memory_key: Required[str]
+    value: Required[Union[dict[str, Any], list[Any], str, int, float, bool]]
+    valid_from: Required[str]  # date-time as ISO-8601 text
+    valid_to: Required[str]  # date-time as ISO-8601 text
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    reason: NotRequired[str]
+    source_trace: NotRequired[str]
+    if_match_sha256: NotRequired[Optional[str]]
+
+
+class MemoryAmendOutput(TypedDict, total=False):
+    amended: Required[bool]
+    reason: NotRequired[str]
+    memory_id: NotRequired[str]
+    memory_key: NotRequired[str]
+    correction_version: NotRequired[Optional[int]]
+    head_version: NotRequired[Optional[int]]
+    content_sha256: NotRequired[str]
+    head_valid_from: NotRequired[Optional[str]]
+
+
 class MemoryAppendBatchInput(TypedDict, total=False):
     "Append distinct episodic occurrences atomically on the Postgres authority."
 
@@ -16150,6 +17612,8 @@ class MemoryBulkSetOutput(TypedDict, total=False):
     skipped_locked: NotRequired[list[str]]
     skipped_blacklisted: NotRequired[list[str]]
     skipped_checks_required: NotRequired[list["ChecksHeld"]]
+    skipped_review_required: NotRequired[list[str]]
+    proposed: NotRequired[list[str]]
     merged: NotRequired[list[str]]
     value_updates_linked: NotRequired[int]
     rejected_pinned: NotRequired[list[str]]
@@ -16215,11 +17679,12 @@ class MemoryApplyInput(TypedDict, total=False):
 
 
 class ApplyTarget(TypedDict, total=False):
-    "Exactly one of keys | filter | search."
+    "Exactly one of keys | filter | search | rows."
 
     keys: NotRequired[Optional[list[str]]]
     filter: NotRequired[Optional["ApplyFilter"]]
     search: NotRequired[Optional["ApplySearch"]]
+    rows: NotRequired[Optional[list["ApplyRowRef"]]]
 
 
 class ApplyFilter(TypedDict, total=False):
@@ -16233,11 +17698,19 @@ class ApplyFilter(TypedDict, total=False):
     created_after: NotRequired[Optional[str]]
     confidence_lte: NotRequired[Optional[float]]
     source_trace: NotRequired[Optional[str]]
+    pinned: NotRequired[Optional[bool]]
+    verified: NotRequired[Optional[bool]]
+    has_files: NotRequired[Optional[bool]]
 
 
 class ApplySearch(TypedDict, total=False):
     query: Required[str]
     min_score: NotRequired[Optional[float]]
+
+
+class ApplyRowRef(TypedDict, total=False):
+    memory_key: Required[str]
+    version: Required[Union[int, str]]
 
 
 class ApplyExpire(TypedDict, total=False):
@@ -16296,7 +17769,16 @@ class MemoryApplyOutput(TypedDict, total=False):
     noop: NotRequired[int]
     failed: NotRequired[int]
     truncated: NotRequired[bool]
+    protected: NotRequired["ApplyProtected"]
     rows: NotRequired[list["ApplyRow"]]
+
+
+class ApplyProtected(TypedDict, total=False):
+    "How many rows of the answer carry each mark. A row with two marks counts in both."
+
+    pinned: NotRequired[int]
+    verified: NotRequired[int]
+    has_files: NotRequired[int]
 
 
 class ApplyRow(TypedDict, total=False):
@@ -16307,7 +17789,11 @@ class ApplyRow(TypedDict, total=False):
     session_id: NotRequired[str]
     status: Required[Literal["would_apply", "applied", "refused", "noop", "failed"]]
     version: NotRequired[Optional[int]]
+    version_text: NotRequired[str]
     detail: NotRequired[str]
+    pinned: NotRequired[bool]
+    verified: NotRequired[bool]
+    has_files: NotRequired[bool]
 
 
 class MemoryAskInput(TypedDict, total=False):
@@ -16345,8 +17831,10 @@ class MemoryAskInput(TypedDict, total=False):
     summary_cap: NotRequired[Optional[int]]
     rrf_adaptive_lexical: NotRequired[Optional[bool]]
     personalization: NotRequired[Literal["full", "none"]]
+    known_as_of: NotRequired[Optional[str]]
     as_of: NotRequired[Optional[str]]
     as_of_basis: NotRequired[Literal["valid_time", "knowledge_time"]]
+    stated_dates_only: NotRequired[bool]
     include_superseded: NotRequired[bool]
     precedents: NotRequired[Optional[bool]]
     llm_cache: NotRequired[Optional[bool]]
@@ -16418,8 +17906,10 @@ class MemoryAskBody(TypedDict, total=False):
     summary_cap: NotRequired[Optional[int]]
     rrf_adaptive_lexical: NotRequired[Optional[bool]]
     personalization: NotRequired[Literal["full", "none"]]
+    known_as_of: NotRequired[Optional[str]]
     as_of: NotRequired[Optional[str]]
     as_of_basis: NotRequired[Literal["valid_time", "knowledge_time"]]
+    stated_dates_only: NotRequired[bool]
     include_superseded: NotRequired[bool]
     precedents: NotRequired[Optional[bool]]
     llm_cache: NotRequired[Optional[bool]]
@@ -16449,6 +17939,7 @@ class MemoryAskBody(TypedDict, total=False):
 
 class MemoryAskOutput(TypedDict, total=False):
     answer: NotRequired[str]
+    coverage: NotRequired[Optional["Coverage"]]
     source: NotRequired[
         Literal["synthesized", "retrieval_only", "abstained", "record", "precedent"]
     ]
@@ -16526,6 +18017,7 @@ class MemorySearchHit(TypedDict, total=False):
     similarity: Required[float]
     below_threshold: NotRequired[Optional[bool]]
     governed: NotRequired[Optional[bool]]
+    author: NotRequired[Optional[str]]
     tags: NotRequired[Optional[list[str]]]
     reinforcement_count: NotRequired[Optional[int]]
     used_count: NotRequired[Optional[int]]
@@ -16547,6 +18039,15 @@ class MemorySearchHit(TypedDict, total=False):
     status: NotRequired[str]
     superseded_by: NotRequired[Optional[str]]
     superseded_at: NotRequired[Optional[str]]
+    matched_on: NotRequired[Optional[Literal["vector", "words"]]]
+    recorded_at: NotRequired[Optional[str]]
+    actor: NotRequired[Optional[str]]
+    valid_from: NotRequired[Optional[str]]
+    valid_to: NotRequired[Optional[str]]
+    valid_basis: NotRequired[Optional[Literal["stated", "anchor", "first_write"]]]
+    since: NotRequired[Optional[Literal["current", "changed", "deleted"]]]
+    status_dated: NotRequired[Optional[bool]]
+    withheld: NotRequired[Optional[Literal["refused"]]]
     version: NotRequired[int]
     version_text: NotRequired[str]
     created_at: NotRequired[str]
@@ -16569,6 +18070,8 @@ class MemorySearchHit(TypedDict, total=False):
     session_id: NotRequired[str]
     speaker: NotRequired[str]
     about_other: NotRequired[bool]
+    said_by: NotRequired[Literal["", "user", "assistant", "mixed"]]
+    stage: NotRequired[Literal["", "decided", "undecided"]]
     derived_from: NotRequired[list[str]]
     score_components: NotRequired[dict[str, float]]
     resolved_from: NotRequired[Optional[str]]
@@ -16655,6 +18158,9 @@ class MemoryAutoRetirement(TypedDict, total=False):
     judge_confidence: NotRequired[Optional[float]]
     judge_model: NotRequired[str]
     judge_prompt_version: NotRequired[str]
+    applied_policy: NotRequired[str]
+    winner_capture_origin: NotRequired[str]
+    retired_capture_origin: NotRequired[str]
 
 
 class MemoryBacklinksInput(TypedDict, total=False):
@@ -16764,6 +18270,8 @@ class BriefEvidence(TypedDict, total=False):
     when: NotRequired[str]
     session_id: NotRequired[str]
     excerpt: NotRequired[str]
+    said_by: NotRequired[Literal["", "user", "assistant", "mixed"]]
+    stage: NotRequired[Literal["", "decided", "undecided"]]
 
 
 class MemoryBulkGetInput(TypedDict, total=False):
@@ -16855,6 +18363,7 @@ class MemoryGetOutput(TypedDict, total=False):
     session_id: NotRequired[str]
     status: NotRequired[Optional[str]]
     code: NotRequired[list["CodeLink"]]
+    instruction_refs: NotRequired[list["InstructionRef"]]
     superseded_by: NotRequired[str]
     duplicate_of: NotRequired[str]
     conflict_verdict: NotRequired[str]
@@ -16871,6 +18380,9 @@ class MemoryGetOutput(TypedDict, total=False):
     verified_by: NotRequired[str]
     verified_at: NotRequired[Optional[str]]
     verification: NotRequired[str]
+    said_by: NotRequired[Literal["", "user", "assistant", "mixed"]]
+    stage: NotRequired[Literal["", "decided", "undecided"]]
+    kept_tags: NotRequired[list[str]]
     lock_mode: NotRequired[str]
     lock_reason: NotRequired[str]
     lock_until: NotRequired[Optional[str]]
@@ -16879,94 +18391,14 @@ class MemoryGetOutput(TypedDict, total=False):
     sensitivity: NotRequired[str]
 
 
-class Coverage(TypedDict, total=False):
-    "What an answer about the past covers, and what it may leave out."
-
-    clock: Required[Literal["record", "world", "both"]]
-    known_as_of: Required[str]  # date-time as ISO-8601 text
-    record_defaulted: Required[bool]
-    as_of: Required[Optional[str]]
-    namespace: Required[str]
-    complete: Required[bool]
-    kinds: Required[list["KindCoverage"]]
-    gaps: Required[list["Gap"]]
-    todays: Required[list[str]]
-    precision: Required["Precision"]
-    retention_days: Required[Optional[int]]
-    valid_basis: NotRequired[Optional["ValidBasis"]]
-    summary: Required[str]
-
-
-class KindCoverage(TypedDict, total=False):
-    "How well one kind of content is answered for at the instants asked."
-
-    kind: Required[
-        Literal[
-            "memory",
-            "shared",
-            "documents",
-            "skills",
-            "guides",
-            "receipts",
-            "graph",
-            "conversations",
-            "code",
-            "tracker",
-        ]
-    ]
-    level: Required[Literal["exact", "identified", "today_only", "none"]]
-    retained_from: NotRequired[Optional[str]]
-    reason: NotRequired[Optional[str]]
-
-
-class Gap(TypedDict, total=False):
-    "One reason the answer may leave something out."
-
-    kind: Required[
-        Literal[
-            "memory",
-            "shared",
-            "documents",
-            "skills",
-            "guides",
-            "receipts",
-            "graph",
-            "conversations",
-            "code",
-            "tracker",
-        ]
-    ]
-    reason: Required[
-        Literal[
-            "before_retained_history",
-            "retention_window",
-            "not_recorded",
-            "pending",
-            "cut",
-            "date_not_stated",
-            "below_precision",
-            "todays",
-        ]
-    ]
-    count: NotRequired[Optional[int]]
-
-
-class Precision(TypedDict, total=False):
-    "The precision of the record clock the answer was read on."
-
-    record_clock: NotRequired[Literal["server_stamp_ns"]]
-    tolerance_s: NotRequired[int]
-    settle_s: Required[float]
-    documents_s: NotRequired[int]
-    settled: Required[bool]
-
-
-class ValidBasis(TypedDict, total=False):
-    "How many items took their world start from each source."
-
-    stated: NotRequired[int]
-    anchor: NotRequired[int]
-    first_write: NotRequired[int]
+class InstructionRef(TypedDict, total=False):
+    repo: Required[str]
+    repo_name: NotRequired[str]
+    path: NotRequired[str]
+    commit: NotRequired[str]
+    state: Required[Literal["present", "kept", "declined"]]
+    current: Required[bool]
+    rewrite_declined: NotRequired[bool]
 
 
 class RecallByAgent(TypedDict, total=False):
@@ -17168,6 +18600,71 @@ class MemoryConsolidateResult(TypedDict, total=False):
     canonical_value: Required[str]
     merged_keys: Required[list[str]]
     cluster_size: Required[int]
+    cluster_hash: NotRequired[str]
+    members: NotRequired[list["ConsolidateMember"]]
+
+
+class ConsolidateMember(TypedDict, total=False):
+    "One memory of a previewed cluster, as the merge read it."
+
+    memory_key: Required[str]
+    memory_id: Required[str]
+    content_sha256: Required[str]
+    value: Required[str]
+    value_truncated: NotRequired[bool]
+
+
+class MemoryConsolidateApplyInput(TypedDict, total=False):
+    "Write the clusters a `memory.consolidate` dry run previewed, with no model call."
+
+    org: Required[str]
+    namespace: Required[str]
+    agent: Required[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+    clusters: Required[list["ConsolidateApplyCluster"]]
+
+
+class ConsolidateApplyCluster(TypedDict, total=False):
+    "One `consolidated` entry of a `memory.consolidate` dry run, as it was answered."
+
+    cluster_hash: Required[str]
+    canonical_key: Required[str]
+    canonical_value: Required[str]
+    members: Required[list["ConsolidateApplyMember"]]
+
+
+class ConsolidateApplyMember(TypedDict, total=False):
+    "A member of a previewed cluster, as the preview answered it; `value` is not read."
+
+    memory_key: Required[str]
+    memory_id: Required[str]
+    content_sha256: Required[str]
+
+
+class MemoryConsolidateApplyBody(TypedDict, total=False):
+    "Write the clusters a `memory.consolidate` dry run previewed, with no model call."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+    clusters: Required[list["ConsolidateApplyCluster"]]
+
+
+class MemoryConsolidateApplyOutput(TypedDict, total=False):
+    clusters: NotRequired[list["ConsolidateApplyResult"]]
+
+
+class ConsolidateApplyResult(TypedDict, total=False):
+    cluster_hash: Required[str]
+    status: Required[str]
+    reason: NotRequired[str]
+    canonical_key: NotRequired[str]
+    retired_keys: NotRequired[list[str]]
 
 
 class MemoryCopyRuleDeleteInput(TypedDict, total=False):
@@ -17209,6 +18706,7 @@ class MemoryCopyRuleListBody(TypedDict, total=False):
 
 class MemoryCopyRuleListOutput(TypedDict, total=False):
     rules: NotRequired[list["CopyRule"]]
+    unattended_runs_enabled: NotRequired[bool]
 
 
 class CopyRule(TypedDict, total=False):
@@ -17221,6 +18719,29 @@ class CopyRule(TypedDict, total=False):
     created_at: Required[str]  # date-time as ISO-8601 text
     updated_at: Required[str]  # date-time as ISO-8601 text
     readable: NotRequired[bool]
+    schedule: NotRequired[Optional["CopyRuleSchedule"]]
+    executed_as: NotRequired[str]
+    last_run: NotRequired[Optional["CopyRuleLastRun"]]
+    next_due: NotRequired[Optional[str]]
+
+
+class CopyRuleSchedule(TypedDict, total=False):
+    every_hours: Required[int]
+    revision: Required[int]
+    consented_at: Required[str]  # date-time as ISO-8601 text
+    live: Required[bool]
+
+
+class CopyRuleLastRun(TypedDict, total=False):
+    revision: Required[int]
+    trigger: Required[str]
+    started_at: Required[str]  # date-time as ISO-8601 text
+    finished_at: Required[str]  # date-time as ISO-8601 text
+    outcome: Required[str]
+    reason: NotRequired[Optional[str]]
+    applied: Required[int]
+    failed: Required[int]
+    pending: Required[int]
 
 
 class MemoryCopyRuleRunInput(TypedDict, total=False):
@@ -17250,18 +18771,21 @@ class MemoryCopyRuleRunOutput(TypedDict, total=False):
     revision: Required[int]
     from_namespace: Required[str]
     conditions_sha256: Required[str]
-    matched: Required[int]
-    would_apply: Required[int]
-    noop: Required[int]
-    refused: Required[int]
-    already_copied: Required[int]
-    truncated: Required[bool]
-    reasons: NotRequired[dict[str, int]]
+    source_counts: NotRequired[Literal["served", "withheld"]]
+    matched: Required[Optional[int]]
+    would_apply: Required[Optional[int]]
+    noop: Required[Optional[int]]
+    refused: Required[Optional[int]]
+    already_copied: Required[Optional[int]]
+    truncated: Required[Optional[bool]]
+    reasons: NotRequired[Optional[dict[str, int]]]
     rows: NotRequired[list["CopyRuleRow"]]
     dry_run: NotRequired[bool]
     applied: NotRequired[int]
     failed: NotRequired[int]
     pending: NotRequired[int]
+    outcome: NotRequired[Optional[str]]
+    reason: NotRequired[Optional[str]]
 
 
 class CopyRuleRow(TypedDict, total=False):
@@ -17276,7 +18800,7 @@ class CopyRuleRow(TypedDict, total=False):
 
 
 class MemoryCopyRuleSetInput(TypedDict, total=False):
-    "Save a copy rule in the namespace it writes into; a field left out stores its default."
+    "Save a copy rule in the namespace it writes into, or consent to its schedule; a"
 
     org: Required[str]
     namespace: Required[str]
@@ -17284,6 +18808,8 @@ class MemoryCopyRuleSetInput(TypedDict, total=False):
     from_namespace: Required[str]
     conditions: Required["CopyRuleConditions"]
     enabled: NotRequired[bool]
+    schedule_hours: NotRequired[Optional[int]]
+    schedule_revision: NotRequired[Optional[int]]
 
 
 class CopyRuleConditions(TypedDict, total=False):
@@ -17297,10 +18823,18 @@ class CopyRuleConditions(TypedDict, total=False):
     verified: NotRequired[Optional[Literal[True]]]
     updated_within_days: NotRequired[Optional[int]]
     agent: NotRequired[Optional[str]]
+    served_to: NotRequired[Optional["ServedTo"]]
+
+
+class ServedTo(TypedDict, total=False):
+    "Memories whose current content was served to at least `readers` readers other"
+
+    readers: Required[int]
+    within_days: Required[int]
 
 
 class MemoryCopyRuleSetBody(TypedDict, total=False):
-    "Save a copy rule in the namespace it writes into; a field left out stores its default."
+    "Save a copy rule in the namespace it writes into, or consent to its schedule; a"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -17308,6 +18842,8 @@ class MemoryCopyRuleSetBody(TypedDict, total=False):
     from_namespace: Required[str]
     conditions: Required["CopyRuleConditions"]
     enabled: NotRequired[bool]
+    schedule_hours: NotRequired[Optional[int]]
+    schedule_revision: NotRequired[Optional[int]]
 
 
 class MemoryCopyRuleSetOutput(TypedDict, total=False):
@@ -17516,13 +19052,15 @@ class MemoryDefinitionsDisputesOutput(TypedDict, total=False):
     skipped: Required[int]
     capped: Required[bool]
     unread_names: NotRequired[list[str]]
+    reports_unread: NotRequired[bool]
 
 
 class DefinitionDispute(TypedDict, total=False):
     names: Required[list[str]]
     claims: Required[list["DefinitionClaim"]]
-    state: NotRequired[Literal["suspected", "alternatives", "allowed"]]
+    state: NotRequired[Literal["suspected", "alternatives", "allowed", "confirmed"]]
     exceptions: NotRequired[list["DefinitionException"]]
+    confirmations: NotRequired[list["DefinitionConfirmation"]]
 
 
 class DefinitionClaim(TypedDict, total=False):
@@ -17536,6 +19074,21 @@ class DefinitionClaim(TypedDict, total=False):
     aliases: NotRequired[list[str]]
     body: NotRequired[Optional[str]]
     applies_to: NotRequired[dict[str, str]]
+    applies_to_invalid: NotRequired[bool]
+    actor: NotRequired[str]
+    source_class: NotRequired[str]
+    source_resource_id: NotRequired[str]
+    reports: NotRequired[list["DefinitionClaimReport"]]
+    reports_incomplete: NotRequired[bool]
+
+
+class DefinitionClaimReport(TypedDict, total=False):
+    "An open correction request on a claim: a report (`knowledge.reports.submit`) about"
+
+    report_id: Required[str]
+    kind: Required[str]
+    state: Required[str]
+    updated_at: Required[str]  # date-time as ISO-8601 text
 
 
 class DefinitionException(TypedDict, total=False):
@@ -17549,11 +19102,23 @@ class DefinitionException(TypedDict, total=False):
     current: Required[bool]
 
 
+class DefinitionConfirmation(TypedDict, total=False):
+    "An administrator's record that two of a dispute's definitions disagree"
+
+    memory_key_a: Required[str]
+    memory_key_b: Required[str]
+    confirmed_at: Required[str]  # date-time as ISO-8601 text
+    confirmed_by: Required[str]
+    reason: Required[str]
+    current: Required[bool]
+
+
 class MemoryDefinitionsListInput(TypedDict, total=False):
     "The namespace's shared definitions and whether each is governed."
 
     org: Required[str]
     namespace: Required[str]
+    known_as_of: NotRequired[Optional[str]]
 
 
 class MemoryDefinitionsListBody(TypedDict, total=False):
@@ -17561,12 +19126,14 @@ class MemoryDefinitionsListBody(TypedDict, total=False):
 
     org: NotRequired[str]
     namespace: NotRequired[str]
+    known_as_of: NotRequired[Optional[str]]
 
 
 class MemoryDefinitionsListOutput(TypedDict, total=False):
     count: Required[int]
     ceiling: Required[int]
     definitions: Required[list["DefinitionEntry"]]
+    coverage: NotRequired[Optional["Coverage"]]
 
 
 class DefinitionEntry(TypedDict, total=False):
@@ -18022,6 +19589,7 @@ class MemoryForFileInput(TypedDict, total=False):
     token_budget: NotRequired[int]
     include_conflicted: NotRequired[bool]
     extra_namespaces: NotRequired[list[str]]
+    include_taken_up: NotRequired[bool]
 
 
 class MemoryForFileBody(TypedDict, total=False):
@@ -18033,6 +19601,7 @@ class MemoryForFileBody(TypedDict, total=False):
     token_budget: NotRequired[int]
     include_conflicted: NotRequired[bool]
     extra_namespaces: NotRequired[list[str]]
+    include_taken_up: NotRequired[bool]
 
 
 class MemoryForFileOutput(TypedDict, total=False):
@@ -18043,6 +19612,8 @@ class MemoryForFileOutput(TypedDict, total=False):
     tokens_estimate: NotRequired[int]
     truncated: NotRequired[bool]
     printed: NotRequired[list["MemoryForFilePrintedRow"]]
+    stale_dropped: NotRequired[int]
+    namespaces_skipped: NotRequired[list[str]]
 
 
 class MemoryForFileHit(TypedDict, total=False):
@@ -18186,6 +19757,7 @@ class MemoryGetByIdOutput(TypedDict, total=False):
     locked_by: NotRequired[str]
     on_expire: NotRequired[str]
     expire_reason: NotRequired[str]
+    instruction_refs: NotRequired[list["InstructionRef"]]
 
 
 class MemoryHealthInput(TypedDict, total=False):
@@ -18321,6 +19893,7 @@ class MemoryHistoryRow(TypedDict, total=False):
     agent: NotRequired[str]
     written_at: NotRequired[Optional[str]]
     status: NotRequired[str]
+    rejection_reason: NotRequired[Optional[str]]
     conflict_with: NotRequired[list[str]]
     tags: NotRequired[list[str]]
     verified_at: NotRequired[Optional[str]]
@@ -18406,6 +19979,7 @@ class MemoryImportResult(TypedDict, total=False):
             "locked",
             "pinned_peer",
             "checks_required",
+            "review_required",
             "merge",
             "identity_duplicate",
             "unchanged",
@@ -18606,6 +20180,58 @@ class InspectSettings(TypedDict, total=False):
     extraction_instructions_refs: NotRequired[list[str]]
 
 
+class MemoryInstructionsSyncInput(TypedDict, total=False):
+    "Record which memories a repository's instruction files carry at one default-branch"
+
+    org: Required[str]
+    repo: Required[str]
+    repo_name: NotRequired[str]
+    commit: NotRequired[str]
+    committed_at: NotRequired[int]
+    markers: NotRequired[list["InstructionMarker"]]
+    declined: NotRequired[list["InstructionMarker"]]
+    kept: NotRequired[list["InstructionMarker"]]
+    undeclined: NotRequired[list[str]]
+    namespaces: NotRequired[list[str]]
+    optional_namespaces: NotRequired[list[str]]
+    include_taken_up: NotRequired[bool]
+
+
+class InstructionMarker(TypedDict, total=False):
+    marker: Required[str]
+    path: NotRequired[str]
+    loaded_by: NotRequired[list[Literal["claude-code", "codex"]]]
+
+
+class MemoryInstructionsSyncBody(TypedDict, total=False):
+    "Record which memories a repository's instruction files carry at one default-branch"
+
+    org: NotRequired[str]
+    repo: Required[str]
+    repo_name: NotRequired[str]
+    commit: NotRequired[str]
+    committed_at: NotRequired[int]
+    markers: NotRequired[list["InstructionMarker"]]
+    declined: NotRequired[list["InstructionMarker"]]
+    kept: NotRequired[list["InstructionMarker"]]
+    undeclined: NotRequired[list[str]]
+    namespaces: NotRequired[list[str]]
+    optional_namespaces: NotRequired[list[str]]
+    include_taken_up: NotRequired[bool]
+
+
+class MemoryInstructionsSyncOutput(TypedDict, total=False):
+    applied: NotRequired[bool]
+    present: NotRequired[int]
+    declined: NotRequired[int]
+    kept: NotRequired[int]
+    undeclined: NotRequired[int]
+    unmatched: NotRequired[int]
+    reason: NotRequired[Literal["", "no_namespace", "not_writable", "too_many_namespaces"]]
+    refused_namespace: NotRequired[str]
+    unwritable_namespaces: NotRequired[list[str]]
+
+
 class MemoryKeysInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
@@ -18778,6 +20404,7 @@ class MemoryListInput(TypedDict, total=False):
     contains: NotRequired[Optional[str]]
     pinned_only: NotRequired[bool]
     conflicted_only: NotRequired[bool]
+    undecided_only: NotRequired[bool]
     fields: NotRequired[list[str]]
     known_version: NotRequired[Union[int, str, None]]
 
@@ -18813,6 +20440,7 @@ class MemoryListBody(TypedDict, total=False):
     contains: NotRequired[Optional[str]]
     pinned_only: NotRequired[bool]
     conflicted_only: NotRequired[bool]
+    undecided_only: NotRequired[bool]
     fields: NotRequired[list[str]]
     known_version: NotRequired[Union[int, str, None]]
 
@@ -18869,6 +20497,8 @@ class MemoryListEntry(TypedDict, total=False):
     pinned: NotRequired[bool]
     verified_by: NotRequired[str]
     verification: NotRequired[str]
+    said_by: NotRequired[Literal["", "user", "assistant", "mixed"]]
+    stage: NotRequired[Literal["", "decided", "undecided"]]
     evidence_count: NotRequired[int]
     recall_count: NotRequired[int]
     last_recalled_at: NotRequired[Optional[str]]
@@ -19355,6 +20985,7 @@ class MemoryProposalsInput(TypedDict, total=False):
     only: NotRequired[Literal["", "ready"]]
     limit: NotRequired[int]
     order: NotRequired[Literal["newest", "oldest"]]
+    cursor: NotRequired[str]
     count_only: NotRequired[bool]
 
 
@@ -19367,12 +20998,14 @@ class MemoryProposalsBody(TypedDict, total=False):
     only: NotRequired[Literal["", "ready"]]
     limit: NotRequired[int]
     order: NotRequired[Literal["newest", "oldest"]]
+    cursor: NotRequired[str]
     count_only: NotRequired[bool]
 
 
 class MemoryProposalsOutput(TypedDict, total=False):
     proposals: NotRequired[list["MemoryProposal"]]
     total: NotRequired[int]
+    next_cursor: NotRequired[str]
     policy: NotRequired["ProposalPolicy"]
 
 
@@ -19390,6 +21023,7 @@ class MemoryProposal(TypedDict, total=False):
     graded_passes: NotRequired[int]
     graded_fails: NotRequired[int]
     last_graded_at: NotRequired[str]
+    graded_set_aside: NotRequired[int]
     used_count: NotRequired[int]
     harm_count: NotRequired[int]
     ready: NotRequired[Literal["", "accept", "reject"]]
@@ -19400,6 +21034,9 @@ class MemoryProposal(TypedDict, total=False):
     copied_from: NotRequired[str]
     copy_rule: NotRequired[str]
     citation_check: NotRequired[Optional["ProposalCitationCheck"]]
+    source: NotRequired[Optional["ProposalSource"]]
+    same_text_keys: NotRequired[list[str]]
+    same_text_total: NotRequired[int]
 
 
 class ProposalAdviceReason(TypedDict, total=False):
@@ -19415,6 +21052,15 @@ class ProposalChecks(TypedDict, total=False):
     failed: Required[int]
     unavailable: Required[int]
     required: NotRequired[bool]
+
+
+class ProposalSource(TypedDict, total=False):
+    "Where the proposal's writer said its text came from. Loom stores the trace a"
+
+    source_class: NotRequired[str]
+    kind: NotRequired[str]
+    refs: NotRequired[list[str]]
+    state: NotRequired[Literal["readable", "unavailable", "none", "not_recorded", ""]]
 
 
 class ProposalPolicy(TypedDict, total=False):
@@ -19619,6 +21265,11 @@ class MemoryRecordRow(TypedDict, total=False):
     status: NotRequired[Literal["active", "superseded", "rejected", "tombstoned"]]
     valid_at: NotRequired[Optional[str]]
     valid_to: NotRequired[Optional[str]]
+    version: NotRequired[Optional[str]]
+    recorded_at: NotRequired[Optional[str]]
+    valid_basis: NotRequired[Optional[Literal["stated", "first_write"]]]
+    since: NotRequired[Optional[Literal["current", "changed", "deleted"]]]
+    superseded_at: NotRequired[Optional[str]]
 
 
 class MemoryRecordQueryInput(TypedDict, total=False):
@@ -19628,6 +21279,7 @@ class MemoryRecordQueryInput(TypedDict, total=False):
     filters: NotRequired[dict[str, str]]
     predicates: NotRequired[list["RecordPredicate"]]
     as_of: NotRequired[Optional[str]]
+    known_as_of: NotRequired[Optional[str]]
     limit: NotRequired[int]
 
 
@@ -19649,12 +21301,14 @@ class MemoryRecordQueryBody(TypedDict, total=False):
     filters: NotRequired[dict[str, str]]
     predicates: NotRequired[list["RecordPredicate"]]
     as_of: NotRequired[Optional[str]]
+    known_as_of: NotRequired[Optional[str]]
     limit: NotRequired[int]
 
 
 class MemoryRecordQueryOutput(TypedDict, total=False):
     rows: Required[list["MemoryRecordRow"]]
     truncated: NotRequired[bool]
+    coverage: NotRequired[Optional["Coverage"]]
 
 
 class MemoryRecordWriteInput(TypedDict, total=False):
@@ -19899,7 +21553,7 @@ class MemorySearchInput(TypedDict, total=False):
     ]
     tags: NotRequired[list[str]]
     scope: NotRequired[Literal["private", "shared"]]
-    namespace_scope: NotRequired[Optional[Literal["this", "all_mine"]]]
+    namespace_scope: NotRequired[Optional[Literal["this", "all_mine", "taken_up"]]]
     search_mode: NotRequired[
         Literal[
             "semantic", "lexical", "hybrid", "bm25_hybrid", "related", "graph", "rrf", "temporal"
@@ -19925,6 +21579,7 @@ class MemorySearchInput(TypedDict, total=False):
     exclude_keys: NotRequired[list[str]]
     kinds_first: NotRequired[list[str]]
     quality_filter: NotRequired[bool]
+    reviewed_only: NotRequired[bool]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
     entity_filter: NotRequired[list[str]]
     category: NotRequired[str]
@@ -19972,8 +21627,10 @@ class MemorySearchInput(TypedDict, total=False):
     rerank: NotRequired[str]
     retrieval_budget: NotRequired[Literal["fast", "standard", "deep"]]
     hyde: NotRequired[bool]
+    known_as_of: NotRequired[Optional[str]]
     as_of: NotRequired[Optional[str]]
     as_of_basis: NotRequired[Literal["valid_time", "knowledge_time"]]
+    stated_dates_only: NotRequired[bool]
 
 
 class MemorySearchBody(TypedDict, total=False):
@@ -19989,7 +21646,7 @@ class MemorySearchBody(TypedDict, total=False):
     ]
     tags: NotRequired[list[str]]
     scope: NotRequired[Literal["private", "shared"]]
-    namespace_scope: NotRequired[Optional[Literal["this", "all_mine"]]]
+    namespace_scope: NotRequired[Optional[Literal["this", "all_mine", "taken_up"]]]
     search_mode: NotRequired[
         Literal[
             "semantic", "lexical", "hybrid", "bm25_hybrid", "related", "graph", "rrf", "temporal"
@@ -20015,6 +21672,7 @@ class MemorySearchBody(TypedDict, total=False):
     exclude_keys: NotRequired[list[str]]
     kinds_first: NotRequired[list[str]]
     quality_filter: NotRequired[bool]
+    reviewed_only: NotRequired[bool]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
     entity_filter: NotRequired[list[str]]
     category: NotRequired[str]
@@ -20062,12 +21720,16 @@ class MemorySearchBody(TypedDict, total=False):
     rerank: NotRequired[str]
     retrieval_budget: NotRequired[Literal["fast", "standard", "deep"]]
     hyde: NotRequired[bool]
+    known_as_of: NotRequired[Optional[str]]
     as_of: NotRequired[Optional[str]]
     as_of_basis: NotRequired[Literal["valid_time", "knowledge_time"]]
+    stated_dates_only: NotRequired[bool]
 
 
 class MemorySearchOutput(TypedDict, total=False):
     results: Required[list["MemorySearchHit"]]
+    taken_up_results: NotRequired[list["MemorySearchHit"]]
+    coverage: NotRequired[Optional["Coverage"]]
     code_note: NotRequired[str]
     reader_block: NotRequired[str]
     reader_instructions: NotRequired[str]
@@ -20161,6 +21823,7 @@ class MemorySearchTraceInput(TypedDict, total=False):
     exclude_keys: NotRequired[list[str]]
     kinds_first: NotRequired[list[str]]
     quality_filter: NotRequired[bool]
+    reviewed_only: NotRequired[bool]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
     entity_filter: NotRequired[list[str]]
     category: NotRequired[str]
@@ -20208,8 +21871,10 @@ class MemorySearchTraceInput(TypedDict, total=False):
     rerank: NotRequired[str]
     retrieval_budget: NotRequired[Literal["fast", "standard", "deep"]]
     hyde: NotRequired[bool]
+    known_as_of: NotRequired[Optional[str]]
     as_of: NotRequired[Optional[str]]
     as_of_basis: NotRequired[Literal["valid_time", "knowledge_time"]]
+    stated_dates_only: NotRequired[bool]
 
 
 class MemorySearchTraceBody(TypedDict, total=False):
@@ -20251,6 +21916,7 @@ class MemorySearchTraceBody(TypedDict, total=False):
     exclude_keys: NotRequired[list[str]]
     kinds_first: NotRequired[list[str]]
     quality_filter: NotRequired[bool]
+    reviewed_only: NotRequired[bool]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
     entity_filter: NotRequired[list[str]]
     category: NotRequired[str]
@@ -20298,8 +21964,10 @@ class MemorySearchTraceBody(TypedDict, total=False):
     rerank: NotRequired[str]
     retrieval_budget: NotRequired[Literal["fast", "standard", "deep"]]
     hyde: NotRequired[bool]
+    known_as_of: NotRequired[Optional[str]]
     as_of: NotRequired[Optional[str]]
     as_of_basis: NotRequired[Literal["valid_time", "knowledge_time"]]
+    stated_dates_only: NotRequired[bool]
 
 
 class MemorySearchTraceOutput(TypedDict, total=False):
@@ -20443,6 +22111,7 @@ class MemorySetFromMessagesOutput(TypedDict, total=False):
 
     written: NotRequired[list["BulkSetResult"]]
     refused: NotRequired[list["RefusedFact"]]
+    proposed: NotRequired[list[str]]
     tokens_in: NotRequired[int]
     tokens_out: NotRequired[int]
     llm_provider: NotRequired[str]
@@ -20523,6 +22192,7 @@ class MemoryStackOutput(TypedDict, total=False):
     tokens_budget: Required[int]
     truncated: Required[bool]
     section_counts: Required[dict[str, int]]
+    stale_dropped: NotRequired[int]
 
 
 class StackEntry(TypedDict, total=False):
@@ -21030,6 +22700,7 @@ class MentorBriefOutput(TypedDict, total=False):
     sessions: Required[int]
     usage: NotRequired[dict[str, int]]
     planes: NotRequired[list["MentorPlane"]]
+    conflict_backlog: NotRequired[dict[str, dict[str, int]]]
     hints: NotRequired[list["MentorHint"]]
     adoption: NotRequired[list["MentorAdoption"]]
     usage_evidence: NotRequired[list["UsageRung"]]
@@ -21252,6 +22923,59 @@ class NamespaceDeleteOutput(TypedDict, total=False):
     sources_retired: NotRequired[list[str]]
 
 
+class NamespaceFindingsHistoryInput(TypedDict, total=False):
+    "Read a namespace's stored finding counts by day, newest first: how many findings"
+
+    org: Required[str]
+    namespace: Required[str]
+    days: NotRequired[int]
+
+
+class NamespaceFindingsHistoryBody(TypedDict, total=False):
+    "Read a namespace's stored finding counts by day, newest first: how many findings"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    days: NotRequired[int]
+
+
+class NamespaceFindingsHistoryOutput(TypedDict, total=False):
+    "A namespace's stored finding counts, newest day first. Each count was computed by"
+
+    org: Required[str]
+    namespace: Required[str]
+    window_days: Required[int]
+    scheduled: Required[bool]
+    cadence_seconds: Required[int]
+    codes: Required[list["StoredFindingCode"]]
+    days: Required[list["StoredFindingDay"]]
+    not_shown: Required[list[str]]
+
+
+class StoredFindingCode(TypedDict, total=False):
+    "One code the answered days counted."
+
+    key: Required[str]
+    source: Required[str]
+    code: Required[str]
+    severity: Required[str]
+    meaning: Required[str]
+    rule_version: Required[int]
+
+
+class StoredFindingDay(TypedDict, total=False):
+    "One stored day: the counts of the newest pass that started on it."
+
+    day: Required[str]  # date as ISO-8601 text
+    computed_at: Required[str]  # date-time as ISO-8601 text
+    complete: Required[bool]
+    counts: Required[dict[str, int]]
+    not_run: Required[list[str]]
+    rules_skipped: Required[list[str]]
+    rose: Required[list[str]]
+    rule_changed: Required[list[str]]
+
+
 class NamespaceGetInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
@@ -21271,6 +22995,10 @@ class NamespaceGetOutput(TypedDict, total=False):
     tags: NotRequired[Optional[list[str]]]
     active: NotRequired[Optional[bool]]
     conversation_logging_enabled: NotRequired[Optional[bool]]
+    conversation_logging_set_at: NotRequired[int]
+    logging_never_set: NotRequired[bool]
+    own: NotRequired[bool]
+    own_with_personal_token: NotRequired[bool]
     capture_generation_io: NotRequired[Optional[bool]]
     coverage_sweep: NotRequired[Optional[bool]]
     consolidation_enabled: NotRequired[Optional[bool]]
@@ -21280,6 +23008,7 @@ class NamespaceGetOutput(TypedDict, total=False):
     reminder_inbox: NotRequired[Optional[str]]
     conflict_threshold: NotRequired[Optional[float]]
     retention_days: NotRequired[Optional[int]]
+    effective_retention_conversations_days: NotRequired[Optional[int]]
     warm_days: NotRequired[Optional[int]]
     visibility: NotRequired[Optional[Literal["private", "public"]]]
     requires_approval: NotRequired[Optional[bool]]
@@ -21289,9 +23018,12 @@ class NamespaceGetOutput(TypedDict, total=False):
     rerank_endpoint: NotRequired[Optional[str]]
     classify_endpoint: NotRequired[Optional[str]]
     default_conflict_policy: NotRequired[Optional[str]]
+    captured_conflict_policy: NotRequired[Optional[str]]
+    captured_conflict_confidence: NotRequired[Optional[float]]
     proposal_policy: NotRequired[Optional["ProposalPolicy"]]
     code_change_policy: NotRequired[Optional[Literal["retire_removed", "flag", "revise"]]]
     curator_mode: NotRequired[Optional[str]]
+    review_policy: NotRequired[Optional[str]]
     tag_registry: NotRequired[Optional[list[dict[str, Any]]]]
     classification: NotRequired[Optional[Literal["standard", "restricted"]]]
     guide_revision: NotRequired[Optional[int]]
@@ -21304,12 +23036,14 @@ class NamespaceGuideGetInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     revision: NotRequired[int]
+    known_as_of: NotRequired[Optional[str]]
 
 
 class NamespaceGuideGetBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     revision: NotRequired[int]
+    known_as_of: NotRequired[Optional[str]]
 
 
 class NamespaceGuideGetOutput(TypedDict, total=False):
@@ -21320,6 +23054,9 @@ class NamespaceGuideGetOutput(TypedDict, total=False):
     note: NotRequired[str]
     updated_by: NotRequired[str]
     updated_at: NotRequired[Optional[str]]
+    since: NotRequired[Literal["", "current", "changed"]]
+    superseded_at: NotRequired[Optional[str]]
+    coverage: NotRequired[Optional["Coverage"]]
 
 
 class NamespaceGuideHistoryInput(TypedDict, total=False):
@@ -21515,6 +23252,7 @@ class NamespaceListInput(TypedDict, total=False):
     active_only: NotRequired[bool]
     tags: NotRequired[list[str]]
     limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
 
 
 class NamespaceListBody(TypedDict, total=False):
@@ -21522,10 +23260,13 @@ class NamespaceListBody(TypedDict, total=False):
     active_only: NotRequired[bool]
     tags: NotRequired[list[str]]
     limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
 
 
 class NamespaceListOutput(TypedDict, total=False):
     rows: Required[list["NamespaceEntry"]]
+    next_cursor: NotRequired[Optional[str]]
+    truncated: NotRequired[bool]
 
 
 class NamespaceEntry(TypedDict, total=False):
@@ -21545,6 +23286,7 @@ class NamespaceEntry(TypedDict, total=False):
     warm_days: NotRequired[int]
     visibility: NotRequired[Literal["private", "public"]]
     curator_mode: NotRequired[str]
+    review_policy: NotRequired[str]
     created_at: Required[str]  # date-time as ISO-8601 text
     updated_at: Required[str]  # date-time as ISO-8601 text
 
@@ -21598,6 +23340,7 @@ class MineEntry(TypedDict, total=False):
     joined_at: NotRequired[Optional[str]]
     is_new: NotRequired[bool]
     inherited: NotRequired[bool]
+    in_sessions: NotRequired[Optional[bool]]
 
 
 class NamespaceListOntologyInput(TypedDict, total=False):
@@ -21679,9 +23422,12 @@ class NamespaceRegisterInput(TypedDict, total=False):
     default_conflict_policy: NotRequired[
         Optional[Literal["auto_reinforce", "manual_review", "newest_wins", "append_only"]]
     ]
+    captured_conflict_policy: NotRequired[Literal["manual_review", "resolver_update"]]
+    captured_conflict_confidence: NotRequired[float]
     proposal_policy: NotRequired[Optional["ProposalPolicy"]]
     code_change_policy: NotRequired[Optional[Literal["retire_removed", "flag", "revise"]]]
     curator_mode: NotRequired[Optional[Literal["off", "findings", "assist"]]]
+    review_policy: NotRequired[Optional[Literal["off", "independent"]]]
 
 
 class NamespaceRetrievalDefaults(TypedDict, total=False):
@@ -21756,9 +23502,12 @@ class NamespaceRegisterBody(TypedDict, total=False):
     default_conflict_policy: NotRequired[
         Optional[Literal["auto_reinforce", "manual_review", "newest_wins", "append_only"]]
     ]
+    captured_conflict_policy: NotRequired[Literal["manual_review", "resolver_update"]]
+    captured_conflict_confidence: NotRequired[float]
     proposal_policy: NotRequired[Optional["ProposalPolicy"]]
     code_change_policy: NotRequired[Optional[Literal["retire_removed", "flag", "revise"]]]
     curator_mode: NotRequired[Optional[Literal["off", "findings", "assist"]]]
+    review_policy: NotRequired[Optional[Literal["off", "independent"]]]
 
 
 class NamespaceRegisterOutput(TypedDict, total=False):
@@ -21766,6 +23515,8 @@ class NamespaceRegisterOutput(TypedDict, total=False):
     namespace: Required[str]
     updated_at: Required[str]  # date-time as ISO-8601 text
     visibility: NotRequired[Literal["private", "public"]]
+    retention_applies_by: NotRequired[Optional[str]]
+    review_policy: NotRequired[str]
 
 
 class NamespaceRegisterCategoryInput(TypedDict, total=False):
@@ -21993,6 +23744,8 @@ class NamespaceRollbackOutput(TypedDict, total=False):
     truncated: NotRequired[bool]
     sample: NotRequired[list[dict[str, Any]]]
     applied_at: NotRequired[Optional[str]]
+    held: NotRequired[list["ChecksHeld"]]
+    held_total: NotRequired[int]
 
 
 class NamespaceSearchCategoriesInput(TypedDict, total=False):
@@ -22068,6 +23821,7 @@ class NamespaceSummaryOutput(TypedDict, total=False):
     recent_recalls: Required[int]
     distinct_agents: Required[int]
     last_activity_at: Required[Optional[str]]
+    served_7d: NotRequired[Optional[int]]
 
 
 class NamespaceTypeCount(TypedDict, total=False):
@@ -22124,7 +23878,7 @@ class TaxonomyCommunity(TypedDict, total=False):
 
 
 class NamespaceTuneInput(TypedDict, total=False):
-    "Draft changes to a namespace's extraction rules, categories and guide from what"
+    "Draft changes to a namespace's rules, categories, guide, ontology and document"
 
     org: Required[str]
     namespace: Required[str]
@@ -22132,10 +23886,12 @@ class NamespaceTuneInput(TypedDict, total=False):
     sample_limit: NotRequired[int]
     min_rows: NotRequired[int]
     max_category_proposals: NotRequired[int]
+    max_ontology_proposals: NotRequired[int]
+    draft_entity_types: NotRequired[bool]
 
 
 class NamespaceTuneBody(TypedDict, total=False):
-    "Draft changes to a namespace's extraction rules, categories and guide from what"
+    "Draft changes to a namespace's rules, categories, guide, ontology and document"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -22143,6 +23899,8 @@ class NamespaceTuneBody(TypedDict, total=False):
     sample_limit: NotRequired[int]
     min_rows: NotRequired[int]
     max_category_proposals: NotRequired[int]
+    max_ontology_proposals: NotRequired[int]
+    draft_entity_types: NotRequired[bool]
 
 
 class NamespaceTuneOutput(TypedDict, total=False):
@@ -22166,6 +23924,7 @@ class TuneProposal(TypedDict, total=False):
             "extraction_instructions.request",
             "namespace.category",
             "namespace.guide",
+            "namespace.ontology",
             "settings.knowledge_chunking",
             "settings.document_extractors_json",
         ]
@@ -22183,6 +23942,7 @@ class TuneProposal(TypedDict, total=False):
     historical: Required[str]
     apply: Required["TuneApply"]
     apply_also: NotRequired[list["TuneApply"]]
+    reject: NotRequired[Optional["TuneApply"]]
     preview: NotRequired[Optional["ChunkingPreview"]]
     limits: NotRequired[str]
     refs: NotRequired[list[str]]
@@ -22232,6 +23992,78 @@ class ChunkingSample(TypedDict, total=False):
     embedder_model: Required[str]
     input_token_limit: NotRequired[Optional[int]]
     current: Required["ChunkStats"]
+
+
+class NamespaceTuneApplyInput(TypedDict, total=False):
+    "Apply the guide and category drafts of `namespace.tune` that a person reviewed,"
+
+    org: Required[str]
+    namespace: Required[str]
+    proposals: Required[list["TuneApplyProposal"]]
+    min_rows: NotRequired[int]
+    max_category_proposals: NotRequired[int]
+
+
+class TuneApplyProposal(TypedDict, total=False):
+    target: Required[
+        Literal[
+            "extraction_instructions.request",
+            "namespace.category",
+            "namespace.guide",
+            "namespace.ontology",
+            "settings.knowledge_chunking",
+            "settings.document_extractors_json",
+        ]
+    ]
+    id: Required[str]
+    current_revision: NotRequired[Optional[int]]
+
+
+class NamespaceTuneApplyBody(TypedDict, total=False):
+    "Apply the guide and category drafts of `namespace.tune` that a person reviewed,"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    proposals: Required[list["TuneApplyProposal"]]
+    min_rows: NotRequired[int]
+    max_category_proposals: NotRequired[int]
+
+
+class NamespaceTuneApplyOutput(TypedDict, total=False):
+    results: Required[list["TuneApplyResult"]]
+    applied: NotRequired[int]
+    noop: NotRequired[int]
+    refused: NotRequired[int]
+    not_proposed: NotRequired[int]
+    not_applicable: NotRequired[int]
+    failed: NotRequired[int]
+
+
+class TuneApplyResult(TypedDict, total=False):
+    id: Required[str]
+    target: Required[
+        Literal[
+            "extraction_instructions.request",
+            "namespace.category",
+            "namespace.guide",
+            "namespace.ontology",
+            "settings.knowledge_chunking",
+            "settings.document_extractors_json",
+        ]
+    ]
+    status: Required[
+        Literal["applied", "noop", "refused", "not_proposed", "not_applicable", "failed"]
+    ]
+    code: NotRequired[str]
+    detail: NotRequired[str]
+    revision: NotRequired[Optional[int]]
+    undo: NotRequired[Optional["TuneUndo"]]
+
+
+class TuneUndo(TypedDict, total=False):
+    op: Required[str]
+    restore_revision: Required[int]
+    expected_revision: Required[int]
 
 
 class NamespaceValidateInput(TypedDict, total=False):
@@ -22325,6 +24157,11 @@ class NamespaceWorklistOutput(TypedDict, total=False):
     unknown_kinds: NotRequired[list[str]]
     served_recorded: Required[bool]
     served_covers: Required[str]
+    served_total: NotRequired[Optional[int]]
+    runs_evidence: NotRequired[Optional[Literal["recorded", "not_recorded", "unavailable"]]]
+    graded_covers: NotRequired[str]
+    fallback_steward: NotRequired[Optional[str]]
+    fallback_problem: NotRequired[Optional[str]]
 
 
 class WorklistKind(TypedDict, total=False):
@@ -22358,6 +24195,15 @@ class WorklistItem(TypedDict, total=False):
     harm_count: Required[int]
     verified_by: NotRequired[str]
     verified_at: NotRequired[Optional[str]]
+    state: NotRequired[str]
+    steward: NotRequired[Optional[str]]
+    responsible: NotRequired[Optional[str]]
+    steward_problem: NotRequired[Optional[str]]
+    runs: NotRequired[Optional[int]]
+    runs_examined: NotRequired[Optional[int]]
+    runs_readable: NotRequired[Optional[int]]
+    grades: NotRequired[Optional[dict[str, int]]]
+    runs_sampled: NotRequired[Optional[bool]]
 
 
 class WorklistEntry(TypedDict, total=False):
@@ -22372,6 +24218,9 @@ class WorklistEntry(TypedDict, total=False):
     state: Required[str]
     label: Required[str]
     waiting_since: Required[str]  # date-time as ISO-8601 text
+    steward: NotRequired[Optional[str]]
+    responsible: NotRequired[Optional[str]]
+    steward_problem: NotRequired[Optional[str]]
 
 
 class WorklistNotListed(TypedDict, total=False):
@@ -22648,6 +24497,79 @@ class ProjectionFailureRetryRow(TypedDict, total=False):
     error: NotRequired[str]
 
 
+class OrgCreateInput(TypedDict, total=False):
+    name: Required[str]
+    display_name: NotRequired[str]
+
+
+class OrgCreateBody(TypedDict, total=False):
+    name: Required[str]
+    display_name: NotRequired[str]
+
+
+class OrgClaimed(TypedDict, total=False):
+    name: Required[str]
+    state: Required[str]
+    display_name: Required[str]
+    legacy_name: Required[bool]
+    origin: Required[str]
+    cell: Required[str]
+    version: Required[int]
+    created_at: Required[str]
+    updated_at: Required[str]
+    owner_claim_version: Required[int]
+    owner_claim_expires_at: Required[Optional[str]]
+    claimed_at: Required[Optional[str]]
+    owner_claim: Required[str]
+    claim_url: Required[str]
+
+
+class OrgGetInput(TypedDict, total=False):
+    name: Required[str]
+
+
+class OrgGetBody(TypedDict, total=False):
+    name: Required[str]
+
+
+class OrgGetOutput(TypedDict, total=False):
+    name: Required[str]
+    state: Required[str]
+    display_name: Required[str]
+    legacy_name: Required[bool]
+    origin: Required[str]
+    cell: Required[str]
+    version: Required[int]
+    created_at: Required[str]
+    updated_at: Required[str]
+    owner_claim_version: Required[int]
+    owner_claim_expires_at: Required[Optional[str]]
+    claimed_at: Required[Optional[str]]
+
+
+class OrgListInput(TypedDict, total=False):
+    cursor: NotRequired[str]
+    limit: NotRequired[int]
+    state: NotRequired[Optional[str]]
+    cell: NotRequired[Optional[str]]
+    origin: NotRequired[Optional[Literal["admin", "backfill", "config", "self_service"]]]
+    unclaimed_before: NotRequired[str]
+
+
+class OrgListBody(TypedDict, total=False):
+    cursor: NotRequired[str]
+    limit: NotRequired[int]
+    state: NotRequired[Optional[str]]
+    cell: NotRequired[Optional[str]]
+    origin: NotRequired[Optional[Literal["admin", "backfill", "config", "self_service"]]]
+    unclaimed_before: NotRequired[str]
+
+
+class OrgListOutput(TypedDict, total=False):
+    orgs: Required[list["OrgGetOutput"]]
+    next_cursor: Required[str]
+
+
 class OrgModelCallsInput(TypedDict, total=False):
     org: Required[str]
 
@@ -22666,6 +24588,22 @@ class OrgModelCallsOutput(TypedDict, total=False):
     locked_by: NotRequired[str]
 
 
+class OrgRetentionInput(TypedDict, total=False):
+    org: Required[str]
+
+
+class OrgRetentionBody(TypedDict, total=False):
+    org: NotRequired[str]
+
+
+class OrgRetentionOutput(TypedDict, total=False):
+    org: Required[str]
+    retention_days: NotRequired[int]
+    updated_by: NotRequired[str]
+    retention_changed_at: NotRequired[Optional[str]]
+    retention_applies_by: NotRequired[Optional[str]]
+
+
 class OrgSetModelCallsInput(TypedDict, total=False):
     org: Required[str]
     enabled: Required[bool]
@@ -22678,6 +24616,32 @@ class OrgSetModelCallsBody(TypedDict, total=False):
     enabled: Required[bool]
     reason: NotRequired[str]
     locked: NotRequired[Optional[bool]]
+
+
+class OrgSetRetentionInput(TypedDict, total=False):
+    org: Required[str]
+    retention_days: Required[int]
+
+
+class OrgSetRetentionBody(TypedDict, total=False):
+    org: NotRequired[str]
+    retention_days: Required[int]
+
+
+class OrgUpdateInput(TypedDict, total=False):
+    name: Required[str]
+    version: Required[int]
+    display_name: NotRequired[Optional[str]]
+    reissue_owner_claim: NotRequired[bool]
+    remove_org_admin: NotRequired[str]
+
+
+class OrgUpdateBody(TypedDict, total=False):
+    name: Required[str]
+    version: Required[int]
+    display_name: NotRequired[Optional[str]]
+    reissue_owner_claim: NotRequired[bool]
+    remove_org_admin: NotRequired[str]
 
 
 class PolicyCheckInput(TypedDict, total=False):
@@ -23457,6 +25421,130 @@ class RunBeginOutput(TypedDict, total=False):
     next: NotRequired[str]
 
 
+class RunCompareRevisionsInput(TypedDict, total=False):
+    "Two revisions of one memory, document or skill compared by the runs each was"
+
+    org: Required[str]
+    namespace: Required[str]
+    kind: NotRequired[Literal["memory", "document", "skill"]]
+    key: Required[str]
+    baseline: Required[str]
+    compared: Required[str]
+    task_set: NotRequired["RunCompareRevisionsTaskSet"]
+    run_namespaces: NotRequired[list[str]]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+
+
+class RunCompareRevisionsTaskSet(TypedDict, total=False):
+    "The runs a comparison counts, by what their run rows hold. Each field lists up"
+
+    agent: NotRequired[list[str]]
+    environment: NotRequired[list[str]]
+    model: NotRequired[list[str]]
+    consumer: NotRequired[list[str]]
+
+
+class RunCompareRevisionsBody(TypedDict, total=False):
+    "Two revisions of one memory, document or skill compared by the runs each was"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    kind: NotRequired[Literal["memory", "document", "skill"]]
+    key: Required[str]
+    baseline: Required[str]
+    compared: Required[str]
+    task_set: NotRequired["RunCompareRevisionsTaskSet"]
+    run_namespaces: NotRequired[list[str]]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+
+
+class RunCompareRevisionsOutput(TypedDict, total=False):
+    found: Required[bool]
+    kind: Required[str]
+    key: Required[str]
+    since: Required[str]
+    until: Required[str]
+    baseline: NotRequired[Optional["RunCompareRevisionsSide"]]
+    compared: NotRequired[Optional["RunCompareRevisionsSide"]]
+    missing: NotRequired[list[str]]
+    truncated: NotRequired[bool]
+    served_both: NotRequired[int]
+    outside_task_set: NotRequired[int]
+    differs: NotRequired[list[str]]
+    cost_not_included: Required[list[str]]
+    shared_preparation: Required[str]
+    suites: NotRequired[Optional[list["RunCompareRevisionsSuite"]]]
+    suites_note: NotRequired[str]
+    suites_truncated: NotRequired[bool]
+    statement: Required[str]
+    note: NotRequired[str]
+
+
+class RunCompareRevisionsSide(TypedDict, total=False):
+    versions: Required[list[str]]
+    runs: Required[int]
+    grades: Required[dict[str, int]]
+    pass_share: NotRequired[Optional[float]]
+    pass_share_interval: NotRequired[Optional["RunCompareRevisionsInterval"]]
+    reported: NotRequired[Optional[int]]
+    retrieved_only: NotRequired[Optional[int]]
+    reliance_unknown: NotRequired[Optional[int]]
+    duration_ms_p50: NotRequired[Optional[int]]
+    duration_ms_p90: NotRequired[Optional[int]]
+    runs_without_duration: NotRequired[int]
+    values: Required["RunCompareRevisionsSideValues"]
+    runs_examined: Required[int]
+    runs_elsewhere: NotRequired[int]
+    runs_ambiguous: NotRequired[int]
+    session_runs: NotRequired[int]
+    cost: Required["RunCompareRevisionsCost"]
+
+
+class RunCompareRevisionsInterval(TypedDict, total=False):
+    low: Required[float]
+    high: Required[float]
+
+
+class RunCompareRevisionsSideValues(TypedDict, total=False):
+    agent: Required["RunCompareRevisionsValues"]
+    environment: Required["RunCompareRevisionsValues"]
+    model: Required["RunCompareRevisionsValues"]
+    consumer: Required["RunCompareRevisionsValues"]
+
+
+class RunCompareRevisionsValues(TypedDict, total=False):
+    top: NotRequired[list["RunCompareRevisionsValue"]]
+    other: NotRequired[int]
+
+
+class RunCompareRevisionsValue(TypedDict, total=False):
+    value: Required[str]
+    runs: Required[int]
+
+
+class RunCompareRevisionsCost(TypedDict, total=False):
+    agent_execution_usd: NotRequired[Optional[float]]
+    turns: NotRequired[int]
+    runs_with_cost: NotRequired[int]
+    runs_cost_unknown: NotRequired[int]
+
+
+class RunCompareRevisionsSuite(TypedDict, total=False):
+    suite: Required[str]
+    revision: Required[int]
+    baseline: NotRequired[Optional["RunCompareRevisionsSuiteCounts"]]
+    compared: NotRequired[Optional["RunCompareRevisionsSuiteCounts"]]
+
+
+class RunCompareRevisionsSuiteCounts(TypedDict, total=False):
+    sets: Required[int]
+    passed: Required[int]
+    failed: Required[int]
+    unavailable: Required[int]
+
+
 class RunCompleteInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
@@ -23647,6 +25735,8 @@ class RunListInput(TypedDict, total=False):
     q: NotRequired[str]
     memory_activity: NotRequired[Literal["", "with", "without"]]
     grade: NotRequired[Literal["", "ungraded", "graded", "pass", "fail"]]
+    served_key: NotRequired[str]
+    served_kind: NotRequired[Literal["memory", "document", "skill"]]
     fields: NotRequired[Optional[list[str]]]
 
 
@@ -23671,36 +25761,46 @@ class RunListBody(TypedDict, total=False):
     q: NotRequired[str]
     memory_activity: NotRequired[Literal["", "with", "without"]]
     grade: NotRequired[Literal["", "ungraded", "graded", "pass", "fail"]]
+    served_key: NotRequired[str]
+    served_kind: NotRequired[Literal["memory", "document", "skill"]]
     fields: NotRequired[Optional[list[str]]]
 
 
 class RunListOutput(TypedDict, total=False):
     runs: Required[list["RunRow"]]
     total: NotRequired[Optional[int]]
+    coverage: NotRequired[Optional["Coverage"]]
 
 
 class RunRelianceInput(TypedDict, total=False):
-    "What run `run_id` was served, at which revisions, and what its client reported relying on."
+    "What run `run_id`, or the one request `request_id`, was served, at which revisions, and"
 
     org: Required[str]
     namespace: Required[str]
-    run_id: Required[str]
+    run_id: NotRequired[str]
+    request_id: NotRequired[str]
     namespaces: NotRequired[list[str]]
+    include_content: NotRequired[bool]
+    keys: NotRequired[list[str]]
 
 
 class RunRelianceBody(TypedDict, total=False):
-    "What run `run_id` was served, at which revisions, and what its client reported relying on."
+    "What run `run_id`, or the one request `request_id`, was served, at which revisions, and"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
     run_id: NotRequired[str]
+    request_id: NotRequired[str]
     namespaces: NotRequired[list[str]]
+    include_content: NotRequired[bool]
+    keys: NotRequired[list[str]]
 
 
 class RunRelianceOutput(TypedDict, total=False):
     found: Required[bool]
     items: NotRequired[list["RunRelianceItem"]]
     truncated: NotRequired[bool]
+    coverage: NotRequired[Optional["Coverage"]]
 
 
 class RunRelianceItem(TypedDict, total=False):
@@ -23710,10 +25810,50 @@ class RunRelianceItem(TypedDict, total=False):
     state: Required[Literal["returned", "reported", "reported_and_served", "not_recorded"]]
     revisions: NotRequired[list["RunRelianceRevision"]]
     last_served_at: NotRequired[str]
+    now: NotRequired[Optional["RunRelianceNow"]]
 
 
 class RunRelianceRevision(TypedDict, total=False):
     versions: NotRequired[list[str]]
+    past_time: NotRequired[bool]
+    match: NotRequired[Optional[Literal["hash", "version", "nearest_version", "none"]]]
+    served: NotRequired[Optional["RunRelianceServed"]]
+
+
+class RunRelianceServed(TypedDict, total=False):
+    "What the history holds of one revision a run was served."
+
+    value: NotRequired[Union[dict[str, Any], list[Any], str, int, float, bool, None]]
+    passages: NotRequired[list["RunReliancePassage"]]
+    whole_document: NotRequired[bool]
+    withheld: NotRequired[Literal["", "refused", "high"]]
+    redacted_at: NotRequired[Optional[str]]
+    redaction_reason: NotRequired[str]
+    version: NotRequired[str]
+    recorded_at: NotRequired[Optional[str]]
+    actor: NotRequired[str]
+    source_class: NotRequired[str]
+    status: NotRequired[str]
+    valid_from: NotRequired[Optional[str]]
+    valid_to: NotRequired[Optional[str]]
+    valid_basis: NotRequired[Optional[str]]
+    since: NotRequired[Optional[Literal["current", "changed", "deleted"]]]
+    superseded_at: NotRequired[Optional[str]]
+
+
+class RunReliancePassage(TypedDict, total=False):
+    chunk_idx: Required[int]
+    text: Required[str]
+
+
+class RunRelianceNow(TypedDict, total=False):
+    "What an item says today, beside what a run was served."
+
+    found: NotRequired[bool]
+    version: NotRequired[str]
+    recorded_at: NotRequired[Optional[str]]
+    value: NotRequired[Union[dict[str, Any], list[Any], str, int, float, bool, None]]
+    withheld: NotRequired[Literal["", "high"]]
 
 
 class RunRetractCreditInput(TypedDict, total=False):
@@ -23754,10 +25894,12 @@ class RunRevisionRunsInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     kind: NotRequired[Literal["memory", "document", "skill"]]
-    key: Required[str]
+    key: NotRequired[str]
+    report_id: NotRequired[str]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
     limit: NotRequired[int]
+    run_namespaces: NotRequired[list[str]]
 
 
 class RunRevisionRunsBody(TypedDict, total=False):
@@ -23766,22 +25908,35 @@ class RunRevisionRunsBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     kind: NotRequired[Literal["memory", "document", "skill"]]
-    key: Required[str]
+    key: NotRequired[str]
+    report_id: NotRequired[str]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
     limit: NotRequired[int]
+    run_namespaces: NotRequired[list[str]]
 
 
 class RunRevisionRunsOutput(TypedDict, total=False):
     found: Required[bool]
     kind: Required[str]
     key: Required[str]
+    report: NotRequired[Optional["RunRevisionRunsReport"]]
+    reason: NotRequired[str]
     since: Required[str]
     until: Required[str]
     revisions: NotRequired[list["RunRevisionRunsRevision"]]
     revisions_total: NotRequired[Optional[int]]
     truncated: NotRequired[bool]
+    reports_on_other_revisions: NotRequired[Optional[int]]
+    reports_truncated: NotRequired[bool]
     statement: Required[str]
+
+
+class RunRevisionRunsReport(TypedDict, total=False):
+    report_id: Required[str]
+    state: Required[str]
+    target_version: NotRequired[str]
+    resolution_revision: NotRequired[str]
 
 
 class RunRevisionRunsRevision(TypedDict, total=False):
@@ -23794,9 +25949,42 @@ class RunRevisionRunsRevision(TypedDict, total=False):
     receipts: Required[int]
     unlabelled_receipts: Required[int]
     runs: Required[int]
+    runs_readable: NotRequired[int]
+    grades: NotRequired[dict[str, int]]
+    reported: NotRequired[Optional[int]]
+    retrieved_only: NotRequired[Optional[int]]
+    reliance_unknown: NotRequired[Optional[int]]
+    runs_elsewhere: NotRequired[int]
+    runs_ambiguous: NotRequired[int]
+    reports: NotRequired[Optional["RunRevisionRunsReports"]]
+    resolved_reports: NotRequired[Optional[list[str]]]
+    flags: NotRequired[list["RunRevisionRunsFlag"]]
+    runs_listed: NotRequired[list["RunRevisionRunsListedRun"]]
     session_runs: Required[int]
     readers: Required[int]
     statement: Required[str]
+
+
+class RunRevisionRunsReports(TypedDict, total=False):
+    open: Required[int]
+    closed: Required[int]
+    ids: NotRequired[list[str]]
+
+
+class RunRevisionRunsFlag(TypedDict, total=False):
+    code: Required[str]
+    title: Required[str]
+
+
+class RunRevisionRunsListedRun(TypedDict, total=False):
+    namespace: Required[str]
+    run_id: Required[str]
+    status: Required[str]
+    grade: Required[str]
+    grade_source: Required[str]
+    graded_at: Required[str]
+    duration_ms: Required[int]
+    reported: NotRequired[Optional[bool]]
 
 
 class SearchQueryInput(TypedDict, total=False):
@@ -23809,13 +25997,16 @@ class SearchQueryInput(TypedDict, total=False):
     top_k: NotRequired[int]
     tags: NotRequired[list[str]]
     kinds_first: NotRequired[list[str]]
-    namespace_scope: NotRequired[Literal["this", "all_mine"]]
+    namespace_scope: NotRequired[Optional[Literal["this", "all_mine"]]]
+    known_as_of: NotRequired[Optional[str]]
+    as_of: NotRequired[Optional[str]]
     recipe: NotRequired[
         Literal["", "fast", "balanced", "quality", "verbatim", "code", "temporal", "graph"]
     ]
     bodies: NotRequired[Literal["full", "excerpt", "none", "unit"]]
     explain: NotRequired[bool]
     live: NotRequired[bool]
+    reviewed_only: NotRequired[bool]
     page: NotRequired[str]
 
 
@@ -23829,19 +26020,23 @@ class SearchQueryBody(TypedDict, total=False):
     top_k: NotRequired[int]
     tags: NotRequired[list[str]]
     kinds_first: NotRequired[list[str]]
-    namespace_scope: NotRequired[Literal["this", "all_mine"]]
+    namespace_scope: NotRequired[Optional[Literal["this", "all_mine"]]]
+    known_as_of: NotRequired[Optional[str]]
+    as_of: NotRequired[Optional[str]]
     recipe: NotRequired[
         Literal["", "fast", "balanced", "quality", "verbatim", "code", "temporal", "graph"]
     ]
     bodies: NotRequired[Literal["full", "excerpt", "none", "unit"]]
     explain: NotRequired[bool]
     live: NotRequired[bool]
+    reviewed_only: NotRequired[bool]
     page: NotRequired[str]
 
 
 class SearchQueryOutput(TypedDict, total=False):
     'The sections, each `{"results": [...], ...}` as its plane\'s search'
 
+    coverage: NotRequired[Optional["Coverage"]]
     tracker: NotRequired[Optional[dict[str, Any]]]
     live: NotRequired[Optional["LiveSearchResults"]]
     memory: NotRequired["SearchSection"]
@@ -24150,11 +26345,21 @@ class SkillCheckInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     files: Required[list["SkillFile"]]
+    from_memories: NotRequired[list["SkillMemoryRef"]]
+    name: NotRequired[str]
+    description: NotRequired[str]
 
 
 class SkillFile(TypedDict, total=False):
     path: Required[str]
     text: Required[str]
+
+
+class SkillMemoryRef(TypedDict, total=False):
+    "One memory a draft is built from, named by its namespace and key."
+
+    namespace: Required[str]
+    key: Required[str]
 
 
 class SkillCheckBody(TypedDict, total=False):
@@ -24163,6 +26368,9 @@ class SkillCheckBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     files: Required[list["SkillFile"]]
+    from_memories: NotRequired[list["SkillMemoryRef"]]
+    name: NotRequired[str]
+    description: NotRequired[str]
 
 
 class SkillCheckOutput(TypedDict, total=False):
@@ -24176,6 +26384,8 @@ class SkillCheckOutput(TypedDict, total=False):
     bytes: NotRequired[int]
     file_count: NotRequired[int]
     operations: NotRequired[list["SkillOperation"]]
+    draft: NotRequired[str]
+    evidence: NotRequired[list["SkillDraftEvidence"]]
 
 
 class SkillNote(TypedDict, total=False):
@@ -24194,6 +26404,14 @@ class SkillOperation(TypedDict, total=False):
     toolsets: NotRequired[list[str]]
     path: Required[str]
     line: Required[int]
+
+
+class SkillDraftEvidence(TypedDict, total=False):
+    "One memory a built draft copies, shaped as an entry of `evidence` on"
+
+    kind: NotRequired[Literal["memory"]]
+    namespace: Required[str]
+    id: Required[str]
 
 
 class SkillDecideInput(TypedDict, total=False):
@@ -24231,6 +26449,7 @@ class SkillDecideOutput(TypedDict, total=False):
         Literal["", "draft", "published", "rejected", "superseded", "withdrawn"]
     ]
     published_revision: NotRequired[int]
+    operations: NotRequired[list["SkillOperation"]]
 
 
 class SkillDeleteInput(TypedDict, total=False):
@@ -24257,6 +26476,58 @@ class SkillDeleteOutput(TypedDict, total=False):
     text_removed: Required[bool]
 
 
+class SkillForkInput(TypedDict, total=False):
+    "Copy another namespace's published skill into this namespace as its next draft."
+
+    org: Required[str]
+    namespace: Required[str]
+    from_namespace: Required[str]
+    name: Required[str]
+    expected_revision: NotRequired[int]
+    note: NotRequired[str]
+
+
+class SkillForkBody(TypedDict, total=False):
+    "Copy another namespace's published skill into this namespace as its next draft."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    from_namespace: Required[str]
+    name: Required[str]
+    expected_revision: NotRequired[int]
+    note: NotRequired[str]
+
+
+class SkillForkOutput(TypedDict, total=False):
+    written: Required[bool]
+    conflict: NotRequired[bool]
+    namespace: NotRequired[str]
+    name: NotRequired[str]
+    revision: NotRequired[int]
+    content_sha256: NotRequired[str]
+    revision_state: NotRequired[
+        Literal["", "draft", "published", "rejected", "superseded", "withdrawn"]
+    ]
+    refusals: NotRequired[list["SkillNote"]]
+    findings: NotRequired[list["SkillNote"]]
+    operations: NotRequired[list["SkillOperation"]]
+    current: NotRequired[Optional["SkillCurrent"]]
+    no_publisher: NotRequired[str]
+    forked_from: NotRequired[Optional["SkillForkedFrom"]]
+
+
+class SkillCurrent(TypedDict, total=False):
+    revision: Required[int]
+    content_sha256: Required[str]
+
+
+class SkillForkedFrom(TypedDict, total=False):
+    namespace: Required[str]
+    name: Required[str]
+    revision: Required[int]
+    content_sha256: Required[str]
+
+
 class SkillGetInput(TypedDict, total=False):
     "Read one skill: its `SKILL.md`, its frontmatter and the files beside it."
 
@@ -24268,6 +26539,8 @@ class SkillGetInput(TypedDict, total=False):
     path: NotRequired[str]
     revision: NotRequired[int]
     history: NotRequired[bool]
+    known_as_of: NotRequired[Optional[str]]
+    include_evidence: NotRequired[bool]
 
 
 class SkillGetBody(TypedDict, total=False):
@@ -24281,6 +26554,8 @@ class SkillGetBody(TypedDict, total=False):
     path: NotRequired[str]
     revision: NotRequired[int]
     history: NotRequired[bool]
+    known_as_of: NotRequired[Optional[str]]
+    include_evidence: NotRequired[bool]
 
 
 class SkillGetOutput(TypedDict, total=False):
@@ -24311,7 +26586,17 @@ class SkillGetOutput(TypedDict, total=False):
     contributors: NotRequired[list[str]]
     open_draft: NotRequired[Optional["SkillOpenDraft"]]
     operations: NotRequired[list["SkillOperation"]]
+    no_publisher: NotRequired[str]
+    forked: NotRequired[bool]
+    forked_from: NotRequired[Optional["SkillForkedFrom"]]
+    evidence_count: NotRequired[int]
+    evidence: NotRequired[list["SkillEvidenceEntry"]]
+    evidence_withheld: NotRequired[bool]
     history: NotRequired[list["SkillHistoryEntry"]]
+    recorded_at: NotRequired[Optional[str]]
+    since: NotRequired[Literal["", "current", "changed", "deleted"]]
+    superseded_at: NotRequired[Optional[str]]
+    coverage: NotRequired[Optional["Coverage"]]
 
 
 class SkillBinding(TypedDict, total=False):
@@ -24342,6 +26627,14 @@ class SkillOpenDraft(TypedDict, total=False):
     author: NotRequired[str]
     source_class: NotRequired[str]
     saved_at: NotRequired[Optional[str]]
+
+
+class SkillEvidenceEntry(TypedDict, total=False):
+    position: Required[int]
+    kind: Required[str]
+    namespace: Required[str]
+    id: Required[str]
+    available: Required[bool]
 
 
 class SkillHistoryEntry(TypedDict, total=False):
@@ -24415,6 +26708,15 @@ class SkillSaveInput(TypedDict, total=False):
     note: NotRequired[str]
     source: NotRequired["SkillSource"]
     source_class: NotRequired[Optional[str]]
+    evidence: NotRequired[list["SkillEvidence"]]
+
+
+class SkillEvidence(TypedDict, total=False):
+    "One row a draft was built from, named by its id. No text of the row is stored."
+
+    kind: Required[Literal["run", "memory"]]
+    namespace: Required[str]
+    id: Required[str]
 
 
 class SkillSaveBody(TypedDict, total=False):
@@ -24427,6 +26729,7 @@ class SkillSaveBody(TypedDict, total=False):
     note: NotRequired[str]
     source: NotRequired["SkillSource"]
     source_class: NotRequired[Optional[str]]
+    evidence: NotRequired[list["SkillEvidence"]]
 
 
 class SkillSaveOutput(TypedDict, total=False):
@@ -24443,11 +26746,7 @@ class SkillSaveOutput(TypedDict, total=False):
     findings: NotRequired[list["SkillNote"]]
     operations: NotRequired[list["SkillOperation"]]
     current: NotRequired[Optional["SkillCurrent"]]
-
-
-class SkillCurrent(TypedDict, total=False):
-    revision: Required[int]
-    content_sha256: Required[str]
+    no_publisher: NotRequired[str]
 
 
 class SkillUsageInput(TypedDict, total=False):
@@ -24562,6 +26861,7 @@ class StewardshipItem(TypedDict, total=False):
     ]
     next_review_at: NotRequired[Optional[str]]
     last_review: NotRequired[Optional["StewardshipReview"]]
+    rewritten_since_review: NotRequired[bool]
 
 
 class StewardshipReview(TypedDict, total=False):
@@ -24570,6 +26870,7 @@ class StewardshipReview(TypedDict, total=False):
     result: Required[Literal["confirmed", "correction_requested", "needs_evidence"]]
     target_version: Required[int]
     target_version_text: Required[str]
+    target_revision: NotRequired[Optional[int]]
 
 
 class StewardshipGetInput(TypedDict, total=False):
@@ -24604,6 +26905,7 @@ class StewardshipReviewRow(TypedDict, total=False):
     result: Required[Literal["confirmed", "correction_requested", "needs_evidence"]]
     target_version: Required[int]
     target_version_text: Required[str]
+    target_revision: NotRequired[Optional[int]]
     of_current_content: Required[bool]
 
 
@@ -25457,6 +27759,7 @@ class TrackerDuplicateCheckOutput(TypedDict, total=False):
     rerank: NotRequired[dict[str, Any]]
     answer: NotRequired[str]
     related_prs: NotRequired[list[dict[str, Any]]]
+    coverage: NotRequired[Optional["Coverage"]]
 
 
 class TrackerLegStatus(TypedDict, total=False):

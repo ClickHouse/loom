@@ -20,9 +20,9 @@ meaning. Where a trade-off is measured, the page names the command that measures
 > retrieval. The quality gates are kept out of CI for that reason. Run them against a
 > server with the providers you will deploy, and re-baseline after any embedder change.
 
-For a single slow request, read its `Server-Timing` header (`app` vs `ch`) and its
-`system.query_log` rows before touching a setting ([debugging](debugging.md)). Per-operation
-cost across the deployment is one query over `log_comment`:
+For a single slow request, read its `Server-Timing` header (`app` against `ch` and `pg`)
+and its `system.query_log` rows before touching a setting ([debugging](debugging.md)).
+Per-operation cost across the deployment is one query over `log_comment`:
 
 ```sql
 SELECT splitByChar(' ', log_comment)[1] AS source,
@@ -66,17 +66,19 @@ deployment and overridden per request, so a change can be A/B-tested on one call
 Vector columns are `Array(BFloat16)`; where `enable_quantized_codec` can be on the migrator
 creates them coded ([ClickHouse](../architecture/clickhouse.md#gated-clickhouse-settings)).
 
-| Lever                      | Setting                                                                                           | Trade                                                                                                                                                                                                                                                                                                                                                                  |
-| -------------------------- | ------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Codes-first scan           | `LOOM_VECTOR_SEARCH_QUANTIZED_CODES` (default on), `LOOM_MEMORY_SEARCH_FACT_CODES_FIRST` (`auto`) | Reads the quantized codes, then rescores at full precision. `auto` turns it off while `memory_embeddings` has patch parts, where the rescore would be skipped.                                                                                                                                                                                                         |
-| Codes over-fetch           | `LOOM_VECTOR_SEARCH_QUANTIZED_FETCH_MULTIPLIER`, `LOOM_MEMORY_SEARCH_FACT_CODES_FETCH_MULTIPLIER` | Rows kept by code distance before the rescore. Lower is cheaper and changes the top hits more often.                                                                                                                                                                                                                                                                   |
-| Threads per fact statement | `LOOM_MEMORY_SEARCH_FACT_LEG_MAX_THREADS` (0 = unpinned)                                          | Pinning bounds CPU and peak memory per statement at some latency.                                                                                                                                                                                                                                                                                                      |
-| Bulk writes' peer reads    | `LOOM_MEMORY_BULK_PEER_READ` (default `batched`; `per_fact`)                                      | `per_fact` reads each bulk fact's conflict and value-update peers codes-first, as `memory.set` does: for large namespaces, where the batched peer statement fails with `MEMORY_LIMIT_EXCEEDED` (`batched conflict candidates failed` in the server log) and an entry is written unchecked when its per-fact fallback fails too. A peer may differ where distances tie. |
+| Lever                      | Setting                                                                                           | Trade                                                                                                                                                          |
+| -------------------------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Codes-first scan           | `LOOM_VECTOR_SEARCH_QUANTIZED_CODES` (default on), `LOOM_MEMORY_SEARCH_FACT_CODES_FIRST` (`auto`) | Reads the quantized codes, then rescores at full precision. `auto` turns it off while `memory_embeddings` has patch parts, where the rescore would be skipped. |
+| Codes over-fetch           | `LOOM_VECTOR_SEARCH_QUANTIZED_FETCH_MULTIPLIER`, `LOOM_MEMORY_SEARCH_FACT_CODES_FETCH_MULTIPLIER` | Rows kept by code distance before the rescore. Lower is cheaper and changes the top hits more often.                                                           |
+| Threads per fact statement | `LOOM_MEMORY_SEARCH_FACT_LEG_MAX_THREADS` (0 = unpinned)                                          | Pinning bounds CPU and peak memory per statement at some latency.                                                                                              |
 
 To move an existing table onto a codec or layout, use `scripts/ops/vector_codec_rebuild.py`
 (twin table, consistency and recall gates, `EXCHANGE`;
 [steps](../operations/deployment.md#recommended-clickhouse-settings)), never an `ALTER` in a
 migration.
+`scripts/ops/vector_codes_recall.py` measures how many of each read's exact top hits the
+codes keep on the deployment's own data
+([steps](../operations/deployment.md#measure-codes-first-recall)).
 
 ## ClickHouse connections and deadlines
 
@@ -94,7 +96,7 @@ migration.
 | Code result enrichment    | `LOOM_CODE_ENRICH_TIMEOUT_S` (0.5 s, live)                                                                                                                                          | Bound of each read behind a code answer's enrichments, and of its lesson reads together; a cut leaves the block out. A `code.grep` that reads lessons holds it back from its `lead` budget, so keep it well under that budget (1 s, scaled by `LOOM_LATENCY_BUDGET_MULTIPLIER` and overrides) ([across a WAN](#tracker-and-enrichment-reads-across-a-wan)).                                                                                |
 
 Web capacity is `LOOM_WEB_WORKERS` per container times containers; the rate limiter divides
-its caps by the live replicas it counts in `loom.instances`, never fewer than
+its rates by the live replicas it counts in `loom.instances`, never fewer than
 `LOOM_REPLICA_COUNT` ([replicas](../operations/replicas.md#rate-limits)).
 
 ### Tracker and enrichment reads across a WAN
@@ -141,7 +143,7 @@ holds the bound back from its `lead` budget (1 s, scaled by the multiplier and o
 
 | Lever                        | Setting                                                                                                                           | Trade                                                                                                                                                                                                   |
 | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Query-embedding bound        | `LOOM_MEMORY_SEARCH_EMBED_BOUND_S`, `LOOM_MEMORY_SEARCH_EMBED_BOUND_RETRIES`                                                      | Per-attempt bound on the query embedding; after the retries the search answers 503 `EMBED_TIMEOUT`.                                                                                                     |
+| Search-embedding bound       | `LOOM_MEMORY_SEARCH_EMBED_BOUND_S`, `LOOM_MEMORY_SEARCH_EMBED_BOUND_RETRIES`                                                      | Per-attempt bound on every embed a search makes; after the retries the query embed answers 503 `EMBED_TIMEOUT` and a side leg drops.                                                                    |
 | Query spelling               | `LOOM_MEMORY_SEARCH_QUERY_SPELLING_MAX_WORDS`                                                                                     | A query of at most this many words reads the namespace once, beside the embed, to embed its lowercase words in the corpus spelling: 100–300 ms for a 40k-row namespace, reused for a minute; `0` = off. |
 | Query-embedding caches       | `LOOM_EMBEDDING_CACHE_SIZE`, `LOOM_EMBEDDING_CACHE_TTL_S`, `LOOM_EMBEDDING_CACHE_SHARED`, `LOOM_EMBEDDING_CACHE_SHARED_MAX_CHARS` | A per-process LRU in front of a shared `loom.embedding_cache`; repeated queries skip the provider call.                                                                                                 |
 | LLM response cache per class | `LOOM_LLM_POLICY_BY_TRAFFIC_CLASS` (JSON)                                                                                         | Caches LLM responses (on by default for `bench`) and can bar a class from the strong or mid tier.                                                                                                       |
@@ -169,12 +171,12 @@ an `*_IDLE_INTERVAL_SECONDS` sleep after a pass that found nothing
 ([workers reference](../reference/workers.md)). Shorter intervals lower the lag of
 background work at the cost of more scans; the idle interval keeps an empty queue cheap.
 
-| Worker                | Levers                                                                                                                                                                                                                               |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `embedding_worker`    | `LOOM_EMBEDDING_WORKER_INTERVAL_SECONDS`, `_IDLE_INTERVAL_SECONDS`; `LOOM_EMBEDDING_WORKER_ORPHAN_FULL_SCAN_SECONDS` / `_ORPHAN_RECENT_SECONDS` bound the orphan anti-join.                                                          |
-| `extraction_queue`    | `LOOM_EXTRACTION_QUEUE_INTERVAL_SECONDS`, `_MAX_BATCHES_PER_PASS`, `_NAMESPACE_CONCURRENCY`, `_LEASE_SECONDS`; `LOOM_EXTRACTION_DEFER_AGENTS` defers `set_from_messages` for listed agents so the request returns before extraction. |
-| `memory_expiry_sweep` | `LOOM_MEMORY_EXPIRY_SWEEP_BATCH_SIZE`.                                                                                                                                                                                               |
-| `task_lease_sweep`    | `LOOM_TASK_LEASE_SWEEP_INTERVAL_SECONDS`, `_IDLE_INTERVAL_SECONDS`.                                                                                                                                                                  |
+| Worker                | Levers                                                                                                                                                                                                                                                                                                                       |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `embedding_worker`    | `LOOM_EMBEDDING_WORKER_INTERVAL_SECONDS`, `_IDLE_INTERVAL_SECONDS`; `LOOM_EMBEDDING_WORKER_ORPHAN_RECENT_SECONDS` bounds the windowed orphan anti-join; `LOOM_REPAIR_SLICE_ROWS` sets the rows of one step of the walk over every memory and `LOOM_REPAIR_WALK_INTERVAL_SECONDS` the time from one walk's start to the next. |
+| `extraction_queue`    | `LOOM_EXTRACTION_QUEUE_INTERVAL_SECONDS`, `_MAX_BATCHES_PER_PASS`, `_NAMESPACE_CONCURRENCY`, `_LEASE_SECONDS`; `LOOM_EXTRACTION_DEFER_AGENTS` defers `set_from_messages` for listed agents so the request returns before extraction.                                                                                         |
+| `memory_expiry_sweep` | `LOOM_MEMORY_EXPIRY_SWEEP_BATCH_SIZE`.                                                                                                                                                                                                                                                                                       |
+| `task_lease_sweep`    | `LOOM_TASK_LEASE_SWEEP_INTERVAL_SECONDS`, `_IDLE_INTERVAL_SECONDS`.                                                                                                                                                                                                                                                          |
 
 Workers run in the `background` traffic class, so `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS` also
 bounds their ClickHouse priority and threads. Run exactly one workers process: a second

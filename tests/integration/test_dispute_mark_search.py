@@ -1,11 +1,16 @@
 """The dispute mark on a `memory.search` hit through the server: a served definition
 that another definition of its name disagrees with reads `unresolved` and carries the
 other claim, whose revision the read's receipt names, as does the receipt of a context
-pack that lists the hit's guidance; a search that serves no definition carries no mark;
+pack that lists the hit's guidance and of a `memory.ask` that serves the hit; a search
+that serves no definition carries no mark;
 a second claim written after a search is in the next search's mark; a mark statement
 past its deadline is ended by ClickHouse; and at the ceiling of a namespace's
 definitions, fifty searches at once each read the dispute or `unknown`, never `none`,
-with statements inside the bytes the read measured and no read of the names."""
+with statements inside the bytes the read measured and no read of the names.
+`search.query` and `context.pack` serve the same object as `memory.search`, print the
+other claim under the lead in the reader block and in the pack, and name it in their
+receipts; a claim rewritten while packs are read is carried at one revision as written,
+never one superseded before the pack was asked."""
 
 from __future__ import annotations
 
@@ -42,8 +47,14 @@ AT_ONCE = (1, 2, 5, SEARCHES)
 # rest of the bound is neighbouring rows in the granules.
 NAMES_BYTES = 3 * 1024 * 1024
 # The located heads are key columns and each one's redaction mark, about 38 KiB here;
-# the head read is bounded by the stored text of the definitions that share a name.
+# the same bound holds the allowed-pair read.
 HEADS_BYTES = 512 * 1024
+# The head read fetches the rows of the definitions that share a name by their
+# (memory_id, version), and ClickHouse reads the whole granule that holds a row:
+# loom.memory keeps 128 rows a granule, so once the namespace's parts are merged that is
+# 128 definitions of this size, and their other columns, for each granule the shared
+# rows sit in. Two such granules bound it; one granule read 455 to 550 KiB here.
+HEAD_ROWS_BYTES = 2 * 128 * (BODY_CHARS + 1024)
 STAGES = ("located", "names", "heads", "exceptions")
 # The names are read once by each server process, before its first mark.
 NAMES_READS = 8
@@ -277,6 +288,51 @@ async def test_a_pack_notes_the_other_claim_of_a_mark_it_lists_as_served(
         assert (plain["version"], plain["content_sha256"]) in [(int(v), str(h)) for v, h in noted]
 
 
+async def test_an_ask_notes_the_other_claim_as_served(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """`memory.ask` marks the definitions of its pool itself. Fails when the governed
+    definition an ask serves with no model call reads anything but `unresolved`, when it
+    does not carry the other claim as `memory.get` serves it, or when the receipt of
+    the ask misses that claim at the version the mark names."""
+    lead, reader, org, ns = _agents(control_plane_url, mint_test_token, "dispute-ask")
+    async with lead as admin, reader as bot:
+        finance = await _disputed(admin)
+        await _marked(bot)
+
+        async def asked() -> tuple[str, dict[str, Any], dict[str, Any]] | None:
+            rid = f"ask-{uuid.uuid4().hex[:12]}"
+            ask = {"query": QUERY, "top_k": 5, "allow_synthesis": False}
+            out = await _call(bot, "memory.ask", request_id=rid, **ask)
+            hits = [h for h in out["results"] if h.get("governed")]
+            guidance = (hits[0].get("use_guidance") or {}) if hits else {}
+            return (rid, out, hits[0]) if guidance.get("dispute") == "unresolved" else None
+
+        rid, out, hit = await eventually(asked, description="the ask's hit reads unresolved")
+        assert out["source"] == "retrieval_only" and PLAIN_KEY in out["memory_keys"]
+        assert hit["memory_key"] == PLAIN_KEY
+        detail = hit["use_guidance"]["definition_dispute"]
+        assert (detail["state"], detail["names"]) == ("suspected", ["active user"])
+        (other,) = detail["others"]
+        assert (other["memory_key"], other["version"], other["content_sha256"], other["body"]) == (
+            FINANCE_KEY,
+            finance["version"],
+            finance["content_sha256"],
+            NINETY["body"],
+        )
+        noted = await _other_receipts(ch_client, org, ns, rid)
+        assert finance["version"] in [int(v) for v, _ in noted]
+
+        # An answer the model writes serves the same hits, and no step of it is degraded
+        # by the mark.
+        out = await _call(bot, "memory.ask", query=QUERY, top_k=5)
+        governed = [h for h in out["results"] if h.get("governed")]
+        assert out["source"] == "synthesized" and governed
+        others = governed[0]["use_guidance"]["definition_dispute"]["others"]
+        assert [o["memory_key"] for o in others] == [FINANCE_KEY]
+        assert not [d for d in out.get("degraded") or [] if "dispute_mark" in str(d)]
+
+
 async def test_a_second_claim_written_after_a_search_is_in_the_next_searchs_mark(
     control_plane_url: str, mint_test_token: Any
 ) -> None:
@@ -475,7 +531,7 @@ async def test_fifty_searches_at_the_definitions_ceiling_read_the_dispute_or_unk
             ran = _mark_statements(ch_client, f"{tag}-at{n}-")
             print("\n" + _measured(label, took, marks, ran))
             for stage, kind, read, _ in ran:
-                bound = NAMES_BYTES if stage == "names" else HEADS_BYTES
+                bound = {"names": NAMES_BYTES, "heads": HEAD_ROWS_BYTES}.get(stage, HEADS_BYTES)
                 assert read <= bound, (label, stage, kind, read)
             names_reads += sum(1 for stage, *_ in ran if stage == "names")
         assert served, "a search served the governed definition"
@@ -492,3 +548,195 @@ async def test_fifty_searches_at_the_definitions_ceiling_read_the_dispute_or_unk
             "fifty at once, no definition served:"
             f" search p95 {_at(plain_took, 0.95):.2f} s p99 {_at(plain_took, 0.99):.2f} s"
         )
+
+
+# ---- the other claim on the texts an agent reads
+
+
+def _lead(served_key: str) -> str:
+    """The lead of another claim of the disputed definition under `served_key`."""
+    return (
+        f'DISPUTED with {served_key} (name "active%20user"): none is preferred, so show '
+        "both or ask which applies."
+    )
+
+
+def _query_mark(out: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
+    """The first memory hit of a `search.query` answer that carries a dispute object:
+    its key and the object."""
+    for hit in out["memory"].get("results") or []:
+        detail = (hit.get("use_guidance") or {}).get("definition_dispute")
+        if detail:
+            return hit["memory_key"], detail
+    return None
+
+
+def _pack_mark(out: dict[str, Any], ns: str) -> tuple[str, dict[str, Any]] | None:
+    """The first guidance a `context.pack` answer lists for a line of its `memories`
+    section that carries a dispute object: the line's key and the object."""
+    for line in out.get("use_guidance") or []:
+        detail = line["use_guidance"].get("definition_dispute")
+        if detail and line["section"] == "memories":
+            return line["citation"].removeprefix(f"memory:{ns}/"), detail
+    return None
+
+
+async def test_search_query_and_the_pack_carry_the_same_dispute_as_memory_search(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """Fails when `search.query` or `context.pack` serves another dispute object than
+    `memory.search` for the same revision of the governed definition, when the reader
+    block or the pack's text leaves out the lead or the other claim's text, or when a
+    pack that prints one hit does not print the other claim as an item directly after
+    it, with the read that lists every claim, or when that item names no writer to a
+    reader who is not its writer."""
+    from loom import Agent
+
+    lead, reader, org, ns = _agents(control_plane_url, mint_test_token, "dispute-texts")
+    token = mint_test_token(org=org, namespaces=["*"], roles=["writer"], subject="analyst")
+    another = Agent(agent="bot", base_url=control_plane_url, org=org, namespace=ns, api_key=token)
+    async with lead as admin, reader as bot, another as analyst:
+        await _disputed(admin)
+        _, hit = await _marked(bot)
+        want = hit["use_guidance"]["definition_dispute"]
+
+        async def unified() -> dict[str, Any] | None:
+            out = await _call(bot, "search.query", query=QUERY, top_k=5)
+            governed = [h for h in out["memory"].get("results") or [] if h.get("governed")]
+            guidance = (governed[0].get("use_guidance") or {}) if governed else {}
+            return out if guidance.get("definition_dispute") == want else None
+
+        out = await eventually(unified, description="search.query serves the same object")
+        block = out["memory"]["reader_block"]
+        assert _lead(PLAIN_KEY) in block and NINETY["body"] in block
+
+        async def packed() -> dict[str, Any] | None:
+            out = await _call(bot, "context.pack", query=QUERY)
+            listed = {
+                line["citation"]: line["use_guidance"].get("definition_dispute")
+                for line in out.get("use_guidance") or []
+            }
+            return out if listed.get(f"memory:{ns}/{PLAIN_KEY}") == want else None
+
+        out = await eventually(packed, description="the pack serves the same object")
+        assert _lead(PLAIN_KEY) in out["rendered"] and NINETY["body"] in out["rendered"]
+
+        # A pack of one hit prints the other claim as an item of its own. Its writer is
+        # named to another reader; a line with no writer is the reader's own write.
+        async def one_hit(caller: Any) -> tuple[dict[str, Any], str, dict[str, Any]] | None:
+            out = await _call(caller, "context.pack", query=QUERY, top_k=1)
+            mark = _pack_mark(out, ns)
+            return (out, *mark) if mark else None
+
+        for caller, own in ((analyst, False), (bot, True)):
+            out, served_key, detail = await eventually(
+                lambda caller=caller: one_hit(caller), description="a pack of one hit"
+            )
+            (other,) = detail["others"]
+            lines = [line for line in out["sections"]["memories"].split("\n") if line[:2] == "- "]
+            assert len(lines) == 2 and lines[0].startswith(f"- [memory:{ns}/{served_key}")
+            by = "" if own else f" by={other['actor']}"
+            assert other["actor"] and lines[1] == (
+                f"- [memory:{ns}/{other['memory_key']}{by}] {_lead(served_key)}"
+                f" {other['body']} (every claim: memory.definitions.disputes)"
+            )
+            assert [line["citation"] for line in out["use_guidance"]] == [
+                f"memory:{ns}/{served_key}"
+            ], "the other claim has no guidance of its own"
+
+
+async def test_search_query_and_the_pack_note_the_other_claim_as_served(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """A read of one hit serves the other claim only through the hit's dispute object
+    and the item printed for it. Fails when the receipts of such a `search.query` or
+    `context.pack` miss the other claim, or name it at another version or hash than the
+    object carries."""
+    lead, reader, org, ns = _agents(control_plane_url, mint_test_token, "dispute-noted")
+    async with lead as admin, reader as bot:
+        await _disputed(admin)
+        await _marked(bot)
+
+        async def read(op: str) -> tuple[str, dict[str, Any]] | None:
+            rid = f"{op.partition('.')[0]}-{uuid.uuid4().hex[:12]}"
+            out = await _call(bot, op, request_id=rid, query=QUERY, top_k=1)
+            mark = _query_mark(out) if op == "search.query" else _pack_mark(out, ns)
+            return (rid, mark[1]) if mark else None
+
+        for op in ("search.query", "context.pack"):
+            rid, detail = await eventually(lambda op=op: read(op), description=f"{op} is marked")
+            (other,) = detail["others"]
+            noted = await _other_receipts(ch_client, org, ns, rid, other["memory_key"])
+            assert [(int(v), str(h)) for v, h in noted] == [
+                (other["version"], other["content_sha256"])
+            ], op
+
+
+# The stress test: this many rounds, each one rewrite of the second definition beside
+# this many packs.
+REWRITES = 5
+PACKS_A_ROUND = 4
+
+
+async def test_a_claim_edited_during_twenty_packs_is_marked_at_its_head_or_unknown(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """The second definition is rewritten five times, each time while four packs are
+    read, half of them of one hit, so that the claim is printed as an item. Fails when a
+    pack's dispute object carries the claim with a version, hash and body that are not
+    one revision as written, when it carries a revision superseded before the pack was
+    asked, when a pack prints such a revision's text under the lead, when a definition
+    the pack lists reads `none`, or when no pack after the last rewrite carries it."""
+    lead, reader, _, ns = _agents(control_plane_url, mint_test_token, "dispute-edited")
+    async with lead as admin, reader as bot:
+        finance = await _disputed(admin)
+        await _marked(bot)
+        written = {finance["version"]: (finance["content_sha256"], NINETY["body"])}
+        seen: list[tuple[int, dict[str, Any]]] = []
+
+        async def rewrite(n: int) -> None:
+            body = f"Signed in during the last {91 + n} days."
+            row = await _define(admin, FINANCE_KEY, {**NINETY, "body": body})
+            written[row["version"]] = (row["content_sha256"], body)
+
+        async def pack(floor: int, top_k: int) -> None:
+            seen.append((floor, await _call(bot, "context.pack", query=QUERY, top_k=top_k)))
+
+        for n in range(REWRITES):
+            # Every write acknowledged before the round is the least a pack of it reads.
+            floor = max(written)
+            packs = [pack(floor, 1 if i % 2 else 5) for i in range(PACKS_A_ROUND)]
+            await asyncio.gather(rewrite(n), *packs)
+        assert len(seen) == REWRITES * PACKS_A_ROUND == 20 and len(written) == REWRITES + 1
+
+        carried = 0
+        for floor, out in seen:
+            superseded = [body for version, (_, body) in written.items() if version < floor]
+            for body in superseded:
+                assert f"{_lead(PLAIN_KEY)} {body}" not in out["rendered"]
+            for line in out.get("use_guidance") or []:
+                if not line["citation"].startswith(f"memory:{ns}/definition/"):
+                    continue
+                guidance = line["use_guidance"]
+                assert guidance["dispute"] in ("unresolved", "unknown"), guidance
+                detail = guidance.get("definition_dispute")
+                assert detail or guidance["dispute"] == "unknown", guidance
+                for other in (detail or {}).get("others") or []:
+                    if other["memory_key"] != FINANCE_KEY:
+                        continue
+                    carried += 1
+                    assert other["version"] >= floor, (other["version"], floor)
+                    assert (other["content_sha256"], other["body"]) == written[other["version"]]
+        print(f"\n{carried} of {len(seen)} packs carried the rewritten claim")
+
+        last = max(written)
+
+        async def settled() -> bool:
+            out = await _call(bot, "context.pack", query=QUERY, top_k=5)
+            mark = _pack_mark(out, ns)
+            others = mark[1]["others"] if mark and mark[0] == PLAIN_KEY else []
+            return [(o["memory_key"], o["version"], o["body"]) for o in others] == [
+                (FINANCE_KEY, last, written[last][1])
+            ]
+
+        await eventually(settled, description="a pack carries the last revision")

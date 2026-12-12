@@ -14,15 +14,20 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.code_link_reads import guidance_code_states, unlinked
-from server.memory.app.search.dispute_mark import apply_marks, read_marks
+from server.memory.app.search.dispute_mark import (
+    MARK_TIMEOUT_S,
+    Mark,
+    apply_marks,
+    read_marks,
+)
 from server.memory.app.search.pg_validation import doc_key, doc_version
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
+from server.memory.domain import memory_stage
 from server.memory.domain.code_change import UNLINKED, worst
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.search_types import SHARED_AGENT, is_shared_row
 from server.memory.domain.temporal_sql import served_statuses
 from server.memory.domain.use_guidance import guidance_for_row
-from server.memory.store.history import find_history_target
 from server.memory.store.reads import guidance_heads
 from server.memory.store.rows import IdentityKey
 from server.memory.store.shared import guidance_heads as shared_guidance_heads
@@ -44,14 +49,10 @@ def _digest_diverges(head_digest: str, served_digest: str) -> bool:
     return is_content_hash(served_digest) and head_digest != served_digest
 
 
-def _head_holds_hit(
-    head_version: int, hit_version: int, digest: str, served: str, *, replay: bool
-) -> bool | None:
+def _head_holds_hit(head_version: int, hit_version: int, digest: str, served: str) -> bool | None:
     """Whether the head is the revision the hit served: None for another revision, False
     for the same revision holding a replaced body, True for the revision as served."""
-    if head_version != hit_version and not (
-        not replay and is_content_hash(digest) and digest == served
-    ):
+    if head_version != hit_version and not (is_content_hash(digest) and digest == served):
         return None
     return not _digest_diverges(digest, served)
 
@@ -71,11 +72,10 @@ def _status_kept(
     )
 
 
-def _current(row: dict[str, Any], now: datetime, *, replay: bool = False) -> bool:
+def _current(row: dict[str, Any], now: datetime) -> bool:
     if row.get("tombstoned_at") is not None or row.get("sensitivity") == "high":
         return False
-    fields = ("expires_at",) if replay else ("expires_at", "valid_to")
-    for field in fields:
+    for field in ("expires_at", "valid_to"):
         if (value := row.get(field)) is not None:
             until = parse_iso_dt(value)
             if until is None or until <= now:
@@ -118,7 +118,6 @@ def _memory_evidence(
     keys: dict[int, IdentityKey],
     rows: dict[IdentityKey, dict[str, Any]] | None,
     *,
-    replay: bool,
     parked: bool,
 ) -> tuple[set[int], dict[int, dict[str, Any]]]:
     denied: set[int] = set()
@@ -132,20 +131,15 @@ def _memory_evidence(
         version = doc_version(hit)
         if (
             row is None
-            or not _current(row, now, replay=replay)
-            or (row.get("redacted_at") is not None and (not replay or row["version"] == version))
-            or (
-                not replay
-                and not _status_kept(str(row.get("status") or ""), hit, input, parked=parked)
-            )
+            or not _current(row, now)
+            or row.get("redacted_at") is not None
+            or not _status_kept(str(row.get("status") or ""), hit, input, parked=parked)
         ):
             denied.add(i)
             continue
         digest = hash_text(row.get("content_sha256"))
         served_digest = _served_digest(hit, parked)
-        held = _head_holds_hit(
-            int(row.get("version") or 0), version, digest, served_digest, replay=replay
-        )
+        held = _head_holds_hit(int(row.get("version") or 0), version, digest, served_digest)
         if held is False:
             denied.add(i)
         elif held:
@@ -167,40 +161,11 @@ def _served_the_head(hit: _MemorySearchHit, row: dict[str, Any]) -> bool:
     return is_content_hash(served) and served == hash_text(row.get("content_sha256"))
 
 
-async def _replay_evidence(
-    keys: dict[int, IdentityKey],
-    rows: dict[IdentityKey, dict[str, Any]],
-    hits: list[_MemorySearchHit],
-) -> dict[int, dict[str, Any]]:
-    async def readable(i: int, key: IdentityKey) -> bool:
-        target = await find_history_target(
-            key[0], str(rows[key]["memory_id"]), doc_version(hits[i])
-        )
-        if target is None or target.redacted_at is not None:
-            return False
-        if target.expires_at is not None:
-            expiry = parse_iso_dt(target.expires_at)
-            if expiry is None or expiry <= naive_utc_now():
-                return False
-        return (
-            target.org,
-            target.namespace,
-            target.agent,
-            target.user_id,
-            target.session_id,
-            target.memory_key,
-        ) == key
-
-    allowed = await asyncio.gather(*(readable(i, key) for i, key in keys.items()))
-    return {i: rows[key] for (i, key), keep in zip(keys.items(), allowed, strict=True) if keep}
-
-
 def _shared_evidence(
     hits: list[_MemorySearchHit],
     keys: dict[int, tuple[str, str]],
     rows: dict[tuple[str, str], dict[str, Any]] | None,
     *,
-    replay: bool,
     parked: bool,
 ) -> tuple[set[int], dict[int, dict[str, Any]]]:
     denied: set[int] = set()
@@ -210,7 +175,7 @@ def _shared_evidence(
     now = naive_utc_now()
     for i, key in keys.items():
         row = rows.get(key)
-        if row is None or not _current(row, now, replay=replay) or row.get("superseded_by"):
+        if row is None or not _current(row, now) or row.get("superseded_by"):
             denied.add(i)
             continue
         digest = hash_text(row.get("content_sha256"))
@@ -219,7 +184,6 @@ def _shared_evidence(
             doc_version(hits[i]),
             digest,
             _served_digest(hits[i], parked),
-            replay=replay,
         )
         if held is False:
             denied.add(i)
@@ -254,21 +218,38 @@ async def _evidence_states(
         return {}
 
 
+async def _no_marks() -> dict[int, Mark]:
+    """The marks of a search whose caller marks its hits itself: none."""
+    return {}
+
+
+def attach_stage(hit: _MemorySearchHit, row: dict[str, Any]) -> None:
+    """Set the hit's `said_by` and `stage` from the head read (`row`), or, when no head was
+    read, from the tags the hit's leg read. Without a head the pin and the attestation are
+    unknown, so an attested or pinned assistant-only row reads undecided for that read."""
+    tags = row["tags"] if "tags" in row else hit._row_tags
+    if tags is None:
+        return
+    hit.said_by = memory_stage.said_by_of(tags)
+    hit.stage = memory_stage.row_stage(row | {"tags": tags, "memory_type": hit.memory_type})
+
+
 async def attach_search_guidance(
     input: MemorySearchInput,
     hits: list[_MemorySearchHit],
     *,
     parked: bool = False,
-    replay: bool = False,
-    timeout_s: float = 0.2,
+    timeout_s: float = MARK_TIMEOUT_S,
     snapshot_only: bool = False,
     same_parked_scope: bool = False,
+    reviewed_only: bool = False,
 ) -> list[_MemorySearchHit]:
     """Project authorization-scoped evidence for the served window.
 
     Parked fact bodies are retained only when the current head still serves that revision.
-    A historical read never inherits live review.
     The caller has already checked namespace membership and governed definitions.
+    `reviewed_only` is set for a parked page of a search that kept reviewed rows only:
+    its dispute marks carry no unreviewed claim's body (`read_marks`).
     """
     denied = {
         i
@@ -294,7 +275,7 @@ async def attach_search_guidance(
     }
     rows: dict[IdentityKey, dict[str, Any]] | None = None
     shared: dict[tuple[str, str], dict[str, Any]] | None = None
-    if (not replay or parked) and (keys or shared_keys):
+    if keys or shared_keys:
         rows, shared = await asyncio.gather(
             _read_heads(
                 guidance_heads(list(set(keys.values()))), timeout_s=timeout_s, parked=parked
@@ -305,21 +286,8 @@ async def attach_search_guidance(
                 parked=parked,
             ),
         )
-    denied_memory, evidence = _memory_evidence(
-        input, hits, keys, rows, replay=replay, parked=parked
-    )
-    if parked and replay and rows is not None:
-        replay_keys = {
-            i: key for i, key in keys.items() if i not in denied_memory and i not in evidence
-        }
-        if replay_keys:
-            historical = await _read_heads(
-                _replay_evidence(replay_keys, rows, hits), timeout_s=timeout_s, parked=True
-            )
-            evidence.update(historical or {})
-    denied_shared, shared_evidence = _shared_evidence(
-        hits, shared_keys, shared, replay=replay, parked=parked
-    )
+    denied_memory, evidence = _memory_evidence(input, hits, keys, rows, parked=parked)
+    denied_shared, shared_evidence = _shared_evidence(hits, shared_keys, shared, parked=parked)
     denied |= denied_memory | denied_shared
     evidence.update(shared_evidence)
     authorized = evidence.keys()
@@ -328,8 +296,7 @@ async def attach_search_guidance(
     usable = {
         i: row
         for i, row in evidence.items()
-        if not replay
-        and not hits[i]._chunk_typed
+        if not hits[i]._chunk_typed
         and hits[i]._row_chunk is None
         and (not parked or hits[i]._guidance_content_sha256)
         # Review is the head's: it applies only to the body this hit served.
@@ -338,9 +305,13 @@ async def attach_search_guidance(
     code_states: dict[int, str] = {}
     source_states: dict[int, str] = {}
     # The version of the head that holds the body each hit served: what a definition's
-    # dispute mark compares with the claim it read. A replay reads no mark.
+    # dispute mark compares with the claim it read.
     served_versions = {i: int(row["version"]) for i, row in usable.items() if "version" in row}
-    marking = read_marks(input, [] if replay else hits, served_versions, timeout_s=timeout_s)
+    marking = (
+        read_marks(input, hits, served_versions, timeout_s=timeout_s, reviewed_only=reviewed_only)
+        if input._dispute_mark
+        else _no_marks()
+    )
     if usable:
         eligible = list(usable.values())
         code_states, source_states, marks = await asyncio.gather(
@@ -356,17 +327,17 @@ async def attach_search_guidance(
 
     kept = []
     for i, hit in enumerate(hits):
-        if i in denied or (
-            parked and _fact_row(hit) and (replay or not hit.governed) and i not in authorized
-        ):
+        if i in denied or (parked and _fact_row(hit) and not hit.governed and i not in authorized):
             continue
         if _fact_row(hit):
             row = usable.get(i, {"status": hit.status, "source_class": hit.source_class})
+            attach_stage(hit, row)
             hit.use_guidance = guidance_for_row(
                 row,
                 code_state=code_states.get(i, "unknown"),
                 source_state=source_states.get(i, "unknown"),
                 procedure_status=procedure_status_for_row(row | {"memory_type": hit.memory_type}),
+                stage=hit.stage,
             )
             if parked:
                 # Link state can change while the served memory revision stays the same.

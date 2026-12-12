@@ -14,12 +14,22 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { memoryMode, QUIET, removeSandbox, unindexed } from "./hook-sandbox.mjs";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
+import { commandsKey } from "../lib/command-cost.mjs";
 import { claim as flagsClaim, flagsKey, renderFlag } from "../lib/command-flags.mjs";
 import { repoIdentity } from "../lib/loom-client.mjs";
 import { packPayload } from "../lib/prompt-pack.mjs";
 import { cachePathFor } from "../lib/repo-scope.mjs";
-import { claim, costKey, noteCommand, parseClaim, renderCost, revised, settleRun } from "../lib/test-cost.mjs";
-import { fileRun } from "../lib/test-gate.mjs";
+import {
+  callLimit,
+  claim,
+  costKey,
+  noteCommand,
+  parseClaim,
+  renderCost,
+  revised,
+  settleRun,
+} from "../lib/test-cost.mjs";
+import { fileRun, runsWhole } from "../lib/test-gate.mjs";
 import { newReport, reportPath, runCost } from "../lib/test-report.mjs";
 import { readJsonFile, sessionStatePath, writeJsonFile, writePrivateFile } from "../lib/tmp-state.mjs";
 
@@ -1278,8 +1288,9 @@ async function loom(t, { get = { found: false }, getStall = 0, mark = () => ({})
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
   });
-  // The requests of the command conventions row are another test's (command-flags.test.mjs).
-  const sent = (op) => requests.filter((r) => r.op === op && !/\/command-flags\//.test(r.body.memory_key));
+  // The requests of the command conventions row and of the command cost row are
+  // other tests' (command-flags.test.mjs, command-cost.test.mjs).
+  const sent = (op) => requests.filter((r) => r.op === op && !/\/command-(?:flags|cost)\//.test(r.body.memory_key));
   return { url: `http://127.0.0.1:${server.address().port}`, requests, sent };
 }
 
@@ -1987,11 +1998,12 @@ test("a read that fails, or has not answered within its bound, prints no line an
   const slow = await loom(t, { get: row(), getStall: 10000, mark: () => ({ at: Date.now() }) });
   const box = sandbox(t, slow);
   const extra = { LOOM_HOOK_TIMEOUT_MS: "20000" };
-  // The ms between the arrivals of the last two row reads, the test cost row's and the
-  // command conventions row's: one sent after the other's bound would come 2,500 ms later.
+  // The ms between the arrivals of the first and the last of the last three row reads, the
+  // test cost row's, the command conventions row's and the command cost row's: one sent
+  // after another's bound would come 2,500 ms later.
   const apart = () => {
-    const [first, second] = slow.requests.filter((q) => q.op === "memory.get").slice(-2);
-    return second.at - first.at;
+    const reads = slow.requests.filter((q) => q.op === "memory.get").slice(-3);
+    return reads.at(-1).at - reads[0].at;
   };
   const started = Date.now();
   const r = await ask(box, { extra });
@@ -2001,8 +2013,8 @@ test("a read that fails, or has not answered within its bound, prints no line an
   assert.equal(slow.sent("memory.get").length, 1);
   // The prompt waited for the read as long as its bound, and not for the answer.
   assert.ok(took >= 2500 && took < 10000, `the hook returned after ${took} ms`);
-  // The two reads were sent together.
-  assert.equal(slow.requests.filter((q) => q.op === "memory.get").length, 2);
+  // The three reads were sent together.
+  assert.equal(slow.requests.filter((q) => q.op === "memory.get").length, 3);
   assert.ok(apart() < 2500, `the reads came ${apart()} ms apart`);
   // Nothing is kept of a read that did not answer: the next bug report asks again.
   assert.equal(fs.existsSync(box.row), false);
@@ -2011,7 +2023,7 @@ test("a read that fails, or has not answered within its bound, prints no line an
   assert.deepEqual(await ask(box, { script: "loom-prompt-rows", extra }), QUIET);
   const alone = Date.now() - from;
   assert.ok(alone >= 2500 && alone < 10000, `the row hook returned after ${alone} ms`);
-  assert.equal(slow.requests.filter((q) => q.op === "memory.get").length, 4);
+  assert.equal(slow.requests.filter((q) => q.op === "memory.get").length, 6);
   assert.ok(apart() < 2500, `the reads came ${apart()} ms apart`);
   assert.equal(fs.existsSync(box.row), false);
   await settled(box);
@@ -2148,7 +2160,7 @@ test("the pointer hook alone reads no row and prints no line, and the row hook a
   assert.equal(server.sent("code.search").length, 1);
 });
 
-test("a bug report's context is the pointer block, then the cost line, then the command conventions lines, then the recall", {
+test("a bug report's context is the pointer block, then the cost line, then the command conventions lines, then the recall, which leaves those rows out", {
   skip: WINDOWS,
 }, async (t) => {
   // What the memory recall answers the prompt with: one record.
@@ -2170,19 +2182,153 @@ test("a bug report's context is the pointer block, then the cost line, then the 
   assert.deepEqual({ code: r.code, stderr: r.stderr }, { code: 0, stderr: "" });
   // One answer, the bytes the pointer hook and the row hook each print, joined by a line end.
   assert.equal(r.stdout, `${JSON.stringify(packPayload(`${BLOCK}\n${lines}`))}\n`);
-  // The two reads are sent together: either may arrive first.
+  // The three reads are sent together: any may arrive first.
   assert.deepEqual(
     server.requests
       .filter((q) => q.op === "memory.get")
       .map((q) => q.body.memory_key)
       .sort(),
-    [KEY, flagsKey({ repo: { id: REPO } })].sort(),
+    [KEY, flagsKey({ repo: { id: REPO } }), commandsKey({ repo: { id: REPO } })].sort(),
   );
   // With the pointers off the same lines come alone, from the session's state.
   assert.equal(context(await ask(box, { extra: { LOOM_PROMPT_PACK: "off" } })), lines);
-  assert.equal(server.requests.filter((q) => q.op === "memory.get").length, 2);
+  assert.equal(server.requests.filter((q) => q.op === "memory.get").length, 3);
   // The recall's block follows the lines.
   const recalled = context(await ask(box, { extra: { LOOM_PROMPT_RECALL: "on" } }));
   assert.ok(recalled.startsWith(`${BLOCK}\n${lines}\n`), recalled);
   assert.match(recalled.slice(`${BLOCK}\n${lines}\n`.length), /use the unit suite/);
+  // The recall asks the pack to leave out the rows the lines came from, and names no key
+  // for a prompt that got no line.
+  const asked = () => server.sent("context.pack").at(-1).body;
+  assert.deepEqual(asked().exclude_keys, [KEY, flagsKey({ repo: { id: REPO } }), commandsKey({ repo: { id: REPO } })]);
+  const question = { prompt: "Which decisions did we record about the loader?", extra: { LOOM_PROMPT_RECALL: "on" } };
+  assert.doesNotMatch(context(await ask(box, question)), /Test cost|mypy/);
+  assert.equal(server.sent("context.pack").length, 2);
+  assert.equal("exclude_keys" in asked(), false);
+});
+
+// --- the timeout of a call that runs the file whole ---------------------------
+
+test("a command runs the file whole where a pytest run names it with no selection, whatever stands beside the run", () => {
+  for (const command of [
+    WHOLE_COMMAND,
+    `pytest ${FILE}`,
+    `cd /work/app && python -m pytest -q -n8 ${FILE} tests/test_app.py 2>&1 | tail -3; git status --short`,
+    `sed -i s/a/b/ src/app.py; python -m mypy --no-incremental /tmp/t.py; python -m pytest -q /work/app/${FILE}`,
+    `python - <<'E'\nprint("edit")\nE\npython -m pytest -x "${FILE}" > /tmp/out.txt 2>&1`,
+    `timeout 500 .venv/bin/pytest -q ${FILE}`,
+    `python -m pytest -q 2>&1 ${FILE} | tail -3`,
+    `python -m pytest --ignore tests/other.py -n 8 ${FILE}`,
+    `if true; then\npytest ${FILE}\nfi`,
+  ]) {
+    assert.equal(runsWhole(command, FILE), true, command);
+  }
+  for (const command of [
+    FILTERED_COMMAND,
+    `python -m pytest ${FILE}::test_case -q`,
+    `python -m pytest ${FILE} --lf`,
+    `python -m pytest -qk parse ${FILE}`,
+    `python -m pytest ${FILE} 2>&1 -k parse`,
+    `python -m pytest tests --ignore ${FILE}`,
+    `python -m pytest tests --ignore=/work/app/${FILE}`,
+    `python -m pytest tests --ignore-glob ${FILE}`,
+    `(pytest ${FILE})`,
+    `if true; then pytest ${FILE}; fi`,
+    `python -m pytest tests/test_app.py -q`,
+    `python -m pytest tests/other/${FILE.split("/").pop()}`,
+    `echo "pytest ${FILE}"`,
+    `docker exec app pytest ${FILE}`,
+    `grep -n pytest ${FILE}`,
+    "",
+  ]) {
+    assert.equal(runsWhole(command, FILE), false, command);
+  }
+});
+
+test("a call that runs the row's file whole is given the timeout the line names, and no other call is", (t) => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-test-limit-")));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const cwd = path.join(tmp, "work");
+  fs.mkdirSync(path.join(cwd, "pkg"), { recursive: true });
+  const held = (seconds) =>
+    writeJsonFile(sessionStatePath("test-cost-row", SESSION, { tmp }), {
+      read: true,
+      root: cwd,
+      repo: REPO,
+      row: { path: FILE, tests: 8000, seconds },
+    });
+  const limit = (input, at = cwd, env = {}) => withTmpdir(tmp, () => callLimit(SESSION, input, at, env));
+  // No row read: nothing is changed.
+  assert.equal(limit({ command: WHOLE_COMMAND }), 0);
+  held(140);
+  // 140 s times 1.5: the timeout the line names.
+  assert.match(LINE, /timeout of about 210000 ms/);
+  assert.equal(limit({ command: WHOLE_COMMAND }), 210000);
+  assert.equal(limit({ command: WHOLE_COMMAND, timeout: 120000 }), 210000);
+  assert.equal(
+    limit({ command: `sed -i s/a/b/ src/app.py; python -m pytest -q -n8 ${FILE} tests/test_app.py` }),
+    210000,
+  );
+  // In a folder of the checkout too.
+  assert.equal(limit({ command: `python -m pytest -q ${cwd}/${FILE}` }, path.join(cwd, "pkg")), 210000);
+  // The call's own timeout is enough, the run is a selection or another file's, or the
+  // agent started it in the background.
+  assert.equal(limit({ command: WHOLE_COMMAND, timeout: 210000 }), 0);
+  assert.equal(limit({ command: WHOLE_COMMAND, timeout: 600000 }), 0);
+  assert.equal(limit({ command: FILTERED_COMMAND }), 0);
+  assert.equal(limit({ command: "python -m pytest tests/test_app.py -q" }), 0);
+  assert.equal(limit({ command: WHOLE_COMMAND, run_in_background: true }), 0);
+  // Another checkout's session folder, and another session.
+  assert.equal(limit({ command: WHOLE_COMMAND }, tmp), 0);
+  assert.equal(
+    withTmpdir(tmp, () => callLimit("another-session", { command: WHOLE_COMMAND }, cwd, {})),
+    0,
+  );
+  // A call with no timeout has the session's default: where that covers the run the call
+  // is left alone, so no call is given less than it had. A shorter default is raised.
+  assert.equal(limit({ command: WHOLE_COMMAND }, cwd, { BASH_DEFAULT_TIMEOUT_MS: "600000" }), 0);
+  assert.equal(limit({ command: WHOLE_COMMAND }, cwd, { BASH_DEFAULT_TIMEOUT_MS: "210000" }), 0);
+  assert.equal(limit({ command: WHOLE_COMMAND }, cwd, { BASH_DEFAULT_TIMEOUT_MS: "5000" }), 210000);
+  assert.equal(limit({ command: WHOLE_COMMAND, timeout: 150000 }, cwd, { BASH_DEFAULT_TIMEOUT_MS: "600000" }), 210000);
+  // A value that is empty or no number is the host's default.
+  assert.equal(
+    limit({ command: WHOLE_COMMAND }, cwd, { BASH_DEFAULT_TIMEOUT_MS: "", BASH_MAX_TIMEOUT_MS: "long" }),
+    210000,
+  );
+  // A session whose calls cannot ask for that much.
+  assert.equal(limit({ command: WHOLE_COMMAND }, cwd, { BASH_MAX_TIMEOUT_MS: "180000" }), 0);
+  // A whole run the default timeout covers, and one no call can wait for.
+  held(80);
+  assert.equal(limit({ command: WHOLE_COMMAND }), 0);
+  held(81);
+  assert.equal(limit({ command: WHOLE_COMMAND }), 130000);
+  held(500);
+  assert.equal(limit({ command: WHOLE_COMMAND }), 0);
+  held(400);
+  assert.equal(limit({ command: WHOLE_COMMAND }), 600000);
+});
+
+test("the hook answers a whole run with the call's own input and the longer timeout, and is silent otherwise", {
+  skip: WINDOWS,
+}, async (t) => {
+  const server = await loom(t, { get: row() });
+  const box = sandbox(t, server);
+  const before = (tool_input, extra) =>
+    run("loom-test-limit.mjs", "PreToolUse", box.env(extra), { cwd: box.cwd, tool_name: "Bash", tool_input });
+  const call = { command: WHOLE_COMMAND, description: "Run the tests" };
+  // No bug report yet: the session holds no row.
+  assert.deepEqual(await before(call), QUIET);
+  assert.equal(context(await ask(box, { extra: { LOOM_PROMPT_PACK: "off" } })), LINE);
+  await settled(box);
+  const sent = server.requests.length;
+  const answered = JSON.parse((await before(call)).stdout);
+  assert.deepEqual(answered, {
+    hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { ...call, timeout: 210000 } },
+  });
+  // A selection of the file, a call that asks for enough, and the report switched off.
+  assert.deepEqual(await before({ command: FILTERED_COMMAND }), QUIET);
+  assert.deepEqual(await before({ ...call, timeout: 300000 }), QUIET);
+  assert.deepEqual(await before(call, { LOOM_TEST_REPORT: "off" }), QUIET);
+  // It sent nothing.
+  assert.equal(server.requests.length, sent);
 });

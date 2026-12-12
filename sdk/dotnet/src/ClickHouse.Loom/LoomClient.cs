@@ -24,13 +24,28 @@ public sealed class LoomClient : IDisposable
     internal const string UserAgent = "loom-dotnet/0.1.0";
 
     // Each op whose answer carries the coverage block, with the request fields that ask it for another time.
+    // The block is `coverage`, and `history_coverage` on knowledge.get, whose `coverage` says how much of
+    // the text was returned.
     private static readonly Dictionary<string, string[]> PastTimeOps = new()
     {
         ["memory.get"] = new[] { "known_as_of", "as_of", "version" },
         ["memory.get_by_id"] = new[] { "known_as_of", "as_of" },
         ["memory.bulk_get"] = new[] { "known_as_of", "as_of" },
         ["memory.list"] = new[] { "known_as_of", "as_of" },
+        ["memory.search"] = new[] { "known_as_of", "as_of" },
+        ["memory.ask"] = new[] { "known_as_of", "as_of" },
+        ["search.query"] = new[] { "known_as_of", "as_of" },
         ["namespace.history_coverage"] = new[] { "known_as_of", "as_of" },
+        ["namespace.guide_get"] = new[] { "known_as_of" },
+        ["skill.get"] = new[] { "known_as_of" },
+        ["knowledge.get"] = new[] { "known_as_of", "revision" },
+        ["knowledge.search"] = new[] { "known_as_of" },
+        ["memory.record.query"] = new[] { "known_as_of", "as_of" },
+        ["memory.definitions.list"] = new[] { "known_as_of" },
+        ["facts.list"] = new[] { "as_of" },
+        ["facts.related"] = new[] { "as_of" },
+        ["facts.traverse"] = new[] { "as_of" },
+        ["facts.path"] = new[] { "as_of" },
     };
 
     private readonly string _baseUrl;
@@ -314,7 +329,9 @@ public sealed class LoomClient : IDisposable
             return;
         }
         var sent = fields.Where(field => body[field] is not null).ToList();
-        var covered = answer.TryGetProperty("coverage", out var block) && block.ValueKind != JsonValueKind.Null;
+        var covered = op == "knowledge.get"
+            ? answer.TryGetProperty("history_coverage", out var history) && history.ValueKind != JsonValueKind.Null
+            : answer.TryGetProperty("coverage", out var block) && block.ValueKind != JsonValueKind.Null;
         if (sent.Count == 0 || covered)
         {
             return;

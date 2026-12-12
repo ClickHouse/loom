@@ -83,11 +83,14 @@ _NO_IDENTITY_DEFAULTS = {
         _EXPLICIT_NAMESPACE_OPS | _POLICY_NAMESPACE_OPS | {"collection.create"}, {"namespace"}
     ),
     "memory.clear": {"agent"},  # A clear selector must come from the caller.
-    "memory.update": {"agent"},  # Omission keeps the namespace-wide ambiguity check.
+    # Omission keeps the namespace-wide ambiguity check.
+    "memory.update": {"agent"},
+    "memory.amend": {"agent"},
 }
 _SNAPSHOT_KEY = "NamespaceSnapshotOutput"
-# conflicts.list compares the memory row's ClickHouse UInt64 version, and a report's
-# target_version is a UInt64 column; both overflow int64.
+# conflicts.list compares the memory row's ClickHouse UInt64 version, a report's
+# target_version is a UInt64 column, and a hit of a report's search takes a version over
+# the same range; each overflows int64.
 _UINT64_FIELDS = {
     ("server.memory.api.models_conflicts", "ConflictsListInput"): "before_version",
     ("server.memory.api.models_conflicts", "ConflictsListOutput"): "next_before_version",
@@ -95,6 +98,8 @@ _UINT64_FIELDS = {
     ("server.knowledge.api.models_reports", "KnowledgeReportsSubmitInput"): "target_version",
     ("server.knowledge.api.models_reports", "KnowledgeReport"): "target_version",
     ("server.knowledge.api.models_reports", "KnowledgeReportDetail"): "target_version",
+    ("server.knowledge.api.models_reports", "KnowledgeReportSearchHit"): "version",
+    ("server.knowledge.api.models_reports", "KnowledgeReportSearchHitServed"): "version",
 }
 # Keep the existing Client.Search method and SearchHit result type.
 _GROUP_NAMES = {"search": "LoomSearch"}

@@ -40,6 +40,7 @@ import pytest
 
 from server.auth import authz
 from server.auth.directory import ClassificationUnavailable
+from server.auth.gateway import is_end_user
 from server.auth.jwt import AuthInfo
 from server.auth.personal_namespace import derive_personal_slug, personal_candidates
 from server.core.principals import personal_name
@@ -203,7 +204,7 @@ def _fakes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(repos, "config_entry", _code_entry)
     monkeypatch.setattr(sharing, "load_tree", _tree)
     monkeypatch.setattr(tenancy, "_held", set())
-    monkeypatch.setattr(tenancy, "_elsewhere", {})
+    tenancy._elsewhere.clear()
     monkeypatch.setattr(tenancy, "_place_once", _place)
     monkeypatch.setattr(cell, "mode", lambda: "enforced")
     monkeypatch.setattr(cell, "is_first", lambda: False)
@@ -297,9 +298,10 @@ def _provisioned(token: AuthInfo) -> str:
     """What `gates.authorize` gives before the gate: a person of this org with
     no live grant, under any spelling, gets the personal namespace when nobody
     owns or uses it yet, else its fallback name when someone else does
-    (`ensure_personal_namespace_cached`); "" otherwise."""
+    (`ensure_personal_namespace_cached`); "" otherwise, and always for an end user, whom
+    the gate gives no personal namespace (`is_end_user`)."""
     live = any(r > 0 for (s, _ns), r in WORLD.grants.items() if _same(s, token.subject))
-    if token.is_service_account or token.org != ORG or live:
+    if token.is_service_account or token.org != ORG or live or is_end_user(token):
         return ""
     first, fallback = personal_candidates(token.subject)[:2]
     owner = WORLD.owner if first == SLUG else ""  # the world's owner owns only SLUG

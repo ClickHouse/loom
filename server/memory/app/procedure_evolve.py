@@ -19,6 +19,7 @@ from server.memory.api.models_procedure import (
     ProcedureReviseOutput,
 )
 from server.memory.app.procedure import _load_procedure_value, _procedure_memory_key
+from server.memory.domain.procedural_contract import PROCEDURAL_TYPE
 
 if TYPE_CHECKING:
     from server.memory.domain.procedure_graph import ProcedureGraph
@@ -232,6 +233,9 @@ async def _rmw_procedure(
     race. We read the row + its content hash, apply `mutate`, and write back
     with `if_match_sha256`; a stale read makes the precondition fail, and we
     re-read and retry with backoff until it converges. Returns (version, value).
+    The write goes to the row the read found, under the agent, user and session that
+    hold it: the read reaches the same user's row under another agent or session, and
+    the precondition is checked where the write lands.
     `trace` is the server's own `source_trace` of the version written, '' for none.
     """
     import asyncio
@@ -242,7 +246,7 @@ async def _rmw_procedure(
 
     last: Exception | None = None
     for attempt in range(attempts):
-        value, sha = await _load_procedure_value(
+        value, sha, stored = await _load_procedure_value(
             org,
             namespace,
             agent,
@@ -251,6 +255,8 @@ async def _rmw_procedure(
             memory_key,
         )
         new_value = mutate(value)
+        # `stored` is set past the model's validation, which reads an empty user or
+        # session as `-`: a row held under the empty string is written back there.
         write = MemorySetInput(
             org=org,
             namespace=namespace,
@@ -259,10 +265,10 @@ async def _rmw_procedure(
             session_id=session_id,
             memory_key=memory_key,
             value=new_value,
-            memory_type="procedural",
+            memory_type=PROCEDURAL_TYPE,
             tags=["procedure", *list(new_value.get("tags", []))],
             if_match_sha256=sha,
-        )
+        ).model_copy(update=stored)
         write._trace = trace
         try:
             result = await handle_memory_set(write)
@@ -348,7 +354,7 @@ async def _evolve_ledger(
     by_revision: dict[int, tuple[int, int]] | None = None
     cost_by_revision: dict[int, dict[str, float]] | None = None
     cost_pool: list[int] | None = None
-    probe, _ = await _load_procedure_value(
+    probe, _, _ = await _load_procedure_value(
         input.org,
         input.namespace,
         input.agent,
@@ -427,12 +433,11 @@ def _strike_out(value: dict[str, Any], traces: list[Any], limit: int) -> tuple[i
     return strikes, False
 
 
-def _record_evolve_metric(namespace: str, out: dict[str, Any]) -> None:
+def _record_evolve_metric(out: dict[str, Any]) -> None:
     try:
         from server.observability.metrics import record_procedure_evolve
 
         record_procedure_evolve(
-            namespace=namespace,
             result=(
                 "reverted"
                 if out.get("gate") == "revert"
@@ -573,7 +578,7 @@ async def handle_procedure_evolve(input: ProcedureEvolveInput) -> ProcedureEvolv
         input.memory_key,
         mutate,
     )
-    _record_evolve_metric(input.namespace, out)
+    _record_evolve_metric(out)
     return _evolve_output(input, version, out)
 
 
@@ -742,22 +747,25 @@ async def _assert_can_read_namespace(org: str, namespace: str) -> str:
     """VIEWER-or-better on (org, namespace) for the current caller, by the
     canonical check (a scoped token's per-namespace role is its ceiling; an
     unscoped token needs the namespace in its claim plus a role, else a grant,
-    with the service-account creator fallback). Returns the caller subject."""
-    from server.auth.authz import row_in_scope
-    from server.auth.context import current_auth
-    from server.core.errors import AuthInsufficientError
+    with the service-account creator fallback). Returns the caller subject: the
+    token's, or the single user of a single-user server only this machine reaches."""
+    from server.auth.authz import row_in_scope, scope_refusal
+    from server.auth.single_user import acting_subject
     from server.operations.base import Role
 
-    auth = current_auth()
-    if auth is None or not auth.subject:
+    subject = acting_subject()
+    if not subject:
         raise ValidationError(
             "procedure.fork requires an authenticated caller; enable LOOM_AUTH_REQUIRED=true"
         )
     if not await row_in_scope(org, namespace, Role.VIEWER):
-        raise AuthInsufficientError(
-            f"{auth.subject!r} cannot read {org}/{namespace}; cannot fork from it"
+        raise await scope_refusal(
+            f"{subject!r} cannot read {org}/{namespace}; cannot fork from it",
+            Role.VIEWER,
+            org,
+            namespace,
         )
-    return auth.subject
+    return subject
 
 
 async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutput:
@@ -778,7 +786,7 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
     from_org = input.from_org or input.org
     caller = await _assert_can_read_namespace(from_org, input.from_namespace)
 
-    source, _ = await _load_procedure_value(
+    source, _, _ = await _load_procedure_value(
         from_org,
         input.from_namespace,
         "*",
@@ -850,7 +858,7 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
             session_id=input.session_id,
             memory_key=target_key,
             value=value,
-            memory_type="procedural",
+            memory_type=PROCEDURAL_TYPE,
             tags=["procedure", *value["tags"]],
         )
     )

@@ -1,25 +1,32 @@
 """knowledge.search's legs over `loom.chunks`: the vector leg, the BM25 lexical leg
 and the exact-key leg, each under the same filters (tags, recency, the document's
-date, URI prefix, session, class, format, block type), and their reciprocal-rank fusion.
-A search ordered by date runs the lexical leg alone, newest document first.
+date, URI prefix, session, class, format, block type, every word of the query, a
+literal string), and their reciprocal-rank fusion.
+A search ordered by date runs the lexical leg alone, newest document first. The vector
+leg of an unfiltered request reads a namespace's verified vector index where it has one
+(`vector_index_read`).
 """
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol, TypedDict
 
 from server.core.datetimes import parse_iso_dt
+from server.core.past_time import bound_time
 from server.core.repo_base import _default_client
 from server.core.vectors.search_settings import vector_search_settings
+from server.knowledge.app import copy_freshness
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.date_range import DateRange
-from server.knowledge.domain.live_chunks import live_chunk_sql
+from server.knowledge.domain.live_chunks import live_chunk_at_sql, live_chunk_sql
 from server.knowledge.domain.search_cursor import Position
+from server.knowledge.domain.search_match import inner_tokens
 from server.knowledge.domain.search_order import newest_first
-from server.knowledge.store import source_candidates
+from server.knowledge.store import lexical, source_candidates
 
 
 class _CHClient(Protocol):
@@ -27,6 +34,8 @@ class _CHClient(Protocol):
         self,
         sql: str,
         params: dict[str, Any] | None = ...,
+        *,
+        settings: dict[str, Any] | None = ...,
     ) -> list[dict[str, Any]]: ...
 
 
@@ -62,6 +71,12 @@ class HybridSearchQuery:
     tokens: list[str] = field(default_factory=list)
     idfs: list[float] = field(default_factory=list)
     avgdl: float = 0.0
+    # Only chunks whose text or context holds every one of these words (`match: "all"`),
+    # in every leg; empty = no such filter.
+    every_token: list[str] = field(default_factory=list)
+    # Only chunks whose text holds this string, in any case, in every leg; '' = no such
+    # filter.
+    contains: str = ""
     # The lexical leg orders by the document's date, newest first, one row per document
     # version, in place of BM25 (`order: "recent"`): it reads no statistics and no vector.
     recent: bool = False
@@ -72,6 +87,11 @@ class HybridSearchQuery:
     # process, by a read made for the namespace and not for a caller; no operation
     # carries it.
     shared_only: bool = False
+    # Rank the vector leg by brute force even where a namespace has a vector index.
+    brute_force: bool = False
+    # A search at a past record time: the stamp bound the legs read the chunks live at,
+    # in the one namespace of `namespaces`. None reads the chunks live now.
+    record_ns: int | None = None
 
 
 @dataclass(frozen=True)
@@ -197,11 +217,45 @@ async def hybrid_search(
     *,
     ch: _CHClient | None = None,
 ) -> list[ChunkHit]:
+    """The vector leg: the top-K chunks by cosine distance ascending, under the
+    request's filters. The namespaces whose vector index the request may read
+    (`vector_index_read.plan`) are ranked through it, and every other namespace by the
+    scan of `loom.chunks`, the two at once; their lists merge by distance, which both
+    compute exactly from the same stored values. An index read that fails or cannot
+    fill its page is answered by the scan of its namespaces. What ranked the leg is
+    recorded for the request (`vector_index_read.record`).
+    """
+    ch = ch or _default_client()
+    # Imported here: the index read's module reads this one's query, hit and filters.
+    from server.knowledge.app import vector_index_read
+
+    plan = await vector_index_read.plan(q, ch)
+    if not plan.indexed:
+        vector_index_read.record(plan, q.namespaces)
+        return await _scan(q, ch)
+    rest = tuple(ns for ns in q.namespaces if ns not in plan.indexed)
+    through, scanned = await asyncio.gather(
+        vector_index_read.page(q, plan.indexed, ch, rows=plan.rows),
+        _scan(dataclasses.replace(q, namespaces=rest), ch) if rest else _no_hits(),
+    )
+    if through is None:
+        through = await _scan(dataclasses.replace(q, namespaces=plan.indexed), ch)
+        plan = plan.failed()
+    vector_index_read.record(plan, q.namespaces)
+    hits = [*through, *scanned]
+    hits.sort(key=lambda h: (h.distance, h.namespace, h.source_uri, h.chunk_idx, h.doc_version))
+    return hits[: q.top_k]
+
+
+async def _no_hits() -> list[ChunkHit]:
+    return []
+
+
+async def _scan(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
     """One vector-ranked scan over loom.chunks with optional tag + recency
     filters. Returns top-K by cosineDistance ascending.
     """
-    ch = ch or _default_client()
-    where, params = _common_where(q)
+    where, params = await _where(q, ch)
 
     sql = f"""
         SELECT
@@ -224,24 +278,26 @@ async def hybrid_search(
         LIMIT {{top_k:UInt32}}
         {vector_search_settings(table="loom.chunks")}
     """
-    rows = await ch.query_all(sql, params=params)
-    return [
-        ChunkHit(
-            namespace=r["namespace"],
-            source_uri=r["source_uri"],
-            chunk_idx=int(r["chunk_idx"]),
-            doc_version=int(r["doc_version"]),
-            content=r["content"],
-            context=r["context"],
-            tags=list(r["tags"] or []),
-            distance=float(r["distance"]),
-            **_structure(r.get("chunk_metadata")),
-            score=1.0 - float(r["distance"]),
-            ingested_at=r.get("ingested_at"),
-            **_provenance(r),
-        )
-        for r in rows
-    ]
+    rows = await ch.query_all(sql, params=params, **lexical.text_index_settings(where))
+    return [vector_hit(r, float(r["distance"])) for r in rows]
+
+
+def vector_hit(row: dict[str, Any], distance: float) -> ChunkHit:
+    """A hit of the vector leg: a chunk row and its cosine distance from the query."""
+    return ChunkHit(
+        namespace=row["namespace"],
+        source_uri=row["source_uri"],
+        chunk_idx=int(row["chunk_idx"]),
+        doc_version=int(row["doc_version"]),
+        content=row["content"],
+        context=row["context"],
+        tags=list(row["tags"] or []),
+        distance=distance,
+        **_structure(row.get("chunk_metadata")),
+        score=1.0 - distance,
+        ingested_at=row.get("ingested_at"),
+        **_provenance(row),
+    )
 
 
 class _Provenance(TypedDict):
@@ -258,14 +314,24 @@ def _provenance(row: dict[str, Any]) -> _Provenance:
     }
 
 
-def _common_where(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
-    where = [
-        "org = {org:String}",
-        "namespace IN {nss:Array(String)}",
-        "embedding_model = {model:String}",
-        "embedding_dim > 0",
-        live_chunk_sql(namespaces="nss", model="model"),
-    ]
+async def _where(
+    q: HybridSearchQuery, ch: _CHClient, *, other_models: bool = False
+) -> tuple[list[str], dict[str, Any]]:
+    """The scope and filters of a statement that reads the request's namespaces'
+    chunks, without the copies of an assigned source nobody verified within the bound
+    (`copy_freshness`). Every such statement takes its WHERE from here, so none can
+    read without the check. `other_models` turns the scope to the chunks no leg reads:
+    those stored under any embedding model but the request's."""
+    where, params = _common_where(q, other_models=other_models)
+    withheld = (await copy_freshness.withheld(q.org, q.namespaces, ch=ch)).sql(params)
+    if withheld:
+        where.append(withheld)
+    return where, params
+
+
+def _common_where(
+    q: HybridSearchQuery, *, other_models: bool = False
+) -> tuple[list[str], dict[str, Any]]:
     params: dict[str, Any] = {
         "org": q.org,
         "nss": list(q.namespaces),
@@ -273,6 +339,41 @@ def _common_where(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
         "q": q.query_vec,
         "top_k": int(q.top_k),
     }
+    # Retirements are read under the models the statement reads: the request's, or at
+    # a past time every other one.
+    if q.record_ns is None:
+        live = live_chunk_sql(namespaces="nss", model="" if other_models else "model")
+    else:
+        (namespace,) = q.namespaces  # a search at a past time reads one namespace
+        models = {"not_model": "model"} if other_models else {"model": "model"}
+        live = live_chunk_at_sql(namespace="ns_at", **models)
+        params |= {
+            "ns_at": namespace,
+            "k": q.record_ns,
+            "k_s": bound_time(q.record_ns).replace(microsecond=0, tzinfo=None),
+        }
+    where = [
+        "org = {org:String}",
+        "namespace IN {nss:Array(String)}",
+        f"embedding_model {'!=' if other_models else '='} {{model:String}}",
+        "embedding_dim > 0",
+        live,
+    ]
+    filters, bound = _filters(q)
+    return where + filters, params | bound
+
+
+def filtered(q: HybridSearchQuery) -> bool:
+    """Whether the request narrows its namespaces' chunks by any filter, or reads them
+    as they were live at a past time: a vector index holds the chunks live now."""
+    return q.record_ns is not None or bool(_filters(q)[0])
+
+
+def _filters(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
+    """The request's filters on the chunks of its scope, with their parameters: every
+    predicate of a leg beside the scope's. A vector index applies none of them."""
+    where: list[str] = []
+    params: dict[str, Any] = {}
     if q.shared_only:
         where.append("user_id = '-'")
     if q.tags:
@@ -280,7 +381,9 @@ def _common_where(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
         where.append(f"{match}(tags, {{tags:Array(String)}})")
         params["tags"] = q.tags
     if q.since_seconds is not None:
-        cutoff = datetime.now(UTC) - timedelta(seconds=q.since_seconds)
+        # Counted back from the time a search at a past time reads at.
+        read_at = datetime.now(UTC) if q.record_ns is None else bound_time(q.record_ns)
+        cutoff = read_at - timedelta(seconds=q.since_seconds)
         where.append("ingested_at >= {since:DateTime}")
         params["since"] = cutoff
     # The source's date, under its own parameter names: `since` above is the write time,
@@ -315,6 +418,14 @@ def _common_where(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
             clauses.append(f"startsWith(source_uri, {{pfx{i}:String}})")
             params[f"pfx{i}"] = p
         where.append("(" + " OR ".join(clauses) + ")")
+    if q.every_token:
+        terms, bound = lexical.every_token(q.every_token)
+        where += terms
+        params |= bound
+    if q.contains:
+        terms, bound = lexical.holds(q.contains, inner_tokens(q.contains))
+        where += terms
+        params |= bound
     return where, params
 
 
@@ -356,11 +467,12 @@ async def recent_page(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> R
     (`source_candidates.recent_statement`); the hit columns are then read at the page's
     exact keys (`source_candidates.chunks`, 64 a batch), so a row retired between the
     two reads drops out and no other version stands in. No vector is read and no hit
-    is scored: its distance is 1 and its score 0. No hit without tokens."""
-    if not q.tokens:
+    is scored: its distance is 1 and its score 0. A query with no word reads the chunks
+    that hold the request's literal (`contains`); no hit without either."""
+    if not q.tokens and not q.contains:
         return RecentPage([])
     ch = ch or _default_client()
-    where, params = _common_where(q)
+    where, params = await _where(q, ch)
     sql, params = source_candidates.recent_statement(
         where, {**params, "toks": q.tokens}, page_k=q.top_k, after=q.after
     )
@@ -412,10 +524,10 @@ async def answered_before(
     head check serves answered on an earlier page; a version the head refuses says
     nothing about the document's other versions, so the caller judges every one.
     Nothing without a position."""
-    if q.after is None or not addresses or not q.tokens:
+    if q.after is None or not addresses or not (q.tokens or q.contains):
         return []
     ch = ch or _default_client()
-    where, params = _common_where(q)
+    where, params = await _where(q, ch)
     sql, params = source_candidates.answered_statement(
         where, {**params, "toks": q.tokens}, after=q.after, addresses=addresses
     )
@@ -446,7 +558,7 @@ async def keys_search(
     if not q.keys:
         return []
     ch = ch or _default_client()
-    where, params = _common_where(q)
+    where, params = await _where(q, ch)
     params["keys"] = list(q.keys)
     where.append("hasAny(keys, {keys:Array(String)})")
     sql = f"""
@@ -470,7 +582,7 @@ async def keys_search(
         ORDER BY length(matched) DESC, distance ASC
         LIMIT {{top_k:UInt32}}
     """
-    rows = await ch.query_all(sql, params=params)
+    rows = await ch.query_all(sql, params=params, **lexical.text_index_settings(where))
     return [
         ChunkHit(
             namespace=r["namespace"],

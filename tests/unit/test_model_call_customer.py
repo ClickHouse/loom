@@ -225,7 +225,7 @@ def test_the_embedding_worker_makes_one_call_per_org(metered) -> None:
     assert [v[0] for v, _ in out] == [1.0, 2.0, 3.0]  # in the rows' order
 
 
-def test_with_no_customer_header_a_mixed_org_pass_is_one_call(monkeypatch) -> None:
+def test_with_no_customer_header_a_mixed_org_pass_is_one_call_per_org(monkeypatch) -> None:
     from server.memory.workers import embedding
 
     monkeypatch.setattr(settings, "inference_customer_header", "")
@@ -236,7 +236,8 @@ def test_with_no_customer_header_a_mixed_org_pass_is_one_call(monkeypatch) -> No
     ]
     emb = _ByOrg()
     out = asyncio.run(embedding._embed_rows(emb, rows))
-    assert emb.calls == [("", 2)]
+    # Each call names its org, which the usage meter bills its spend to.
+    assert emb.calls == [("acme", 1), ("beta", 1)]
     assert [v[0] for v, _ in out] == [1.0, 2.0]
 
 
@@ -404,7 +405,7 @@ def test_a_reflection_is_written_for_the_org_of_its_pair(
 
     cfg = so.DistillConfig()
     result = so.DistillResult()
-    asyncio.run(so.distil_contrasts(_CH(), _LLM(), cfg, result, writer=writer))
+    asyncio.run(so.distil_contrasts(_CH(), _LLM(), cfg, result, writer=writer, refused=()))
     assert seen == [("llm", "acme"), ("write", "acme")] and result.reflections_written == 1
 
 
@@ -624,16 +625,16 @@ def test_the_llm_reranker_lets_a_refusal_through_and_records_no_outage(
         """A real-looking client: the reranker skips the fake one."""
 
         async def complete(self, *a: Any, **k: Any) -> Any:
-            if held == "stale":
-                raise customer.SwitchUnread("stale")
-            await customer.require()
-            raise AssertionError("not reached")
+            raise customer.SwitchUnread("stale")
 
     error = customer.SwitchUnread if held == "stale" else customer.Unattributed
     monkeypatch.setattr("server.llm.client.get_llm_client", lambda: _Metered())
     provider_health.reset()
     candidates = [rerank_mod.RerankCandidate("k", "ns", "v", "fact", 1.0)]
-    with pytest.raises(error):
+    # The reranker refuses a call naming no org before the client; a stale switch is the
+    # client's answer to a named one.
+    named = customer.for_org("acme") if held == "stale" else contextlib.nullcontext()
+    with named, pytest.raises(error):
         asyncio.run(rerank_mod._rerank_with_builtin_openai("builtin:openai", "q", candidates))
     assert not provider_health.status()["providers"].get("rerank:openai", {}).get("failing")
 
@@ -776,7 +777,7 @@ def test_code_ingest_names_each_repos_org_in_its_commits_bootstrap_and_walk(
 
     async def run_repo(cfg: Any, result: Any, budget: Any) -> Any:
         await _model_call(seen)
-        return SimpleNamespace(cfg=cfg, bootstrap=True, walk=True)
+        return SimpleNamespace(cfg=cfg, bootstrap=True, walk=True, documents=False)
 
     async def leg(plan: Any, result: Any, budget: Any) -> None:
         await _model_call(seen)
@@ -874,6 +875,7 @@ def test_code_embed_recovery_embeds_each_group_for_its_org(metered, caplog) -> N
             text_of=lambda r: r["text"],
             max_attempts=5,
             result=result,
+            refused=[],
         )
     )
     assert embedded == 2 and seen == ["acme", "beta"]
@@ -916,6 +918,7 @@ def test_code_embed_recovery_gives_up_on_a_row_naming_no_customer_without_a_call
             text_of=lambda r: r["text"],
             max_attempts=5,
             result=result,
+            refused=[],
         )
     )
     assert embedded == 1 and result.poisoned == 1 and seen == ["acme"]
@@ -974,7 +977,7 @@ def test_observe_extract_names_each_sessions_org(metered, monkeypatch, caplog) -
     seen: list[str] = []
     session = {"org": "acme", "namespace": "ns", "agent": "a", "session_id": "s1"}
 
-    async def sessions(cfg: Any, ch: Any) -> list[dict[str, Any]]:
+    async def sessions(cfg: Any, ch: Any, **_: object) -> list[dict[str, Any]]:
         return [session]
 
     async def observations(session: Any, cfg: Any, ch: Any) -> list[Any]:

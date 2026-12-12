@@ -176,13 +176,19 @@ async def _attach(*hits: _MemorySearchHit, **kwargs: Any) -> list[_MemorySearchH
     return await guidance.attach_search_guidance(kwargs.pop("input", _INPUT), list(hits), **kwargs)
 
 
-def _allow(namespace: dict[str, Any], a: Any, b: Any) -> None:
+def _allow(namespace: dict[str, Any], a: Any, b: Any, *, decision: str = "allow") -> None:
+    """Record for the pair that both apply, or with `confirm` that the two disagree: the
+    two hashes in the columns of that decision, and '' in the other two."""
+    hashes = (served_content_sha256(a), served_content_sha256(b))
+    content, confirmed = (hashes, ("", "")) if decision == "allow" else (("", ""), hashes)
     namespace["allowlist"].append(
         {
             "memory_key_a": A,
             "memory_key_b": B,
-            "content_sha256_a": served_content_sha256(a),
-            "content_sha256_b": served_content_sha256(b),
+            "content_sha256_a": content[0],
+            "content_sha256_b": content[1],
+            "confirmed_sha256_a": confirmed[0],
+            "confirmed_sha256_b": confirmed[1],
             "allowed_at": NOW,
             "allowed_by": "human:admin",
             "reason": "both apply",
@@ -257,6 +263,22 @@ async def test_an_allowed_pair_reads_none_until_either_text_changes(
         "unresolved",
         "suspected",
     )
+
+
+async def test_a_confirmed_pair_reads_unresolved_and_carries_its_state(
+    namespace: dict[str, Any],
+) -> None:
+    """Fails when a confirmed disagreement, which lets neither definition stand, marks a
+    hit as it marks an allowed pair, or when the hit does not carry the state."""
+    _put(namespace, (A, THIRTY), (B, NINETY))
+    _allow(namespace, THIRTY, NINETY, decision="confirm")
+    [hit] = await _attach(_hit(A))
+    assert hit.use_guidance is not None and hit.use_guidance.definition_dispute is not None
+    assert (hit.use_guidance.dispute, hit.use_guidance.definition_dispute.state) == (
+        "unresolved",
+        "confirmed",
+    )
+    assert hit.use_guidance.next_step == "clarify_dispute"
 
 
 async def test_a_definition_no_other_claim_shares_reads_none_and_has_no_object(
@@ -374,15 +396,6 @@ async def test_a_twenty_first_body_in_one_response_is_left_out(namespace: dict[s
     ]
     assert bodies[20] is None
     assert [d.incomplete for d in details if d is not None] == [False] * 6 + [True]
-
-
-async def test_a_replay_or_as_of_search_reads_unknown(namespace: dict[str, Any]) -> None:
-    _put(namespace, (A, THIRTY), (B, NINETY))
-    [hit] = await _attach(_governed(A, THIRTY), replay=True)
-    assert hit.use_guidance is not None and hit.use_guidance.dispute == "unknown"
-    as_of = MemorySearchInput(org="o", namespace="n", query="q", as_of="2026-01-01T00:00:00Z")
-    marks = await dispute_mark.read_marks(as_of, [_governed(A, THIRTY)], {}, timeout_s=0.2)
-    assert marks == {} and namespace["order"] == []
 
 
 # ---- the revision served
@@ -1045,3 +1058,85 @@ def test_with_dispute_keeps_a_conflicted_row_unresolved() -> None:
     assert settled.dispute == "none" and "dispute_unknown" not in settled.reasons
     assert with_dispute(active, "unresolved", None).next_step == "clarify_dispute"
     assert "definition_dispute" not in settled.model_dump()
+
+
+# ---- the review rule on other claims
+
+
+def _reviewed_input() -> MemorySearchInput:
+    return MemorySearchInput(org="o", namespace="n", query="active user", reviewed_only=True)
+
+
+def _claim_value(days: int) -> dict[str, str]:
+    return {"term": "Active user", "body": f"Signed in during the last {days} days."}
+
+
+def _attested(namespace: dict[str, Any], key: str, days: int, writer: str, by: str) -> None:
+    """A claim written by `writer` whose current content `by` attested ('' for none)."""
+    digest = served_content_sha256(_claim_value(days))
+    _put(
+        namespace,
+        (key, _claim_value(days)),
+        actor=writer,
+        content_sha256=digest,
+        verified_by=by,
+        verified_sha256=digest if by else "",
+    )
+
+
+async def test_a_reviewed_only_read_serves_no_unreviewed_claim_body(
+    namespace: dict[str, Any],
+) -> None:
+    """Fails when a search that keeps reviewed rows only serves the text of a claim its
+    writer attested, a process attested or nobody attested, when such a claim is not
+    listed, when the object does not read `incomplete`, or when a claim another person
+    attested loses its body. Fails too when a later page of such a search, whose own
+    call need not repeat the field, serves an unreviewed body."""
+    _put(namespace, (A, THIRTY))
+    _attested(namespace, B, 60, "human:b", "human:b")
+    _attested(namespace, "definition/c", 90, "agent:c", "process:nightly")
+    _attested(namespace, "definition/d", 120, "agent:d", "")
+    [hit] = await _attach(_hit(A), input=_reviewed_input())
+    assert hit.use_guidance is not None
+    detail = hit.use_guidance.definition_dispute
+    assert detail is not None and detail.incomplete
+    assert [(o.memory_key, o.body) for o in detail.others] == [
+        (B, None),
+        ("definition/c", None),
+        ("definition/d", None),
+    ]
+    assert hit.use_guidance.dispute == "unresolved"
+    # The same read without the field carries each text.
+    [hit] = await _attach(_hit(A))
+    assert hit.use_guidance is not None and hit.use_guidance.definition_dispute is not None
+    assert [o.body for o in hit.use_guidance.definition_dispute.others] == [
+        _claim_value(60)["body"],
+        _claim_value(90)["body"],
+        _claim_value(120)["body"],
+    ]
+
+    for key in (B, "definition/c", "definition/d"):
+        del namespace["heads"][key]
+    _attested(namespace, B, 60, "agent:b", "human:reviewer")
+    [hit] = await _attach(_hit(A), input=_reviewed_input())
+    assert hit.use_guidance is not None
+    detail = hit.use_guidance.definition_dispute
+    assert detail is not None and not detail.incomplete
+    assert [(o.memory_key, o.body) for o in detail.others] == [(B, _claim_value(60)["body"])]
+    # An attestation bound to an earlier text is no review of this one.
+    _put(
+        namespace,
+        (B, _claim_value(45)),
+        version=2,
+        content_sha256=served_content_sha256(_claim_value(45)),
+        verified_by="human:reviewer",
+        verified_sha256=served_content_sha256(_claim_value(60)),
+    )
+    [hit] = await _attach(_hit(A), input=_reviewed_input())
+    assert hit.use_guidance is not None and hit.use_guidance.definition_dispute is not None
+    assert [o.body for o in hit.use_guidance.definition_dispute.others] == [None]
+    # A later page of a filtered search: the page decides, whatever its call sends.
+    [hit] = await _attach(_hit(A), reviewed_only=True)
+    assert hit.use_guidance is not None and hit.use_guidance.definition_dispute is not None
+    assert [o.body for o in hit.use_guidance.definition_dispute.others] == [None]
+    assert hit.use_guidance.definition_dispute.incomplete

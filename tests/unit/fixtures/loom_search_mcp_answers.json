@@ -23,7 +23,7 @@
        {
         "memory_key": "chunk:c955:0",
         "memory_type": "episodic",
-        "content_excerpt": "[user @ 2026-09-18 18:42] [tool_use] tool=mcp__plugin_loom_loom__loom_search ...",
+        "content_excerpt": "[user @ 2026-09-18 18:42] [tool_use] tool=mcp__plugin_clickhouse-loom_loom__loom_search ...",
         "rank_score": 0.446,
         "source": "chunk"
        }
@@ -89,7 +89,8 @@
     "bodies": "excerpt",
     "page": "",
     "explain": false,
-    "repo_namespace": ""
+    "repo_namespace": "",
+    "reviewed_only": false
    }
   },
   {
@@ -115,7 +116,7 @@
        {
         "memory_key": "chunk:c955:0",
         "memory_type": "episodic",
-        "content_excerpt": "[user @ 2026-09-18 18:42] [tool_use] tool=mcp__plugin_loom_loom__loom_search ...",
+        "content_excerpt": "[user @ 2026-09-18 18:42] [tool_use] tool=mcp__plugin_clickhouse-loom_loom__loom_search ...",
         "rank_score": 0.446,
         "source": "chunk"
        }
@@ -181,7 +182,8 @@
     "bodies": "excerpt",
     "page": "",
     "explain": false,
-    "repo_namespace": ""
+    "repo_namespace": "",
+    "reviewed_only": false
    }
   }
  ],
@@ -209,7 +211,7 @@
        {
         "memory_key": "chunk:c955:0",
         "memory_type": "episodic",
-        "content_excerpt": "[user @ 2026-09-18 18:42] [tool_use] tool=mcp__plugin_loom_loom__loom_search ...",
+        "content_excerpt": "[user @ 2026-09-18 18:42] [tool_use] tool=mcp__plugin_clickhouse-loom_loom__loom_search ...",
         "rank_score": 0.446,
         "source": "chunk"
        }
@@ -275,7 +277,8 @@
     "bodies": "excerpt",
     "page": "",
     "explain": false,
-    "repo_namespace": ""
+    "repo_namespace": "",
+    "reviewed_only": false
    }
   }
  ],
@@ -304,7 +307,7 @@
        {
         "memory_key": "chunk:c955:0",
         "memory_type": "episodic",
-        "content_excerpt": "[user @ 2026-09-18 18:42] [tool_use] tool=mcp__plugin_loom_loom__loom_search ...",
+        "content_excerpt": "[user @ 2026-09-18 18:42] [tool_use] tool=mcp__plugin_clickhouse-loom_loom__loom_search ...",
         "rank_score": 0.446,
         "source": "chunk",
         "why": "chunk hit, semantic+0.41, token_density+0.04"
@@ -371,7 +374,8 @@
     "bodies": "excerpt",
     "page": "",
     "explain": true,
-    "repo_namespace": ""
+    "repo_namespace": "",
+    "reviewed_only": false
    }
   }
  ],
@@ -400,7 +404,7 @@
        {
         "memory_key": "chunk:c955:0",
         "memory_type": "episodic",
-        "content_excerpt": "[user @ 2026-09-18 18:42] [tool_use] tool=mcp__plugin_loom_loom__loom_search ...",
+        "content_excerpt": "[user @ 2026-09-18 18:42] [tool_use] tool=mcp__plugin_clickhouse-loom_loom__loom_search ...",
         "rank_score": 0.446,
         "source": "chunk",
         "namespace": "alice"
@@ -465,7 +469,8 @@
     "bodies": "none",
     "page": "",
     "explain": false,
-    "repo_namespace": ""
+    "repo_namespace": "",
+    "reviewed_only": false
    }
   }
  ],
@@ -493,7 +498,7 @@
        {
         "memory_key": "chunk:c955:0",
         "memory_type": "episodic",
-        "content_excerpt": "[user @ 2026-09-18 18:42] [tool_use] tool=mcp__plugin_loom_loom__loom_search ...",
+        "content_excerpt": "[user @ 2026-09-18 18:42] [tool_use] tool=mcp__plugin_clickhouse-loom_loom__loom_search ...",
         "rank_score": 0.446,
         "source": "chunk"
        }
@@ -559,7 +564,8 @@
     "bodies": "excerpt",
     "page": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",
     "explain": false,
-    "repo_namespace": ""
+    "repo_namespace": "",
+    "reviewed_only": false
    }
   }
  ],
@@ -587,7 +593,7 @@
        {
         "memory_key": "chunk:c955:0",
         "memory_type": "episodic",
-        "content_excerpt": "[user @ 2026-09-18 18:42] [tool_use] tool=mcp__plugin_loom_loom__loom_search ...",
+        "content_excerpt": "[user @ 2026-09-18 18:42] [tool_use] tool=mcp__plugin_clickhouse-loom_loom__loom_search ...",
         "rank_score": 0.446,
         "source": "chunk"
        }
@@ -655,7 +661,8 @@
     "bodies": "excerpt",
     "page": "h",
     "explain": false,
-    "repo_namespace": ""
+    "repo_namespace": "",
+    "reviewed_only": false
    }
   }
  ],
@@ -697,7 +704,7 @@
        {
         "memory_key": "chunk:c955:0",
         "memory_type": "episodic",
-        "content_excerpt": "[user @ 2026-09-18 18:42] [tool_use] tool=mcp__plugin_loom_loom__loom_search ...",
+        "content_excerpt": "[user @ 2026-09-18 18:42] [tool_use] tool=mcp__plugin_clickhouse-loom_loom__loom_search ...",
         "rank_score": 0.446,
         "source": "chunk"
        }
@@ -768,7 +775,8 @@
     "bodies": "excerpt",
     "page": "",
     "explain": false,
-    "repo_namespace": ""
+    "repo_namespace": "",
+    "reviewed_only": false
    }
   }
  ],
@@ -811,7 +819,8 @@
     "bodies": "excerpt",
     "page": "",
     "explain": false,
-    "repo_namespace": ""
+    "repo_namespace": "",
+    "reviewed_only": false
    }
   }
  ],
@@ -839,7 +848,7 @@
        {
         "memory_key": "chunk:c955:0",
         "memory_type": "episodic",
-        "content_excerpt": "[user @ 2026-09-18 18:42] [tool_use] tool=mcp__plugin_loom_loom__loom_search ...",
+        "content_excerpt": "[user @ 2026-09-18 18:42] [tool_use] tool=mcp__plugin_clickhouse-loom_loom__loom_search ...",
         "rank_score": 0.446,
         "source": "chunk"
        }
@@ -886,7 +895,8 @@
     "bodies": "excerpt",
     "page": "",
     "explain": false,
-    "repo_namespace": ""
+    "repo_namespace": "",
+    "reviewed_only": false
    }
   }
  ],
@@ -896,7 +906,7 @@
     "content": [
      {
       "type": "text",
-      "text": "loom_search 'q': 2 memory, 1 profile, 1 knowledge, 2 conversation hits.\n\nProfile hits:\n  - [home_city] (ns=alice) Lives in Berlin\n\nMemory hits:\n  - [fav_place] (ns=alice) \"mountain\" (#fav_place) (fact hit from namespace alice; similarity=0.58; rank_score=0.55; mode=semantic)\n  - [chunk:c955:0] (ns=alice) [user @ 2026-09-18 18:42] [tool_use] tool=mcp__plugin_loom_loom__loom_search ... (chunk hit)\n\nKnowledge hits:\n  - [loom://runbooks/freeze] The freeze starts two days before the cut.\n\nConversation hits:\n  - [thread=4ab6 2026-07-14 11:07:12] which location are you on?\n  - [thread=9c01 2026-07-15 08:00:00] the other thread"
+      "text": "loom_search 'q': 2 memory, 1 profile, 1 knowledge, 2 conversation hits.\n\nProfile hits:\n  - [home_city] (ns=alice) Lives in Berlin\n\nMemory hits:\n  - [fav_place] (ns=alice) \"mountain\" (#fav_place) (fact hit from namespace alice; similarity=0.58; rank_score=0.55; mode=semantic)\n  - [chunk:c955:0] (ns=alice) [user @ 2026-09-18 18:42] [tool_use] tool=mcp__plugin_clickhouse-loom_loom__loom_search ... (chunk hit)\n\nKnowledge hits:\n  - [loom://runbooks/freeze] The freeze starts two days before the cut.\n\nConversation hits:\n  - [thread=4ab6 2026-07-14 11:07:12] which location are you on?\n  - [thread=9c01 2026-07-15 08:00:00] the other thread"
      }
     ],
     "isError": false,
@@ -914,7 +924,7 @@
        {
         "memory_key": "chunk:c955:0",
         "memory_type": "episodic",
-        "content_excerpt": "[user @ 2026-09-18 18:42] [tool_use] tool=mcp__plugin_loom_loom__loom_search ...",
+        "content_excerpt": "[user @ 2026-09-18 18:42] [tool_use] tool=mcp__plugin_clickhouse-loom_loom__loom_search ...",
         "rank_score": 0.446,
         "source": "chunk"
        }
@@ -980,7 +990,8 @@
     "bodies": "excerpt",
     "page": "",
     "explain": false,
-    "repo_namespace": ""
+    "repo_namespace": "",
+    "reviewed_only": false
    }
   }
  ],
@@ -1087,7 +1098,8 @@
     "bodies": "full",
     "page": "",
     "explain": false,
-    "repo_namespace": ""
+    "repo_namespace": "",
+    "reviewed_only": false
    }
   }
  ],
@@ -1194,7 +1206,8 @@
     "bodies": "full",
     "page": "",
     "explain": false,
-    "repo_namespace": ""
+    "repo_namespace": "",
+    "reviewed_only": false
    }
   }
  ]

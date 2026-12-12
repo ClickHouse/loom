@@ -1060,6 +1060,7 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
             member_count: 1,
             writes_7d: 0,
             recalls_7d: 0,
+            served_7d: 0,
           })),
           agents: [],
           agent_namespaces: [],
@@ -1239,6 +1240,12 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
         return json(runGetFixture(runRowsFixture(options.runRows ?? 0, ns), String(body.run_id ?? "")));
       case "/v1/run.reliance":
         return json(runRelianceFixture(String(body.namespace ?? ns)));
+      case "/v1/run.revision_runs":
+        return json(
+          revisionRunsFixture(String(body.namespace ?? ns), String(body.kind ?? "memory"), String(body.key ?? "")),
+        );
+      case "/v1/run.compare_revisions":
+        return json(compareRevisionsFixture(body));
       case "/v1/tracker.source.list":
         calls.trackerSources++;
         if (trackerSources === null) {
@@ -1259,6 +1266,9 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
           });
         }
         return json({ sources: options.knowledgeSources ?? [], enabled: options.knowledgeSources !== undefined });
+      case "/v1/knowledge.source.worker_accounts":
+        // No worker is set up here, so the Sources list shows no "Worker accounts" entry.
+        return json({ status: "unavailable", profiles: [] });
       case "/v1/namespace.join": {
         calls.join.push({ op: "join", ...body });
         const code = codeRow(ns);
@@ -1395,6 +1405,36 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
           warnings: 0,
           infos: 0,
         });
+      // The audit card's stored counts: none stored, and none being stored.
+      case "/v1/namespace.findings_history":
+        return json({
+          org: "dev",
+          namespace: String(body.namespace ?? ""),
+          window_days: 30,
+          scheduled: false,
+          cadence_seconds: 86_400,
+          codes: [],
+          days: [],
+          not_shown: [],
+        });
+      // A namespace that holds no documents: the settings dialog reads the estimate of
+      // this answer, which the default answer does not carry.
+      case "/v1/knowledge.vector_search_status":
+        return json({
+          method: "brute_force",
+          state: "off",
+          serving: false,
+          detail: "",
+          chunks_live: 0,
+          chunks_indexed: 0,
+          checked_recall: null,
+          index_bytes: 0,
+          memory_bytes: 0,
+          estimate: { storage_bytes: 0, memory_bytes: 0, build_seconds: 0 },
+          reference: null,
+          eligible: false,
+          refusal: "This namespace has 0 chunks. The index is offered from 200,000.",
+        });
       default:
         break;
     }
@@ -1501,6 +1541,147 @@ function runRelianceFixture(namespace: string): Record<string, unknown> {
   return {
     ...RUN_RELIANCE_FIXTURE,
     items: RUN_RELIANCE_FIXTURE.items.map((item) => ({ namespace, ...item })),
+  };
+}
+
+/** `run.revision_runs` for one item (RunRevisionRunsOutput in
+ *  server/tasks/api/models_revision.py): two revisions of it, the newer with a readable
+ *  run, the older with runs stored where the call did not read. */
+function revisionRunsFixture(namespace: string, kind: string, key: string): Record<string, unknown> {
+  const memory = kind === "memory";
+  const revision = (version: string, over: Record<string, unknown>) => ({
+    versions: [version],
+    written_at: memory ? "2026-09-19T08:00:00.000Z" : null,
+    comparable: true,
+    revision_recorded: true,
+    first_served_at: "2026-09-19T09:00:00.000Z",
+    last_served_at: "2026-09-20T08:00:00.000Z",
+    receipts: 3,
+    unlabelled_receipts: 0,
+    runs: 1,
+    runs_readable: 1,
+    grades: { pass: 1, fail: 0, ungraded: 0 },
+    reported: memory ? 1 : null,
+    retrieved_only: memory ? 0 : null,
+    reliance_unknown: memory ? 0 : null,
+    runs_elsewhere: 0,
+    runs_ambiguous: 0,
+    reports: null,
+    resolved_reports: null,
+    flags: [],
+    runs_listed: [
+      {
+        namespace,
+        run_id: "run-0001",
+        status: "completed",
+        grade: "pass",
+        grade_source: "ci",
+        graded_at: "2026-09-20T08:05:00.000Z",
+        duration_ms: 42000,
+        reported: memory ? true : null,
+      },
+    ],
+    session_runs: 0,
+    readers: 2,
+    statement: "The record holds 3 reads of it by 2 readers. 1 run read it.",
+    ...over,
+  });
+  return {
+    found: true,
+    kind,
+    key,
+    since: "2026-08-21T00:00:00Z",
+    until: "2026-09-20T09:00:00Z",
+    revisions: [
+      revision(memory ? "1789891260000000000" : "2", {}),
+      revision(memory ? "1789804800000000000" : "1", {
+        runs: 2,
+        runs_readable: 0,
+        runs_elsewhere: 2,
+        grades: { pass: 0, fail: 0, ungraded: 0 },
+        reported: memory ? 0 : null,
+        runs_listed: [],
+        statement: "2 runs are not shown: their rows are in a namespace this call did not read.",
+      }),
+    ],
+    revisions_total: 2,
+    truncated: false,
+    statement: `The record holds reads of 2 revisions of this ${kind}.`,
+  };
+}
+
+/** `run.compare_revisions` for the two revisions of that listing (RunCompareRevisionsOutput
+ *  in server/tasks/api/models_revision.py): the baseline's runs are stored where the call
+ *  did not read, so it has no graded run and no known cost; the compared side has one run.
+ *  A memory's answer lists one suite, which holds no result set for the baseline. */
+function compareRevisionsFixture(body: Record<string, unknown>): Record<string, unknown> {
+  const kind = String(body.kind ?? "memory");
+  const memory = kind === "memory";
+  const none = { top: [], other: 0 };
+  const side = (version: unknown, over: Record<string, unknown>) => ({
+    versions: [String(version ?? "")],
+    runs: 0,
+    grades: { pass: 0, fail: 0, ungraded: 0 },
+    pass_share: null,
+    pass_share_interval: null,
+    reported: memory ? 0 : null,
+    retrieved_only: memory ? 0 : null,
+    reliance_unknown: memory ? 0 : null,
+    duration_ms_p50: null,
+    duration_ms_p90: null,
+    runs_without_duration: 0,
+    values: { agent: none, environment: none, model: none, consumer: none },
+    runs_examined: 0,
+    runs_elsewhere: 0,
+    runs_ambiguous: 0,
+    session_runs: 0,
+    cost: { agent_execution_usd: null, turns: 0, runs_with_cost: 0, runs_cost_unknown: 0 },
+    ...over,
+  });
+  const one = (value: string) => ({ top: [{ value, runs: 1 }], other: 0 });
+  return {
+    found: true,
+    kind,
+    key: String(body.key ?? ""),
+    since: "2026-08-21T00:00:00Z",
+    until: "2026-09-20T09:00:00Z",
+    baseline: side(body.baseline, { runs_examined: 2, runs_elsewhere: 2 }),
+    compared: side(body.compared, {
+      runs: 1,
+      grades: { pass: 1, fail: 0, ungraded: 0 },
+      pass_share: 1,
+      pass_share_interval: { low: 0.2065, high: 1 },
+      reported: memory ? 1 : null,
+      duration_ms_p50: 42000,
+      duration_ms_p90: 42000,
+      values: { agent: one("loom-ui"), environment: none, model: one("m-large"), consumer: none },
+      runs_examined: 1,
+      cost: { agent_execution_usd: 0.42, turns: 6, runs_with_cost: 1, runs_cost_unknown: 0 },
+    }),
+    missing: [],
+    truncated: false,
+    served_both: 0,
+    outside_task_set: 0,
+    differs: [],
+    cost_not_included: ["capture", "extraction", "curation", "embedding", "indexing", "serving"],
+    shared_preparation: "not attributed",
+    suites: memory
+      ? [
+          {
+            suite: "release-checks",
+            revision: 1,
+            baseline: null,
+            compared: { sets: 1, passed: 4, failed: 0, unavailable: 0 },
+          },
+        ]
+      : null,
+    suites_note: memory
+      ? "Result sets are matched by the content hash the read record stored, so a set recorded under another hash of the same value is not shown."
+      : "",
+    suites_truncated: false,
+    statement:
+      "Baseline: no run with a readable row. Compared: 1 run, 1 passed. 2 runs of the baseline are not shown: their rows are in a namespace this call did not read.",
+    note: "The counts describe the runs listed. A difference between the two sides is an association, not a cause: the runs differ in more than the revision they were served.",
   };
 }
 

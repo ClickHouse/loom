@@ -7,18 +7,20 @@ rows of 8,000 bytes). The listing locates the rows under FINAL with no value, th
 a preview by (memory_id, version) without FINAL for the rows it returns (13.4 MB for
 the same page).
 
-The locate statement does read the two columns of a proposal's origin,
-`cross_promoted_from_namespace` and `source_trace`: a `high` row has an origin too, and
-the preview read names no `high` row. With a 49-byte trace on every row of such a
-namespace they add at most 0.7 MB to the 2.3 MB the statement reads, and a 1,023-byte
-trace on every row adds up to 12.4 MB.
+The locate statement does read the columns of a proposal's origin,
+`cross_promoted_from_namespace`, `source_trace` and `source_class`: a `high` row has an
+origin too, and the preview read names no `high` row. With a 49-byte trace on every row
+of such a namespace the lineage and the trace add at most 0.7 MB to the 2.3 MB the
+statement reads, and a 1,023-byte trace on every row adds up to 12.4 MB.
 """
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, NamedTuple
 
-from server.core.repo_base import _CHClient
+from server.core.hashing import hash_text
+from server.core.repo_base import _CHClient, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and, scope_where
 
 
@@ -88,29 +90,86 @@ async def locate_pending(
     scope: ReadFilters,
     cap: int,
     oldest_first: bool = False,
+    after: tuple[datetime, str] | None = None,
 ) -> list[dict[str, Any]]:
     """The newest `cap` pending proposals that match, newest first, or with `oldest_first`
-    the oldest `cap`, oldest first. `created_at` holds whole seconds, so the version, the
-    nanosecond of a row's last write (entity extraction rewrites a batch at one version), orders
-    those of one second in the same direction, and the id, in one order for both, those
-    of one version. Each comes without its text: the key, the id (`mid`), the version, the
-    stored hash, agent, actor, type, sensitivity, tags, `created`, `conflict_with`, the
-    namespace in its lineage (`copied_from`) and `source_trace`."""
+    the oldest `cap`, oldest first; with `after`, the `created_at` and the id of a located
+    row, the `cap` that follow that row in the same order. `created_at` holds whole
+    seconds, so the id orders those of one second, in the same direction: neither changes
+    when a row is written again, so a row keeps its place between two reads. Each comes
+    without its text: the key, the id (`mid`), the version, the stored hash, agent,
+    `user_id`, `session_id`, actor, type, sensitivity, tags, `created`, `conflict_with`,
+    the namespace in its lineage (`copied_from`), `source_trace` and `source_class`."""
     where, params = _pending(org, namespace, prefix=prefix, tags=tags, keys=keys, scope=scope)
     params["cap"] = int(cap)
-    direction = "ASC" if oldest_first else "DESC"
+    direction, past = ("ASC", ">") if oldest_first else ("DESC", "<")
+    if after is not None:
+        where += f" AND (created_at, memory_id) {past} ({{at:DateTime}}, {{mid:UUID}})"
+        params["at"], params["mid"] = after
     return await ch.query_all(
         f"""
-        SELECT memory_key, toString(memory_id) AS mid, version, content_sha256, agent, actor,
-               memory_type, sensitivity, tags, toString(created_at) AS created, conflict_with,
-               cross_promoted_from_namespace AS copied_from, source_trace
+        SELECT memory_key, toString(memory_id) AS mid, version, content_sha256, agent,
+               user_id, session_id, actor, memory_type, sensitivity, tags,
+               toString(created_at) AS created, conflict_with,
+               cross_promoted_from_namespace AS copied_from, source_trace, source_class
         FROM loom.memory FINAL
         WHERE {where}
-        ORDER BY created_at {direction}, version {direction}, memory_id
+        ORDER BY created_at {direction}, memory_id {direction}
         LIMIT {{cap:UInt32}}
         """,
         params=params,
     )
+
+
+# One row an identity whose key held other text than its current hash: the oldest
+# write of the versions above the newest version of other text. An identity whose
+# every version holds the current hash answers no row. One whose newest version holds
+# other text (the row's version is not in the history yet, or the row was written again
+# after it was located) answers the present time, so every run so far is set aside: a
+# run that started after that version's write may have relied on its text. No value
+# column and no FINAL: a version an unmerged part repeats moves no minimum and no maximum.
+_TEXT_FLOORS_SQL = """
+    WITH {idents:Array(Tuple(String, String, String, String, String))} AS idents
+    SELECT memory_key,
+           toUnixTimestamp(if(max(version) > any(last_other),
+                              minIf(updated_at, version > last_other),
+                              now())) AS floor
+    FROM (
+        SELECT agent, user_id, session_id, memory_key, version, updated_at,
+               maxIf(version, NOT current) OVER (
+                   PARTITION BY agent, user_id, session_id, memory_key
+               ) AS last_other
+        FROM (
+            SELECT agent, user_id, session_id, memory_key, version, updated_at,
+                   (agent, user_id, session_id, memory_key,
+                    toStringCutToZero(content_sha256)) IN idents AS current
+            FROM loom.memory_versions
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND (agent, user_id, session_id, memory_key)
+                  IN arrayMap(i -> (i.1, i.2, i.3, i.4), idents)
+        )
+    )
+    GROUP BY agent, user_id, session_id, memory_key
+    HAVING any(last_other) > 0
+"""
+
+
+async def text_floors(
+    ch: _CHClient, org: str, namespace: str, identities: list[tuple[str, str, str, str, str]]
+) -> list[tuple[str, int]]:
+    """For each `(agent, user_id, session_id, memory_key, content_sha256)` of
+    `identities` whose key held other text before: the key and its floor, the second, in
+    epoch seconds, its current text was first written in its present unbroken run of
+    versions. Text that went A, B, A answers the second A; a version that keeps the hash
+    (a pin, a tag) moves nothing. An identity whose key never held other text answers no
+    pair. One whose history does not hold its hash above its newest other text answers
+    the present time: no run so far is known to have relied on its text. The identities
+    are bound a slice at a time, each in one slice, which answers its whole history;
+    none, no statement."""
+    rows = await query_all_sliced(
+        ch, _TEXT_FLOORS_SQL, {"org": org, "ns": namespace, "idents": identities}, "idents"
+    )
+    return [(str(r["memory_key"]), int(r["floor"])) for r in rows]
 
 
 class Preview(NamedTuple):
@@ -131,7 +190,9 @@ async def fetch_previews(
 ) -> dict[tuple[str, int], Preview]:
     """The `Preview` of each located (memory_id, version) in `pairs`, read without
     FINAL. No pair, no statement. A `high` row answers nothing even when it is named:
-    its value is readable by key only, so the caller leaves it out."""
+    its value is readable by key only, so the caller leaves it out. Neither does a pair
+    whose row was written again and merged since the locate, which keeps the newer
+    version alone: the caller serves that row as not read."""
     if not pairs:
         return {}
     params: dict[str, Any] = {"org": org, "ns": namespace, "pairs": pairs}
@@ -153,4 +214,38 @@ async def fetch_previews(
             str(r.get("preview") or ""), str(r.get("grounding") or ""), str(r.get("evidence") or "")
         )
         for r in rows
+    }
+
+
+async def same_text(
+    ch: _CHClient, org: str, namespace: str, hashes: list[str], scope: ReadFilters
+) -> dict[str, tuple[int, list[str]]]:
+    """For each content hash of `hashes` that more than one key holds among the pending
+    proposals inside `scope`: how many keys hold it, and the first six of them in key
+    order. Equal text is an equal stored hash: no value is read. The prefix, tags and
+    keys a listing was narrowed by do not narrow it. A `high` row is neither counted
+    nor named, and two pending rows of one key are one key. The hashes are bound a slice
+    at a time, each hash in one slice, which answers its whole group; none, no statement."""
+    where, params = _pending(org, namespace, prefix="", tags=[], keys=[], scope=scope)
+    params["hashes"] = list(hashes)
+    rows = await query_all_sliced(
+        ch,
+        f"""
+        SELECT hash, count() AS n, groupArraySorted(6)(memory_key) AS first_keys
+        FROM (
+            SELECT content_sha256 AS hash, memory_key
+            FROM loom.memory FINAL
+            WHERE {where}
+              AND sensitivity != 'high'
+              AND content_sha256 IN {{hashes:Array(String)}}
+            GROUP BY hash, memory_key
+        )
+        GROUP BY hash
+        HAVING n > 1
+        """,
+        params,
+        "hashes",
+    )
+    return {
+        hash_text(r["hash"]): (int(r["n"]), [str(key) for key in r["first_keys"]]) for r in rows
     }

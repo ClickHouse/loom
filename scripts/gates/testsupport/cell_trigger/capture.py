@@ -135,8 +135,8 @@ class Codec:
     def __init__(self, specification):
         self.p = specification
         need(
-            len(self.p["memory_fields"]) == 62
-            and len(set(self.p["memory_fields"])) == 62
+            len(self.p["memory_fields"]) == 64
+            and len(set(self.p["memory_fields"])) == 64
             and set(self.p["memory_types"]) == set(self.p["memory_fields"])
             and len(self.p["sparse_defaults"]) == 44
             and len(self.p["audit_fields"]) == 13,
@@ -941,22 +941,13 @@ class Workload:
                 for index in range(5):
                     value = take(
                         "worker",
-                        (
-                            "kind arm index claimed published failed expired_keys "
-                            "expired_evidence swept_settled published_audits"
-                        ),
+                        "kind arm index claimed published failed published_audits",
                     )
                     equal(
                         [value[k] for k in ("arm", "index", "claimed", "published", "failed")],
                         [arm, index, 500, 500, 0],
                     )
-                    for key in (
-                        "expired_keys",
-                        "expired_evidence",
-                        "swept_settled",
-                        "published_audits",
-                    ):
-                        integer(value[key])
+                    integer(value["published_audits"])
                 value = take("delivery_block", "kind arm elapsed_seconds rows rps")
                 equal([value["arm"], value["rows"]], [arm, 2500])
                 need(

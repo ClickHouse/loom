@@ -27,6 +27,7 @@ import pytest
 
 from server.settings import settings
 from tests.integration._eventually import acl_change_adopted, wait_until
+from tests.integration._resources import decides_as_single_user
 from tests.integration._skills import Space, folder, manifest_sha
 
 
@@ -62,8 +63,11 @@ def test_publishing_a_skill_requires_an_independent_human_administrator(
     assert space.ok("skill.get", viewer, name=name)["found"] is False
     assert space.ok("skill.list", viewer, kind="team")["total"] == 0
 
-    anonymous = space.publish(None, name, saved)
-    assert anonymous.status_code == (401 if settings.auth_required else 403), anonymous.text
+    # A call with no token is no person, except on a single-user server only this machine
+    # reaches, where it is the one user publishing (tests/unit/test_skill_decide.py).
+    if not decides_as_single_user(space.base):
+        anonymous = space.publish(None, name, saved)
+        assert anonymous.status_code == (401 if settings.auth_required else 403), anonymous.text
     refusals = {
         # The op is an administrator's.
         "a writer": (author, ""),
@@ -99,6 +103,8 @@ def test_publishing_a_skill_requires_an_independent_human_administrator(
         "state": "published",
         "revision_state": "published",
         "published_revision": 1,
+        # The draft's text names no operation.
+        "operations": [],
     }
     # The same decision again writes nothing and answers the same.
     assert space.publish(reviewer, name, saved).json() == published.json()

@@ -387,7 +387,7 @@ sa:fleet:<agent>` ends one agent's, and `loom claim-release` frees its
 
   A burst of new agents is the sign of a leaked issuer key or a runaway control
   plane, and a trust at its cap refuses every new agent: alert on
-  `loom.auth.agents_provisioned` and `loom.auth.trust_agents_used_ratio`
+  `loom.auth.trusts_surging` and `loom.auth.trusts_at_cap`
   ([what to alert on](./monitoring.md#what-to-alert-on)).
 
 - **How long a token lives.** Unasked, a token lives an hour, or the bot's
@@ -416,18 +416,23 @@ sa:fleet:<agent>` ends one agent's, and `loom claim-release` frees its
   A longer token is no harder to end: disabling or replacing the bot,
   `loom revoke-token --subject` without `--expires-at`,
   `/v1/admin/revoke_subject` (with or without `issued_before`) and
-  `loom claim-release` refuse its tokens at once, whatever their expiry, and
-  `/oauth/revoke` keeps one token's revocation until that token expires. An
-  `--expires-at` earlier than a bot token's own expiry lets that token back in
+  `loom claim-release` refuse its tokens whatever their expiry, while
+  `/oauth/revoke` keeps one token's revocation only until that token expires.
+  Each takes effect at once in the process that writes it, and in every other
+  process at its next revocation refresh (`LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`,
+  30 s by default). `loom bot disable`, `loom bot create --replace`,
+  `loom revoke-token` and `loom claim-release` write from their own process, so
+  every server waits for that refresh. An `--expires-at` earlier than a bot token's own expiry lets that token back in
   once the revocation lapses. What a token names is read when it is issued: a
   share or grant made later reaches an agent at its next token, up to a day
   later with day-long tokens, while revoking one does not wait for that.
   Deleting a namespace (`namespace.delete`) does not end the bot tokens that
   name it, as `loom claim-release` does: they keep their access until they
   expire, up to a day for a bot that allows it, so replace or disable the bot,
-  or revoke its subject, to end them at once. Nor does rotating the issuer's
-  signing key end the Loom tokens already exchanged for its old tokens: they
-  live until they expire, so replace or disable the trust to end them at once.
+  or revoke its subject, to end them before they expire. Nor does rotating the
+  issuer's signing key end the Loom tokens already exchanged for its old tokens:
+  they live until they expire, so replace or disable the trust to end them
+  sooner.
 
 - `loom bot list` shows them; `loom bot disable --name …` refuses every later
   proof and revokes the tokens the bot holds, and `loom bot create --replace`
@@ -566,7 +571,7 @@ of the above, so they do not stop with someone's offboarding.
   ended session writes an `auth.*` row to the audit log:
   `auth.sso_signin`, `auth.signin_denied`, `auth.device_approved`,
   `auth.device_denied`, `auth.connect_approved`, `auth.connect_denied`,
-  `auth.jit_provisioned`, `auth.sso_linked`, `auth.sso_unlinked`, `auth.sso_link_declined`, `auth.password_set`, `auth.agent_claimed`, `auth.machine_created`, `auth.machine_moved`, `auth.machine_token`, `auth.machine_disabled`, `auth.agent_provisioned`, `auth.platform_admin_minted`,
+  `auth.jit_provisioned`, `auth.org_owner_claimed`, `auth.org_owner_ungrant_failed`, `auth.sso_linked`, `auth.sso_unlinked`, `auth.sso_link_declined`, `auth.password_set`, `auth.agent_claimed`, `auth.machine_created`, `auth.machine_moved`, `auth.machine_token`, `auth.machine_disabled`, `auth.agent_provisioned`, `auth.platform_admin_minted`,
   `auth.session_revoked`, `auth.scim_deactivated`, `auth.scim_reactivated`,
   `auth.scim_deleted`, `auth.scim_collateral`.
 
@@ -838,7 +843,7 @@ What happens to the old account:
 - A password account: point it at the new address with
   `loom sso link --email <new> --org <org> --namespace <ns> --apply`. The old
   address no longer reaches it, and the next `PUT` or `PATCH` for the new
-  user lets it go (or give it back at once with
+  user lets it go (or give it back sooner with
   `loom revoke-token --subject <it> --issued-before <now> --scim`).
 - An account made at an SSO sign-in has no command to move it: the person's
   first sign-in with the new address makes a new account. Grant it the old
@@ -916,7 +921,8 @@ after the revocations landed (marking the tokens did not finish) is finished by
 the retry.
 
 `GET /v1/admin/revocations?subject=<subject>` lists a subject's revocations:
-its own, an operator cutoff's and SCIM's (`kind`). Without `subject` it lists
+its own, an operator cutoff's, SCIM's and the removals of its org admin role,
+each with the `org` it was removed in (`kind`). Without `subject` it lists
 every unexpired one, as `loom revoke-token --list` does, newest first; `since`
 (RFC 3339) keeps those written since, and `limit` (1 to 10000, default 1000)
 bounds the answer. The Python SDK passes them as
@@ -937,7 +943,12 @@ public name resolves to an address only browsers reach, for example), set
 `LOOM_OIDC_BACKCHANNEL_BASE_URL` to an address it can reach the provider at,
 such as `http://idp.example:8080`: a scheme, a host and an optional port,
 nothing else. Loom's own calls to the issuer's host then go there, with the path
-kept and the issuer's host in the `Host` header: the discovery document
+kept and the issuer's host in the `Host` header and its scheme and host in
+`X-Forwarded-Proto` and `X-Forwarded-Host`, which a provider behind a
+TLS-terminating proxy builds its issuer and endpoint URLs from. A port in the
+issuer URL travels inside `X-Forwarded-Host` (`idp.example:8443`), and Loom sends
+no `X-Forwarded-Port`, so a provider cannot name the port twice. The calls are the
+discovery document
 (`<base>/<issuer path>/.well-known/openid-configuration`), the token, revocation
 and UserInfo endpoints, and the keys ID tokens are checked with. The browser
 still goes to the issuer's `authorization_endpoint`, an endpoint the document
@@ -947,14 +958,69 @@ name `LOOM_OIDC_ISSUER` as their issuer. None of these calls follows a redirect.
 A plain `http` base sends the client secret and every person's codes and tokens
 unencrypted: use one only on a network you trust.
 
-## ClickHouse Keeper
+## Sign-in state in ClickHouse Keeper
 
 Sign-in keeps codes, device grants and each session's current refresh token in
-ClickHouse Keeper and changes them only by compare-and-set, so each is spent
-exactly once; Loom requires a Keeper and refuses to start without one.
-If `/v1/health` reports `oauth_signin_state_full`, the Keeper table hit its key
-limit (a flood of device sign-ins): new sign-ins answer 503 until keys expire,
-so rate-limit the sign-in routes by network at your proxy.
+ClickHouse Keeper, in the KeeperMap table `loom.oauth_signin_state`, and changes them
+only by compare-and-set, so each is spent exactly once. Loom requires a Keeper and
+refuses to start without one; an embedded deployment runs its own.
+
+The table holds at most 2,000,000 keys: about 600 MB of Keeper memory when sessions fill
+it, and about 1.2 GB when a flood of device grants does, since a device grant's key takes
+about twice a session's. An embedded deployment's Keeper runs inside the Loom server
+process, so the server carries that memory: size its host for it. The limit is per
+ClickHouse service, each with its own Keeper: per cell under the Postgres authority with a
+router, and for the whole deployment without one. A session holds one key from its sign-in
+until 30 days after its last refresh or its end, so a sign-out frees no key for 30 days.
+Codes, device grants, identity-provider callback marks, MCP approvals awaiting their click,
+machine client assertions and revoked identity-provider tokens hold short-lived keys on
+top. A ClickHouse service therefore holds about 2,000,000 sessions signed in, refreshed or
+ended in the last 30 days, less its short-lived keys.
+
+Read the count on the service:
+
+```sql
+SELECT count() FROM loom.oauth_signin_state
+```
+
+Past 1,000,000, half the limit:
+
+- **A ClickHouse-only deployment**, on a ClickHouse server or embedded, has no step that
+  spreads its keys: 2,000,000 sessions within 30 days is its bound ([known
+  limits](../architecture/failure-and-recovery.md#known-limits)). A deployment that
+  expects more starts on the Postgres authority.
+- **Under the Postgres authority with a router**, limit the cell's new orgs and attach a
+  cell for them, by the steps for its kind of cell in [when a cell nears its
+  budget](postgres.md#when-a-cell-nears-its-budget).
+- **Under the Postgres authority without a router**, the deployment's one service holds
+  every key. Attach it as the first cell behind a router ([attaching a
+  cell](cell-attach.md)), then attach a later cell for new orgs.
+
+At the limit, a sign-in or a machine token request that needs a new key answers 503 until
+the sweep drops expired keys. A signed-in session keeps refreshing, since a refresh
+changes its session's key in place. The sweep deletes expired keys 500 to a statement, up
+to 500,000 a pass, and a key changed meanwhile delays only its batch, to a later round or
+the next pass. `/v1/admin/workers.status` shows the newest pass's counts for
+`oauth_signin_state_sweep`: `stopped_short` of 1 on pass after pass means the sweep is
+falling behind before the table fills. `oauth_signin_state_full` on `/v1/health` means a
+request the answering process served found the table full in the last 15 minutes, so
+sign-ins have already failed; another process may have found it full while this one shows
+nothing, so watch the count, not the flag. A flood of device sign-ins is one way there:
+the per-address limits on sign-in starts ([behind a proxy](#behind-a-proxy)) are the guard
+against it, so rate-limit the sign-in routes by network at your proxy too.
+
+Attaching a cell spreads new orgs, not keys already held. An org placed on a later cell
+signs in on that cell's host or its [org host](../architecture/cells.md#org-hosts), so
+its sessions hold keys in that cell's Keeper. Every session signed in on the
+deployment's shared host holds its key in the first cell's Keeper. With JIT provisioning
+on, that includes each person who signs in through the first cell's identity provider,
+all in `oidc_jit_org`: closing the first cell does not stop their keys, and no step moves
+an org to another cell. Past the limit the first cell's new sign-ins answer 503, while
+sign-ins on later cells go on.
+
+The [storage layout](../architecture/storage-layout.md#waves) places this table in
+Postgres, which has no key limit, under the Postgres authority from its wave 1. Under the
+ClickHouse authority it stays in Keeper with its limit.
 
 ## Upgrading to this build
 

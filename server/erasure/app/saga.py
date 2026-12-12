@@ -16,12 +16,13 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
 from server.core import pg
-from server.core.background import register_deferred_task
+from server.core.background import create_deferred_task
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError, OverloadedError, caller_text
 from server.core.naming import is_mirror_name
@@ -57,6 +58,7 @@ from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import pg_ledger as erasure_pg_ledger
 from server.erasure.store.provider_copies import fold_census
 from server.erasure.store.rows import CheckpointRow, RequestRow, VerifyColumns, census_kept
+from server.knowledge.app.mcp_worker_credentials import CleanupProgressed
 from server.memory.app import webhooks
 from server.memory.app.provenance import writer_actor
 from server.memory.app.run_feedback import ClaimBusyError
@@ -79,9 +81,45 @@ def _gives_back_attempt(e: BaseException) -> bool:
     erasure's step holds (`ClaimBusyError.by_erasure`). That step keeps it for at most
     one mutation wait, and claims are taken in namespace order, so no two wait on each
     other. A claim a retraction holds counts: steady retraction traffic, which `take`
-    does not queue behind, then still ends the saga abandoned for a person to see."""
+    does not queue behind, then still ends the saga abandoned for a person to see.
+    A step that found this process's Postgres connections or sessions all in use
+    (`pg.PgPoolBusyError`, `pg.PgSessionBusyError`) does not count either: their holders
+    all end, and overload never abandons a deletion. Nor does a worker-credential pass
+    that deleted rows and left more (`CleanupProgressed`): each such pass leaves fewer
+    accounts, so the passes end."""
     cause = getattr(e, "cause", None)
-    return isinstance(cause, ClaimBusyError) and cause.by_erasure
+    if isinstance(cause, ClaimBusyError) and cause.by_erasure:
+        return True
+    if isinstance(cause, CleanupProgressed):
+        return True
+    busy = (pg.PgPoolBusyError, pg.PgSessionBusyError)
+    return isinstance(e, busy) or isinstance(cause, busy)
+
+
+@asynccontextmanager
+async def saga_session() -> AsyncIterator[None]:
+    """The long Postgres session a saga's steps run on (`pg.reserve_long`), for the
+    block: taken before the saga records anything, so a busy process answers 503
+    OVERLOADED and leaves no erasure behind. Nothing under the ClickHouse authority."""
+    if not pg.enabled():
+        yield
+        return
+    async with pg.reserve_long():
+        yield
+
+
+async def run_on_saga_session(run: Callable[[], Awaitable[object]], *, busy_log: str) -> bool:
+    """`run()` on the saga's long session (`saga_session`), True once it ran. With every
+    long session of this process open, logs `busy_log` and returns False without running
+    it. The errors `run()` raises pass through, a busy session among them."""
+    async with AsyncExitStack() as stack:
+        try:
+            await stack.enter_async_context(saga_session())
+        except pg.PgSessionBusyError:
+            log.info(busy_log)
+            return False
+        await run()
+        return True
 
 
 def _left_to_another_run(
@@ -293,20 +331,26 @@ async def run_erasure_detached(input: ErasureRequestInput) -> str:
     that dies mid-saga leaves an `in_progress` row the erasure_recovery worker
     resumes; `erasure.status` follows it. Used by `code.repo.remove`, whose
     caller is a maintainer clicking a button, not an operator waiting on a
-    mutation."""
-    input, row, erasure_id, now = await begin_erasure(input)
-    task = asyncio.create_task(
-        run_saga(
+    mutation. That caller has already retired the repository, so the registration
+    waits for Postgres as background work does, up to the statement timeout, and only
+    then answers 503 OVERLOADED. A saga that finds no long session free within that
+    wait leaves its recorded row to erasure_recovery, which resumes it once the row is
+    stale."""
+    with pg.background_waits():
+        input, row, erasure_id, now = await begin_erasure(input)
+
+    run = run_on_saga_session(
+        lambda: run_saga(
             input=input,
             row=row,
             erasure_id=erasure_id,
             requested_at=now,
             previously_completed=set(),
         ),
-        name=f"erasure-{erasure_id[:8]}",
+        busy_log=f"erasure {erasure_id}: no long Postgres session free; left to recovery",
     )
+    task = create_deferred_task(run, name=f"erasure-{erasure_id[:8]}")
     _DETACHED.add(task)
-    register_deferred_task(task)
     task.add_done_callback(_detached_done)
     return erasure_id
 
@@ -322,7 +366,8 @@ async def _reopen_checkpointed_steps(
     run that stopped between it and the terminal row left no census on the ledger, so a
     resume that skipped it would complete without one. A step that owns a table the last
     census found rows in runs again, and under Postgres its mark in the ledger row is
-    dropped (`pg_ledger.unmark_steps`)."""
+    dropped (`pg_ledger.unmark_steps`); `memory.refusals.delivered` runs again whenever
+    `pg_memory.delete` does."""
     completed = set(previously_completed) - {"verify.residue"}
     reopened = erasure_census.steps_to_reopen(residue, census_scope_type) & completed
     if reopened:
@@ -335,6 +380,10 @@ async def _reopen_checkpointed_steps(
         completed -= reopened
         if pg.enabled() and reopened & PG_ONLY_STEPS:
             await erasure_pg_ledger.unmark_steps(org, erasure_id, sorted(reopened & PG_ONLY_STEPS))
+    if "pg_memory.delete" not in completed:
+        # Its rerun waits out the deliveries it removes again, and only the capture after it
+        # finds what lands during that wait.
+        completed.discard("memory.refusals.delivered")
     return completed
 
 
@@ -481,7 +530,8 @@ async def run_saga(
                 )
             census = _census(verify)
             completed_at = datetime.now(UTC).replace(tzinfo=None)
-            if _gives_back_attempt(e):  # another erasure's work, not this one's failure
+            # a wait on another's work or a pass that progressed, not a failure to count
+            if _gives_back_attempt(e):
                 row["attempts"] = max(0, int(row["attempts"]) - 1)
             await checkpoint(
                 row=row,

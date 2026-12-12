@@ -27,7 +27,7 @@ from server.core.cursors import (
     sent_instant,
 )
 from server.core.datetimes import as_aware_utc, naive_utc_now
-from server.core.errors import ChecksRequiredError
+from server.core.errors import ChecksRequiredError, QuotaExceededError, caller_text
 from server.core.hashing import sha256_value_json as _content_sha256_of_stored
 from server.core.naming import named
 from server.core.past_time import bound_time, record_bound_ns
@@ -73,9 +73,10 @@ from server.memory.app.provenance import writer_actor
 from server.memory.domain.decision_schema import is_decision
 from server.memory.domain.past_time import is_correction, retirement_time, world_start
 from server.memory.domain.promotion_source import promotion_source
+from server.memory.domain.provenance import CURATED_DOC_UNNAMED
 from server.memory.domain.redaction_lineage import REDACTED_VALUE, records_of_versions
 from server.memory.domain.sensitivity import listed_text, value_reads_high
-from server.memory.domain.temporal_sql import status_predicate
+from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store.history import HistoryTarget, HistoryVersion
 from server.memory.store.rows import MemoryRow
@@ -435,6 +436,9 @@ def _history_row(r: HistoryVersion, guard: HistoryGuard) -> _MemoryHistoryRow:
     withheld = guard.withholds(r)
     valid_from, valid_basis = world_start(r)
     written_at = _version_time(r.version)
+    # The reason is a reviewer's own text and can quote the value: it is served only with
+    # the text. A redaction clears it; a build one release behind redacts and leaves it.
+    text_served = not withheld and r.redacted_at is None
     return _MemoryHistoryRow(
         memory_id=r.memory_id,
         version=r.version,
@@ -454,6 +458,9 @@ def _history_row(r: HistoryVersion, guard: HistoryGuard) -> _MemoryHistoryRow:
         agent=r.agent,
         written_at=written_at,
         status=r.status,
+        rejection_reason=(r.rejection_reason or None)
+        if r.status == "rejected" and text_served
+        else None,
         conflict_with=list(r.conflict_with),
         tags=list(r.tags),
         verified_at=r.verified_at,
@@ -514,7 +521,8 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
     tombstoned/redacted rows — the audit trail. Read from the append-only mirror
     loom.memory_versions; the RMT rows in loom.memory are not a history — a merge keeps only
     the head. Under Postgres it waits until ClickHouse holds the namespace's committed rows,
-    a write that answered at its commit among them, and reads sequentially when it waited.
+    a write that answered at its commit among them, and reads sequentially when the barrier
+    says so.
 
     `since` and `until` keep the revisions recorded in that period, and `cursor`
     continues below the last revision the page before covered. Every page passes the
@@ -541,10 +549,10 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
         user_id=input.user_id,
         session_id=input.session_id,
     )
-    behind = await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
+    sequential = await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
     reach = input.limit
     while True:
-        with sequential_reads() if behind else nullcontext():
+        with sequential_reads() if sequential else nullcontext():
             rows = await memory_repo.list_history(
                 identity,
                 input.memory_key,
@@ -606,7 +614,7 @@ async def fetch_timeline(
         # the only thing that says it is gone.
         "tombstoned_at IS NULL",
         "(expires_at IS NULL OR expires_at > now())",
-        status_predicate(),
+        served_status_sql(),
     ]
     params: dict[str, Any] = {
         "org": org,
@@ -854,6 +862,14 @@ async def redact_version(
         [("memory.redacted", memory_change(target, v)) for v in [version, *copies]]
         + [("memory.redacted", memory_change(p.head, p.newest)) for p in profiles if p.head]
     )
+    # A `loom authority migrate` pre-copy holds the version too: the namespace leaves it,
+    # to be copied again, redacted, by the next pass. The profiles and the shared copies
+    # share the namespace. After the announcement, as it alone needs the copy's Postgres:
+    # when it fails, the caller's retry removes it, and receivers already heard.
+    from server.core import authority_copy
+
+    if (copy := await authority_copy.marker()) is not None:
+        await authority_copy.forget(copy, org, [target.namespace])
     return MemoryRedactOutput(
         redacted=True,
         redacted_at=now,
@@ -1093,7 +1109,7 @@ async def handle_memory_import_curated(
     rows: list[MemoryImportCuratedRow] = []
     written = merged = rejected = skipped = 0
 
-    source_uri = (input.source_uri or "").strip() or "curated_doc"
+    source_uri = (input.source_uri or "").strip() or CURATED_DOC_UNNAMED
     base_tags = ["source-kind:curated_doc"] + list(input.extra_tags)
 
     for heading, body in sections:
@@ -1136,6 +1152,19 @@ async def handle_memory_import_curated(
                     bytes_written=0,
                     verdict="rejected_checks_required",
                     rejection_reason=e.message,
+                )
+            )
+            rejected += 1
+            continue
+        except QuotaExceededError as e:
+            # Each later new key is refused the same way; revisions of live keys go on.
+            rows.append(
+                MemoryImportCuratedRow(
+                    memory_key=memory_key,
+                    section_heading=heading,
+                    bytes_written=0,
+                    verdict="rejected_quota",
+                    rejection_reason=caller_text(e),
                 )
             )
             rejected += 1

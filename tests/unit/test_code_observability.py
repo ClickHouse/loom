@@ -290,7 +290,7 @@ def test_outcome_shunt_row_carries_tokens_saved_and_skips_the_fold(
     assert inserted[0]["action"] == "shunt_hit"
     assert inserted[0]["tokens_saved"] == 4200 and inserted[0]["trace_run_id"] == ""
     assert counted == [
-        {"decision": "hit", "count": 3, "tokens_saved": 4200, "namespace": "n", "reason": ""},
+        {"decision": "hit", "count": 3, "tokens_saved": 4200, "reason": ""},
     ]
     assert inserted[0]["spans"] == ["", "", ""]  # padded to `targets`, aligned
 
@@ -434,7 +434,6 @@ def test_outcome_pass_reason_reaches_the_shunt_counter_and_the_span(
             "decision": "pass",
             "count": 4,
             "tokens_saved": 800,
-            "namespace": "n",
             "reason": "targeted_span",
         },
     ]
@@ -508,8 +507,8 @@ def test_fold_skips_ops_whose_ids_are_not_unit_ids() -> None:
 
 def test_record_code_shunt_never_raises_without_a_meter_provider() -> None:
     cc.reset_shunt_counters_for_tests()
-    cc.record_code_shunt(decision="hit", count=2, tokens_saved=100, namespace="n")
-    cc.record_code_shunt(decision="bogus", count=0, tokens_saved=0, namespace="")
+    cc.record_code_shunt(decision="hit", count=2, tokens_saved=100)
+    cc.record_code_shunt(decision="bogus", count=0, tokens_saved=0)
     cc.reset_shunt_counters_for_tests()
 
 

@@ -42,11 +42,35 @@ def current_caller() -> tuple[str, str | None]:
     return auth.subject or "", auth.org
 
 
+def caller_org(auth: Any) -> str | None:
+    """The org a caller acts in by default: its token's (for a `*` token the org
+    of the request's host, else the self-signup org), or the single-user org with
+    no auth; None when no caller can be identified."""
+    from server.auth import org_host
+    from server.settings import settings
+
+    if auth is not None:
+        if not auth.subject:
+            return None
+        if auth.org and auth.org != "*":
+            return str(auth.org)
+        return org_host.current() or settings.self_signup_org
+    if settings.effective_identity_provider() == "single-user":
+        return settings.self_signup_org
+    return None
+
+
 def quota_key_for(auth: AuthInfo | None) -> str:
     """The ClickHouse quota key of a verified caller, `<org>:<subject>`; '' without one."""
     if auth is None:
         return ""
     return f"{auth.org}:{auth.subject}"
+
+
+def org_quota_key(org: str) -> str:
+    """The ClickHouse quota key of a read the org's callers share, `<org>:`: it carries no
+    subject, so the read is charged to the org rather than to the caller who started it."""
+    return f"{org}:"
 
 
 def set_current_auth(auth: AuthInfo | None) -> None:

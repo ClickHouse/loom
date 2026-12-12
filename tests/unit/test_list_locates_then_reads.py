@@ -20,6 +20,19 @@ from server.memory.app import query as mq
 from server.transport import mcp_schemas
 
 
+@pytest.fixture(autouse=True)
+def _every_head_has_history(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The scopes these tests stub hold a history row of every head. A test of a head
+    the history holds no row of sets its own heads."""
+
+    from server.memory.store import past_time as store
+
+    async def _none(*_a: Any, **_k: Any) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(store, "heads_behind", _none)
+
+
 class _CH:
     def __init__(self, answers: list[list[dict[str, Any]]]) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
@@ -343,11 +356,12 @@ async def test_history_and_a_get_by_id_replay_wait_for_the_namespaces_memory_row
 
 
 @pytest.mark.parametrize("behind", [False, True])
-async def test_history_reads_sequentially_once_the_barrier_waited(
+async def test_history_reads_sequentially_when_the_barrier_says_so(
     monkeypatch: pytest.MonkeyPatch, behind: bool
 ) -> None:
-    """A wait at the barrier means the flush landed moments ago: history then reads with
-    sequential consistency, so a lagging replica does not miss it."""
+    """A delivery owed or a fresh write stamp at the barrier means a write landed moments
+    ago: history then reads with sequential consistency, so a lagging replica does not
+    miss it."""
     import server.memory.store as memory_repo
     from server.core import ch as core_ch
     from server.memory.api.models_temporal import MemoryHistoryInput

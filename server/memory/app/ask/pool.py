@@ -11,6 +11,7 @@ from dataclasses import field as dc_field
 from typing import Any
 
 from server.core.errors import VectorInputTooLargeError
+from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.ask.completion import (
     _bridge_complete_memories,
     _facet_complete_memories,
@@ -240,6 +241,13 @@ async def _retrieve(run: _AskRun) -> None:
     search_input, _settings = run.search_input, run.settings
     run.retrieved_at = _dt.now(_UTC)
     run.retrieval = await handle_memory_search(search_input)
+    # The searches that widen the pool read the scope this one settled: sent with none,
+    # each would read the deployment default again, a live setting.
+    settled = getattr(run.retrieval, "_settled_input", None)
+    if settled is not None and getattr(search_input, "namespace_scope", None) is None:
+        run.search_input = search_input = _with(
+            search_input, namespace_scope=settled.namespace_scope
+        )
     run.ranked = list(run.retrieval.results or [])
     # Probation: declared-external rows nobody attested stay
     # out of the synthesis pool; they still reach the caller as hits.
@@ -390,7 +398,7 @@ async def _order_pool(run: _AskRun) -> None:
         run.ranked,
         run.window,
         question,
-        getattr(search_input, "observation_date", None) or getattr(search_input, "as_of", None),
+        getattr(search_input, "observation_date", None),
     )
     run.results = run.ranked[: run.target_k]
     run.synth_pool = run.ranked[: run.window]
@@ -760,10 +768,9 @@ async def _settle_window(run: _AskRun, *, token_budget: int | None) -> bool:
     return record_note
 
 
-def _read_time(run: _AskRun) -> tuple[str, bool, Any]:
-    """How the ask reads time: whether the question is temporal, the
-    synthesis "now" (as_of) and the computed timeline block. Returns
-    (timeline text, temporal question, as_of)."""
+def _read_time(run: _AskRun) -> tuple[str, bool]:
+    """How the ask reads time: whether the question is temporal, and the computed
+    timeline block. Returns (timeline text, temporal question)."""
     search_input, _settings = run.search_input, run.settings
     # Computed timeline: for a question that reads time, the
     # dates and their deltas to the question date are rendered for the
@@ -777,25 +784,57 @@ def _read_time(run: _AskRun) -> tuple[str, bool, Any]:
         evidence_order(run.memories, run.intent, run.query_text) if run.memories else ([], "")
     )
     temporal_question = looks_temporal(run.query_text, run.intent, _order_mode0)
-    as_of = getattr(search_input, "as_of", None)
     if temporal_question and run.memories:
         from server.memory.domain import ask_timeline as _atl
 
         timeline_text, timeline_rows = _atl.timeline_block(
             run.memories,
             now=_atl.question_date(
-                as_of,
-                str(getattr(search_input, "observation_date", "") or ""),
+                observation_date=str(getattr(search_input, "observation_date", "") or ""),
             ),
         )
     run.timeline_rows = timeline_rows
-    return timeline_text, temporal_question, as_of
+    return timeline_text, temporal_question
 
 
 def _omitted_rows(run: _AskRun) -> list[Any]:
     """The ranked rows the settled window does not show."""
     shown = {id(m) for m in run.memories}
     return [m for m in run.ranked if id(m) not in shown]
+
+
+def _unmarked(search_input: Any) -> Any:
+    """The ask's input with the dispute mark of its searches off, as every input derived
+    from it: the ask marks the definitions of its pool once (`_mark_definitions`)."""
+    if not isinstance(search_input, MemorySearchInput):
+        return search_input
+    own = search_input.model_copy()
+    own._dispute_mark = False
+    return own
+
+
+async def _mark_definitions(run: _AskRun) -> None:
+    """Mark the definitions of the filled pool: whether another live definition of the
+    namespace holds one of their names with different text, and those claims. One read
+    for the whole ask, which runs no statement for a pool with no definition of the
+    namespace. A definition that joins the window later reads `unknown`."""
+    from server.memory.app.search.dispute_mark import MARK_TIMEOUT_S, apply_marks, read_marks
+    from server.memory.domain.probation import row_is_probationary
+
+    hits = [h for h in run.ranked if isinstance(h, _MemorySearchHit)]
+    # A hit of the ask's own searches is fresh: the head that holds its body was read.
+    served = {
+        i: h._guidance_head_version for i, h in enumerate(hits) if h._guidance_head_version > 0
+    }
+    marks = await read_marks(run.search_input, hits, served, timeout_s=MARK_TIMEOUT_S)
+    apply_marks(hits, marks)
+    # Probation: a claim that would be held out of the pool as a hit is named to the
+    # answering model without its text.
+    if run.settings.memory_ask_exclude_unverified_external:
+        for i, mark in marks.items():
+            hits[i]._ask_withheld_claims = frozenset(
+                head.memory_key for head in mark.heads if row_is_probationary(head)
+            )
 
 
 async def _tag_belt(ranked: list[Any], search_input: Any) -> list[Any]:
@@ -828,11 +867,9 @@ async def _served_pool(ranked: list[Any], search_input: Any) -> list[Any]:
     rewritten, relabelled high, redacted): the ask's own legs read ClickHouse after the
     search's page was checked, and a delivery ClickHouse has not published would put a
     row's old text in the prompt. The searches' own hits are checked again: the ask's
-    model calls ran since. The pool as it is on ClickHouse or under `as_of`."""
+    model calls ran since. The pool as it is on ClickHouse."""
     from server.memory.app.search.pg_validation import stale_flags
 
-    if search_input.as_of is not None:
-        return ranked
     stale = await stale_flags(search_input.org, search_input.namespace, ranked)
     if any(stale):
         logger.info("memory.ask: %d row(s) the authority no longer serves dropped", sum(stale))

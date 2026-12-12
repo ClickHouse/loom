@@ -257,6 +257,113 @@ async def test_index_status_reports_whether_a_detected_tier_is_selected(
     ]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("storage", "watermark", "apply", "go_warnings"),
+    [
+        (
+            "chdb",
+            False,
+            False,
+            [
+                "scip-go is switched off here (LOOM_CODE_SCIP_GO_DELTA_ENABLED); "
+                "set it to true where scip-go is installed."
+            ],
+        ),
+        (
+            "chdb",
+            True,
+            False,
+            [
+                "scip-go is switched off here (LOOM_CODE_SCIP_GO_DELTA_ENABLED); "
+                "set it to true where scip-go is installed."
+            ],
+        ),
+        # An upload code_scip_apply applies moves the tier's watermark: it is current.
+        ("chdb", True, True, []),
+        # With no watermark, no upload has been applied: the note names the upload path.
+        (
+            "chdb",
+            False,
+            True,
+            [
+                "scip-go is switched off here (LOOM_CODE_SCIP_GO_DELTA_ENABLED) and no "
+                "scip-go index uploaded through code.scip_ingest has been applied yet; "
+                "upload one (code.scip_status shows a batch already sent) or set the switch "
+                "to true where scip-go is installed."
+            ],
+        ),
+        # A web pod with the tier off cannot tell whether a workers pod runs it.
+        (
+            "clickhouse",
+            False,
+            False,
+            ["scip-go is available for this tree but has not run (code_scip_go_delta)."],
+        ),
+        (
+            "clickhouse",
+            False,
+            True,
+            ["scip-go is available for this tree but has not run (code_scip_go_delta)."],
+        ),
+    ],
+    ids=[
+        "lite",
+        "lite-upgraded",
+        "lite-uploads",
+        "lite-uploads-pending",
+        "server",
+        "server-uploads",
+    ],
+)
+async def test_lite_names_the_switch_of_a_go_tier_it_does_not_run(
+    monkeypatch: pytest.MonkeyPatch,
+    storage: str,
+    watermark: bool,
+    apply: bool,
+    go_warnings: list[str],
+) -> None:
+    from server.code.api.models_status import CodeIndexStatusInput
+
+    class GoTree(_FakeRepo):
+        async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
+            go = {"scip_commit_go": {"value": "d" * 40, "detail": "", "updated_at": "x"}}
+            return {**_STATE, **(go if watermark else {})}
+
+        async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
+            return set()
+
+        async def live_paths_named(self, org: str, ns: str, name: str, *, limit: int) -> list[str]:
+            return ["go.mod"]
+
+    monkeypatch.setattr(index_status, "CodeRepo", GoTree)
+    monkeypatch.setattr(settings, "storage", storage)
+    monkeypatch.setattr(settings, "code_scip_go_delta_enabled", False)
+    monkeypatch.setattr(settings, "code_scip_apply_enabled", apply)
+    monkeypatch.setattr(settings, "code_repos_json", '[{"namespace": "code-clickhouse"}]')
+
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput())
+
+    assert out.compiler_candidates == ["go"]
+    assert [w for w in out.quality_warnings if w.startswith("scip-go")] == go_warnings
+
+
+def test_lite_names_both_switches_of_the_cpp_tier(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "storage", "chdb")
+    monkeypatch.setattr(settings, "code_scip_delta_enabled", False)
+    monkeypatch.setattr(settings, "code_scip_full_enabled", False)
+    assert index_status._switched_off_notes(applies_uploads=False)["clang"] == (
+        "scip-clang is switched off here (LOOM_CODE_SCIP_DELTA_ENABLED and "
+        "LOOM_CODE_SCIP_FULL_ENABLED); set them to true where scip-clang is installed."
+    )
+    assert index_status._switched_off_notes(applies_uploads=True)["clang"] == (
+        "scip-clang is switched off here (LOOM_CODE_SCIP_DELTA_ENABLED and "
+        "LOOM_CODE_SCIP_FULL_ENABLED) and no scip-clang index uploaded through "
+        "code.scip_ingest has been applied yet; upload one (code.scip_status shows a batch "
+        "already sent) or set the switches to true where scip-clang is installed."
+    )
+
+
 def test_an_unselected_tier_of_a_dashboard_repository_names_its_producer() -> None:
     # A repository added from the dashboard has no scip_extra_producers to set.
     from tests.unit.code_fixtures import repo_config

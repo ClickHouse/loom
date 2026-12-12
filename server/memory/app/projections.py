@@ -4,9 +4,11 @@ A memory write lands its memory row first; its projections are the rows
 derived from it afterwards — verbatim conversation chunks
 (loom.memory_chunks, written by server/memory/app/chunk_projection.py),
 entity edges, entity triples (with their interval repairs and supersession
-closes) and entity vectors. They are best-effort:
+closes), entity vectors and entity types. They are best-effort:
 a projection that fails is logged to loom.memory_projection_failures and retried
-from server.memory.app.projection_failures, which calls these same writers.
+from server.memory.app.projection_failures, which calls these same writers. Entity
+types are the exception: `write_entity_types` records no replay, since a failure loses
+that write's votes only and an entity keeps its type while another live row gives it.
 """
 
 from __future__ import annotations
@@ -37,6 +39,8 @@ from server.memory.domain.graph_quality import (
 )
 from server.memory.domain.memory_types import is_definition
 from server.memory.domain.temporal_sql import EDGE_HOLDER_SQL, GRAPH_HOLDER_SQL
+from server.memory.domain.triples_follow_rows import SortKey
+from server.memory.store import entity_type_rows
 
 log = logging.getLogger(__name__)
 
@@ -228,7 +232,14 @@ async def write_entity_edges(
                 )
                 if result.memory_id:
                     edge_rows.append(
-                        edge_row_link(input, result.memory_id, value_sha256(entry), (a, b))
+                        edge_row_link(
+                            input.org,
+                            input.namespace,
+                            result.memory_id,
+                            value_sha256(entry),
+                            (a, b),
+                            key=_row_key(input, result),
+                        )
                     )
 
     if not edges:
@@ -243,10 +254,10 @@ async def write_entity_edges(
 
     with _traced("ch.insert.entity_edges", pairs=len(edges)):
         # The row links land before the edges: a close that ends an edge looks for them
-        # once its UPDATE is queued (`end_edges`). Synchronous; a replay's repeat
-        # collapses in the ReplacingMergeTree.
+        # once its UPDATE is queued (`end_edges`). Waited, so they are readable when the
+        # edges go in; a replay's repeat collapses in the ReplacingMergeTree.
         if edge_rows:
-            await ch.insert("loom.entity_edge_rows", edge_rows)
+            await ch.insert("loom.entity_edge_rows", edge_rows, settings=async_insert_settings())
         await asyncio.gather(
             ch.insert(
                 "loom.entity_edges",
@@ -296,19 +307,82 @@ def entity_edge_row(
     }
 
 
+def _row_key(input: Any, result: Any) -> SortKey:
+    """The sort key of the row a write's entry was stored as: the write's identity and
+    the entry's memory key."""
+    return SortKey(
+        str(input.agent), str(input.user_id), str(input.session_id), str(result.memory_key)
+    )
+
+
+async def write_entity_types(
+    input: MemoryBulkSetInput,
+    results: list[_BulkSetResult],
+    types: Mapping[str, Mapping[str, str]],
+    *,
+    ch: Any,
+    entity_map: dict[str, str],
+) -> None:
+    """The `entity_type_rows` of the entries `types` names (memory key -> {entity: an
+    accepted type}): one per entity the entry's row names, as resolved there, with the
+    value the row holds and the row's identity, which the type read checks it by. Mentions
+    that resolve to one entity give it the type of the first by name, so each row a write
+    stores gives each entity one vote."""
+    from server.memory.app.entity_resolution import apply_entity_resolution
+
+    rows: list[dict[str, Any]] = []
+    for entry, result in zip(input.entries, results, strict=True):
+        given = types.get(entry.memory_key)
+        if not given or not result.memory_id:
+            continue
+        named = set(resolved_entity_list(list(entry.entities or []), entity_map))
+        typed: dict[str, str] = {}
+        for entity, entity_type in sorted(given.items()):
+            typed.setdefault(apply_entity_resolution(entity, entity_map), entity_type)
+        key = _row_key(input, result)
+        for resolved, entity_type in typed.items():
+            if resolved in named:
+                rows.append(
+                    {
+                        "org": input.org,
+                        "namespace": input.namespace,
+                        "entity": resolved,
+                        "entity_type": entity_type,
+                        "memory_id": result.memory_id,
+                        "user_id": key.user_id,
+                        "content_sha256": value_sha256(entry),
+                        "agent": key.agent,
+                        "session_id": key.session_id,
+                        "memory_key": key.memory_key,
+                    }
+                )
+    if rows:
+        await entity_type_rows.insert_rows(ch, rows)
+
+
 def edge_row_link(
-    input: Any, memory_id: str, content_sha256: str, pair: tuple[str, str]
+    org: str,
+    namespace: str,
+    memory_id: str,
+    content_sha256: str,
+    pair: tuple[str, str],
+    *,
+    key: SortKey,
 ) -> dict[str, Any]:
-    """The `entity_edge_rows` row saying the row `memory_id` of `input`'s writer,
-    holding the value `content_sha256` hashes, named both entities of `pair`."""
+    """The `entity_edge_rows` row saying the row `memory_id`, stored at the sort key
+    `key` and holding the value `content_sha256` hashes, named both entities of
+    `pair`. A read finds the row by `key`, so every link carries its row's."""
     return {
-        "org": input.org,
-        "namespace": input.namespace,
+        "org": org,
+        "namespace": namespace,
         "memory_id": memory_id,
-        "user_id": input.user_id,
+        "user_id": key.user_id,
         "content_sha256": content_sha256,
         "entity_a": pair[0],
         "entity_b": pair[1],
+        "agent": key.agent,
+        "session_id": key.session_id,
+        "memory_key": key.memory_key,
     }
 
 
@@ -367,23 +441,26 @@ def triple_row_link(
     content_sha256: str,
     triple: tuple[str, str, str],
     *,
-    user_id: str,
+    key: SortKey,
     inferred: bool = False,
 ) -> dict[str, Any]:
-    """The `entity_triple_rows` row saying the row `memory_id`, written by `user_id`
-    and holding the value `content_sha256` hashes, stated `triple` (or, `inferred`,
-    that the triple plane wrote it for that row)."""
+    """The `entity_triple_rows` row saying the row `memory_id`, stored at the sort key
+    `key` and holding the value `content_sha256` hashes, stated `triple` (or,
+    `inferred`, that the triple plane wrote it for that row)."""
     subject, relation, obj = triple
     return {
         "org": org,
         "namespace": namespace,
         "memory_id": memory_id,
-        "user_id": user_id,
+        "user_id": key.user_id,
         "content_sha256": content_sha256,
         "subject": subject,
         "relation": relation,
         "object": obj,
         "inferred": inferred,
+        "agent": key.agent,
+        "session_id": key.session_id,
+        "memory_key": key.memory_key,
     }
 
 
@@ -471,6 +548,7 @@ async def write_entity_triples(
         # an extractor relation is `extracted` (both endpoints in the text) or
         # `inferred`; loom-minted facet edges are `facet`.
         _carrier_norm = _tp.normalize(_tp.carrier_text(getattr(entry, "value", "")))
+        entry_row = _row_key(input, result)
 
         def _append_triple(
             s: str,
@@ -484,6 +562,7 @@ async def write_entity_triples(
             _vf: Any = _entry_valid_from,
             _vt: Any = _entry_valid_to,
             _mk: Any = result.memory_key,
+            _row: SortKey = entry_row,
             _mid: str = result.memory_id,
             _sha: str = value_sha256(entry) if result.memory_id else "",
         ) -> None:
@@ -528,9 +607,7 @@ async def write_entity_triples(
             # A facet edge is the agent's, shared by every row that names it: no row's.
             if _mid and provenance != _tp.FACET:
                 triple_rows.append(
-                    triple_row_link(
-                        input.org, input.namespace, _mid, _sha, (s, v, o), user_id=input.user_id
-                    )
+                    triple_row_link(input.org, input.namespace, _mid, _sha, (s, v, o), key=_row)
                 )
             kept += 1
 
@@ -608,8 +685,8 @@ async def _insert_triples(
     this write states looks for its link once the close is queued, and
     opens the triple again when it finds one (`reopen_held`)."""
     if triple_rows:
-        # Synchronous; a replay's repeat collapses in the ReplacingMergeTree.
-        await ch.insert("loom.entity_triple_rows", triple_rows)
+        # Waited; a replay's repeat collapses in the ReplacingMergeTree.
+        await ch.insert("loom.entity_triple_rows", triple_rows, settings=async_insert_settings())
     await asyncio.gather(
         *(
             ch.insert(

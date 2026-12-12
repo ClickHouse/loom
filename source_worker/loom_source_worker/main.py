@@ -44,12 +44,14 @@ from .http_service import create_app
 from .mcp_client import (
     MCPDataPolicy,
     MCPLimits,
+    MCPSearchMapping,
     MCPSourceConfig,
     MCPSourceError,
     MCPToolMapping,
     validate_source_config,
 )
 from .read_service import ReadLimits, ReadService
+from .watch import WatchRegistry
 
 _CONFIG = Path("/etc/loom-source-worker/config.json")
 _VERIFIER = Path("/etc/loom-source-worker/grant-verifier.pem")
@@ -113,8 +115,9 @@ def _parse_settings(raw: bytes) -> _Settings:
             for name, model in (("limits", MCPLimits), ("data_policy", MCPDataPolicy)):
                 if name in source:
                     _known_fields(source[name], model)
-            if source.get("read") is not None:
-                _known_fields(source["read"], MCPToolMapping)
+            for name, mapping in (("read", MCPToolMapping), ("search", MCPSearchMapping)):
+                if source.get(name) is not None:
+                    _known_fields(source[name], mapping)
             if "authorization" in profile:
                 _known_fields(profile["authorization"], Authorization)
         settings = _Settings.model_validate_json(json.dumps(document, allow_nan=False))
@@ -240,7 +243,8 @@ def _application(settings: _Settings) -> Starlette:
         timeout_seconds=settings.vault.timeout_seconds,
         tls=_vault_tls(_VAULT_CA) if settings.vault.custom_ca else None,
     )
-    backend = DirectBackend(store, settings.profiles)
+    watches = WatchRegistry(settings.read_limits.watch_sessions)
+    backend = DirectBackend(store, settings.profiles, watches)
     service = ReadService(
         worker_id=settings.worker_id,
         issuer=settings.issuer,
@@ -271,10 +275,13 @@ def _application(settings: _Settings) -> Starlette:
             key_id=secrets.key_id,
             client_secrets=secrets.client_secrets,
             slot=enrollment.slot,
+            watches=watches,
         )
         if secrets is not None and enrollment is not None
         else None
     )
+    if authorization is not None:
+        backend.refresh_with(authorization.refresh)
     app = create_app(service, enrollment, authorization)
 
     @asynccontextmanager
@@ -282,6 +289,7 @@ def _application(settings: _Settings) -> Starlette:
         try:
             yield
         finally:
+            await watches.aclose()
             if authorization is not None:
                 await authorization.aclose()
             await store.aclose()

@@ -8,7 +8,9 @@ and cross-links them via `conflict_with`. `resolve` decisions:
 
 `allow` with a `peer_id` the memory does not list in `conflict_with` is a decision about
 two definitions of one name: both apply, and the pair is allowlisted with the content
-hash each one served, so an edit to either reopens their dispute.
+hash each one served, so an edit to either reopens their dispute. `confirm` records for
+such a pair that the two disagree, on the same two hashes: it prefers neither, exempts no
+write and is listed as no exception.
 """
 
 from __future__ import annotations
@@ -21,7 +23,9 @@ from pydantic import BaseModel, Field
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
 
-ResolveDecision = Literal["revise", "contract", "allow"]
+# What settles a marked conflict; `conflicts.propose_revision` suggests only these.
+SettleDecision = Literal["revise", "contract", "allow"]
+ResolveDecision = Literal["revise", "contract", "allow", "confirm"]
 
 
 class ConflictsListInput(BaseModel):
@@ -59,6 +63,24 @@ class _ConflictRow(ProjectedRow):
     content_sha256: str = ""  # "" for a high row
     # Sensitivity tier ('' | low | medium | high); a high row comes without its value.
     sensitivity: str = ""
+    # Server-stamped capture provenance; blank means caller-written or legacy/unknown.
+    capture_origin: str = ""
+
+
+class ConflictSourceCounts(BaseModel):
+    """Conflicted row counts for one resolver state, not pair counts."""
+
+    plugin_captured: int = 0
+    caller_written: int = 0
+    unknown: int = 0
+
+
+class ConflictBacklog(BaseModel):
+    """Conflicted rows split by resolver state and conservative provenance."""
+
+    pending_judgement: ConflictSourceCounts = Field(default_factory=ConflictSourceCounts)
+    resolver_judged: ConflictSourceCounts = Field(default_factory=ConflictSourceCounts)
+    cosine_only: ConflictSourceCounts = Field(default_factory=ConflictSourceCounts)
 
 
 class ConflictsListOutput(BaseModel):
@@ -71,6 +93,8 @@ class ConflictsListOutput(BaseModel):
     total: int | None = None
     # The pending proposals in the same scope, from the same read; set on a count_only call.
     proposals: int | None = None
+    # Row-based backlog split, present on `count_only`; reciprocal links are not pairs.
+    backlog: ConflictBacklog | None = None
     # The conflicted memory keys of the namespace; set on a keys_only call.
     keys: list[str] | None = None
 
@@ -82,8 +106,10 @@ class ConflictsResolveInput(BaseModel):
     # `namespace`.
     memory_id: str
     # `revise` keeps it and tombstones the peers; `contract` tombstones it and reactivates
-    # the peers; `allow` reactivates all and allowlists each key pair, as an exception
-    # for the two texts it read: a later edit of either memory is checked again.
+    # the peers; `allow` reactivates all and allowlists each key pair for the two texts it
+    # read; `confirm` records that two definitions disagree. A later edit of either
+    # memory of an allowed pair is checked again, and a `confirm` settles no conflict: it
+    # takes the two definitions `memory_id` and `peer_id` name as they read now.
     decision: ResolveDecision
     # Optional: scope the resolve to one specific peer (revise against
     # just that one), which must be flagged too. If unset, the resolve fans
@@ -94,19 +120,24 @@ class ConflictsResolveInput(BaseModel):
     # claims of one `memory.definitions.disputes` dispute), or the call is refused by
     # name. It needs the admin role on `namespace` and a `reason`, changes no memory, and
     # allowlists the pair with both content hashes, so the dispute reads `allowed` until
-    # either definition is edited.
+    # either definition is edited. A `confirm` requires `peer_id` and takes the same two
+    # definitions on the same terms. It refuses a peer the memory lists in conflict_with
+    # and two definitions whose `applies_to` tells them apart (different teams or
+    # products, or periods that share no day), and records the pair with both hashes as
+    # a confirmed disagreement: the dispute reads `confirmed` until either definition is
+    # edited, and no write is exempted.
     peer_id: str | None = None
     # Why; appended to tombstoned rows' `source_trace` and stored on allowlist rows
-    # (first 512 characters). Required for an allow of two definitions.
+    # (first 512 characters). Required for an allow of two definitions and for a confirm.
     reason: str = ""
     # Who resolved it, recorded beside `reason` on a tombstoned row (first 128
-    # characters); not checked against the token. Unused by `allow`, which records the
-    # token's actor, and then named in `ignored_args`.
+    # characters); not checked against the token. Unused by `allow` and `confirm`, which
+    # record the token's actor, and then named in `ignored_args`.
     resolved_by: str = ""
-    # For an allow of two definitions: the `content_sha256` of the definition `memory_id`
-    # names, as `memory.definitions.disputes` served it. When it or `peer_approved_sha256`
-    # is not the hash of the definition's current text the call is refused 409
-    # `PRECONDITION_FAILED` with both current hashes (`current_sha256`,
+    # For an allow of two definitions and for a confirm: the `content_sha256` of the
+    # definition `memory_id` names, as `memory.definitions.disputes` served it. When it
+    # or `peer_approved_sha256` is not the hash of the definition's current text the call
+    # is refused 409 `PRECONDITION_FAILED` with both current hashes (`current_sha256`,
     # `peer_current_sha256`): read the dispute again and decide on that text. Unused by
     # every other resolve, and then named in `ignored_args`.
     approved_sha256: str = Field(default="", max_length=64)
@@ -120,23 +151,56 @@ class ConflictsResolveOutput(BaseModel):
     # flagged, or a proposal awaiting review), also when a row the resolve would write
     # stopped being one while the call ran; no memory was written then. Without
     # `peer_id`, a peer that is not flagged or not in `namespace` is left as it is.
-    # An allow of two definitions is true once the pair is recorded, and false, as for
-    # an unknown memory, when the caller lacks the admin role on `namespace`.
+    # An allow of two definitions or a confirm is true once the pair is recorded, and
+    # false, as for an unknown memory, when the caller lacks the admin role on
+    # `namespace`.
     resolved: bool
     # The decision, echoed.
     decision: ResolveDecision
     # Every memory id this call tombstoned or reactivated; empty for an allow of two
-    # definitions, which changes no memory.
+    # definitions and for a confirm, which change no memory.
     affected_memory_ids: list[str]
     # When the resolve ran (UTC); null when nothing was resolved.
     resolved_at: datetime | None = None
     # The namespace's conflicted count under the caller's read scope, counted after the
     # writes; null when nothing was resolved or the count failed, and for an allow of two
-    # definitions.
+    # definitions or a confirm.
     total: int | None = None
-    # The request fields this call did not use: `resolved_by` on an `allow`, and the two
-    # approved hashes on a resolve that is not an allow of two definitions.
+    # The request fields this call did not use: `resolved_by` on an `allow` or a
+    # `confirm`, and the two approved hashes on a resolve that is neither an allow of two
+    # definitions nor a confirm.
     ignored_args: list[str] = Field(default_factory=list)
+
+
+class ConflictsResolverAcceptItem(BaseModel):
+    # The row that stays (the resolver's suggested winner) and the row it supersedes.
+    memory_id: str
+    peer_id: str
+    # The content hash of each as the person reviewed them; a row changed since is stale.
+    memory_sha256: str = Field(min_length=64, max_length=64)
+    peer_sha256: str = Field(min_length=64, max_length=64)
+
+
+class ConflictsBulkAcceptInput(BaseModel):
+    org: str
+    namespace: str
+    # Bounded so a request cannot monopolize the resolver or audit store.
+    items: list[ConflictsResolverAcceptItem] = Field(min_length=1, max_length=100)
+
+
+class _ConflictBulkResult(BaseModel):
+    memory_id: str
+    peer_id: str
+    status: Literal["resolved", "stale", "failed"]
+    reason: str = ""
+
+
+class ConflictsBulkAcceptOutput(BaseModel):
+    results: list[_ConflictBulkResult]
+    requested: int
+    resolved: int
+    stale: int
+    failed: int
 
 
 class ConflictsProposeRevisionInput(BaseModel):
@@ -159,7 +223,7 @@ class _ConflictCandidateMemory(BaseModel):
 
 
 class _ConflictRevisionSuggestion(BaseModel):
-    decision: ResolveDecision
+    decision: SettleDecision
     target_local_id: int
     peer_local_ids: list[int]
     rationale: str

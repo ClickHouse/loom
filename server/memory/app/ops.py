@@ -8,6 +8,7 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
+from server.core import usage_counters
 from server.core.datetimes import naive_utc_now
 from server.core.naming import named
 from server.embedding.documents import document_vectors
@@ -76,7 +77,7 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
             org=input.org,
             namespace=input.namespace,
             agent=input.agent or "*",
-            user_id=input.user_id or "-",
+            user_id=input.user_id,
             session_id="-",
         )
         row = await memory_repo.get_by_key(
@@ -178,26 +179,15 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
                     # next negative outcome over the threshold quarantines the key.
                     log.warning("memory.outcome: quarantine of %s contended, left", memory_id)
 
-    usage = await ch.query_one(
-        """
-        SELECT sum(evidence_count) AS evidence_count
-        FROM loom.memory_usage_totals
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND memory_id = {mid:String}
-        """,
-        params={
-            "org": input.org,
-            "ns": input.namespace,
-            "mid": memory_id,
-        },
-    )
-    evidence_count = int((usage or {}).get("evidence_count") or 0)
+    # The evidence count memory.get serves: the row's raised to its usage totals.
+    totals = await memory_repo.usage_totals_by_id(input.org, input.namespace, [memory_id], ch=ch)
+    raised = usage_counters.raised({"evidence_count": row.evidence_count}, totals.get(memory_id))
     from server.memory.app.recall_credit import note_closer_from_request
 
     note_closer_from_request(input.org)  # this consumer closes loops
     return MemoryOutcomeOutput(
         recorded=True,
-        evidence_count_after=evidence_count,
+        evidence_count_after=raised["evidence_count"],
         quarantined=quarantined,
     )
 
@@ -522,6 +512,7 @@ async def handle_memory_link(input: MemoryLinkInput) -> MemoryLinkOutput:
 
     from server.auth.context import current_auth
     from server.core.ch import get_client
+    from server.core.ch_writes import batched_insert_settings
     from server.memory.domain.edge_relations import canonical_edge
 
     ch = get_client()
@@ -560,7 +551,7 @@ async def handle_memory_link(input: MemoryLinkInput) -> MemoryLinkOutput:
         "created_at": now,
         "tombstoned_at": now if input.tombstone else None,
     }
-    await ch.insert("loom.operator_edges", [row])
+    await ch.insert("loom.operator_edges", [row], settings=batched_insert_settings())
 
     conflict_opened = False
     if relation == "contradicts" and not input.tombstone and from_key != to_key:

@@ -244,7 +244,7 @@ def _calibration_block(fake_embedding: bool) -> dict[str, object]:
 
 def _ratelimit_block() -> dict[str, Any]:
     """Which backend holds the rate buckets: "shared" means the web workers of
-    this server draw from one table; "per-process" means the cap is divided by
+    this server draw from one table; "per-process" means the rate is divided by
     replicas × workers and a keep-alive client sees 1/N."""
     try:
         from server.core.ratelimit import get_limiter
@@ -375,8 +375,10 @@ async def health_deployment(response: Response) -> dict[str, object]:
 async def health_ready(response: Response) -> dict[str, object]:
     """Readiness: 200 only when every required check passes (ClickHouse,
     migrations, token state, warm-up loads, calibration, config drift, the
-    sandbox, not draining); 503 with the failing checks otherwise. Each check
-    reads in-memory state or a cached answer, so a probe a second is cheap."""
+    sandbox, not draining); 503 with the failing checks otherwise. The ClickHouse
+    and migrations checks are startup gates: read until they first pass, then not
+    again in this process. Each check reads in-memory state or a cached answer, so
+    a probe a second is cheap."""
     from server.core import readiness
 
     state = await readiness.evaluate()

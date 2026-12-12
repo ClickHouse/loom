@@ -14,7 +14,8 @@
     "consumer",
     "mentor_brief",
     "profile",
-    "session_protection"
+    "session_protection",
+    "declare_session_protection"
   ],
   "Agent.methods": {
     "call": [
@@ -101,7 +102,8 @@
     "consumer",
     "mentor_brief",
     "profile",
-    "session_protection"
+    "session_protection",
+    "declare_session_protection"
   ],
   "SyncAgent.__init__": [
     "org",
@@ -119,7 +121,8 @@
     "consumer",
     "mentor_brief",
     "profile",
-    "session_protection"
+    "session_protection",
+    "declare_session_protection"
   ],
   "clients": {
     "account": {
@@ -459,6 +462,10 @@
               "body",
               "options"
             ],
+            "repo_set_documents": [
+              "body",
+              "options"
+            ],
             "repo_set_source": [
               "body",
               "options"
@@ -557,6 +564,10 @@
               "body",
               "options"
             ],
+            "bulk_accept": [
+              "body",
+              "options"
+            ],
             "list": [
               "body",
               "options"
@@ -633,6 +644,10 @@
               "body",
               "options"
             ],
+            "import_": [
+              "body",
+              "options"
+            ],
             "list": [
               "body",
               "options"
@@ -699,6 +714,10 @@
         "curator": {
           "class": "CuratorOps",
           "methods": {
+            "opinions_request": [
+              "body",
+              "options"
+            ],
             "status": [
               "body",
               "options"
@@ -1077,6 +1096,18 @@
               "body",
               "options"
             ],
+            "schema_checks_get": [
+              "body",
+              "options"
+            ],
+            "schema_checks_list": [
+              "body",
+              "options"
+            ],
+            "schema_checks_run": [
+              "body",
+              "options"
+            ],
             "schema_checks_set": [
               "body",
               "options"
@@ -1090,6 +1121,10 @@
               "options"
             ],
             "source_check": [
+              "body",
+              "options"
+            ],
+            "source_exclude": [
               "body",
               "options"
             ],
@@ -1149,11 +1184,19 @@
               "body",
               "options"
             ],
+            "source_worker_capabilities": [
+              "body",
+              "options"
+            ],
             "source_worker_claim": [
               "body",
               "options"
             ],
             "source_worker_commit": [
+              "body",
+              "options"
+            ],
+            "source_worker_disconnect": [
               "body",
               "options"
             ],
@@ -1178,6 +1221,10 @@
               "options"
             ],
             "source_worker_register": [
+              "body",
+              "options"
+            ],
+            "source_worker_resources": [
               "body",
               "options"
             ],
@@ -1228,6 +1275,14 @@
             "upsert": [
               "body",
               "options"
+            ],
+            "vector_search_set": [
+              "body",
+              "options"
+            ],
+            "vector_search_status": [
+              "body",
+              "options"
             ]
           }
         },
@@ -1256,6 +1311,10 @@
               "options"
             ],
             "aggregate": [
+              "body",
+              "options"
+            ],
+            "amend": [
               "body",
               "options"
             ],
@@ -1304,6 +1363,10 @@
               "options"
             ],
             "consolidate": [
+              "body",
+              "options"
+            ],
+            "consolidate_apply": [
               "body",
               "options"
             ],
@@ -1428,6 +1491,10 @@
               "options"
             ],
             "inspect": [
+              "body",
+              "options"
+            ],
+            "instructions_sync": [
               "body",
               "options"
             ],
@@ -1650,6 +1717,10 @@
               "body",
               "options"
             ],
+            "findings_history": [
+              "body",
+              "options"
+            ],
             "get": [
               "body",
               "options"
@@ -1742,6 +1813,10 @@
               "body",
               "options"
             ],
+            "tune_apply": [
+              "body",
+              "options"
+            ],
             "validate": [
               "body",
               "options"
@@ -1797,11 +1872,35 @@
         "org": {
           "class": "OrgOps",
           "methods": {
+            "create": [
+              "body",
+              "options"
+            ],
+            "get": [
+              "body",
+              "options"
+            ],
+            "list": [
+              "body",
+              "options"
+            ],
             "model_calls": [
               "body",
               "options"
             ],
+            "retention": [
+              "body",
+              "options"
+            ],
             "set_model_calls": [
+              "body",
+              "options"
+            ],
+            "set_retention": [
+              "body",
+              "options"
+            ],
+            "update": [
               "body",
               "options"
             ]
@@ -1922,6 +2021,10 @@
               "body",
               "options"
             ],
+            "compare_revisions": [
+              "body",
+              "options"
+            ],
             "complete": [
               "body",
               "options"
@@ -1994,6 +2097,10 @@
               "options"
             ],
             "delete": [
+              "body",
+              "options"
+            ],
+            "fork": [
               "body",
               "options"
             ],
@@ -2590,6 +2697,8 @@
           "block_order",
           "only_sections",
           "include_decisions",
+          "namespace_scope",
+          "reviewed_only",
           "user_id",
           "session_id",
           "run_id",
@@ -2714,6 +2823,9 @@
     "deployment": {
       "class": "DeploymentClient",
       "methods": {
+        "discard_models": [
+          "config_id"
+        ],
         "health": [],
         "models": [],
         "release_claim": [
@@ -2822,6 +2934,9 @@
             "consumers": [
               "body"
             ],
+            "discard_model_configuration": [
+              "body"
+            ],
             "events_tail": [
               "body"
             ],
@@ -2877,6 +2992,12 @@
               "body"
             ],
             "sso_unlink": [
+              "body"
+            ],
+            "tenant_inflight_set": [
+              "body"
+            ],
+            "tenant_quota_set": [
               "body"
             ],
             "token_mint": [
@@ -3105,6 +3226,8 @@
           "until",
           "order",
           "cursor",
+          "match",
+          "contains",
           "extra"
         ],
         "search_page": [
@@ -3118,6 +3241,8 @@
           "until",
           "order",
           "cursor",
+          "match",
+          "contains",
           "extra"
         ],
         "synthesize": [
@@ -3182,12 +3307,26 @@
           "run_id",
           "agent_id"
         ],
+        "amend": [
+          "memory_key",
+          "value",
+          "valid_from",
+          "valid_to",
+          "reason",
+          "source_trace",
+          "if_match_sha256",
+          "agent",
+          "user_id",
+          "session_id",
+          "namespace"
+        ],
         "apply": [
           "action",
           "reason",
           "keys",
           "filter",
           "search",
+          "rows",
           "limit",
           "dry_run",
           "expire",
@@ -3212,8 +3351,10 @@
           "user_id",
           "session_id",
           "run_id",
+          "known_as_of",
           "as_of",
           "as_of_basis",
+          "stated_dates_only",
           "tags",
           "tags_soft",
           "tag_boost",
@@ -3469,6 +3610,9 @@
           "if_superseded_by",
           "only_if_superseded"
         ],
+        "rows_of": [
+          "preview"
+        ],
         "search": [
           "query",
           "memory_type",
@@ -3501,7 +3645,9 @@
           "demote_tags",
           "reinforcement_weight",
           "reinforcement_half_life_days",
+          "known_as_of",
           "as_of",
+          "stated_dates_only",
           "include_tags",
           "include_usage",
           "include_duplicates",
@@ -3662,6 +3808,7 @@
               "filters",
               "predicates",
               "as_of",
+              "known_as_of",
               "limit",
               "namespace"
             ],
@@ -3711,7 +3858,8 @@
         "list": [
           "active_only",
           "tags",
-          "limit"
+          "limit",
+          "cursor"
         ],
         "list_categories": [
           "namespace"
@@ -3930,6 +4078,16 @@
           "budget_usd",
           "budget_seconds"
         ],
+        "compare_revisions": [
+          "key",
+          "baseline",
+          "compared",
+          "kind",
+          "task_set",
+          "run_namespaces",
+          "since",
+          "until"
+        ],
         "complete": [
           "run_id",
           "status",
@@ -3965,11 +4123,16 @@
           "grade",
           "offset",
           "order_by",
-          "q"
+          "q",
+          "served_key",
+          "served_kind"
         ],
         "reliance": [
           "run_id",
-          "namespaces"
+          "namespaces",
+          "request_id",
+          "include_content",
+          "keys"
         ],
         "retract_credit": [
           "run_id",
@@ -3980,9 +4143,11 @@
         "revision_runs": [
           "key",
           "kind",
+          "report_id",
           "since",
           "until",
-          "limit"
+          "limit",
+          "run_namespaces"
         ],
         "scope": [
           "begin_kwargs"

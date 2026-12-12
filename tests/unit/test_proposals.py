@@ -19,6 +19,7 @@ from server.memory.domain import proposal_policy as pp
 from server.memory.domain import temporal_sql as ts
 from server.observability.audit import digest
 from tests.unit.memory_store import heads_from
+from tests.unit.proposal_history import no_text_history
 
 _HASH = sha256_value("candidate fact")
 
@@ -28,8 +29,7 @@ def test_served_statuses_admit_proposed_only_when_asked() -> None:
     assert "proposed" not in ts.served_statuses(include_duplicates=True, include_superseded=True)
     assert ts.served_statuses(include_proposed=True)[-1] == "proposed"
     assert "'proposed'" in ts.served_status_sql(include_proposed=True)
-    assert "'proposed'" not in ts.status_predicate()
-    assert "'proposed'" in ts.status_predicate(include_proposed=True)
+    assert "'proposed'" not in ts.served_status_sql()
 
 
 def test_policy_parses_defaults_and_never_turns_auto_on_by_accident() -> None:
@@ -236,8 +236,11 @@ def test_graded_runs_cannot_automatically_accept_a_proposal(
     async def policy(*args: Any, **kwargs: Any) -> pp.ProposalPolicy:
         return pp.ProposalPolicy(mode="auto", min_passes=2)
 
-    async def proposed(*args: Any, **kwargs: Any) -> list[str]:
-        return ["p1"]
+    from server.memory import store as memory_repo
+
+    async def heads(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        # The pending row of `p1` is read, so the policy judges the key.
+        return [{"memory_key": "p1"}]
 
     async def counts(*args: Any, **kwargs: Any) -> dict[str, Any]:
         return {"p1": p.GradedCounts(passes=20, fails=0)}
@@ -246,8 +249,9 @@ def test_graded_runs_cannot_automatically_accept_a_proposal(
         return [p.DecideResult("p1", True, "active")]
 
     monkeypatch.setattr(p, "policy_for", policy)
-    monkeypatch.setattr(p, "proposal_keys_among", proposed)
     monkeypatch.setattr(p, "graded_counts", counts)
+    monkeypatch.setattr(memory_repo, "pending_heads_by_keys", heads)
+    no_text_history(monkeypatch)
     monkeypatch.setattr(p, "decide", decide)
     assert asyncio.run(p.apply_policy("o", "n", ["p1"], ch=object())) == []
 
@@ -409,8 +413,10 @@ def test_apply_policy_does_nothing_under_manual(monkeypatch: pytest.MonkeyPatch)
     async def _boom(*a: Any, **k: Any) -> Any:
         raise AssertionError("manual mode must not read or decide")
 
+    from server.memory import store as memory_repo
+
     monkeypatch.setattr(p, "policy_for", _policy)
-    monkeypatch.setattr(p, "proposal_keys_among", _boom)
+    monkeypatch.setattr(memory_repo, "pending_heads_by_keys", _boom)
     assert asyncio.run(p.apply_policy("o", "n", ["p1"], ch=object())) == []
 
 
@@ -558,9 +564,17 @@ async def test_listing_decodes_the_native_fixed_string_hash(monkeypatch):
     class CH:
         async def query_all(self, sql, params=None, **kwargs):
             # The locate answers the stored hash; the reads beside it answer nothing.
-            if "content_sha256" in sql:
+            if "content_sha256" in sql and "loom.memory_versions" not in sql:
                 return [
-                    {"memory_key": "p", "mid": "m", "version": 1, "content_sha256": _HASH.encode()}
+                    {
+                        "agent": "a",
+                        "user_id": "-",
+                        "session_id": "-",
+                        "memory_key": "p",
+                        "mid": "m",
+                        "version": 1,
+                        "content_sha256": _HASH.encode(),
+                    }
                 ]
             return []
 
@@ -647,6 +661,8 @@ async def test_count_only_answers_the_namespace_policy(monkeypatch):
         "proposals": [],
         "total": 4,
         "policy": {"mode": "auto", "min_passes": 3, "max_fails": 0, "reject_after_fails": 2},
+        # A count is not a page: it carries no cursor.
+        "next_cursor": "",
     }
 
 

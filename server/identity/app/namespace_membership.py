@@ -3,11 +3,12 @@ caller's namespaces, mark them seen, and say which of them the caller took up.""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Awaitable, Sequence
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from server.auth.aliases import lowered
 from server.auth.grant_claims import admins_change, grant_change
@@ -60,6 +61,9 @@ async def handle_namespace_join(
 
     Idempotent where the namespace takes the join: asking for a role at or below one held,
     or again for the role a request waits on while that join still waits, changes nothing.
+    An inheriting service account with no grant of its own holds its creator's role there,
+    off a restricted namespace, so asking for it or less writes no grant that would
+    replace it.
     """
     from server.core.errors import ValidationError
 
@@ -103,6 +107,17 @@ async def _caller_rows(org: str, namespace: str, subject: str) -> list[tuple[str
     return [(s, row) for s, row in rows if row is not None]
 
 
+async def holds_live_row(org: str, namespace: str, subject: str) -> bool:
+    """Whether `subject` holds a grant or a pending request on `namespace` under any of
+    their spellings, the rows the join counts as the caller's (`_caller_rows`). Raises
+    when the directory or the grants cannot be read."""
+    from server.auth.aliases import verified_spellings
+    from server.identity.store import grants as grants_repo
+
+    spellings = await verified_spellings(org, subject)
+    return bool(await grants_repo.stored_spellings(org, namespace, spellings))
+
+
 def _asked(row: GrantState) -> GrantRole | None:
     """The role `row`'s request asks for: a pending row's own role, since it holds none,
     or an active grant's `pending_role`; None when it asks for nothing."""
@@ -130,7 +145,8 @@ async def _join(
     """The join of the caller's row stored under `subject`, under its claim, beside their
     `others` live rows under their other spellings, and the namespace's kind when it filed
     a new request, whose admins are emailed; else None. It answers with the highest role
-    the person holds across all of them (`_top_grant`)."""
+    the person holds across all of them (`_top_grant`), or, holding none, the one an
+    inheriting service account reads through its creator (`_inherited_role`)."""
 
     ch = get_client()
     row = await ch.query_one(
@@ -190,7 +206,13 @@ async def _join(
     gated = decision == "pending" or restricted
     now = datetime.now(UTC).replace(tzinfo=None)
 
-    standing = await _standing(input, ch, mine, top, gated=gated, now=now)
+    # An inheriting service account with no grant of its own holds its creator's role here,
+    # but never on a restricted namespace (`authz._check_restricted`). A grant written now
+    # would replace that role, so a join at or below it changes nothing.
+    held_role = top.role if top is not None else None
+    if held_role is None and not restricted:
+        held_role = await _inherited_role(input, subject)
+    standing = await _standing(input, ch, mine, held_role, gated=gated, now=now)
     if standing is not None:
         return standing, None
 
@@ -228,12 +250,13 @@ async def _join(
                     "version": time.time_ns(),
                 }
             )
-            # A person who holds a grant under another spelling keeps it: the request is
-            # an elevation on it, as on the elevation path below.
+            # A person who holds a role under another spelling, or an inheriting account
+            # through its creator, keeps it while the request waits, as on the elevation
+            # path below.
             return NamespaceJoinOutput(
-                joined=top is not None,
+                joined=held_role is not None,
                 namespace=input.namespace,
-                role=top.role if top is not None else input.role,
+                role=held_role or input.role,
                 status="pending",
                 requested_role=input.role,
                 pending_admins=pending_admins,
@@ -303,22 +326,22 @@ async def _standing(
     input: NamespaceJoinInput,
     ch: Any,
     mine: Sequence[GrantState],
-    top: GrantState | None,
+    held_role: GrantRole | None,
     *,
     gated: bool,
     now: datetime,
 ) -> NamespaceJoinOutput | None:
     """The join's no-op answer, decided over every row of the person's (`mine`, under
-    each of their spellings, whose highest active grant is `top`): they hold the role
-    asked for or more, or a gated join's request for it already waits on one of them;
-    else None."""
+    each of their spellings) and the role they hold (`held_role`): they hold the role asked
+    for or more, or a gated join's request for it already waits on one of them; else
+    None."""
     asks = [_asked(r) for r in mine]
     asked = next((a for a in asks if a), None)
-    if top is not None and grant_rank(top.role) >= grant_rank(input.role):
+    if held_role is not None and grant_rank(held_role) >= grant_rank(input.role):
         return NamespaceJoinOutput(
             joined=False,
             namespace=input.namespace,
-            role=top.role,
+            role=held_role,
             status="active",
             requested_role=asked,
             pending_admins=(
@@ -330,13 +353,36 @@ async def _standing(
         return NamespaceJoinOutput(
             joined=False,
             namespace=input.namespace,
-            role=top.role if top is not None else input.role,
+            role=held_role or input.role,
             status="pending",
             requested_role=input.role,
             pending_admins=await _list_namespace_admins(ch, input.org, input.namespace),
             joined_at=now,
         )
     return None
+
+
+async def _inherited_role(input: NamespaceJoinInput, subject: str) -> GrantRole | None:
+    """The role `subject` holds on the namespace through its creator's live grant, where
+    it is a service account that inherits (`authz._lookup_grant`); None for anyone else.
+    A failed read raises, as the join's other reads do: taken for no role, it would write
+    the account a grant of its own, which replaces its creator's."""
+    from server.auth.aliases import verified_spellings
+    from server.auth.authz import read_grant_role
+    from server.auth.service_accounts import RegistryUnreadable, read_inheriting_creator
+    from server.core.errors import BackendUnavailableError
+
+    try:
+        creator = await read_inheriting_creator(input.org, subject)
+    except RegistryUnreadable as e:
+        raise BackendUnavailableError(
+            "the service-account registry could not be read", operation="namespace.join"
+        ) from e
+    if creator is None:
+        return None
+    spellings = await verified_spellings(input.org, creator)
+    role = await read_grant_role(input.org, input.namespace, spellings)
+    return cast(GrantRole, role.name.lower()) if role is not None else None
 
 
 async def _list_namespace_admins(ch: Any, org: str, namespace: str) -> list[str]:
@@ -825,7 +871,29 @@ async def handle_namespace_list_mine(
                 )
             )
 
+        # Inside the block: `taken_up` asks each inherited namespace's repository entry.
+        await _say_in_sessions(ch, input.org, out_rows)
         return NamespaceListMineOutput(rows=out_rows)
+
+
+async def _say_in_sessions(ch: Any, org: str, rows: list[_MineEntry]) -> None:
+    """Sets `in_sessions` on each memory row held by an active grant, from one `taken_up`
+    read over all of them: the read the context pack makes, so the label and the pack
+    agree. Every other row keeps None, as each row does when the read fails, noted: a
+    state that was not read is never answered as taken up."""
+    judged = [r for r in rows if r.kind == "memory" and r.status == "active"]
+    if not judged:
+        return
+    try:
+        taken = set(await taken_up(org, [r.namespace for r in judged], ch=ch))
+    except Exception as e:  # noqa: BLE001 — the list answers without the label
+        logging.getLogger(__name__).warning(
+            "namespace.list_mine: take-up state unread (%s); no in_sessions", e
+        )
+        degradations.partial("namespace.list_mine", "in_sessions_unread", e)
+        return
+    for r in judged:
+        r.in_sessions = r.namespace in taken
 
 
 async def _acknowledged(ch: Any, org: str, subject: str) -> set[str]:
@@ -839,27 +907,43 @@ async def _acknowledged(ch: Any, org: str, subject: str) -> set[str]:
     return {r["namespace"] for r in _one_per_namespace(rows) if not r.get("is_new")} & live
 
 
-async def taken_up(org: str, namespaces: Sequence[str], *, ch: Any | None = None) -> list[str]:
+def _taker() -> str:
+    """The subject whose acts take a namespace up: the token's, and with sign-in off the
+    single user."""
+    from server.auth.context import current_auth
+    from server.auth.default_namespace import auth_off_subject
+
+    auth = current_auth()
+    return auth.subject if auth is not None else auth_off_subject()
+
+
+async def taken_up(
+    org: str,
+    namespaces: Sequence[str],
+    *,
+    ch: Any | None = None,
+    own: Awaitable[set[str]] | None = None,
+) -> list[str]:
     """The namespaces of `namespaces`, in order, that the caller took up. A grant is its
     sender's act, so a namespace counts only after an act of the caller: the token names
     it (a `*` does not), a live grant of the caller is not flagged new, or a client token
     inherits one its creator took up that is not restricted. With sign-in off the caller
     is the single user. A failed grant or classification read raises; a failed alias or
-    creator lookup takes up less, never more."""
+    creator lookup takes up less, never more. `own` is the read of the caller's
+    acknowledged grants (`_acknowledged`) when the caller of this function sent it."""
     from server.auth.authz import names_namespace
     from server.auth.context import current_auth
-    from server.auth.default_namespace import auth_off_subject
     from server.auth.service_accounts import inheriting_creator
     from server.identity.app.namespace_classification import restricted_set
 
     auth = current_auth()
     taken = {ns for ns in namespaces if auth is not None and names_namespace(auth, org, ns)}
-    subject = auth.subject if auth is not None else auth_off_subject()
+    subject = _taker()
     unnamed = set(namespaces) - taken
     if not unnamed or not subject:
         return [ns for ns in namespaces if ns in taken]
     ch = ch or get_client()
-    taken |= await _acknowledged(ch, org, subject)
+    taken |= await (own if own is not None else _acknowledged(ch, org, subject))
     creator = await inheriting_creator(org, subject, ch=ch)
     if creator is not None:
         inherited = (unnamed - taken) & await _acknowledged(ch, org, creator)
@@ -871,6 +955,26 @@ async def taken_up(org: str, namespaces: Sequence[str], *, ch: Any | None = None
             if ns not in restricted and config_classification(org, ns) != RESTRICTED
         }
     return [ns for ns in namespaces if ns in taken]
+
+
+async def taken_up_memory_namespaces(org: str, home: str) -> list[str]:
+    """The memory namespaces besides `home` that the caller took up, in fan-out order:
+    the fan-out's own gates decide what is readable, and `taken_up` only narrows it. The
+    caller's grants are read beside the fan-out, as neither read needs the other's
+    answer: the list answers after the slower of the two, not after both in turn."""
+    from server.auth.fanout import namespaces_to_search
+
+    subject = _taker()
+    own = asyncio.ensure_future(_acknowledged(get_client(), org, subject)) if subject else None
+    try:
+        split = await namespaces_to_search(org, home, "all_mine", kinds="memory")
+        others = [ns for ns in split.read if ns != home]
+        return await taken_up(org, others, own=own) if others else []
+    finally:
+        # A fan-out that failed or named no other namespace leaves the read unused.
+        if own is not None:
+            own.cancel()
+            await asyncio.gather(own, return_exceptions=True)
 
 
 async def _namespace_meta(ch: Any, org: str, namespaces: list[str]) -> dict[str, dict[str, str]]:
@@ -907,6 +1011,9 @@ async def handle_namespace_mark_seen(
     ch = get_client()
     caller = _registry.resolve_subject(input.subject)
     now = datetime.now(UTC).replace(tzinfo=None)
+    # Committed, not batched: the table is partitioned by org, so a shared flush still
+    # makes a part per org, and a flush that spans more than 100 orgs fails for every
+    # insert in it.
     await ch.insert(
         "loom.namespace_visits",
         [

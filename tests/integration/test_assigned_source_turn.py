@@ -23,6 +23,7 @@ from loom_source_worker.host_backend import READER
 from loom_source_worker.mapping import digest, load
 from loom_source_worker.sync_types import ReaderError, ToolDefinition, ToolResult
 
+from tests.integration._eventually import within_cache_life
 from tests.integration._resources import unique_org
 from tests.integration.test_assigned_source_ch import _aged
 from tests.integration.test_knowledge_source_expiry import _pass_over
@@ -34,7 +35,8 @@ NAME = "handbook"
 REF = "docs"
 QUERY = "roll the canary and watch its error rate"
 _NO_COUNTS = dict.fromkeys(
-    ("listed", "uploaded", "unchanged", "too_large", "failed", "over_cap", "over_budget"), 0
+    ("listed", "uploaded", "unchanged", "too_large", "failed", "over_cap", "over_budget", "absent"),
+    0,
 )
 # The fixtures list four documents: one reads whole, one is cut short and two have no
 # fetch among the fixtures.
@@ -50,6 +52,8 @@ class _Host:
         self.allowed = frozenset({REF})
         # The Loom ops the worker sent, by name.
         self.ops: list[str] = []
+        # The calls made on the upstream connection: `list_tools`, and each tool called.
+        self.upstream: list[str] = []
         entries = json.loads((_FIXTURES / "tools.json").read_text())
         self._tools = [
             ToolDefinition(
@@ -69,6 +73,7 @@ class _Host:
     async def list_tools(self, ref: str) -> list[ToolDefinition]:
         if ref != REF:
             raise ReaderError("server_off")
+        self.upstream.append("list_tools")
         return list(self._tools)
 
     async def call_tool(self, ref: str, tool: str, arguments: dict[str, Any]) -> ToolResult:
@@ -76,6 +81,7 @@ class _Host:
             return await self._loom(tool, arguments)
         if ref != REF:
             raise ReaderError("server_off")
+        self.upstream.append(tool)
         for call in self._answers:
             if (call["name"], call["arguments"]) == (tool, arguments):
                 result = call["result"]
@@ -267,11 +273,47 @@ async def test_a_host_worker_imports_an_assigned_source_until_its_registrant_rem
     remove = {"org": org, "namespace": HOME, "name": NAME, "confirm": NAME}
     removed = _post(base, administrator, "knowledge.source.remove", remove)
     assert removed.status_code == 200, removed.text[:300]
-    assert removed.json() == {"name": NAME, "documents_pending": 0}
+    assert removed.json() == {"name": NAME, "documents_pending": 0, "copies": "retiring"}
     assert uri not in _hits(base, member, org)
     got = _post(base, member, "knowledge.get", {"org": org, "namespace": HOME, "source_uri": uri})
     assert got.status_code == 200 and got.json()["found"] is False, got.text[:300]
     assert (await host.run()) == RunSummary()
+
+
+@pytest.mark.asyncio
+async def test_a_quiet_assigned_turn_sends_the_stated_requests(
+    control_plane_url: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    worker_source_org: Any,
+    tmp_path: Path,
+) -> None:
+    """Fails when a requested turn of an assigned source that uploads nothing makes more
+    or fewer calls on the upstream connection, or sends more or fewer Loom operations,
+    than tests/unit/source_quiet_turns.py and the page state, or when one run of the
+    worker starts another number of turns than they say."""
+    from tests.unit.source_quiet_turns import (
+        ASSIGNED_LOOM_OPS,
+        ASSIGNED_TURNS_A_RUN,
+        ASSIGNED_UPSTREAM_CALLS,
+    )
+
+    base = control_plane_url
+    org, _, _, host = _assigned(
+        base, mint_test_token, ch_client, worker_source_org, tmp_path, "host-quiet"
+    )
+    (first,) = (await host.run()).turns
+    assert (first.outcome, first.counts) == ("done", _FIRST) and host.puts() == 1
+
+    _sync_now(base, mint_test_token, org)
+    host.upstream.clear()
+    sent = len(host.ops)
+    (quiet,) = (await host.run()).turns
+    assert (quiet.outcome, quiet.error, quiet.retired) == ("done", "", 0)
+    assert quiet.counts["uploaded"] == 0 and host.puts() == 1
+    assert len(host.upstream) == ASSIGNED_UPSTREAM_CALLS, host.upstream
+    assert len(host.ops) - sent == ASSIGNED_LOOM_OPS, host.ops[sent:]
+    assert HostLimits().turns == ASSIGNED_TURNS_A_RUN
 
 
 @pytest.mark.asyncio
@@ -339,7 +381,10 @@ async def test_a_parked_host_workers_copies_are_retired_past_the_age_bound_and_i
             await cleanup.run_once()
         assert not await queue.pending(entry)
         assert [turn.counts for turn in (await host.run()).turns] == [_FIRST]
-        assert host.puts() == 2 and uri in _hits(base, member, org)
+        assert host.puts() == 2
+        # Each process of the server but the one that took the commit keeps the stamp
+        # it read while the source was past the bound.
+        assert await within_cache_life(lambda: uri in _hits(base, member, org))
     finally:
         await ch.disconnect()
         if pg.enabled():

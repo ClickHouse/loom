@@ -1,7 +1,8 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MemoryListEntry, MyNamespaceEntry, WhoAmI } from "../api";
+import { ApiError } from "../lib/errors";
 import { SENSITIVE_LABEL } from "../lib/format";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
@@ -44,6 +45,10 @@ vi.mock("../api", async (importOriginal) => {
         : { entries: [entry("coffee_pref"), entry("tea_pref")], total: 2, today: 2, truncated: false },
     ),
     bulkGetMemories: vi.fn(async () => ({ results: {}, missing: [] })),
+    // The selection's review: a test that previews fails on a call it did not expect.
+    applyMemories: vi.fn(async () => {
+      throw new Error("no preview was expected");
+    }),
     getMemory: vi.fn(),
     listConflicts: vi.fn(async () => ({ rows: [] })),
     conflictKeys: vi.fn(async (): Promise<string[]> => []),
@@ -68,7 +73,7 @@ vi.mock("../api", async (importOriginal) => {
     })),
   };
 });
-import { bulkGetMemories, conflictKeys, getMemory, listMemories, searchMemory } from "../api";
+import { applyMemories, bulkGetMemories, conflictKeys, getMemory, listMemories, searchMemory } from "../api";
 
 const row = (namespace: string, role: MyNamespaceEntry["role"]): MyNamespaceEntry => ({
   namespace,
@@ -112,7 +117,7 @@ describe("Recent search why-line", () => {
 
     await userEvent.type(screen.getByLabelText("Search memories"), "milk");
 
-    await waitFor(() => expect(searchMemory).toHaveBeenCalled(), { timeout: 3000 });
+    await waitFor(() => expect(searchMemory).toHaveBeenCalled());
     const [, query, opts] = must(vi.mocked(searchMemory).mock.calls.at(-1), "last searchMemory call");
     expect(query).toBe("milk");
     expect(opts).toMatchObject({ top_k: 50, explain: true, legs: ["memory"], bodies: "excerpt" });
@@ -178,7 +183,7 @@ describe("Recent search with one key written by two sessions", () => {
     render(<Recent />);
     await waitFor(() => expect(listMemories).toHaveBeenCalled());
     await userEvent.type(screen.getByLabelText("Search memories"), "deploy");
-    await waitFor(() => expect(searchMemory).toHaveBeenCalled(), { timeout: 3000 });
+    await waitFor(() => expect(searchMemory).toHaveBeenCalled());
   };
 
   beforeEach(() => {
@@ -304,6 +309,77 @@ describe("Recent search with one key written by two sessions", () => {
     expect(getMemory).toHaveBeenCalledWith(expect.objectContaining({ namespace: "bob" }), "deploy_note");
   });
 
+  // Fails when a ticked hit of a namespace the caller cannot write is sent in a preview:
+  // its refusal would take every other writer's preview with it.
+  it("reviews a foreign hit its namespace's role cannot write as refused, and sends no call for it", async () => {
+    const away = written("one", { value: "bob note", version: 2, version_text: "2" });
+    vi.mocked(listMemories).mockImplementation(async (id, _limit, opts) => ({
+      entries: opts?.contains || (id as { namespace: string }).namespace !== "bob" ? [] : [away],
+      total: 1,
+      today: 1,
+      truncated: false,
+    }));
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: [ranked("one", { namespace: "bob", version: 2, version_text: "2" })],
+      embedding_model: "fake",
+    } as never);
+    useStore.setState({
+      whoami: { ...admin, roles: [] },
+      myNamespaces: [row("alice", "writer"), row("bob", "viewer")],
+    });
+    await search();
+    await userEvent.click(await screen.findByLabelText("Select deploy_note"));
+    await userEvent.click(await screen.findByRole("button", { name: "Delete…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete 1 memory" }, { timeout: 5000 });
+    fireEvent.change(within(dialog).getByLabelText("Reason"), { target: { value: "stale" } });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Preview" }));
+    expect(await within(dialog).findByText(/^Refused: Needs writer on bob/)).toBeInTheDocument();
+    expect(within(dialog).getByRole("status")).toHaveTextContent("1 selected: 0 will be deleted, 1 refused");
+    expect(applyMemories).not.toHaveBeenCalled();
+  });
+
+  // Fails when a hit of a namespace where the server decides (a `*` claim that names no
+  // grant there) is called refused without the server being asked.
+  it("previews a foreign hit whose namespace's role the server decides", async () => {
+    const away = written("one", { value: "bob note", version: 2, version_text: "2" });
+    vi.mocked(listMemories).mockImplementation(async (id, _limit, opts) => ({
+      entries: opts?.contains || (id as { namespace: string }).namespace !== "bob" ? [] : [away],
+      total: 1,
+      today: 1,
+      truncated: false,
+    }));
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: [ranked("one", { namespace: "bob", version: 2, version_text: "2" })],
+      embedding_model: "fake",
+    } as never);
+    vi.mocked(applyMemories).mockResolvedValueOnce({
+      dry_run: true,
+      matched: 1,
+      applied: 0,
+      would_apply: 1,
+      refused: 0,
+      noop: 0,
+      failed: 0,
+      truncated: false,
+      rows: [{ memory_key: "deploy_note", status: "would_apply", version_text: "2", detail: "" }],
+    });
+    useStore.setState({
+      whoami: { ...admin, roles: [], namespaces: ["*"] },
+      myNamespaces: [row("alice", "writer")],
+    });
+    await search();
+    await userEvent.click(await screen.findByLabelText("Select deploy_note"));
+    await userEvent.click(await screen.findByRole("button", { name: "Delete…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete 1 memory" }, { timeout: 5000 });
+    fireEvent.change(within(dialog).getByLabelText("Reason"), { target: { value: "stale" } });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Preview" }));
+    expect(await within(dialog).findByText("Will delete")).toBeInTheDocument();
+    expect(applyMemories).toHaveBeenCalledExactlyOnceWith(
+      { org: "dev", namespace: "bob" },
+      expect.objectContaining({ agent: "claude-desktop", target: { keys: ["deploy_note"] }, dry_run: true }),
+    );
+  });
+
   it("keeps both rows of the key on screen and gives the guidance to the ranked one only", async () => {
     // Both rows hold the typed word, so both stay; only session one's was ranked.
     const both = [written("one"), written("two")];
@@ -325,6 +401,46 @@ describe("Recent search with one key written by two sessions", () => {
     await userEvent.click(ofSession("note of session one"));
     expect(await screen.findByTestId("search-why")).toHaveTextContent("Suggested use: validate lead");
     expect(screen.getAllByTestId("search-score")).toHaveLength(1);
+  });
+
+  // Fails when the Memories list shows a disputed definition only inside "Why this result".
+  it("shows the chip on a ranked row's meta line", async () => {
+    feed(written("one"));
+    const use_guidance = {
+      next_step: "clarify_dispute",
+      reasons: ["dispute_unresolved"],
+      dispute: "unresolved",
+      definition_dispute: {
+        state: "suspected",
+        names: ["active user"],
+        applies_to: {},
+        others: [
+          {
+            memory_key: "definition/active-user-finance",
+            memory_id: "m-2",
+            content_sha256: "b".repeat(64),
+            actor: "human:dana@example.com",
+            term: "Active User",
+            applies_to: {},
+            body: "Signed in during the last 90 days.",
+          },
+        ],
+        incomplete: false,
+      },
+    };
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: [ranked("one", { use_guidance })],
+      embedding_model: "fake",
+    } as never);
+    await search();
+    const card = (await screen.findByText("note of session one")).closest("[data-memory-key]") as HTMLElement;
+    expect(await within(card).findByText("Disputed")).toBeInTheDocument();
+    expect(within(card).getByTestId("search-score")).toBeInTheDocument();
+    // The row holds the badge alone: the other definitions are behind "Why this result".
+    expect(within(card).queryByRole("button", { name: /^Other definitions/ })).toBeNull();
+    await userEvent.click(within(card).getByRole("button", { name: "Why this result" }));
+    const why = await screen.findByTestId("search-why");
+    expect(within(why).getByRole("button", { name: "Other definitions (1)" })).toBeInTheDocument();
   });
 
   it("keeps a ranked row visible but gives it no guidance or score when its revision is not the hit's", async () => {
@@ -366,7 +482,7 @@ describe("Recent search with one key written by two sessions", () => {
     } as never);
     await search();
 
-    await waitFor(() => expect(searchMemory).toHaveBeenCalled(), { timeout: 3000 });
+    await waitFor(() => expect(searchMemory).toHaveBeenCalled());
     await waitFor(() => expect(screen.queryByText("note of session one")).toBeNull());
     expect(screen.queryByText("note of session two")).toBeNull();
     expect(screen.queryByTestId("search-score")).toBeNull();
@@ -762,12 +878,10 @@ describe("Recent search under a tag filter", () => {
     render(<Recent />);
     await screen.findByText("coffee_pref");
     await userEvent.type(screen.getByLabelText("Search memories"), "tag:work coffee");
-    await waitFor(
-      () =>
-        expect(
-          vi.mocked(listMemories).mock.calls.some(([, , o]) => o?.contains === "coffee" && o.tags?.[0] === "work"),
-        ).toBe(true),
-      { timeout: 3000 },
+    await waitFor(() =>
+      expect(
+        vi.mocked(listMemories).mock.calls.some(([, , o]) => o?.contains === "coffee" && o.tags?.[0] === "work"),
+      ).toBe(true),
     );
     // One ranked search for the query: the filter landing a moment later re-sends only the
     // keyword read, whose last call carries the tag.
@@ -820,15 +934,11 @@ describe("Recent search after a local write", () => {
     render(<Recent />);
     await screen.findByText("old_pref");
     await userEvent.type(screen.getByLabelText("Search memories"), "milk");
-    await waitFor(() => expect(screen.getByLabelText("Search and filters")).toHaveTextContent("3 matches"), {
-      timeout: 3000,
-    });
+    await waitFor(() => expect(screen.getByLabelText("Search and filters")).toHaveTextContent("3 matches"));
     // A write here (old_pref deleted): the search runs again and its ranking is in flight.
     written = true;
     act(() => useStore.getState().bumpMemoriesVersion());
-    await waitFor(() => expect(vi.mocked(searchMemory).mock.calls.filter(([, q]) => q === "milk")).toHaveLength(2), {
-      timeout: 3000,
-    });
+    await waitFor(() => expect(vi.mocked(searchMemory).mock.calls.filter(([, q]) => q === "milk")).toHaveLength(2));
     expect(screen.getByText("oat_pref")).toBeInTheDocument();
     // Its scoring stays while the new ranking reads.
     expect(screen.getAllByRole("button", { name: "Why this result" }).length).toBeGreaterThan(0);
@@ -864,13 +974,11 @@ describe("Recent search after a local write", () => {
     render(<Recent />);
     await screen.findByText("milk_note");
     await userEvent.type(screen.getByLabelText("Search memories"), "milk");
-    expect((await screen.findAllByText("far_pref", {}, { timeout: 3000 })).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("far_pref")).length).toBeGreaterThan(0);
     // A write (far_pref may be gone): its copy from before the write is not drawn again.
     written = true;
     act(() => useStore.getState().bumpMemoriesVersion());
-    await waitFor(() => expect(vi.mocked(searchMemory).mock.calls.filter(([, q]) => q === "milk")).toHaveLength(2), {
-      timeout: 3000,
-    });
+    await waitFor(() => expect(vi.mocked(searchMemory).mock.calls.filter(([, q]) => q === "milk")).toHaveLength(2));
     await waitFor(() => expect(screen.queryAllByText("far_pref")).toHaveLength(0));
     expect(screen.getAllByText("milk_note").length).toBeGreaterThan(0);
   });
@@ -904,17 +1012,17 @@ describe("Recent search after a local write", () => {
     render(<Recent />);
     await screen.findByText("milk_note");
     await userEvent.type(screen.getByLabelText("Search memories"), "milk");
-    expect((await screen.findAllByText("far_pref", {}, { timeout: 3000 })).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("far_pref")).length).toBeGreaterThan(0);
     const runs = () => vi.mocked(searchMemory).mock.calls.filter(([, q]) => q === "milk").length;
     // A write; the ranking fails, and far_pref (outside the page) is not kept.
     phase = 1;
     act(() => useStore.getState().bumpMemoriesVersion());
-    await waitFor(() => expect(runs()).toBe(2), { timeout: 3000 });
+    await waitFor(() => expect(runs()).toBe(2));
     await waitFor(() => expect(screen.queryAllByText("far_pref")).toHaveLength(0));
     // far_pref joins the page; another write ranks again and is still reading.
     phase = 2;
     act(() => useStore.getState().bumpMemoriesVersion());
-    await waitFor(() => expect(runs()).toBe(3), { timeout: 3000 });
+    await waitFor(() => expect(runs()).toBe(3));
     // The run's keyword read answers at once; let it draw before the negative check.
     await act(async () => {});
     expect(screen.queryAllByText("far_pref")).toHaveLength(0);
@@ -931,9 +1039,7 @@ describe("Recent search after a local write", () => {
     render(<Recent />);
     await screen.findByText("milk_note");
     await userEvent.type(screen.getByLabelText("Search memories"), "zebra");
-    expect(
-      await screen.findByText((_, el) => el?.textContent === "No memories match zebra", {}, { timeout: 3000 }),
-    ).toBeInTheDocument();
+    expect(await screen.findByText((_, el) => el?.textContent === "No memories match zebra")).toBeInTheDocument();
     // Its Clear takes the words too.
     await userEvent.click(screen.getAllByRole("button", { name: "Clear filters" }).at(-1) as HTMLElement);
     expect(screen.getByLabelText("Search memories")).toHaveValue("");
@@ -954,10 +1060,10 @@ describe("Recent search after a local write", () => {
     await userEvent.type(box, "zebra");
     const noMatch = (words: string) => (_: string, el: Element | null) =>
       el?.textContent === `No memories match ${words}`;
-    expect(await screen.findByText(noMatch("zebra"), {}, { timeout: 3000 })).toBeInTheDocument();
+    expect(await screen.findByText(noMatch("zebra"))).toBeInTheDocument();
     fireEvent.change(box, { target: { value: "zzq" } });
     expect(screen.getByText(noMatch("zebra"))).toBeInTheDocument();
-    expect(await screen.findByText(noMatch("zzq"), {}, { timeout: 3000 })).toBeInTheDocument();
+    expect(await screen.findByText(noMatch("zzq"))).toBeInTheDocument();
   });
 
   it("names the searched words in the low-confidence note until the retyped search answers", async () => {
@@ -977,10 +1083,10 @@ describe("Recent search after a local write", () => {
     await userEvent.type(box, "zebra");
     const note = (words: string) => (_: string, el: Element | null) =>
       el?.tagName !== "STRONG" && (el?.textContent ?? "").startsWith(`Low confidence. No strong match for "${words}"`);
-    expect((await screen.findAllByText(note("zebra"), {}, { timeout: 3000 })).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText(note("zebra"))).length).toBeGreaterThan(0);
     fireEvent.change(box, { target: { value: "zzq" } });
     expect(screen.getAllByText(note("zebra")).length).toBeGreaterThan(0);
-    expect((await screen.findAllByText(note("zzq"), {}, { timeout: 3000 })).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText(note("zzq"))).length).toBeGreaterThan(0);
   });
 
   it("a search that failed outright brings none of its earlier ranked hits back on the next run", async () => {
@@ -1010,19 +1116,17 @@ describe("Recent search after a local write", () => {
     render(<Recent />);
     await screen.findByText("oat_pref");
     await userEvent.type(screen.getByLabelText("Search memories"), "milk");
-    await waitFor(() => expect(screen.getByLabelText("Search and filters")).toHaveTextContent("2 matches"), {
-      timeout: 3000,
-    });
+    await waitFor(() => expect(screen.getByLabelText("Search and filters")).toHaveTextContent("2 matches"));
     const runs = () => vi.mocked(searchMemory).mock.calls.filter(([, q]) => q === "milk").length;
     // A write; no keyword rows and the ranking fails: the search fails as a whole.
     phase = 1;
     act(() => useStore.getState().bumpMemoriesVersion());
-    await waitFor(() => expect(runs()).toBe(2), { timeout: 3000 });
+    await waitFor(() => expect(runs()).toBe(2));
     await waitFor(() => expect(screen.queryByText("milk_note")).toBeNull());
     // Another write: keyword rows again, the ranking still reading.
     phase = 2;
     act(() => useStore.getState().bumpMemoriesVersion());
-    await waitFor(() => expect(runs()).toBe(3), { timeout: 3000 });
+    await waitFor(() => expect(runs()).toBe(3));
     expect(await screen.findByText("milk_note")).toBeInTheDocument();
     expect(screen.queryByText("oat_pref")).toBeNull();
   });
@@ -1052,16 +1156,35 @@ describe("Recent search after a local write", () => {
     render(<Recent />);
     await screen.findByText("oat_pref");
     await userEvent.type(screen.getByLabelText("Search memories"), "milk");
-    await waitFor(() => expect(screen.getByLabelText("Search and filters")).toHaveTextContent("2 matches"), {
-      timeout: 3000,
-    });
+    await waitFor(() => expect(screen.getByLabelText("Search and filters")).toHaveTextContent("2 matches"));
     written = true;
     act(() => useStore.getState().bumpMemoriesVersion());
-    await waitFor(() => expect(vi.mocked(searchMemory).mock.calls.filter(([, q]) => q === "milk")).toHaveLength(2), {
-      timeout: 3000,
-    });
+    await waitFor(() => expect(vi.mocked(searchMemory).mock.calls.filter(([, q]) => q === "milk")).toHaveLength(2));
     await waitFor(() => expect(screen.queryByText("oat_pref")).toBeNull());
     expect(screen.getByText("milk_note")).toBeInTheDocument();
+  });
+
+  it.each([
+    [false, "Search failed (The namespace is too large to search whole.)."],
+    [true, "Ranked search failed (The namespace is too large to search whole.); showing the keyword matches only."],
+  ])("says why a refused ranked search shows what it shows (keyword rows: %s)", async (keyword, line) => {
+    vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) =>
+      opts?.contains
+        ? keyword
+          ? { entries: [entry("milk_note")], total: 1, today: 0, truncated: false }
+          : { entries: [], total: 0, today: 0, truncated: false }
+        : { entries: [entry("milk_note"), entry("oat_pref")], total: 2, today: 0, truncated: false },
+    );
+    vi.mocked(searchMemory).mockRejectedValue(
+      new ApiError({ status: 422, code: "SCOPE_TOO_LARGE", message: "The namespace is too large to search whole." }),
+    );
+    render(<Recent />);
+    await screen.findByText("oat_pref");
+    await userEvent.type(screen.getByLabelText("Search memories"), "milk");
+    expect(await screen.findByText(line)).toBeInTheDocument();
+    expect(screen.queryByText("oat_pref")).toBeNull();
+    if (keyword) expect(screen.getByText("milk_note")).toBeInTheDocument();
+    else expect(screen.queryByText(/No memories match/)).toBeNull();
   });
 
   it("searches again after a write here, so a deleted or pinned hit shows as it now is", async () => {
@@ -1074,13 +1197,9 @@ describe("Recent search after a local write", () => {
     render(<Recent />);
     await screen.findByText("coffee_pref");
     await userEvent.type(screen.getByLabelText("Search memories"), "milk");
-    await waitFor(() => expect(vi.mocked(searchMemory).mock.calls.filter(([, q]) => q === "milk")).toHaveLength(1), {
-      timeout: 3000,
-    });
+    await waitFor(() => expect(vi.mocked(searchMemory).mock.calls.filter(([, q]) => q === "milk")).toHaveLength(1));
     act(() => useStore.getState().bumpMemoriesVersion());
-    await waitFor(() => expect(vi.mocked(searchMemory).mock.calls.filter(([, q]) => q === "milk")).toHaveLength(2), {
-      timeout: 3000,
-    });
+    await waitFor(() => expect(vi.mocked(searchMemory).mock.calls.filter(([, q]) => q === "milk")).toHaveLength(2));
   });
 });
 
@@ -1121,7 +1240,7 @@ describe("Recent across a namespace switch", () => {
     render(<Recent />);
     await screen.findByText("coffee_pref");
     await userEvent.type(screen.getByLabelText("Search memories"), "milk");
-    expect(await screen.findByText("alice_only", {}, { timeout: 3000 })).toBeInTheDocument();
+    expect(await screen.findByText("alice_only")).toBeInTheDocument();
     act(() =>
       useStore.setState({
         identity: { org: "dev", namespace: "bob", agent: "loom-ui" },
@@ -1167,9 +1286,8 @@ describe("Recent across a namespace switch", () => {
     await screen.findByText("coffee_pref");
     const box = screen.getByLabelText("Search memories");
     await userEvent.type(box, "milk");
-    await waitFor(
-      () => expect(vi.mocked(listMemories).mock.calls.some(([, , o]) => o?.contains === "milk")).toBe(true),
-      { timeout: 3000 },
+    await waitFor(() =>
+      expect(vi.mocked(listMemories).mock.calls.some(([, , o]) => o?.contains === "milk")).toBe(true),
     );
     await userEvent.clear(box);
     const bar = screen.getByLabelText("Search and filters");
@@ -1228,7 +1346,7 @@ describe("Recent search asks for what it can show", () => {
     await new Promise((r) => setTimeout(r, 350));
     expect(searchMemory).not.toHaveBeenCalled();
     fireEvent.change(box, { target: { value: "mi" } });
-    await waitFor(() => expect(searchMemory).toHaveBeenCalledTimes(1), { timeout: 3000 });
+    await waitFor(() => expect(searchMemory).toHaveBeenCalledTimes(1));
   });
 
   it("a retype before the answer aborts the stale search", async () => {
@@ -1245,10 +1363,10 @@ describe("Recent search asks for what it can show", () => {
     await waitFor(() => expect(listMemories).toHaveBeenCalled());
     const box = screen.getByLabelText("Search memories");
     fireEvent.change(box, { target: { value: "milk" } });
-    await waitFor(() => expect(searchMemory).toHaveBeenCalledTimes(1), { timeout: 3000 });
+    await waitFor(() => expect(searchMemory).toHaveBeenCalledTimes(1));
     expect(signals[0].aborted).toBe(false);
     fireEvent.change(box, { target: { value: "milk oat" } });
-    await waitFor(() => expect(searchMemory).toHaveBeenCalledTimes(2), { timeout: 3000 });
+    await waitFor(() => expect(searchMemory).toHaveBeenCalledTimes(2));
     expect(signals[0].aborted).toBe(true); // the first search is cancelled…
     expect(signals[1].aborted).toBe(false); // …the current one is not
     release();
@@ -1326,7 +1444,7 @@ describe("Recent search finds every row that names the word", () => {
     expect(kw[2]).toMatchObject({ contains: "Azure" });
     // A row that holds the text and was not ranked shows no score; the ranked rows do, the
     // one that holds the text too (coffee_pref) included.
-    const scores = await screen.findAllByTestId("search-score", undefined, { timeout: 3000 });
+    const scores = await screen.findAllByTestId("search-score");
     expect(scores.map((n) => n.closest("[data-memory-key]")?.getAttribute("data-memory-key")).sort()).toEqual([
       "coffee_pref",
       "tea_pref",
@@ -1467,10 +1585,260 @@ describe("Recent search with a hit that names no session", () => {
     await screen.findByText("coffee_pref");
 
     await userEvent.type(screen.getByLabelText("Search memories"), "milk");
-    await waitFor(() => expect(searchMemory).toHaveBeenCalled(), { timeout: 3000 });
+    await waitFor(() => expect(searchMemory).toHaveBeenCalled());
 
     // The loaded row is user "user"'s; the hit is user "other"'s and is not resolved.
     await waitFor(() => expect(screen.queryByText("coffee_pref")).toBeNull());
     expect(screen.queryByText("tea_pref")).toBeNull();
+  });
+});
+
+// The Status choice "Verified by another person": the page asks the search for the filter
+// and shows that answer's rows alone. Nothing the server did not filter stands under it.
+describe("Recent search under Verified by another person", () => {
+  // Click UI's Select items carry no option role; they are addressed by value.
+  const item = (value: string) => document.querySelector<HTMLElement>(`[cui-select-item][data-value="${value}"]`);
+  const toolbar = () => screen.getByLabelText("Search and filters");
+  async function pickStatus(value: string) {
+    await userEvent.click(within(toolbar()).getByRole("button", { name: "Status" }));
+    await waitFor(() => expect(item(value)).not.toBeNull());
+    await userEvent.click(item(value) as HTMLElement);
+  }
+  const hit = (memory_key: string, over: Record<string, unknown> = {}) => ({
+    ...writer,
+    memory_key,
+    memory_type: "semantic",
+    content_excerpt: `excerpt of ${memory_key}`,
+    distance: 0.3,
+    similarity: 0.7,
+    rank_score: 0.8,
+    confidence: 0.9,
+    ...over,
+  });
+  const answer = (over: Record<string, unknown> = {}) =>
+    ({ results: [hit("coffee_pref")], embedding_model: "fake", ...over }) as never;
+  const keywordReads = () => vi.mocked(listMemories).mock.calls.filter(([, , opts]) => opts?.contains);
+  const lastSearch = () => must(vi.mocked(searchMemory).mock.calls.at(-1), "last searchMemory call")[2];
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetNamespaceRoleCache();
+    // The keyword read holds a row the filtered search does not: it must never show.
+    vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) =>
+      opts?.contains
+        ? { entries: [entry("tea_pref")], total: 1, today: 0, truncated: false }
+        : { entries: [entry("coffee_pref"), entry("tea_pref")], total: 2, today: 2, truncated: false },
+    );
+    vi.mocked(searchMemory).mockImplementation(async () => answer());
+    useStore.setState({
+      authed: true,
+      whoami: admin,
+      myNamespaces: [row("alice", "admin")],
+      identity: { org: "dev", namespace: "alice", agent: "loom-ui" },
+      view: "memories",
+    });
+  });
+  afterEach(() => {
+    cleanup();
+    useStore.setState({ whoami: null, myNamespaces: null, identity: null });
+  });
+
+  it("the choice sends reviewed_only and hides keyword rows", async () => {
+    render(<Recent />);
+    await screen.findByText("coffee_pref");
+    await pickStatus("reviewed");
+    await userEvent.type(screen.getByLabelText("Search memories"), "pref");
+
+    await waitFor(() => expect(searchMemory).toHaveBeenCalled());
+    expect(lastSearch()).toMatchObject({ reviewed_only: true, top_k: 50, explain: true, legs: ["memory"] });
+    // The ranked hit is the list; the row that only holds the word is not read or shown.
+    expect(await screen.findByText("coffee_pref")).toBeInTheDocument();
+    await waitFor(() => expect(toolbar()).toHaveTextContent("1 match"));
+    expect(screen.queryByText("tea_pref")).toBeNull();
+    expect(keywordReads()).toHaveLength(0);
+    expect(screen.getByText("Keyword matches are hidden while this filter is on")).toBeInTheDocument();
+  });
+
+  it("shows no count while the filtered search is on its way", async () => {
+    render(<Recent />);
+    await screen.findByText("coffee_pref");
+    await userEvent.type(screen.getByLabelText("Search memories"), "pref");
+    await waitFor(() => expect(toolbar()).toHaveTextContent("match"));
+    // The filtered search is held: neither the unfiltered search's count nor the browse
+    // range stands for a list that shows no row yet.
+    let release: (value: never) => void = () => {};
+    vi.mocked(searchMemory).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+    await pickStatus("reviewed");
+    await waitFor(() => expect(lastSearch()).toMatchObject({ reviewed_only: true }));
+    expect(toolbar()).not.toHaveTextContent(/match| of \d/);
+    release(answer());
+    await waitFor(() => expect(toolbar()).toHaveTextContent("1 match"));
+  });
+
+  it("says the filter was not applied when the server ignored it and shows no row", async () => {
+    vi.mocked(searchMemory).mockImplementation(async () => answer({ ignored_args: ["reviewed_only"] }));
+    render(<Recent />);
+    await screen.findByText("coffee_pref");
+    await pickStatus("reviewed");
+    await userEvent.type(screen.getByLabelText("Search memories"), "pref");
+
+    const notice = await screen.findByText("This server did not apply the filter.");
+    expect(notice.closest("[role=status]")).toHaveTextContent(
+      'Its search does not know "Verified by another person" yet.',
+    );
+    // No ranked row of the unfiltered answer is rendered, counted or selectable.
+    expect(screen.queryByText("coffee_pref")).toBeNull();
+    expect(screen.queryByText("tea_pref")).toBeNull();
+    expect(toolbar()).not.toHaveTextContent("match");
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.queryByText("No memory here was verified by another person")).toBeNull();
+  });
+
+  it("says reviews could not be checked and offers retry", async () => {
+    vi.mocked(searchMemory).mockImplementationOnce(async () =>
+      answer({ degraded: ["memory.search: review_check_rows_dropped (TimeoutError)"] }),
+    );
+    render(<Recent />);
+    await screen.findByText("coffee_pref");
+    await pickStatus("reviewed");
+    await userEvent.type(screen.getByLabelText("Search memories"), "pref");
+
+    const said = await screen.findByText("Reviews could not be checked, so no memory is shown.");
+    expect(screen.queryByText("coffee_pref")).toBeNull();
+    let release: (value: never) => void = () => {};
+    vi.mocked(searchMemory).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+    const calls = vi.mocked(searchMemory).mock.calls.length;
+    await userEvent.click(within(must(said.parentElement, "notice")).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(vi.mocked(searchMemory).mock.calls.length).toBe(calls + 1));
+    expect(lastSearch()).toMatchObject({ reviewed_only: true });
+    // The retry is held: the browse range from before the choice does not stand over a
+    // list that shows no row.
+    expect(toolbar()).not.toHaveTextContent(/match| of \d/);
+    // Its answer is filtered, so its row shows.
+    release(answer());
+    expect(await screen.findByText("coffee_pref")).toBeInTheDocument();
+    expect(screen.queryByText("Reviews could not be checked, so no memory is shown.")).toBeNull();
+  });
+
+  it("a failed filtered search says so and offers retry", async () => {
+    vi.mocked(searchMemory).mockRejectedValueOnce(new Error("search down"));
+    render(<Recent />);
+    await screen.findByText("coffee_pref");
+    await pickStatus("reviewed");
+    await userEvent.type(screen.getByLabelText("Search memories"), "pref");
+
+    const said = await screen.findByText(/^Search failed/);
+    expect(screen.queryByText("coffee_pref")).toBeNull();
+    // The count reads as it does for a failed search without the choice.
+    expect(toolbar()).toHaveTextContent("0 matches");
+    const calls = vi.mocked(searchMemory).mock.calls.length;
+    await userEvent.click(within(said).getByRole("button", { name: "Retry" }));
+    // Retry runs the filtered search again; its answer's row shows.
+    await waitFor(() => expect(vi.mocked(searchMemory).mock.calls.length).toBe(calls + 1));
+    expect(lastSearch()).toMatchObject({ reviewed_only: true });
+    expect(await screen.findByText("coffee_pref")).toBeInTheDocument();
+    expect(screen.queryByText(/^Search failed/)).toBeNull();
+  });
+
+  it("the empty state names the filter", async () => {
+    vi.mocked(searchMemory).mockImplementation(async () => answer({ results: [] }));
+    render(<Recent />);
+    await screen.findByText("coffee_pref");
+    await pickStatus("reviewed");
+    await userEvent.type(screen.getByLabelText("Search memories"), "pref");
+
+    expect(await screen.findByText("No memory here was verified by another person")).toBeInTheDocument();
+    expect(screen.queryByText("coffee_pref")).toBeNull();
+    // A filtered answer with no hit is an answer: it is counted.
+    expect(toolbar()).toHaveTextContent("0 matches");
+    // Clearing the search keeps the choice, which then asks for a search.
+    await userEvent.click(screen.getByRole("button", { name: "Clear search" }));
+    expect(await screen.findByText("Search to see the memories another person verified")).toBeInTheDocument();
+    expect(within(toolbar()).getByRole("button", { name: "Status" })).toHaveTextContent("Verified by another person");
+  });
+
+  it("switching the choice runs the search again", async () => {
+    // Unfiltered, the search ranks both rows; filtered, only the reviewed one.
+    vi.mocked(searchMemory).mockImplementation(async (_id, _q, opts) =>
+      answer({ results: opts?.reviewed_only ? [hit("coffee_pref")] : [hit("coffee_pref"), hit("tea_pref")] }),
+    );
+    vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) =>
+      opts?.contains
+        ? { entries: [], total: 0, today: 0, truncated: false }
+        : { entries: [entry("coffee_pref"), entry("tea_pref")], total: 2, today: 2, truncated: false },
+    );
+    render(<Recent />);
+    await screen.findByText("coffee_pref");
+    await userEvent.type(screen.getByLabelText("Search memories"), "pref");
+    await waitFor(() => expect(toolbar()).toHaveTextContent("2 matches"));
+    expect(lastSearch()).not.toHaveProperty("reviewed_only");
+    const before = vi.mocked(searchMemory).mock.calls.length;
+
+    await pickStatus("reviewed");
+    // The unfiltered answer's rows leave at once, before the filtered search answers.
+    expect(screen.queryByText("tea_pref")).toBeNull();
+    await waitFor(() => expect(vi.mocked(searchMemory).mock.calls.length).toBe(before + 1));
+    expect(lastSearch()).toMatchObject({ reviewed_only: true });
+    await waitFor(() => expect(toolbar()).toHaveTextContent("1 match"));
+    expect(screen.getByText("coffee_pref")).toBeInTheDocument();
+    expect(screen.queryByText("tea_pref")).toBeNull();
+
+    // And back: the filtered answer is not reused for the unfiltered list.
+    await pickStatus("live");
+    await waitFor(() => expect(vi.mocked(searchMemory).mock.calls.length).toBe(before + 2));
+    expect(lastSearch()).not.toHaveProperty("reviewed_only");
+    await waitFor(() => expect(toolbar()).toHaveTextContent("2 matches"));
+  });
+
+  it("shows the hit's writer's row when two writers share a key", async () => {
+    // Two rows under one key: the writer's own, which another person verified, and another
+    // session's, which nobody did. A third hit names no writer at all.
+    const reviewed = { ...entry("shared_pref"), session_id: "two", value: "the reviewed value" };
+    const other = { ...entry("shared_pref"), value: "the unreviewed value" };
+    vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) =>
+      opts?.contains
+        ? { entries: [other], total: 1, today: 0, truncated: false }
+        : { entries: [other, reviewed, entry("tea_pref")], total: 3, today: 3, truncated: false },
+    );
+    vi.mocked(searchMemory).mockImplementation(async () =>
+      answer({
+        results: [
+          hit("shared_pref", { session_id: "two" }),
+          hit("tea_pref", { agent: undefined, user_id: undefined, session_id: undefined }),
+        ],
+      }),
+    );
+    render(<Recent />);
+    await screen.findByText("the reviewed value");
+    await pickStatus("reviewed");
+    await userEvent.type(screen.getByLabelText("Search memories"), "pref");
+
+    await waitFor(() => expect(toolbar()).toHaveTextContent("1 match"));
+    expect(screen.getByText("the reviewed value")).toBeInTheDocument();
+    expect(screen.queryByText("the unreviewed value")).toBeNull();
+    // A hit that names no writer could only be matched by its key: it is not shown.
+    expect(screen.queryByText("tea_pref")).toBeNull();
+    expect(keywordReads()).toHaveLength(0);
+  });
+
+  it("a search without the choice sends no reviewed_only", async () => {
+    render(<Recent />);
+    await screen.findByText("coffee_pref");
+    await userEvent.type(screen.getByLabelText("Search memories"), "pref");
+    await waitFor(() => expect(searchMemory).toHaveBeenCalled());
+    expect(lastSearch()).not.toHaveProperty("reviewed_only");
+    // The keyword half runs as it does for any search.
+    await waitFor(() => expect(keywordReads().length).toBeGreaterThan(0));
+    expect(screen.queryByText("Keyword matches are hidden while this filter is on")).toBeNull();
   });
 });

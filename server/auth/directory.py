@@ -58,6 +58,11 @@ class NamespaceDirectory(Protocol):
         I/O, False with no snapshot. For writers that run after the gate."""
         ...
 
+    def may_be_closed(self, org: str, namespace: str) -> bool:
+        """Whether the directory row's rule may be `closed`: the org's cached snapshot says
+        so, or it holds none. No I/O."""
+        ...
+
     def config_classification(self, org: str, namespace: str) -> str:
         """The repo config's classification, `standard` off the code plane. No I/O."""
         ...
@@ -104,6 +109,11 @@ class NamespaceDirectory(Protocol):
         namespace. With `skip_request_traces`, the rows a request writes about itself under
         the name it names (`namespace_census.REQUEST_TRACES`) do not count. Raises when
         it cannot be read."""
+        ...
+
+    async def org_in_use(self, org: str) -> bool:
+        """Whether `org` holds any row, live or not, in a table with an `org` column but
+        the log tables the first cell attach leaves out. Raises when it cannot be read."""
         ...
 
 

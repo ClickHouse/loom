@@ -5,12 +5,13 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Collection, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, cast
 
+from server.core import org_registry
 from server.core.ch import get_client
 from server.core.ch_writes import async_insert_settings
 from server.core.datetimes import (
@@ -47,7 +48,6 @@ from server.memory.app.projection_errors import (
     restated_repair_payload,
 )
 from server.memory.domain.graph_quality import IntervalRepair
-from server.memory.domain.temporal_sql import HOLDS_VALUE_SQL
 from server.memory.domain.trust import subject_of
 from server.memory.store.rows import IdentityKey
 from server.observability import degradations
@@ -588,24 +588,24 @@ async def retry_projection_failures(
 async def scan_active_projection_failures(
     *,
     limit: int = 50,
-    exclude_orgs: frozenset[str] = frozenset(),
+    exclude_orgs: Collection[str],
     after: tuple[datetime, str] | None = None,
     ch: Any | None = None,
 ) -> list[ProjectionFailureRow]:
     """Return active failures across orgs for the repair worker, oldest first. Failures
     a retry would only answer `pending` for are left out, so they hold no place ahead of
     the rest: those of an org under erasure, follow and owed-facts intents within their
-    grace, and those of `exclude_orgs` (orgs whose model calls are switched off), which
-    wait."""
+    grace, and those of `exclude_orgs` (orgs whose model calls are switched off, and
+    those `org_registry.work_refused` lists), which wait."""
     from server.memory.store.conflict_resolver import ERASING_ORGS_SQL
 
     ch = ch or get_client()
     params: dict[str, Any] = {
         "lim": int(limit),
-        "off": sorted(exclude_orgs),
         "graced": list(_GRACED),
         "grace": OWED_GRACE_S,
     }
+    waiting = org_registry.ch_refused_sql("org", sorted(exclude_orgs), params, "off")
     cursor_sql = ""
     if after is not None:
         cursor_sql = "AND (f.created_at, f.failure_id) > ({after_at:DateTime}, {after_id:UUID})"
@@ -629,8 +629,7 @@ async def scan_active_projection_failures(
             resolved_at
         FROM loom.memory_projection_failures AS f
         WHERE status = 'active'
-          AND org NOT IN ({ERASING_ORGS_SQL})
-          AND org NOT IN {{off:Array(String)}}
+          AND org NOT IN ({ERASING_ORGS_SQL}){waiting}
           {cursor_sql}
           AND NOT (projection IN {{graced:Array(String)}}
                    AND created_at > now() - INTERVAL {{grace:UInt32}} SECOND)
@@ -1238,7 +1237,7 @@ async def _retry_graph_projection(
     # and so does a result recorded before results named their row: it has no id to check.
     kept: dict[str, Any] = {}
     if not failure.payload.get(TRIPLES_INSERTED_AT):
-        from server.memory.app.graph_holders import versions_held
+        from server.memory.app.graph_holders import HOLDS_VALUE, versions_held
 
         pairs = list(zip(bulk_input.entries, bulk_results, strict=True))
         # By value: one bulk can revise a row twice, and only its last value is held.
@@ -1247,7 +1246,7 @@ async def _retry_graph_projection(
             failure.namespace,
             [(r.memory_id, value_sha256(e)) for e, r in pairs if r.memory_id],
             ch=ch,
-            holder=(HOLDS_VALUE_SQL, {}),
+            holder=HOLDS_VALUE,
         )
         pairs = [
             (e, r) for e, r in pairs if not r.memory_id or (r.memory_id, value_sha256(e)) in held

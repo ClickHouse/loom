@@ -71,15 +71,20 @@ def split_tail(pool: list[Any], final: list[Any]) -> tuple[int, list[Any]]:
     return len(seen | served), tail
 
 
+# The hit fields a page derives on every read and never parks.
+_DERIVED = frozenset({"use_guidance", "said_by", "stage"})
+
+
 def _parked(hit: Any) -> dict[str, Any]:
     """A hit as a page stores it, with what a later page's checks read, off the wire: the
     row's identity, which tells a shared definition, its tags, which shape its body and
     kind, and under the Postgres authority what its check reads (`row_chunk`,
     `row_version`, `chunk_typed`). `code_state` holds a link state or none: a build that
-    serves the page may not know another value."""
+    serves the page may not know another value. What a later page derives again (the use
+    guidance, `said_by` and `stage`) is not stored."""
     if not hasattr(hit, "model_dump"):
-        return {key: value for key, value in dict(hit).items() if key != "use_guidance"}
-    out: dict[str, Any] = hit.model_dump(exclude={"use_guidance"})
+        return {key: value for key, value in dict(hit).items() if key not in _DERIVED}
+    out: dict[str, Any] = hit.model_dump(exclude=set(_DERIVED))
     if out["code_state"] == UNLINKED:
         out["code_state"] = ""
     if getattr(hit, "_row_identity", None) is not None:
@@ -143,13 +148,13 @@ def encode_page(
     tail: list[Any],
     namespaces_searched: list[str],
     namespaces_skipped: list[str],
-    replay: bool = False,
     first_page: Sequence[Any] = (),
     degraded: Sequence[str] = (),
+    reviewed_only: bool = False,
 ) -> str:
-    """`replay`: the search was an `as_of` replay, whose pages the Postgres authority does
-    not check (`pg_validation`). `degraded`: the notes of the ranking and of the read that
-    recorded the tail's heads, which each page names."""
+    """`degraded`: the notes of the ranking and of the read that recorded the tail's
+    heads, which each page names. `reviewed_only`: the search kept reviewed rows only, so
+    every page of it checks its rows again; the key is written only then."""
     hits = [_parked(h) for h in tail]
     page: dict[str, Any] = {
         "v": PAGE_VERSION,
@@ -167,10 +172,10 @@ def encode_page(
         {"namespace": hit.namespace, "row_identity": hit._row_identity, "source": hit.source}
         for hit in first_page
     ]
-    if replay:
-        page["replay"] = True
     if degraded:
         page["degraded"] = list(degraded)
+    if reviewed_only:
+        page["reviewed_only"] = True
     return json.dumps(
         page,
         ensure_ascii=False,

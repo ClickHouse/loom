@@ -9,7 +9,9 @@ for an admitted op. The contract test holds every raw route to it: a route
 module that names one of the namespace checks in `_ADMISSION` calls
 `note_restricted_access` or `note_restricted_grants`. It reads names per
 module, so a route that admits through a check under another name, or
-through a module-level helper of another file, needs its name added there.
+through a module-level helper of another file, needs its name added there,
+and a module whose one such name is no namespace check is listed in
+`_NOT_A_NAMESPACE_CHECK` with what the name is there.
 """
 
 from __future__ import annotations
@@ -95,7 +97,7 @@ class _Directory:
     _client = object()
 
     async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, str]]:
-        return [{"namespace": NS}]
+        return [{"namespace": NS, "restricted": True, "closed": False}]
 
 
 @pytest.fixture
@@ -388,7 +390,10 @@ class _Delegated:
     def writes(self, namespace: str) -> bool:
         return False  # a viewer token: it saves nowhere
 
-    def mint(self, subject: str, *, reads_as_creator: bool = False) -> str:
+    def mint(
+        self, subject: str, *, reads_as_creator: bool = False, capture_origin: str | None = None
+    ) -> str:
+        assert capture_origin is None
         assert reads_as_creator is False  # Ordinary service accounts do not identify a reader.
         return "jwt"
 
@@ -630,6 +635,15 @@ _ADMISSION = {
     "authorize_op",
 }
 _AUDIT = {"note_restricted_access", "note_restricted_grants"}
+# A route module whose one name from `_ADMISSION` is no namespace check: the name, and
+# what it is there.
+_NOT_A_NAMESPACE_CHECK = {
+    "server.auth.org_claims": (
+        "admits",
+        "`org_admins.Claimable.admits`, an owner claim's secret against its org's row; the "
+        "redeem makes an account in a namespace no one held and mints no token",
+    ),
+}
 # The op transports admit through `gates.authorize`, which writes the row
 # (tests/unit/test_admission_parity.py). The MCP primer's profile read is the one
 # read there outside the gate; its own test above holds it to the row.
@@ -668,6 +682,10 @@ def test_every_raw_route_that_admits_to_a_namespace_writes_the_audit_row() -> No
     for name in sorted(modules):
         path = Path(inspect.getfile(sys.modules[name]))
         names = _names(path)
+        if name in _NOT_A_NAMESPACE_CHECK:
+            # Any other admission name here fails: drop the entry, and the row rule applies again.
+            assert names & _ADMISSION == {_NOT_A_NAMESPACE_CHECK[name][0]}, name
+            continue
         if names & _ADMISSION and not names & _AUDIT:
             missing.append(str(path.relative_to(ROOT)))
     assert not missing, (
@@ -675,3 +693,4 @@ def test_every_raw_route_that_admits_to_a_namespace_writes_the_audit_row() -> No
         "server.identity.app.restricted_access (checked per module, not per route): "
         + ", ".join(missing)
     )
+    assert not set(_NOT_A_NAMESPACE_CHECK) - modules, "drop the module that serves no route"

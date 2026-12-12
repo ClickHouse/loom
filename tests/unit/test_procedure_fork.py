@@ -12,6 +12,7 @@ import pytest
 from server.auth.jwt import AuthInfo
 from server.core.errors import ValidationError
 from server.operations.base import Role
+from tests.unit.single_user import NOT_LOCAL, serve
 
 
 def _auth(
@@ -90,10 +91,11 @@ def _wire(
     monkeypatch.setattr(authz, "_lookup_grant", _lookup)
 
     async def _get(inp: Any) -> Any:
+        held = {"agent": inp.agent, "user_id": inp.user_id, "session_id": inp.session_id}
         if inp.namespace == "library":
-            return NS(value=_source(), content_sha256="h")
+            return NS(value=_source(), content_sha256="h", **held)
         existing = (target_has or {}).get(inp.memory_key)
-        return NS(value=existing if existing else None, content_sha256="h")
+        return NS(value=existing if existing else None, content_sha256="h", **held)
 
     async def _set(inp: Any) -> Any:
         rec["sets"].append(inp)
@@ -260,3 +262,25 @@ def test_fork_refuses_a_source_with_no_name_unless_given_one(
                 )
             )
         )
+
+
+def test_the_local_single_user_forks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a call without a token on a single-user server only this machine
+    reaches cannot fork, or the fork names someone else than `you`; or when any other
+    server lets a call without a token fork."""
+
+    from server.memory.api.models_procedure import ProcedureForkInput
+    from server.memory.app.procedure_evolve import handle_procedure_fork
+
+    inp = ProcedureForkInput(
+        org="o", namespace="team", from_namespace="library", memory_key="procedure_ship_it"
+    )
+    rec = _wire(monkeypatch, auth=None)
+    serve(monkeypatch)
+    assert asyncio.run(handle_procedure_fork(inp)).memory_key == "procedure_ship_it"
+    (written,) = rec["sets"]
+    assert written.value["forked_from"]["by"] == "you"
+    for posture in NOT_LOCAL.values():
+        serve(monkeypatch, **posture)
+        with pytest.raises(ValidationError, match="authenticated caller"):
+            asyncio.run(handle_procedure_fork(inp))

@@ -73,6 +73,7 @@ async def write_versions_by_ids(
     judged: bool = False,
     strict: bool = False,
     exact: bool = False,
+    guard_sha256: Mapping[str, str] | None = None,
     whole: bool = False,
 ) -> int:
     """Write a new version of each live row in `memory_ids`: `update(existing)`'s
@@ -80,7 +81,9 @@ async def write_versions_by_ids(
     sets one; an `update` that raises writes nothing, since every row is built before
     any is written; `skip` and `update` run once every row is read. `namespace`: the
     rows of that namespace (`reads.heads_by_ids`). `skip` leaves a row as it is; `strong`
-    reads read-your-writes, the status mirror's vector rows included.
+    reads read-your-writes, the status mirror's vector rows included. `guard_sha256`
+    keeps additional heads at their reviewed hashes through the write fence, without
+    changing those rows.
     `on_written` / `on_unconfirmed` hear what the re-read confirmed or could not (see
     Lifecycle in memory-architecture.md). `judged`: the rows land a verdict reached
     after the write (the conflict resolver's) on the write it judged
@@ -95,13 +98,20 @@ async def write_versions_by_ids(
         return 0
     ch = ch or _default_client()
     ids = [mid for mid in map(str, memory_ids) if mid]
-    read = await heads_by_ids(org, namespace, ids, ch=ch, strong=strong)
-    # Each row once, however its id is spelled; an id not found is kept, for `whole`.
+    all_ids = list(dict.fromkeys([*ids, *(guard_sha256 or {})]))
+    read = await heads_by_ids(org, namespace, all_ids, ch=ch, strong=strong)
+    # Collapse alternate spellings for writes, retaining missing ids for whole writes.
     by_id: dict[str, MemoryRow | None] = {}
     for mid in ids:
         head = read.get(mid)
         by_id.setdefault(str(head.memory_id) if head else mid, head)
     found = list(by_id.values())
+    guard_heads: dict[IdentityKey, MemoryRow] = {}
+    for memory_id, expected in (guard_sha256 or {}).items():
+        head = read.get(str(memory_id))
+        if head is None or str(head.content_sha256 or "") != expected:
+            return 0
+        guard_heads[identity_key(head)] = head
     rows: list[dict[str, Any]] = []
     sources: list[MemoryRow] = []
     for existing in found:
@@ -115,11 +125,11 @@ async def write_versions_by_ids(
 
     if not rows or (whole and len(rows) < len(found)):
         return 0
-    await insert_versions_over_heads(rows, sources, ch=ch, exact=exact)
+    await insert_versions_over_heads(rows, sources, ch=ch, exact=exact, guard_heads=guard_heads)
     confirmed = rows
     if on_written is not None:
-        # Under Postgres the commit is over each head read (`heads_unchanged(exact=True)`)
-        # and keeps the newer version: a row is the head unless it is older than its read.
+        # Under Postgres the commit is over each head read (`heads_unchanged`) and keeps
+        # the newer version: a row is the head unless it is older than its read.
         heads = (
             {
                 _key_in_org(r): max(int(r["version"]), s.version)
@@ -294,6 +304,7 @@ async def _insert_clickhouse_copies(
     on_commit: Callable[[], None] | None,
     exact: bool,
     refuse_values: bool,
+    guard_heads: Mapping[IdentityKey, MemoryRow | None] | None,
 ) -> int:
     inserted = not rows
     count = 0
@@ -312,12 +323,15 @@ async def _insert_clickhouse_copies(
     try:
         if rows:
             expected = (
-                {identity_key(r): h for r, h in zip(rows, read, strict=True)} if exact else None
+                {identity_key(r): h for r, h in zip(rows, read, strict=True)}
+                if exact or guard_heads
+                else None
             )
             await insert_memory_versions(
                 rows,
                 ch=ch,
                 expected_heads=expected,
+                guard_heads=guard_heads,
                 on_inserted=mark_inserted,
                 refuse_values=refuse_values,
             )
@@ -344,13 +358,15 @@ async def insert_versions_over_heads(
     on_commit: Callable[[], None] | None = None,
     exact: bool = False,
     refuse_values: bool = False,
+    guard_heads: Mapping[IdentityKey, MemoryRow | None] | None = None,
 ) -> int:
     """Write `rows`, each a copy of the authority's head beside it in `read`, drawn above
     it (`rows.version_over`) or, to yield to a write since, before the read: a copy below
     the head is overtaken by it. Under Postgres only over that very version, else 503
-    (`heads_unchanged(exact=True)`): a copy never overwrites a write, a relabel or a
+    (`heads_unchanged`): a copy never overwrites a write, a relabel or a
     redaction it did not see; a key with no head read (None) is held to having no live
-    head. On ClickHouse, `exact` checks the rows under the same Keeper fences every
+    head. Guard heads are checked under the same fences or commit locks without being
+    rewritten. On ClickHouse, `exact` checks the rows under the same Keeper fences every
     memory insert takes, refusing a moved head with 503 `ADMISSION_CONTENDED`; without
     it, only the insert is fenced and the source may have moved before the fence.
 
@@ -377,12 +393,15 @@ async def insert_versions_over_heads(
             on_commit=on_commit,
             exact=exact,
             refuse_values=refuse_values,
+            guard_heads=guard_heads,
         )
     check_memory_rows(rows)
     heads = {identity_key(r): e for r, e in zip(rows, read, strict=True)}
+    heads.update(guard_heads or {})
     admission = pg_memory.Admission(
         generations=dict(policy or {}),
-        recheck=pg_memory.heads_unchanged(heads, exact=True),
+        recheck=pg_memory.heads_unchanged(heads),
+        head_keys=tuple(heads),
         sources=sources,
         live_sources=live_sources,
     )
@@ -1170,9 +1189,7 @@ async def _tombstone_heads(
                 committed = await pg_publish.commit(
                     rows,
                     refuse_values=True,
-                    admission=pg_memory.Admission(
-                        recheck=pg_memory.heads_unchanged(heads, exact=True)
-                    ),
+                    admission=pg_memory.Admission(recheck=pg_memory.heads_unchanged(heads)),
                 )
             except pg_memory.HeadMoved:
                 rereads += 1
@@ -1225,9 +1242,10 @@ async def tombstone_cascade_by_ids(
     namespace: str,
     skip: Callable[[MemoryRow], bool] | None = None,
     strong: bool = False,
-    beside: Mapping[str, Mapping[str, Any]] | None = None,
+    beside: Mapping[str, Mapping[str, Any] | Callable[[MemoryRow], dict[str, Any]]] | None = None,
     exact: bool = False,
     whole: bool = False,
+    guard_sha256: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Tombstone rows by memory_id AND mirror the tombstone onto every tier
     search reads (`strong`: the rows read current, for a `skip` that must see a write
@@ -1269,7 +1287,7 @@ async def tombstone_cascade_by_ids(
         if beside is not None:
             mid = str(existing.memory_id)
             if (other := beside.get(mid)) is not None:
-                return dict(other)
+                return other(existing) if callable(other) else dict(other)
             if mid not in listed:
                 # Asked for under another spelling of its id: which side it is on is
                 # not known, and a row to keep must not get the tombstone.
@@ -1301,6 +1319,7 @@ async def tombstone_cascade_by_ids(
         skip=skip,
         strong=strong,
         exact=exact,
+        guard_sha256=guard_sha256,
         whole=whole,
     )
     if not written:

@@ -124,7 +124,7 @@ async def test_first_run_is_full_and_the_delta_is_applied(monkeypatch, tmp_path:
     monkeypatch.setattr(w, "_run_harness", fake_harness)
     applied: list[str] = []
 
-    async def fake_apply(repo, org, ns, delta):
+    async def fake_apply(repo, org, ns, delta, **_):
         applied.append(delta.commit)
         from server.code.app.index.scip_delta import ScipApplyStats
 
@@ -143,7 +143,7 @@ async def test_first_run_is_full_and_the_delta_is_applied(monkeypatch, tmp_path:
     assert git_kwargs[0]["timeout_s"] == 7777.0
     assert git_kwargs[1]["timeout_s"] == 7777.0
     assert applied == ["b" * 40]
-    repo.set_state.assert_awaited_with("org", "code-py", "scip_commit_py", "b" * 40)
+    repo.set_state.assert_any_await("org", "code-py", "scip_commit_py", "b" * 40)
 
 
 @pytest.mark.asyncio
@@ -169,7 +169,7 @@ async def test_no_python_change_in_window_advances_the_watermark(monkeypatch, tm
     with p1, p2:
         res = await w.run_pass()
     assert res.deltas_applied == 0 and not res.errors
-    repo.set_state.assert_awaited_with("org", "code-py", "scip_commit_py", "b" * 40)
+    repo.set_state.assert_any_await("org", "code-py", "scip_commit_py", "b" * 40)
 
 
 @pytest.mark.asyncio
@@ -195,7 +195,7 @@ async def test_a_refused_delta_holds_the_tier_until_the_cap_is_raised(monkeypatc
         files = [{"path": "pkg/a.py", "symbols": [], "edges": []}]
         delta_path.write_text(json.dumps({"delta_version": 1, "commit": head, "files": files}))
 
-    async def fake_apply(repo, org, ns, delta):
+    async def fake_apply(repo, org, ns, delta, **_):
         from server.code.app.index.scip_delta import ScipApplyStats
 
         return ScipApplyStats(files=1)
@@ -250,7 +250,7 @@ def _held_tier(monkeypatch, tmp_path: Path, state: dict[str, str]) -> tuple[Asyn
         files = [{"path": f"pkg/m{i}.py", "symbols": [], "edges": []} for i in range(n)]
         delta_path.write_text(json.dumps({"delta_version": 1, "commit": head, "files": files}))
 
-    async def fake_apply(repo, org, ns, delta):
+    async def fake_apply(repo, org, ns, delta, **_):
         from server.code.app.index.scip_delta import ScipApplyStats
 
         return ScipApplyStats(files=0)

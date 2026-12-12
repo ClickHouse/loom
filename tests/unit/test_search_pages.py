@@ -512,3 +512,27 @@ async def test_a_page_of_a_degraded_search_names_the_rankings_notes(monkeypatch)
     )
     assert [r.memory_key for r in out.results] == ["b"]
     assert out.degraded == [note]
+
+
+def test_a_page_without_the_filter_has_no_reviewed_only_key() -> None:
+    """A page of a search that did not filter stays byte-equal: the key is written only
+    under `reviewed_only`, where every later page reads it."""
+    tail = [_hit("b", 0.8, ns="n")]
+    plain = json.loads(_encode(1, 2, tail))
+    assert "reviewed_only" not in plain and plain["v"] == sp.PAGE_VERSION
+    filtered = json.loads(_encode(1, 2, tail, reviewed_only=True))
+    assert filtered["reviewed_only"] is True and filtered["v"] == sp.PAGE_VERSION
+    # The stamp of the check is not parked: a later page checks each row again.
+    tail[0]._reviewed = True
+    assert "_reviewed" not in json.dumps(json.loads(_encode(1, 2, tail, reviewed_only=True)))
+    assert sp.unparked(filtered["hits"][0])._reviewed is False
+
+
+def test_stage_not_parked() -> None:
+    hit = _hit("k", 0.9)
+    hit.said_by, hit.stage = "assistant", "undecided"
+    parked = sp._parked(hit)
+    assert "said_by" not in parked and "stage" not in parked
+    # a page reads them again from the tags and heads, as the first page did
+    back = sp.unparked(parked)
+    assert back is not None and (back.said_by, back.stage) == ("", "")

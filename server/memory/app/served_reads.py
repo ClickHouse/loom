@@ -24,19 +24,34 @@ from __future__ import annotations
 import functools
 import logging
 from collections.abc import Awaitable, Callable, Iterable
+from datetime import date, timedelta
 from typing import Any, Protocol
 
+from server.core.datetimes import naive_utc_now
 from server.identity.app.request_scope import request_scope
 from server.memory.app import after_write, recall_credit
 from server.memory.domain.context_layout import STACK_ROW_LAYERS
 from server.memory.domain.search_types import hit_row
 from server.memory.store import served
+from server.observability import degradations
 from server.observability.consumer import INSPECTOR_CONSUMERS
 
 log = logging.getLogger(__name__)
 
 # (namespace, memory_key) pairs an answer returned.
 Keys = list[tuple[str, str]]
+
+# The ops whose handler `records_served` wraps: a count of recall reads over the read
+# record names these operations, so it counts the reads a served day is written for.
+RECALL_OPS: tuple[str, ...] = (
+    "memory.search",
+    "memory.ask",
+    "context.pack",
+    "memory.stack",
+    "memory.for_file",
+    "procedure.match",
+    "search.query",
+)
 
 
 def _counted_agent(agent: str) -> bool:
@@ -120,10 +135,11 @@ def _hit_keys(hits: Iterable[Any], namespace: str) -> Keys:
 
 
 def search_keys(input: Any, out: Any) -> Keys:
-    """memory.search: the hits served, unless the caller asked for no usage."""
+    """memory.search: the hits served, the taken-up ones with them, unless the caller
+    asked for no usage."""
     if not input.auto_touch:
         return []
-    return _hit_keys(out.results, input.namespace)
+    return _hit_keys([*out.results, *getattr(out, "taken_up_results", ())], input.namespace)
 
 
 def ask_keys(input: Any, out: Any) -> Keys:
@@ -169,3 +185,36 @@ def search_query_keys(input: Any, out: Any) -> Keys:
         for h in memory.get("results") or []
         if isinstance(h, dict) and h.get("memory_key")
     ]
+
+
+# The window of the served figure a summary answers: today and the six days before it,
+# in UTC, the date `record_served` writes.
+# not a setting: the field is named for it (`served_7d`), and it is the Flow summary's window
+SERVED_WINDOW_DAYS = 7
+
+
+def _window_start() -> date:
+    return naive_utc_now().date() - timedelta(days=SERVED_WINDOW_DAYS)
+
+
+async def _figure[T](read: Awaitable[T]) -> T | None:
+    """What `read` answers, or None when it failed or passed its time limit: the summary
+    the figure rides on answers without it."""
+    try:
+        return await read
+    except Exception as e:  # noqa: BLE001 — the served figure must not fail the summary it rides on
+        log.warning("served figure not read: %s", type(e).__name__)
+        degradations.partial("served_7d", "unread", e)
+        return None
+
+
+async def served_7d(org: str, namespace: str) -> int | None:
+    """Memories the namespace served to agents in the window, one for each memory an
+    agent's read returned (context packs included); None when the read failed."""
+    return await _figure(served.served_sum(org, namespace, _window_start()))
+
+
+async def served_7d_by_namespace(org: str, namespaces: list[str]) -> dict[str, int] | None:
+    """`served_7d` of each of `namespaces` that served a memory in the window, in one
+    read; None when the read failed."""
+    return await _figure(served.served_sums(org, namespaces, _window_start()))

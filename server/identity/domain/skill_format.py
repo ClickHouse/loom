@@ -16,6 +16,9 @@ operation named. A check costs what one package costs, whatever the request hold
 It reads no registry: the caller passes the op groups of the serving build, so a
 repository test and the server take the same names from one text.
 
+`builtin_findings` says when a `SKILL.md` takes a built-in skill's name or repeats its
+text. It reads no file: the caller passes the body lines of the serving build's skills.
+
 `listing_line` is the one line a session's listing carries for a published skill, and
 `listing` chooses the lines that fit a budget. A check, a read and a context pack all
 call them, so the line a reviewer is shown is the line a session is served.
@@ -29,7 +32,7 @@ from __future__ import annotations
 import hashlib
 import re
 import unicodedata
-from collections.abc import Collection, Iterable, Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import zip_longest
 from typing import Any, Literal
@@ -63,6 +66,13 @@ NAMESPACE_TOKEN = "{{loom.skill_namespace}}"
 LITERAL_NAMESPACE_CHARS_MIN = 4
 # not a setting: a finding's definition, not a bound on work
 LITERAL_NAMESPACE_PLACES_MAX = 5
+# What makes a saved `SKILL.md` a copy of a built-in skill: at least this many of the
+# built-in's body lines, and at least half of them. A quoted paragraph is under the first.
+# not a setting: a finding's definition, not a bound on work
+BUILTIN_LINES_MIN = 10
+# A shorter line (a list marker, a fence, a one-word step) is in many skills.
+# not a setting: a finding's definition, not a bound on work
+BUILTIN_LINE_CHARS_MIN = 20
 # How much of a description a session's listing carries: its opening has to say when to
 # load the skill.
 # not a setting: the line a reviewer read is the line every build serves
@@ -137,7 +147,9 @@ _TOOL = re.compile(r"\bloom_[a-z_]+\b")
 @dataclass(frozen=True)
 class Note:
     """One refusal or finding: the rule's code, the file, the 1-based line (0 when the
-    rule is about the file or the package) and a message that names no value."""
+    rule is about the file or the package) and a message. The message quotes no value of
+    the package, except a printable frontmatter key and, for `unknown_argument`, the
+    names of the operation and of the argument, each shaped as an identifier."""
 
     code: str
     path: str
@@ -342,13 +354,25 @@ def _check_content(path: str, text: str, notes: _Notes) -> None:
             notes.find(code, path, _line_of(text, m.start()), rule)
 
 
+_LITERAL_NAMESPACE_RULE = (
+    f"the checked namespace's own name; `{NAMESPACE_TOKEN}` in its place names "
+    "the namespace that holds the skill, in a copy saved elsewhere too"
+)
+_ORIGINAL_NAMESPACE_RULE = (
+    "the name of the namespace the skill was forked from, which a session of this "
+    f"namespace would be told to use; `{NAMESPACE_TOKEN}` in its place names the "
+    "namespace that holds the skill"
+)
+
+
 def _check_literal_namespace(
-    files: Sequence[tuple[str, str]], namespace: str, notes: _Notes
+    files: Sequence[tuple[str, str]], namespace: str, notes: _Notes, code: str, rule: str
 ) -> None:
-    """Report the lines that hold `namespace` as a whole word, `SKILL.md` first and the
-    rest by the path's UTF-8 bytes, up to `LITERAL_NAMESPACE_PLACES_MAX`. A namespace
-    name is letters, digits and hyphens, so the name inside a longer run of those, or
-    beside an underscore, is another word."""
+    """Report, as the finding `code` in the words of `rule`, the lines that hold
+    `namespace` as a whole word, `SKILL.md` first and the rest by the path's UTF-8
+    bytes, up to `LITERAL_NAMESPACE_PLACES_MAX`. A namespace name is letters, digits
+    and hyphens, so the name inside a longer run of those, or beside an underscore, is
+    another word."""
     if len(namespace) < LITERAL_NAMESPACE_CHARS_MIN:
         return
     word = re.compile(rf"(?<![\w-]){re.escape(namespace)}(?![\w-])")
@@ -362,17 +386,66 @@ def _check_literal_namespace(
         for number, line in enumerate(text.split("\n"), start=1):
             if not word.search(line.replace(NAMESPACE_TOKEN, " ")):
                 continue
-            notes.find(
-                "literal_namespace",
-                path,
-                number,
-                f"the checked namespace's own name; `{NAMESPACE_TOKEN}` in its place names "
-                "the namespace that holds the skill, in a copy saved elsewhere too",
-                subject=str(number),
-            )
+            notes.find(code, path, number, rule, subject=str(number))
             places += 1
             if places == LITERAL_NAMESPACE_PLACES_MAX:
                 return
+
+
+def original_namespace_findings(files: Sequence[tuple[str, str]], namespace: str) -> list[Note]:
+    """The findings `original_namespace` of a fork's files: the lines that hold
+    `namespace`, the namespace the skill was forked from, as a whole word. The places
+    are those `literal_namespace` names of a namespace's own name."""
+    notes = _Notes()
+    _check_literal_namespace(
+        files, namespace, notes, "original_namespace", _ORIGINAL_NAMESPACE_RULE
+    )
+    return notes.findings
+
+
+_BUILTIN_NAME_RULE = (
+    "This name is a built-in skill's, so a session is listed two skills with one name. "
+    "Give the team's skill its own name and have it tell the session to load the "
+    "built-in first."
+)
+_BUILTIN_TEXT_RULE = (
+    "{repeated} of the {distinct} lines of the built-in skill `{name}` are repeated here. "
+    "The built-in changes with the server: keep the team's own rules and tell the session "
+    "to load the built-in first."
+)
+
+
+def body_lines(text: str) -> frozenset[str]:
+    """The body lines of a `SKILL.md`: each line after the frontmatter, trimmed, of at
+    least `BUILTIN_LINE_CHARS_MIN` characters, that is no heading. Many skills share
+    section names, so a heading says nothing about a copy."""
+    _front, body, _found = split_frontmatter(text)
+    lines = (line.strip() for line in body.split("\n"))
+    return frozenset(
+        line for line in lines if len(line) >= BUILTIN_LINE_CHARS_MIN and line[0] != "#"
+    )
+
+
+def builtin_findings(name: str, text: str, builtins: Mapping[str, frozenset[str]]) -> list[Note]:
+    """The findings of a `SKILL.md` that stands in a built-in skill's place.
+
+    `builtin_name` when `name`, the package's name as the report answers it, is a key of
+    `builtins`. `builtin_text` once for each built-in whose body lines `text` repeats, in
+    name order: at least `BUILTIN_LINES_MIN` of them and at least half. `builtins` maps
+    each built-in's name to its `body_lines`. Lines are compared whole, as two sets, so
+    the cost is one pass over `text`. A message quotes the two counts and the built-in's
+    own name, and nothing of `text`."""
+    notes = _Notes()
+    if name in builtins:
+        notes.find("builtin_name", SKILL_FILE, 0, _BUILTIN_NAME_RULE)
+    lines = body_lines(text)
+    for builtin in sorted(builtins):
+        theirs = builtins[builtin]
+        repeated = len(theirs & lines)
+        if repeated >= BUILTIN_LINES_MIN and 2 * repeated >= len(theirs):
+            rule = _BUILTIN_TEXT_RULE.format(repeated=repeated, distinct=len(theirs), name=builtin)
+            notes.find("builtin_text", SKILL_FILE, 0, rule, subject=builtin)
+    return notes.findings
 
 
 def label_fault(text: str) -> str:
@@ -651,7 +724,7 @@ def check_package(files: Sequence[tuple[str, str]], namespace: str = "") -> Pack
     ]
     for path, text in read:
         _check_content(path, text, notes)
-    _check_literal_namespace(read, namespace, notes)
+    _check_literal_namespace(read, namespace, notes, "literal_namespace", _LITERAL_NAMESPACE_RULE)
     skill = next((text for path, text in files if path == SKILL_FILE), None)
     if skill is not None:
         name, description = _check_frontmatter(skill, notes)
@@ -668,9 +741,9 @@ def check_package(files: Sequence[tuple[str, str]], namespace: str = "") -> Pack
     )
 
 
-def code_spans(text: str) -> Iterator[tuple[int, str]]:
-    """Each code span of a Markdown text with its line: every line of a fenced block, its
-    fence lines included, and each inline span of a line outside one.
+def _placed_lines(text: str) -> Iterator[tuple[int, str, str]]:
+    """Each line of a Markdown text with its 1-based number and its place: "fence" for a
+    line that opens or closes a fenced block, "block" for a line inside one, "" outside.
 
     A fence closes on a bare run of the character that opened it, at least as long; a
     backtick run with another backtick later on its line is inline code, not a fence.
@@ -681,15 +754,41 @@ def code_spans(text: str) -> Iterator[tuple[int, str]]:
         run = marker.group(1) if marker else ""
         if run and not fence and not (run[0] == "`" and "`" in line.strip()[len(run) :]):
             fence = run
-            yield number, line
+            yield number, line, "fence"
         elif run and fence and line.strip() == run and run.startswith(fence):
             fence = ""
-            yield number, line
-        elif fence:
+            yield number, line, "fence"
+        else:
+            yield number, line, "block" if fence else ""
+
+
+def code_spans(text: str) -> Iterator[tuple[int, str]]:
+    """Each code span of a Markdown text with its line: every line of a fenced block, its
+    fence lines included, and each inline span of a line outside one (`_placed_lines`
+    holds the fence rule)."""
+    for number, line, place in _placed_lines(text):
+        if place:
             yield number, line
         else:
             for span in _INLINE_SPAN.findall(line):
                 yield number, span
+
+
+def code_blocks(text: str) -> Iterator[tuple[int, str]]:
+    """Each fenced block of a Markdown text whole: the 1-based line of its first content
+    line and its content lines joined by a line feed, the fence lines left out. The fence
+    rule is the one `code_spans` has; a block with no content line is not answered."""
+    first = 0
+    held: list[str] = []
+    for number, line, place in _placed_lines(text):
+        if place == "block":
+            first = first or number
+            held.append(line)
+        elif held:
+            yield first, "\n".join(held)
+            first, held = 0, []
+    if held:
+        yield first, "\n".join(held)
 
 
 def operation_mentions(text: str, op_groups: Collection[str], *, path: str = "") -> list[Mention]:

@@ -27,17 +27,42 @@ and `dispute` for the underlying facts. The first applicable rule selects the st
 | ---------------------------------------------------------------------------------------------------- | ---------------------- |
 | Diagnostic-only lifecycle, including a quarantined procedure                                         | `inspect_only`         |
 | Visible unresolved dispute                                                                           | `clarify_dispute`      |
-| Changed or missing source, or changed, unresolved or missing code                                    | `recheck_source`       |
+| Changed or missing source, a source that is not syncing, or changed, unresolved or missing code      | `recheck_source`       |
 | Pending review or an attestation covering different content                                          | `obtain_review`        |
 | Unavailable required evidence, or a candidate procedure                                              | `validate_lead`        |
 | Eligible current content with a matching human attestation and applicable freshness checks satisfied | `follow_if_applicable` |
 | Other served claims, including authored claims without review and process-verified claims            | `validate_lead`        |
+
+A memory nobody decided (`stage=undecided`, see
+[stage and speaker](extraction.md#stage-and-speaker)) adds `stage_undecided` after the
+rules' reasons. It changes no step: the label a printed line carries says the memory is
+no rule, and the reader asks the user before acting on it.
 
 A person or process attests to a content hash. A missing hash gives `unknown`;
 a successful read showing no verifier gives `none`. Freshness measures the source
 or code the claim describes. A fresh link alone leaves an unreviewed claim a lead.
 A reported conflict calls for investigation. When dispute evidence is unavailable,
 `dispute` is `unknown`. Optional unknown dispute coverage appears in the reasons.
+
+A document hit's lifecycle and review are not read. Its `freshness.source` says whether
+the document's source is syncing, from the sync state `knowledge.search` reads for the
+hit's [`synced_from`](../knowledge.md#searching):
+
+| Document hit                                                                                            | `freshness.source`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A writer's own document (`asserted`)                                                                    | `not_applicable`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| A copy an assigned source's worker uploaded                                                             | `not_syncing` when the source waits for a person (`needs_reconnect`, `blocked`, `revoked`), its last turn failed, or no turn verified it for more than a day. `unchanged` when its last turn ended `ok` or `importing` and verified it within the day. `unknown` when no verified turn was read, or its status is one the build does not know. A source that lists its container whole once per full interval (`selection: listed`, `changed_since: false`) reads `not_syncing` from a day after its last verified turn until its next turn ends without an error: at the default full interval of one day, from when that turn is due until it ends. |
+| A copy an MCP worker source keeps                                                                       | `unchanged` when a turn read that resource's text and the copy matched it within the day, `not_syncing` when that is more than a day old, `unknown` when the state records no such read. The source's status is not read. A `snapshot` source reads a resource's text once, and again only on a refresh request, so its copy reads `not_syncing` from a day after that read.                                                                                                                                                                                                                                                                          |
+| Any other imported document, a document of class `derived` or `external`, or one with no recorded class | `unknown`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| A copy whose sync state could not be read                                                               | `unknown`; the search answers and `degraded` lists `knowledge: synced_at_unread`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+
+`not_syncing` gives `next_step: recheck_source` with the reason `source_recheck_needed`:
+the copy may be behind its source. `unchanged` adds the reason `source_unchanged` and
+leaves the step to the hit's other facts. `knowledge.search` and the knowledge section
+of `search.query` serve the value. The knowledge items of `context.pack` and the
+knowledge entries of `memory.stack` read no sync state: a copy reads `unknown` there and
+a writer's own document `not_applicable`. The value is derived on each read and stored
+nowhere.
 
 A `memory.search` hit that is a definition says whether another live definition of its
 namespace holds one of its names with different text. The hit must be a whole
@@ -47,19 +72,19 @@ governed, shared or saved for the whole namespace. Its `dispute` reads:
 - `unresolved`: another definition of the name says something else and nothing
   separates the two. `next_step` is `clarify_dispute`.
 - `none`: no other definition holds its names with different text, or each one that
-  does applies to another team or product or was recorded as applying too.
+  does applies to another team, product or period or was recorded as applying too.
 - `unknown`: the comparison was not made or could not prove the answer.
 
 When another definition holds one of its names with different text, the hit also
 carries `use_guidance.definition_dispute`:
 
-| Field        | Holds                                                                                                                                                                                                                                                                                      |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `state`      | `suspected`, `alternatives` or `allowed`, as [`memory.definitions.disputes`](../../concepts/identities-and-namespaces.md#definitions-that-differ) reads it. A definition in several disputes carries the worst of their states.                                                            |
-| `names`      | The names in dispute, folded and sorted, at most eight.                                                                                                                                                                                                                                    |
-| `applies_to` | The team or product the served definition declares.                                                                                                                                                                                                                                        |
-| `others`     | At most three other definitions, by key: `memory_key`, `memory_id`, `version`, `content_sha256` (the hash `memory.promote` and `conflicts.resolve` take as an approved hash), `actor` (who wrote it), `term`, `applies_to` and `body`, cut at 600 characters and null when it is not text. |
-| `incomplete` | True when more than three other definitions hold the names, a body was cut or left out (a response carries at most twenty), the namespace holds more definitions than were compared, or a definition changed while it was read.                                                            |
+| Field        | Holds                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `state`      | `suspected`, `alternatives`, `allowed` or `confirmed`, as [`memory.definitions.disputes`](../../concepts/identities-and-namespaces.md#definitions-that-differ) reads it. A definition in several disputes carries the worst of their states.                                                                                                                                                                                                           |
+| `names`      | The names in dispute, folded and sorted, at most eight.                                                                                                                                                                                                                                                                                                                                                                                                |
+| `applies_to` | What the served definition declares it applies to: its team, product, period (`effective_from`, `effective_to`) and `note`.                                                                                                                                                                                                                                                                                                                            |
+| `others`     | At most three other definitions, by key: `memory_key`, `memory_id`, `version`, `content_sha256` (the hash `memory.promote` and `conflicts.resolve` take as an approved hash), `actor` (who wrote it), `term`, `applies_to` and `body`, cut at 600 characters and null when it is not text or when a search that keeps [reviewed rows only](search-and-ask.md#reviewed-rows-only) finds that no person other than its writer attested its current text. |
+| `incomplete` | True when more than three other definitions hold the names, a body was cut or left out (a response carries at most twenty, and a search that keeps reviewed rows only carries none that only its writer attested), the namespace holds more definitions than were compared, or a definition changed while it was read.                                                                                                                                 |
 
 The object prefers no definition: a later date does not make one replace another. Each
 definition listed in `others` is recorded as a row the read served. A hit reads
@@ -132,6 +157,18 @@ A history row carries `version` (the write's nanosecond epoch), `written_at`, `v
 is the row's first write and repeats on every version. `agent="*"` spans every writer of
 the key.
 
+A version whose `status` is `rejected` carries `rejection_reason`: the reason
+`memory.reject` was called with, or the one stored for a rejected proposal, which is
+the reason `memory.proposal_decide` was given, `proposal rejected` when it was given
+none, or `owner policy:` and the policy for a proposal the namespace's
+`proposal_policy` rejected. Whoever can read the key's history can read it. It is null
+on a version that is not rejected, on one `memory.reject` rejected with no reason, and
+on one `memory.update_by_id` wrote with a `value`, changed or not. A caller's reason can
+quote the value it rejected, so [`memory.redact`](#scrubbing-history-memoryredact) clears
+the stored reason of each version it scrubs, and the history returns a reason only where
+it returns the version's text: a redacted or anonymized version and one with
+`withheld: "refused"` carry null.
+
 ```python
 from loom import Agent
 
@@ -163,9 +200,11 @@ the newest revisions; the Python client raises on that answer.
 ```
 
 `loom history versions <key> --namespace <ns>` prints one line a revision with the
-period it stood for. `--diff A B` reads the two versions and prints who wrote each and
-a unified diff of their texts, or says which side is redacted or withheld. In the
-dashboard, tick **Compare** on two versions under a memory's **History**: each is read
+period it stood for and, for a rejected revision, `rejection reason:` and the reason on
+the same line; `--json` prints the answer with `rejection_reason`. `--diff A B` reads
+the two versions and prints who wrote each and a unified diff of their texts, or says
+which side is redacted or withheld. In the dashboard, a memory's **History** shows the
+reason under a rejected version. Tick **Compare** on two versions there: each is read
 by its version, and the drawer shows who wrote each, when, its source and the period it
 stood for, then the difference of the two texts, or why a side has none.
 
@@ -185,8 +224,8 @@ deletion is listed with `withheld: "refused"` and no text.
 
 To read one key as it was at an earlier time, send `known_as_of` or `as_of` on
 `memory.get`, `memory.get_by_id` or `memory.bulk_get` ([past-time reads](./past-time-reads.md)).
-For search over another time, use `as_of` on `memory.search` and `memory.ask`
-([validity time](./writing.md#validity-time-valid_at-and-valid_to)).
+To search what was recorded at another time, send the same fields on `memory.search`,
+`search.query` or `memory.ask` ([search and ask](./past-time-reads.md#search-and-ask)).
 
 ### Bringing an earlier version back
 
@@ -229,6 +268,10 @@ its `content` with `namespace.guide_set` and the current revision as `expected_r
 ([a namespace's guide](../namespaces-and-sharing.md#a-namespaces-guide)). The dashboard
 makes both pairs of calls from a memory's and a guide's **History**
 ([the pages](../dashboard.md#the-pages)).
+
+Typed records keep a version history too. `memory.record.query` with `known_as_of` returns
+the records a schema held at a record time, and with `as_of` the record that applied at a
+world time ([typed records and definitions](past-time-reads.md#typed-records-and-definitions)).
 
 ## What changed between two times: `memory.changes`
 
@@ -321,12 +364,29 @@ on every row from the token and the operation. The `source_class` values are in
 
 `memory.provenance` returns both, plus:
 
-- `source_trace` and a `source_kind` derived from it (`conversation`, `extracted`,
-  `observed`, `consolidated`, `app`, `manual`, `other`);
+- `source_trace` and a `source_kind` derived from it, with a `source_label` in words;
 - the `source_resource_id` the writer cited;
 - the conversation `thread_id` and `thread_exists` (false when the namespace does not
-  record transcripts, or the transcript is gone);
+  record transcripts, when the transcript is gone, and when the caller's read scope does
+  not read it: a token narrowed to one user or one session reads none);
 - the authored links (`memory.link`) touching the row.
+
+The first rule that matches the trace names the kind. The `source` of a listed
+[proposal](writing.md#proposals) names its `kind` by the same rules.
+
+| `source_trace`                                            | `source_kind`  |
+| --------------------------------------------------------- | -------------- |
+| empty                                                     | `manual`       |
+| `conversation:<thread>`                                   | `conversation` |
+| `learning:<candidate>`                                    | `learning`     |
+| `run:<run>`                                               | `run`          |
+| `contrast:<session><<session>`                            | `contrast`     |
+| `curated_doc://<address>#<heading>`                       | `document`     |
+| `extract:...`, `pipeline:set_from_messages`               | `extracted`    |
+| `observe...`                                              | `observed`     |
+| `consolidate...`, `memory.consolidate`, `profile.fold...` | `consolidated` |
+| any other `<scheme>://...`                                | `app`          |
+| anything else                                             | `other`        |
 
 Search hits carry `source_class` and `verified`, which the optional trust term
 (`LOOM_MEMORY_SEARCH_TRUST_WEIGHT`) reads.
@@ -413,7 +473,10 @@ with who verified each and when
 - `revoke=true` clears it. Re-verifying an unchanged row by the same actor is a no-op
   (`changed=false`).
 - The `human:` prefix comes from the token, so an agent cannot mark its own write human.
-  The body's `actor` is read only in dev mode without auth.
+  The body's `actor` is read only in dev mode without auth. On a single-user server only
+  this machine reaches, the one `human:` actor is `human:you`, named or by default, and
+  it is accepted only from the HTTP op transport on this machine, never over MCP
+  ([the one user](../../architecture/security.md#the-one-user)).
 - Snapshots and restores carry the attestation columns; a restore never strips
   `verified_by`.
 
@@ -426,7 +489,7 @@ personal detail that leaked into an earlier version.
 
 | Where                                             | What happens                                                                                                                                                                                                                   |
 | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `loom.memory`, `loom.memory_versions`             | `value` becomes `"[REDACTED]"`; `value_json`, `evidence`, `entities` and `concepts` are cleared.                                                                                                                               |
+| `loom.memory`, `loom.memory_versions`             | `value` becomes `"[REDACTED]"`; `value_json`, `evidence`, `rejection_reason`, `entities` and `concepts` are cleared.                                                                                                           |
 | `loom.memory_embeddings`, `loom.memory_chunks`    | Rows whose excerpt or chunk hash is not the live head's are deleted; the live head's rows stay.                                                                                                                                |
 | The user's profile versions built from the memory | Every version whose trace names the memory is scrubbed the same way, the live head included, with its key's derived rows.                                                                                                      |
 | `loom.shared`, a copy promoted from the key       | Every version whose `value` is the redacted text becomes `"[REDACTED]"`, and its search rows are deleted. A live copy stays promoted until an admin demotes it.                                                                |
@@ -439,6 +502,17 @@ redacted version row stays as the marker. A record that states the redacted text
 deleted whichever version of the key it was written with, the live head's aside. The
 key's other records keep every field; a conflict row that named the deleted record goes
 with it.
+
+A reviewer's reason can quote the value it rejects, so a rejected version that is scrubbed
+loses its `rejection_reason` and stays `rejected`. That holds for the version the call
+names, for the later versions of the key that copy its text and for the profile versions
+it reaches. A version with other text keeps its own reason. A version that an earlier
+build redacted still stores its reason
+([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)), until the
+redaction is made again: a repeat of `memory.redact` on the same `(memory_id, version)`
+scrubs the named version again, and each copy or profile version it reaches that is
+redacted and still stores a reason. `memory.history` returns no reason for a redacted
+version, whatever is stored.
 
 - When a decision's row was revised without a new record (`memory.update_by_id`), the
   key's active record is the one written with the older version. Redacting that version
@@ -485,9 +559,10 @@ key that lands while the purge runs can copy the record being deleted, as the su
 row it leaves behind. A repeat of the redaction deletes that copy.
 
 A copy that a later promotion of its key replaced, and that `loom.shared` has since merged
-away, is no longer found: its search row, which `FINAL` no longer serves, stays until a
-later purge of the key, and cached answers under a key other than the redacted one stay
-until they expire.
+away, is found in `loom.shared_versions`, the history of shared copies, and scrubbed
+there, so a search at a past record time does not return it. A copy written before that
+table existed and merged away since is in neither table and is not found. Cached answers
+under a key other than the redacted one stay until they expire.
 
 A copy whose value is `"[REDACTED]"` counts as one an earlier redact scrubbed, so a memory
 that holds that text itself and was promoted loses its search rows to the next redact of its
@@ -509,13 +584,50 @@ versions, so it can be undone the same way.
 - The `embedding_worker` re-embeds reinstated heads.
 - The instant is inclusive to the microsecond: a rollback to the recorded time of a
   version keeps that version.
-- An `as_of` older than the namespace's history, or in the future, is refused.
+- An `as_of` older than the namespace's retained history, or in the future, is refused.
+  So is one before the start of the
+  [retention window](./retention-and-erasure.md#configured-retention) in force: no
+  version from before it is retained, and the refusal names the earliest instant
+  accepted. Both answers are the same before and after a merge removes the versions
+  past the window.
+- A key older than the retention window in force has no retained version: the plan reads
+  none of its versions, whether or not a merge has removed them, and leaves the key as it
+  is. A window that was lengthened or cleared no longer covers the keys whose history it
+  removed: the plan lists such a key under `remove`, so read the dry run first.
+- The plan tests the window on the `created_at` a row carries, which is not always the
+  time the row reached the namespace. A row that `namespace.restore` or an import wrote
+  keeps the `created_at` of its source, and a head that a rollback reinstated from an
+  earlier life of its key keeps that life's. Once such a `created_at` is older than the
+  window, the plan leaves the key when the history retains no version of it at or before
+  `as_of`, even when it reached the namespace after `as_of`; with a retained version, the
+  plan reinstates that version over a head written after `as_of`, and leaves a head
+  written at or before it. The dry run shows what the plan holds.
+- Where a [regression suite is required](../regression-suites.md#require-passing-results),
+  the dry run lists in `held` the reinstated keys the suite holds, up to 50 in the plan's
+  order, each with its suite, revision, state and the `content_sha256` to record results
+  under, and counts them all in `held_total`. A key is held when the version it goes
+  back to would serve text the key does not serve now and the suite has no passing
+  results for that text at its current revision. A version that comes back as a
+  deletion, a redacted version, a version whose text the key already serves and every
+  removal are never held.
+- `dry_run=false` with any held key answers 409 `CHECKS_REQUIRED` with the same `held`
+  and `held_total`, and writes nothing: no memory, no audit row. Three ways on: record
+  passing results for each listed hash with `knowledge.suites.submit_results`, turn the
+  suite's requirement off, or roll back the keys that are not held by naming them in
+  `memory_keys`. The hash of a memory graded `high` is not listed (`""`): read it from
+  the key's newest version at or before the instant, with `memory.history` and its
+  `until`. The key's live row holds another text and another hash.
+- A requirement published while a rollback is being applied stops it at the batch of
+  500 keys that holds a covered key, with the same 409. The batches before it stay, the
+  audit row records what was written with `completed: false`, and the same rollback can
+  be sent again: its dry run lists the held key.
+- When the suites cannot be read, the dry run and the apply answer 503.
 
 ```bash
 curl -sX POST http://localhost:7777/v1/namespace.rollback \
   -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
   -d '{"org":"dev","namespace":"local","as_of":"<YYYY-MM-DD>T09:00:00Z"}' \
-  | jq '{reinstate, remove, truncated, sample}'
+  | jq '{reinstate, remove, truncated, sample, held, held_total}'
 ```
 
 ## Snapshots: `namespace.snapshot` and `namespace.restore`
@@ -528,9 +640,19 @@ under its own model.
 
 `namespace.restore(target_namespace, payload)` writes the payload back as version rows.
 It is idempotent on `snapshot_id` (a rerun answers `restored=false`). It restores into a
-fresh namespace (the caller becomes admin; refused for a name with no row that already
+fresh namespace (the caller, or a delegated token's creator, becomes admin; refused for a name with no row that already
 holds data or grants, unless the caller already administers it) or one the caller administers;
 `rebind_agent` reassigns every row's writer. Restored rows are `imported`.
+
+A restore into a namespace with a
+[required regression suite](../regression-suites.md#require-passing-results) is refused
+whole, with 409 `CHECKS_REQUIRED`, while the suite has no passing results for a text the
+payload would newly serve under a covered key. The refusal lists up to 50 held keys in
+`held`, each with the hash to record results under, a memory graded `high` included,
+counts them all in `held_total`, and changes nothing: no memory is written, a
+soft-deleted target stays inactive, no grant is written and the `snapshot_id` is not
+recorded. Record the results and send the same payload again. Text a key already serves
+is not held, and a namespace the restore creates has no suite.
 
 A snapshot is not a deployment backup; see
 [backup and recovery](../../operations/backup-and-recovery.md).
@@ -658,6 +780,12 @@ the answer's `coverage` names failed or lost parts, the original file holds cont
 review does not cover. An answer with no `content_sha256` has nothing to send, and the
 document takes no review until it is written again.
 
+When a document's text is stored again after its review and still has the reviewed
+hash, the review stays as it is and the item carries `rewritten_since_review: true`;
+the Stewardship tab marks it **Text stored again since the review**, with a link to the
+document. The next review clears the mark
+([what sets it](../../architecture/stewardship.md#text-stored-again-since-the-review)).
+
 `result` is one of:
 
 | `result`               | Records                                           | Also                                         |
@@ -730,9 +858,8 @@ checkpoints chain the log. See [audit](../observability/audit.md).
   scrubbed either way.
 - **History is only as complete as the mirror.** A column added to `loom.memory` must be
   added to `loom.memory_versions` and its view in the same migration.
-- **Validity is valid-time only.** `knowledge_time` replays `created_at` against the
-  retirement (`invalid_at`) and deletion (`tombstoned_at`) stamps; there is no separate
-  transaction-time table.
+- **The record clock is the version history.** A read or a search at a record time
+  reads `loom.memory_versions`; there is no separate transaction-time table.
 - **`thread_exists=false` is not an error.**
 - **A rollback does not restore hard-deleted keys** (`skipped_no_head`).
 

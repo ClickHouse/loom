@@ -25,7 +25,13 @@ the deployment's default scope is `all_mine`
 (`memory_search_default_namespace_scope`) and the request names its repository
 (a `repo:` tag), the rows the caller wrote in their other own namespaces are
 read as well, by those tags; they follow the others in the places `top_k` and
-`token_budget` leave, each on one capped line that names its namespace. Each
+`token_budget` leave, each on one capped line that names its namespace. With
+`include_taken_up` the first three memory namespaces the caller took up are read
+too, in one statement, for the rows whose `files` name the path: at most two of
+each, after every other row and on top of `top_k`, each on one capped line that
+names its namespace and author, outside `token_budget`; a row tagged for a
+repository (`repo:<id>`) is served only to a request that carries that tag, and
+the taken-up namespaces past the third are named in `namespaces_skipped`. Each
 hit carries its `source_resource_id` and its `verification` state; a
 decision's rendered line carries the source after its value. `printed` names
 the rows `rendered` prints, each with its line there, so a reader that was
@@ -56,7 +62,7 @@ class MemoryForFileInput(BaseModel):
     # for a checkout with a remote. Empty = no tag filter. With no `extra_namespaces`,
     # the first "repo:" tag names the repository whose code links are read.
     tags: list[str] = Field(default_factory=list, max_length=16)
-    # At most this many rows, across every namespace read.
+    # At most this many rows, across every namespace read but the taken-up ones.
     top_k: int = Field(default=8, ge=1, le=50)
     # Cap on the rendered block's rows other than decisions and constraints, which print
     # whole outside it; the hook injects `rendered` verbatim. The header, removal footer and
@@ -74,6 +80,10 @@ class MemoryForFileInput(BaseModel):
     # caller's other own namespaces), never to these: a code namespace is already the
     # repository's.
     extra_namespaces: list[str] = Field(default_factory=list, max_length=2)
+    # Also read the first three memory namespaces the caller took up, beyond `namespace`
+    # and `extra_namespaces`, for rows about the file: at most two of each, after the
+    # other rows and on top of `top_k`. Default false.
+    include_taken_up: bool = False
 
 
 class _MemoryForFileHit(BaseModel):
@@ -91,9 +101,9 @@ class _MemoryForFileHit(BaseModel):
     status: str = "active"
     agent: str = ""
     updated_at: datetime | None = None
-    # Where the row lives: the request's namespace, one of its extra_namespaces, or
+    # Where the row lives: the request's namespace, one of its extra_namespaces,
     # another of the caller's own namespaces, for a row the caller wrote there (a
-    # deployment whose default scope is all_mine).
+    # deployment whose default scope is all_mine), or a namespace the caller took up.
     namespace: str = ""
     # Who wrote the row (`human:<subject>` / `process:<subject>`);
     # a team row (rule or decision) renders with it.
@@ -139,17 +149,20 @@ class _MemoryForFilePrintedRow(BaseModel):
 class MemoryForFileOutput(BaseModel):
     # The path matched, normalised to repo-relative form.
     path: str
-    # Number of `hits` returned (after the `top_k` cut).
+    # Number of `hits` returned (after the `top_k` cut, with the taken-up rows).
     total: int
     # Matching rows: `constraint`-tagged first, then pinned, then by confidence,
     # then newest; a row the conflict check linked to an older one of its namespace is
     # placed above it (two typed decisions keep their order). The rows the caller wrote in
     # their other namespaces (a deployment whose default scope is all_mine) follow these,
-    # in the same order among themselves.
+    # in the same order among themselves. The rows of the taken-up namespaces
+    # (`include_taken_up`) are last, namespace by namespace in the take-up order.
     hits: list[_MemoryForFileHit]
     # Prompt-ready block: decisions and constraints whole, the other rows cut at token_budget;
     # a row the caller wrote in another of their namespaces on one capped line, in the room
-    # the others left. A row that names code says on its line its code state, the commit
+    # the others left; a taken-up namespace's row on one capped line that names its
+    # namespace and author, after the other rows and outside token_budget. A row that
+    # names code says on its line its code state, the commit
     # its link was anchored at and the day it was first written, and one sentence after the
     # header says
     # what was compared: no code for an unlinked row, the repository as indexed for the
@@ -158,10 +171,17 @@ class MemoryForFileOutput(BaseModel):
     # Size of `rendered` at 4 chars per token; 0 when it is empty.
     tokens_estimate: int = 0
     # True when `token_budget` or the decision ceiling left rows out of `rendered`; `hits`
-    # still lists them.
+    # still lists them. A taken-up namespace's row is never left out.
     truncated: bool = False
     # The rows `rendered` prints, in its order, each with its line there: a reader that
     # was already given that line removes it, unless the row is `binding`. These are the
     # rows the op records as served to the agent. Not in the MCP result, which would
     # repeat `rendered`.
     printed: list[_MemoryForFilePrintedRow] = Field(default_factory=list)
+    # Rows the read selected that the memory authority no longer serves at the revision
+    # read (rewritten, retired, deleted, redacted or expired since): dropped with no
+    # refill, so a short answer says why. 0 with ClickHouse as the only authority.
+    stale_dropped: int = 0
+    # The memory namespaces the caller took up that `include_taken_up` left unread: the
+    # read stops at three.
+    namespaces_skipped: list[str] = Field(default_factory=list)

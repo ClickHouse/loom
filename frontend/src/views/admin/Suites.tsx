@@ -1,5 +1,6 @@
 // The Regression suites page: a namespace's suites with New suite and Retire, and one
-// suite at its address (`?suite=<name>`), where its selection and cases are edited and
+// suite at its address (`?suite=<name>`), where the keys and documents it covers and its
+// cases are edited and
 // the draft cases agents filed are added or dismissed. Edits are unpublished changes
 // until Publish sends them as one revision, on the revision the page read. Every name,
 // count and revision shown is the server's.
@@ -11,6 +12,7 @@ import { Link } from "@clickhouse/click-ui/Link";
 import { Switch } from "@clickhouse/click-ui/Switch";
 import { Table } from "@clickhouse/click-ui/Table";
 import {
+  documentsIgnored,
   getSuite,
   listSuites,
   publishSuite,
@@ -24,7 +26,7 @@ import { NameBadge } from "../../components/AgentBadge";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { ScopeBadge } from "../../components/ScopeBadge";
 import { TableSkeleton } from "../../components/Skeleton";
-import { toast, toastError } from "../../components/Toast";
+import { errorToastMs, toast, toastError } from "../../components/Toast";
 import { Alert, ExternalLink, ListTime, Loading, PageHeader, SectionHeading, Unavailable } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
@@ -50,6 +52,7 @@ import {
   saveCase,
   setName,
   type SuiteChanges,
+  unreadDocuments,
 } from "../../lib/suiteChanges";
 import { useLeaveGuard } from "../../lib/useLeaveGuard";
 import { useOpReason } from "../../lib/useOpReason";
@@ -62,12 +65,18 @@ import { SuiteDrafts } from "./SuiteDrafts";
 import { SELECTION, SelectionField } from "./SuiteSelection";
 
 const PAGE = "Regression suites";
-/** The keys, or the prefixes, a list row names before it counts the rest. */
+/** The names of one selection a list row shows before it counts the rest. */
 const ROW_NAMES = 3;
 
-/** A suite that covers no key: retired. */
-const coversNothing = (s: Pick<SuiteHead, "memory_keys" | "memory_key_prefixes">) =>
-  s.memory_keys.length === 0 && s.memory_key_prefixes.length === 0;
+type Covered = Pick<SuiteHead, "memory_keys" | "memory_key_prefixes" | "source_uris" | "source_uri_prefixes">;
+
+/** A suite that covers no key and no document: retired. */
+const coversNothing = (s: Covered) =>
+  s.memory_keys.length +
+    s.memory_key_prefixes.length +
+    (s.source_uris?.length ?? 0) +
+    (s.source_uri_prefixes?.length ?? 0) ===
+  0;
 
 /** "2 Expected answer · 1 Must not state", from the server's counts by kind. */
 function casesByKind(counts: Record<string, number>): string {
@@ -138,6 +147,8 @@ function SuiteList() {
   const [read, setRead] = useState<ListRead | null>(null);
   // The suite a publish refused as stale, until the next Retire.
   const [changed, setChanged] = useState<string | null>(null);
+  // The suite whose retirement left its document selection in force.
+  const [kept, setKept] = useState<string | null>(null);
   const [retiring, setRetiring] = useState(false);
   const [creating, setCreating] = useState(false);
   const rowNav = useRowNav();
@@ -158,19 +169,23 @@ function SuiteList() {
   const retire = async (row: SuiteHead) => {
     const ok = await confirmAction({
       title: `Retire ${row.suite}?`,
-      message: `This suite will cover no key. Its cases stay stored until the namespace is erased. Results recorded for revision ${fmtInt(row.revision)} stop counting.`,
+      message: `This suite will cover no key and no document. Its cases stay stored until the namespace is erased. Results recorded for revision ${fmtInt(row.revision)} stop counting.`,
       confirmLabel: "Retire",
       danger: true,
     });
     if (!ok) return;
     setChanged(null);
+    setKept(null);
     setRetiring(true);
     try {
       // The list holds no case: the cases are read, then published on the revision the
       // row showed, so a suite published since is refused and stays as it is.
       const head = await getSuite(identity, row.suite);
-      const answer = head.found ? await retireSuite(identity, row.suite, row.revision, head.cases) : null;
+      const answer = head.found ? await retireSuite(identity, row.suite, row.revision, head) : null;
       if (answer === null || answer.conflict) setChanged(row.suite);
+      // A server a release behind names the empty document lists it did not take: the
+      // selection stays in force on a server that holds one.
+      else if (documentsIgnored(answer)) setKept(row.suite);
       else toast(`${row.suite} retired`);
       setReload((n) => n + 1);
     } catch (e) {
@@ -216,8 +231,14 @@ function SuiteList() {
       {creating && (
         <NewSuiteDialog
           onClose={() => setCreating(false)}
-          onCreated={(suite, revision) => {
-            toast(`${suite} created at revision ${fmtInt(revision)}`);
+          onCreated={(suite, revision, ignored) => {
+            const made = `${suite} created at revision ${fmtInt(revision)}`;
+            if (ignored) {
+              // The suite's page opens without the documents typed here: the line says
+              // why, and stays long enough to be read.
+              const line = `${made} without its documents: this server runs a release that does not hold a document selection. Add them on the suite's page once the server is upgraded.`;
+              toast(line, "info", { durationMs: errorToastMs(line) });
+            } else toast(made);
             open(suite);
           }}
         />
@@ -228,6 +249,14 @@ function SuiteList() {
           state="warning"
           className="mb-3"
           text={`${changed} changed since this list was read, so it was not retired.`}
+        />
+      )}
+      {kept !== null && (
+        <Alert
+          role="alert"
+          state="warning"
+          className="mb-3"
+          text={`${kept} still covers its documents. This server did not take the document selection: it runs a release that does not hold one. Retire it again once the server is upgraded.`}
         />
       )}
       {read?.error != null ? (
@@ -297,6 +326,8 @@ function SuiteList() {
                       <div className="min-w-0 text-xs">
                         <Names label="Keys" names={row.memory_keys} />
                         <Names label="Prefixes" names={row.memory_key_prefixes} />
+                        <Names label="Documents" names={row.source_uris ?? []} />
+                        <Names label="Document prefixes" names={row.source_uri_prefixes ?? []} />
                       </div>
                     ),
                     overflowMode: "wrap",
@@ -386,6 +417,8 @@ function SuitePage({ name }: { name: string }) {
   const [refusal, setRefusal] = useState<string | null>(null);
   // The requirement the last Publish sent, when the answer does not hold it.
   const [untaken, setUntaken] = useState<boolean | null>(null);
+  // The last Publish stated a document selection the server named as ignored.
+  const [ignored, setIgnored] = useState(false);
   // The case form holds text that is not one of the changes yet.
   const [drafting, setDrafting] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -427,13 +460,17 @@ function SuitePage({ name }: { name: string }) {
     if (changeCount(next) === 0) setMoved(null);
   };
   const next = detail ? applyChanges(detail, changes) : null;
-  const unavailable = count === 0 ? "This suite has no unpublished changes." : next && documentProblem(next);
+  const unavailable =
+    count === 0
+      ? "This suite has no unpublished changes."
+      : detail && next && (unreadDocuments(next, detail) ?? documentProblem(next, detail));
 
   const publish = async () => {
     if (!detail || !next) return;
     setBusy(true);
     setRefusal(null);
     setUntaken(null);
+    setIgnored(false);
     try {
       const answer = await publishSuite(identity, name, detail.revision, next);
       if (answer.conflict) {
@@ -458,10 +495,18 @@ function SuitePage({ name }: { name: string }) {
         setChanges(NO_CHANGES);
         // A server a release behind ignores the requirement and answers without one.
         setUntaken(next.required !== undefined && answer.required !== next.required ? next.required : null);
-        // What was sent is the suite now, with the requirement the answer holds; the read
-        // after it brings who wrote it and when.
+        // A server a release behind names the document lists it did not take.
+        const dropped = documentsIgnored(answer);
+        setIgnored(dropped);
+        // What was sent is the suite now, with the requirement the answer holds and without
+        // a document selection the server ignored; the read after it brings who wrote it
+        // and when.
         const required = answer.required ?? detail.required;
-        setRead({ detail: { ...detail, ...next, required, revision: answer.revision }, error: null });
+        const { source_uris, source_uri_prefixes } = dropped ? detail : { ...detail, ...next };
+        setRead({
+          detail: { ...detail, ...next, source_uris, source_uri_prefixes, required, revision: answer.revision },
+          error: null,
+        });
         setRetry((n) => n + 1);
       }
     } catch (e) {
@@ -569,6 +614,14 @@ function SuitePage({ name }: { name: string }) {
           }
         />
       )}
+      {detail && ignored && (
+        <Alert
+          role="alert"
+          state="warning"
+          className="mb-3"
+          text="This server did not take the document selection: it runs a release that does not hold one. Publish it again once the server is upgraded."
+        />
+      )}
       {detail && next && (
         <SuiteBody
           name={name}
@@ -602,8 +655,9 @@ function SuitePage({ name }: { name: string }) {
   );
 }
 
-/** The switch that makes a suite's checks a condition of every write of new text under its keys. */
-const REQUIRE_LABEL = "Require passing results for new text under these keys";
+/** The switch that makes a suite's checks a condition of every write of new text under its keys
+ *  and its documents. */
+const REQUIRE_LABEL = "Require passing results for new text under these keys and documents";
 
 /** What Publish is about to send, by kind of change, before it sends it. */
 function PublishDialog({
@@ -638,6 +692,10 @@ function PublishDialog({
     ["Memory keys removed", changes.keys.removed],
     ["Key prefixes added", changes.prefixes.added],
     ["Key prefixes removed", changes.prefixes.removed],
+    ["Documents added", changes.documents.added],
+    ["Documents removed", changes.documents.removed],
+    ["Document prefixes added", changes.documentPrefixes.added],
+    ["Document prefixes removed", changes.documentPrefixes.removed],
     [REQUIRE_LABEL, changes.required === undefined ? [] : [changes.required ? "Turned on" : "Turned off"]],
   ];
   return (
@@ -645,7 +703,7 @@ function PublishDialog({
       open
       onOpenChange={(open) => !open && !busy && onCancel()}
       title={`Publish ${name}?`}
-      description={`These changes are published together, as the suite's next revision. Results recorded for revision ${fmtInt(revision)} stop counting${required ? `; every write of new text under these keys is refused until results are recorded for revision ${fmtInt(revision + 1)}` : ""}.`}
+      description={`These changes are published together, as the suite's next revision. Results recorded for revision ${fmtInt(revision)} stop counting${required ? `; every write of new text under these keys and documents is refused until results are recorded for revision ${fmtInt(revision + 1)}` : ""}.`}
       className="w-full max-w-[520px]"
     >
       <div className="space-y-3">
@@ -722,7 +780,15 @@ function SuiteBody({
     a.case_id < b.case_id ? -1 : 1,
   );
   const edited = editing?.caseId == null ? null : (next.cases.find((c) => c.case_id === editing.caseId) ?? null);
-  const selection = (which: "keys" | "prefixes", base: string[]) => ({
+  // The four selections as Publish would leave them: the document lists are the suite's
+  // own while no change states them.
+  const covered = {
+    memory_keys: next.memory_keys,
+    memory_key_prefixes: next.memory_key_prefixes,
+    source_uris: next.source_uris ?? detail.source_uris ?? [],
+    source_uri_prefixes: next.source_uri_prefixes ?? detail.source_uri_prefixes ?? [],
+  };
+  const selection = (which: keyof typeof SELECTION, base: string[]) => ({
     onAdd: (n: string) => onChange({ ...changes, [which]: setName(base, changes[which], n, true) }),
     onRemove: (n: string) => onChange({ ...changes, [which]: setName(base, changes[which], n, false) }),
   });
@@ -757,10 +823,10 @@ function SuiteBody({
       </p>
       <section aria-labelledby={`${panels}covers`} className="space-y-3">
         <SectionHeading id={`${panels}covers`} level={2} label="Covers" />
-        {coversNothing(next) && (
+        {coversNothing(covered) && (
           <p className={MUTED_LINE}>
             {coversNothing(detail)
-              ? "Covers nothing. This suite is retired: add a memory key or a key prefix and publish to cover keys again."
+              ? "Covers nothing. This suite is retired: add a memory key, a key prefix or a document address and publish to cover again."
               : "Published like this, the suite covers nothing and is retired."}
           </p>
         )}
@@ -770,6 +836,16 @@ function SuiteBody({
           names={next.memory_key_prefixes}
           {...selection("prefixes", detail.memory_key_prefixes)}
         />
+        <SelectionField
+          {...SELECTION.documents}
+          names={covered.source_uris}
+          {...selection("documents", detail.source_uris ?? [])}
+        />
+        <SelectionField
+          {...SELECTION.documentPrefixes}
+          names={covered.source_uri_prefixes}
+          {...selection("documentPrefixes", detail.source_uri_prefixes ?? [])}
+        />
         <div>
           <Switch
             label={REQUIRE_LABEL}
@@ -778,9 +854,9 @@ function SuiteBody({
             aria-describedby={`${panels}required`}
           />
           <p id={`${panels}required`} className={`${MUTED_LINE} mt-1`}>
-            Every write of new text under these keys is refused until passing results are recorded for that text: a
-            direct write, an update, a restore, a copy and an accepted proposal. A promotion to shared memory is not
-            checked yet.
+            Every write of new text under these keys and documents is refused until passing results are recorded for
+            that text: a direct write, an update, a restore, a copy, an accepted proposal and a promotion to shared
+            memory, and a document upload, edit, restore, move or sync.
           </p>
         </div>
       </section>

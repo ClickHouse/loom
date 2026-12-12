@@ -91,8 +91,8 @@ shared volume.
 - **One engine.** Under the default ClickHouse authority, vector search, lexical search,
   the graph walk, filters, audit and erasure are SQL over the same rows, with no second
   store to keep in step. The cost is that every read is a query, not a key-value hit.
-  Under the Postgres authority, point reads (by key or id, outside an `as_of` replay)
-  are answered from Postgres.
+  Under the Postgres authority, point reads of today's state (by key or id) are answered
+  from Postgres.
 - **A write is a new version.** The memory tables are `ReplacingMergeTree(version)` read
   with `FINAL`. A revision, tombstone, pin or restore inserts a new version row.
 
@@ -146,6 +146,34 @@ One row is one version of one memory.
 | Time       | `created_at`, `updated_at`, `valid_at`, `valid_to`, `invalid_at`, `expires_at`  | When it was written, when it was true, when it left service   |
 | Provenance | `actor`, `source_class`, `content_sha256`, `verified_by`, `verified_sha256`     | Who wrote it, how Loom learned it, whether anyone attested it |
 | Guards     | `lock_mode`, `lock_until`, `sensitivity`, `on_expire`                           | Which writes it refuses and how it is read                    |
+
+A value that is a JSON object is served with every string it holds as written. A string
+that reads as a date or a time (`2024-1-1`, `2025-02-30`, a date with spaces around it)
+is stored and served as that string: no op answers it in another spelling, and
+`memory.aggregate` groups and filters a string field by its text. Such a string leaves
+the hash `memory.get` serves, which `if_match_sha256` takes, equal to the one the write
+answered.
+
+An op reads the object from the row's text. Three reads take it from the row's JSON column
+instead: the [SQL views](../reference/sql-surface.md#sql_v1_memories), the `value_json`
+field of `namespace.snapshot`, and an op's read of a row whose text is no object (an
+import that keeps an object beside a string value). The column of a row stored with
+ClickHouse's date inference on holds such a string as a date or a time, and a version
+written without a new value (a lock, a verification, a delete) copies the column's
+rendering, so those reads render it in ClickHouse's spelling (`2024-01-01`, `2025-03-02`)
+until `memory.set` stores the key's value again; until then a row whose string that
+spelling changes holds no embedding row, and `memory.search` and `context.pack` do not
+return it. A build that stores rows with the inference on serves an object from the
+column, and a version it writes without a new value copies that rendering into the row's
+text: such a row holds ClickHouse's spelling in its text as well, and every read serves it
+in that spelling until `memory.set` stores its value again. Loom parses a value it stores
+with the inference off ([rolling upgrades](../architecture/rolling-upgrades.md)).
+
+A version written without a new value (a lock or an unlock, a verification, a touch, a
+delete, a restore) carries the row's text byte for byte: the spacing and key order its
+writer stored, a whole float as `1.0`, a null member. A row whose text was written by a
+build that copies the served value holds the object as ClickHouse renders it, and keeps
+that text until `memory.set` stores the key's value again.
 
 The full column list is in the [schema reference](../reference/schema.md). A searchable
 memory also has a row in `loom.memory_embeddings`: vectors for the value and the key,
@@ -368,6 +396,45 @@ do, takes a line the session holds out and adds no block that holds nothing new.
 row, a decision and a constraint are marked `binding`, and the reader leaves those in
 under every file. The MCP result leaves `printed` out, since `rendered` holds the lines.
 
+With `include_taken_up: true` the lookup also reads the memory namespaces the caller
+[took up](../features/namespaces-and-sharing.md#what-a-session-is-given-from-other-namespaces),
+beyond `namespace` and `extra_namespaces`: the server resolves them for each request, so
+the request names none. It reads the first three in one statement, for the accepted rows
+whose `files` name the path, and keeps at most two of each; resolving the namespaces and
+reading them are each bounded at 0.5 s. A row tagged `repo:<id>` is read only for a
+request that carries that tag; a row with no `repo:` tag is read by its path. These rows
+follow every other row in `hits`, on top of `top_k`, and each prints on one line after
+the other rows' lines:
+
+```text
+- Team rule (namespace "team-pay", by lee, 3 days ago) [constraint]: Payments code never logs card data. [id: rules/no-card-data]
+```
+
+The line names the namespace and the author, and its value is cut at 220 characters, a
+decision or constraint included: `memory.get` with the namespace and the id on the line
+reads the row whole. The lines are outside `token_budget` and never left out, so they
+add at most six lines, and the other rows print the lines they print without the flag,
+with one addition, below. A row the caller wrote in a taken-up namespace that the lookup
+already answers as one of their own rows from another namespace is answered once, on
+that row's line, with its place, its budget and its links to code. Its hit also says
+which row of another writer it supersedes there (`supersedes_key`, `supersedes`,
+`supersedes_kind`) when the answer carries that row. The addition is for a newer row and
+the older row it supersedes when one is the caller's own and the other is on a taken-up
+line. The older row's line says `superseded by <key>`, with the author on a taken-up
+line. A taken-up newer row says `supersedes rule by <author>`, as above any older row.
+The older rule never reads as current, whichever rows `token_budget` leaves out. A
+taken-up row is read by its `files` alone, so its line shows no code state. The taken-up
+namespaces after the third are named in `namespaces_skipped`. The removal footer's call
+names the namespace to delete in: `namespace="<namespace>"` for the rows of an extra
+namespace alone, `namespace=<the namespace its line names>` when every team row is a
+taken-up one, and `namespace=<the namespace its line names, else "<namespace>">` when
+the block holds both. A token narrowed to one user or session is served no taken-up row.
+When the read of what the caller took up fails or passes its bound, `degraded` names
+`taken_up_unread`; when the read of the namespaces does, it names `taken_up_dropped`;
+the other rows are served either way. The coding plugins send the flag with every
+lookup; from a shell it is
+`loom call memory.for_file path=src/payments/charge.py include_taken_up:=true`.
+
 A [fix record](../features/memory/extraction.md#the-fix-record) states its cause first,
 in the present tense, and what was changed after it, in its "Fixed in" clause. When the
 cut at 220 characters falls before the end of that clause, the line opens with a lead and
@@ -438,7 +505,8 @@ Each line:
   `decision`). Two typed decisions the check linked each keep their place in the block,
   with no such note, since each decision key is its own decision. When the budget or the
   ceiling leaves out any row that supersedes others, in any namespace, every row it
-  supersedes is left out with it, so an older row never reads as current.
+  supersedes is left out with it, so an older row never reads as current; a taken-up line
+  is never left out and names the row that supersedes it instead.
 
 ## Memories linked to code
 
@@ -571,6 +639,13 @@ once one definition that may be it is left. A wider range is read only where its
 are, which cannot show that the definitions that left it `unresolved` are gone: the link
 is followed when that read finds the one definition that is it, and stays `unresolved`
 otherwise, as over a range that is not searched.
+
+The link worker starts no git for a repository whose git mirror is not on its host
+(still cloning, or `LOOM_GIT_HISTORY=none`): the repository's links stay at the commit
+they were last checked at, memories written since wait to be linked, and a pass on a host
+that has the mirror takes both up. The pass outcome names what it left alone under
+`skipped`, the linking or the recheck of that repository with the reason, the first five
+of a pass.
 
 The `memory_code_links` worker's pass outcome counts in `wide_ranges` the ranges past 32
 files its own pass followed, not those a `code.refresh` call followed first. A `missing`
@@ -986,10 +1061,11 @@ number written in its text is edited, and `files` only by the link pass's own re
 | `tombstoned_at`   | record | When the writer deleted it.                                                             |
 | `expires_at`      | record | When the row leaves the served set, if its writer or the namespace owner set an expiry. |
 
-An `as_of` read replays one axis. `as_of_basis="valid_time"` (the default) asks what was
-true at T: rows whose best world date (`valid_at`, else `temporal_anchor`, else
-`created_at`) is at or before T. `as_of_basis="knowledge_time"` asks what Loom had
-learned by T: rows written by T and not retired, deleted or invalidated by T.
+A read or a search with a time field answers from the version history. `as_of` asks
+what held at T in the world: the versions whose content applied then, by `valid_at`,
+else the event date the row carries, else its first write. `known_as_of` asks what Loom
+had recorded by T: each key's newest version at T
+([past-time reads](../features/memory/past-time-reads.md)).
 
 Under `newest_wins`, a templated substitution retires the peer only if the peer's
 `valid_at` is not later than the new row's, so a backfill of old facts does not retire

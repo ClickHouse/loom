@@ -17,9 +17,14 @@ def _live_chunk_sql(scope: str, alias: str = "") -> str:
 
 
 def live_chunk_sql(
-    *, namespace: str = "", namespaces: str = "", model: str = "", alias: str = ""
+    *,
+    namespace: str = "",
+    namespaces: str = "",
+    namespace_set: str = "",
+    model: str = "",
+    alias: str = "",
 ) -> str:
-    """The predicate a request's reader of loom.chunks uses for "not superseded".
+    """The predicate a reader of loom.chunks in one scope uses for "not superseded".
 
     A chunk is live when `doc_superseded_at IS NULL` and its ingestion (model,
     uri, doc_version) is not listed in loom.chunk_supersessions. A plain WHERE
@@ -28,26 +33,68 @@ def live_chunk_sql(
 
     The subquery reads the retired ingestions of the statement's own scope: the org
     bound as `{org:String}`, and the namespace bound under the name `namespace`
-    (a String) or the namespaces bound under the name `namespaces` (an
-    Array(String)), which must cover every namespace the statement reads chunks of.
-    `model` names the bound embedding model of a statement that reads one model. The
-    three are a prefix of the side table's sort key, so another namespace's retired
-    ingestions are not read."""
-    if bool(namespace) == bool(namespaces):
-        raise ValueError("live_chunk_sql takes one of namespace and namespaces")
-    scope = "org = {org:String} AND " + (
-        f"namespace = {{{namespace}:String}}"
-        if namespace
-        else f"namespace IN {{{namespaces}:Array(String)}}"
-    )
+    (a String), the namespaces bound under the name `namespaces` (an
+    Array(String)) or the namespaces of the array the statement computes as
+    `namespace_set` (a WITH name), which must cover every namespace the statement
+    reads chunks of. `model` names the bound embedding model of a statement that
+    reads one model. The three are a prefix of the side table's sort key, so another
+    namespace's retired ingestions are not read."""
+    if sum(map(bool, (namespace, namespaces, namespace_set))) != 1:
+        raise ValueError("live_chunk_sql takes one of namespace, namespaces and namespace_set")
+    if namespace:
+        scope = f"org = {{org:String}} AND namespace = {{{namespace}:String}}"
+    elif namespaces:
+        scope = f"org = {{org:String}} AND namespace IN {{{namespaces}:Array(String)}}"
+    else:
+        # has(), not IN: the primary key prunes by a computed array only through has()
+        scope = f"org = {{org:String}} AND has({namespace_set}, namespace)"
     if model:
         scope += f" AND embedding_model = {{{model}:String}}"
     return _live_chunk_sql(scope, alias)
 
 
-# Every namespace's retired ingestions: for the erasure census, the erasure health
-# count and the state probe, which read every namespace in one statement. A statement
-# that serves a request names its scope through `live_chunk_sql`.
+def live_chunk_at_sql(
+    *,
+    namespace: str,
+    model: str = "",
+    not_model: str = "",
+    source_uri: str = "",
+    source_uris: str = "",
+) -> str:
+    """`live_chunk_sql` read at a record time: the chunks of the ingestions written by
+    the stamp bound as `{k:UInt64}` and not retired by the second bound as
+    `{k_s:DateTime}`, which holds that stamp.
+
+    A chunk counts by `doc_version`, the stamp drawn just before its insert.
+    `doc_superseded_at IS NULL` holds at every time: an erasure is its only writer, and
+    what an erasure stamped is never read back. A retirement is recorded to the second,
+    so one stamped in the second asked counts as retired. `namespace` and `model` name
+    the statement's bound scope, as for `live_chunk_sql`; `not_model` names the bound
+    embedding model of a statement that reads every model but that one. A statement
+    that reads the chunks of named documents alone says so, and the subquery then reads
+    those documents' retirements, not the namespace's: `source_uri` names the bound
+    address (a String) and `source_uris` the bound addresses (an Array(String))."""
+    if model and not_model:
+        raise ValueError("live_chunk_at_sql takes at most one of model and not_model")
+    if source_uri and source_uris:
+        raise ValueError("live_chunk_at_sql takes at most one of source_uri and source_uris")
+    scope = f"org = {{org:String}} AND namespace = {{{namespace}:String}}"
+    if model:
+        scope += f" AND embedding_model = {{{model}:String}}"
+    if not_model:
+        scope += f" AND embedding_model != {{{not_model}:String}}"
+    if source_uri:
+        scope += f" AND source_uri = {{{source_uri}:String}}"
+    if source_uris:
+        scope += f" AND source_uri IN {{{source_uris}:Array(String)}}"
+    return "doc_version <= {k:UInt64} AND " + _live_chunk_sql(
+        f"{scope} AND superseded_at <= {{k_s:DateTime}}"
+    )
+
+
+# Every namespace's retired ingestions: for the erasure census and the erasure health
+# count, which read every namespace in one statement. Every other statement names its
+# scope through `live_chunk_sql`.
 LIVE_CHUNK_SQL_ALL = _live_chunk_sql("")
 
 

@@ -242,6 +242,191 @@ def test_browse_lists_a_restricted_namespace_exactly_where_the_join_takes_a_stra
         body = NamespaceBrowseInput(org="o", limit=limit, include_closed=include_closed)
         out = asyncio.run(ns_app.handle_namespace_browse(body))
         assert sorted(r.namespace for r in out.rows) == listed
+        # Browse drops code rows; none of the remaining rows may be restricted.
+        returned = {r.namespace for r in out.rows}
+        restricted = {s[0] for s in _SHAPES if s[5] == "restricted"} | _CONFIG_RESTRICTED
+        assert not ({r.namespace for r in out.rows if r.kind != "code"} & restricted)
+        assert "code-config-approval" in returned
+
+
+def test_browse_lists_a_closed_namespace_only_to_its_member_or_a_flat_admin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """To a caller with no grant or request there, `namespace.join` answers a closed
+    namespace as an absent name, so browse lists one, with `include_closed`, only to its
+    member (under any of their spellings, or a delegated token or its creator), a flat
+    admin or a caller with auth off, as `code.repos` lists one. A delegated token's
+    standing is its own rows, which its leave ends, and its role the one its gate admits:
+    its creator's within its claim. It decides in SQL, before the LIMIT: a stranger's
+    one-row page holds the open repository, not nothing."""
+    import asyncio
+
+    from server.auth.directory import directory
+    from server.identity.api.models import NamespaceBrowseInput
+    from server.identity.app import namespace as ns_app
+    from server.identity.store import namespace_guides
+    from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+    from tests.unit.principals import acting_as, principal
+
+    if CLICKHOUSE is None:
+        pytest.skip("clickhouse binary not installed")
+    ch = LocalCH(
+        ddl("namespaces"),
+        ddl("namespace_grants"),
+        "INSERT INTO loom.namespaces (org, namespace, kind, visibility, join_policy, "
+        "requires_approval, classification, active, created_at, updated_at) VALUES "
+        "('o', 'code-open', 'code', 'private', 'open', 0, 'standard', 1, now(), now()), "
+        "('o', 'code-closed', 'code', 'private', 'closed', 0, 'standard', 1, now(), now()), "
+        "('o', 'mem-closed', 'memory', 'public', 'closed', 0, 'standard', 1, now(), now())",
+        "INSERT INTO loom.namespace_grants (org, namespace, subject, role, status, granted_at,"
+        " granted_by, version) VALUES "
+        # alice's rows under her two spellings: the admin grant counts, whatever the order.
+        "('o', 'mem-closed', 'Alice@X.com', 'admin', 'active', now(), 'ann', 1), "
+        "('o', 'mem-closed', 'alice', 'viewer', 'active', now(), 'ann', 1), "
+        "('o', 'mem-closed', 'alice@x.com', 'writer', 'pending', now(), 'ann', 1), "
+        "('o', 'code-closed', 'Carol@X.com', 'viewer', 'pending', now(), 'ann', 1), "
+        # a delegated token's own grant, which its gate reads only on a restricted row
+        "('o', 'code-closed', 'tok', 'viewer', 'active', now(), 'ann', 1)",
+    )
+
+    async def _none(*_a: Any) -> set[str]:
+        return set()
+
+    async def _no_guides(*_a: Any) -> dict[str, Any]:
+        return {}
+
+    for target in ("server.core.ch", "server.identity.app.namespace"):
+        monkeypatch.setattr(f"{target}.get_client", lambda: ch)
+    monkeypatch.setattr(ns_app, "_restricted_names", _none)
+    monkeypatch.setattr(namespace_guides, "summaries", _no_guides)
+    monkeypatch.setattr(directory(), "restricted_code_namespaces", lambda org: set())
+
+    async def _spellings(org: str, subject: str, **_k: Any) -> list[str]:
+        return [subject, {"carol": "carol@x.com", "alice": "alice@x.com"}.get(subject, subject)]
+
+    monkeypatch.setattr(ns_app, "subject_aliases", _spellings)
+
+    def browse(
+        subject: str, role: str, *, limit: int = 100, include_closed: bool = True, creator=""
+    ) -> list[Any]:
+        body = NamespaceBrowseInput(org="o", limit=limit, include_closed=include_closed)
+        who = principal(role, org="o", subject=subject, namespaces=("*",), creator=creator)
+        with acting_as(who if subject else None):  # no subject: auth off
+            return asyncio.run(ns_app.handle_namespace_browse(body)).rows
+
+    def listed(*args: Any, **kwargs: Any) -> list[str]:
+        return [r.namespace for r in browse(*args, **kwargs)]
+
+    def standing(*args: Any, **kwargs: Any) -> dict[str, tuple[str, str]]:
+        return {r.namespace: (r.my_status, r.my_role) for r in browse(*args, **kwargs)}
+
+    assert listed("bob", "viewer") == ["code-open"]
+    assert listed("bob", "viewer", limit=1) == ["code-open"]
+    assert listed("bob", "viewer", limit=1, include_closed=False) == ["code-open"]
+    assert standing("carol", "viewer") == {
+        "code-closed": ("pending", ""),
+        "code-open": ("none", ""),
+    }
+    assert standing("tok", "viewer", creator="alice") == {
+        "mem-closed": ("none", "viewer"),
+        "code-closed": ("member", ""),
+        "code-open": ("none", ""),
+    }
+    assert standing("tok", "writer", creator="alice")["mem-closed"] == ("none", "writer")
+    assert listed("alice", "viewer") == ["mem-closed", "code-open"]
+    assert listed("alice", "viewer", include_closed=False) == ["code-open"]
+    assert sorted(listed("root", "admin")) == ["code-closed", "code-open", "mem-closed"]
+    monkeypatch.setattr(ns_app, "resolve_subject", lambda *_a: "you")
+    assert sorted(listed("", "viewer")) == ["code-closed", "code-open", "mem-closed"]  # auth off
+    assert listed("root", "admin", include_closed=False) == ["code-open"]
+
+
+def test_browse_lists_a_delegated_token_s_role_as_its_gate_admits_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A delegated token's role is its creator's within the token's claim
+    (`authz._check_delegated`): on a memory namespace only where the claim reaches, on a
+    configured repository wherever the creator's grant is (a code read needs that grant
+    alone), but not on a `code` row with no configured entry, which the gate does not count
+    as code; on a restricted repository only where the claim names it, at the lower of
+    the creator's grant and the token's own; none where the restrictions are unread. Its
+    standing is its own grant or request."""
+    import asyncio
+
+    from server.auth.directory import directory
+    from server.identity.api.models import NamespaceBrowseInput
+    from server.identity.app import namespace as ns_app
+    from server.identity.store import namespace_guides
+    from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+    from tests.unit.principals import acting_as, principal
+
+    if CLICKHOUSE is None:
+        pytest.skip("clickhouse binary not installed")
+    ch = LocalCH(
+        ddl("namespaces"),
+        ddl("namespace_grants"),
+        "INSERT INTO loom.namespaces (org, namespace, kind, visibility, join_policy, "
+        "requires_approval, classification, active, created_at, updated_at) VALUES "
+        "('o', 'mem', 'memory', 'public', 'open', 0, 'standard', 1, now(), now()), "
+        "('o', 'code-cfg', 'code', 'private', 'open', 0, 'standard', 1, now(), now()), "
+        "('o', 'code-bare', 'code', 'private', 'open', 0, 'standard', 1, now(), now()), "
+        "('o', 'code-r', 'code', 'private', 'approval', 1, 'restricted', 1, now(), now())",
+        "INSERT INTO loom.namespace_grants (org, namespace, subject, role, status, granted_at,"
+        " granted_by, version) VALUES "
+        "('o', 'mem', 'alice', 'admin', 'active', now(), 'ann', 1), "
+        "('o', 'code-cfg', 'alice', 'admin', 'active', now(), 'ann', 1), "
+        "('o', 'code-bare', 'alice', 'admin', 'active', now(), 'ann', 1), "
+        "('o', 'code-r', 'alice', 'admin', 'active', now(), 'ann', 1), "
+        "('o', 'code-r', 'tok', 'viewer', 'active', now(), 'ann', 1), "
+        "('o', 'mem', 'tok', 'viewer', 'pending', now(), 'tok', 1)",
+    )
+
+    async def _restricted(*_a: Any) -> set[str]:
+        return {"code-r"}
+
+    async def _unread(*_a: Any) -> None:
+        return None
+
+    async def _guides(org: str, names: list[str]) -> dict[str, Any]:
+        return {n: {"revision": 1, "summary": f"about {n}"} for n in names}
+
+    async def _spellings(org: str, subject: str, **_k: Any) -> list[str]:
+        return [subject]
+
+    for target in ("server.core.ch", "server.identity.app.namespace"):
+        monkeypatch.setattr(f"{target}.get_client", lambda: ch)
+    monkeypatch.setattr(ns_app, "_restricted_names", _restricted)
+    monkeypatch.setattr(ns_app, "subject_aliases", _spellings)
+    monkeypatch.setattr(namespace_guides, "summaries", _guides)
+    monkeypatch.setattr(directory(), "restricted_code_namespaces", lambda org: set())
+    configured = {"code-cfg", "code-r"}
+    monkeypatch.setattr(
+        directory(), "code_entry", lambda org, ns: object() if ns in configured else None
+    )
+
+    def browse(*named: str) -> list[Any]:
+        token = principal(
+            "viewer", org="o", subject="tok", namespaces=("team-a", *named), creator="alice"
+        )
+        with acting_as(token):
+            body = NamespaceBrowseInput(org="o", limit=100)
+            return asyncio.run(ns_app.handle_namespace_browse(body)).rows
+
+    def listed(*named: str) -> dict[str, tuple[str, str]]:
+        return {r.namespace: (r.my_status, r.my_role) for r in browse(*named)}
+
+    assert listed() == {
+        "mem": ("pending", ""),
+        "code-cfg": ("none", "viewer"),
+        "code-bare": ("none", ""),
+        "code-r": ("member", ""),
+    }
+    assert listed("code-r")["code-r"] == ("member", "viewer")
+    # A guide summary shows on a public row, and on a private one only where a role is listed:
+    # `namespace.guide_get` refuses the token on the row with no configured entry.
+    assert {r.namespace for r in browse() if r.guide_summary} == {"mem", "code-cfg"}
+    monkeypatch.setattr(ns_app, "_restricted_names", _unread)
+    assert {role for _, role in listed("code-r").values()} == {""}
 
 
 @pytest.mark.asyncio
@@ -455,6 +640,191 @@ async def test_the_request_kept_beside_an_open_viewer_join_waits_for_the_admins(
         "writer",
     )
     assert row.pending_since == datetime(2026, 1, 2, 3, 4, 5)
+
+
+def _inheriting_account(
+    monkeypatch: pytest.MonkeyPatch, creator_role: str, *, own: dict[str, Any] | None = None
+) -> list[str]:
+    """The join's caller is `sa:bot`, a service account that inherits from `ann`, who holds
+    `creator_role` on every namespace; `own` is the account's own row there, if any.
+    Returns the namespaces whose creator grant it read."""
+    from server.auth import authz, service_accounts
+    from server.identity.app import namespace as registry
+    from server.identity.domain.grants import GrantState
+    from server.identity.store import grants as grants_repo
+    from server.operations.base import Role
+
+    read: list[str] = []
+    monkeypatch.setattr(registry, "resolve_subject", lambda *_a, **_k: "sa:bot")
+
+    async def _creator(org: str, subject: str, **_: Any) -> service_accounts.SACreator | None:
+        return service_accounts.SACreator("ann", inherits=True) if subject == "sa:bot" else None
+
+    async def _grant(org: str, namespace: str, spellings: list[str]) -> Role | None:
+        read.append(namespace)
+        return Role[creator_role.upper()] if "ann" in spellings else None
+
+    async def _own(org: str, namespace: str, subject: str, **_: Any) -> GrantState | None:
+        if own is None or subject != "sa:bot":
+            return None
+        return GrantState.from_row({**own, "granted_by": "sa:bot"})
+
+    monkeypatch.setattr(service_accounts, "read_sa_creator", _creator)
+    monkeypatch.setattr(authz, "read_grant_role", _grant)
+    monkeypatch.setattr(grants_repo, "find_any_grant", _own)
+    return read
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("policy", "creator_role", "asked"),
+    [
+        ("open", "admin", "viewer"),  # a grant written now would take the maintainer's role away
+        ("open", "viewer", "viewer"),  # and would stop it following the creator's grant
+        ("approval", "viewer", "viewer"),  # nor does a request for what it reads already wait
+        ("open", "admin", "admin"),
+    ],
+)
+async def test_an_inheriting_account_s_join_at_or_below_its_creator_s_role_changes_nothing(
+    monkeypatch: pytest.MonkeyPatch, policy: str, creator_role: str, asked: str
+) -> None:
+    """A service account that inherits and holds no grant of its own holds its creator's
+    role on the namespace, as the gate reads it. A grant the join wrote would replace that
+    role, so a join at or below it writes nothing and answers the role held."""
+    import server.identity.app.namespace_membership as ns
+
+    ch = wire_join(monkeypatch, directory_row(join_policy=policy))
+    _inheriting_account(monkeypatch, creator_role)
+    out = await ns.handle_namespace_join(_join(asked))
+    assert (out.joined, out.status, out.role) == (False, "active", creator_role)
+    assert ch.inserted == []
+
+
+@pytest.mark.asyncio
+async def test_an_inheriting_account_s_request_for_more_waits_beside_the_role_it_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Asking for more than the creator's role files a request, and the answer names the
+    role the account holds meanwhile."""
+    import server.identity.app.namespace_membership as ns
+
+    ch = wire_join(monkeypatch, directory_row(join_policy="open"))
+    ch.admins = ["ann"]
+    _inheriting_account(monkeypatch, "viewer")
+    out = await ns.handle_namespace_join(_join("admin"))
+    assert (out.joined, out.status, out.role, out.requested_role) == (
+        True,
+        "pending",
+        "viewer",
+        "admin",
+    )
+    (row,) = ch.inserted
+    assert (row["subject"], row["status"], row["role"]) == ("sa:bot", "pending", "admin")
+
+
+@pytest.mark.asyncio
+async def test_an_inheriting_account_reads_nothing_through_its_creator_on_a_restricted_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Inheritance never reads a restricted namespace, so the join reads no creator grant
+    there, and a viewer join waits for an admin."""
+    import server.identity.app.namespace_membership as ns
+
+    ch = wire_join(monkeypatch, directory_row(join_policy="approval", classification="restricted"))
+    ch.admins = ["ann"]
+    read = _inheriting_account(monkeypatch, "admin")
+    out = await ns.handle_namespace_join(_join("viewer"))
+    assert (out.joined, out.status) == (False, "pending")
+    assert read == []
+
+
+@pytest.mark.asyncio
+async def test_an_inheriting_account_s_repeated_request_waits_as_filed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A request of its own for more than its creator's role, asked again, is the one
+    that waits, beside the role the account holds meanwhile."""
+    import server.identity.app.namespace_membership as ns
+
+    ch = wire_join(monkeypatch, directory_row(join_policy="approval"))
+    ch.admins = ["ann"]
+    _inheriting_account(monkeypatch, "viewer", own={"role": "admin", "status": "pending"})
+    out = await ns.handle_namespace_join(_join("admin"))
+    assert (out.joined, out.status, out.role, out.requested_role) == (
+        False,
+        "pending",
+        "viewer",
+        "admin",
+    )
+    assert ch.inserted == []
+
+
+@pytest.mark.asyncio
+async def test_an_inheriting_account_s_request_at_or_below_its_creator_s_role_stays_on_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A join at or below the creator's role writes nothing, so a request of its own
+    already on file stays, and the answer names it; withdrawing it is the account's call."""
+    import server.identity.app.namespace_membership as ns
+
+    ch = wire_join(monkeypatch, directory_row(join_policy="approval"))
+    ch.admins = ["ann"]
+    _inheriting_account(monkeypatch, "admin", own={"role": "viewer", "status": "pending"})
+    out = await ns.handle_namespace_join(_join("viewer"))
+    assert (out.joined, out.status, out.role, out.requested_role) == (
+        False,
+        "active",
+        "admin",
+        "viewer",
+    )
+    assert ch.inserted == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("unread", "error"),
+    [
+        ("registry", "BackendUnavailableError"),
+        ("spellings", "ConnectionError"),  # the creator's handle and email are one principal
+        ("grants", "ConnectionError"),
+    ],
+)
+async def test_an_inheriting_account_s_join_writes_nothing_when_its_creator_s_role_is_unread(
+    monkeypatch: pytest.MonkeyPatch, unread: str, error: str
+) -> None:
+    """Taken for no role, a failed read would write the account a grant of its own, which
+    replaces its creator's: the join fails instead, as on its other reads."""
+    import server.auth.aliases as aliases
+    import server.identity.app.namespace_membership as ns
+    from server.auth import authz, service_accounts
+
+    ch = wire_join(monkeypatch, directory_row(join_policy="open"))
+    real_grant_read = authz.read_grant_role
+    _inheriting_account(monkeypatch, "admin")
+
+    async def _registry_down(*_: Any, **__: Any) -> None:
+        raise service_accounts.RegistryUnreadable("down")
+
+    async def _directory_down(org: str, subject: str, **_: Any) -> tuple[list[str], bool]:
+        if subject == "ann":
+            raise ConnectionError("ClickHouse unreachable")
+        return [subject], False
+
+    class _Down:
+        async def query_one(self, *_: Any, **__: Any) -> None:
+            raise ConnectionError("ClickHouse unreachable")
+
+    if unread == "registry":
+        monkeypatch.setattr(service_accounts, "read_sa_creator", _registry_down)
+    elif unread == "spellings":
+        monkeypatch.setattr(aliases, "verified_tie", _directory_down)
+    else:
+        monkeypatch.setattr(authz, "read_grant_role", real_grant_read)
+        monkeypatch.setattr("server.core.ch.get_client", lambda: _Down())
+    with pytest.raises(Exception) as failed:
+        await ns.handle_namespace_join(_join("viewer"))
+    assert type(failed.value).__name__ == error
+    assert ch.inserted == []
 
 
 @pytest.mark.asyncio

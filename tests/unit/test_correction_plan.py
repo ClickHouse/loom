@@ -12,6 +12,7 @@ from typing import Any
 import pydantic
 import pytest
 
+from server.core.errors import ValidationError
 from server.knowledge.api.models_corrections import (
     CorrectionPlanItem,
     CorrectionPlanItemServed,
@@ -215,6 +216,48 @@ def test_a_target_of_another_form_or_type_is_refused() -> None:
     assert refused.value.reason == "type_not_supported" and refused.value.item == "a"
     # The 422 names the item, as every refusal of a check does.
     assert plans._refused(refused.value).extra == {"reason": "type_not_supported", "item": "a"}
+
+
+def _asked(*items: dict[str, Any]) -> list[dict[str, Any]]:
+    """The items of a plan as `knowledge.corrections.close` reads them off its request."""
+    fields = ("item", "action", "target", "value")
+    plan = [CorrectionPlanItem(**{name: item[name] for name in fields}) for item in items]
+    return plans.asked("o", "ns", plan).items
+
+
+def test_a_target_sent_an_empty_user_or_session_names_the_namespace_wide_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a plan's target keeps the empty string its request sent. An `add`
+    item is then judged as one user's row, so the rule on what an item for the whole
+    namespace may cite is skipped, where its write stores the row under `-`; a
+    `procedure` item reads under `-` and holds the row it finds to the empty string; and
+    two items that spell one row `""` and `-` pass as two targets. Fails too when a
+    stored `add` item that holds the empty string is not stale at its accept."""
+    empty = {"user_id": "", "session_id": ""}
+    scope = {"org": "o", "namespace": "ns"}
+    (added,) = _asked(_add("a", "pricing/new", **empty))
+    write = plans.item_write(scope, added, None, dry_run=True)
+    assert rules.readers(added["target"]) == "namespace"
+    assert (write.agent, write.user_id, write.session_id) == ("-", "-", "-")
+    assert [added["target"][part] for part in ("agent", "user_id", "session_id")] == ["-"] * 3
+    for part in ("user_id", "session_id"):
+        kept = {**added, "target": {**added["target"], part: ""}}
+        assert rules.stale_reason(kept, None, []) == "target_changed"
+
+    with pytest.raises(ValidationError) as refused:
+        _asked(_add("a", "pricing/new", **empty), _add("b", "pricing/new"))
+    assert (refused.value.extra["reason"], refused.value.extra["item"]) == ("duplicate_target", "b")
+
+    async def served(key: Any) -> SimpleNamespace:
+        # The row `procedure.add` stored for a request that sent the same empty values.
+        held = (key.agent, key.user_id, key.session_id) == ("cli", "-", "-")
+        return SimpleNamespace(found=held, agent="cli", user_id="-", session_id="-")
+
+    monkeypatch.setattr("server.memory.app.handlers.handle_memory_get", served)
+    (revised,) = _asked(_procedure("steps", **empty))
+    found = asyncio.run(plans.exact_row(scope, revised["target"]))
+    assert found is not None and (found.user_id, found.session_id) == ("-", "-")
 
 
 def test_the_plan_model_admits_a_definition_and_a_procedure_item() -> None:
@@ -673,6 +716,7 @@ def test_an_item_resting_on_a_report_that_cannot_be_read_has_no_independent_revi
 ) -> None:
     """Fails when the filer of a report that is gone accepts a plan because the item's
     other report names someone else."""
+    from server.identity.app.reviewers import Reviewer
     from server.knowledge.app import corrections, report_refs
 
     async def readable(*_: Any, **__: Any) -> dict[str, dict[str, Any]]:
@@ -682,4 +726,9 @@ def test_an_item_resting_on_a_report_that_cannot_be_read_has_no_independent_revi
     item = _stored(_item(supports=["report:r1", "report:r2"]))
     row = {"org": "acme", "namespace": "kb", "opened_by": "human:host"}
     row["plan"] = rules.canonical([item])
-    assert asyncio.run(corrections.not_independent(row, {"ann"}, "ann")) == answer
+    assert (
+        asyncio.run(corrections.not_independent(row, Reviewer(frozenset({"ann"})), "ann")) == answer
+    )
+    # The single user has no second person to be independent of.
+    you = Reviewer(frozenset({"you"}), single_user=True)
+    assert asyncio.run(corrections.not_independent(row, you, None)) == ""

@@ -494,6 +494,42 @@ def test_versions_diff_command(
     assert "@@" not in out and "ship on Monday" not in out
 
 
+def test_versions_prints_why_a_revision_was_rejected(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The line of a rejected revision ends with the reason the server answers, named as
+    the rejection's, on one terminal line, and `--json` prints the answer as served. A
+    delete of the rejected key copies the reason, and its line names it the same way.
+    Fails when the reason is not printed, when its label reads as the delete's reason,
+    when a line break in it starts a new line, or when a revision with no reason gains
+    the label."""
+    stamp = 1893488400000000000
+    row = {
+        "version": stamp,
+        "version_text": str(stamp),
+        "written_at": "2029-12-30T10:00:00Z",
+        "actor": "human:ana",
+        "status": "rejected",
+        "held_for": {"start": "2029-12-30T10:00:00Z", "end": None},
+        "rejection_reason": "the board withdrew it\nsee the minutes",
+    }
+    deleted = {**row, "tombstoned_at": "2029-12-30T10:00:00Z"}
+    bare = {**row, "rejection_reason": None}
+    answer = {"rows": [deleted, row, bare]}
+    _wired(monkeypatch, tmp_path, _Ops(history=[answer, answer]))
+    code, out, err = _run_history(capsys, "versions", "deploy/window")
+    assert (code, err) == (0, "")
+    line = f"{stamp}  2029-12-30T10:00:00Z  human:ana  rejected  held 2029-12-30T10:00:00Z to now"
+    named = "rejection reason: the board withdrew it\\nsee the minutes"
+    assert out.splitlines() == [
+        f"{line.replace('rejected', 'deleted')}  {named}",
+        f"{line}  {named}",
+        line,
+    ]
+    code, out, _ = _run_history(capsys, "versions", "deploy/window", "--json")
+    assert code == 0 and json.loads(out) == answer
+
+
 class _Coverage:
     """A server that answers namespace.history_coverage with its next reply and keeps
     what it was sent."""
@@ -585,3 +621,871 @@ def test_history_coverage_without_a_time_field_means_now(
     assert (code, err) == (0, "")
     assert wire.calls == [{"org": "acme", "namespace": "team"}]
     assert out.splitlines() == ["memory  exact  2029-11-02T08:30:00Z  -", COVERAGE["summary"]]
+
+
+# ------------------------------------------------------------------ loom history search
+
+HIT: dict[str, Any] = {
+    "memory_key": "deploy/window",
+    "content_excerpt": "ship on Tuesday\nafter the freeze",
+    "recorded_at": "2029-12-30T10:00:00Z",
+    "matched_on": "words",
+    "since": "changed",
+    "withheld": None,
+}
+
+
+def test_history_search_prints_hits_and_coverage_last(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """One line a hit and the coverage sentence last; an incomplete answer names its
+    gaps and, with `--fail-incomplete`, exits 3. A search that printed today's hits
+    for a server with no coverage, or with no time named, fails."""
+    gaps = [{"kind": "memory", "reason": "cut", "count": None}]
+    withheld = {**HIT, "memory_key": "secret", "content_excerpt": "", "withheld": "refused"}
+    answer = {
+        "results": [{**HIT, "matched_on": "vector", "since": "current"}, withheld],
+        "coverage": {**COVERAGE, "complete": False, "gaps": gaps, "summary": "Incomplete."},
+    }
+    wire = _wired(monkeypatch, tmp_path, _Wire(answer))
+    args = ("deploy window", "--known-as-of", "2030-01-01T09:00:00Z", "--tag", "ops")
+    code, out, err = _run_history(capsys, "search", *args, "--type", "semantic", "--top-k", "3")
+    assert (code, err) == (0, "")
+    [(path, body)] = wire.calls
+    assert path == "/v1/memory.search"
+    assert (body["org"], body["namespace"], body["agent"]) == ("acme", "team", "*")
+    assert (body["query"], body["tags"], body["top_k"]) == ("deploy window", ["ops"], 3)
+    assert body["memory_type"] == "semantic" and body["known_as_of"] == "2030-01-01T09:00:00Z"
+    assert "as_of" not in body and "stated_dates_only" not in body
+    assert out.splitlines() == [
+        "deploy/window  2029-12-30T10:00:00Z  vector  current  ship on Tuesday\\nafter the freeze",
+        "secret  2029-12-30T10:00:00Z  words  changed  (text withheld: refused)",
+        "  not covered: cut",
+        "Incomplete.",
+    ]
+    code, out, _ = _run_history(capsys, "search", *args, "--fail-incomplete", "--json")
+    assert code == 3 and json.loads(out) == answer
+    code, _, err = _run_history(capsys, "search", "deploy window")
+    assert code == 2 and "--known-as-of or --as-of" in err
+    # An answer with no coverage is not an answer for the time asked.
+    wire.reply = {"results": [HIT]}
+    code, out, err = _run_history(capsys, "search", *args)
+    assert (code, out) == (1, "") and "carries no coverage" in err
+    code, out, err = _run_history(capsys, "search", *args, "--fail-incomplete")
+    assert (code, out) == (3, "")
+
+
+def test_history_search_shared_sends_the_scope(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--shared` searches the namespace's shared copies alone, and a shared copy is
+    marked after its key whichever scope returned it. `--shared` beside `--answer` is
+    refused before any call: memory.ask has no scope. Fails when the flag sends no
+    scope: the search then returns the caller's own rows too."""
+    copy = {**HIT, "memory_key": "team/runbook", "agent": "_shared", "since": "deleted"}
+    answer = {"results": [copy, {**HIT, "agent": "bot"}], "coverage": COVERAGE}
+    wire = _wired(monkeypatch, tmp_path, _Wire(answer))
+    args = ("deploy window", "--known-as-of", "2030-01-01T09:00:00Z")
+    code, out, err = _run_history(capsys, "search", *args, "--shared")
+    assert (code, err) == (0, "")
+    [(path, body)] = wire.calls
+    assert (path, body["scope"]) == ("/v1/memory.search", "shared")
+    assert out.splitlines()[:2] == [
+        "team/runbook (shared)  2029-12-30T10:00:00Z  words  deleted  "
+        "ship on Tuesday\\nafter the freeze",
+        "deploy/window  2029-12-30T10:00:00Z  words  changed  ship on Tuesday\\nafter the freeze",
+    ]
+    wire.calls.clear()
+    code, _, _ = _run_history(capsys, "search", *args)
+    assert code == 0 and "scope" not in wire.calls[0][1]
+    wire.calls.clear()
+    code, out, err = _run_history(capsys, "search", *args, "--shared", "--answer")
+    assert (code, out, wire.calls) == (2, "", []) and "--shared" in err
+
+
+def test_history_search_answer_asks_and_prints_the_answer_above_the_hits(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--answer` calls memory.ask with the same times and prints the answer, or that
+    it abstained, above the hits it read."""
+    answer = {
+        "answer": "It ships on Tuesday.",
+        "abstain": False,
+        "results": [HIT],
+        "coverage": COVERAGE,
+    }
+    wire = _wired(monkeypatch, tmp_path, _Wire(answer))
+    args = ("when does it ship", "--as-of", "2029-06-01", "--stated-only", "--answer")
+    code, out, err = _run_history(capsys, "search", *args, "--fail-incomplete")
+    assert (code, err) == (0, "")
+    [(path, body)] = wire.calls
+    assert path == "/v1/memory.ask"
+    assert (body["query"], body["as_of"]) == ("when does it ship", "2029-06-01")
+    assert body["stated_dates_only"] is True and "known_as_of" not in body
+    assert out.splitlines() == [
+        "It ships on Tuesday.",
+        "",
+        "deploy/window  2029-12-30T10:00:00Z  words  changed  ship on Tuesday\\nafter the freeze",
+        COVERAGE["summary"],
+    ]
+    wire.reply = {
+        "answer": "",
+        "abstain": True,
+        "abstain_reason": "nothing recorded at the time asked matches the query",
+        "results": [],
+        "coverage": COVERAGE,
+    }
+    code, out, _ = _run_history(capsys, "search", *args)
+    assert code == 0 and out.splitlines() == [
+        "no answer: nothing recorded at the time asked matches the query",
+        "",
+        COVERAGE["summary"],
+    ]
+
+
+_THEN = ("--namespace", "team", "--known-as-of", "2030-01-01T09:00:00Z")
+
+
+def test_history_get_skill_heads_unserved_text(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--skill` reads skill.get at the record time. Text the skill no longer serves is
+    printed under "not served now", served text is not, and the coverage sentence is
+    last. Fails when old text is printed as the skill to follow, or when the command
+    reads a memory key."""
+    answer = {
+        "found": True,
+        "revision": 1,
+        "revision_state": "superseded",
+        "since": "changed",
+        "recorded_at": "2029-12-30T10:00:00Z",
+        "superseded_at": "2030-01-02T08:00:00Z",
+        "content": "",
+        "unserved_content": "Roll back with the last tag.\nThen page the owner.",
+        "coverage": COVERAGE,
+    }
+    wire = _wired(monkeypatch, tmp_path, _Wire(answer))
+    code, out, err = _run(capsys, "--skill", "deploy-notes", *_THEN)
+    assert (code, err) == (0, "")
+    [(path, body)] = wire.calls
+    assert path == "/v1/skill.get"
+    assert body == {
+        "org": "acme",
+        "namespace": "team",
+        "name": "deploy-notes",
+        "known_as_of": "2030-01-01T09:00:00Z",
+    }
+    assert out.splitlines() == [
+        "revision 1  since: changed  state now: superseded",
+        "  recorded: 2029-12-30T10:00:00Z",
+        "  superseded: 2030-01-02T08:00:00Z",
+        "",
+        "not served now:",
+        "Roll back with the last tag.",
+        "Then page the owner.",
+        COVERAGE["summary"],
+    ]
+    # The revision that is still the published one is printed with no heading.
+    wire.reply = {
+        **answer,
+        "revision_state": "published",
+        "since": "current",
+        "superseded_at": None,
+        "content": "Roll back with the last tag.",
+        "unserved_content": "",
+    }
+    code, out, _ = _run(capsys, "--skill", "deploy-notes", *_THEN)
+    assert code == 0 and "not served now:" not in out
+    assert out.splitlines()[-2:] == ["Roll back with the last tag.", COVERAGE["summary"]]
+    # A revision deleted since has no text to print.
+    wire.reply = {"found": False, "since": "deleted", "coverage": COVERAGE}
+    code, out, _ = _run(capsys, "--skill", "deploy-notes", *_THEN)
+    assert code == 0 and out.splitlines() == [
+        "the revision published then was deleted since",
+        COVERAGE["summary"],
+    ]
+    # A skill has a record time only, and is not read beside a key.
+    for extra in (("--as-of", "2029-06-01"), ("deploy_window",), ("--version", "7")):
+        code, out, err = _run(capsys, "--skill", "deploy-notes", *_THEN, *extra)
+        assert (code, out) == (2, "") and "--known-as-of" in err
+    code, _, err = _run(capsys, "--skill", "deploy-notes", "--namespace", "team")
+    assert code == 2 and "--known-as-of" in err
+
+
+def test_history_get_guide_prints_coverage_and_exits_3(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--guide` reads namespace.guide_get at the record time and prints the coverage
+    sentence last, after each gap. `--fail-incomplete` exits 3 on an incomplete answer,
+    and an answer with no coverage is not one for the time asked. Fails when today's
+    guide from a server that did not read the time is printed."""
+    gaps = [{"kind": "guides", "reason": "below_precision", "count": 1}]
+    answer = {
+        "found": True,
+        "revision": 2,
+        "content": "Keys: acct/<id>/plan.",
+        "updated_at": "2029-12-30T10:00:00Z",
+        "since": "changed",
+        "superseded_at": "2030-01-02T08:00:00Z",
+        "coverage": {**COVERAGE, "complete": False, "gaps": gaps, "summary": "Incomplete."},
+    }
+    wire = _wired(monkeypatch, tmp_path, _Wire(answer))
+    code, out, err = _run(capsys, "--guide", *_THEN)
+    assert (code, err) == (0, "")
+    [(path, body)] = wire.calls
+    assert path == "/v1/namespace.guide_get"
+    assert body == {"org": "acme", "namespace": "team", "known_as_of": "2030-01-01T09:00:00Z"}
+    assert out.splitlines() == [
+        "revision 2  since: changed",
+        "  recorded: 2029-12-30T10:00:00Z",
+        "  superseded: 2030-01-02T08:00:00Z",
+        "",
+        "Keys: acct/<id>/plan.",
+        "  not covered: below_precision (1)",
+        "Incomplete.",
+    ]
+    code, out, _ = _run(capsys, "--guide", *_THEN, "--fail-incomplete", "--json")
+    assert code == 3 and json.loads(out) == answer
+    # No guide then, and a revision that cleared it.
+    wire.reply = {"found": False, "revision": 0, "coverage": COVERAGE}
+    code, out, _ = _run(capsys, "--guide", *_THEN, "--fail-incomplete")
+    assert code == 0 and out.splitlines() == ["no guide", COVERAGE["summary"]]
+    wire.reply = {"found": False, "revision": 3, "since": "current", "coverage": COVERAGE}
+    code, out, _ = _run(capsys, "--guide", *_THEN)
+    assert out.splitlines()[:2] == [
+        "revision 3  since: current",
+        "  this revision cleared the guide",
+    ]
+    # An answer with no coverage is not an answer for the time asked.
+    wire.reply = {"found": True, "revision": 5, "content": "today's guide"}
+    code, out, err = _run(capsys, "--guide", *_THEN)
+    assert (code, out) == (1, "") and "carries no coverage" in err
+    code, out, _ = _run(capsys, "--guide", *_THEN, "--fail-incomplete")
+    assert (code, out) == (3, "")
+    # A key, a skill or the guide: one of them.
+    code, _, err = _run(capsys, "--namespace", "team", "--known-as-of", "2030-01-01")
+    assert code == 2 and "MEMORY_KEY, --skill NAME or --guide" in err
+
+
+def test_history_list_records_prints_coverage(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--records SCHEMA` reads memory.record.query at the time asked: one line a
+    record, a line when more matched than the limit, and the coverage sentence last,
+    after each gap. `--fail-incomplete` exits 3 on an incomplete answer, and an answer
+    with no coverage is not one for the time asked. Fails when the command lists memory
+    keys, drops a filter or a time, or prints today's records from a server that did
+    not read the time."""
+    gaps = [{"kind": "memory", "reason": "date_not_stated", "count": 1}]
+    answer = {
+        "rows": [
+            {
+                "record_id": "6f1c0c1e-5d0b-4d5e-9a57-2a1c8a3f7b11",
+                "memory_key": "svc/billing",
+                "record": {"tier": "gold", "owner": "ana"},
+                "status": "superseded",
+                "recorded_at": "2029-12-30T10:00:00Z",
+                "since": "changed",
+            },
+            {
+                "record_id": "0b0e5c0a-7c3d-4a51-8d0e-1f6f3f1f9a20",
+                "memory_key": "",
+                "record": {"tier": "gold", "owner": "bo"},
+                "recorded_at": "2029-12-29T10:00:00Z",
+                "since": "current",
+            },
+        ],
+        "truncated": True,
+        "coverage": {**COVERAGE, "complete": False, "gaps": gaps, "summary": "Incomplete."},
+    }
+    wire = _wired(monkeypatch, tmp_path, _Wire(answer))
+    args = ("--records", "service_owner", "--as-of", "2029-06-01", "--filter", "tier=gold")
+    code, out, err = _run_list(capsys, *args, "--filter", "note=a=b", "--limit", "2")
+    assert (code, err) == (0, "")
+    [(path, body)] = wire.calls
+    assert path == "/v1/memory.record.query"
+    assert body == {
+        "org": "acme",
+        "namespace": "team",
+        "schema_name": "service_owner",
+        "limit": 2,
+        "filters": {"tier": "gold", "note": "a=b"},
+        "as_of": "2029-06-01",
+    }
+    assert out.splitlines() == [
+        'svc/billing  2029-12-30T10:00:00Z  changed  {"owner": "ana", "tier": "gold"}',
+        "0b0e5c0a-7c3d-4a51-8d0e-1f6f3f1f9a20  2029-12-29T10:00:00Z  current  "
+        '{"owner": "bo", "tier": "gold"}',
+        "more records matched than --limit",
+        "  not covered: date_not_stated (1)",
+        "Incomplete.",
+    ]
+    code, out, _ = _run_list(capsys, *args, "--fail-incomplete", "--json")
+    assert code == 3 and json.loads(out) == answer
+    # The record time is sent as it is given, with no filter when none is named.
+    wire.calls.clear()
+    wire.reply = {"rows": [], "truncated": False, "coverage": COVERAGE}
+    code, out, _ = _run_list(capsys, "--records", "service_owner", *_THEN[2:], "--fail-incomplete")
+    assert code == 0 and out.splitlines() == [COVERAGE["summary"]]
+    assert wire.calls[0][1] == {
+        "org": "acme",
+        "namespace": "team",
+        "schema_name": "service_owner",
+        "limit": 100,
+        "known_as_of": "2030-01-01T09:00:00Z",
+    }
+    # An answer with no coverage is not an answer for the time asked.
+    wire.reply = {"rows": answer["rows"], "truncated": False}
+    code, out, err = _run_list(capsys, *args)
+    assert (code, out) == (1, "") and "carries no coverage" in err
+    code, out, _ = _run_list(capsys, *args, "--fail-incomplete")
+    assert (code, out) == (3, "")
+    # Nor is one whose block is null.
+    wire.reply = {"rows": answer["rows"], "truncated": False, "coverage": None}
+    code, out, err = _run_list(capsys, *args)
+    assert (code, out) == (1, "") and "carries no coverage" in err
+    code, out, err = _run_list(capsys, *args, "--fail-incomplete")
+    assert (code, out) == (3, "") and "carries no coverage" in err
+    # No time, a flag that selects memory keys, or a filter that names no value: nothing
+    # is sent.
+    wire.calls.clear()
+    code, _, err = _run_list(capsys, "--records", "service_owner")
+    assert code == 2 and "--known-as-of or --as-of" in err
+    code, _, err = _run_list(capsys, *args, "--prefix", "svc/", "--all")
+    assert code == 2 and "without --prefix, --all" in err
+    code, _, err = _run_list(capsys, *args, "--filter", "tier")
+    assert code == 2 and "FIELD=VALUE, not tier" in err
+    code, _, err = _run_list(capsys, *_THEN[2:], "--filter", "tier=gold")
+    assert code == 2 and "with --records" in err
+    assert wire.calls == []
+
+
+def test_history_list_definitions_prints_coverage(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--definitions` reads memory.definitions.list at the record time: one line a
+    definition, the count against the ceiling, and the coverage sentence last, after
+    each gap. `--fail-incomplete` exits 3 on an incomplete answer, and an answer with no
+    coverage is not one for the time asked. Fails when the command lists memory keys,
+    prints a term for an entry whose text is withheld, or prints today's definitions
+    from a server that did not read the time."""
+    gaps = [{"kind": "shared", "reason": "pending", "count": 1}]
+    promoted = "2029-12-30T10:00:00Z"
+    answer = {
+        "count": 4,
+        "ceiling": 3,
+        "definitions": [
+            {
+                "memory_key": "definition/arr",
+                "promoted_at": promoted,
+                "term": "ARR",
+                "verdict": "governed",
+                "lapse_reason": None,
+            },
+            {
+                "memory_key": "definition/mrr",
+                "promoted_at": promoted,
+                "term": "MRR",
+                "verdict": "lapsed",
+                "lapse_reason": "changed",
+            },
+            {"memory_key": "definition/vault", "promoted_at": promoted, "verdict": None},
+            {"memory_key": "definition/late", "promoted_at": promoted, "capped": True},
+        ],
+        "coverage": {**COVERAGE, "complete": False, "gaps": gaps, "summary": "Incomplete."},
+    }
+    wire = _wired(monkeypatch, tmp_path, _Wire(answer))
+    code, out, err = _run_list(capsys, "--definitions", *_THEN[2:])
+    assert (code, err) == (0, "")
+    [(path, body)] = wire.calls
+    assert path == "/v1/memory.definitions.list"
+    assert body == {"org": "acme", "namespace": "team", "known_as_of": "2030-01-01T09:00:00Z"}
+    assert out.splitlines() == [
+        f"definition/arr  ARR  governed  {promoted}",
+        f"definition/mrr  MRR  lapsed (changed)  {promoted}",
+        f"definition/vault  (text withheld)    {promoted}",
+        f"definition/late  (over the ceiling)    {promoted}",
+        "4 of at most 3",
+        "  not covered: pending (1)",
+        "Incomplete.",
+    ]
+    code, out, _ = _run_list(capsys, "--definitions", *_THEN[2:], "--fail-incomplete", "--json")
+    assert code == 3 and json.loads(out) == answer
+    wire.reply = {"count": 0, "ceiling": 3, "definitions": [], "coverage": COVERAGE}
+    code, out, _ = _run_list(capsys, "--definitions", *_THEN[2:], "--fail-incomplete")
+    assert code == 0 and out.splitlines() == ["0 of at most 3", COVERAGE["summary"]]
+    # An answer with no coverage is not an answer for the time asked.
+    wire.reply = {"count": 1, "ceiling": 3, "definitions": answer["definitions"][:1]}
+    code, out, err = _run_list(capsys, "--definitions", *_THEN[2:])
+    assert (code, out) == (1, "") and "carries no coverage" in err
+    code, out, _ = _run_list(capsys, "--definitions", *_THEN[2:], "--fail-incomplete")
+    assert (code, out) == (3, "")
+    # Nor is one whose block is null.
+    wire.reply = {**wire.reply, "coverage": None}
+    code, out, err = _run_list(capsys, "--definitions", *_THEN[2:])
+    assert (code, out) == (1, "") and "carries no coverage" in err
+    code, out, err = _run_list(capsys, "--definitions", *_THEN[2:], "--fail-incomplete")
+    assert (code, out) == (3, "") and "carries no coverage" in err
+    # Definitions have a record time only, and take no filter and no schema.
+    wire.calls.clear()
+    code, _, err = _run_list(capsys, "--definitions", "--as-of", "2029-06-01")
+    assert code == 2 and "name a time with --known-as-of, without --as-of" in err
+    code, _, err = _run_list(capsys, "--definitions", *_THEN[2:], "--records", "service_owner")
+    assert code == 2 and "without --definitions" in err
+    assert wire.calls == []
+
+
+def _history(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, str, str]:
+    code = cli.main(["history", *args, "--org", "acme"])
+    printed = capsys.readouterr()
+    return code, printed.out, printed.err
+
+
+def test_history_document_prints_marks_and_coverage(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`loom history document` reads knowledge.get at the record time and prints the
+    title, the marks, the passages and the coverage sentence last. Fails when a
+    document changed or restored since is printed unmarked, when today's title is not
+    named as today's, or when an answer with no block is printed."""
+    block = {**COVERAGE, "complete": False, "summary": "Documents: incomplete."}
+    block["gaps"] = [{"kind": "documents", "reason": "todays", "count": 1}]
+    answer = {
+        "found": True,
+        "title": "Runbook",
+        "revision": 1,
+        "as_recorded": "identified",
+        "since": "changed",
+        "restored_since": True,
+        "recorded_at": "2029-12-30T10:00:00Z",
+        "superseded_at": "2030-01-02T08:00:00Z",
+        "content": None,
+        "passages": [
+            {"chunk_idx": 0, "content": "Roll back with the last tag.", "doc_version": 7},
+            {"chunk_idx": 1, "content": "Then page the owner.", "doc_version": 7},
+        ],
+        "history_coverage": block,
+    }
+    wire = _wired(monkeypatch, tmp_path, _Wire(answer))
+    then = ("--namespace", "team", "--known-as-of", "2030-01-01T09:00:00Z")
+    code, out, err = _history(capsys, "document", "doc://runbook", *then)
+    assert (code, err) == (0, "")
+    [(path, body)] = wire.calls
+    assert path == "/v1/knowledge.get"
+    assert body == {
+        "org": "acme",
+        "namespace": "team",
+        "source_uri": "doc://runbook",
+        "known_as_of": "2030-01-01T09:00:00Z",
+    }
+    assert out.splitlines() == [
+        "Runbook  revision 1  [changed since, may have been deleted then]",
+        "  recorded: 2029-12-30T10:00:00Z",
+        "  superseded: 2030-01-02T08:00:00Z",
+        "  the title and tags are today's",
+        "",
+        "passage 0:",
+        "Roll back with the last tag.",
+        "",
+        "passage 1:",
+        "Then page the owner.",
+        "  not covered: todays (1)",
+        "Documents: incomplete.",
+    ]
+    code, out, _ = _history(capsys, "document", "doc://runbook", *then, "--fail-incomplete")
+    assert code == 3
+    # An unchanged document is its text, unmarked; a revision is asked by number.
+    wire.calls.clear()
+    wire.reply = {
+        "found": True,
+        "title": "Runbook",
+        "revision": 2,
+        "as_recorded": "exact",
+        "since": "current",
+        "content": "Roll forward.",
+        "history_coverage": COVERAGE,
+    }
+    code, out, _ = _history(
+        capsys, "document", "doc://runbook", "--namespace", "team", "--revision", "2"
+    )
+    assert code == 0 and wire.calls[0][1]["revision"] == 2
+    assert "known_as_of" not in wire.calls[0][1]
+    assert out.splitlines() == ["Runbook  revision 2", "", "Roll forward.", COVERAGE["summary"]]
+    wire.reply = {"found": False, "history_coverage": COVERAGE}
+    code, out, _ = _history(capsys, "document", "doc://runbook", *then, "--fail-incomplete")
+    assert code == 0 and out.splitlines() == ["no document", COVERAGE["summary"]]
+    # An answer with no block is today's document from a server that read no time.
+    wire.reply = {"found": True, "title": "Runbook", "content": "today's text"}
+    code, out, err = _history(capsys, "document", "doc://runbook", *then)
+    assert (code, out) == (1, "") and "carries no coverage" in err
+    # One of the three is named.
+    code, out, err = _history(capsys, "document", "doc://runbook", "--namespace", "team")
+    assert (code, out) == (2, "") and "--known-as-of" in err
+    code, _, err = _history(capsys, "document", "doc://runbook", *then, "--revision", "1")
+    assert code == 2
+
+
+def test_history_document_revisions_lists_the_ingestions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--revisions` reads knowledge.inspect for the one document and prints an
+    ingestion a line, newest first. Fails when a retired ingestion reads as live."""
+    report = {
+        "listed": [
+            {
+                "source_uri": "doc://runbook",
+                "title": "Runbook",
+                "deleted_at": None,
+                "revisions": [
+                    {
+                        "doc_version": 9,
+                        "revision": 2,
+                        "recorded_at": "2030-01-02T08:00:00Z",
+                        "retired_at": None,
+                        "passages": 3,
+                    },
+                    {
+                        "doc_version": 7,
+                        "revision": 1,
+                        "recorded_at": "2029-12-30T10:00:00Z",
+                        "retired_at": "2030-01-02T08:00:00Z",
+                        "passages": 2,
+                    },
+                ],
+            }
+        ],
+        "skipped": [],
+    }
+    wire = _wired(monkeypatch, tmp_path, _Wire(report))
+    code, out, err = _history(
+        capsys, "document", "doc://runbook", "--namespace", "team", "--revisions"
+    )
+    assert (code, err) == (0, "")
+    assert wire.calls == [
+        (
+            "/v1/knowledge.inspect",
+            {"org": "acme", "namespace": "team", "source_uri": "doc://runbook"},
+        )
+    ]
+    assert out.splitlines() == [
+        "Runbook  live",
+        "  revision 2  recorded 2030-01-02T08:00:00Z  live  3 passages",
+        "  revision 1  recorded 2029-12-30T10:00:00Z  retired 2030-01-02T08:00:00Z  2 passages",
+    ]
+    wire.reply = {"listed": [], "skipped": []}
+    _, out, _ = _history(capsys, "document", "doc://none", "--namespace", "team", "--revisions")
+    assert out.splitlines() == ["no document"]
+
+
+def test_history_search_documents_exits_3_when_incomplete(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`loom history search --documents` sends the query to knowledge.search with the
+    record time and prints a hit a line, the coverage sentence last. Fails when an
+    incomplete or missing block exits 0 under `--fail-incomplete`, or when the command
+    searches memory."""
+    block = {**COVERAGE, "complete": False, "summary": "Documents: incomplete."}
+    block["gaps"] = [{"kind": "documents", "reason": "pending", "count": None}]
+    answer = {
+        "results": [
+            {
+                "source_uri": "doc://runbook",
+                "content": "Roll back with the last tag.",
+                "recorded_at": "2029-12-30T10:00:00Z",
+                "since": "changed",
+                "restored_since": False,
+            },
+            {
+                "source_uri": "doc://oncall",
+                "content": "Page the owner.",
+                "recorded_at": "2029-12-29T10:00:00Z",
+                "since": "current",
+                "restored_since": True,
+            },
+        ],
+        "coverage": block,
+    }
+    wire = _wired(monkeypatch, tmp_path, _Wire(answer))
+    asked = ("search", "roll back", "--documents", "--namespace", "team")
+    then = ("--known-as-of", "2030-01-01T09:00:00Z")
+    code, out, err = _history(capsys, *asked, *then, "--top-k", "3")
+    assert (code, err) == (0, "")
+    assert wire.calls == [
+        (
+            "/v1/knowledge.search",
+            {
+                "org": "acme",
+                "namespace": "team",
+                "query": "roll back",
+                "top_k": 3,
+                "known_as_of": "2030-01-01T09:00:00Z",
+            },
+        )
+    ]
+    assert out.splitlines() == [
+        "doc://runbook  2029-12-30T10:00:00Z  changed since  Roll back with the last tag.",
+        "doc://oncall  2029-12-29T10:00:00Z  may have been deleted then  Page the owner.",
+        "  not covered: pending",
+        "Documents: incomplete.",
+    ]
+    code, _, _ = _history(capsys, *asked, *then, "--fail-incomplete")
+    assert code == 3
+    # A server that read no time answers today's hits with no block.
+    wire.reply = {"results": answer["results"]}
+    code, out, err = _history(capsys, *asked, *then, "--fail-incomplete")
+    assert (code, out) == (3, "") and "carries no coverage" in err
+    # Documents have a record time only.
+    code, out, err = _history(capsys, *asked)
+    assert (code, out) == (2, "") and "--known-as-of" in err
+    code, out, err = _history(capsys, *asked, *then, "--as-of", "2029-06-01")
+    assert (code, out) == (2, "") and "--as-of" in err
+    # A document has no shared copy.
+    code, out, err = _history(capsys, *asked, *then, "--shared")
+    assert (code, out) == (2, "") and "--shared" in err
+
+
+AMENDED: dict[str, Any] = {
+    "amended": True,
+    "reason": "",
+    "memory_id": "6f1c0c1e-5d0b-4d5e-9a57-2a1c8a3f7b11",
+    "memory_key": "oncall/owner",
+    "correction_version": 1893542400000000000,
+    "head_version": 1893542400000000002,
+    "content_sha256": "ab" * 32,
+    "head_valid_from": "2030-01-15T00:00:00Z",
+}
+
+
+def test_history_amend_sends_the_span_and_prints_both_versions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the command does not send the period and the text as given, prints
+    other than the two versions, or reports a moved start for a head that kept its own."""
+    text = tmp_path / "corrected.txt"
+    text.write_text("the on-call owner was B", encoding="utf-8")
+    kept = {**AMENDED, "head_valid_from": "2029-06-01T00:00:00Z"}
+    wire = _wired(monkeypatch, tmp_path, _Ops(amend=[AMENDED, kept, {**AMENDED, "amended": False}]))
+    span = ("--from", "2030-01-05", "--to", "2030-01-15")
+    code, out, err = _run_history(
+        capsys,
+        "amend",
+        "oncall/owner",
+        *span,
+        "--value-file",
+        str(text),
+        "--agent",
+        "bot",
+        "--reason",
+        "roster fix",
+        "--if-match",
+        "cd" * 32,
+    )
+    assert (code, err) == (0, "")
+    [(op, body)] = wire.calls
+    assert op == "amend"
+    assert (body["org"], body["namespace"], body["memory_key"]) == ("acme", "team", "oncall/owner")
+    assert (body["valid_from"], body["valid_to"]) == ("2030-01-05", "2030-01-15")
+    assert (body["value"], body["agent"]) == ("the on-call owner was B", "bot")
+    assert (body["reason"], body["if_match_sha256"]) == ("roster fix", "cd" * 32)
+    # "-" narrows by neither.
+    assert (body["user_id"], body["session_id"]) == ("-", "-")
+    assert out.splitlines() == [
+        "amended oncall/owner",
+        "  correction: version 1893542400000000000",
+        "  current text: version 1893542400000000002",
+        "  current text now holds from: 2030-01-15T00:00:00Z",
+    ]
+    code, out, err = _run_history(capsys, "amend", "oncall/owner", *span, "--value", "B")
+    assert (code, err) == (0, "") and len(out.splitlines()) == 3 and "holds from" not in out
+    assert wire.calls[-1][1]["agent"] == "*"
+    code, out, err = _run_history(capsys, "amend", "oncall/owner", *span, "--value", "B")
+    assert (code, out) == (1, "") and "no live row carries 'oncall/owner'" in err
+
+
+def test_history_amend_takes_no_fail_incomplete(capsys: pytest.CaptureFixture[str]) -> None:
+    """A write answers no coverage: the flag of the reads is refused, and so is a call
+    with no text or with two."""
+    span = ("--from", "2030-01-05", "--to", "2030-01-15")
+    for extra in (("--value", "B", "--fail-incomplete"), (), ("--value", "B", "--value-file", "f")):
+        with pytest.raises(SystemExit) as refused:
+            _run_history(capsys, "amend", "oncall/owner", *span, *extra)
+        assert refused.value.code == 2
+        capsys.readouterr()
+
+
+RUN_COVERAGE: dict[str, Any] = {
+    **COVERAGE,
+    "complete": False,
+    "gaps": [{"kind": "memory", "reason": "not_recorded", "count": 1}],
+    "summary": "Receipts as recorded at 2030-01-01 09:00:00 UTC in namespace team: incomplete.",
+}
+RUN_ANSWER: dict[str, Any] = {
+    "found": True,
+    "truncated": False,
+    "coverage": RUN_COVERAGE,
+    "items": [
+        {
+            "namespace": "team",
+            "kind": "memory",
+            "key": "deploy_window",
+            "state": "reported_and_served",
+            "last_served_at": "2029-12-30T10:00:05.000Z",
+            "revisions": [
+                {
+                    "versions": ["1893488400000000000"],
+                    "past_time": True,
+                    "match": "hash",
+                    "served": {"value": "ship on Tuesday", "since": "changed", "withheld": ""},
+                }
+            ],
+            "now": {"found": True, "version": "1893574800000000000", "value": "ship on Friday"},
+        },
+        {
+            "namespace": "team",
+            "kind": "memory",
+            "key": "freeze",
+            "state": "returned",
+            "last_served_at": "2029-12-30T10:00:06.000Z",
+            "revisions": [
+                {"versions": ["1893488400000000001"], "past_time": False, "match": "none"}
+            ],
+            "now": {"found": False},
+        },
+        {
+            "namespace": "team",
+            "kind": "memory",
+            "key": "rota",
+            "state": "returned",
+            "last_served_at": "2029-12-30T10:00:07.000Z",
+            # The receipts name no revision: neither a version nor a hash.
+            "revisions": [{"versions": [], "past_time": False, "match": "none"}],
+            "now": {"found": True, "version": "1893574800000000002"},
+        },
+    ],
+}
+
+
+def _history_run(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, str, str]:
+    code = cli.main(["history", "run", *args, "--namespace", "team", "--org", "acme"])
+    printed = capsys.readouterr()
+    return code, printed.out, printed.err
+
+
+def test_history_run_prints_coverage_and_exits_3(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the content flags do not reach the op, when the text a run was served
+    is printed without what the item says now, when the coverage sentence is not the
+    last line, or when an incomplete answer exits 0 under `--fail-incomplete`."""
+    wire = _wired(monkeypatch, tmp_path, _Wire(RUN_ANSWER))
+    code, out, err = _history_run(
+        capsys, "r1", "--content", "--key", "deploy_window", "--key", "freeze", "--fail-incomplete"
+    )
+    assert (code, err) == (3, "")
+    [(path, body)] = wire.calls
+    assert path == "/v1/run.reliance"
+    assert body == {
+        "org": "acme",
+        "namespace": "team",
+        "run_id": "r1",
+        "include_content": True,
+        "keys": ["deploy_window", "freeze"],
+    }
+    lines = out.splitlines()
+    assert lines[0] == (
+        "memory  deploy_window  reported_and_served  versions 1893488400000000000 "
+        "(past-time read)  last served 2029-12-30T10:00:05.000Z  as served, changed since"
+    )
+    assert lines[1:3] == ["      ship on Tuesday", "    now: ship on Friday"]
+    assert lines[3].endswith("  not retained") and lines[4] == "    now: not served"
+    # An item whose receipts name no revision is not printed as one held by its hash.
+    assert lines[5] == (
+        "memory  rota  returned  versions not recorded  last served 2029-12-30T10:00:07.000Z"
+        "  not retained"
+    )
+    assert lines[-2:] == ["  not covered: not_recorded (1)", RUN_COVERAGE["summary"]]
+
+    # A request id is sent in place of the run, and a complete answer exits 0.
+    complete = {**RUN_ANSWER, "coverage": {**RUN_COVERAGE, "complete": True, "gaps": []}}
+    wire.reply = complete
+    code, out, _ = _history_run(capsys, "--request-id", "q1", "--fail-incomplete")
+    assert code == 0
+    assert wire.calls[-1][1] == {"org": "acme", "namespace": "team", "request_id": "q1"}
+    assert "ship on Tuesday" not in out  # no text without --content
+
+    # An answer with no coverage is not an answer to the fields sent.
+    wire.reply = {"found": True, "items": [], "truncated": False}
+    code, out, err = _history_run(capsys, "r1", "--content", "--fail-incomplete")
+    assert (code, out) == (3, "") and "carries no coverage" in err
+    assert _history_run(capsys, "r1", "--request-id", "q1")[0] == 2
+
+
+def test_history_run_of_a_run_id_alone_prints_an_answer_with_no_coverage(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A build one release behind answers a run id alone with the whole list and no
+    `coverage`. Fails when the command prints nothing for that answer or exits 1, which
+    fails a plain read of a run while replicas of both builds serve, or when
+    `--fail-incomplete` takes an answer that names no coverage as complete."""
+    older = {k: v for k, v in RUN_ANSWER.items() if k != "coverage"}
+    wire = _wired(monkeypatch, tmp_path, _Wire(older))
+
+    code, out, err = _history_run(capsys, "r1")
+    assert code == 0 and "carries no coverage" in err
+    assert wire.calls[-1][1] == {"org": "acme", "namespace": "team", "run_id": "r1"}
+    lines = out.splitlines()
+    assert [line.split("  ")[1] for line in lines] == ["deploy_window", "freeze", "rota"]
+
+    code, out, err = _history_run(capsys, "r1", "--fail-incomplete")
+    assert code == 3 and "carries no coverage" in err
+    assert len(out.splitlines()) == 3
+
+    code, out, _ = _history_run(capsys, "r1", "--json")
+    assert code == 0 and json.loads(out) == older
+
+
+def test_history_run_served_key_lists_runs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the item is not sent to `run.list`, when a run of the answer is not
+    printed with the coverage sentence last, or when a list that leaves runs out prints
+    as the whole list and exits 0 under `--fail-incomplete`."""
+    listed = {
+        "runs": [
+            {
+                "run_id": "r1",
+                "status": "completed",
+                "started_at": "2029-12-30T10:00:00Z",
+                "goal": "ship",
+            }
+        ],
+        "total": 1,
+        "coverage": {
+            **COVERAGE,
+            "summary": "Receipts as recorded now in namespace team: complete.",
+        },
+    }
+    wire = _wired(monkeypatch, tmp_path, _Wire(listed))
+    code, out, err = _history_run(capsys, "--served-key", "doc://runbook", "--kind", "document")
+    assert (code, err) == (0, "")
+    [(path, body)] = wire.calls
+    assert path == "/v1/run.list"
+    assert (body["served_key"], body["served_kind"]) == ("doc://runbook", "document")
+    assert out.splitlines() == [
+        "r1  completed  2029-12-30T10:00:00Z  ship",
+        "Receipts as recorded now in namespace team: complete.",
+    ]
+    # The item was served to more runs than one page lists.
+    wire.reply = {**listed, "total": 500}
+    code, out, err = _history_run(capsys, "--served-key", "doc://runbook", "--fail-incomplete")
+    assert (code, err) == (3, "")
+    assert out.splitlines() == [
+        "r1  completed  2029-12-30T10:00:00Z  ship",
+        "499 more runs not shown",
+        "Receipts as recorded now in namespace team: complete.",
+    ]
+    code, _, _ = _history_run(capsys, "--served-key", "doc://runbook")
+    assert code == 0
+    wire.reply = {**listed, "total": 2}
+    _, out, _ = _history_run(capsys, "--served-key", "doc://runbook")
+    assert out.splitlines()[1] == "1 more run not shown"

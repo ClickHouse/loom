@@ -33,6 +33,7 @@ import {
   type MemoryEvidenceItem,
 } from "../api/memoryLifecycle";
 import type { StewardTarget } from "../api/stewardship";
+import type { ReportProblemProps } from "../flows/ReportProblemDialog";
 import { sharedTagVocabulary } from "../lib/sharedReads";
 import { readSession, writeSession } from "../lib/afterPaint";
 import {
@@ -58,6 +59,7 @@ import { keyedTarget, openerUsable } from "../lib/place";
 import { graphSeedHref, isModifiedClick, openGraphAt } from "../lib/graphLink";
 import { ApiError, isPublicationPending } from "../lib/errors";
 import { AgentBadge } from "./AgentBadge";
+import { AmendPastPeriod } from "./AmendPastPeriod";
 import { ProcedureValue } from "./ProcedureValue";
 import { SkillsLink } from "./SkillsLink";
 import { type SuiteHold, SuiteHoldNotice, suiteHold } from "./SuiteHoldNotice";
@@ -72,6 +74,7 @@ import { AnchoredPopover } from "./ui/AnchoredPopover";
 import { CHIP_OUTLINE_CLASS } from "./ui/Chip";
 import { confirmAction } from "./ConfirmDialog";
 import { CopyToNamespaceDialog } from "../flows/CopyToNamespaceDialog";
+import { SchemaCheckSection } from "../flows/SchemaCheckSection";
 import { AskAboutThis, exact, quoted } from "./AskAboutThis";
 import { ThreadReplayDialog, type ReplayThread } from "./ThreadReplayDialog";
 import { absoluteTime, relativeTime, formatValue, parseChTime, SENTINEL_AGENTS } from "../lib/format";
@@ -93,14 +96,43 @@ const StewardshipDialog = lazy(() =>
   import("../flows/StewardshipDialog").then((m) => ({ default: m.StewardshipDialog })),
 );
 
-type SectionId = "history" | "related" | "provenance" | "lineage" | "evidence" | "links";
+// The other definitions of a definition's name: its chunk, and the client of the read it
+// makes, load when the drawer opens on a namespace-wide definition and for no other row.
+const DefinitionsOfName = lazy(() => import("./DefinitionsOfName").then((m) => ({ default: m.DefinitionsOfName })));
+
+/** The term of a memory that is a namespace-wide definition, or null for any other row: its
+ *  type is `definition`, its key starts with `definition/`, it was saved for the whole
+ *  namespace (agent, user and session `-`) and its value is an object with a string `term`. */
+function namespaceWideTerm(memoryKey: string, row: MemoryDetail): string | null {
+  const wide = row.agent === "-" && (row.user_id ?? "-") === "-" && (row.session_id ?? "-") === "-";
+  if (row.memory_type !== "definition" || !memoryKey.startsWith("definition/") || !wide) return null;
+  const value = row.value;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const term = (value as Record<string, unknown>).term;
+  return typeof term === "string" && term.trim() ? term : null;
+}
+
+// A report of the memory opens on a click too: its chunk loads on the first open.
+const ReportProblemDialog = lazy(() =>
+  import("../flows/ReportProblemDialog").then((m) => ({ default: m.ReportProblemDialog })),
+);
+
+// The served revisions of the memory are read when their section opens: the chunk loads then.
+const ServedRevisions = lazy(() => import("../flows/ServedRevisions").then((m) => ({ default: m.ServedRevisions })));
+
+type SectionId = "history" | "related" | "provenance" | "lineage" | "evidence" | "served" | "links";
 const SECTIONS_KEY = "loom_inspector_sections_v1";
+const SECTIONS_KEPT_MS = 7 * 24 * 3600_000;
+// Set when the server answered that it does not know the served-revisions read: the
+// section is not drawn again in this browser session.
+const SERVED_ABSENT_KEY = "loom_inspector_served_absent_v1";
 const CLOSED: Record<SectionId, boolean> = {
   history: false,
   related: false,
   provenance: false,
   lineage: false,
   evidence: false,
+  served: false,
   links: false,
 };
 
@@ -249,6 +281,9 @@ export function MemoryInspector({
   // holds the row left, and a dialog addressed by the drawer's key would read the new key
   // under that row's agent.
   const [stewardOf, setStewardOf] = useState<StewardTarget | null>(null);
+  // A report of the memory, filed in a dialog over the drawer. It holds the row and the
+  // revision it was opened on, as the stewardship dialog holds its row.
+  const [reportOf, setReportOf] = useState<Pick<ReportProblemProps, "target" | "read" | "owner"> | null>(null);
   // The source conversation, replayed in a dialog over the drawer.
   const [sourceThread, setSourceThread] = useState<ReplayThread | null>(null);
   const menuHandsOff = useRef(false);
@@ -262,7 +297,11 @@ export function MemoryInspector({
   // ones a person keeps open is remembered for the session so their next card opens the
   // same way.
   const [sections, setSections] = useState<Record<SectionId, boolean>>(
-    () => readSession<Record<SectionId, boolean>>(SECTIONS_KEY, 7 * 24 * 3600_000) ?? { ...CLOSED },
+    // Over the closed set: a state remembered before a section existed holds no entry for it.
+    () => ({ ...CLOSED, ...readSession<Partial<Record<SectionId, boolean>>>(SECTIONS_KEY, SECTIONS_KEPT_MS) }),
+  );
+  const [servedAbsent, setServedAbsent] = useState(
+    () => readSession<boolean>(SERVED_ABSENT_KEY, SECTIONS_KEPT_MS) === true,
   );
   const [done, setDone] = useState<Set<SectionId>>(() => new Set());
   const requested = useRef<Set<SectionId>>(new Set());
@@ -276,6 +315,15 @@ export function MemoryInspector({
   // runs in the closure of that render.
   const formSession = useRef(0);
   const [renameSession, setRenameSession] = useState(0);
+  // "Served revisions" on a finding opens its fact with that section unfolded, once. The
+  // request is taken whenever it is made, not only as a memory loads: asked for on the memory
+  // already shown, it would otherwise wait and unfold the next one.
+  const servedAsked = useStore((s) => s.inspectedSection === "served");
+  useEffect(() => {
+    if (!servedAsked) return;
+    setSections((cur) => (cur.served ? cur : { ...cur, served: true }));
+    useStore.setState({ inspectedSection: undefined });
+  }, [servedAsked]);
   const toggleSection = (id: SectionId) =>
     setSections((cur) => {
       const next = { ...cur, [id]: !cur[id] };
@@ -299,6 +347,9 @@ export function MemoryInspector({
   const leaving = useRef(false);
   const inspect = useStore((s) => s.inspect);
   const openMemory = onInspectMemory ?? ((key: string) => inspect(key, { namespace: identity.namespace }));
+  // Another definition of the name is a namespace-wide row: it opens as one, whoever reads.
+  const openDefinition =
+    onInspectMemory ?? ((key: string) => inspect(key, { agent: "-", namespace: identity.namespace }));
   // A rename's destination is this row moved: it opens under the writer identity this one
   // was read as. A redirect's target may be another writer's (a deduplicated row's
   // canonical), as may related rows, mentions and provenance links: those open as before.
@@ -338,6 +389,7 @@ export function MemoryInspector({
   const dialogOver =
     copyOpen ||
     stewardOf !== null ||
+    reportOf !== null ||
     sourceThread !== null ||
     reasonDialog !== null ||
     redacting !== null ||
@@ -555,6 +607,8 @@ export function MemoryInspector({
   // Each role-gated action stays in view for a role that cannot call it, unavailable with
   // the role it needs (`callReason`), so nobody is sent a request the server would refuse.
   const why = (op: Parameters<typeof callReason>[0]) => callReason(op, roleRead, whoami, identity.namespace);
+  // Set only for a namespace-wide definition: every other row makes no dispute read.
+  const definedTerm = detail?.found ? namespaceWideTerm(memoryKey, detail) : null;
   const moveReason = why("memory.move");
   const pinReason = why(detail?.pinned ? "memory.unpin" : "memory.pin");
   const restoreReason = why("memory.restore");
@@ -576,7 +630,10 @@ export function MemoryInspector({
   const shareable =
     detail?.memory_type !== "profile" && detail?.sensitivity !== "high" && (!governed || definitionShareable);
   const redactReason = why("memory.redact");
+  // Shown only to a role that can send it: the form is a rare, deliberate write.
+  const mayAmend = why("memory.amend") === null;
   const judgeReason = why("memory.outcome");
+  const reportReason = why("knowledge.reports.submit");
   // The value, its tags and its expiry are memory.set; Delete and Verify their own ops. Copy to
   // is checked without the namespace (memory.copy_to skips namespace authz): the transport wants
   // the token's flat writer claim, which a token scoped per namespace never passes, and the
@@ -1155,8 +1212,36 @@ export function MemoryInspector({
             }),
           },
         { label: "Copy", icon: "copy", onSelect: onCopyAll },
+        // The Runs page lists the page's namespace: a memory read in another has no such list.
+        !elsewhere && {
+          label: "Runs that read this",
+          icon: "list-numbered",
+          onSelect: handOff(() =>
+            useStore.getState().navigate("runs", { query: { served_key: memoryKey }, back: `memory ${memoryKey}` }),
+          ),
+        },
         { label: "This helped", icon: "check", reason: judgeReason, onSelect: () => void onOutcome("positive") },
         { label: "This misled", icon: "warning", reason: judgeReason, onSelect: () => void onOutcome("negative") },
+        {
+          label: "Report a problem…",
+          icon: "flag",
+          reason: reportReason,
+          onSelect: handOff(() => {
+            const row = rowIdentity(identity, detail);
+            setReportOf({
+              target: { kind: "memory", key: memoryKey, agent: row.agent },
+              // The version as the text the read served: a number would round it.
+              read: {
+                write: {
+                  kind: "memory",
+                  version: detail.version_text ?? undefined,
+                  sha256: detail.content_sha256 ?? "",
+                },
+              },
+              owner: { user_id: row.user_id, session_id: row.session_id },
+            });
+          }),
+        },
         !detail.lock_mode && {
           label: "Mark as wrong…",
           icon: "cross",
@@ -1463,6 +1548,17 @@ export function MemoryInspector({
                   </div>
                 </section>
 
+                {definedTerm && (
+                  <Suspense fallback={null}>
+                    <DefinitionsOfName
+                      identity={identity}
+                      memoryKey={memoryKey}
+                      term={definedTerm}
+                      onOpen={openDefinition}
+                    />
+                  </Suspense>
+                )}
+
                 {/* The Graph is reached from here — an entity on the
                 memory opens the Explorer walked from it — not from the rail. */}
                 {(detail.entities || []).length > 0 && (
@@ -1533,6 +1629,31 @@ export function MemoryInspector({
                     </>
                   )}
                 </Disclosure>
+
+                {!servedAbsent && (
+                  <Disclosure
+                    id="served"
+                    title="Served revisions"
+                    icon="history"
+                    open={sections.served}
+                    onToggle={toggleSection}
+                  >
+                    <Suspense fallback={<Loading layout="inline" label="Loading served revisions" />}>
+                      <ServedRevisions
+                        // Keyed by the memory: another one opened reads its own, on the first window.
+                        key={`${identity.namespace}/${memoryKey}`}
+                        namespace={identity.namespace}
+                        kind="memory"
+                        itemKey={memoryKey}
+                        note="Harm labels are counted against the key, not a version, and are not in this table."
+                        onAbsent={() => {
+                          writeSession(SERVED_ABSENT_KEY, true);
+                          setServedAbsent(true);
+                        }}
+                      />
+                    </Suspense>
+                  </Disclosure>
+                )}
 
                 <Disclosure
                   id="related"
@@ -1631,6 +1752,15 @@ export function MemoryInspector({
                       />
                     </div>
                   )}
+                  {mayAmend && detail && (
+                    <div className="mb-3">
+                      <AmendPastPeriod
+                        id={rowIdentity(identity, detail)}
+                        memoryKey={memoryKey}
+                        onAmended={rereadHistory}
+                      />
+                    </div>
+                  )}
                   {timeChosen(pastTime) ? (
                     <PastTimeAnswer read={pastRead} />
                   ) : !done.has("history") || history === null ? (
@@ -1697,6 +1827,15 @@ export function MemoryInspector({
                                 </div>
                               )}
                             </button>
+                            {/* A reviewer's own words: text, with its line breaks kept. */}
+                            {h.rejection_reason && (
+                              <p
+                                data-testid="history-rejection-reason"
+                                className="px-2 pb-1.5 text-xs text-text-muted whitespace-pre-wrap [overflow-wrap:anywhere]"
+                              >
+                                Rejected: {h.rejection_reason}
+                              </p>
+                            )}
                             {isOpen && history[0] && (
                               <div className="px-2 pb-2">
                                 <DiffView
@@ -1773,6 +1912,24 @@ export function MemoryInspector({
                     </div>
                   )}
                 </Disclosure>
+
+                {/* A check binds content the namespace shares: one user's or one session's
+                    memory and a sensitive one have none, as they take no steward. */}
+                {[detail.user_id, detail.session_id].every((v) => !v || v === "-") && detail.sensitivity !== "high" && (
+                  <SchemaCheckSection
+                    key={`${identity.namespace}/${memoryKey}/${detail.agent || "-"}`}
+                    place={{ org: identity.org, namespace: identity.namespace }}
+                    target={{ kind: "memory", key: memoryKey, agent: detail.agent || "-" }}
+                    read={{
+                      sha: detail.content_sha256 || null,
+                      write: {
+                        kind: "memory",
+                        version: detail.version_text ?? undefined,
+                        sha256: detail.content_sha256 ?? "",
+                      },
+                    }}
+                  />
+                )}
               </>
             )}
           </div>
@@ -1875,6 +2032,15 @@ export function MemoryInspector({
                 target={stewardOf}
                 onClose={() => setStewardOf(null)}
                 onChanged={onChanged}
+              />
+            </Suspense>
+          )}
+          {reportOf && (
+            <Suspense fallback={null}>
+              <ReportProblemDialog
+                place={{ org: identity.org, namespace: identity.namespace }}
+                {...reportOf}
+                onClose={() => setReportOf(null)}
               />
             </Suspense>
           )}
@@ -2021,9 +2187,9 @@ function ProvenanceSection({
                 </Tip>
               ) : p.source_kind === "conversation" ? (
                 <>
-                  From a conversation · <span className="text-text-muted">transcript not retained</span>
+                  From a conversation · <span className="text-text-muted">transcript not available</span>
                   <div className="text-xs text-text-muted">
-                    Recording was off, or it expired past the 180-day window.
+                    Recording was off, it expired past the 180-day window, or you may not read it.
                   </div>
                 </>
               ) : (

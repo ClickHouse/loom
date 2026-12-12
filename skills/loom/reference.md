@@ -77,6 +77,7 @@ here and one short claim pointing at it in memory.
 | `knowledge.get`, `knowledge.outline`† | The full text; the table of contents or one section. |
 | `knowledge.synthesize`† | Run a task (a summary, an evidence sweep) over whole documents. |
 | `knowledge.list` | Inventory by tag or URI prefix. |
+| `knowledge.corrections.open`†, `knowledge.corrections.checkpoint`†, `knowledge.corrections.close`†, `knowledge.corrections.get`† | Investigate a reported or doubtful fact as one bounded record and end it with a change plan that cites its evidence; a person who administers the namespace accepts the plan. |
 
 ## Working memory — state you are told, not state you search for
 

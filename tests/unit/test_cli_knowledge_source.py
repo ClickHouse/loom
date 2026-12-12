@@ -20,7 +20,7 @@ LINK = "https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOp"
 def calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
     seen: list[tuple[str, dict[str, Any]]] = []
 
-    def _call(args: Any, op: str, body: dict[str, Any]) -> int:
+    def _call(args: Any, op: str, body: dict[str, Any], **_how: Any) -> int:
         seen.append((op, body))
         return 0
 
@@ -31,7 +31,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
 def _args(**kw: Any) -> SimpleNamespace:
     base = {"name": "decks", "kind": "gdrive", "credential_file": "", "dry_run": False}
     base |= {"item_json": [], "link": [], "include": [], "remove_item_json": [], "remove_link": []}
-    base |= {"no_mining": False, "mining": None}
+    base |= {"no_mining": False, "mining": None, "paused": None}
     return SimpleNamespace(**(base | kw))
 
 
@@ -283,6 +283,25 @@ def test_remove_without_confirm_sends_nothing(
     assert calls[-1][1] == {"name": "notes", "confirm": "other", "delete_documents": True}
 
 
+def test_exclude_sends_each_address_and_remove_lets_them_back(
+    calls: list[Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `exclude` sends its addresses under the wrong list, drops a repeated
+    `--id`, sends both lists, or calls the op with no address."""
+    named = ["exclude", "--namespace", "fleet-scout", "--name", "notes"]
+    first, second = "source-doc:1:" + "a" * 64, "source-doc:1:" + "b" * 64
+    assert _run([*named, "--id", first, "--id", second]) == 0
+    assert _run([*named, "--id", first, "--remove"]) == 0
+    assert calls == [
+        ("knowledge.source.exclude", {"name": "notes", "add": [first, second]}),
+        ("knowledge.source.exclude", {"name": "notes", "remove": [first]}),
+    ]
+    with pytest.raises(SystemExit) as refused:
+        _run(named)
+    assert refused.value.code == 2 and len(calls) == 2
+    assert "--id" in capsys.readouterr().err
+
+
 def _answers(
     monkeypatch: pytest.MonkeyPatch, status: int, answer: dict[str, Any]
 ) -> list[dict[str, Any]]:
@@ -349,6 +368,71 @@ def test_sync_now_prints_the_start(
     assert _run(SYNC_NOW) == 0 and sent[-1]["full"] is False
 
 
+def test_sync_now_accept_absent_sends_a_full_acceptance(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--accept-absent` sends no acceptance or one that is not a full
+    request, when a call without the flag sends the field, when an accepted loss is
+    answered with the sentence that the copies are kept, when the sentence of an
+    accepted request tells a source worker's registration of a retirement, when a
+    server that did not read the field is not named, or when a source that keeps no
+    copies is told of a retirement."""
+    kept = {"name": "decks", "enabled": True, "copies": "kept"}
+    sent = _answers(monkeypatch, 200, kept)
+    assert _run([*SYNC_NOW, "--accept-absent"]) == 0
+    assert (sent[-1]["full"], sent[-1]["accept_absent"]) == (True, True)
+    printed = capsys.readouterr()
+    assert printed.err == ""
+    # `kept` is the answer of an assigned source and of a registration alike.
+    assert printed.out.splitlines()[3:] == [
+        "An assigned source's next full turn retires every copy its listing no longer "
+        "names; a source worker's registration keeps its copies."
+    ]
+    assert _run(SYNC_NOW) == 0 and "accept_absent" not in sent[-1]
+    assert capsys.readouterr().out.splitlines()[3:] == ["Stored copies are kept."]
+    _answers(monkeypatch, 200, kept | {"ignored_args": ["accept_absent"]})
+    assert _run([*SYNC_NOW, "--accept-absent"]) == 0
+    printed = capsys.readouterr()
+    # A server that did not read the field accepted nothing: its own sentence stands.
+    assert printed.out.splitlines()[3:] == ["Stored copies are kept."]
+    assert printed.err.strip() == (
+        "The server that answered holds no retirement: --accept-absent was not read, and "
+        "the request is a full sync."
+    )
+    # A source the sync worker reads answers no `copies` word and holds no retirement.
+    _answers(monkeypatch, 200, {"name": "decks", "enabled": True})
+    assert _run([*SYNC_NOW, "--accept-absent"]) == 0
+    assert capsys.readouterr().out.splitlines()[3:] == []
+
+
+def test_list_names_each_held_retirement_on_stderr(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a source whose turn held a retirement is not named with its two
+    counts and the command that accepts it, when a source that holds none or an answer
+    without the fields is named, or when stdout is no longer the op's answer."""
+    held = {"name": "wiki notes", "sync": {"status": "ok", "absent_held": 500, "copies": 1000}}
+    fine = {"name": "decks", "sync": {"status": "ok", "absent_held": 0, "copies": 0}}
+    answer = {"sources": [held, fine, {"name": "older", "sync": {"status": "ok"}}]}
+    _answers(monkeypatch, 200, answer)
+    assert _run(["list", "--namespace", "team docs", "--org", "acme"]) == 0
+    printed = capsys.readouterr()
+    assert json.loads(printed.out) == answer
+    line = (
+        "HELD wiki notes: 500 of 1000 documents are no longer listed and were not retired. "
+        "Check the source, then accept the loss: loom knowledge source sync-now "
+        "--namespace 'team docs' --name 'wiki notes' --accept-absent"
+    )
+    assert printed.err.splitlines() == [line]
+    # The command prints the op's answer as JSON: the mark of private source text is
+    # in that answer, and no line of the commands that word theirs is added to it.
+    _answers(monkeypatch, 200, answer | {"mirrored": True})
+    assert _run(["list", "--namespace", "team docs", "--org", "acme"]) == 0
+    printed = capsys.readouterr()
+    assert json.loads(printed.out) == answer | {"mirrored": True}
+    assert printed.err.splitlines() == [line]
+
+
 def test_sync_now_against_a_server_without_the_field_prints_the_next_pass(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -366,3 +450,130 @@ def test_sync_now_prints_a_refusal_as_the_other_source_commands_do(
     printed = capsys.readouterr()
     line = "knowledge.source.sync_now → HTTP 404 SOURCE_NOT_FOUND: no document source 'decks'"
     assert printed.err.strip() == line and printed.out == ""
+
+
+UPDATE = ["update", "--namespace", "docs", "--org", "acme", "--name", "handbook"]
+
+
+def test_pause_and_resume_send_the_flag_alone(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a pause sends an item, link or include key beside `paused` (the server
+    refuses a worker source any other change), or when the two flags are accepted together."""
+    sent = _answers(monkeypatch, 200, {"name": "handbook", "copies": "kept"})
+    assert _run([*UPDATE, "--pause"]) == 0
+    assert _run([*UPDATE, "--resume"]) == 0
+    call = {"op": "knowledge.source.update", "org": "acme", "namespace": "docs"}
+    assert sent == [
+        {**call, "name": "handbook", "paused": True},
+        {**call, "name": "handbook", "paused": False},
+    ]
+    assert capsys.readouterr().out.splitlines() == [
+        "handbook: paused. Stored copies are kept and are not served while it is paused.",
+        "handbook: resumed. Stored copies are kept.",
+    ]
+    with pytest.raises(SystemExit) as refused:
+        _run([*UPDATE, "--pause", "--resume"])
+    assert refused.value.code == 2 and len(sent) == 2
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        ["--link", LINK],
+        ["--item-json", '{"type": "file", "id": "f1"}'],
+        ["--remove-link", LINK],
+        ["--remove-item-json", '{"type": "file", "id": "f1"}'],
+        ["--include", "pdf"],
+        ["--no-mining"],
+    ],
+)
+def test_pause_with_an_item_flag_is_an_argument_error(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], other: list[str]
+) -> None:
+    """Fails when a pause beside another change reaches the server, or drops the change."""
+    sent = _answers(monkeypatch, 200, {"name": "handbook", "copies": "kept"})
+    for flag in ("--pause", "--resume"):
+        assert _run([*UPDATE, flag, *other]) == 2
+    assert sent == []
+    assert "--pause and --resume are given alone" in capsys.readouterr().err
+
+
+WITHHELD, DELETED = "2030-01-02T00:00:00+00:00", "2030-01-09T00:00:00+00:00"
+EXPIRING = (
+    f"Its copies are withheld after {WITHHELD} and deleted on {DELETED} unless it is "
+    "resumed and verified."
+)
+
+
+@pytest.mark.parametrize(
+    ("copies", "sentence"),
+    [
+        ({"copies": "kept"}, "Stored copies are kept."),
+        (
+            {"copies": "expiring", "copies_withheld_at": WITHHELD, "copies_delete_at": DELETED},
+            EXPIRING,
+        ),
+        ({"copies": "retiring"}, "Its stored copies will be removed."),
+        ({"copies": "none"}, "Nothing is stored for this source."),
+        # A word a later server sends is printed as sent; an empty one prints nothing.
+        ({"copies": "archived"}, "archived"),
+        ({"copies": ""}, ""),
+    ],
+)
+def test_each_copies_word_prints_its_sentence(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    copies: dict[str, str],
+    sentence: str,
+) -> None:
+    """Fails when a word prints another word's sentence, when `remove` puts the sentence
+    on standard output (its JSON would not parse), or when an empty word prints a line."""
+    answer = {"name": "handbook", "enabled": True, "starts_after": "", **copies}
+    _answers(monkeypatch, 200, answer)
+    assert _run([*UPDATE, "--resume"]) == 0
+    assert capsys.readouterr().out.strip() == f"handbook: resumed. {sentence}".strip()
+    assert _run(["sync-now", *UPDATE[1:]]) == 0
+    shown = capsys.readouterr().out.splitlines()
+    assert shown[3:] == ([sentence] if sentence else []) and len(shown[:3]) == 3
+    assert _run(["remove", *UPDATE[1:], "--confirm", "handbook"]) == 0
+    printed = capsys.readouterr()
+    assert json.loads(printed.out) == answer
+    assert printed.err.strip() == sentence
+
+
+def test_a_paused_refusal_names_the_resume_command(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the refusal leaves its reader without the command that resumes the
+    source, or names another source or namespace in it."""
+    message = (
+        "source 'handbook' is paused; resume it with knowledge.source.update "
+        "(paused: false), then ask again"
+    )
+    _answers(monkeypatch, 409, {"detail": {"code": "SOURCE_PAUSED", "message": message}})
+    assert _run(["sync-now", *UPDATE[1:]]) == 1
+    printed = capsys.readouterr()
+    assert printed.out == "" and printed.err.splitlines() == [
+        f"knowledge.source.sync_now → HTTP 409 SOURCE_PAUSED: {message}",
+        "Resume it: loom knowledge source update --name handbook --namespace docs --resume",
+    ]
+
+
+@pytest.mark.parametrize("command", [["sync-now"], ["update", "--pause"], ["update", "--resume"]])
+def test_a_server_that_cannot_pause_says_not_changed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], command: list[str]
+) -> None:
+    """Fails when the refusal of a server that manages no worker source reads as a
+    change, or tells its reader that a retry cannot help while a rollout is under way."""
+    refusal = {"code": "SOURCE_WORKER_OWNED", "message": "retrying does not change that"}
+    _answers(monkeypatch, 422, {"detail": refusal})
+    assert _run([command[0], *UPDATE[1:], *command[1:]]) == 1
+    printed = capsys.readouterr()
+    assert printed.out == "" and printed.err.strip() == (
+        "Not changed: the server that answered does not pause or refresh worker sources "
+        "yet. Try again."
+    )
+    # An item change the server refuses for a worker source keeps the server's line.
+    assert _run([*UPDATE, "--link", LINK]) == 1
+    assert "HTTP 422 SOURCE_WORKER_OWNED" in capsys.readouterr().err

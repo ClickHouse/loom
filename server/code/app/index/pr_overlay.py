@@ -38,7 +38,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple, cast
 
-from server.code.app.ttl_cache import TtlCache
+from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 from server.settings import settings
 
@@ -57,10 +57,12 @@ NO_REPO = "no_repo_entry"
 NO_MERGE_BASE = "no_merge_base"
 # In a live overlay's note: changed files a later request may still read
 NOT_REACHED = "not reached"
-# A Loom with no git mirror (still cloning, or LOOM_GIT_HISTORY=none) and no post-image
-# in the request.
+# A Loom with no git mirror and no post-image in the request: `mirrors.history_dir`
+# answers `no_git_mirror: …` while the mirror is not here, and `no_git_history: …` on a
+# host that keeps none (LOOM_GIT_HISTORY=none).
 NO_GIT_MIRROR = "no_git_mirror"
-# The overlay raised as it loaded (`symbol.edges._pr_overlay`).
+NO_GIT_HISTORY = "no_git_history"
+# The overlay could not be read: a mirror or store read failed, or its load raised.
 LOAD_FAILED = "error"
 # `overlay_head_sha` of a post-image sent without its head commit.
 POSTED_PREFIX = "posted:"
@@ -72,7 +74,7 @@ def overlay_off(note: str) -> bool:
     """Whether an `overlay_note` is why the overlay was off (`PrOverlay.reason`), not what
     a live overlay left out (`_note_left_out`)."""
     off = (NO_REPO, HEAD_NOT_IN_MIRROR, NO_MERGE_BASE, LOAD_FAILED)
-    return note in off or note.startswith(NO_GIT_MIRROR)
+    return note in off or note.startswith((NO_GIT_MIRROR, NO_GIT_HISTORY))
 
 
 def note_may_change(note: str) -> bool:
@@ -404,7 +406,7 @@ def parsable_paths(
 # An overlay whose indexed commit or state generation did not read is not kept; a mirror
 # read whose indexed commit does not read is not placed (`history_bound.pull_tips`).
 _CACHE: TtlCache[tuple[Any, ...], PrOverlay] = TtlCache(
-    lambda: settings.code_pr_overlay_cache_ttl_s, maxsize=_CACHE_MAX
+    lambda: settings.code_pr_overlay_cache_ttl_s, name="code.pr_overlay", maxsize=_CACHE_MAX
 )
 
 
@@ -427,10 +429,12 @@ async def load_pr_overlay(
     path_prefixes: tuple[str, ...] = (),
     diff_max_bytes: int = MAX_DIFF_BYTES,
 ) -> PrOverlay:
-    """The overlay of one PR from the mirror. Never raises: a head the
-    mirror lacks, a PR merged after the indexed head (`history_bound.pull_tips`: the
-    same answer), or a range with no merge-base, returns an overlay whose
-    `reason` says so and whose `ok` is False. Cached for
+    """The overlay of one PR from the mirror. A head the mirror lacks, a PR merged after
+    the indexed head (`history_bound.pull_tips`: the same answer), or a range with no
+    merge-base, returns an overlay whose `reason` says so and whose `ok` is False; a
+    failed head, merge-base or diff read returns one whose `reason` is `error`
+    (`LOAD_FAILED`), noted and not cached. A failed read of a changed file raises, and
+    the caller answers `error` for it (`edges._pr_overlay`). Cached for
     `code_pr_overlay_cache_ttl_s` under everything the result depends on (`_CACHE`), so
     the brief's impact read parses once, unless it left changed files unreached. The
     branches of one repository share the mirror, so the key carries the namespace the
@@ -448,9 +452,14 @@ async def load_pr_overlay(
     except Exception as e:  # noqa: BLE001 — a head the mirror or the store cannot place is not read
         logger.warning("pr_overlay: head of PR %s not placed: %s", pr_number, e)
         degradations.partial("code_index", "pr_head_unread", e)
-        head, tip, index_head = "", "", ""
+        ov.reason = LOAD_FAILED
+        return ov
     if not head:
         ov.reason = HEAD_NOT_IN_MIRROR
+        return ov
+    ov.head_sha = head
+    if not tip:  # the mirror lacks the branch
+        ov.reason = NO_MERGE_BASE
         return ov
     generation = await _state_generation(repo, org, ns)
     key = (
@@ -470,8 +479,13 @@ async def load_pr_overlay(
     hit = _CACHE.get(key) if key else None
     if hit is not None:
         return hit
-    ov.head_sha = head
-    base = await gitrepo.merge_base(git_dir, head, tip or f"refs/heads/{branch}")
+    try:
+        base = await gitrepo.merge_base(git_dir, head, tip)
+    except gitrepo.GitError as e:
+        logger.info("pr_overlay: merge base of PR %s not read: %s", pr_number, e)
+        degradations.partial("git_mirror", "merge_base_unread", e)
+        ov.reason = LOAD_FAILED
+        return ov
     if not base:
         ov.reason = NO_MERGE_BASE
         return ov
@@ -481,14 +495,11 @@ async def load_pr_overlay(
     except gitrepo.GitError as e:
         # no diff is no empty PR: off and not cached, so a later read reads it
         logger.info("pr_overlay: diff of PR %s failed: %s", pr_number, e)
+        degradations.partial("git_mirror", "overlay_diff_unread", e)
         ov.reason = LOAD_FAILED
         return ov
     ov.diff, _ = cut_diff(raw, diff_max_bytes)
     ov.hunks = new_side_hunks(ov.diff)
-    try:
-        ov.changed_paths = await gitrepo.diff_name_only(git_dir, base, head)
-    except gitrepo.GitError:
-        ov.changed_paths = list(ov.hunks)
 
     async def from_mirror(path: str) -> bytes | None:
         # a file over the cap raises BlobTooLarge, which `_capped_read` catches
@@ -497,6 +508,12 @@ async def load_pr_overlay(
         )
 
     with degradations.unit():
+        try:
+            ov.changed_paths = await gitrepo.diff_name_only(git_dir, base, head)
+        except gitrepo.GitError as e:
+            # the hunks miss deleted, binary and cut files: noted, so the overlay is not cached
+            degradations.partial("git_mirror", "overlay_paths_unread", e)
+            ov.changed_paths = list(ov.hunks)
         await _parse_post_image(
             repo,
             org,
@@ -591,18 +608,20 @@ class _Facts(NamedTuple):
 # source).
 # (path, content digest) -> its facts.
 _FILE_FACTS: TtlCache[tuple[str, str], _Facts] = TtlCache(
-    lambda: settings.code_pr_overlay_file_ttl_s, maxsize=512
+    lambda: settings.code_pr_overlay_file_ttl_s, name="code.pr_file_facts", maxsize=512
 )
 
 
 # (path, content digest, digest of the name-table rows its names bind to) -> (edges,
 # whether their extraction raised, which the same file and rows do again).
 _FILE_EDGES: TtlCache[tuple[str, str, str], tuple[tuple[OverlayEdge, ...], bool]] = TtlCache(
-    lambda: settings.code_pr_overlay_file_ttl_s, maxsize=512
+    lambda: settings.code_pr_overlay_file_ttl_s, name="code.pr_file_edges", maxsize=512
 )
 # (org, ns, (index head, state generation), name) -> the index's definitions of that name.
 _NAMES: TtlCache[tuple[str, str, tuple[str, int], str], tuple[tuple[str, str, str], ...]] = (
-    TtlCache(lambda: settings.code_pr_overlay_file_ttl_s, maxsize=200_000)
+    TtlCache(
+        lambda: settings.code_pr_overlay_file_ttl_s, name="code.index_definitions", maxsize=200_000
+    )
 )
 # (org, ns) -> (cache key, future) of the one overlay parse in progress for it in this
 # server process (each web worker, `LOOM_WEB_WORKERS`, has its own)

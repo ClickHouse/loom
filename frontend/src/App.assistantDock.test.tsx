@@ -10,7 +10,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // Each test boots the whole shell: more than the default 5 s on a loaded runner.
 vi.setConfig({ testTimeout: 20_000 });
 
-vi.mock("./views/registry", () => ({ preloadView: vi.fn(), VIEW_LOADERS: {} }));
+// The views load through the registry's loaders (App.tsx), so the mock keeps them.
+vi.mock("./views/registry", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./views/registry")>()),
+  preloadView: vi.fn(),
+}));
 vi.mock("./lib/navigation", () => ({ goToSso: vi.fn(), reloadPage: vi.fn() }));
 
 import App from "./App";
@@ -706,5 +710,18 @@ describe("readiness", () => {
     await openByLauncher();
     await until(() => paths.includes("/v1/health/ready"));
     expect(useChat.getState().readiness).toBeNull();
+  });
+
+  it("names a token state out of date in the button's tooltip, not a configuration failure", async () => {
+    assistantCheck = { ok: false, reason: "signing_keyring_unready", required: false };
+    await boot(1440);
+    const user = userEvent.setup();
+    await user.click(launcher());
+    await until(() => useChat.getState().readiness !== null);
+    // The click closed the tooltip: the pointer leaves and comes back.
+    await user.unhover(launcher());
+    await user.hover(launcher());
+    await waitFor(() => expect(screen.getByRole("tooltip")).toHaveTextContent(/^Ask AI: token state out of date$/));
+    expect(launcher()).toHaveAccessibleName("Ask AI, unavailable");
   });
 });

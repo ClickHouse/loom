@@ -105,7 +105,7 @@ loom install --client cursor --server-url https://loom.example.com --token "$LOO
 | `--name`       | `loom`                                                                                                                                                                                             | the server key in the config file, and the name `claude mcp add` / `codex mcp add` registers                                                   |
 | `--toolset`    | empty: `coding` for Claude Code, Codex, Cursor, Gemini CLI and OpenCode, else the server default (`LOOM_MCP_TOOLSET`)                                                                              | appended as `?toolset=`; a toolset name or a `+` union of curated rosters such as `coding+tracker`; anything else is rejected before writing   |
 | `--dry-run`    | off                                                                                                                                                                                                | print what would be written or run, touching nothing                                                                                           |
-| `--force`      | off                                                                                                                                                                                                | Claude Code only: add the user-scope entry even when the `loom` plugin is installed                                                            |
+| `--force`      | off                                                                                                                                                                                                | Claude Code only: add the user-scope entry even when the `clickhouse-loom` plugin is installed                                                 |
 
 Restart the client afterwards. Exit codes: `2` no token, `5` no client detected, `1` any
 client failed (the others still run). See the [CLI reference](../../reference/cli.md).
@@ -385,8 +385,10 @@ gemini extensions install https://github.com/ClickHouse/loom --ref v1.4.1
 
 The command pins a release that contains the extension manifest. An unpinned
 install follows the repository's latest release; `--ref <tag-or-branch>` selects a
-different revision. The extension also installs Loom's two agent skills, `loom` and
-`loom-code`. `gemini extensions config clickhouse-loom` changes the two values later; a
+different revision. Gemini CLI loads the skills in the repository's `skills/` folder
+(`loom`, `loom-memory`, `loom-code`, `loom-status`). The walkthrough is
+[Gemini CLI](gemini-cli.md). `gemini extensions config clickhouse-loom` changes the two
+values later; a
 scripted install passes `--skip-settings` and writes `LOOM_MCP_URL` and `LOOM_API_KEY` to
 the extension's `.env` file (`~/.gemini/extensions/clickhouse-loom/.env`).
 `gemini mcp list` shows the `loom` server as connected once the URL and token are right.

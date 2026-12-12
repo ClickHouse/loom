@@ -39,6 +39,7 @@ from server.observability import cost_accumulator, degradations
 from server.observability.budget import budget_snapshot
 from server.workers.status import get_registry
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.principals import principal
 
 
 class StubCH:
@@ -274,6 +275,36 @@ async def test_replay_runs_under_the_stored_scope_and_unbinds_after(
     assert customer.attribution() == before
 
 
+@pytest.mark.asyncio
+async def test_a_deferred_write_replays_under_its_tokens_capture_origin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import server.memory.app.extract.handler as mx
+    from server.auth.context import current_auth_var
+    from server.memory.api.models_bulk import MemorySetFromMessagesOutput
+    from server.memory.app.provenance import capture_origin
+
+    token = current_auth_var.set(principal(subject="sa:cc", capture_origin="claude-code"))
+    try:
+        payload, _, _ = q.payload_for(_input(), scope=WHOLE_NAMESPACE)
+    finally:
+        current_auth_var.reset(token)
+    assert json.loads(payload)[q.CAPTURE_ORIGIN_KEY] == "claude-code"
+    assert q.CAPTURE_ORIGIN_KEY not in queue.rebuild_input({"payload": payload}).model_dump()
+    seen: list[str] = []
+
+    async def _handler(input, *, rule_agent):
+        seen.append(capture_origin())
+        return MemorySetFromMessagesOutput()
+
+    monkeypatch.setattr(mx, "handle_memory_set_from_messages", _handler)
+    await queue.replay_row({"org": "o", "namespace": "n", "user_id": "-", "payload": payload})
+    plain, _, _ = q.payload_for(_input(), scope=WHOLE_NAMESPACE)
+    await queue.replay_row({"org": "o", "namespace": "n", "user_id": "-", "payload": plain})
+    assert seen == ["claude-code", ""]
+    assert capture_origin() == "", "the next write outside the replay carries none"
+
+
 def test_a_payload_queued_before_scopes_were_stored_replays_namespace_wide() -> None:
     payload, _, _ = q.payload_for(_input(), scope=WHOLE_NAMESPACE)
     data = json.loads(payload)
@@ -353,7 +384,7 @@ async def test_claim_mirrors_every_column_and_leases() -> None:
     ch = StubCH()
     ch.query_all_returns = [[_stored_row()]]
     before = datetime.now(UTC)
-    claimed = await q.claim_batch(limit=5, lease_seconds=600, ch=ch)
+    claimed = await q.claim_batch(limit=5, lease_seconds=600, ch=ch, exclude_orgs=())
     assert len(claimed) == 1
     row = claimed[0]
     assert tuple(row.keys()) == q.COLUMNS
@@ -373,7 +404,7 @@ async def test_claim_mirrors_every_column_and_leases() -> None:
 @pytest.mark.asyncio
 async def test_claim_empty_queue_writes_nothing() -> None:
     ch = StubCH()
-    assert await q.claim_batch(limit=5, lease_seconds=1, ch=ch) == []
+    assert await q.claim_batch(limit=5, lease_seconds=1, ch=ch, exclude_orgs=()) == []
     assert ch.inserts == []
 
 
@@ -490,7 +521,7 @@ async def test_a_replay_with_a_fact_its_writer_deleted_ends_done_with_no_attempt
 
     wrote: list[str] = []
 
-    async def _fenced_write(bulk_input: Any) -> MemoryBulkSetOutput:
+    async def _fenced_write(bulk_input: Any, **_kw: Any) -> MemoryBulkSetOutput:
         scope = bulk_input.model_dump(exclude={"entries"})
         await refusals.check_clickhouse(
             ch, [refusals.content_policy_row(scope, e.value) for e in bulk_input.entries]
@@ -955,7 +986,8 @@ async def test_a_replays_stored_row_is_spend_of_its_namespace_and_its_user(
     _spending(monkeypatch, [_session_row("org-a", "one", "s1")], {"s1": (1000, 100)})
     await worker.run_pass(worker.ExtractionQueueConfig())
 
-    ch = KeptCH(tmp_path, ddl("agent_events"), ddl("agent_events_private"), ddl("namespaces"))
+    tables = ("agent_events", "agent_events_private", "agent_spend_hourly", "namespaces")
+    ch = KeptCH(tmp_path, *(ddl(t) for t in tables))
     (row,) = (event.to_row() for event in emitted)
     del row["args"]  # empty, the column's default: the local insert cannot type an empty map
     await ch.insert("loom.agent_events", [row])
@@ -1287,6 +1319,46 @@ async def test_a_held_replay_is_marked_held_with_its_reason_until_its_hold_ends(
     assert timedelta(seconds=hold - 1) < left <= timedelta(seconds=hold + 1)
 
 
+@pytest.fixture
+def at_limit(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Org `o` under the ClickHouse authority, with a memories limit of 1."""
+    from server.core import org_quota, pg
+
+    org_quota.reset()
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    org_quota.set_limit("o", org_quota.MEMORIES, 1)
+    yield org_quota
+    org_quota.reset()
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_after_the_extraction_spends_an_attempt(
+    monkeypatch: pytest.MonkeyPatch, at_limit: Any
+) -> None:
+    from server.core.errors import QuotaExceededError
+
+    # The org had room for one more: the extraction ran and its facts did not fit.
+    error = QuotaExceededError("memories", 1, 0, 3, None)
+    ch = _replaying(monkeypatch, error)
+    res = await worker.run_pass(worker.ExtractionQueueConfig(max_attempts=3))
+    written = ch.inserts[-1][1][0]
+    assert (res.skipped, res.failures) == (0, ["q1: failed"])
+    assert (q.status_of(written), written["attempts"]) == (q.STATUS_FAILED, 3)
+    assert written["last_error"] == f"QUOTA_EXCEEDED: {error.message}"
+
+
+@pytest.mark.asyncio
+async def test_an_org_with_no_room_makes_no_extraction_call(
+    monkeypatch: pytest.MonkeyPatch, at_limit: Any
+) -> None:
+    ch = _replaying(monkeypatch, AssertionError("the extraction ran"))
+    at_limit.record("o", at_limit.MEMORIES, 1)
+    res = await worker.run_pass(worker.ExtractionQueueConfig(max_attempts=3))
+    written = ch.inserts[-1][1][0]
+    assert (res.skipped, res.failures) == (1, [])
+    assert written["last_error"].startswith("held: QUOTA_EXCEEDED: this org holds 1 live memories")
+
+
 class _Queue:
     """loom.memory_extraction_queue as the claim reads it: each row's newest version,
     the waiting rows past their lease, less every enqueuer, namespace and user with
@@ -1353,7 +1425,7 @@ async def test_the_claim_takes_other_work_while_an_enqueuer_is_held() -> None:
             _queued("b-2", "process:sa:t:agent-b", 3),
         ]
     )
-    claimed = await q.claim_batch(limit=1, lease_seconds=600, ch=table)
+    claimed = await q.claim_batch(limit=1, lease_seconds=600, ch=table, exclude_orgs=())
     assert [r["queue_id"] for r in claimed] == ["b-1"]  # not agent-a's, which would be held
     sql = table.sql[0]
     assert "startsWith(last_error, 'held: ') AND lease_until >= now64(3)" in sql
@@ -1362,7 +1434,7 @@ async def test_the_claim_takes_other_work_while_an_enqueuer_is_held() -> None:
         == 2
     )
     table.rows["a-held"]["lease_until"] = datetime.now(UTC) - timedelta(seconds=1)
-    claimed = await q.claim_batch(limit=3, lease_seconds=600, ch=table)
+    claimed = await q.claim_batch(limit=3, lease_seconds=600, ch=table, exclude_orgs=())
     assert [r["queue_id"] for r in claimed] == ["a-held", "a-next", "b-2"]  # the hold is over
 
 
@@ -1400,7 +1472,7 @@ async def test_a_payload_only_enqueuer_waits_without_holding_another_enqueuer(
             return run(setup, sql, params)
 
     ch = NativeQueue()
-    claimed = await q.claim_batch(limit=1, lease_seconds=600, ch=ch)
+    claimed = await q.claim_batch(limit=1, lease_seconds=600, ch=ch, exclude_orgs=())
     assert [row["queue_id"] for row in claimed] == ["b-next"]
     assert [row["queue_id"] for row in ch.inserts[0][1]] == ["b-next"]
 

@@ -187,6 +187,8 @@ def test_a_pinned_token_reaches_only_ops_that_honour_its_scope(op: Any) -> None:
         "memory_schema.propose",
         "memory_schema.approve",
         "namespace.worklist",  # served rows carry no user or session to narrow the counts by
+        "namespace.findings_history",  # a stored count has no user or session to narrow by
+        "namespace.tune_apply",  # the guide and the categories are the whole namespace's
         "knowledge.suites.get",  # a suite row carries no user: a case is the namespace's
         "knowledge.suites.list",
         "knowledge.suites.publish",
@@ -629,9 +631,14 @@ async def test_the_review_badge_counts_are_cached_per_scope() -> None:
         seen.append(scope)
         return (7, 2) if scope is WHOLE_NAMESPACE else (1, 0)
 
+    # Without `backlog` the count reads no split.
     repo = SimpleNamespace(count_review=count_review)
-    assert await conflicts_ops._review_counts_cached(repo, "o", "n", WHOLE_NAMESPACE) == (7, 2)
-    assert await conflicts_ops._review_counts_cached(repo, "o", "n", U1) == (1, 0)
+    assert await conflicts_ops._review_counts_cached(repo, "o", "n", WHOLE_NAMESPACE) == (
+        7,
+        2,
+        None,
+    )
+    assert await conflicts_ops._review_counts_cached(repo, "o", "n", U1) == (1, 0, None)
     assert seen == [WHOLE_NAMESPACE, U1]
     conflicts_ops.reset_conflicts_count_cache()
 

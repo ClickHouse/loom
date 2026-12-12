@@ -6,6 +6,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from server.core.ch_writes import mirrored_insert_settings
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.store.rows import MEMORY_PERSISTED_COLS, IdentityKey, MemoryRow
 from server.observability import pg_pipeline
@@ -39,13 +40,15 @@ async def insert_memory_versions(
     publish_now: bool = True,
     policy: Mapping[tuple[str, str], int] | None = None,
     expected_heads: Mapping[IdentityKey, MemoryRow | None] | None = None,
+    guard_heads: Mapping[IdentityKey, MemoryRow | None] | None = None,
     on_send: Callable[[], None] | None = None,
     on_inserted: Callable[[], None] | None = None,
     refuse_values: bool = False,
 ) -> int:
     """The one loom.memory write: every row is checked against
     MEMORY_PERSISTED_COLS before the insert (see `check_memory_rows`), and
-    the insert is committed. Under the Postgres authority the rows are committed
+    the insert is committed with `mirrored_insert_settings`, so a retried block lands
+    once in the tables its views fill. Under the Postgres authority the rows are committed
     there first and published from the commit (`pg_publish`), which inserts them
     here with `published`; with `publish_now` False they are only committed, for the
     delivery worker to publish. On ClickHouse all writers take the same per-key Keeper
@@ -60,6 +63,9 @@ async def insert_memory_versions(
 
     if pg.enabled() and not published:
         from server.memory.store import pg_memory, pg_publish
+
+        if guard_heads:
+            raise RuntimeError("guard heads require insert_versions_over_heads")
 
         admission = pg_memory.Admission(generations=dict(policy)) if policy else None
         try:
@@ -80,10 +86,17 @@ async def insert_memory_versions(
     from server.memory.store import refusals
     from server.memory.store.write_fence import checked_write
 
+    checked_heads = dict(expected_heads or {})
+    checked_heads.update(guard_heads or {})
     guard = (
         refusals.publication(ch, rows, committed=True)
         if pg.enabled()
-        else checked_write(rows, expected_heads=expected_heads, ch=ch, refuse_values=refuse_values)
+        else checked_write(
+            rows,
+            expected_heads=checked_heads if expected_heads is not None or guard_heads else None,
+            ch=ch,
+            refuse_values=refuse_values,
+        )
     )
     async with guard:
         if on_send is not None:
@@ -91,7 +104,7 @@ async def insert_memory_versions(
         await ch.insert(
             "loom.memory",
             [dict(r) for r in rows],
-            settings={"async_insert": 0, "wait_for_async_insert": 1},
+            settings=mirrored_insert_settings(),
         )
         if on_inserted is not None:
             on_inserted()
@@ -109,7 +122,8 @@ async def insert_embedding_rows(
     Synchronous because this is the row that makes a memory findable
     (`memory.search`, `memory.timeline` and `knowledge.search` read it): a
     fire-and-forget insert would let `memory.set` return before its memory
-    can be found. The cost is tens of milliseconds per write.
+    can be found. The cost is tens of milliseconds per write. The vector index's
+    copies of the rows go in before them (`vector_index.write_index_rows`).
 
     Return the input rows whose publication or bounded orphan cleanup was acknowledged.
     """
@@ -125,11 +139,20 @@ async def insert_embedding_rows(
         rows = [r for r in rows if r not in shared]
         if not rows:
             return acknowledged
-    from server.memory.store import refusals
+    from server.memory.store import refusals, vector_index
 
     retired: list[dict[str, Any]] = []
+    # Warms each org's cached state before the publication takes its locks, so the
+    # read inside them is normally a cache hit with no statement.
+    await vector_index.read_targets(rows)
     async with refusals.publication(ch, rows, embeddings=True, retired=retired) as admitted:
         if admitted:
+            # Taken again right before the index insert: the build's waits allow a
+            # writer's state one cache period, and the wait for the locks can be longer.
+            targets = await vector_index.read_targets(admitted)
+            # The vector copies of the admitted rows first: a write whose copies cannot
+            # be sent fails before its search documents are findable.
+            await vector_index.write_index_rows([dict(r) for r in admitted], targets, ch=ch)
             await ch.insert(
                 "loom.memory_embeddings",
                 [dict(r) for r in admitted],

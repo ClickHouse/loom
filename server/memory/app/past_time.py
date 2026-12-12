@@ -40,9 +40,10 @@ A read of the past writes nothing: no touch, no recall count, no usage event.
 from __future__ import annotations
 
 import time
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
+from itertools import islice
 from typing import Any, Literal
 
 from server.core import pg
@@ -60,6 +61,7 @@ from server.core.past_time import (
     GapReason,
     Instants,
     Kind,
+    KindCoverage,
     ValidBasis,
     bound_time,
     build_coverage,
@@ -67,6 +69,7 @@ from server.core.past_time import (
     resolve_instants,
 )
 from server.identity.app.request_scope import request_scope
+from server.identity.domain.read_scope import row_in_read_scope
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.past_time import CHANGE_KINDS, Decision, Verdict, decide
 from server.memory.domain.temporal_sql import LIVE_STATUSES
@@ -83,6 +86,13 @@ Since = Literal["current", "changed", "deleted"]
 # The tag a consolidation leaves on the row it writes from several users' rows.
 _CONSOLIDATED = "consolidated"
 _BASES = ("stated", "anchor", "first_write")
+# The user and session a shared copy lies under: none.
+_SHARED_IDENTITY = ("-", "-")
+# Why a read by key and a list name shared copies at level `none`.
+_NO_SHARED_COPY = "this op reads no shared copy"
+# Why a search names at level `none` a kind it returns only with no time field,
+# whatever a read of the kind itself answers at.
+_NOT_SEARCHED = "this search does not read this kind at a past time"
 
 
 def instants_of(
@@ -90,15 +100,22 @@ def instants_of(
     *,
     known_as_of: datetime | None,
     as_of: datetime | None,
+    as_of_basis: str | None = None,
     version: int | None = None,
     stated_dates_only: bool = False,
     todays: dict[str, Any] | None = None,
 ) -> Instants | None:
-    """The instants a point read is asked at, or None for a read with no time field.
-    `todays` names the arguments only today's state answers and their values: any that
-    is set beside a time field is refused, and so is `stated_dates_only` without one."""
+    """The instants a read is asked at, or None for a read with no time field.
+    `as_of_basis` is sent by an op that has the field: `knowledge_time` makes `as_of`
+    the record time. `todays` names the arguments only today's state answers and their
+    values: any that is set beside a time field is refused, and so is
+    `stated_dates_only` without one."""
     instants = resolve_instants(
-        known_as_of=known_as_of, as_of=as_of, version=version, now=utc_now()
+        known_as_of=known_as_of,
+        as_of=as_of,
+        as_of_basis=as_of_basis,
+        version=version,
+        now=utc_now(),
     )
     if instants is None:
         if stated_dates_only:
@@ -289,6 +306,8 @@ class ReadRule:
     world_served: tuple[str, ...] | None
     # It hides a head past its `expires_at`.
     expiry_applies: bool
+    # It hides a head past its `valid_to`.
+    ends_apply: bool = False
 
 
 # A read by key: any status of the head then, a live one about a world time.
@@ -351,7 +370,7 @@ def judge(
         instants.record_ns,
         instants.world,
         served=rule.record_served if instants.world is None else rule.world_served,
-        ends_apply=False,
+        ends_apply=rule.ends_apply,
         expiry_applies=rule.expiry_applies,
         stated_dates_only=stated_dates_only,
         anonymized_through=bounds.anonymized_through,
@@ -376,9 +395,10 @@ def judge(
 
 def _window(registration: Registration | None, now: datetime) -> Window | None:
     """The retention window in force: the namespace's `retention_days` when above zero,
-    else `retention_memory_days` when above zero, else none; none under the Postgres
-    authority, where no memory window is applied. `registration` is the namespace's
-    directory row, which the statement that reads the bounds and the heads carries."""
+    else its org's default when above zero, else `retention_memory_days` when above zero,
+    else none; none under the Postgres authority, where no memory window is applied.
+    `registration` is the namespace's directory row, which the statement that reads the
+    bounds and the heads carries."""
     if pg.enabled():
         return None
     days = (registration.retention_days if registration else 0) or int(
@@ -389,6 +409,19 @@ def _window(registration: Registration | None, now: datetime) -> Window | None:
     # A namespace with no directory row has no registration time: it is taken as older
     # than the window, so the answer says keys may have left.
     return Window(days, registration is None or _passed(registration.created_at, days, now))
+
+
+async def window_days(org: str, namespace: str) -> int | None:
+    """The days of the retention window in force on `namespace`'s memory (`_window`),
+    None for no window. `namespace.rollback` refuses an `as_of` before the window's
+    start, reads no version past the window, and leaves a head the window has passed
+    when the history does not say the head changed."""
+    with sequential_reads():
+        _, _, registration = await store.bounds_and_heads(
+            org, namespace, [], 0, scope=request_scope()
+        )
+    window = _window(registration, utc_now())
+    return None if window is None else window.days
 
 
 def _fence_of(erasures: Iterable[tuple[str, str]], namespace: str) -> Fence:
@@ -529,11 +562,22 @@ def _coverage(
     window: Window | None,
     counted: bool = False,
     every_kind: bool = False,
+    searched: Sequence[Kind] | None = None,
+    cut: bool = False,
+    shared: SharedSet | None = None,
+    shared_cut: bool = False,
 ) -> Coverage:
     """The coverage of `answers`. `counted` (a list) puts on each gap the number of
     answers it applies to. `every_kind` (a statement of what the namespace can answer
     for, which reads no content) names each kind after memory at the level
-    `KIND_LEVELS` gives it, and counts no basis: there is no answer to count."""
+    `KIND_LEVELS` gives it, and counts no basis: there is no answer to count.
+    `searched` (a search) names the kinds the search with no time field returns and
+    this one does not, each at level `none` and never as a gap, and says the order, the
+    vectors and the grants are today's; `cut` says candidates of the memory may be
+    missing. `shared` (a search, which returns shared copies) names shared copies after
+    memory with where their history starts, and lists their gaps: `shared_cut` says
+    candidates among them may be missing. A read by key and a list read no shared copy
+    and name the kind at level `none`."""
     tally = _Tally()
     for answer in answers:
         for reason in answer.gaps:
@@ -560,23 +604,32 @@ def _coverage(
         gap("retention_window")
     if "pending" in tally.gaps or not instants.settled:
         gap("pending")
-    if "cut" in tally.gaps:
+    if "cut" in tally.gaps or cut:
         gap("cut")
     if "below_precision" in tally.gaps:
         gap("below_precision")
     if tally.undated:
         gaps.append(Gap(kind=kind, reason="date_not_stated", count=tally.undated))
     kinds = [kind_coverage(kind, retained_from=history.retained_from)]
-    if every_kind:
+    if shared is not None:
+        kinds.append(shared.kind())
+        gaps += shared.gaps()
+        if shared_cut:
+            gaps.append(Gap(kind="shared", reason="cut"))
+    elif every_kind:
         kinds += [kind_coverage(other) for other in KIND_LEVELS if other != kind]
+    elif searched is None:
+        kinds.append(KindCoverage(kind="shared", level="none", reason=_NO_SHARED_COPY))
+    kinds += _not_searched(searched or ())
     return build_coverage(
         instants,
         namespace=namespace,
         kinds=kinds,
         gaps=gaps,
-        todays=["access"],
+        todays=["access"] if searched is None else ["ranking", "vectors", "access"],
         retention_days=None if window is None else window.days,
         valid_basis=(None if instants.world is None or every_kind else ValidBasis(**tally.basis)),
+        searched=searched is not None,
     )
 
 
@@ -617,7 +670,7 @@ async def _admit(org: str, namespace: str) -> None:
     from server.memory.app.search import pg_validation
     from server.memory.store import pg_memory
 
-    await pg_validation.admit(org, [namespace], owed=pg_memory.MEMORY_ROW)
+    await pg_validation.admit(org, [namespace], owed=pg_memory.MEMORY_ROW, stamps=False)
 
 
 async def key_of_id(org: str, namespace: str, memory_id: str, *, live: bool) -> KeyId | None:
@@ -628,14 +681,15 @@ async def key_of_id(org: str, namespace: str, memory_id: str, *, live: bool) -> 
     an id never written. The `read_keys` that follows in the same request passes
     `admitted=True`.
 
-    A narrowed scope decides before the barrier, so an id outside it answers None at
-    once, as an id never written does, whatever the namespace has yet to deliver.
+    Under the Postgres authority a narrowed scope decides before the barrier, so an id
+    outside it answers None at once, as an id never written does, whatever the
+    namespace has yet to deliver; on ClickHouse alone the one scoped key read decides.
     `live`: the id has a live head in `namespace`, which holds its user and session
     before the history does; an id with none is in the history already."""
     import server.memory.store as memory_repo
 
     scope = request_scope()
-    if scope.narrowed:
+    if scope.narrowed and pg.enabled():
         if live:
             inside: object = await memory_repo.get_by_id(
                 memory_id,
@@ -949,7 +1003,7 @@ async def _guarded[K](
     org: str,
     namespace: str,
     content: _Content[K],
-    instants: Instants,
+    instants: Instants | Callable[[K], Instants],
     *,
     stated_dates_only: bool,
     started_s: int,
@@ -959,28 +1013,37 @@ async def _guarded[K](
 ) -> tuple[dict[K, KeyAnswer], Window | None, Fence]:
     """What each key of `content` answers under the head check, the erasure fence, the
     rule and the refusal probe, with the retention window in force and the fence that
-    was read. A read by key and a list both end here, each with its own `rule`, so
-    neither serves what these guards withhold. `read_text` is sent by a caller whose
-    `content` holds versions with no text: it reads the versions the answers serve,
-    whole, before the probe inspects them."""
+    was read. A read by key, a list and a read of named versions all end here, each
+    with its own `rule`, so none serves what these guards withhold. `instants` is the
+    read's, or gives each key its own (a read of named versions asks each at its own
+    version). `read_text` is sent by a caller whose `content` holds versions with no
+    text: it reads the versions the answers serve, whole, before the probe inspects
+    them."""
     window = _window(content.registration, now)
 
     def judged(fence: Fence) -> dict[K, KeyAnswer]:
-        return {
-            key: judge(
+        out: dict[K, KeyAnswer] = {}
+        for key, key_id in content.ids.items():
+            rows = content.versions.get(key_id, [])
+            asked = instants
+            if not isinstance(asked, Instants):
+                # A key asked at its own version is judged over its versions at or
+                # below it, the rows a read by key at that version holds.
+                asked = asked(key)
+                rows = [r for r in rows if r.version <= asked.record_ns]
+            out[key] = judge(
                 key_id,
-                content.versions.get(key_id, []),
+                rows,
                 content.bounds.get(key_id),
                 content.heads.get(key_id),
-                instants,
+                asked,
                 window=window,
                 fence=fence,
                 stated_dates_only=stated_dates_only,
                 now=now,
                 rule=rule,
             )
-            for key, key_id in content.ids.items()
-        }
+        return out
 
     # The fence only drops keys, so the answers under no fence name every text the read
     # could serve: the statement that reads the ledger reads the refusal sizes for them.
@@ -997,6 +1060,125 @@ async def _guarded[K](
     for key in await _refused(org, namespace, answers, sized):
         answers[key] = replace(answers[key], refused=True)
     return answers, window, fence
+
+
+# One version of a key: the key, and the version stamp.
+VersionId = tuple[KeyId, int]
+
+
+@dataclass(frozen=True, slots=True)
+class VersionsRead:
+    """What named versions of a namespace's keys answer now."""
+
+    # By the version asked. One asked for the guards of its key alone holds no text:
+    # its answer says whether the guards hide the key.
+    answers: dict[VersionId, KeyAnswer]
+    # The head of each key that has one, as the head check read it, and what the
+    # history holds of each key over its whole range.
+    heads: dict[KeyId, Head]
+    bounds: dict[KeyId, KeyBounds]
+    window: Window | None
+
+
+async def rows_today(org: str, namespace: str, ids: Sequence[KeyId]) -> dict[KeyId, MemoryRow]:
+    """Today's live row of each of `ids` inside the caller's read scope, whole
+    (`store.rows_today`): one statement, a primary-key range a key."""
+    return await store.rows_today(org, namespace, ids, scope=request_scope())
+
+
+async def version_ladder(
+    org: str, namespace: str, memory_keys: Sequence[str]
+) -> tuple[dict[str, list[tuple[KeyId, int, str]]], dict[str, int]]:
+    """The versions the history holds of each key inside the caller's scope, newest
+    first, as identity, version stamp and content hash, with no text
+    (`store.ladder`), and the lowest version listed of each key whose list is cut.
+    Under the Postgres authority the read first waits at the barrier a read by key
+    waits at, or answers 503 PROJECTION_BEHIND; `read_versions` in the same request
+    then passes `admitted=True`."""
+    await _admit(org, namespace)
+    with sequential_reads():
+        return await store.ladder(org, namespace, memory_keys, scope=request_scope())
+
+
+async def read_versions(
+    org: str,
+    namespace: str,
+    asked: Sequence[VersionId],
+    *,
+    started_s: int,
+    admitted: bool = False,
+    guards: Sequence[VersionId] = (),
+) -> VersionsRead:
+    """What each named version answers, as a read by key of that exact version answers
+    it: under the head check, the erasure fence, the label check and the refusal probe
+    of `read_keys`, unchanged. The fence judges a key by its versions at or below the
+    one asked: a version a consolidation wrote below it hides the key under a user's
+    erasure, as it does from a read by key. One statement reads them, the versions
+    asked whole and every other with no text (`store.versions_naming`). A version asked
+    below the newest of a key's full list of `VERSIONS_PER_KEY` versions is read a
+    second time, at that version. A version the history no longer holds, and a key
+    those guards hide, answer as a version that never existed. A version of `guards`
+    is read for the guards of its key alone: it is judged as the others are, over the
+    key's versions at or below it, and its text is not read. `started_s` is when the
+    request began reading: an erasure unfinished then, or finished since, fences.
+    Nothing is written. A store, a ledger or a probe that fails fails the request."""
+    now = utc_now()
+    bare = set(guards) - set(asked)
+    asked = list(dict.fromkeys([*asked, *guards]))
+    if not admitted:
+        await _admit(org, namespace)
+    scope = request_scope()
+    ids = list(dict.fromkeys(key for key, _ in asked))
+    highest = max((version for _, version in asked), default=0)
+
+    def named(targets: Sequence[VersionId]) -> list[VersionId]:
+        # A key read for its guards alone names no version to read whole.
+        return [(key, 0 if (key, version) in bare else version) for key, version in targets]
+
+    with sequential_reads():
+        versions = (
+            await store.versions_naming(org, namespace, named(asked), highest, scope=scope)
+            if asked
+            else {}
+        )
+        # A key's list holds its newest `VERSIONS_PER_KEY` versions at or below
+        # `highest`. A version asked below the newest of a full list may have versions
+        # below it that the list left out, so the key is read again at that version:
+        # the fence then judges it over the versions a read by key at it holds.
+        short: dict[int, set[KeyId]] = {}
+        for key, version in asked:
+            held = versions.get(key, [])
+            if len(held) >= store.VERSIONS_PER_KEY and version < held[0].version:
+                short.setdefault(version, set()).add(key)
+        for version, keys in short.items():
+            # Every version asked of these keys is named again: one this read holds
+            # below its bound keeps its text whichever read reaches it first.
+            again = named([target for target in asked if target[0] in keys])
+            lower = await store.versions_naming(org, namespace, again, version, scope=scope)
+            for key, held in lower.items():
+                seen = {r.version for r in versions[key]}
+                versions[key] = sorted(
+                    [*versions[key], *(r for r in held if r.version not in seen)],
+                    key=lambda r: r.version,
+                    reverse=True,
+                )
+        bounds, heads, registration = await store.bounds_and_heads(
+            org, namespace, ids, highest, scope=scope
+        )
+    content = _Content(
+        {target: target[0] for target in asked}, versions, bounds, heads, registration
+    )
+    answers, window, _ = await _guarded(
+        org,
+        namespace,
+        content,
+        lambda target: Instants("record", target[1], version=target[1]),
+        stated_dates_only=False,
+        started_s=started_s,
+        now=now,
+        rule=KEY_RULE,
+    )
+    return VersionsRead(answers, heads, bounds, window)
 
 
 # How a list that passes a ceiling of one request asks for less.
@@ -1044,6 +1226,9 @@ class PastPage:
     # list would list follows the last one listed, or a key the page did not judge
     # follows the last one it may judge without listing. None when the list ended.
     position: KeyId | None
+    # What the keys the page covers whose head the history holds no row of answer
+    # (`heads_behind`): the coverage counts them.
+    behind: tuple[KeyAnswer, ...] = ()
 
     @property
     def more(self) -> bool:
@@ -1059,6 +1244,7 @@ class PastPage:
             for key, answer in self.answers.items()
             if key in listed or answer.gaps or answer.decision.date_not_stated
         ]
+        counted += self.behind
         return _coverage(
             instants, namespace, counted, history=self.history, window=self.window, counted=True
         )
@@ -1193,6 +1379,59 @@ async def _judged(
     return _Judged(answers, len(kept), fence, window, start)
 
 
+async def heads_behind(
+    query: store.ScopeQuery,
+    instants: Instants,
+    *,
+    window: Window | None,
+    started_s: int,
+    narrow: str,
+    after: KeyId | None = None,
+    up_to: KeyId | None = None,
+) -> tuple[KeyAnswer, ...]:
+    """What the keys of `query`'s scope whose head the history holds no row of answer,
+    each without a row: `pending`, as a read of that key answers (`head_verdict`), or
+    `not_retained` under a window that has passed. `after` and `up_to` bound the keys
+    to those one page covers.
+
+    A list and a search name their keys from the history, so neither names such a key.
+    Each counts these answers in its coverage, which then says that it may miss a key.
+    The erasure fence is read after the heads, and a key it drops is left out, as a key
+    that never existed. `narrow` says how the caller asks for less when the statement
+    passes a ceiling of one request."""
+    from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
+
+    with sequential_reads(), caller_shaped(narrow=narrow):
+        heads = await store.heads_behind(
+            query,
+            instants.record_ns,
+            scope=request_scope(),
+            after=after,
+            up_to=up_to,
+            since_s=started_s,
+            margin_s=LEDGER_CLOCK_MARGIN_S,
+        )
+    if not heads:
+        return ()
+    fence = await _fence(query.org, query.namespace, started_s)
+    now = utc_now()
+    answers = (
+        judge(
+            key,
+            [],
+            None,
+            head,
+            instants,
+            window=window,
+            fence=fence,
+            stated_dates_only=False,
+            now=now,
+        )
+        for key, head in heads.items()
+    )
+    return tuple(answer for answer in answers if not answer.dropped)
+
+
 async def read_scope(
     query: store.ScopeQuery,
     instants: Instants,
@@ -1232,6 +1471,10 @@ async def read_scope(
     is refused with a 503 the caller retries, since nothing else ends a request while
     erasures keep landing in the org.
 
+    The keys are named from the history, so a key whose head the history holds no row
+    of is on no page. One more statement reads those heads over the keys the page
+    covers (`heads_behind`), and the page counts each as `pending`.
+
     Under the Postgres authority the page first waits at the barrier a read by key waits
     at (`_admit`), so a key whose write answered a moment ago is named. The statements
     run under the ceilings of a caller-shaped read: a scope that passes one is refused,
@@ -1241,7 +1484,16 @@ async def read_scope(
     for _ in range(_PAGE_READINGS_MAX):
         answer = await _under_one_fence(page, after, limit, lists)
         if answer is not None:
-            return answer
+            behind = await heads_behind(
+                query,
+                instants,
+                window=answer.window,
+                started_s=page.started_s,
+                narrow=_NARROW_LIST,
+                after=after,
+                up_to=answer.position,
+            )
+            return replace(answer, behind=behind)
     raise BackendUnavailableError(
         f"the erasure ledger changed during each of {_PAGE_READINGS_MAX} readings of the "
         "page; retry shortly",
@@ -1322,6 +1574,199 @@ async def _under_one_fence(
             _READ_KEYS_MAX,
         )
     return PastPage(covered | beyond, tuple(listed), history, first.window, None)
+
+
+# How a search that passes a ceiling of one request asks for less.
+NARROW_SEARCH = "an agent, a user, a session, a type or a tag"
+
+
+@dataclass(frozen=True, slots=True)
+class RankedRead:
+    """The candidates of a search at another time that the guards serve."""
+
+    # In rank order: what each served candidate answers, with its whole version row. A
+    # refused text is among them, to be served as a hit with no text.
+    served: dict[KeyId, KeyAnswer]
+    # What the candidates a gap or an unstated date left out answer, without their rows:
+    # the coverage counts them.
+    left_out: tuple[KeyAnswer, ...]
+    history: HistoryStart
+    window: Window | None
+    # The candidates the rule kept, served or not, less each one the guards then read
+    # and dropped: a search's pool at the time asked.
+    pool: int
+
+    def coverage(
+        self,
+        instants: Instants,
+        namespace: str,
+        *,
+        searched: Sequence[Kind],
+        cut: bool,
+        shared: SharedSet,
+        shared_cut: bool,
+    ) -> Coverage:
+        """What the search covers: its counts are of the hits and of the candidates a
+        gap left out, and `shared` is what it holds of the namespace's shared copies.
+        `cut` says private candidates may be missing, `shared_cut` shared copies."""
+        return _coverage(
+            instants,
+            namespace,
+            [*self.served.values(), *self.left_out],
+            history=self.history,
+            window=self.window,
+            counted=True,
+            searched=searched,
+            cut=cut,
+            shared=shared,
+            shared_cut=shared_cut,
+        )
+
+
+def _by_meaning(answer: KeyAnswer, rows: Sequence[MemoryRow]) -> bool:
+    """Whether a search may return the key by vector or by words: never one deleted
+    since the version it matched, one that is `high` in any version, or one a
+    consolidation wrote into, whose text may quote rows removed since."""
+    return (
+        not answer.high
+        and answer.since != "deleted"
+        and not any(_CONSOLIDATED in r.tags for r in rows)
+    )
+
+
+# Names the keys a search serves, in the order it serves them, from the candidates the
+# rule kept: each key with the version judged, read without its text, in rank order.
+Choose = Callable[[Sequence[tuple[KeyId, MemoryRow]]], Sequence[KeyId]]
+
+
+async def read_ranked(
+    org: str,
+    namespace: str,
+    instants: Instants,
+    ranked: Sequence[tuple[KeyId, str]],
+    *,
+    limit: int,
+    stated_dates_only: bool,
+    rule: ReadRule,
+    matches: Callable[[MemoryRow], bool],
+    choose: Choose | None = None,
+) -> RankedRead:
+    """The first `limit` of `ranked`, a search's candidates in rank order, each a key
+    with the content hash of the version a leg matched, that the guards of a read of
+    that key serve (`_guarded`: the head check, the retention window, the erasure fence,
+    the rule and the refusal probe).
+
+    The candidates' versions are read without text and judged by `rule`. A candidate is
+    kept when the rule answers `value` with a version of the matched hash, a search may
+    return it by meaning (`_by_meaning`) and `matches`, the search's content filters,
+    accepts that version. `choose` names, of the kept candidates, the keys to serve and
+    their order, of which the first `limit` are chosen; without it they are the kept
+    candidates in rank order. The text is read for the chosen candidates alone, before
+    the fence and the probe judge them: a kept candidate that is not chosen costs no
+    statement. A candidate a gap or an unstated date left out is counted, without its
+    row.
+
+    A chosen candidate the guards then drop (the fence hides it, or its version has
+    left the history since the walk) gives its place to the next kept candidate in the
+    same order: the guards read, once, the next `limit` of them that the fence already
+    read does not hide, and the first that pass fill the places left. A refused text
+    is not dropped: it is served with no text. A search whose chosen candidates all
+    pass sends no further statement.
+
+    The caller has waited at the Postgres authority's barrier. The statements run under
+    the ceilings of a caller-shaped read. A store or a ledger that fails fails the
+    request."""
+    started_s, now = int(time.time()), utc_now()
+    scope = request_scope()
+    record_ns = instants.record_ns
+    matched = dict(ranked)
+
+    async def read_text(served: Sequence[tuple[KeyId, int]]) -> dict[tuple[KeyId, int], MemoryRow]:
+        with sequential_reads(), caller_shaped(narrow=NARROW_SEARCH):
+            return await store.version_rows(org, namespace, served, scope=scope)
+
+    with sequential_reads(), caller_shaped(narrow=NARROW_SEARCH):
+        bounds, heads, registration = await store.bounds_and_heads(
+            org, namespace, list(matched), record_ns, scope=scope
+        )
+        window = _window(registration, now)
+        walked = [
+            key
+            for key in matched
+            if head_verdict(heads.get(key), bounds.get(key), window, now) != "drop"
+        ]
+        versions = await store.versions_at(
+            org, namespace, walked, record_ns, scope=scope, text=False
+        )
+        history = await _history_start(org, namespace, record_ns, held=bool(versions))
+
+    def kept(key: KeyId, answer: KeyAnswer) -> bool:
+        row = answer.row
+        return (
+            answer.verdict == "value"
+            and row is not None
+            and str(row.content_sha256) == matched[key]
+            and _by_meaning(answer, versions.get(key, []))
+            and matches(row)
+        )
+
+    candidates: list[tuple[KeyId, MemoryRow]] = []
+    counted: list[KeyId] = []
+    for key in matched:
+        answer = judge(
+            key,
+            versions.get(key, []),
+            bounds.get(key),
+            heads.get(key),
+            instants,
+            window=window,
+            fence=Fence(),
+            stated_dates_only=stated_dates_only,
+            now=now,
+            rule=rule,
+        )
+        row = answer.row
+        if row is not None and kept(key, answer):
+            candidates.append((key, row))
+        elif not answer.dropped and (answer.gaps or answer.decision.date_not_stated):
+            counted.append(key)
+    order = list(choose(candidates) if choose else [key for key, _ in candidates])
+    chosen = order[:limit]
+
+    async def guarded(keys: Iterable[KeyId]) -> tuple[dict[KeyId, KeyAnswer], Fence]:
+        content = _Content({key: key for key in keys}, versions, bounds, heads, registration)
+        answers, _, fence = await _guarded(
+            org,
+            namespace,
+            content,
+            instants,
+            stated_dates_only=stated_dates_only,
+            started_s=started_s,
+            now=now,
+            rule=rule,
+            read_text=read_text,
+        )
+        return answers, fence
+
+    answers, fence = await guarded((*chosen, *counted))
+    served = {key: answers[key] for key in chosen if kept(key, answers[key])}
+    dropped = len(chosen) - len(served)
+    # One further read, of at most `limit` candidates, bounds the statements of a
+    # request whatever an erasure reaches; its ledger is read after its own text. It
+    # names no candidate the fence of the first read hides: under a fence over the
+    # whole namespace that is every one, and nothing is read.
+    rest = (key for key in order[limit:] if not fence.drops(versions.get(key, []), key))
+    if dropped and (further := list(islice(rest, limit))):
+        refill, _ = await guarded(further)
+        passed = [key for key in further if kept(key, refill[key])]
+        dropped += len(further) - len(passed)
+        served |= {key: refill[key] for key in passed[: limit - len(served)]}
+    left_out = tuple(
+        replace(answer, decision=replace(answer.decision, row=None))
+        for key in counted
+        if not (answer := answers[key]).dropped
+    )
+    return RankedRead(served, left_out, history, window, len(candidates) - dropped)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1439,3 +1884,347 @@ async def history_guard(
             if len(members) == 1 or await matches(user_id, erasure_only, [r]):
                 refused.add((r.memory_id, r.version))
     return replace(guard, refused_rows=frozenset(refused))
+
+
+# -- shared copies ------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class SharedCopy:
+    """A shared copy a read at a record bound may serve, before its text is read."""
+
+    memory_key: str
+    # The version that was current at the bound.
+    version: int
+    # `deleted`: the copy was demoted since. A demote records no request to remove
+    # content, so the copy is served and marked.
+    since: Since
+    superseded_at: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class SharedSet:
+    """The shared copies of a namespace at a record bound, with no text read, and what
+    the history of shared copies cannot answer for there."""
+
+    # By key.
+    copies: dict[str, SharedCopy] = field(default_factory=dict)
+    # The oldest version stamp the history holds in the namespace; 0 when it holds none.
+    oldest: int = 0
+    # The time asked is before that version, or the history holds none while the
+    # namespace shares a copy: no copy is served.
+    before_history: bool = False
+    # The live copies written at or before the time asked that the history does not
+    # hold: written before the history began and unchanged since.
+    predate: int = 0
+    # The copies whose current row the history does not hold yet.
+    pending: int = 0
+
+    @property
+    def retained_from(self) -> datetime | None:
+        """When the oldest version the history holds was recorded; None for none."""
+        return bound_time(self.oldest) if self.oldest else None
+
+    def kind(self) -> KindCoverage:
+        return kind_coverage("shared", retained_from=self.retained_from)
+
+    def gaps(self) -> list[Gap]:
+        """`before_retained_history`, for the whole kind or with the number of copies
+        that predate the history, and `pending` with its number."""
+        gaps: list[Gap] = []
+        if self.before_history:
+            gaps.append(Gap(kind="shared", reason="before_retained_history"))
+        elif self.predate:
+            gaps.append(Gap(kind="shared", reason="before_retained_history", count=self.predate))
+        if self.pending:
+            gaps.append(Gap(kind="shared", reason="pending", count=self.pending))
+        return gaps
+
+
+def judge_shared(
+    keys: Sequence[store.SharedKey], heads: Mapping[str, tuple[int, bool]], record_ns: int
+) -> SharedSet:
+    """The shared copies at `record_ns`, from the history's row of each key (`keys`)
+    and the current row of each key (`heads`: its version, and whether it is retired).
+
+    A key is served when the history holds a row of it at or below the bound, that row
+    is not a demote's, and the head check passes. The head check serves nothing for a
+    key with no current row (the copy was deleted), for a current row that is retired
+    where the history's row at that version is not (an erasure stamped it in place), and
+    for a current row the history's newest row is not; each is absent and uncounted. A
+    current row above the history's newest is counted as `pending`. That count stays
+    after an erasure removed a later version of the key: the erased version's current
+    row, retired in place, is above the history's newest row as a demote the history has
+    not received is, and `heads` cannot tell the two apart. The copy of the bound stays
+    unserved and counted, which errs toward an answer that says it may be incomplete;
+    telling them apart would need a mark the erasure writes.
+
+    A key the history's rows do not share at the bound is counted as `pending` too when
+    its current row is live and above the history's newest, and that newest is at or
+    below the bound: the rows the history lacks may hold a promote at or below the
+    bound. A history that holds a row of the key above the bound holds every row below
+    it. A retired current row of such a key is not counted: an erasure stamps the
+    current row in place and deletes its row from the history, which leaves this state
+    for good.
+
+    A time before the history's first row in the namespace serves nothing, and so does
+    an empty history beside a live copy. After it, a live copy at or below the bound
+    that the history holds no row of was written before the history began: it is
+    counted and not served, since text is read from the history alone."""
+    live = {key: version for key, (version, retired) in heads.items() if not retired}
+    if not keys:
+        return SharedSet(before_history=bool(live))
+    oldest = min(k.first for k in keys)
+    if record_ns < oldest:
+        return SharedSet(oldest=oldest, before_history=True)
+    held = {k.memory_key for k in keys}
+    unheld = [version for key, version in live.items() if key not in held]
+    predate = sum(version <= record_ns for version in unheld)
+    pending = len(unheld) - predate
+    copies: dict[str, SharedCopy] = {}
+    for k in keys:
+        head = heads.get(k.memory_key)
+        if head is None:
+            continue
+        version, retired = head
+        if not k.at_k:
+            continue
+        if k.retired_at_k:
+            if not retired and version > k.newest and k.newest == k.at_k:
+                pending += 1
+        elif version > k.newest:
+            pending += 1
+        elif version == k.newest and retired == k.retired_now:
+            since: Since = (
+                "current" if k.at_k == k.newest else "deleted" if k.retired_now else "changed"
+            )
+            copies[k.memory_key] = SharedCopy(
+                k.memory_key,
+                k.at_k,
+                since,
+                version_time(k.next_after) if k.next_after else None,
+            )
+    return SharedSet(copies, oldest, False, predate, pending)
+
+
+async def shared_at_each(
+    org: str, namespace: str, record_bounds: Sequence[int], prefix: str = ""
+) -> list[SharedSet]:
+    """The namespace's shared copies at each of `record_bounds` (`judge_shared`), read
+    with no text: the history's row of each key at each bound, then the current row of
+    each key, which no bound narrows and one statement reads for them all. With
+    `prefix`, only the keys that start with it are read and judged, so the gaps count
+    no other copy. A shared copy lies under no user, so a caller whose read scope is
+    narrowed to a user or a session reads none, as with no time field. A store that
+    fails fails the request."""
+    if not row_in_read_scope(request_scope(), *_SHARED_IDENTITY):
+        return [SharedSet() for _ in record_bounds]
+    with sequential_reads(), caller_shaped(narrow=NARROW_SEARCH):
+        keys = [await store.shared_keys(org, namespace, bound, prefix) for bound in record_bounds]
+        heads = await store.shared_heads(org, namespace, prefix)
+    return [
+        judge_shared(found, heads, bound) for found, bound in zip(keys, record_bounds, strict=True)
+    ]
+
+
+async def shared_at(org: str, namespace: str, record_ns: int, prefix: str = "") -> SharedSet:
+    """The namespace's shared copies under `prefix` at `record_ns` (`shared_at_each`)."""
+    return (await shared_at_each(org, namespace, [record_ns], prefix))[0]
+
+
+async def shared_fenced(org: str, namespace: str, started_s: int) -> bool:
+    """Whether an erasure that was unfinished when the read started, or has finished
+    since, may reach the namespace's shared copies. Any that may reach the namespace
+    does: a copy is tied to its users through `promoted_from`, and through summaries
+    that only the saga resolves, so a user's erasure may remove any copy. A ledger that
+    cannot be read fails the request."""
+    fence = await _fence(org, namespace, started_s)
+    return fence.whole or bool(fence.users)
+
+
+@dataclass(frozen=True, slots=True)
+class SharedServed:
+    """A shared copy as a read at a record bound serves it."""
+
+    copy: SharedCopy
+    # The row of the history of shared copies, every column.
+    row: dict[str, Any]
+    # The text matches a deletion and is not served.
+    refused: bool = False
+
+
+async def _shared_refused(
+    org: str, namespace: str, rows: Mapping[str, tuple[SharedCopy, dict[str, Any]]]
+) -> set[str]:
+    """The keys of `rows` whose text is not served: it matches a refusal, by the
+    read-only digest probe, or the copy's `promoted_from` proves no source user. A copy
+    is probed in the scope of each user its `promoted_from` may name, as a promotion
+    is; with no user proved there is no scope to probe, and a refusal recorded under a
+    user could match the text, so the copy is withheld, as a write treats a source it
+    cannot prove. A copy demoted since is retained history, which only an erasure's
+    refusal withholds, as a retirement is judged. A group that matches is probed a copy
+    at a time."""
+    from server.core.hashing import served_row_value
+    from server.memory.domain.promotion_source import promotion_users
+
+    groups: dict[tuple[str, bool], list[str]] = {}
+    refused: set[str] = set()
+    for key, (copy, row) in rows.items():
+        users = promotion_users(list(row.get("promoted_from") or []), org, namespace)
+        if users is None:
+            refused.add(key)
+            continue
+        for user in sorted(users):
+            groups.setdefault((user or "-", copy.since == "deleted"), []).append(key)
+    ch = get_client()
+
+    async def matches(user: str, erasure_only: bool, keys: Sequence[str]) -> bool:
+        return await refusal_store.refused_values(
+            ch,
+            (org, namespace, user),
+            [served_row_value(rows[key][1]) for key in keys],
+            erasure_only=erasure_only,
+        )
+
+    for (user, erasure_only), keys in groups.items():
+        left = [key for key in keys if key not in refused]
+        if not left or not await matches(user, erasure_only, left):
+            continue
+        for key in left:
+            if len(left) == 1 or await matches(user, erasure_only, [key]):
+                refused.add(key)
+    return refused
+
+
+async def serve_shared(
+    org: str, namespace: str, copies: Sequence[SharedCopy], started_s: int, *, limit: int
+) -> dict[str, SharedServed] | None:
+    """The first `limit` of `copies` the history serves, with their text, as the guards
+    of a read of the past serve them, by key and in the order given; None when the
+    erasure fence hides every shared copy of the namespace.
+
+    The text is read from the history of shared copies alone. A copy the history no
+    longer holds, and one whose value a redaction scrubbed, is absent and takes none of
+    the `limit` places: the statement that reads the text passes it. The ledger is
+    read after the content statement, so an erasure that started during it is seen. A
+    text that matches a refusal is served as a marker with no text. Nothing is
+    written: no touch, no credit, no stored answer. A store, a ledger or a probe that
+    fails fails the request."""
+    with sequential_reads(), caller_shaped(narrow=NARROW_SEARCH):
+        rows = await store.shared_rows(
+            org, namespace, [(c.memory_key, c.version) for c in copies], limit
+        )
+    if await shared_fenced(org, namespace, started_s):
+        return None
+    held = {
+        c.memory_key: (c, row)
+        for c in copies
+        if (row := rows.get((c.memory_key, c.version))) is not None
+    }
+    refused = await _shared_refused(org, namespace, held) if held else set()
+    return {key: SharedServed(copy, row, key in refused) for key, (copy, row) in held.items()}
+
+
+@dataclass(frozen=True, slots=True)
+class SharedVersions:
+    """What named versions of a namespace's shared copies answer now."""
+
+    # By (key, version): the copies served. A version the guards hide is absent.
+    served: dict[tuple[str, int], SharedServed] = field(default_factory=dict)
+    # The (key, version) pairs asked that the history of shared copies holds.
+    held: frozenset[tuple[str, int]] = frozenset()
+    # The current row of each key asked: its version, and whether it is retired.
+    heads: dict[str, tuple[int, bool]] = field(default_factory=dict)
+    # By key: the lowest version the read names of a key that holds more versions than
+    # it names. A version below it may be held and not named.
+    cut: dict[str, int] = field(default_factory=dict)
+
+
+async def shared_versions_served(
+    org: str, namespace: str, asked: Sequence[tuple[str, int]], started_s: int
+) -> SharedVersions:
+    """The shared copies of the namespace at exactly the versions named, each a key and
+    a version of its copy, as a read at that record bound serves them: under the head
+    check of `judge_shared`, and the fence and the probe of `serve_shared`. A version
+    the history of shared copies does not hold, a demote's row, and a copy those
+    guards hide are not served, as a version that never existed. A caller whose read
+    scope is narrowed to a user or a session reads none. A fence over the shared copies
+    serves none and hides the current rows, and still names the versions the history
+    holds (`held`): a caller that took a fenced version for one the history never held
+    would answer it with another text. Nothing is written. A store, a ledger or a probe
+    that fails fails the request."""
+    asked = list(dict.fromkeys(asked))
+    if not asked or not row_in_read_scope(request_scope(), *_SHARED_IDENTITY):
+        return SharedVersions()
+    keys = list(dict.fromkeys(key for key, _ in asked))
+    with sequential_reads():
+        ladder, cut = await store.shared_ladder(org, namespace, keys)
+        heads = await store.shared_heads(org, namespace, keys=list(ladder)) if ladder else {}
+    held = frozenset(
+        (key, version)
+        for key, version in asked
+        if any(v == version for v, _ in ladder.get(key, []))
+    )
+    if not held:
+        return SharedVersions(cut=cut)
+    # One round serves at most one version of a key: the served set is by key.
+    rounds: list[dict[str, SharedCopy]] = [{}]
+    for key, version in asked:
+        if (key, version) not in held:
+            continue
+        judged = judge_shared(
+            [store.shared_key_at(key, ladder[key], version)],
+            {key: heads[key]} if key in heads else {},
+            version,
+        )
+        copy = judged.copies.get(key)
+        if copy is None:
+            continue
+        free = next((r for r in rounds if key not in r), None)
+        if free is None:
+            free = {}
+            rounds.append(free)
+        free[key] = copy
+    out: dict[tuple[str, int], SharedServed] = {}
+    for copies in rounds:
+        # The first round reads the ledger whatever it serves: a fence hides every
+        # copy and the current rows too.
+        served = await serve_shared(
+            org, namespace, list(copies.values()), started_s, limit=max(len(copies), 1)
+        )
+        if served is None:
+            return SharedVersions(held=held, cut=cut)
+        out |= {(key, found.copy.version): found for key, found in served.items()}
+    return SharedVersions(out, held, heads, cut)
+
+
+def _not_searched(kinds: Sequence[Kind]) -> list[KindCoverage]:
+    return [KindCoverage(kind=kind, level="none", reason=_NOT_SEARCHED) for kind in kinds]
+
+
+def shared_coverage(
+    instants: Instants,
+    namespace: str,
+    shared: SharedSet,
+    *,
+    searched: Sequence[Kind],
+    cut: bool,
+) -> Coverage:
+    """What a search of the namespace's shared copies alone covers: the kind with where
+    its history starts and its gaps, `pending` while the time asked is not settled and
+    `cut` when candidates may be missing. A shared copy has no validity columns: it is
+    judged by the record time alone and counted under no basis."""
+    gaps = shared.gaps()
+    if not instants.settled and not shared.pending:
+        gaps.append(Gap(kind="shared", reason="pending"))
+    if cut:
+        gaps.append(Gap(kind="shared", reason="cut"))
+    return build_coverage(
+        instants,
+        namespace=namespace,
+        kinds=[shared.kind(), *_not_searched(searched)],
+        gaps=gaps,
+        todays=["ranking", "vectors", "access"],
+        retention_days=None,
+        searched=True,
+    )

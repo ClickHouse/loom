@@ -366,6 +366,8 @@ async def _link_pass(monkeypatch: pytest.MonkeyPatch) -> tuple[list[Any], list[A
         "backfill": '{"done": true}',
         "repos": json.dumps([[e["org"], e["namespace"]] for e in ENTRIES] + [[*PAGE]]),
         "sweep": json.dumps({"done_at": 4e9}),
+        "event_backfill": json.dumps({"done": True, "caught_up": True, "cue_version": 1}),
+        "event_sweep": json.dumps({"done_at": 4e9}),
     }
     linked: list[tuple[str, str, list[str]]] = []
     rechecked: list[tuple[str, str]] = []
@@ -428,7 +430,7 @@ async def _link_pass(monkeypatch: pytest.MonkeyPatch) -> tuple[list[Any], list[A
 
 
 async def test_a_link_pass_links_each_memory_in_its_trunk_and_rechecks_what_is_configured(
-    derivations: list[int], monkeypatch: pytest.MonkeyPatch
+    derivations: list[int], mirror_here: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A memory is linked in the trunk of the repository its tag names, or of the code
     namespace it is written in: an operator's branch, and a branch added from the page
@@ -444,10 +446,10 @@ async def test_a_link_pass_links_each_memory_in_its_trunk_and_rechecks_what_is_c
 
 
 async def test_a_link_pass_derives_the_configured_entries_once(
-    derivations: list[int], monkeypatch: pytest.MonkeyPatch
+    derivations: list[int], mirror_here: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Each queued memory is asked for its trunk, and each repository that holds a link
-    whether it is still configured."""
+    whether it is still configured and whether its mirror is on this host."""
     await _link_pass(monkeypatch)
     assert derivations == [1], f"one pass derived the operator's entries {derivations[0]} times"
 
@@ -468,7 +470,7 @@ async def _notified(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, list[tuple[st
     ]
     delivered: list[tuple[str, str, str]] = []
 
-    async def pending_watches(*, limit: int) -> list[Any]:
+    async def pending_watches(*, limit: int, refused: Any = ()) -> list[Any]:
         return pending
 
     async def states(self: Any, pairs: list[tuple[str, str]]) -> dict[Any, Any]:

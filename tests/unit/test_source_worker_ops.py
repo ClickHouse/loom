@@ -21,6 +21,7 @@ import tracemalloc
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -663,6 +664,31 @@ def test_one_turn_per_source(world: _World) -> None:
     assert _claim().status == "claimed"
 
 
+@pytest.mark.copy_stamps
+def test_a_turns_last_commit_drops_the_stamps_this_process_kept_of_the_namespace(
+    world: _World,
+) -> None:
+    """Fails when the process that took a turn's last commit goes on answering from the
+    stamp it read before, so the verified source's copies stay withheld there for the
+    cache's life, when a commit that does not end the turn drops it, or when the commit
+    drops another namespace's or another org's stamps."""
+    from server.knowledge.app import copy_freshness
+
+    source = world.assign()
+    old = copy_freshness.SourceStamp(source.source_id, START - timedelta(days=2))
+    kept = [(ORG, HOME), (ORG, DOCS), ("another-org", HOME)]
+    for key in kept:
+        copy_freshness._cache[key] = (0.0, (old,))
+    claim = _claim().claim
+
+    assert _commit(claim, 1, checkpoint="page-1").status == "ok"
+    assert list(copy_freshness._cache) == kept
+
+    assert _done(claim, 2).status == "ok"
+    assert list(copy_freshness._cache) == kept[1:]
+    assert all(stamps == (old,) for _read_at, stamps in copy_freshness._cache.values())
+
+
 def test_a_busy_source_does_not_hide_another_due_source(world: _World) -> None:
     """Fails when a source whose turn is held makes the claim answer `none` although
     another source of the caller is due, or the longest-waiting source is not first."""
@@ -882,9 +908,20 @@ def test_the_lease_row_the_log_and_the_audit_row_hold_no_claim(
         "listing": "partial",
         "error": "",
         "counts": dict.fromkeys(
-            ("listed", "uploaded", "unchanged", "too_large", "failed", "over_cap", "over_budget"), 0
+            (
+                "listed",
+                "uploaded",
+                "unchanged",
+                "too_large",
+                "failed",
+                "over_cap",
+                "over_budget",
+                "absent",
+            ),
+            0,
         ),
         "retired": 0,
+        "absent_held": 0,
     }
     assert nonce not in json.dumps(subject) and "cursor-1" not in json.dumps(subject)
     # Neither op's answer is cached, a validation error echoes no input, and no
@@ -1154,17 +1191,19 @@ def test_sync_now_writes_one_request_for_an_assigned_source(world: _World) -> No
     # The worker's next claim starts the turn, and lists everything as asked.
     claimed = _claim()
     assert claimed.status == "claimed" and claimed.source.full
-    for gone in (
-        lambda: world.assign(paused=True),
-        lambda: world.write(dataclasses.replace(world.rows["notes"], active=False)),
+    # A paused source is refused by name, so its operator resumes it; a removed one is
+    # not found.
+    for gone, refusal in (
+        (lambda: world.assign(paused=True), (409, "SOURCE_PAUSED")),
+        (
+            lambda: world.write(dataclasses.replace(world.rows["notes"], active=False)),
+            (404, "SOURCE_NOT_FOUND"),
+        ),
     ):
         gone()
         with pytest.raises(LoomServerError) as refused:
             _sync_now()
-        assert (refused.value.status_code, refused.value.to_detail()["code"]) == (
-            404,
-            "SOURCE_NOT_FOUND",
-        )
+        assert (refused.value.status_code, refused.value.to_detail()["code"]) == refusal
     assert world.state_writes == 1
 
 
@@ -1208,8 +1247,6 @@ def test_list_and_inspect_show_every_viewer_the_turns_state(
         return listed.sources[0], inspected
 
     async def _no_plan(org: str, namespaces: list[str]) -> Any:
-        from types import SimpleNamespace
-
         return SimpleNamespace(marked=False)
 
     original = source_ops.source_access.prepare
@@ -1334,6 +1371,9 @@ def test_a_poll_past_the_burst_is_refused(world: _World, monkeypatch: pytest.Mon
     assert refusal.headers["Retry-After"] == str(refusal.json()["detail"]["retry_after_s"]) == "1"
     # The refused poll read nothing: the draw comes before the registry read.
     assert len(world.reads) == 20
+    # The org's bucket is drawn once per poll, by the transport's early charge; the
+    # refused one ran its handler, so it keeps its token.
+    assert limiter._org_buckets[(ORG, "source.worker.poll")].tokens == pytest.approx(179)
     # The namespace's bucket is the caller's home, and no other class was drawn.
     assert not limiter.check(HOME, "knowledge.source.worker.claim", org=ORG).allowed
     assert sum(limiter.check(HOME, "knowledge.add", org=ORG).allowed for _ in range(12)) == 10
@@ -1385,7 +1425,10 @@ class _Library:
     def __init__(self, world: _World) -> None:
         self.world = world
         self.docs: dict[str, dict[str, Any]] = {}
+        # Each live chunk set, by address and document version, and the document
+        # revision its chunks record.
         self.chunked: set[tuple[str, int]] = set()
+        self.chunk_revisions: dict[tuple[str, int], int] = {}
         self.writes = 0
         self.deletes: list[list[str]] = []
         self.audits: list[dict[str, Any]] = []
@@ -1393,6 +1436,9 @@ class _Library:
         # Each read of the copies at named addresses: the source's id and the addresses.
         self.stored_at_reads: list[tuple[str, list[str]]] = []
         self.embedder = _Embedder()
+        # Under the Postgres authority: the copies whose newest commit has not reached
+        # ClickHouse yet (`_postgres`).
+        self.owed: list[str] = []
 
     def copies(self, source_id: str) -> list[str]:
         prefix = assigned_prefix(source_id)
@@ -1441,13 +1487,27 @@ class _Library:
 
     async def insert_chunks(self, batch: Any, *, ch: Any = None) -> int:
         self.writes += 1
-        self.chunked.update((str(r["source_uri"]), int(r["doc_version"])) for r in batch)
+        for r in batch:
+            chunk_set = (str(r["source_uri"]), int(r["doc_version"]))
+            self.chunked.add(chunk_set)
+            self.chunk_revisions[chunk_set] = int(json.loads(r["chunk_metadata"])["revision"])
         return len(batch)
 
     async def bulk_delete(self, input: Any) -> None:
         self.deletes.append(list(input.source_uris))
         for uri in input.source_uris:
             self.docs.pop(uri, None)
+        self.owed = [uri for uri in self.owed if uri not in input.source_uris]
+
+    async def copies_owed(
+        self, org: str, namespace: str, prefix: str, actor: str, after: str, limit: int, **_: Any
+    ) -> list[str]:
+        return sorted(uri for uri in self.owed if uri.startswith(prefix) and uri > after)[:limit]
+
+    async def copies_owed_at(
+        self, org: str, namespace: str, uris: list[str], actor: str
+    ) -> list[str]:
+        return sorted(uri for uri in self.owed if uri in uris)
 
     async def emit(self, event_type: str, **row: Any) -> None:
         self.audits.append({"event_type": event_type, **row})
@@ -1492,7 +1552,16 @@ class _Library:
             "document_id": metadata.get("source_document_id", ""),
             "source_revision": metadata.get("source_revision", ""),
             "content_sha256": row["content_sha256"],
-            "searchable": (uri, row["version"]) in self.chunked,
+            # As `has_live_chunks_sql` reads it: live chunks of the row's version or of
+            # its revision, so a row written alone keeps its chunks.
+            "searchable": any(
+                at == uri
+                and (
+                    version == row["version"]
+                    or self.chunk_revisions.get((at, version)) == row["revision"]
+                )
+                for at, version in self.chunked
+            ),
         }
 
 
@@ -1596,10 +1665,12 @@ def test_same_put_twice_is_one_document(world: _World, library: _Library) -> Non
     assert (second.status, second.source_uri) == ("unchanged", uri)
     assert library.writes == 2 and library.embedder.calls == 1  # one chunk set, one row
     assert library.copies(src.source_id) == [uri]
-    # A new revision of the same text, and new text at the same revision, are written.
-    assert _put(claim, _upload(revision="r2")).status == "stored"
+    # A new revision of the same text writes the row alone, and new text at the same
+    # revision is written whole.
+    assert _put(claim, _upload(revision="r2")).status == "unchanged"
+    assert library.writes == 3 and library.embedder.calls == 1
     assert _put(claim, _upload(text=TEXT + " Low water follows.", revision="r2")).status == "stored"
-    assert library.writes == 6 and library.copies(src.source_id) == [uri]
+    assert library.writes == 5 and library.copies(src.source_id) == [uri]
 
 
 def test_a_put_after_a_cut_write_is_not_unchanged(world: _World, library: _Library) -> None:
@@ -1874,7 +1945,8 @@ def test_a_put_past_the_document_cap_answers_over_cap(world: _World, library: _L
     assert (over.status, over.source_uri) == ("over_cap", "")
     assert library.writes == writes and len(library.copies(src.source_id)) == 2
     # A document the source holds is still updated at the cap.
-    assert _put(claim, _upload("page-1", revision="r2")).status == "stored"
+    changed = _upload("page-1", text=TEXT + " Low water follows.", revision="r2")
+    assert _put(claim, changed).status == "stored"
     _done(claim)
     world.tick(INTERVAL)
     assert _claim().source.remaining_documents == 0
@@ -2160,6 +2232,43 @@ def test_a_revocation_retires_every_copy(world: _World, library: _Library) -> No
     # Every reader of the namespace is shown how many copies the revocation retires.
     shown = schedule.shown(world.detail(), version=src.version, interval=INTERVAL, now=world.now)
     assert (shown["status"], shown["removed"]) == ("revoked", 3)
+
+
+def _postgres(library: _Library, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Under the Postgres authority, for the retirement and the copies it reads."""
+    monkeypatch.setattr(cleanup, "pg", SimpleNamespace(enabled=lambda: True))
+    monkeypatch.setattr(documents_repo, "copies_owed", library.copies_owed)
+    monkeypatch.setattr(documents_repo, "copies_owed_at", library.copies_owed_at)
+
+
+def test_a_revocation_retires_and_counts_copies_still_owed(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a revoked turn under the Postgres authority leaves a copy whose newest
+    commit has not reached ClickHouse yet, or leaves it out of the count it shows."""
+    _postgres(library, monkeypatch)
+    src = world.assign()
+    claim = _claim().claim
+    library.seed(src.source_id, "page-1")
+    library.owed = [assigned_uri(src.source_id, "page-2")]
+    answer = _done(claim, error="access_revoked", listing="partial")
+    assert answer.retired == 2 and library.copies(src.source_id) == library.owed == []
+    assert world.detail()["retired"] == 2
+
+
+def test_a_copy_still_owed_is_retired_when_reported_gone(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a document reported gone under the Postgres authority keeps a copy whose
+    newest commit has not reached ClickHouse yet: no later listing would show it."""
+    _postgres(library, monkeypatch)
+    src = world.assign()
+    claim = _claim().claim
+    owed = assigned_uri(src.source_id, "page-1")
+    library.owed = [owed]
+    gone = [{"document_id": "page-1", "kind": "gone"}]
+    assert _commit(claim, 1, observations=gone).retired == 1
+    assert library.deletes == [[owed]] and library.owed == []
 
 
 def test_a_revocation_retires_outside_the_sources_lease(

@@ -10,6 +10,8 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+import server.memory.store as memory_repo
+from server.core import usage_counters
 from server.core.ch import get_client
 from server.core.diagnostics import private_work
 from server.identity.app.request_scope import request_scope
@@ -19,10 +21,15 @@ from server.knowledge.app.source_search_proofs import SearchProofs
 from server.memory.api.models_lifecycle import MemoryStackInput, MemoryStackOutput, _StackEntry
 from server.memory.app.code_link_reads import guidance_code_states
 from server.memory.app.for_file import current_file_rows
-from server.memory.app.read_receipts import note_selected
+from server.memory.app.read_receipts import document_item, note_document, note_selected
 from server.memory.app.stack_knowledge import StackKnowledge
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
-from server.memory.domain.use_guidance import UseGuidance, guidance_for_row
+from server.memory.domain import memory_stage, served_label
+from server.memory.domain.use_guidance import (
+    UseGuidance,
+    document_guidance,
+    guidance_for_row,
+)
 from server.memory.store.sql import FILE_LISTING_VISIBLE
 from server.observability import degradations
 
@@ -44,6 +51,12 @@ def _value_str(v: Any) -> str:
     if isinstance(v, str):
         return v
     return json.dumps(v, default=str)
+
+
+def _served_value(v: Any) -> str:
+    """A stored value as a stack entry prints it (`_value_str`), without the hedge an idea
+    was stored with while nobody had decided it (`memory_stage.decided_value`)."""
+    return served_label.served_json(_value_str(v), memory_stage.decided_value)
 
 
 def _est_tokens(s: str) -> int:
@@ -72,13 +85,14 @@ async def recall_guidance_for_rows(
 
 @dataclass
 class _StackFill:
-    """The bundle as it fills: entries, tokens used against the budget, and
-    whether a section was cut."""
+    """The bundle as it fills: entries, tokens used against the budget, whether a
+    section was cut, and how many selected rows the head filter dropped."""
 
     budget: int
     entries: list[_StackEntry] = field(default_factory=list)
     used: int = 0
     truncated: bool = False
+    stale_dropped: int = 0
     section_counts: dict[str, int] = field(
         default_factory=lambda: dict.fromkeys(
             ("profile", "pinned", "recent_recall", "procedure", "knowledge"), 0
@@ -134,6 +148,17 @@ async def _stack_profile(input: MemoryStackInput, fill: _StackFill) -> None:
         log.warning("memory.stack: profile.render fan-out failed: %s", e)
 
 
+async def _raise_to_usage_totals(
+    ch: Any, input: MemoryStackInput, rows: list[dict[str, Any]]
+) -> None:
+    """Raise the counters of the rows a section serves to their usage totals."""
+    totals = await memory_repo.usage_totals_by_id(
+        input.org, input.namespace, [str(r["memory_id"]) for r in rows], ch=ch
+    )
+    for r in rows:
+        r.update(usage_counters.raised(r, totals.get(str(r["memory_id"]))))
+
+
 async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> None:
     """Section 2: pinned memories."""
     params: dict[str, Any] = {
@@ -167,11 +192,15 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
         """,
         params=params,
     )
-    pinned_rows = await current_file_rows(input.org, pinned_rows)
+    # Neither the WHERE nor the ORDER BY reads the counters: raise only the rows served.
+    await _raise_to_usage_totals(ch, input, pinned_rows)
+    pinned_rows, dropped = await current_file_rows(input.org, pinned_rows)
+    fill.stale_dropped += dropped
     note_selected(input.namespace, pinned_rows)  # past the head filter: the rows served
     guidance = await recall_guidance_for_rows(input.org, pinned_rows)
     for r, use_guidance in zip(pinned_rows, guidance, strict=True):
-        val = _value_str(r.get("value"))
+        # A pin decides an undecided row: its idea prints the option alone.
+        val = _served_value(r.get("value"))
         cost = _est_tokens(val)
         if not fill.fits(cost):
             break
@@ -192,8 +221,9 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
 
 
 async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> str:
-    """Section 3: recent recall (excludes pinned, already returned). Returns
-    the most recent recalled excerpt, the knowledge section's fallback query."""
+    """Section 3: recent recall (excludes pinned, already returned, and undecided rows,
+    which are standing context in no mode). Returns the most recent recalled excerpt, the
+    knowledge section's fallback query."""
     pinned_keys = {e.memory_key for e in fill.entries if e.section == "pinned"}
     # Recent recall is query-independent: it replays whatever was recalled
     # lately into every pack. A `medium` row (a contact detail) recalled by an
@@ -212,15 +242,19 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
         "medium_ok": 1 if medium_ok else 0,
     }
     scope = scope_and(request_scope(), params)
+    # The WHERE and the ORDER BY read the counters as last folded, from this writer's
+    # rows of the fold's table; the rows served are raised to their usage totals.
+    usage = usage_counters.folded_join("agent = {agent:String} AND user_id = {uid:String}")
     recent_rows = await ch.query_all(
         f"""
-        SELECT memory_key, memory_type, value, recall_count,
-               evidence_count, last_recalled_at, actor,
+        SELECT memory_key, memory_type, value, recall_count, evidence_count,
+               last_recalled_at, actor,
                status, source_class, requires_review, verified_by, verified_sha256,
                content_sha256, source_resource_id, source_trace, conflict_with,
                memory_id, namespace, tags, files, user_id, agent, session_id, version,
                redacted_at
         FROM loom.memory FINAL
+        {usage}
         WHERE org = {{org:String}}
           AND namespace = {{ns:String}}
           AND agent = {{agent:String}}
@@ -230,22 +264,25 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
           AND status IN ('active', 'conflicted')
           AND (sensitivity != 'medium' OR {{medium_ok:UInt8}} = 1)
           AND pinned = 0
-          AND recall_count > 0
+          AND NOT {memory_stage.UNDECIDED_SQL}
+          AND {usage_counters.RECALL_COUNT} > 0
           {scope}
-        ORDER BY (recall_count + evidence_count * 0.5) DESC,
-                 coalesce(last_recalled_at, created_at) DESC
+        ORDER BY ({usage_counters.RECALL_COUNT} + {usage_counters.EVIDENCE_COUNT} * 0.5) DESC,
+                 coalesce({usage_counters.LAST_RECALLED_AT}, created_at) DESC
         LIMIT {{lim:UInt32}}
         """,
         params=params,
     )
+    await _raise_to_usage_totals(ch, input, recent_rows)
     most_recent_excerpt = ""
-    recent_rows = await current_file_rows(input.org, recent_rows)
+    recent_rows, dropped = await current_file_rows(input.org, recent_rows)
+    fill.stale_dropped += dropped
     note_selected(input.namespace, recent_rows)  # past the head filter: the rows served
     guidance = await recall_guidance_for_rows(input.org, recent_rows)
     for r, use_guidance in zip(recent_rows, guidance, strict=True):
         if r["memory_key"] in pinned_keys:
             continue
-        val = _value_str(r.get("value"))
+        val = _served_value(r.get("value"))
         cost = _est_tokens(val)
         if not fill.fits(cost):
             break
@@ -321,24 +358,33 @@ def _render(fill: _StackFill, hits: list[Any]) -> MemoryStackOutput:
         cost = _est_tokens(value)
         if not fill.fits(cost):
             break
-        fill.add(
-            _StackEntry(
-                section="knowledge",
-                memory_key=str(getattr(hit, "source_uri", "") or ""),
-                memory_type="knowledge",
-                value=value,
-                tokens=cost,
-                use_guidance=guidance_for_row(
-                    {"source_class": getattr(hit, "source_class", "")}, code_state="not_applicable"
-                ),
-            )
+        entry = _StackEntry(
+            section="knowledge",
+            memory_key=str(getattr(hit, "source_uri", "") or ""),
+            memory_type="knowledge",
+            value=value,
+            tokens=cost,
+            # No sync state is read for the stack: a worker's copy reads `unknown`.
+            use_guidance=document_guidance(str(getattr(hit, "source_class", "") or "")),
         )
+        # The stack's hits come from its own search, which notes nothing: the entry is
+        # where a hit is known to be shown, so its receipt and its revision start here.
+        entry._document = item = document_item(hit, "")
+        if item is not None:
+            note_document(
+                item.namespace,
+                item.key,
+                revision=item.version or 0,
+                doc_version=int(getattr(hit, "doc_version", 0) or 0),
+            )
+        fill.add(entry)
     return MemoryStackOutput(
         entries=fill.entries,
         tokens_used=fill.used,
         tokens_budget=fill.budget,
         truncated=fill.truncated,
         section_counts=fill.section_counts,
+        stale_dropped=fill.stale_dropped,
     )
 
 

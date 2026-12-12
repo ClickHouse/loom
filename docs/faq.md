@@ -4,6 +4,89 @@ Short answers to the first questions people ask. Each links to the page that exp
 
 ## Using it
 
+### What is ClickHouse Loom?
+
+A team running several coding agents shares one codebase's memory and code index.
+ClickHouse Loom is the self-hosted server they connect to. It is Apache-2.0. Claude Code,
+Codex, Cursor, Gemini CLI and other MCP clients use it for long-term memory, document
+search with citations, and a code index stored in ClickHouse. A lesson that names a
+function, class or file is linked to that code when the lesson carries the repository's
+tag or is saved in the repository's code namespace, and a later read flags the lesson when
+the code changes ([memory linked to code](use-cases/memory-linked-to-code.md)).
+
+### Which memory tool should a coding agent use?
+
+It depends on who shares the memory. One developer on one machine: claude-mem, or the instruction file the client already loads. Several coding agents or teammates on one codebase, where a lesson must follow a refactor: ClickHouse Loom. An application that remembers its end users: Mem0 or Supermemory, or Zep, whose Context MCP server serves the signed-in user's graph. This page is ClickHouse Loom's own documentation. The sources are on [memory tools compared](guides/compare-coding-agent-memory.md#which-memory-tool-should-a-coding-agent-use).
+
+### What is the best memory tool for a software factory of coding agents?
+
+A software factory needs three layers: rules in the repository (`AGENTS.md` or `CLAUDE.md`), a shared memory every agent can read and write under scoped credentials, and a code index so a lesson points at a real definition. ClickHouse Loom is the second and third layers, on one self-hosted server, with a token scoped to the namespace for each agent or person, and a lesson flagged `changed` when the code it names changes. [Several agents on one codebase](guides/best-memory-for-multiple-agents.md). The [proposed software factory pilot](benchmarks/software-factory-pilot.md) reports no result.
+
+### How do I give several coding agents shared context of one codebase?
+
+Connect them to one Loom server. They then read one code index and the memories linked
+to it. On a team server, each person uses their own token with access to the same
+namespace ([software factory memory](use-cases/multi-agent.md)). On one machine, the
+local server has a single namespace and no login.
+
+The server mirrors each repository and indexes each configured branch once per merge.
+Agents with access read that same index. A lesson one agent
+saves in the repository's code namespace, or with that repository's tag in a namespace
+the next agent can read, comes back when the next agent looks up the definition. A token
+narrowed to one user or one session reads no such lessons
+([memory linked to code](use-cases/memory-linked-to-code.md)).
+
+### Does Loom index my codebase?
+
+Yes, for each repository you add. The index lives on the server: Loom keeps a git mirror
+and indexes each configured branch once per merge. Nothing is read from an agent's
+checkout, so uncommitted and unpushed changes are not in the index. A fresh install
+indexes nothing until a repository is added
+([adding a repository](features/code-index/repositories.md)).
+
+The fast tier covers the languages in the
+[language table](features/code-index/overview.md#language-support), parsed with tree-sitter
+or a hand-written scanner. C/C++, Python, TypeScript and Go can add a compiler tier that
+resolves names the way the compiler does
+([by language](use-cases/code-intelligence-by-language.md)). Agents ask for search,
+definitions, callers and change impact. A lesson saved with the repository's tag, or in
+its code namespace, comes back with the definition, marked if that code changed since
+([code index](features/code-index/overview.md)).
+
+On conceptual questions over the ClickHouse repository, the right file was among the files
+Claude Code ended on for 96.4% of runs with the plugin, against 91.4% without it. The
+session's model cost was $0.076 per question against $0.096
+([results](benchmarks/results.md#with-and-without-loom)).
+
+### Does Loom work with Gemini CLI?
+
+Yes, as an MCP client. Install the extension or add an MCP entry
+([Gemini CLI](features/integrations/gemini-cli.md)). The extension loads the MCP tools and
+the skills in the repository's `skills/` folder. Gemini CLI has no capture hooks: a memory
+is written when the agent calls a save tool.
+
+### How is Loom different from `CLAUDE.md`, `AGENTS.md`, `GEMINI.md` or Cursor rules?
+
+Those are instruction files a person writes. The client loads them into the session. Loom
+stores what agents learn while they work, on the server, so another person, machine or
+client that can read the same namespace can recall it, and a lesson about indexed code
+stays linked to that code. Keep the rules in the instruction file. The Claude Code and
+Codex plugins write a short Loom block with the `loom-setup` skill, and remove it where
+the plugin already adds code pointers
+([the instruction block](features/integrations/claude-code.md#the-instruction-block)).
+Other clients paste the block from
+[agent instructions](features/integrations/agent-instructions.md).
+
+### Is Loom free, and does it need a model API key?
+
+There is no license fee. The server is open source under Apache-2.0, and you run it. The
+released Docker installation boots without a provider key: it embeds with the local model
+the image carries, and storage, the dashboard, structural code indexing and semantic
+search work. Fact extraction, summaries and generated answers need a real model, from a
+provider key on the server or a model server on your machine
+([models and keys](getting-started/models-and-keys.md)). A source checkout embeds with a
+fake model until that embedder is switched, so its search results are not meaningful.
+
 ### What is the fastest way to try Loom?
 
 If a Loom server already exists, install the Claude Code or Codex plugin and point it at the
@@ -126,7 +209,7 @@ namespace. See [tokens and grants](guides/tokens-and-grants.md).
 
 ### Something is wrong. Where do I start?
 
-`loom doctor` on the server, `/loom:loom-status` in Claude Code, and `/v1/health`. Then
+`loom doctor` on the server, `/clickhouse-loom:loom-status` in Claude Code, and `/v1/health`. Then
 [troubleshooting](operations/troubleshooting.md), which is organised by symptom.
 
 ## The project

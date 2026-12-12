@@ -38,6 +38,7 @@ Each harness keeps its source's category labels, so a result reads per category.
 | Substring gold keys             | `bench/datasets/synthetic_memory_qa.json`, `extraction_regressions.json`, `graph_regressions.json`   | Hand-written; a hit is any gold string in the returned `memory_key` or excerpt (case-folded, `_` as space)                         | Lenient on purpose; a verbose excerpt can match by accident                    |
 | Published gold answers          | Third-party datasets ([datasets](./running.md#datasets))                                             | The dataset's answer and evidence labels                                                                                           | Inherits the dataset's label errors and saturation                             |
 | Hand-labelled query → key pairs | `retrieval_recall.py`, `plane_ablation.py`, `hard_distractors.py` `--dataset`                        | A consumer labels queries against an existing corpus                                                                               | Small sets; labels stay out of the repository                                  |
+| Committed query → key pairs     | `bench/fixtures/served_status/` (`queries.json`, `replay_only.json`)                                 | Synthetic corpus and queries written together; gold is the row a default read serves                                               | Small and invented: holds a change to main, never an absolute                  |
 | Labelled by use                 | `relied_on_set.py` → `bench/datasets/relied_on/`                                                     | A search whose returned keys an agent later relied on (`used` / `used_cited` events) inside a short window                         | Joined by time, not id; favours what the current ranking already surfaced      |
 | Mined from merged PRs           | `bench/fixtures/code_intel_mined_*.jsonl`, `code_intel_history.jsonl`, `code_plane_ablation.py mine` | Query = issue or PR title; gold = changed `src/` files. Rows whose text names a gold path stem are dropped, and the share reported | The index contains every fix: absolutes are an upper bound, read paired deltas |
 | Model-authored, model-verified  | `bench/fixtures/code_intel_oss.jsonl`                                                                | A third-party corpus whose queries and paths a model wrote and a model judge checked                                               | A miss may be the label's; `secondary` paths are never credited                |
@@ -498,6 +499,10 @@ Harnesses post through `bench/_http.py` (`post` / `apost` return the response,
 | any other status ≥ 400, or the last 429 / 5xx | raises `httpx.HTTPStatusError` with the start of the body                                                      |
 | transport error                               | propagates; a harness that rides out a restart keeps its own loop                                              |
 
+`post`, `apost`, `post_json` and `apost_json` take `headers`, sent with the request. The
+bearer header comes from `token` alone: a key that is `authorization` in any letter case
+raises `ValueError`.
+
 ## Sources of bias
 
 | Source                   | Effect                                                                             | Mitigation in the code                                                                                                                  |
@@ -525,10 +530,13 @@ Harnesses post through `bench/_http.py` (`post` / `apost` return the response,
 - `bench/bench_namespaces.py`: `register_body`, `erase_on_exit`, `erase_on_exit_sync`.
 - `bench/failure_taxonomy.py`: `classify_answer_failure`.
 - `bench/answer_scoring.py`: `token_f1`, `bleu1`, `rouge_l`, `cohen_kappa`.
+- `bench/agent_command.py`: `build_request`, `parse_reply`, `child_environment`,
+  `run_command` ([run an agent as a command](./running.md#run-an-agent-as-a-command)).
 - Tests: `tests/unit/test_bench_gate.py`, `test_bench_run_health_harnesses.py`,
   `test_bench_bootstrap.py`, `test_bench_judge_calibration.py`,
   `test_bench_namespaces.py`, `test_bench_failure_taxonomy.py`,
-  `test_answer_scoring.py`, `test_bench_gate_help_renders.py`.
+  `test_answer_scoring.py`, `test_bench_gate_help_renders.py`,
+  `test_bench_agent_command.py`.
 
 ## Related
 

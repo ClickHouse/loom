@@ -36,6 +36,9 @@ Result = Literal["confirmed", "correction_requested", "needs_evidence"]
 Unavailable = Literal["absent", "high", "size", "unhashed"]
 
 STATES: tuple[State, ...] = get_args(State)
+# The states in which an item waits for a person: every state before `due`, which is a
+# review coming up.
+WAITING_STATES: tuple[State, ...] = STATES[: STATES.index("due")]
 PROBLEMS: tuple[Problem, ...] = get_args(Problem)
 
 # not a setting: every surface means the same days by "due".
@@ -66,13 +69,16 @@ class Assignment:
 
 @dataclass(frozen=True)
 class Review:
-    """One `review` row: the hash and version the reviewer read, and what they said."""
+    """One `review` row: the hash and version the reviewer read, and what they said.
+    `target_revision` is the document revision that held the text; -1 on a memory's
+    review and on a row stored without one."""
 
     result: str
     sha256: str
     target_version: int
     actor: str
     at: datetime
+    target_revision: int = -1
 
 
 @dataclass(frozen=True)
@@ -84,6 +90,8 @@ class Head:
     unavailable: Unavailable | None = None
     content_sha256: str = ""
     version: int = 0
+    # A document's revision, which every write of its text numbers anew; 0 for a memory.
+    revision: int = 0
 
 
 ABSENT = Head(unavailable="absent")
@@ -103,19 +111,19 @@ def head_of(row: Mapping[str, Any] | None) -> Head | None:
     return Head(content_sha256=row["content_sha256"], version=int(row["version"]))
 
 
-def document_head_of(head: tuple[int, str, str] | None) -> Head:
-    """The head of a document target from its row version, stored content hash and
-    user; ABSENT for no live document and for one user's document, which is not the
-    namespace's own. A row stored without a hash is `unhashed`: no review can bind
-    it."""
+def document_head_of(head: tuple[int, str, str, int, *tuple[Any, ...]] | None) -> Head:
+    """The head of a document target from its row version, stored content hash, user
+    and revision, the leading fields of the head a document read returns; ABSENT for no
+    live document and for one user's document, which is not the namespace's own. A row
+    stored without a hash is `unhashed`: no review can bind it."""
     if head is None:
         return ABSENT
-    version, content_sha256, user_id = head
+    version, content_sha256, user_id, revision, *_ = head
     if user_id != "-":
         return ABSENT
     if not content_sha256:
         return Head(unavailable="unhashed")
-    return Head(content_sha256=content_sha256, version=version)
+    return Head(content_sha256=content_sha256, version=version, revision=revision)
 
 
 def is_group(steward: str) -> bool:
@@ -182,6 +190,22 @@ def state_of(head: Head, review: Review | None, review_every_days: int, now: dat
     if now >= due_at:
         return "overdue"
     return "due" if due_at - now <= timedelta(days=DUE_WINDOW_DAYS) else "current"
+
+
+def rewritten_since(kind: str, head: Head, review: Review | None) -> bool:
+    """Whether a document's text was stored again after its newest review read it and
+    still collapses to the reviewed hash: the words are the reviewed ones, the stored
+    text is not the one the reviewer read. Revisions are compared, not row versions: a
+    tag edit, a permission-list refresh and a restore write a new row version and carry
+    the revision. Never true for a memory, whose hash is exact, or for a review that
+    stored no revision."""
+    return (
+        kind == "document"
+        and head.unavailable is None
+        and review is not None
+        and review.sha256 == head.content_sha256
+        and 0 <= review.target_revision < head.revision
+    )
 
 
 def listing_order(

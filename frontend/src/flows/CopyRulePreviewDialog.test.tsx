@@ -2,7 +2,15 @@ import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, type MyNamespaceEntry } from "../api";
-import { listCopyRules, runCopyRule, type CopyRule, type CopyRuleRun, type CopyRuleRunRow } from "../api/copyRules";
+import {
+  listCopyRules,
+  runCopyRule,
+  setCopyRule,
+  type CopyRule,
+  type CopyRuleRun,
+  type CopyRuleRunRow,
+} from "../api/copyRules";
+import { heldBack, runSummary } from "../lib/copyRules";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
 import { CopyRulePreviewDialog } from "./CopyRulePreviewDialog";
@@ -15,6 +23,7 @@ vi.mock("../api/copyRules", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/copyRules")>()),
   runCopyRule: vi.fn(),
   listCopyRules: vi.fn(),
+  setCopyRule: vi.fn(),
 }));
 // The members dialog as a marker of the namespace it was opened for.
 vi.mock("./MembersDialog", () => ({
@@ -242,6 +251,41 @@ describe("CopyRulePreviewDialog", () => {
     expect(cellsOf(table, "runbooks/paging")[2]).toBe("01234567");
   });
 
+  // Fails when a count the server withheld renders as 0, as "Nothing new to propose" or
+  // as a held-back line, or when such an answer can be run.
+  it("an answer with withheld counts shows no zero", async () => {
+    const withheld: CopyRuleRun = {
+      ...PREVIEW,
+      source_counts: "withheld",
+      matched: null,
+      would_apply: null,
+      noop: null,
+      refused: null,
+      already_copied: null,
+      truncated: null,
+      reasons: null,
+      rows: [],
+      pending: 3,
+    };
+    vi.mocked(runCopyRule).mockResolvedValue(withheld);
+    open();
+    const box = await dialog();
+    // The summary and the reason the button is off both say it.
+    expect(await within(box).findAllByText("Source counts withheld.")).not.toHaveLength(0);
+    expect(within(box).queryByText(/Nothing new to propose/)).toBeNull();
+    expect(within(box).queryByText(/held back/)).toBeNull();
+    expect(within(box).queryByText(/\b0\b/)).toBeNull();
+    const run = await runButton();
+    expect(run).toHaveAccessibleName("Propose memories");
+    expect(run).toHaveAttribute("aria-disabled", "true");
+    expect(run).toHaveAccessibleDescription("Source counts withheld.");
+    // The summary of a run that wrote says what it proposed and withholds the rest.
+    expect(runSummary({ ...withheld, dry_run: false, applied: 2, failed: 1 })).toBe(
+      "2 proposed. 1 could not be written. Source counts withheld.",
+    );
+    expect(heldBack(withheld)).toBeNull();
+  });
+
   // Fails when a preview cut at the server's bound can be run, or does not say it is cut.
   it("a cut preview warns and keeps Run off", async () => {
     vi.mocked(runCopyRule).mockResolvedValue({ ...PREVIEW, matched: 1000, truncated: true });
@@ -456,5 +500,100 @@ describe("CopyRulePreviewDialog", () => {
       expect(screen.queryAllByRole("button", { name: /^Propose/ }).length > 0, error.serverMessage).toBe(runStays);
       cleanup();
     }
+  });
+});
+
+// The consent mode: the same preview, whose one primary button stores a daily schedule for
+// the revision previewed and runs nothing.
+
+const consent = (rule: CopyRule = RUNBOOKS) =>
+  render(<CopyRulePreviewDialog rule={rule} consent onClose={onClose} onRule={onRule} />);
+
+const scheduleButton = () => screen.findByRole("button", { name: "Schedule daily" });
+
+describe("CopyRulePreviewDialog: consent", () => {
+  const SCHEDULED: CopyRule = {
+    ...RUNBOOKS,
+    schedule: { every_hours: 24, revision: 3, consented_at: "2026-03-06T09:00:00", live: true },
+  };
+
+  beforeEach(() => {
+    resetNamespaceRoleCache();
+    seed(OLGA);
+    vi.mocked(runCopyRule).mockResolvedValue(PREVIEW);
+    vi.mocked(listCopyRules).mockResolvedValue({ rules: [RUNBOOKS] });
+    vi.mocked(setCopyRule).mockResolvedValue({ rule: SCHEDULED, revised: false });
+  });
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    useStore.setState({ whoami: null, myNamespaces: null });
+  });
+
+  // Fails when the consent runs the rule, offers Run beside the schedule, sends another
+  // revision than the preview answered or other conditions than the stored ones, or can be
+  // given before the preview answered.
+  it("in consent mode the button schedules and nothing is run", async () => {
+    let answer: (preview: CopyRuleRun) => void = () => undefined;
+    vi.mocked(runCopyRule).mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const user = userEvent.setup();
+    // The page's row is a revision behind the preview's answer: the answer's is sent.
+    consent({ ...RUNBOOKS, revision: 2 });
+    const box = await dialog();
+    // While the preview loads the button is there, and off.
+    expect(await scheduleButton()).toBeDisabled();
+    // A preview with nothing new can be scheduled: a schedule is for what matches later.
+    await act(async () => answer({ ...PREVIEW, would_apply: 0 }));
+    expect(await within(box).findByText("Nothing new to propose.", { selector: "li" })).toBeInTheDocument();
+    const schedule = await scheduleButton();
+    await waitFor(() => expect(schedule).toBeEnabled());
+    expect(schedule).not.toHaveAttribute("aria-disabled");
+    expect(screen.queryByRole("button", { name: /^Propose/ })).toBeNull();
+    await user.click(schedule);
+    await waitFor(() => expect(vi.mocked(setCopyRule)).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(setCopyRule).mock.calls[0]).toEqual([
+      expect.objectContaining({ org: "acme", namespace: "team" }),
+      {
+        rule_id: "runbooks",
+        from_namespace: "ops",
+        conditions: RUNBOOKS.conditions,
+        enabled: true,
+        schedule_hours: 24,
+        schedule_revision: 3,
+      },
+    ]);
+    // The stored conditions as they are: a changed body would be a new revision.
+    expect(vi.mocked(setCopyRule).mock.calls[0][1].conditions).toBe(RUNBOOKS.conditions);
+    // The stored rule goes to the page and the dialog closes. Only the preview was asked for.
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(onRule).toHaveBeenCalledWith(SCHEDULED);
+    expect(vi.mocked(runCopyRule)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(runCopyRule).mock.calls[0][1]).toEqual({ ruleId: "runbooks", limit: 200 });
+  });
+
+  // Fails when a rule wider than a run covers, or a preview the server refused, can be
+  // scheduled.
+  it("the schedule button is disabled for a rule that selects too many", async () => {
+    vi.mocked(runCopyRule).mockResolvedValue({ ...PREVIEW, matched: 1000, truncated: true });
+    const user = userEvent.setup();
+    consent();
+    const box = await dialog();
+    expect(await within(box).findByText(/^This rule selects more than 1,000 memories\./)).toBeInTheDocument();
+    const schedule = await scheduleButton();
+    expect(schedule).toHaveAttribute("aria-disabled", "true");
+    expect(schedule).toHaveAccessibleDescription("Narrow the rule first.");
+    await user.click(schedule);
+    expect(vi.mocked(setCopyRule)).not.toHaveBeenCalled();
+    cleanup();
+
+    // A refused preview shows the server's reason; the button stays, off, beside Preview again.
+    vi.mocked(runCopyRule).mockRejectedValue(
+      new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "the caller cannot read acme/ops" }),
+    );
+    consent();
+    expect(await within(await dialog()).findByRole("alert")).toHaveTextContent(/the caller cannot read acme\/ops/);
+    expect(await scheduleButton()).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Preview again" })).toBeInTheDocument();
+    expect(vi.mocked(setCopyRule)).not.toHaveBeenCalled();
   });
 });

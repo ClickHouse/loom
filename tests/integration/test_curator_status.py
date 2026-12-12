@@ -7,13 +7,14 @@ failed graded run is flagged, and the write its finding names runs with the pers
 new value and is refused once the fact changed; a high-sensitivity fact is listed with
 no write. A fact whose linked code changed, or that carries the source-changed tag, is
 stale. A fact served on three of the last seven days is a pin candidate, and the write
-its finding names pins it; a pinned fact with no `used` label in thirty days is an unpin
-candidate once some fact of the namespace has one. A namespace with no rows answers
-zeros.
+its finding names pins it; so is a fact three readers were served in those days, by the
+read record, and each candidate carries its days, readers and sessions. A pinned fact
+with no `used` label in thirty days is an unpin candidate once some fact of the namespace
+has one. A namespace with no rows answers zeros.
 
 The stale-link case runs the handler in-process against the same ClickHouse, since a
-code link needs a registered repository; the rest go over HTTP. Served days and usage
-labels of earlier days are planted in their tables: a read today is one day.
+code link needs a registered repository; the rest go over HTTP. Served days, receipts
+and usage labels of earlier days are planted in their tables: a read today is one day.
 """
 
 from __future__ import annotations
@@ -41,8 +42,27 @@ NO_PROPOSALS = {
     "unavailable": "",
     # No pending proposal has a model's opinion: the namespace's mode is not `assist`.
     "with_opinion": 0,
+    "opinion_withheld": 0,
 }
-NO_FINDINGS: dict[str, Any] = {"items": [], "unavailable": ""}
+# A section with no finding. Only `stale` ever sets `citing_unavailable`.
+NO_FINDINGS: dict[str, Any] = {
+    "items": [],
+    "unavailable": "",
+    "partial": None,
+    "citing_unavailable": "",
+}
+# No report is open: the counts were read, and each is zero.
+NO_REPORTS: dict[str, Any] = {
+    "missing": 0,
+    "incorrect": 0,
+    "outdated": 0,
+    "oldest_at": None,
+    "documents": [],
+    "not_listed": 0,
+    "unavailable": "",
+}
+# The `flagged` section with no finding, which also carries the open reports.
+NO_FLAGGED: dict[str, Any] = {**NO_FINDINGS, "reports": NO_REPORTS}
 NO_PRIMER = {
     "guide_tokens": 0,
     "guide_budget_tokens": 200,
@@ -61,6 +81,8 @@ NO_STEWARDSHIP = {
     "last_reminder": None,
     "unavailable": "",
 }
+# No drafted answer waits for review; 20 is the most that may wait.
+NO_DRAFTS: dict[str, Any] = {"open": 0, "cap": 20, "items": [], "unavailable": ""}
 
 
 def _ago(days: int) -> datetime:
@@ -84,8 +106,7 @@ class _Namespace:
             org=self.org,
             namespaces=[namespace or self.ns],
             roles=[role],
-            subject=f"curator-{role}",
-            **claims,
+            **{"subject": f"curator-{role}", **claims},
         )
 
     async def call(
@@ -139,6 +160,73 @@ class _Namespace:
             column_names=["org", "namespace", "memory_id", "agent", "day", "served", "last_at"],
         )
 
+    def read(
+        self,
+        ch: Any,
+        key: str,
+        reader: str,
+        *days_ago: int,
+        user: str = "-",
+        session: str = "-",
+        operation: str = "memory.search",
+        consumer: str = "",
+    ) -> None:
+        """Plant one receipt of a read of `key` for each of the days: made under the token
+        subject `reader`, as `user` in `session`, through `operation`, by the client
+        `consumer`."""
+        ch.insert(
+            "loom.read_receipts",
+            [
+                [
+                    datetime.now(UTC) - timedelta(days=d),
+                    self.org,
+                    self.ns,
+                    "memory",
+                    key,
+                    operation,
+                    reader,
+                    user,
+                    session,
+                    consumer,
+                ]
+                for d in days_ago
+            ],
+            column_names=[
+                "ts",
+                "org",
+                "namespace",
+                "kind",
+                "item_key",
+                "operation",
+                "actor",
+                "user_id",
+                "session_id",
+                "consumer",
+            ],
+        )
+
+    def receipts(self, ch: Any, key: str, **equals: str) -> set[str]:
+        """The token subjects the read record holds a receipt of `key` for, narrowed by
+        column equality."""
+        where = "".join(f" AND {column} = {{{column}:String}}" for column in equals)
+        rows = ch.query(
+            "SELECT DISTINCT actor FROM loom.read_receipts"
+            " WHERE org = {org:String} AND namespace = {ns:String} AND kind = 'memory'"
+            f" AND item_key = {{key:String}}{where}",
+            parameters={"org": self.org, "ns": self.ns, "key": key, **equals},
+        ).result_rows
+        return {str(actor) for (actor,) in rows}
+
+    async def pinnable(self) -> list[tuple[str, int, int | None, int | None]]:
+        """The pin candidates of a section that leaves none out: each one's key with its
+        days, readers and sessions."""
+        section = (await self.status("pin"))["pin"]
+        assert (section["unavailable"], section["partial"]) == ("", None), section
+        assert {i["code"] for i in section["items"]} <= {"served_often"}
+        return [
+            (i["memory_key"], i["count"], i["readers"], i["sessions"]) for i in section["items"]
+        ]
+
     def label_used(self, ch: Any, fact: dict[str, Any], days_ago: int) -> None:
         """Plant one `used` label of `fact`, written `days_ago` days ago."""
         ch.insert(
@@ -162,7 +250,7 @@ async def test_status_needs_admin_and_a_whole_namespace_scope(space: _Namespace)
     out = await space.call("curator.status")
     assert (out["proposals"], out["flagged"], out["stale"]) == (
         NO_PROPOSALS,
-        NO_FINDINGS,
+        NO_FLAGGED,
         NO_FINDINGS,
     )
     below = await space.call("curator.status", token=space.writer, expect=403)
@@ -530,6 +618,187 @@ async def test_many_agents_on_one_day_do_not_make_a_candidate(
     assert _listed((await space.status("pin"))["pin"]) == [("standup-time", "served_often", 3)]
 
 
+READERS = ("ann", "ben", "cho", "dee")
+
+
+async def test_a_fact_one_user_read_on_three_days_is_a_candidate_with_one_reader(
+    space: _Namespace, ch_client: Any
+) -> None:
+    fact = await space.remember("deploy-checklist", "Run the smoke test before every deploy.")
+    space.serve(ch_client, fact, 0, 1, 2)
+    space.read(ch_client, "deploy-checklist", "sa:helper", 0, 1, 2, user="ann", session="s-1")
+    assert await space.pinnable() == [("deploy-checklist", 3, 1, 1)]
+
+
+async def test_a_fact_four_users_read_once_on_one_day_is_a_candidate_with_four_readers(
+    space: _Namespace,
+) -> None:
+    """Four people who each needed the fact once make it a candidate on the day they
+    read it, through the reads themselves: no row is planted. Each asks for a context
+    pack, the recall read that names the session it reads for; a search's `session_id`
+    is a filter, which a fact filed under no session does not pass."""
+    value = "The release train leaves on Tuesday at noon."
+    fact = await space.remember("release-train", value)
+    for who in READERS:
+        token = space.token("viewer", subject=who)
+        body = {"agent": "bot", "session_id": f"session-of-{who}", "query": value}
+
+        async def found(token: str = token, body: dict[str, Any] = body) -> bool:
+            return value in (await space.call("context.pack", body, token=token))["rendered"]
+
+        await eventually(found, description=f"{who}'s pack prints the fact")
+
+    async def counted() -> bool:
+        # A receipt and a served day are written after the answer.
+        return await space.pinnable() == [("release-train", 1, 4, 4)]
+
+    await eventually(counted, description="the four readers and their day are counted")
+    (item,) = (await space.status("pin"))["pin"]["items"]
+    apply = item["apply"]
+    assert apply["op"] == "memory.pin"
+    assert apply["args"] == {
+        **space.row("release-train"),
+        "if_match_sha256": fact["content_sha256"],
+    }
+    done = await space.call("memory.pin", {**apply["args"], "value": value}, token=space.writer)
+    assert done["pinned"] is True and done["memory_id"] == fact["memory_id"]
+    assert await space.pinnable() == []
+
+
+async def test_a_fact_one_user_read_once_is_not_listed(space: _Namespace, ch_client: Any) -> None:
+    fact = await space.remember("lunch-menu", "The canteen serves soup on Mondays.")
+    space.serve(ch_client, fact, 0)
+    space.read(ch_client, "lunch-menu", "ann", 0, session="s-1")
+    # Two readers on two days reach neither rule.
+    other = await space.remember("parking", "Visitors park behind the building.")
+    space.serve(ch_client, other, 0, 1)
+    space.read(ch_client, "parking", "ann", 0)
+    space.read(ch_client, "parking", "ben", 1)
+    assert await space.pinnable() == []
+
+
+async def test_a_key_held_by_several_users_rows_does_not_qualify_by_breadth(
+    space: _Namespace, ch_client: Any
+) -> None:
+    """A receipt names a key, and each user who wrote under it holds a fact of their
+    own: four readers of the key are not four readers of either."""
+    for user in ("ann", "ben"):
+        await space.remember("editor", f"{user} edits in a terminal.", user_id=user)
+    await space.remember("build-cache", "The build cache is cleared on Sundays.")
+    for who in READERS:
+        space.read(ch_client, "editor", who, 0, session=f"s-{who}")
+        space.read(ch_client, "build-cache", who, 0, session=f"s-{who}")
+    # The key one row holds is listed, so the readers were counted.
+    assert await space.pinnable() == [("build-cache", 0, 4, 4)]
+
+
+async def test_a_day_candidate_on_a_key_several_rows_hold_has_null_readers(
+    space: _Namespace, ch_client: Any
+) -> None:
+    served = await space.remember("editor", "ann edits in a terminal.", user_id="ann")
+    await space.remember("editor", "ben edits in a terminal.", user_id="ben")
+    space.serve(ch_client, served, 0, 1, 2)
+    for who in READERS:
+        space.read(ch_client, "editor", who, 0, session=f"s-{who}")
+    assert await space.pinnable() == [("editor", 3, None, None)]
+    # The one row of the key that was served on three days, and not the other.
+    section = (await space.status("pin"))["pin"]
+    assert [i["memory_id"] for i in section["items"]] == [served["memory_id"]]
+
+
+async def test_a_pinned_fact_is_no_candidate_by_breadth(space: _Namespace, ch_client: Any) -> None:
+    await space.pin("on-call", "The on-call engineer carries the pager.")
+    await space.remember("draft-rule", "Deploys wait for a second review.", proposed=True)
+    await space.remember("handover", "The handover is written before five.")
+    for who in READERS:
+        for key in ("on-call", "draft-rule", "handover"):
+            space.read(ch_client, key, who, 0)
+    # A pin and a proposal have the readers the candidate has.
+    assert await space.pinnable() == [("handover", 0, 4, 0)]
+
+
+async def test_three_people_who_open_a_fact_by_key_do_not_make_it_a_candidate(
+    space: _Namespace, ch_client: Any
+) -> None:
+    await space.remember("door-hours", "The side door is open from eight to six.")
+    people = READERS[:3]
+    for who in people:
+        got = await space.call(
+            "memory.get",
+            {"agent": "bot", "memory_key": "door-hours"},
+            token=space.token("viewer", subject=who),
+        )
+        assert got["found"] is True
+
+    async def receipted() -> bool:
+        return space.receipts(ch_client, "door-hours", operation="memory.get") >= set(people)
+
+    await eventually(receipted, description="the three lookups are receipted")
+    assert await space.pinnable() == []
+
+
+async def test_three_people_who_search_from_the_dashboard_do_not_make_it_a_candidate(
+    space: _Namespace, ch_client: Any
+) -> None:
+    value = "Expense reports are due on the fifth."
+    await space.remember("expense-day", value)
+    people = READERS[:3]
+    for who in people:
+        token = space.token("viewer", subject=who)
+        # The dashboard names itself on every op it sends.
+        body = {"agent": "bot", "query": value, "consumer": "loom-ui"}
+
+        async def found(token: str = token, body: dict[str, Any] = body) -> bool:
+            hits = (await space.call("memory.search", body, token=token))["results"]
+            return "expense-day" in {h["memory_key"] for h in hits}
+
+        await eventually(found, description=f"{who}'s search returns the fact")
+
+    async def receipted() -> bool:
+        looked = space.receipts(
+            ch_client, "expense-day", operation="memory.search", consumer="loom-ui"
+        )
+        return looked >= set(people)
+
+    await eventually(receipted, description="the three looks are receipted")
+    assert await space.pinnable() == []
+
+
+@pytest.mark.slow
+async def test_an_erased_readers_receipts_leave_the_count(
+    space: _Namespace, ch_client: Any, mint_test_token: Any
+) -> None:
+    await space.remember("escalation-path", "Escalations go to the duty manager.")
+    users = [f"{who}-{uuid.uuid4().hex[:6]}" for who in READERS[:3]]
+    for user in users:
+        space.read(ch_client, "escalation-path", "sa:desk", 0, user=user, session=f"s-{user}")
+    assert await space.pinnable() == [("escalation-path", 0, 3, 3)]
+
+    org_admin = mint_test_token(
+        org=space.org, namespaces=["*"], roles=["org_admin", "admin", "writer"]
+    )
+
+    async def erased() -> bool:
+        """One run of the user's erasure: whether it completed."""
+        r = await space.client.post(
+            "/v1/erasure.request",
+            json={
+                "org": space.org,
+                "scope_type": "user_id",
+                "scope_value": users[0],
+                "requester": "ops@example.com",
+            },
+            headers={"Authorization": f"Bearer {org_admin}"},
+            timeout=None,
+        )
+        assert r.status_code == 200, r.text[:400]
+        return r.json()["status"] == "completed"
+
+    await eventually(erased, max_wait=60.0, interval=1.0, description="the erasure completes")
+    assert space.receipts(ch_client, "escalation-path", user_id=users[0]) == set()
+    assert await space.pinnable() == []
+
+
 async def test_a_pinned_fact_unused_for_thirty_days_is_an_unpin_candidate(
     space: _Namespace, ch_client: Any
 ) -> None:
@@ -539,7 +808,7 @@ async def test_a_pinned_fact_unused_for_thirty_days_is_an_unpin_candidate(
     await space.remember("office-hours", "Support answers from nine to five.")
     # No fact of the namespace has a `used` label: a pin without one is not known unused.
     quiet = await space.status("unpin", "primer")
-    assert quiet["unpin"] == {"items": [], "unavailable": "no_usage_labels"}
+    assert quiet["unpin"] == {**NO_FINDINGS, "unavailable": "no_usage_labels"}
     assert (quiet["primer"]["pinned"], quiet["primer"]["unavailable"]) == (3, "")
 
     space.label_used(ch_client, busy, 3)
@@ -581,6 +850,125 @@ async def test_a_pin_outside_ascii_spends_the_tokens_of_its_text(space: _Namespa
         "context.pack", {"agent": "bot", "mode": "startup", "only_sections": ["memories"]}
     )
     assert plain in pack["sections"]["memories"] and cyrillic in pack["sections"]["memories"]
+
+
+async def test_a_report_on_a_shared_memory_is_flagged_until_it_is_resolved(
+    space: _Namespace, mint_test_token: Any
+) -> None:
+    """Fails when an accepted fact with an open `incorrect` report is not listed under
+    `flagged` with the report's id and one report, when a report filed in another
+    namespace or another org is counted, or when the fact stays listed, or the report
+    counted, after the report is resolved."""
+    key = "refund-window"
+    fact = await space.remember(key, "Refunds are accepted for 14 days.")
+    report = {
+        "agent": "bot",
+        "kind": "incorrect",
+        "target_kind": "memory",
+        "target_key": key,
+        "problem": "The window is 30 days since March.",
+    }
+    filed = await space.call("knowledge.reports.submit", report, token=space.writer)
+    report_id = filed["report_id"]
+
+    async def flagged() -> dict[str, Any]:
+        return dict((await space.status("flagged"))["flagged"])
+
+    listed = await flagged()
+    (item,) = listed["items"]
+    assert (item["memory_id"], item["memory_key"]) == (fact["memory_id"], key)
+    assert (item["code"], item["title"]) == ("problem_reported", "Reported incorrect or outdated")
+    assert (item["count"], item["ref"]) == (1, report_id)
+    assert item["apply"]["op"] == "memory.update_by_id"
+    assert item["apply"]["args"]["if_match_sha256"] == await space.served_hash(key)
+    filed_at = listed["reports"]["oldest_at"]
+    assert filed_at is not None and filed_at.endswith("Z")
+    assert listed["reports"] == {**NO_REPORTS, "incorrect": 1, "oldest_at": filed_at}
+    assert "30 days" not in str(listed)
+
+    # The same report in a second namespace of the org, and in a second org.
+    elsewhere = {"namespace": f"{space.ns}-other"}
+    there = space.token("admin", namespace=elsewhere["namespace"])
+    await space.call(
+        "memory.set", {**space.row(key), **elsewhere, "value": "14 days."}, token=there
+    )
+    await space.call("knowledge.reports.submit", {**report, **elsewhere}, token=there)
+    abroad = _Namespace(space.client, mint_test_token)
+    await abroad.remember(key, "Refunds are accepted for 14 days.")
+    await abroad.call("knowledge.reports.submit", report)
+    again = await flagged()
+    assert [(i["count"], i["ref"]) for i in again["items"]] == [(1, report_id)]
+    assert (again["reports"]["incorrect"], again["reports"]["oldest_at"]) == (1, filed_at)
+
+    # A person below a namespace admin reads neither the fact's report nor the counts.
+    await space.call("curator.status", token=space.token("viewer"), expect=403)
+
+    # The fact is corrected and the report resolved with the revision that fixed it.
+    await space.remember(key, "Refunds are accepted for 30 days.")
+    corrected = await space.call("memory.get", {"agent": "bot", "memory_key": key})
+    resolved = await space.call(
+        "knowledge.reports.update",
+        {
+            "report_id": report_id,
+            "action": "resolve",
+            "resolution_revision": str(corrected["version"]),
+        },
+    )
+    assert resolved["state"] == "resolved", resolved
+    assert await flagged() == NO_FLAGGED
+
+
+async def test_a_reported_document_is_listed_only_while_the_namespace_holds_it(
+    space: _Namespace, ch_client: Any
+) -> None:
+    """Fails when a document the namespace holds, deleted or not, is not listed with its
+    open reports, or when the address of a mirrored copy or of a document the namespace
+    never held is in the answer or is not counted as not listed."""
+    held, never_held, mirrored = "wiki://runbook", "wiki://never-held", "drive://plan"
+    await space.call("knowledge.add", {"source_uri": held, "content": "Restart the worker."})
+    copy = f"acl-0123456789abcdef01234567/{uuid.uuid4()}"
+    filed = datetime.now(UTC).replace(tzinfo=None)
+    ch_client.insert(
+        "loom.knowledge_reports",
+        [
+            [space.org, space.ns, report_id, 1, kind, "open", "document", address, at_copy]
+            + ["The steps changed.", reporter, filed + timedelta(seconds=n)]
+            for n, (report_id, kind, address, at_copy, reporter) in enumerate(
+                [
+                    ("rep-own-1", "outdated", held, "", "human:ann"),
+                    ("rep-own-2", "incorrect", held, "", "human:bea"),
+                    ("rep-gone", "incorrect", never_held, "", "human:ann"),
+                    ("rep-copy", "incorrect", mirrored, copy, "human:ann"),
+                ]
+            )
+        ],
+        column_names=[
+            "org",
+            "namespace",
+            "report_id",
+            "version",
+            "kind",
+            "state",
+            "target_kind",
+            "target_key",
+            "target_copy",
+            "problem",
+            "reporter",
+            "created_at",
+        ],
+    )
+    for _ in range(2):
+        flagged = (await space.status("flagged"))["flagged"]
+        assert flagged["items"] == []
+        reports = flagged["reports"]
+        assert reports["documents"] == [{"source_uri": held, "count": 2, "ref": "rep-own-2"}]
+        assert (reports["incorrect"], reports["outdated"], reports["not_listed"]) == (3, 1, 2)
+        served = str(flagged)
+        assert not [
+            kept for kept in (never_held, mirrored, copy, "steps changed") if kept in served
+        ]
+        # A deleted document is still one the namespace holds.
+        await space.call("knowledge.delete", {"source_uri": held})
 
 
 async def test_an_empty_namespace_answers_zeros(space: _Namespace) -> None:
@@ -629,18 +1017,19 @@ async def test_an_empty_namespace_answers_zeros(space: _Namespace) -> None:
         "next_due_at": None,
         "last_pass": None,
         "proposals": NO_PROPOSALS,
-        "flagged": NO_FINDINGS,
+        "flagged": NO_FLAGGED,
         "stale": NO_FINDINGS,
         "primer": NO_PRIMER,
         "pin": NO_FINDINGS,
         "unpin": NO_FINDINGS,
-        # The opinions section has the shape of a list section, and is empty here.
-        "opinions": NO_FINDINGS,
+        # No opinion is served, none is withheld and no request for opinions is stored.
+        "opinions": {"items": [], "withheld": [], "unavailable": "", "request": None},
         "stewardship": NO_STEWARDSHIP,
+        "drafts": NO_DRAFTS,
     }
     # Two sections at the smallest limit: empty lists, and no proposal count.
     one = await space.status("flagged", "stale", limit=1)
-    assert (one["proposals"], one["flagged"], one["stale"]) == (None, NO_FINDINGS, NO_FINDINGS)
+    assert (one["proposals"], one["flagged"], one["stale"]) == (None, NO_FLAGGED, NO_FINDINGS)
     assert (one["primer"], one["pin"], one["unpin"]) == (None, None, None)
     # The budget is a section, left out like any other; the list of what the curator
     # needs comes with every answer.

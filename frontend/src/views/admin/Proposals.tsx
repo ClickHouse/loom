@@ -9,6 +9,7 @@ import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import {
   decideProposals,
   getMemoryById,
+  isSingleUser,
   listProposals,
   type MemoryProposal,
   type MemoryById,
@@ -16,18 +17,20 @@ import {
   type ProposalOrder,
   type Scope,
 } from "../../api";
-import { curatorStatus, type CuratorOpinion } from "../../api/curator";
+import { type CuratorRequest, curatorStatus, type OpinionOnProposal, opinionsByProposal } from "../../api/curator";
 import { setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { callReason } from "../../lib/callReason";
 import { useAbortableEffect } from "../../lib/hooks";
-import { useRowNav } from "../../lib/useRowNav";
+import { openButtonRows, useRowNav } from "../../lib/useRowNav";
 import { useRowSelection } from "../../lib/useRowSelection";
+import { useLastPageFocus } from "../../lib/useLastPageFocus";
 import { actorKind, actorName } from "../../lib/tasks";
 import { toast, toastError } from "../../components/Toast";
 import { AgentBadge, NameBadge } from "../../components/AgentBadge";
 import { CopyButton } from "../../components/CopyButton";
 import { Alert } from "../../components/ui/Alert";
+import { BusyButton } from "../../components/ui/BusyButton";
 import { Chip } from "../../components/ui/Chip";
 import { ListState } from "../../components/ui/ListState";
 import { ListTime } from "../../components/ui/ListTime";
@@ -40,6 +43,11 @@ import { TableSkeleton } from "../../components/Skeleton";
 import type { SuiteResults } from "../../api/suiteResults";
 import { ProposalChecks, requiredHold } from "./ProposalChecks";
 import { ChecksCell, checksUnread, hasChecksColumn, withChecksHeader } from "./ProposalChecksCell";
+import { ProposalCitations, ReviewCitations, readCitations, type CitationRead } from "./ProposalCitations";
+import { OPINIONS_MAX, OPINIONS_OVER, ProposalOpinionsRequest } from "./ProposalOpinionsRequest";
+import { counted, ProposalOpinionsState } from "./ProposalOpinionsState";
+import { ProposalSameText } from "./ProposalSameText";
+import { ProposalSourceRow } from "./ProposalSource";
 
 const HEADERS = [
   { label: "Fact" },
@@ -55,6 +63,8 @@ const SHARED_KEY =
   "More than one proposal holds this key; a decision names only the key, so it cannot choose between them.";
 // The list serves neither the text nor the hash of a sensitive row.
 const SENSITIVE_ALONE = "Sensitive proposals are decided one at a time.";
+// The server passes a sensitive row over, so its review opens no request for it.
+const SENSITIVE_UNASKED = "A sensitive proposal is not sent to a model.";
 
 // The server keeps at most this much of a rejection's reason.
 const REASON_MAX = 512;
@@ -72,6 +82,12 @@ const ORDERS: { value: ProposalOrder; label: string }[] = [
 ];
 // A server a release behind lists the newest first whatever order it is asked for.
 const ORDER_IGNORED = "Oldest first is not available on this deployment yet.";
+// A server a release behind answers its first page again for a cursor.
+const CURSOR_IGNORED = "More proposals wait. This deployment lists only the first page for now.";
+// The most proposals one read of the model's opinions names (`curator.status`).
+const OPINION_IDS_MAX = 100;
+// No request for opinions read yet, or none in the namespace.
+const NO_REQUEST = { row: null, failure: null };
 
 /** The complete row of a proposal once it is read, and why it cannot be shown. */
 interface Read {
@@ -82,6 +98,8 @@ interface Read {
 /** The proposal under review and its read. */
 interface Review extends Read {
   proposal: MemoryProposal;
+  /** The proposal's own citation check, read by key; absent until that read answers. */
+  citations?: CitationRead;
 }
 
 /** A decision on the selected rows, as the list held them when its plan opened. */
@@ -110,19 +128,26 @@ function aloneReason(proposal: MemoryProposal, perKey: Map<string, number>): str
   return (perKey.get(proposal.memory_key) ?? 0) > 1 ? SHARED_KEY : null;
 }
 
-/** "1 proposal", "37 proposals". */
-const counted = (n: number) => `${n.toLocaleString()} ${n === 1 ? "proposal" : "proposals"}`;
-
 /** Facts on trial (written with `proposed=true`) and how the runs that relied on each
  *  went: a row's key opens its review, which accepts it to serve it by default or rejects
  *  it to retire it. The address names the proposal under review (`?key=`). The toolbar's
- *  toggle lists the newest or the oldest end of the queue. A caller who can decide ticks
- *  rows and rejects or accepts them in one batch, from a plan that shows what is sent. */
+ *  toggle lists the newest or the oldest end of the queue, and Load more under the table
+ *  reads the page after the rows listed. A caller who can decide ticks rows and rejects or
+ *  accepts them in one batch, from a plan that shows what is sent. */
 export function ProposalsPanel() {
   const identity = useIdentity();
   const scope = { org: identity.org, namespace: identity.namespace };
   const [rows, setRows] = useState<MemoryProposal[] | null>(null);
+  // The first answer's count of the queue; once Load more reaches the end, the rows read.
   const [total, setTotal] = useState(0);
+  // The cursor of the page after the rows listed; "" when the queue ended.
+  const [cursor, setCursor] = useState("");
+  // A Load more answer came from a server that ignored the cursor.
+  const [cursorIgnored, setCursorIgnored] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  // Aborts what Load more read for the rows listed, each page and its opinions: the next
+  // first page abandons them all.
+  const moreRead = useRef<AbortController | null>(null);
   // Whether the list answer says the server could not read the suite checks.
   const [unreadChecks, setUnreadChecks] = useState(false);
   const panel = useRef<HTMLDivElement>(null);
@@ -144,27 +169,36 @@ export function ProposalsPanel() {
   // Accept and Reject stay in view for a role that cannot decide, with the role it needs.
   const decideReason = callReason("memory.proposal_decide", roleRead, whoami, identity.namespace);
 
-  const acceptReason =
-    decideReason ??
-    (!whoami?.authenticated || !whoami.subject || whoami.is_service_account !== false
-      ? "Acceptance needs an authenticated human administrator."
-      : null);
+  // A person accepts: signed in and no service account, or with sign-in off the single
+  // user of a server only this machine reaches, who has no second person to wait for.
+  const person =
+    whoami?.authenticated === false ? isSingleUser() : !!whoami?.subject && whoami.is_service_account === false;
+  const acceptReason = decideReason ?? (person ? null : "Acceptance needs an authenticated human administrator.");
 
   // Closing a review returns the focus to the row's key (the Modal's opener); after a
   // decision, or with no row behind it (the address opened it), the panel takes it.
   const focusPanel = useRef(false);
 
+  // Counts the reviews opened. A read lands only on the review of its own opening: a row
+  // closed and opened again is the same object, so the proposal does not tell them apart.
+  const openings = useRef(0);
   const openReview = async (proposal: MemoryProposal, fromAddress = false) => {
+    const opening = ++openings.current;
+    const land = (read: Partial<Review>) =>
+      setReview((current) => (current && openings.current === opening ? { ...current, ...read } : current));
     focusPanel.current = fromAddress;
     setNotice(null);
     setReason("");
     // What the review before this one read holds no accept here: this review's own panel
     // reports again when it is drawn.
     setChecksRead(null);
-    setReview({ proposal });
+    // The read by key that found a proposal for the address answered its own check.
+    setReview({ proposal, citations: fromAddress ? proposal.citation_check : undefined });
     setViewParam("key", proposal.memory_key);
-    const read = await readProposal(scope, proposal);
-    setReview((current) => (current?.proposal === proposal ? { proposal, ...read } : current));
+    // A list row's check is its page's, so a row that cites reads its own beside its text.
+    if (!fromAddress && proposal.citation_check)
+      void readCitations(scope, proposal).then((citations) => land({ citations }));
+    land(await readProposal(scope, proposal));
   };
   const closeReview = () => {
     setReview(null);
@@ -181,12 +215,84 @@ export function ProposalsPanel() {
     setOrder(next);
   };
 
+  // What the deployment's model answered about the rows listed, by proposal: one read
+  // beside each page's, for a role that reaches the curator's report. Any other role makes
+  // no call. The lines on screen stay until the read answers, so a row changes height once
+  // when the list is read again, and a read that fails changes none of them.
+  const readsOpinions = callReason("curator.status", roleRead, whoami, identity.namespace) === null;
+  const [opinions, setOpinions] = useState<Map<string, OpinionOnProposal>>(new Map());
+  // The namespace's newest request for opinions, which the same read answers, and what a
+  // read of the opinions first failed with since the line was clear: null when none
+  // failed, or once every row listed was read again after it. Counting up `opinionsRead`
+  // makes the reads again.
+  const [request, setRequest] = useState<{ row: CuratorRequest | null; failure: unknown }>(NO_REQUEST);
+  const [opinionsRead, setOpinionsRead] = useState(0);
+  // The opinion reads that failed so far: a pass takes the failure off the line only when
+  // none failed while it was out, the read after Load more included.
+  const failedReads = useRef(0);
+  // The opinion reads asked so far, and per row the number of the read whose answer it
+  // shows: the read after Load more and a read of every row listed can name the same row
+  // while both are out.
+  const readsAsked = useRef(0);
+  const shownRead = useRef(new Map<string, number>());
+  // Reads the opinions on `page`'s rows. The read that `leads` is the one whose request the
+  // line shows: no other sets it, so the poll does not stop on a read that named other
+  // rows. A read that fails, whichever it was, keeps what its rows held and puts its
+  // failure on the line, which offers Retry; no read that answers takes it off by itself.
+  // Answers what the read found of the request: "open" while it is queued or running,
+  // which stores no opinion before it ends, "ended" otherwise, and null when the read did
+  // not answer.
+  const readOpinions = (
+    page: MemoryProposal[],
+    signal: AbortSignal,
+    leads: boolean,
+  ): Promise<"open" | "ended" | null> => {
+    const ids = page.map((p) => p.memory_id).slice(0, OPINION_IDS_MAX);
+    if (!readsOpinions || ids.length === 0) return Promise.resolve(null);
+    const asked = ++readsAsked.current;
+    // The page's rows take what this read answers; the rows of other pages keep theirs,
+    // and so does a row that shows the answer of a read asked after this one.
+    const land = (read: Map<string, OpinionOnProposal>) => {
+      const shown = shownRead.current;
+      const newer = new Set(ids.filter((id) => (shown.get(id) ?? 0) > asked));
+      for (const id of ids) if (!newer.has(id)) shown.set(id, asked);
+      setOpinions((held) => {
+        const next = new Map(held);
+        for (const id of ids) if (!newer.has(id)) next.delete(id);
+        for (const [id, opinion] of read) if (!newer.has(id)) next.set(id, opinion);
+        return next;
+      });
+    };
+    return curatorStatus(scope, { limit: 1, sections: ["opinions"], memoryIds: ids, signal })
+      .then((r) => {
+        if (signal.aborted) return null;
+        land(opinionsByProposal(r));
+        const row = r.opinions?.request ?? null;
+        if (leads) setRequest((held) => ({ ...held, row }));
+        return row?.state === "queued" || row?.state === "running" ? "open" : "ended";
+      })
+      .catch((failure: unknown) => {
+        // The first failure since the line was clear stays: each answer has its own
+        // request id, and a line that changed at every tick would be announced at each.
+        if (signal.aborted) return null;
+        failedReads.current += 1;
+        setRequest((held) => ({ ...held, failure: held.failure ?? failure }));
+        return null;
+      });
+  };
+
   // A decision holds every row until the list is read again.
   const [reading, setReading] = useState(false);
+  // The first page: a change of order, a decision and Retry read it again, which drops the
+  // rows Load more appended and the cursor.
+  const [firstPage, setFirstPage] = useState<MemoryProposal[] | null>(null);
   useAbortableEffect(
     (signal, live) => {
       setError(null);
       setReading(true);
+      moreRead.current?.abort();
+      moreRead.current = null;
+      setLoadingMore(false);
       listProposals(scope, { order, signal })
         .then((r) => {
           if (!live()) return;
@@ -198,7 +304,10 @@ export function ProposalsPanel() {
             return;
           }
           setRows(r.proposals);
+          setFirstPage(r.proposals);
           setTotal(r.total);
+          setCursor(r.next_cursor ?? "");
+          setCursorIgnored(false);
           setUnreadChecks(checksUnread(r.degraded));
           setListed(order);
         })
@@ -208,22 +317,83 @@ export function ProposalsPanel() {
     [identity.org, identity.namespace, reload, order],
   );
 
-  // What the deployment's model answered about the rows listed, by proposal: one read
-  // beside the list's, for a role that reaches the curator's report. Any other role makes
-  // no call, and a read that fails leaves the rows without the line. The lines on screen
-  // stay until the read answers, so a row changes height once when the list is read again.
-  const readsOpinions = callReason("curator.status", roleRead, whoami, identity.namespace) === null;
-  const [opinions, setOpinions] = useState<Map<string, CuratorOpinion>>(new Map());
+  // The opinions of the first rows listed, in the one read an open request is polled
+  // with. Once that read finds no request queued or running, the rows after it are read
+  // too, so a request's opinions reach the rows Load more added. After a read that failed
+  // they are read under an open request as well: Retry and the next tick read every row
+  // listed, and the failure comes off the line once all of those reads answered and no
+  // other read failed meanwhile. A first page with no row, and a role that reads none,
+  // hold no line and no request.
   useAbortableEffect(
-    (signal, live) => {
-      const ids = (rows ?? []).map((p) => p.memory_id);
-      if (!readsOpinions || ids.length === 0) return void setOpinions(new Map());
-      curatorStatus(scope, { limit: 1, sections: ["opinions"], memoryIds: ids, signal })
-        .then((r) => live() && setOpinions(new Map((r.opinions?.items ?? []).map((o) => [o.memory_id, o]))))
-        .catch(() => live() && setOpinions(new Map()));
+    (signal) => {
+      if (!readsOpinions || !firstPage?.length) {
+        setRequest(NO_REQUEST);
+        shownRead.current.clear();
+        return void setOpinions(new Map());
+      }
+      const all = rows ?? firstPage;
+      // As of this run, and no dependency: a failure must not start a read by itself.
+      const again = request.failure != null;
+      const failedBefore = failedReads.current;
+      void readOpinions(all.slice(0, OPINION_IDS_MAX), signal, true).then(async (found) => {
+        if (found === null || (found === "open" && !again)) return;
+        const later: ReturnType<typeof readOpinions>[] = [];
+        for (let at = OPINION_IDS_MAX; at < all.length; at += OPINION_IDS_MAX)
+          later.push(readOpinions(all.slice(at, at + OPINION_IDS_MAX), signal, false));
+        await Promise.all(later);
+        // Every row listed when this run began answered and no other read failed meanwhile:
+        // the failure comes off the line. A run that began with none leaves the line alone,
+        // so it hides no failure of a read made beside it.
+        if (again && failedReads.current === failedBefore && !signal.aborted)
+          setRequest((held) => ({ ...held, failure: null }));
+      });
     },
-    [rows, readsOpinions],
+    [firstPage, readsOpinions, opinionsRead],
   );
+
+  // The last page removes Load more, which held the focus: the first row it added takes it.
+  const markShown = useLastPageFocus({
+    loading: loadingMore,
+    more: cursor !== "",
+    rows: () => openButtonRows(panel.current),
+    fallback: () => panel.current,
+  });
+  // A panel that left the page abandons the reads Load more made: none of them reads
+  // opinions or reports a failure on the view shown after it.
+  useEffect(() => () => moreRead.current?.abort(), []);
+  // The page after the rows listed, from the end they came from. Its rows are appended; a
+  // read that fails keeps the rows and the button. While the first page is read again the
+  // cursor on screen is the one that read is about to replace.
+  const loadMore = async () => {
+    if (!cursor || loadingMore || reading) return;
+    moreRead.current ??= new AbortController();
+    const ctl = moreRead.current;
+    markShown((rows ?? []).map((p) => p.memory_id));
+    setLoadingMore(true);
+    try {
+      const r = await listProposals(scope, { order: listed, cursor, signal: ctl.signal });
+      if (ctl.signal.aborted) return;
+      // A server a release behind names the cursor among the inputs it ignored and answers
+      // its first page again: none of it is appended, and the list says it is cut.
+      if (r.ignored_args?.includes("cursor")) {
+        setCursor("");
+        setCursorIgnored(true);
+        return;
+      }
+      const read = (rows?.length ?? 0) + r.proposals.length;
+      setRows((held) => [...(held ?? []), ...r.proposals]);
+      setCursor(r.next_cursor ?? "");
+      // The queue ended: its count is the rows read.
+      if (!r.next_cursor) setTotal(read);
+      if (checksUnread(r.degraded)) setUnreadChecks(true);
+      // The line's request stays with the poll's read, which names the rows before these.
+      void readOpinions(r.proposals, ctl.signal, false);
+    } catch (e) {
+      if (!ctl.signal.aborted) toastError("Couldn't load more proposals", e, { read: true });
+    } finally {
+      if (!ctl.signal.aborted) setLoadingMore(false);
+    }
+  };
 
   // The key the address names, as the panel opens and as Back or Forward lands on it.
   const [linked, setLinked] = useState(() => ({ key: urlParam("key") }));
@@ -329,8 +499,13 @@ export function ProposalsPanel() {
   const [batch, setBatch] = useState<Batch | null>(null);
   // Counts the plans opened: each starts with no reason typed, no text read and no result.
   const [batchNo, setBatchNo] = useState(0);
+  // The selected rows a request for the model's opinions was opened on, in the list's order.
+  const [asking, setAsking] = useState<string[] | null>(null);
+  const askReason = callReason("curator.opinions_request", roleRead, whoami, identity.namespace);
   // Escape clears the selection only while no dialog is over the list.
-  const selection = useRowSelection(batchable, { enabled: review === null && batch === null });
+  const selection = useRowSelection(batchable, {
+    enabled: review === null && batch === null && asking === null,
+  });
   const selected = selection.selected;
   // The bar stays over the skeleton, the rows and a failed read; an empty answer takes it away.
   const barShown = !!error || rows?.length !== 0;
@@ -357,6 +532,12 @@ export function ProposalsPanel() {
     if (lost && ((wasSelecting.current && !selecting) || taken)) panel.current?.focus({ preventScroll: true });
     wasSelecting.current = selecting;
   }, [selecting, barShown]);
+  // Retry leaves when the reads answer, after a click or a tick.
+  const retryShown = !error && request.failure != null;
+  useLayoutEffect(() => {
+    const lost = !document.activeElement || document.activeElement === document.body;
+    if (!retryShown && lost && focused.current?.isConnected === false) panel.current?.focus({ preventScroll: true });
+  }, [retryShown]);
   const openBatch = (decision: Batch["decision"]) => {
     setBatch({ decision, proposals: (rows ?? []).filter((p) => selected.has(p.memory_id)) });
     setBatchNo((n) => n + 1);
@@ -371,7 +552,9 @@ export function ProposalsPanel() {
   // The column is drawn only when a listed row has checks to show, or they could not be read.
   const checksColumn = hasChecksColumn(rows ?? [], unreadChecks);
   // The rows are one tab stop; the dialog over them owns the keys while it is open.
-  const rowNav = useRowNav({ enabled: review === null && batch === null && (rows?.length ?? 0) > 0 });
+  const rowNav = useRowNav({
+    enabled: review === null && batch === null && asking === null && (rows?.length ?? 0) > 0,
+  });
 
   // One wrapper in every state, so the focus a decision gives it survives an empty answer.
   return (
@@ -396,6 +579,12 @@ export function ProposalsPanel() {
             proposal={review.proposal}
             reader={whoami?.subject ?? ""}
             opinion={opinions.get(review.proposal.memory_id)}
+            citations={review.citations}
+            // The read by key opens that proposal's review, or says why it opens none.
+            onOpen={(key) => {
+              setViewParam("key", key);
+              setLinked({ key });
+            }}
           />
         )}
         {review?.error ? (
@@ -435,6 +624,18 @@ export function ProposalsPanel() {
           <Button type="secondary" htmlType="button" disabled={busy} onClick={closeReview}>
             Cancel
           </Button>
+          {/* The request dialog opens over the review, on this one proposal: a row with no
+              checkbox is asked about from here. */}
+          <Unavailable reason={askReason ?? (review?.proposal.sensitivity === "high" ? SENSITIVE_UNASKED : null)}>
+            <Button
+              type="secondary"
+              htmlType="button"
+              disabled={busy}
+              onClick={() => review && setAsking([review.proposal.memory_id])}
+            >
+              Get an opinion
+            </Button>
+          </Unavailable>
           <Unavailable reason={rejectReason}>
             <Button type="danger" htmlType="button" disabled={busy || unread} onClick={() => void decide("reject")}>
               Reject
@@ -460,6 +661,14 @@ export function ProposalsPanel() {
           e.preventDefault();
           panel.current?.focus();
         }}
+      />
+      {/* A sent request is read at once, so its line does not wait for a poll. */}
+      <ProposalOpinionsRequest
+        ids={asking}
+        scope={scope}
+        layer={review ? "confirm" : "dialog"}
+        onClose={() => setAsking(null)}
+        onSent={() => setOpinionsRead((n) => n + 1)}
       />
       {notice && (
         <Alert
@@ -488,14 +697,16 @@ export function ProposalsPanel() {
           <ListToolbar
             label="Proposal count and selection"
             search={false}
-            // A cut list says how much of the whole it shows, and from which end. A failed
-            // read shows no row to count.
+            // A cut list says how much of the whole it shows, and from which end; past the
+            // count the first answer read, that more wait. A failed read shows no row to count.
             count={
               error || rows === null
                 ? undefined
                 : total > rows.length
                   ? `the ${listed} ${rows.length.toLocaleString()} of ${counted(total)}`
-                  : counted(rows.length)
+                  : cursor
+                    ? `the ${listed} ${counted(rows.length)}, more below`
+                    : counted(rows.length)
             }
             selection={
               selecting
@@ -511,6 +722,12 @@ export function ProposalsPanel() {
                         reason: acceptReason ?? (selected.size > ACCEPT_MAX ? ACCEPT_OVER : null),
                         onClick: () => openBatch("accept"),
                       },
+                      {
+                        label: "Get opinions…",
+                        icon: "sparkle",
+                        reason: askReason ?? (selected.size > OPINIONS_MAX ? OPINIONS_OVER : null),
+                        onClick: () => setAsking((rows ?? []).map((p) => p.memory_id).filter((id) => selected.has(id))),
+                      },
                     ],
                   }
                 : null
@@ -524,12 +741,24 @@ export function ProposalsPanel() {
                 selected={order}
                 onClick={(value) => reorder(value === "oldest" ? "oldest" : "newest")}
               />
-              {/* Mounted empty, so the line is announced when the toggle goes back. */}
+              {/* Mounted empty, so the line is announced when the toggle goes back, and when
+                  a page asked by its cursor is not served. */}
               <span role="status" className="whitespace-nowrap text-xs text-text-muted">
-                {orderIgnored && ORDER_IGNORED}
+                {orderIgnored ? ORDER_IGNORED : cursorIgnored && CURSOR_IGNORED}
               </span>
             </div>
           </ListToolbar>
+          <ProposalOpinionsState
+            request={request.row}
+            // A list that could not be read says so below, with the one Retry on the tab.
+            failure={error ? null : request.failure}
+            onPoll={() => setOpinionsRead((n) => n + 1)}
+            // Retry leaves when the reads answer: the panel takes the focus it held.
+            onRetry={() => {
+              panel.current?.focus({ preventScroll: true });
+              setOpinionsRead((n) => n + 1);
+            }}
+          />
           {error ? (
             <ListState kind="error" things="proposals" error={error} onRetry={() => setReload((n) => n + 1)} />
           ) : (
@@ -567,6 +796,7 @@ export function ProposalsPanel() {
                             component="button"
                             type="button"
                             data-row-open=""
+                            data-key={p.memory_id}
                             size="sm"
                             weight="mono"
                             className="min-w-0 max-w-full truncate text-left"
@@ -582,6 +812,7 @@ export function ProposalsPanel() {
                             <div className="text-sm line-clamp-2">{p.value_preview}</div>
                           )}
                           {hasAdvice(p) && <ProposalAdvice proposal={p} className="mt-1" />}
+                          <ProposalCitations check={p.citation_check} />
                           {canDecide && !inBatch.has(p.memory_id) && (
                             <div className="mt-1 text-xs text-text-muted">{aloneReason(p, perKey)}</div>
                           )}
@@ -604,6 +835,14 @@ export function ProposalsPanel() {
                   ],
                 }))}
               />
+            </div>
+          )}
+          {/* Outside the rows' one tab stop: the button is a stop of its own. */}
+          {!error && cursor && (
+            <div className="mt-3">
+              <BusyButton type="secondary" htmlType="button" busy={loadingMore} onClick={() => void loadMore()}>
+                Load more
+              </BusyButton>
             </div>
           )}
         </>
@@ -632,13 +871,15 @@ function ProposalAdvice({ proposal, className = "" }: { proposal: MemoryProposal
 }
 
 /** The model's opinion on a row, on a line of its own under the advice: the server's words
- *  for the verdict. A row without an opinion draws nothing. */
-function ProposalOpinion({ opinion }: { opinion: CuratorOpinion | undefined }) {
+ *  for the verdict, or for why the stored opinion is withheld. A row with neither draws
+ *  nothing. */
+function ProposalOpinion({ opinion }: { opinion: OpinionOnProposal | undefined }) {
   if (!opinion) return null;
   return (
     <div className="mt-1 text-xs text-text-muted" data-testid="proposal-opinion">
-      Model opinion: {opinion.verdict.title}
-      {opinion.earlier_guide && ". Given under an earlier guide."}
+      {"served" in opinion
+        ? `Model opinion: ${opinion.served.verdict.title}`
+        : `Needs a new opinion: ${opinion.withheld.title}`}
     </div>
   );
 }
@@ -653,21 +894,56 @@ function copySource(proposal: MemoryProposal): string | null {
   return `${proposal.copied_from} by copy rule ${rule.slice(0, at)}, revision ${rule.slice(at + 1)}`;
 }
 
+/** How a proposal's graded runs went, and which runs they are. An answer that carries
+ *  `graded_set_aside` counts the runs that started after the proposal's current text was
+ *  written and says how many earlier ones were set aside; one without it, from a server a
+ *  release behind, counts every run that named the key. */
+function GradedRuns({ proposal }: { proposal: MemoryProposal }) {
+  const graded = proposal.graded_passes + proposal.graded_fails > 0;
+  const setAside = proposal.graded_set_aside;
+  const ofText = setAside !== undefined;
+  const which = ofText
+    ? "Graded runs that started after this text was written."
+    : "Graded runs relied on this key, not on this exact text.";
+  const none = ofText ? "No graded run started after this text was written." : "No graded run has used this key.";
+  return (
+    <>
+      {graded ? (
+        <>
+          {proposal.graded_passes} passed · {proposal.graded_fails} failed
+          <span className="block text-text-muted">{which}</span>
+        </>
+      ) : (
+        none
+      )}
+      {setAside ? (
+        <span className="block text-text-muted">
+          {setAside === 1 ? "1 earlier run was set aside." : `${setAside} earlier runs were set aside.`}
+        </span>
+      ) : null}
+    </>
+  );
+}
+
 /** What the reviewer weighs before the text: the key a decision names, the namespace and
  *  the copy rule a rule-made copy came from, who proposed it, through which agent, since
- *  when, how the graded runs that used its key went, the advice on it and, for an
- *  administrator, the model's opinion. */
+ *  when, how the graded runs that used its key went, the advice on it, its citations as
+ *  the read by key counted them (`citations`) and, for an administrator, the model's
+ *  opinion. `onOpen` opens the proposal under another key that holds the same text. */
 function ProposalFacts({
   proposal,
   reader,
   opinion,
+  citations,
+  onOpen,
 }: {
   proposal: MemoryProposal;
   reader: string;
-  opinion?: CuratorOpinion;
+  opinion?: OpinionOnProposal;
+  citations?: CitationRead;
+  onOpen: (key: string) => void;
 }) {
   const actor = proposal.actor ?? "";
-  const graded = proposal.graded_passes + proposal.graded_fails > 0;
   const source = copySource(proposal);
   return (
     <MetaList className="mb-4">
@@ -675,6 +951,8 @@ function ProposalFacts({
         {proposal.memory_key}
       </MetaRow>
       {source && <MetaRow label="Copied from">{source}</MetaRow>}
+      <ProposalSourceRow proposal={proposal} />
+      <ProposalSameText proposal={proposal} onOpen={onOpen} />
       {actor && (
         <MetaRow label="Proposed by">
           <Proposer actor={actor} reader={reader} />
@@ -687,26 +965,24 @@ function ProposalFacts({
         <ListTime time={proposal.created_at} />
       </MetaRow>
       <MetaRow label="Graded runs">
-        {graded ? (
-          <>
-            {proposal.graded_passes} passed · {proposal.graded_fails} failed
-            <span className="block text-text-muted">Graded runs relied on this key, not on this exact text.</span>
-          </>
-        ) : (
-          "No graded run has used this key."
-        )}
+        <GradedRuns proposal={proposal} />
       </MetaRow>
       {hasAdvice(proposal) && (
         <MetaRow label="Advice">
           <ProposalAdvice proposal={proposal} />
         </MetaRow>
       )}
+      <ReviewCitations listed={proposal.citation_check} read={citations} />
       {opinion && (
         <MetaRow label="Model opinion">
-          {opinion.verdict.title}. {opinion.reason.title}.
-          <span className="block text-text-muted">
-            {opinion.earlier_guide && "Given under an earlier guide. "}An opinion is not evidence.
-          </span>
+          {"served" in opinion ? (
+            <>
+              {opinion.served.verdict.title}. {opinion.served.reason.title}.
+              <span className="block text-text-muted">An opinion is not evidence.</span>
+            </>
+          ) : (
+            `Needs a new opinion. ${opinion.withheld.title}.`
+          )}
         </MetaRow>
       )}
     </MetaList>

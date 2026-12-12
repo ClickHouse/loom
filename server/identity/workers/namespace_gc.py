@@ -2,18 +2,14 @@
 
 The verb is one list-scoped, purging erasure saga per batch of throwaway
 namespaces; `loom namespaces-gc` runs it by hand, and this worker runs it so an
-operator need not remember to. Every namespace's first write creates a registry
-row with `kind = 'bench'` when its name is under a bench
-prefix, so the candidate set is not a prefix guess: it is the registry
-rows of kind bench that still hold live memory and have had no write
-(`loom.namespace_write_marks`, falling back to the newest memory row) for
-`namespace_gc_idle_hours`.
+operator need not remember to. The candidates are
+`namespace_census.bench_gc_candidates`.
 
 One pass submits at most `namespace_gc_sagas_per_pass` sagas of
-`namespace_gc_batch` namespaces each, oldest write first, and awaits each
-(the saga polls its mutations by state, so a pass can run for
-the mutation wait budget). A saga that does not complete stops the pass;
-the ledger row says why and the next pass finds the same candidates.
+`namespace_gc_batch` namespaces each, ordered by their newest live memory row,
+oldest first, and awaits each (the saga polls its mutations by state, so a pass
+can run for the mutation wait budget). A saga that does not complete stops the
+pass; the ledger row says why and the next pass finds the same candidates.
 Nothing here reads a `retention_days`: a bench namespace is never on a TTL.
 """
 
@@ -116,12 +112,19 @@ def _batches(cands: list[BenchGcCandidate], size: int) -> list[tuple[str, list[s
 
 
 async def _erase(cands: list[BenchGcCandidate], cfg: GcConfig, result: GcResult) -> None:
+    from server.core import pg
     from server.erasure.app.namespace_purge import erase_namespaces
 
     for org, names in _batches(cands, cfg.batch)[: cfg.sagas_per_pass]:
-        out = await erase_namespaces(
-            org, names, requester=cfg.requester, purge=cfg.purge, external=cfg.external
-        )
+        try:
+            out = await erase_namespaces(
+                org, names, requester=cfg.requester, purge=cfg.purge, external=cfg.external
+            )
+        except pg.PgSessionBusyError:
+            # Another saga holds this process's long session; nothing was recorded.
+            result.stopped_on = "long_session_busy"
+            log.info("namespace_gc: no long Postgres session free; next pass")
+            return
         result.sagas += 1
         if str(out.status) != "completed":
             result.stopped_on = f"{out.erasure_id}:{out.status}"

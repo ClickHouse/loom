@@ -51,6 +51,7 @@ from server.knowledge.domain import corrections as rules
 from server.knowledge.store import corrections as corrections_store
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
+from tests.unit.single_user import NOT_LOCAL, NOT_THE_USER, from_peer, serve
 from tests.unit.test_knowledge_reports import _Fleet
 
 ORG, NS = "o", "ns"
@@ -626,11 +627,16 @@ def test_cancel_is_offered_to_the_opener_and_an_admin_while_open(
 def test_a_cancel_writes_the_next_version_inside_the_fence(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # A second between the open and the cancel gives the cancel a later stored time, and
+    # the clock's sub-millisecond start shows that the stored time is cut to the millisecond.
+    clock = [datetime(2030, 1, 1, 12, 0, 0, microsecond=123456)]
+    monkeypatch.setattr(corrections_app, "naive_utc_now", lambda: clock[0])
     _as(monkeypatch, "alice")
     opened = _open().correction
     first = dict(store.rows[opened.correction_id])
     asked = _erasure(monkeypatch, False)
     _as(monkeypatch, "erin", Role.ADMIN)
+    clock[0] += timedelta(seconds=1)
     out = _cancel(opened.correction_id, "  The host stopped.\n").correction
     second = store.inserts[-1]
     assert {k for k in second if second[k] != first[k]} == {
@@ -651,7 +657,7 @@ def test_a_cancel_writes_the_next_version_inside_the_fence(
         "human:erin",
         "asserted",
     )
-    assert second["updated_at"].microsecond % 1000 == 0
+    assert second["updated_at"] == datetime(2030, 1, 1, 12, 0, 1, microsecond=123000)
     assert (out.version, out.state, out.reason, out.decided_by) == (
         2,
         "cancelled",
@@ -866,11 +872,16 @@ def _conflict(call: Any) -> dict[str, Any]:
 def test_a_stage_is_the_next_version_with_the_server_s_cost_source(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # As in the cancel's test: the stage comes a second after the open, so its version
+    # shows a later time to the millisecond the row keeps.
+    clock = [datetime(2030, 1, 1, 12, 0, 0, microsecond=123456)]
+    monkeypatch.setattr(corrections_app, "naive_utc_now", lambda: clock[0])
     _as(monkeypatch, "alice")
     cid = _open(inputs=[RUN], limits={"max_usd": 5}).correction.correction_id
     first = dict(store.rows[cid])
     asked = _erasure(monkeypatch, False)
     store.missing.add(MEMORY)
+    clock[0] += timedelta(seconds=1)
     out = _stage(
         cid,
         "read:1",
@@ -890,6 +901,7 @@ def test_a_stage_is_the_next_version_with_the_server_s_cost_source(
         "cost_usd",
         "updated_at",
     }
+    assert second["updated_at"] == datetime(2030, 1, 1, 12, 0, 1, microsecond=123000)
     (kept,) = json.loads(second["stages"])
     assert kept == {
         "stage": "read:1",
@@ -1448,3 +1460,288 @@ def test_the_live_versions_leave_out_a_deleted_row_and_one_past_its_retention() 
     ((sql, params),) = asked
     assert "FINAL" not in sql and "select_sequential_consistency = 1" in sql
     assert (params["org"], params["ns"], params["ids"]) == (ORG, NS, ids)
+
+
+def test_the_live_versions_send_no_postgres_statement_on_clickhouse_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import pg
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import reads
+
+    async def no_postgres(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("Postgres was read")
+
+    for name in ("fetch", "fetchrow", "execute"):
+        monkeypatch.setattr(pg, name, no_postgres)
+    mid = str(uuid.UUID(int=1))
+
+    class _Ch:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            return [{"id": mid, "newest": 7, "deleted": 0, "lapsed": 0}]
+
+    assert not pg.enabled()
+    found = asyncio.run(reads.versions_by_ids(ORG, NS, [mid], scope=WHOLE_NAMESPACE, ch=_Ch()))
+    assert found == {mid: 7}
+
+
+def test_a_stage_read_from_postgres_is_unchanged_when_clickhouse_lags(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority a stage reads a memory row from Postgres; the revision
+    it is compared with now comes from Postgres too, not from ClickHouse, which still
+    holds the version before it."""
+    from server.core import pg
+    from server.memory.store import pg_memory, reads
+
+    mid = str(uuid.UUID(int=1))
+    ref = f"memory:{mid}"
+    head = {
+        "org": ORG,
+        "namespace": NS,
+        "agent": "a",
+        "user_id": "u",
+        "session_id": "s",
+        "memory_key": "k",
+        "memory_id": mid,
+        "memory_type": "semantic",
+        "value": "v",
+        "version": 8,
+        "confidence": 1.0,
+        "pinned": False,
+        "created_at": datetime(2026, 1, 1),
+    }
+    newest: dict[str, int] = {mid: 8}
+
+    async def fetchrow(sql: str, *args: Any) -> dict[str, Any]:
+        record = {"folded_evidence": None, "folded_recall": None, "folded_recalled_at": None}
+        return {**record, "row": pg_memory.encode_row(head)}
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        return [
+            {"memory_id": uuid.UUID(m), "version": v, "lapsed": False} for m, v in newest.items()
+        ]
+
+    class _Lagging:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            return [{"id": mid, "newest": 7, "deleted": 0, "lapsed": 0}]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetchrow", fetchrow)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(reads, "_default_client", _Lagging)
+    scope = {"org": ORG, "namespace": NS}
+
+    async def served(own: bool) -> dict[str, Any]:
+        read = await report_refs._read(scope, ref, admin=False, person="u")
+        assert read is not None
+        entry = {"ref": ref, "kind": "memory", "revision": read.revision, "sha256": read.sha256}
+        now = await report_refs.revisions_now(scope, [ref], admin=False, person="u")
+        return rules.shown(entry, now[ref], own=own)
+
+    assert asyncio.run(served(own=True))["changed_since"] is False
+    newest[mid] = 9  # revised in Postgres after the stage read it
+    assert asyncio.run(served(own=True))["changed_since"] is True
+    newest.clear()  # deleted in Postgres
+    blanked = asyncio.run(served(own=False))
+    assert (blanked["ref"], blanked["revision"], blanked["changed_since"]) == ("", 0, None)
+
+
+def test_the_local_single_user_opens_as_you(store: _Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a call without a token on a single-user server only this machine
+    reaches cannot open a correction, or the row names someone else than `human:you`;
+    or when any other server opens one for a call without a token."""
+    _as(monkeypatch, None)
+    _erasure(monkeypatch, False)
+    for posture in NOT_LOCAL.values():
+        serve(monkeypatch, **posture)
+        with from_peer(), pytest.raises(ValidationError) as refused:
+            _open()
+        assert refused.value.to_detail()["reason"] == "signed_out"
+    assert store.inserts == []
+    serve(monkeypatch)
+    with from_peer():
+        first = _open().correction
+    row = store.rows[first.correction_id]
+    assert (row["opened_by"], row["actor"], row["source_class"]) == (
+        "human:you",
+        "human:you",
+        "asserted",
+    )
+    # The user's erasure finds the correction through `people`.
+    assert "you" in row["people"]
+
+
+@pytest.mark.parametrize("peer", NOT_THE_USER.values())
+def test_a_correction_the_single_user_s_agent_opens_is_the_agent_s(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, peer: str
+) -> None:
+    """Fails when a correction opened without a token over MCP (no HTTP peer) or from
+    another host of a local single-user server is recorded as the person `human:you`:
+    only the user's own call over HTTP from this machine is the person; the agent's is
+    `process:you`, and a listing from there matches the agent's own corrections; or when
+    the agent's cancel stores `decided_by` as `-` instead of `you`."""
+    _as(monkeypatch, None)
+    _erasure(monkeypatch, False)
+    serve(monkeypatch)
+    with from_peer(peer):
+        opened = _open().correction
+    row = store.rows[opened.correction_id]
+    assert (row["opened_by"], row["actor"]) == ("process:you", "process:you")
+    assert "you" in row["people"]
+    with from_peer(peer):
+        assert corrections_app._opened(row, corrections_app.Caller("process:you", None, False))
+        _cancel(opened.correction_id)
+    # The canceller's person is the subject `you`, as an agent's own account stores its own.
+    assert store.rows[opened.correction_id]["decided_by"] == "you"
+
+
+@pytest.mark.parametrize("single_user", [True, False])
+async def test_an_accept_the_single_user_makes_says_so_in_each_audit_row(
+    monkeypatch: pytest.MonkeyPatch, single_user: bool
+) -> None:
+    """Fails when an accept whose independence test was waived for the single user
+    (`Reviewer.single_user`) leaves an audit row without `single_user: true`: the op's
+    own row, a definition's promotion and a report's resolution. A reviewer held to the
+    test leaves no mark."""
+    from server.identity.app.reviewers import Reviewer
+    from server.knowledge.api.models_corrections import KnowledgeCorrectionsApplyInput
+    from server.knowledge.app import corrections_apply
+    from server.knowledge.app import reports as reports_app
+    from server.memory.app import promote
+    from server.observability import audit
+
+    reviewer = Reviewer(frozenset({"you" if single_user else "erin"}), single_user=single_user)
+
+    async def ready(*_: Any, **__: Any) -> None:
+        return None
+
+    async def reviewing(*_: Any, **__: Any) -> Reviewer:
+        return reviewer
+
+    async def caller(*_: Any, **__: Any) -> corrections_app.Caller:
+        return corrections_app.Caller("human:you", "", True)
+
+    async def gone(*_: Any, **__: Any) -> None:
+        return None
+
+    emitted: list[dict[str, Any]] = []
+
+    async def emit(event_type: str, **kw: Any) -> None:
+        emitted.append({"event": event_type, **kw["subject"]})
+
+    async def promoted(*_: Any, **__: Any) -> Any:
+        return SimpleNamespace(promotion_event="p1")
+
+    async def resolved(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(record_writes, "require_rollout", ready)
+    monkeypatch.setattr(corrections_apply, "reviewer_subjects", reviewing)
+    monkeypatch.setattr(corrections_app, "token_caller", caller)
+    monkeypatch.setattr(corrections_store, "latest", gone)
+    monkeypatch.setattr(audit, "emit", emit)
+    monkeypatch.setattr(promote, "handle_memory_promote", promoted)
+    monkeypatch.setattr(reports_app, "handle_knowledge_reports_update", resolved)
+    body = KnowledgeCorrectionsApplyInput(
+        org=ORG, namespace=NS, correction_id="cor-" + "0" * 20 + "-01", approved_sha256="a" * 64
+    )
+    with pytest.raises(NotFoundError):
+        await corrections_apply.handle_knowledge_corrections_apply(body)
+    op = OPERATIONS_BY_NAME["knowledge.corrections.apply"]
+    assert op.audit_subject is not None
+    rows = [op.audit_subject(body, {})]
+    row = {"org": ORG, "namespace": NS, "correction_id": "c1"}
+    item = {"item": "i1", "target": {"memory_key": "definition/returns"}}
+    written = SimpleNamespace(memory_id="m1", version=1, content_sha256="b" * 64)
+    await corrections_apply._promote(row, item, written)
+    await corrections_apply._resolve(row, {"report_id": "r1", "version": 1}, 2)
+    rows += emitted
+    assert [r.get("single_user", False) for r in rows] == [single_user] * 3
+
+
+@pytest.mark.parametrize(("subject", "reviewer"), [(None, "human:you"), ("erin", "human:erin")])
+async def test_an_accept_writes_its_rows_as_the_reviewer(
+    monkeypatch: pytest.MonkeyPatch, subject: str | None, reviewer: str
+) -> None:
+    """Fails when a row a correction accept writes (`memory.set`) or the promotion it
+    makes is stamped with anyone but the reviewer: the token's actor, else the single
+    user deciding over the HTTP op transport of a local single-user server, whom no token
+    names (`human:you`)."""
+    from server.identity.app.reviewers import Reviewer
+    from server.knowledge.api.models_corrections import KnowledgeCorrectionsApplyInput
+    from server.knowledge.app import correction_plan as plans
+    from server.knowledge.app import corrections_apply
+    from server.knowledge.domain import correction_plan as plan_rules
+    from server.memory.app import promote, write
+    from server.memory.app.provenance import writer_actor
+    from server.observability import audit
+
+    _as(monkeypatch, subject, Role.ADMIN)
+    serve(monkeypatch)
+    stored = {"org": ORG, "namespace": NS, "correction_id": "c1"}
+    item = {"item": "i1", "target": {"memory_key": "definition/returns"}}
+    stamped: list[tuple[str, str]] = []
+
+    async def ready(*_: Any, **__: Any) -> None:
+        return None
+
+    async def reviewing(*_: Any, **__: Any) -> Reviewer:
+        return Reviewer(frozenset({subject or "you"}), single_user=subject is None)
+
+    async def caller(*_: Any, **__: Any) -> corrections_app.Caller:
+        return corrections_app.Caller(reviewer, "", True)
+
+    async def latest(*_: Any, **__: Any) -> dict[str, Any]:
+        return stored
+
+    async def independent(*_: Any, **__: Any) -> str:
+        return ""
+
+    @asynccontextmanager
+    async def claim(*_: Any, **__: Any) -> AsyncIterator[bool]:
+        yield True
+
+    async def put(_: Any) -> Any:
+        # The actor `memory.set` stamps the row with.
+        stamped.append(("memory.set", writer_actor()))
+        return SimpleNamespace(noop=False, memory_id="m1", version=1, content_sha256="b" * 64)
+
+    async def promoted(_: Any) -> Any:
+        # The `promoted_by` `memory.promote` records.
+        stamped.append(("memory.promote", writer_actor("explicit")))
+        return SimpleNamespace(promotion_event="p1")
+
+    async def emit(*_: Any, **__: Any) -> None:
+        return None
+
+    async def accept(row: dict[str, Any], *_: Any) -> tuple[dict[str, Any], list[Any]]:
+        await corrections_apply._promote(row, item, await corrections_apply._write(row, item, None))
+        return row, []
+
+    async def served(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(record_writes, "require_rollout", ready)
+    monkeypatch.setattr(corrections_apply, "reviewer_subjects", reviewing)
+    monkeypatch.setattr(corrections_app, "token_caller", caller)
+    monkeypatch.setattr(corrections_app, "not_independent", independent)
+    monkeypatch.setattr(corrections_app, "served_to", served)
+    monkeypatch.setattr(corrections_app, "served_outcomes", lambda row: [])
+    monkeypatch.setattr(corrections_app, "served_reports", lambda row: [])
+    monkeypatch.setattr(corrections_store, "latest", latest)
+    monkeypatch.setattr(corrections_apply, "_check_plan", lambda *_: None)
+    monkeypatch.setattr(corrections_apply, "_accept", accept)
+    monkeypatch.setattr(corrections_apply, "KnowledgeCorrectionsApplyOutput", dict)
+    monkeypatch.setattr("server.core.leases.holding", claim)
+    monkeypatch.setattr(plans, "item_write", lambda *_, **__: SimpleNamespace())
+    monkeypatch.setattr(plan_rules, "references", lambda *_: [])
+    monkeypatch.setattr(write, "handle_memory_set", put)
+    monkeypatch.setattr(promote, "handle_memory_promote", promoted)
+    monkeypatch.setattr(audit, "emit", emit)
+    body = KnowledgeCorrectionsApplyInput(
+        org=ORG, namespace=NS, correction_id="cor-" + "0" * 20 + "-01", approved_sha256="a" * 64
+    )
+    with from_peer():
+        await corrections_apply.handle_knowledge_corrections_apply(body)
+    assert stamped == [("memory.set", reviewer), ("memory.promote", reviewer)]

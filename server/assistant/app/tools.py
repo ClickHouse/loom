@@ -67,7 +67,12 @@ class Receipt:
 class Tools:
     def __init__(self, org: str, namespace: str, token: str, run_id: str) -> None:
         self.org, self.namespace, self.token, self.run_id = org, namespace, token, run_id
-        self.operations = {op.mcp_tool_name: op for op in assistant_ops()}
+        # Without a ClickHouse user per statement there is no analyst user to run SQL
+        # as, so the model is not handed a tool that always refuses.
+        sql = settings.ch_users_per_statement()
+        self.operations = {
+            op.mcp_tool_name: op for op in assistant_ops() if sql or op.name != "insights.query"
+        }
         self.receipts: list[Receipt] = []
         self.seen: set[str] = set()
 
@@ -185,7 +190,8 @@ class Tools:
     async def _request(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=_app, raise_app_exceptions=False),
-            base_url="http://loom",
+            # A host the auth-off DNS-rebinding check accepts (`server.main.web_refusal`).
+            base_url="http://localhost",
             headers={
                 "Authorization": f"Bearer {self.token}",
                 "X-Loom-Run-Id": self.run_id,

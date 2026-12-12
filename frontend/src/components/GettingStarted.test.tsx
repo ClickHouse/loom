@@ -289,11 +289,11 @@ describe("GettingStarted on Memories", () => {
     vi.mocked(getModelStatus).mockClear();
     auth.off = true;
     localStorage.setItem(
-      onboardingKey("local", `dev/${NS}`),
+      onboardingKey("you", `dev/${NS}`),
       JSON.stringify({ done: {}, started: true, dismissed: false }),
     );
     rows.entries = [memory("loom-ui")];
-    seed(null, { ...writer, subject: "local", roles: ["PLATFORM_ADMIN"] });
+    seed(null, { ...writer, subject: "you", roles: ["PLATFORM_ADMIN"] });
     render(<Recent />);
     const bar = await screen.findByTestId("getting-started-bar", {}, WAIT);
     expect(getModelStatus).not.toHaveBeenCalled();
@@ -317,7 +317,7 @@ describe("GettingStarted on Memories", () => {
 
   it("does not say all set while the models row still asks, and the bar keeps Continue for it", async () => {
     auth.off = true;
-    seed(null, { ...writer, subject: "local", roles: ["PLATFORM_ADMIN"] });
+    seed(null, { ...writer, subject: "you", roles: ["PLATFORM_ADMIN"] });
     const first = render(<Recent />);
     const panel = await screen.findByRole("region", { name: "Getting started" }, WAIT);
     rows.entries = [memory("claude-code")];
@@ -328,7 +328,7 @@ describe("GettingStarted on Memories", () => {
     first.unmount();
     // Ticked on an earlier visit, with rows: the bar, which cannot see the models, keeps Continue.
     localStorage.setItem(
-      onboardingKey("local", `dev/${NS}`),
+      onboardingKey("you", `dev/${NS}`),
       JSON.stringify({ done: {}, started: true, dismissed: false }),
     );
     render(<Recent />);
@@ -486,12 +486,12 @@ describe("GettingStarted on Memories", () => {
 
   it("with auth off shows the plugin setup that needs no token, and the models step", async () => {
     auth.off = true;
-    seed(null, { ...writer, subject: "local", roles: ["PLATFORM_ADMIN"] });
+    seed(null, { ...writer, subject: "you", roles: ["PLATFORM_ADMIN"] });
     render(<Recent />);
     const panel = await screen.findByRole("region", { name: "Getting started" }, WAIT);
     expect(
       await within(panel).findByText(
-        /claude plugin install loom@loom --config "server_url=\S+\/mcp\?toolset=coding&schema_profile=plugin"/,
+        /claude plugin install clickhouse-loom@loom --config "server_url=\S+\/mcp\?toolset=coding&schema_profile=plugin"/,
         undefined,
         WAIT,
       ),

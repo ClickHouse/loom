@@ -72,7 +72,7 @@ async def test_a_cached_failed_probe_is_noted_on_every_answer_that_serves_it() -
     """The constructor-coverage probe keeps its lowered answer for PROBE_ERROR_TTL_S;
     each answer served from it says so, not only the first."""
     from server.code.app.symbol import coverage
-    from server.code.app.ttl_cache import clear_all
+    from server.core.ttl_cache import clear_all
 
     clear_all()
     try:
@@ -87,11 +87,53 @@ async def test_a_cached_failed_probe_is_noted_on_every_answer_that_serves_it() -
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("down", ["claim", "marks"])
+async def test_a_failed_claim_or_marks_read_lowers_the_constructor_answer(down: str) -> None:
+    """The cached probe saw the compiler tier's constructor claim, and the claim's row or
+    the stale marks cannot be read: the answer is lowered for that call and says why. The
+    next call, with the read back, answers from the claim again."""
+    from server.code.app.index.scip_delta import STATE_SCIP_CTOR_CALLS
+    from server.code.app.symbol import coverage
+    from server.core.ttl_cache import clear_all
+
+    class _ReadDown:
+        down = ""
+
+        async def all_state(self, org: str, ns: str) -> dict[str, Any]:
+            return {STATE_SCIP_CTOR_CALLS: {"value": "1"}}
+
+        async def get_state(self, org: str, ns: str, key: str) -> str:
+            if self.down == "claim":
+                raise ConnectionError("replica gone")
+            return "1" if key == STATE_SCIP_CTOR_CALLS else ""
+
+        async def scip_stale_sample(self, *_a: Any, **_k: Any) -> set[str]:
+            if self.down == "marks":
+                raise ConnectionError("replica gone")
+            return set()
+
+    repo = _ReadDown()
+    repo.down = down
+    clear_all()
+    try:
+        assert await coverage._ctor_edge_coverage(repo, "o", "n") == (False, False)  # type: ignore[arg-type]
+        assert degradations.current() == [
+            "code_index: constructor_coverage_unread (ConnectionError)"
+        ]
+        repo.down = ""
+        degradations.begin()  # the next request
+        assert await coverage._ctor_edge_coverage(repo, "o", "n") == (True, False)  # type: ignore[arg-type]
+        assert degradations.current() == []
+    finally:
+        clear_all()
+
+
+@pytest.mark.asyncio
 async def test_a_cached_failed_override_probe_is_noted_on_every_answer_that_serves_it() -> None:
     """The `overrides` probe fails closed to the heuristic walk for PROBE_ERROR_TTL_S;
     each answer that walks so says why."""
     from server.code.app.symbol import dispatch
-    from server.code.app.ttl_cache import clear_all
+    from server.core.ttl_cache import clear_all
 
     clear_all()
     try:
@@ -388,7 +430,7 @@ async def test_a_map_without_its_hubs_says_so_and_is_not_kept(
         raise ConnectionError("replica gone")
 
     monkeypatch.setattr(fan_in, "top_under", _boom)
-    monkeypatch.setattr(context, "_MAP_CACHE", context.TtlCache(900.0))
+    monkeypatch.setattr(context, "_MAP_CACHE", context.TtlCache(900.0, name="code.map"))
     artifact = await context._render_map(_Repo(), "o", "n", "", 2000)  # type: ignore[arg-type]
     assert artifact.text.startswith("# Repo map")
     assert degradations.current() == [
@@ -427,7 +469,7 @@ async def test_a_map_attempt_left_behind_by_an_index_advance_names_nothing(
         return []
 
     monkeypatch.setattr(fan_in, "top_under", _first_fails)
-    monkeypatch.setattr(context, "_MAP_CACHE", context.TtlCache(900.0))
+    monkeypatch.setattr(context, "_MAP_CACHE", context.TtlCache(900.0, name="code.map"))
     artifact = await context._render_map(_Repo(), "o", "n", "", 2000)  # type: ignore[arg-type]
     assert artifact.commit_sha == "h2" and len(calls) == 2
     assert degradations.current() == []

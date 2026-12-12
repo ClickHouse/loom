@@ -16,8 +16,8 @@ def vector_search_settings(
     """The `SETTINGS ...` fragment for a vector-ranked read, or "" when the read
     is a plain exact scan.
 
-    No search reads a vector-similarity index, so the only setting a vector read
-    needs is the codes-first read: `vector_search_use_quantized_codes = 1` with
+    A scan reads no vector-similarity index, so the only setting it needs is the
+    codes-first read: `vector_search_use_quantized_codes = 1` with
     its shortlist size, `vector_search_index_fetch_multiplier`. Callers append
     this to a query that already ends in `ORDER BY <bare cosineDistance(col,
     ref)> ASC LIMIT n` — see the note below on why that shape is not negotiable.
@@ -25,8 +25,9 @@ def vector_search_settings(
     `quantized`: None = the deployment default (the setting and the replica
     probe); False keeps the codes flag out of this statement whatever the
     deployment says (the main fact leg while its table carries patch parts);
-    True still needs the probe — an unknown setting name
-    fails the whole query, so a caller cannot force it onto a 26.6 replica.
+    True still needs the deployment switch and the probe: a cell that holds
+    codes-first off reads full precision, and an unknown setting name fails the
+    whole query, so a caller cannot force it onto a 26.6 replica.
 
     `table` / `column`: the vector the statement ranks on.
     With them, the deployment default also requires that column to carry a
@@ -48,7 +49,7 @@ def vector_search_settings(
 
             quantized = codes_apply(table, column)
     elif quantized:
-        quantized = quantized_codes_supported()
+        quantized = deployment
     if not quantized:
         return ""
     if fetch_multiplier is None:

@@ -39,6 +39,9 @@ class IdentityDirectory:
     def is_restricted_cached(self, org: str, namespace: str) -> bool:
         return namespace_classification.is_restricted_cached(org, namespace)
 
+    def may_be_closed(self, org: str, namespace: str) -> bool:
+        return namespace_classification.may_be_closed(org, namespace)
+
     def config_classification(self, org: str, namespace: str) -> str:
         return namespace_classification.config_classification(org, namespace)
 
@@ -109,3 +112,9 @@ class IdentityDirectory:
         tables = [t for t in ledger_reads.namespace_tables() if t not in skip]
         with sequential_reads():
             return await namespace_census.in_use(org, namespace, tables, ch=ch)
+
+    async def org_in_use(self, org: str) -> bool:
+        """Whether `org` holds any row of a table with an `org` column but the log tables,
+        read sequentially (`namespace_census.org_in_use`)."""
+        with sequential_reads():
+            return await namespace_census.org_in_use(org)

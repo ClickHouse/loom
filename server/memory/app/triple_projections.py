@@ -41,9 +41,6 @@ from server.memory.app.projections import (
 )
 from server.memory.app.provenance import writer_actor
 from server.memory.domain import triples_follow_rows as tfr
-from server.memory.domain.temporal_sql import (
-    HOLDS_VALUE_SQL,
-)
 
 log = logging.getLogger(__name__)
 
@@ -87,11 +84,11 @@ async def project_stated_relations(
 
 
 async def _holds_its_value(row: Mapping[str, Any], *, ch: Any) -> bool:
-    """Whether the stored row still holds `row`'s value (`HOLDS_VALUE_SQL`)."""
+    """Whether the stored row still holds `row`'s value (`graph_holders.HOLDS_VALUE`)."""
     version = [(str(row["memory_id"]), str(row["content_sha256"]))]
     key = (str(row["agent"]), str(row["user_id"]), str(row["session_id"]), str(row["memory_key"]))
     held = await graph_holders.rows_holding(
-        row["org"], row["namespace"], version, ch=ch, holder=(HOLDS_VALUE_SQL, {}), key=key
+        row["org"], row["namespace"], version, ch=ch, holder=graph_holders.HOLDS_VALUE, key=key
     )
     return bool(held)
 
@@ -209,7 +206,7 @@ def _link_row(input: Any, link: tfr.RowLink) -> dict[str, Any]:
         link.memory_id,
         link.content_sha256,
         link.triple,
-        user_id=link.user_id,
+        key=link.key,
         inferred=link.inferred,
     )
 
@@ -690,7 +687,7 @@ async def _insert_successors(
             ins.memory_id,
             ins.content_sha256,
             ins.triple,
-            user_id=ins.user_id,
+            key=ins.row,
             inferred=True,
         )
         for ins in successors

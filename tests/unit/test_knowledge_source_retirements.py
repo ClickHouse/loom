@@ -20,7 +20,9 @@ from server.core.errors import ValidationError
 from server.knowledge.api.models_sources import KnowledgeSourceRemoveInput
 from server.knowledge.app import source_push, sources
 from server.knowledge.app import source_retirements as cleanup
-from server.knowledge.domain.sources import MIRRORED_ACCESS, WorkerSourceHistory
+from server.knowledge.domain.assigned_source import assigned_prefix
+from server.knowledge.domain.sources import MIRRORED_ACCESS, WorkerSourceHistory, turn_lease_name
+from server.knowledge.store import documents
 from server.knowledge.store import source_retirements as queue
 from server.knowledge.store import sources as store
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
@@ -165,10 +167,13 @@ def test_namespace_retirement_clears_a_crawl_approval_on_a_worker_marked_row(
     assert not worker.active and not worker.approval_enc and not worker.registrant_subject
 
 
+_MIRROR = "mirror-of-the-namespace"
+
+
 def _remove_worker(
     fake: Any, monkeypatch: pytest.MonkeyPatch, legacy_only: bool, *, admin: bool, caller: str
 ) -> tuple[Any, dict[Any, Any]]:
-    from server.knowledge.app import connected_accounts, connected_sources
+    from server.knowledge.app import connected_accounts, connected_sources, mirrors
     from server.operations.base import Role
 
     _, worker_key = _seed_worker_row(fake, legacy_only)
@@ -180,8 +185,13 @@ def _remove_worker(
     async def role(_org: str, _namespace: str, wanted: Role) -> bool:
         return admin or wanted == Role.WRITER
 
-    async def forbidden(*args: Any, **kwargs: Any) -> Any:
-        raise AssertionError("a worker source counts no documents")
+    async def mirror_of(_org: str, _namespace: str) -> str:
+        return _MIRROR
+
+    async def copies(_org: str, namespace: str, _tag: str, **_: Any) -> int:
+        # Only the mirror's copies are counted, for the `copies` word of the answer.
+        assert namespace == _MIRROR, "a worker source counts no documents of its namespace"
+        return 1
 
     caller_auth = object()
     monkeypatch.setattr(sources.authz, "row_in_scope", role)
@@ -189,7 +199,8 @@ def _remove_worker(
     monkeypatch.setattr(connected_sources, "current_auth", lambda: caller_auth)
     monkeypatch.setattr(connected_sources.request_work, "mark_mirrored", lambda: True)
     monkeypatch.setattr(connected_accounts, "own_subject", AsyncMock(return_value=(ORG, caller)))
-    monkeypatch.setattr(store, "count_documents", forbidden)
+    monkeypatch.setattr(mirrors, "live_mirror", mirror_of)
+    monkeypatch.setattr(fake, "count_documents", copies)
     return worker_key, before
 
 
@@ -208,8 +219,9 @@ def test_remove_retires_a_worker_row_in_place(
             )
         )
     )
-    # The copies are queued, uncounted: the delete request is the queue's answer.
-    assert out.documents_pending == 0
+    # The copies are queued: the delete request is the queue's answer, and the count of
+    # the mirror's copies only chooses the answer's word.
+    assert (out.documents_pending, out.copies) == (0, "retiring")
     worker = fake.rows[worker_key]
     assert queued == [worker.source_id]
     assert not worker.active and worker.pending_delete
@@ -235,7 +247,7 @@ def test_removing_a_retired_worker_row_answers_the_queue(
             )
         )
     )
-    assert out.documents_pending == 0
+    assert (out.documents_pending, out.copies) == (0, "retiring" if mirror else "none")
     assert fake.rows[worker_key].pending_delete is mirror and not fake.rows[worker_key].active
 
 
@@ -296,6 +308,15 @@ def work(monkeypatch: pytest.MonkeyPatch) -> Any:
         copies={},
         pages=[],
         late={},
+        # Under the Postgres authority, by prefix: the live copies whose newest commit
+        # has not reached ClickHouse yet, and the tombstones whose own has not. `calls`
+        # logs the copy reads and the bulk deletes in order; `owed_hook` runs at the
+        # start of each read of what is owed.
+        owed_copies={},
+        owed_tombstones={},
+        calls=[],
+        owed_hook=None,
+        audits=[],
     )
 
     def row(item: queue.Retirement) -> dict[str, Any]:
@@ -318,16 +339,49 @@ def work(monkeypatch: pytest.MonkeyPatch) -> Any:
         }
 
     async def copies(org: str, ns: str, source_id: str, after: str, limit: int) -> list[str]:
+        world.calls.append(("assigned_copies", limit))
         if limit == 1 and source_id in world.late:
             world.copies[source_id].append(world.late.pop(source_id))
         return sorted(uri for uri in world.copies.get(source_id, []) if uri > after)[:limit]
 
+    async def count_copies(org: str, ns: str, source_id: str) -> int:
+        world.calls.append(("count_assigned_copies",))
+        return len(world.copies.get(source_id, []))
+
+    async def held(org: str, ns: str, source_id: str, uris: list[str]) -> list[str]:
+        if uris:  # as the store's: no statement for no address
+            world.calls.append(("assigned_held", sorted(uris)))
+        return sorted(set(uris) & set(world.copies.get(source_id, [])))
+
+    async def copies_owed(
+        org: str,
+        ns: str,
+        prefix: str,
+        actor: str,
+        after: str,
+        limit: int,
+        *,
+        tombstones: bool = False,
+    ) -> list[str]:
+        assert actor == cleanup.SYNC_WORKER_ACTOR
+        world.calls.append(("copies_owed", tombstones, limit))
+        if world.owed_hook is not None:
+            world.owed_hook(tombstones)
+        owed = list(world.owed_copies.get(prefix, []))
+        if tombstones:
+            owed += world.owed_tombstones.get(prefix, [])
+        return sorted(uri for uri in owed if uri > after)[:limit]
+
     async def bulk_delete(input: Any) -> None:
+        world.calls.append(("bulk_delete", list(input.source_uris)))
         world.pages.append(list(input.source_uris))
-        for held in world.copies.values():
+        # A tombstone over the newest commit: the copy leaves ClickHouse's live rows and
+        # what is owed alike.
+        for held in [*world.copies.values(), *world.owed_copies.values()]:
             held[:] = [uri for uri in held if uri not in input.source_uris]
 
     async def audit_emit(event: str, **fields: Any) -> str:
+        world.audits.append((event, fields.get("subject")))
         return ""
 
     async def page(after: tuple[str, str]) -> Any:
@@ -391,6 +445,9 @@ def work(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(cleanup.store, "count_documents", count)
     monkeypatch.setattr(cleanup.store, "insert_source", insert)
     monkeypatch.setattr(cleanup.store, "assigned_copies", copies)
+    monkeypatch.setattr(cleanup.store, "count_assigned_copies", count_copies)
+    monkeypatch.setattr(cleanup.store, "assigned_held", held)
+    monkeypatch.setattr(cleanup.documents, "copies_owed", copies_owed)
     monkeypatch.setattr(cleanup.writes, "handle_knowledge_bulk_delete", bulk_delete)
     monkeypatch.setattr(cleanup.audit, "emit", audit_emit)
     monkeypatch.setattr(cleanup.documents, "publications_owed", owed)
@@ -492,6 +549,261 @@ def test_an_assigned_source_retires_by_pages_inside_the_pass_time(
     asyncio.run(cleanup.run_once())
     assert len(work.pages) == 4 and len(work.copies[item.source_id]) == cleanup.ASSIGNED_PAGE + 3
     assert work.pending == {item.source_id} and work.cleared == [item.source_id]
+
+
+@pytest.fixture
+def postgres(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Under the Postgres authority: the retirement reads what is owed (`work` fakes it)."""
+    monkeypatch.setattr(cleanup, "pg", SimpleNamespace(enabled=lambda: True))
+
+
+def _owed(work: Any, item: queue.Retirement, *names: str) -> list[str]:
+    """Put copies of `item`'s source whose newest commit has not reached ClickHouse
+    yet; answers their addresses."""
+    uris = [assigned_prefix(item.source_id) + name for name in names]
+    work.owed_copies.setdefault(assigned_prefix(item.source_id), []).extend(uris)
+    return uris
+
+
+def _reads(work: Any) -> list[Any]:
+    return [call[0] if call[0] != "bulk_delete" else call for call in work.calls]
+
+
+@pytest.mark.usefixtures("postgres")
+def test_a_removed_sources_owed_copy_is_retired_in_the_request(work: Any) -> None:
+    item = _assigned(age=0)
+    late = _owed(work, item, "late")
+    assert asyncio.run(cleanup.retire_removed(item.source())) == 0
+    assert work.pages == [late]
+    assert work.audits == [
+        (
+            "knowledge.delete",
+            {
+                "source_id": item.source_id,
+                "source_name": item.name,
+                "documents": 1,
+                "reason": queue.REMOVED,
+            },
+        )
+    ]
+
+
+@pytest.mark.usefixtures("postgres")
+def test_retire_copies_pages_clickhouse_then_postgres(work: Any) -> None:
+    item = _assigned(age=0)
+    prefix = assigned_prefix(item.source_id)
+    _put_assigned(work, item, prefix + "a")
+    _owed(work, item, "a", "b")  # a's newest commit is owed too
+    assert asyncio.run(cleanup.retire_copies(item, lambda: False))
+    assert _reads(work) == [
+        "assigned_copies",
+        ("bulk_delete", [prefix + "a"]),
+        "copies_owed",
+        ("bulk_delete", [prefix + "b"]),
+    ]
+    # Out of time after a full page of owed copies: the next call goes on past it.
+    work.pages.clear()
+    _owed(work, item, *(f"{n:04d}" for n in range(cleanup.ASSIGNED_PAGE + 1)))
+    assert not asyncio.run(cleanup.retire_copies(item, lambda: bool(work.pages)))
+    assert [len(page) for page in work.pages] == [cleanup.ASSIGNED_PAGE]
+    assert asyncio.run(cleanup.retire_copies(item, lambda: False))
+    assert work.pages[-1] == [prefix + f"{cleanup.ASSIGNED_PAGE:04d}"]
+    assert work.owed_copies[prefix] == []
+
+
+@pytest.mark.usefixtures("postgres")
+@pytest.mark.parametrize("reason", [queue.REMOVED, queue.REVOKED, queue.EXPIRED])
+def test_every_reason_retires_owed_copies(work: Any, reason: str) -> None:
+    item = dataclasses.replace(_assigned(age=_clear_bound() + 30), reason=reason)
+    _put_assigned(work, item)
+    late = _owed(work, item, "late")
+    asyncio.run(cleanup.run_once())
+    assert work.pages == [late]
+    assert work.cleared == [item.source_id] and work.failures == []
+
+
+@pytest.mark.usefixtures("postgres")
+def test_the_owed_pages_wait_for_time_left(work: Any) -> None:
+    # The ClickHouse pages end on a short page after the bound passed: no page of owed
+    # copies is read or retired past it, and the next call goes on from there.
+    item = _assigned(age=0)
+    prefix = assigned_prefix(item.source_id)
+    _put_assigned(work, item, prefix + "a")
+    owed = _owed(work, item, "b")
+    assert not asyncio.run(cleanup.retire_copies(item, lambda: bool(work.pages)))
+    assert _reads(work) == ["assigned_copies", ("bulk_delete", [prefix + "a"])]
+    assert asyncio.run(cleanup.retire_copies(item, lambda: False))
+    assert work.pages[-1] == owed
+
+
+def test_clickhouse_alone_reads_nothing_owed(work: Any) -> None:
+    item = _assigned(age=0)
+    prefix = assigned_prefix(item.source_id)
+    _put_assigned(work, item, prefix + "a")
+    assert asyncio.run(cleanup.retire_copies(item, lambda: True))
+    assert _reads(work) == ["assigned_copies", ("bulk_delete", [prefix + "a"])]
+
+
+@pytest.mark.usefixtures("postgres")
+def test_copies_at_reads_postgres_first(work: Any) -> None:
+    item = _assigned(age=0)
+    prefix = assigned_prefix(item.source_id)
+    _put_assigned(work, item, prefix + "a", prefix + "c")
+    owed = _owed(work, item, "b", "c")
+    asked = [prefix + name for name in ("a", "b", "c", "d")]
+    order: list[str] = []
+
+    async def owed_at(org: str, ns: str, uris: list[str], actor: str) -> list[str]:
+        assert actor == cleanup.SYNC_WORKER_ACTOR
+        order.append("copies_owed_at")
+        return sorted(set(uris) & set(owed))
+
+    async def held(org: str, ns: str, source_id: str, uris: list[str]) -> list[str]:
+        order.append("assigned_held")
+        return sorted(set(uris) & set(work.copies[source_id]))
+
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(cleanup.documents, "copies_owed_at", owed_at)
+        patched.setattr(cleanup.store, "assigned_held", held)
+        found = asyncio.run(cleanup.copies_at(item, asked))
+    assert found == [prefix + "a", prefix + "b", prefix + "c"]
+    assert order == ["copies_owed_at", "assigned_held"]
+
+
+@pytest.mark.usefixtures("postgres")
+def test_settled_keeps_an_entry_while_a_copy_is_owed(work: Any) -> None:
+    item = _assigned(age=_clear_bound() + 30)
+    _put_assigned(work, item)
+
+    def commit_after_the_pages(tombstones: bool) -> None:
+        if tombstones:  # the clear check: a commit landed after the pages read Postgres
+            _owed(work, item, "late")
+            work.owed_hook = None
+
+    work.owed_hook = commit_after_the_pages
+    asyncio.run(cleanup.run_once())
+    assert work.pending == {item.source_id} and work.cleared == [] and work.failures == []
+    assert work.pages == []
+    assert work.calls[-1] == ("copies_owed", True, 1)  # Postgres first, then no more
+    asyncio.run(cleanup.run_once())
+    assert work.pages == [[assigned_prefix(item.source_id) + "late"]]
+    assert work.cleared == [item.source_id] and work.failures == []
+
+
+@pytest.mark.usefixtures("postgres")
+def test_a_copy_published_between_the_reads_keeps_the_entry(work: Any) -> None:
+    item = _assigned(age=_clear_bound() + 30)
+    _put_assigned(work, item)
+    late = assigned_prefix(item.source_id) + "late"
+
+    def publish(tombstones: bool) -> None:
+        if tombstones:  # committed after the pages, published while the check reads Postgres
+            work.copies[item.source_id].append(late)
+            work.owed_hook = None
+
+    work.owed_hook = publish
+    asyncio.run(cleanup.run_once())
+    # Read after Postgres, ClickHouse lists it.
+    assert work.calls[-2:] == [("copies_owed", True, 1), ("assigned_copies", 1)]
+    assert work.pending == {item.source_id} and work.cleared == [] and work.failures == []
+    asyncio.run(cleanup.run_once())
+    assert work.pages == [[late]]
+    assert work.cleared == [item.source_id]
+
+
+@pytest.mark.usefixtures("postgres")
+def test_an_owed_tombstone_keeps_the_entry(work: Any) -> None:
+    # A retirement tombstoned a copy whose newest commit was owed, and neither that
+    # commit nor the tombstone has reached ClickHouse: clearing now would let the live
+    # commit land later with nothing over it.
+    item = _assigned(age=_clear_bound() + 30)
+    _put_assigned(work, item)
+    prefix = assigned_prefix(item.source_id)
+    work.owed_tombstones[prefix] = [prefix + "late"]
+    asyncio.run(cleanup.run_once())
+    assert work.pages == []  # a tombstone is not retired again
+    assert work.pending == {item.source_id} and work.cleared == [] and work.failures == []
+    work.owed_tombstones[prefix] = []  # published
+    asyncio.run(cleanup.run_once())
+    assert work.cleared == [item.source_id] and work.failures == []
+
+
+@pytest.mark.usefixtures("postgres")
+def test_a_young_entry_sends_no_backstop_statement(work: Any) -> None:
+    item = _assigned(age=0)
+    _put_assigned(work, item)
+    asyncio.run(cleanup.run_once())
+    assert work.pending == {item.source_id}
+    assert [c for c in work.calls if c[0] == "copies_owed"] == [
+        ("copies_owed", False, cleanup.ASSIGNED_PAGE)
+    ]
+
+
+@pytest.mark.usefixtures("postgres")
+def test_retire_removed_counts_a_copy_only_postgres_holds(work: Any) -> None:
+    item = _assigned(age=0)
+    work.busy.add(turn_lease_name(item.org, item.namespace, item.name))  # a sync turn runs
+    prefix = assigned_prefix(item.source_id)
+    _put_assigned(work, item, prefix + "a")
+    _owed(work, item, "a", "b")
+    assert asyncio.run(cleanup.retire_removed(item.source())) == 2
+    assert work.calls == [
+        ("copies_owed", False, cleanup.ASSIGNED_PAGE),
+        ("assigned_held", [prefix + "a", prefix + "b"]),
+        ("count_assigned_copies",),
+    ]
+    work.calls.clear()
+    work.owed_copies.clear()
+    assert asyncio.run(cleanup.retire_removed(item.source())) == 1
+    assert [c[0] for c in work.calls] == ["copies_owed", "count_assigned_copies"]
+
+
+@pytest.mark.usefixtures("postgres")
+def test_retire_removed_counts_a_copy_published_during_its_reads(work: Any) -> None:
+    item = _assigned(age=0)
+    work.busy.add(turn_lease_name(item.org, item.namespace, item.name))
+    prefix = assigned_prefix(item.source_id)
+    _put_assigned(work, item, prefix + "a")
+    late = _owed(work, item, "b")[0]
+
+    def publish(tombstones: bool) -> None:
+        work.copies[item.source_id].append(late)
+        work.owed_copies[prefix].clear()
+
+    work.owed_hook = publish
+    assert asyncio.run(cleanup.retire_removed(item.source())) == 2
+
+
+def test_copies_owed_sends_nothing_on_clickhouse_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.core import pg
+    from server.knowledge.store import pg_documents
+
+    async def refused(*args: Any) -> Any:
+        raise AssertionError("no Postgres statement on ClickHouse alone")
+
+    monkeypatch.setattr(pg, "fetch", refused)
+    assert not pg.enabled()
+    owed = documents.copies_owed("acme", "team", "source-doc:x:", "sync", "", 5)
+    assert asyncio.run(owed) == []
+    owed_at = documents.copies_owed_at("acme", "team", ["source-doc:x:a"], "sync")
+    assert asyncio.run(owed_at) == []
+    calls: list[Any] = []
+
+    async def owed_heads(*args: Any, **kw: Any) -> list[str]:
+        calls.append((args, kw))
+        return ["source-doc:x:a"]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_documents, "owed_heads", owed_heads)
+    owed = documents.copies_owed("acme", "team", "source-doc:x:", "sync", "a", 5, tombstones=True)
+    assert asyncio.run(owed) == ["source-doc:x:a"]
+    assert calls == [(("acme", "team", "source-doc:x:", "sync", "a", 5), {"tombstones": True})]
+    calls.clear()
+    monkeypatch.setattr(pg_documents, "owed_heads_at", owed_heads)
+    owed_at = documents.copies_owed_at("acme", "team", ["source-doc:x:a"], "sync")
+    assert asyncio.run(owed_at) == ["source-doc:x:a"]
+    assert asyncio.run(documents.copies_owed_at("acme", "team", [], "sync")) == []
+    assert calls == [(("acme", "team", ["source-doc:x:a"], "sync"), {})]
 
 
 def test_an_active_assignment_of_the_same_id_is_never_retired(work: Any) -> None:
@@ -869,6 +1181,10 @@ def parked(world: Any, library: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
                     row.source_id,
                     seen.created.get(row.name, ops.START),
                     _org_hash(row.org),
+                    # As the statement reads it: the one flag of the stored config.
+                    json.loads(json.loads(row.worker_history.config_json)["worker_assignment"])[
+                        "paused"
+                    ],
                 )
                 for row in world.rows.values()
                 if row.active
@@ -1053,7 +1369,7 @@ def test_a_source_parked_past_the_bound_is_retired_and_imports_again(
     assert library.copies(src.source_id) == []
     assert list(parked.entries) == [src.source_id]
     expired_at = world.now.replace(microsecond=0).isoformat()
-    shown = sources._assigned_sync(world.rows["notes"], world.states["notes"])
+    shown = sources._assigned_sync(world.rows["notes"], world.states["notes"], world.now)
     assert (shown.copies_expired_at, shown.status) == (expired_at, "ok")
     world.tick(_clear_bound() + 1)
     _pass()
@@ -1199,6 +1515,56 @@ def test_the_pass_reports_what_it_expired_and_why(
         assert reported() == [line.replace("=2 expired_waiting=3", "=0 expired_waiting=0")]
         assert {e.source_id: e.queued_at for e in parked.entries.values()} == queued
         assert library.copies(held["aa"].source_id) == []
+
+
+def test_a_paused_source_is_not_counted_silent(world: Any, library: Any, parked: Any) -> None:
+    """Fails when the pass counts a paused source inside the bound as silent: nobody
+    expects its worker to verify it, and the source list does not mark it either."""
+    world.assign("aa", paused=True)
+    world.assign("bbb")
+    for name in ("aa", "bbb"):
+        _verified(world, name, 2 * 86_400)
+    with cleanup.pass_context.ensure_pass(cleanup.WORKER) as ctx:
+        _pass_in(ctx)
+    assert ctx.public_counts == {"expired_silent": 0, "expired_waiting": 0, "silent_over_day": 1}
+    shown = {
+        name: sources._assigned_sync(world.rows[name], world.states[name], world.now).silent
+        for name in ("aa", "bbb")
+    }
+    assert shown == {"aa": False, "bbb": True}
+
+
+def test_a_failed_pass_declares_what_it_counted(
+    world: Any, library: Any, parked: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a pass that raises after its scan declares no counts, or a pass that
+    counted nothing declares none: a missing row would read as a pass that never ran."""
+    held = world.assign("aa")
+    library.seed(held.source_id, "page-1")
+    _verified(world, "aa", MAX_AGE + 60)
+    world.assign("bbb")
+    _verified(world, "bbb", 2 * 86_400)
+
+    async def unreadable(after: Any) -> Any:
+        raise OSError("the queue did not answer")
+
+    monkeypatch.setattr(queue, "page", unreadable)
+    with cleanup.pass_context.ensure_pass(cleanup.WORKER) as ctx:
+        with pytest.raises(OSError):
+            _pass_in(ctx)
+    assert ctx.public_counts == {"expired_silent": 1, "expired_waiting": 0, "silent_over_day": 1}
+    # A pass over no source declares its zeros.
+    world.rows.clear()
+    with cleanup.pass_context.ensure_pass(cleanup.WORKER) as ctx:
+        with pytest.raises(OSError):
+            _pass_in(ctx)
+    assert ctx.public_counts == {"expired_silent": 0, "expired_waiting": 0, "silent_over_day": 0}
+
+
+def _pass_in(ctx: Any) -> None:
+    """One pass inside the pass context `ctx`, which `asyncio.run` copies into its task."""
+    assert cleanup.pass_context.current() is ctx
+    asyncio.run(cleanup.run_once())
 
 
 def test_a_source_at_its_cap_keeps_its_copies_past_the_age_bound(

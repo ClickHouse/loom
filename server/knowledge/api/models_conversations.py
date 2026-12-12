@@ -6,10 +6,10 @@ surfaces (Claude Desktop, Cursor, custom agents) append to.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from server.knowledge.domain.conversations import ConversationRole
 from server.operations.read_projection import ProjectedRow
@@ -63,16 +63,48 @@ class ConversationAppendInput(BaseModel):
     tokens: int = Field(default=0, ge=0)
 
 
+class ConversationImportInput(ConversationAppendInput):
+    """Historical turn import payload (keeps `conversation.append` wire-unchanged)."""
+
+    # Message time (UTC), stored as sent; refused over a minute ahead of the server's
+    # clock. When omitted, the server stamps now.
+    ts: datetime | None = None
+    # Provenance class for imported turns (always "imported").
+    source_class: Literal["imported"] = "imported"
+
+    @field_validator("ts")
+    @classmethod
+    def _ts_in_ch_range(cls, value: datetime | None) -> datetime | None:
+        if value is not None:
+            try:
+                norm = (
+                    value.astimezone(UTC) if value.tzinfo is not None else value.replace(tzinfo=UTC)
+                )
+            except OverflowError as e:
+                raise ValueError("ts must be 1900-01-01 or later and within UTC range") from e
+            if norm.year < 1900:
+                raise ValueError("ts must be 1900-01-01 or later")
+        return value
+
+
 class ConversationAppendOutput(BaseModel):
     # The message id: the one sent, or the content hash the server derived.
     msg_id: str
     # Server time of this call; the message's timestamp when it was written.
     ts: datetime
-    # False when recording is off or the turn was removed while embedding ran.
+    # False when recording is off, a new import is older than the namespace's retention,
+    # or the turn was deleted, before this call or while it ran.
     stored: bool = True
-    # "" (written), "duplicate" (this msg_id already landed; stored=True),
+    # "" (written), "duplicate" (this msg_id already landed and is live; stored=True),
     # "logging_disabled" or "deleted" (stored=False).
     reason: Literal["", "duplicate", "logging_disabled", "deleted"] = ""
+    # True when the turn holds a search vector after this call (written now, or already
+    # there on a duplicate); false when it is not stored or has none.
+    indexed: bool = False
+    # "embed_failed": no vector under the current embedder (the embed raised or did not
+    # finish; a re-sent conversation.import within retention embeds it); "high_sensitivity"
+    # or "role" (system or tool turn): never embedded; "" otherwise.
+    not_indexed: Literal["", "embed_failed", "high_sensitivity", "role"] = ""
 
 
 class ConversationSaveMessageInput(BaseModel):
@@ -172,6 +204,9 @@ class ConversationSetLoggingOutput(BaseModel):
     namespace: str
     # The logging switch as it now stands.
     enabled: bool
+    # When this call changed the switch, in epoch milliseconds (`namespace.get`'s
+    # `conversation_logging_set_at`).
+    set_at: int = 0
 
 
 class _ConversationEntry(BaseModel):

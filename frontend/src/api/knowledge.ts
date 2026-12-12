@@ -2,7 +2,7 @@
 // in that view's chunk and the shell evaluates only the functions it calls. Importers
 // still import from `api.ts`.
 import { LONG_CALL_MS, getResponse, post, postFile } from "../api";
-import type { Identity, RequestOpts } from "../api";
+import type { Coverage, Identity, RequestOpts } from "../api";
 import { ApiError } from "../lib/errors";
 import type { Locator } from "../lib/locator";
 
@@ -58,6 +58,12 @@ export async function listKnowledge(
     /** Newest first by upload (`ingested`, the default) or by the document's date at its
      *  source (`recent`); a cursor continues only in the order it was made in. */
     order?: "ingested" | "recent";
+    /** Only documents dated at or after `since` and at or before `until` (ISO 8601 with an
+     *  offset), by the date at the source, else the upload time. */
+    since?: string;
+    until?: string;
+    /** Leave out the documents carrying any one of these tags, as written. */
+    tagsNone?: string[];
   } & RequestOpts = {},
 ): Promise<KnowledgeListResponse> {
   const body: Record<string, unknown> = {
@@ -67,11 +73,16 @@ export async function listKnowledge(
     tags: opts.tags || [],
     // Two or more must all match (a build that predates `tags_every` matches any one).
     ...((opts.tags?.length ?? 0) > 1 ? { tags_every: true } : {}),
+    // A build that predates `tags_none` lists those documents too and names the field in
+    // `ignored_args`.
+    ...(opts.tagsNone?.length ? { tags_none: opts.tagsNone } : {}),
     include_superseded: opts.include_superseded || false,
     limit: opts.limit || 100,
     ...(opts.uriPrefix?.length ? { uri_prefix: opts.uriPrefix } : {}),
     // The default order is sent as no key: the request a build without `order` reads.
     ...(opts.order === "recent" ? { order: opts.order } : {}),
+    ...(opts.since ? { since: opts.since } : {}),
+    ...(opts.until ? { until: opts.until } : {}),
     // The fields the caller reads; unset, every field.
     ...(opts.fields ? { fields: opts.fields } : {}),
   };
@@ -226,6 +237,30 @@ export interface KnowledgeDocument {
   /** The hash the server stores for the title and the text; a review sends it back. Absent
    *  from a server that serves none, and null for a document stored without one. */
   content_sha256?: string | null;
+  // Only on a read at a record time or of one revision.
+  /** `exact`: the document as it is now, unchanged since. `identified`: the passages of
+   *  then under `passages`, with today's title and tags. */
+  as_recorded?: "" | "exact" | "identified";
+  passages?: DocumentPassage[] | null;
+  /** When the ingestion answered was recorded, and when it was retired. */
+  recorded_at?: string | null;
+  superseded_at?: string | null;
+  since?: "current" | "changed" | "deleted" | null;
+  /** Restored after the time asked with no recorded delete time: it may have been
+   *  deleted then. */
+  restored_since?: boolean;
+  history_coverage?: Coverage | null;
+}
+
+/** One passage of a document as an earlier ingestion wrote it. */
+export interface DocumentPassage {
+  chunk_idx: number;
+  /** The stamp of the ingestion that wrote the passage. */
+  doc_version: number;
+  /** The document revision the passage was written as; 0 or absent when it records none. */
+  revision?: number;
+  content: string;
+  section_path?: string[];
 }
 
 /** What an extraction read of a file: `extracted` of `total` units, the units that failed
@@ -238,16 +273,50 @@ export interface KnowledgeCoverage {
   lost?: string[];
 }
 
+/** The document at `sourceUri`: as it is now, as recorded at `knownAsOf`, or one
+ *  `revision` of it (`knowledge.get`). */
 export async function getKnowledge(
   id: Pick<Identity, "org" | "namespace">,
   sourceUri: string,
-  opts: RequestOpts = {},
+  opts: RequestOpts & { knownAsOf?: string; revision?: number } = {},
 ): Promise<KnowledgeDocument> {
   return post<KnowledgeDocument>(
     "/v1/knowledge.get",
+    {
+      org: id.org,
+      namespace: id.namespace,
+      source_uri: sourceUri,
+      ...(opts.knownAsOf ? { known_as_of: opts.knownAsOf } : {}),
+      ...(opts.revision ? { revision: opts.revision } : {}),
+    },
+    opts.signal,
+  );
+}
+
+/** One ingestion of a document (`revisions` of `knowledge.inspect`). */
+export interface DocumentRevision {
+  doc_version: number;
+  /** 0 for chunks written before they recorded a revision. */
+  revision: number;
+  recorded_at: string;
+  /** Null while the ingestion is live. */
+  retired_at: string | null;
+  passages: number;
+}
+
+/** The ingestions of the document at `sourceUri`, newest first (`knowledge.inspect` of
+ *  the one document); null when the namespace holds none there or the read failed. */
+export async function documentRevisions(
+  id: Pick<Identity, "org" | "namespace">,
+  sourceUri: string,
+  opts: RequestOpts = {},
+): Promise<DocumentRevision[] | null> {
+  const r = await post<{ listed: { revisions?: DocumentRevision[] | null }[] }>(
+    "/v1/knowledge.inspect",
     { org: id.org, namespace: id.namespace, source_uri: sourceUri },
     opts.signal,
   );
+  return r.listed[0]?.revisions ?? null;
 }
 
 // The characters of a quote one knowledge.citations.check citation takes (its `quote`
@@ -382,6 +451,10 @@ export interface KnowledgeHit {
   namespace?: string;
   /** Set for a passage of an imported copy; a server older than the field sends none. */
   synced_from?: SyncedFrom | null;
+  /** How the passage may be used. `freshness.source` is `not_syncing` for a copy whose
+   *  source needs a person, failed its last turn or was verified by nobody for over a
+   *  day; a server older than the field sends none. */
+  use_guidance?: { next_step: string; reasons: string[]; freshness?: { source?: string } } | null;
   // The passage's document; a server older than these fields sends none.
   /** Its title; "" when it has none. */
   title?: string;
@@ -389,29 +462,220 @@ export interface KnowledgeHit {
   source_link?: string | null;
   /** When its source last changed, ISO 8601 in UTC. */
   source_modified_at?: string | null;
+  // Only on a search at a record time.
+  /** When the passage's ingestion was recorded. */
+  recorded_at?: string | null;
+  since?: "current" | "changed" | null;
+  /** Its document was restored after the time asked with no recorded delete time. */
+  restored_since?: boolean;
 }
 
-/** The namespace's best `topK` passages that answer `query`, best first (`knowledge.search`). */
+/** A searched namespace whose method is `hnsw` that a search ranked by brute force. */
+export interface VectorIndexSkip {
+  namespace: string;
+  /** Why, in the server's word: `building`, `merging`, `filtered`, `page_size`,
+   *  `requested`, `unverified` or `failed`. */
+  reason: string;
+}
+
+/** What `knowledge.search` answers: the passages, best first, and how their vector leg
+ *  was ranked. */
+export interface KnowledgeSearchResult {
+  results: KnowledgeHit[];
+  // A server older than the two fields sends neither.
+  /** The methods that ranked the vector leg: `brute_force`, `hnsw` or both; empty when no
+   *  vector leg ran. */
+  vector_methods?: string[];
+  vector_index_skipped?: VectorIndexSkip[];
+  /** What the answer covers, on a search at a record time; an answer to one without it
+   *  is from a server that did not read the time. */
+  coverage?: Coverage | null;
+  /** On a search ordered by date: the cursor of the next page, null when none follows. */
+  next_cursor?: string | null;
+  /** The request fields the server did not know (a build a release behind). */
+  ignored_args?: string[];
+}
+
+/** What narrows or orders a passage search; each is sent only when set. */
+export interface PassageFilters {
+  /** Only passages of documents dated at or after `since` and at or before `until` (ISO
+   *  8601 with an offset), by the date at the source, else the upload time. */
+  since?: string;
+  until?: string;
+  /** Only passages of documents that carry every one of these tags. */
+  tagsEvery?: string[];
+  /** Match words only (`search_mode: "lexical"`), not meaning. */
+  words?: boolean;
+  /** Newest first by the document's date, one hit per document; it needs `words`. */
+  recent?: boolean;
+  /** Every word of the query must be in the passage. */
+  allWords?: boolean;
+  /** The passage holds this exact text, in any case. */
+  contains?: string;
+  /** The `next_cursor` of the page before, with the same query and filters. */
+  cursor?: string;
+}
+
+/** The request fields `filters` sends, by name: what an answer's `ignored_args` is read for. */
+export function passageFilterFields(filters: PassageFilters): Record<string, unknown> {
+  return {
+    ...(filters.since ? { since: filters.since } : {}),
+    ...(filters.until ? { until: filters.until } : {}),
+    ...(filters.tagsEvery?.length ? { tags: filters.tagsEvery, tags_every: true } : {}),
+    ...(filters.words ? { search_mode: "lexical" } : {}),
+    ...(filters.recent ? { order: "recent" } : {}),
+    ...(filters.allWords ? { match: "all" } : {}),
+    ...(filters.contains ? { contains: filters.contains } : {}),
+    ...(filters.cursor ? { cursor: filters.cursor } : {}),
+  };
+}
+
+type SearchOpts = RequestOpts & { namespaces?: string[]; knownAsOf?: string; filters?: PassageFilters };
+
+/** What a search posts: the namespace shown alone, or with exactly `namespaces`. */
+function searchBody(id: Pick<Identity, "org" | "namespace">, query: string, topK: number, opts: SearchOpts) {
+  return {
+    org: id.org,
+    namespace: id.namespace,
+    query,
+    top_k: topK,
+    namespace_scope: "this",
+    // Exactly these besides `namespace`, in place of the scope.
+    ...(opts.namespaces?.length ? { namespaces: opts.namespaces } : {}),
+    ...(opts.knownAsOf ? { known_as_of: opts.knownAsOf } : {}),
+    ...passageFilterFields(opts.filters ?? {}),
+  };
+}
+
+/** The namespace's best `topK` passages that answer `query` (`knowledge.search`), as they
+ *  are now or, with `knownAsOf`, among the passages recorded by that time. */
 export async function searchKnowledge(
   id: Pick<Identity, "org" | "namespace">,
   query: string,
   topK: number,
-  opts: RequestOpts & { namespaces?: string[] } = {},
-): Promise<KnowledgeHit[]> {
-  const r = await post<{ results: KnowledgeHit[] }>(
+  opts: SearchOpts = {},
+): Promise<KnowledgeSearchResult> {
+  return post<KnowledgeSearchResult>("/v1/knowledge.search", searchBody(id, query, topK, opts), opts.signal);
+}
+
+/** A connected source a search names: the namespace that holds it and its name there. */
+export interface LiveSourceRef {
+  namespace: string;
+  name: string;
+}
+
+/** What happened to one named source, in the server's words: `status` is `searched`,
+ *  `skipped`, `unavailable`, `cut_off` or `not_found`, and `reason` says why it was
+ *  skipped or cut off. A later server may send another word. */
+export interface LiveSourceOutcome extends LiveSourceRef {
+  status: string;
+  /** How many of the section's `results` came from this source. */
+  hits: number;
+  reason: string;
+}
+
+/** One result a named source returned for this search; nothing of it is stored. */
+export interface KnowledgeLiveHit {
+  id: string;
+  title: string;
+  /** The link to it at its source; shown only through `displayLink`. */
+  url: string;
+  provider: string;
+  /** An excerpt; "" when the source gave none. */
+  content: string;
+  source: LiveSourceRef;
+}
+
+/** The answer to a search's `live_sources`: the hits, one outcome per source in the
+ *  order named, and why no source was searched (`not_declared`, `not_served`, else ""). */
+export interface KnowledgeLive {
+  results: KnowledgeLiveHit[];
+  sources: LiveSourceOutcome[];
+  reason: string;
+}
+
+/** `searchKnowledge`, and in the same call a search of the connected sources
+ *  `liveSources` names, in that order. `live` is null when the answer holds no live
+ *  section: a server that does not know the selection ignores it. */
+export async function searchKnowledgeLive(
+  id: Pick<Identity, "org" | "namespace">,
+  query: string,
+  topK: number,
+  opts: RequestOpts & { namespaces?: string[]; liveSources: LiveSourceRef[]; filters?: PassageFilters },
+): Promise<KnowledgeSearchResult & { live: KnowledgeLive | null }> {
+  const found = await post<KnowledgeSearchResult & { live?: KnowledgeLive | null }>(
     "/v1/knowledge.search",
-    {
-      org: id.org,
-      namespace: id.namespace,
-      query,
-      top_k: topK,
-      namespace_scope: "this",
-      // Exactly these besides `namespace`, in place of the scope.
-      ...(opts.namespaces?.length ? { namespaces: opts.namespaces } : {}),
-    },
+    { ...searchBody(id, query, topK, opts), live_sources: opts.liveSources },
     opts.signal,
   );
-  return r.results;
+  return { ...found, live: found.live ?? null };
+}
+
+/** A namespace's document vector search method. */
+export type VectorSearchMethod = "brute_force" | "hnsw";
+
+/** What `knowledge.vector_search_status` answers: the method chosen, the state of the
+ *  index, and what an index of the namespace costs. */
+export interface VectorSearchStatus {
+  /** What was chosen; `brute_force` for a namespace that never set it. */
+  method: VectorSearchMethod;
+  /** `off` (no index), `building`, `ready` or `failed`. */
+  state: string;
+  /** Whether a search that sets only its query uses the index now. */
+  serving: boolean;
+  /** One sentence on why such a search does not use the index; "" when it does. */
+  detail?: string;
+  /** The namespace's live chunks, and the rows the index holds. */
+  chunks_live: number;
+  chunks_indexed?: number;
+  /** recall@10 of the index against the exact scan on 30 of the namespace's own chunks;
+   *  null before a build checked it. */
+  checked_recall?: number | null;
+  /** The index's bytes on disk, and the bytes of its graphs in ClickHouse's memory. */
+  index_bytes?: number;
+  memory_bytes?: number;
+  /** What an index of the namespace's live chunks would take. */
+  estimate: { storage_bytes: number; memory_bytes: number; build_seconds: number };
+  /** The benchmark row nearest the namespace's size at the deployment's vector width, for
+   *  the default search on synthetic vectors; null when the benchmark has none. */
+  reference?: {
+    chunks: number;
+    recall_hnsw: number;
+    recall_brute_force: number;
+    p95_hnsw_ms: number;
+    p95_brute_force_ms: number;
+  } | null;
+  /** Whether `hnsw` may be set now, and the sentence a set to it is refused with. */
+  eligible: boolean;
+  refusal?: string;
+}
+
+/** A namespace's document vector search method and the status of its index
+ *  (`knowledge.vector_search_status`). */
+export async function vectorSearchStatus(
+  id: Pick<Identity, "org" | "namespace">,
+  opts: RequestOpts = {},
+): Promise<VectorSearchStatus> {
+  return post<VectorSearchStatus>(
+    "/v1/knowledge.vector_search_status",
+    { org: id.org, namespace: id.namespace },
+    opts.signal,
+  );
+}
+
+/** Set a namespace's document vector search method (`knowledge.vector_search_set`); the
+ *  answer is the status after the call. A dry run changes nothing. */
+export async function vectorSearchSet(
+  id: Pick<Identity, "org" | "namespace">,
+  method: VectorSearchMethod,
+  dryRun = false,
+): Promise<VectorSearchStatus> {
+  return post<VectorSearchStatus>("/v1/knowledge.vector_search_set", {
+    org: id.org,
+    namespace: id.namespace,
+    method,
+    dry_run: dryRun,
+  });
 }
 
 /** One format `knowledge.formats` lists: the names that select it, and whether a

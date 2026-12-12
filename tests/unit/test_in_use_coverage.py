@@ -44,6 +44,7 @@ EXEMPT: dict[str, str] = {
     "loom.namespace_write_marks": _DERIVED,
     "loom.memory_code_links": _DERIVED,
     "loom.memory_code_link_queue": _DERIVED,
+    "loom.memory_event_refs": _DERIVED,
     "loom.blob_uploads": "records who uploaded which original; no content",
     "loom.namespace_snapshots": "counts and the source name of a snapshot; its payload is never stored",
     "loom.llm_response_cache": _DERIVED,
@@ -57,6 +58,8 @@ EXEMPT: dict[str, str] = {
     "loom.qa_test_daily": _TRACKER,
     "loom.code_backport_gaps": _CODE,
     "loom.erasure_reversals": "records an erasure; holds no content",
+    "loom.retention_restamps": "a TTL recalculation's progress per table; holds no content",
+    "loom.retention_backfills": "a retention backfill's progress per table; holds no content",
     "loom.machine_identities": "a bot's roles, written only for a registered name, whose row stays",
     "loom.service_accounts": "its authority on a name is its creator's or its own live grant",
     "loom.oauth_state": "flows, clients and refresh tokens for names a registered row holds",
@@ -65,6 +68,7 @@ EXEMPT: dict[str, str] = {
     "loom.agent_cost_rollup_daily": _REQUEST,
     "loom.agent_events": _REQUEST,
     "loom.agent_events_private": _REQUEST,
+    "loom.agent_spend_hourly": _REQUEST,
     "loom.agent_turn_usage": _REQUEST,
     "loom.audit_log": _REQUEST,
     "loom.policy_decisions": _REQUEST,
@@ -89,9 +93,13 @@ EXEMPT: dict[str, str] = {
     "loom.memory_schema_fields": _CONFIG,
     "loom.profile_schemas": _CONFIG,
     "loom.memory_copy_rules": (
-        "a rule a later owner of the name finds is inert: only its owner runs it, with the "
-        "roles a copy by hand needs, it writes proposals the namespace's administrators "
-        "decide, and any administrator deletes it"
+        "a rule a later owner of the name finds is inert: it runs only on its owner's "
+        "authority, with the roles a copy by hand needs, it writes proposals the "
+        "namespace's administrators decide, and any administrator deletes it"
+    ),
+    "loom.memory_copy_rule_runs": (
+        "the last unattended run of a rule: times, counts and codes, read only beside a "
+        "live rule of the name, and a run that started before its rule was saved is ignored"
     ),
     # the code index
     **{
@@ -111,11 +119,14 @@ EXEMPT: dict[str, str] = {
 PG_EXEMPT: dict[str, str] = {
     "loom.memory_refusals": "hash-only refusal policy intentionally survives namespace reuse; no content or outside target",
     "loom.memory_deliveries": "which targets a revision still owes; beside its revision",
+    "loom.memory_usage_counters": "the usage fold's counts of a memory; beside its head",
     "loom.erased_memories": "evidence that rows were erased; holds no content",
     "loom.erased_documents": "evidence that documents were erased; holds no content",
     "loom.audit_outbox": _REQUEST,
     "loom.scope_generations": "a counter per scope; no content",
+    "loom.namespace_write_stamps": "a namespace's last write time; no content",
     "loom.erasure_ledger": "the erasures requested of an org; holds no content",
+    "loom.authority_mover_scopes": "a pre-copy's progress per scope; holds no content",
 }
 
 

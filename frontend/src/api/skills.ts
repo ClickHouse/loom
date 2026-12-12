@@ -1,8 +1,8 @@
 // The skills client, behind the `api.ts` barrel: the catalog of the skills a server holds,
-// the check of a folder against its package rules, and the three writes of a namespace's
-// skill: a save of a draft, a delete and a decision.
+// the check of a folder against its package rules, and the four writes of a namespace's
+// skill: a save of a draft, a fork of another namespace's skill, a delete and a decision.
 import { post } from "../api";
-import type { Identity, RequestOpts } from "../api";
+import type { Coverage, Identity, RequestOpts } from "../api";
 import { WAITING_DRAFTS } from "./skillDrafts";
 
 // The badge's count of the drafts that wait, which the boot chunk holds.
@@ -150,6 +150,35 @@ export interface SkillSource {
   commit: string;
 }
 
+/** The skill a fork copied: the original's namespace, name, revision and hash. */
+export interface SkillForkedFrom {
+  namespace: string;
+  name: string;
+  revision: number;
+  content_sha256: string;
+}
+
+/** A run or a memory a revision names as what it was built from, as a save names it: the
+ *  row's id, never its text. */
+export interface SkillEvidence {
+  /** `run` or `memory`. */
+  kind: string;
+  /** The namespace that holds the row. */
+  namespace: string;
+  /** The run's `run_id` or the memory's `memory_id`. */
+  id: string;
+}
+
+/** One entry of a revision's evidence, as a read answers it to a caller who may read the
+ *  entry's namespace. */
+export interface SkillEvidenceEntry extends SkillEvidence {
+  /** The entry's place in the revision's stored list, counted from 1: the number a refused
+   *  publish names. */
+  position: number;
+  /** Whether the row still exists, as a publish reads it. */
+  available: boolean;
+}
+
 export interface SkillDetail {
   /** False when there is no such skill, or the caller may not read it: every other field
    *  is then empty. */
@@ -186,15 +215,46 @@ export interface SkillDetail {
   /** Who saved the answered revision; empty when sign-in is off. */
   author?: string;
   contributors?: string[];
+  /** Why the answered draft may have nobody to publish it: `sign_in_off` or
+   *  `no_other_admin`. Empty when someone may, for a revision that is no draft, and from a
+   *  server that answers no such field; a later server may answer another code. */
+  no_publisher?: string;
   open_draft?: SkillOpenDraft | null;
   /** The operations and tools the answered revision named when it was saved, against the
    *  serving build. A stored name has no place in the text. */
   operations?: SkillOperation[];
+  /** Whether the answered revision's text was copied from another namespace's skill, or
+   *  saved over such a copy. */
+  forked?: boolean;
+  /** The original of a forked revision; null for a caller who may not read the original's
+   *  namespace, and for a revision that is no fork. */
+  forked_from?: SkillForkedFrom | null;
+  /** Of a read that asked for evidence: the entries of the answered revision in namespaces
+   *  the caller may read, in the stored order. */
+  evidence?: SkillEvidenceEntry[];
+  /** Of a read that asked for evidence: how many entries the answered revision names. */
+  evidence_count?: number;
+  /** Of a read that asked for evidence: an entry was left out of `evidence` because the
+   *  caller may not read its namespace. */
+  evidence_withheld?: boolean;
   /** With `history`, every act recorded on the skill, oldest first. */
   history?: SkillHistoryEntry[];
+  /** Of a read at a record time: when the answered revision became the published one. */
+  recorded_at?: string | null;
+  /** Of a read at a record time: `current` when the revision published then is the
+   *  published one now, `changed` when it is not, `deleted` (with `found` false) when it
+   *  was deleted since. */
+  since?: string;
+  /** Of a read at a record time: when the revision stopped being served. */
+  superseded_at?: string | null;
+  /** Of a read at a record time: what the answer covers. A read with a time whose answer
+   *  has none is today's skill from a server that did not read the time. */
+  coverage?: Coverage | null;
 }
 
 export interface SkillGetOpts {
+  /** The record time to read at: the revision that was published then. */
+  knownAsOf?: string;
   /** Answer this file alone, with its text. */
   path?: string;
   /** The revision of a namespace's skill to read; without one, the published revision. */
@@ -203,6 +263,8 @@ export interface SkillGetOpts {
   history?: boolean;
   /** Answer every file's text: what a save that carries the files needs. */
   includeFiles?: boolean;
+  /** Answer the runs and memories the answered revision names as what it was built from. */
+  includeEvidence?: boolean;
 }
 
 /** POST /v1/skill.get: one skill with its files listed, or with `path` that one file's
@@ -223,6 +285,8 @@ export async function getSkill(
       ...(opts.revision ? { revision: opts.revision } : {}),
       ...(opts.history ? { history: true } : {}),
       ...(opts.includeFiles ? { include_files: true } : {}),
+      ...(opts.includeEvidence ? { include_evidence: true } : {}),
+      ...(opts.knownAsOf ? { known_as_of: opts.knownAsOf } : {}),
     },
     opts.signal,
   );
@@ -257,7 +321,7 @@ export function revisionText(detail: SkillDetail): { content: string; files: Ski
 export async function getLatestSkill(
   id: Pick<Identity, "org" | "namespace">,
   name: string,
-  opts: Pick<SkillGetOpts, "includeFiles"> & RequestOpts = {},
+  opts: Pick<SkillGetOpts, "includeFiles" | "includeEvidence"> & RequestOpts = {},
 ): Promise<SkillDetail> {
   const skill = { name, kind: "team" as const };
   const first = await getSkill(id, skill, { ...opts, history: true });
@@ -336,20 +400,60 @@ export interface SkillSaveResponse {
   /** Every rule that refused the save: a package rule, or a bound of the namespace. */
   refusals: SkillNote[];
   current: SkillCurrent | null;
+  /** The fields of the request this server did not read: `evidence` from a server one
+   *  release behind, which stored the revision without it. */
+  ignored_args?: string[];
 }
 
 /** POST /v1/skill.save: the files as the next draft revision of the namespace's skill
  *  named in their frontmatter. `expectedRevision` is the latest revision the writer saw,
- *  0 for a skill the namespace does not hold. The body names no source. */
+ *  0 for a skill the namespace does not hold. The body names no source. `evidence` is the
+ *  whole list the new revision names; a save without it names none. */
 export async function saveSkill(
   id: Pick<Identity, "org" | "namespace">,
   files: SkillFile[],
   expectedRevision: number,
-  opts: RequestOpts = {},
+  opts: { evidence?: SkillEvidence[] } & RequestOpts = {},
 ): Promise<SkillSaveResponse> {
   return post<SkillSaveResponse>(
     "/v1/skill.save",
-    { org: id.org, namespace: id.namespace, files, expected_revision: expectedRevision },
+    {
+      org: id.org,
+      namespace: id.namespace,
+      files,
+      expected_revision: expectedRevision,
+      ...(opts.evidence ? { evidence: opts.evidence } : {}),
+    },
+    opts.signal,
+  );
+}
+
+export interface SkillForkResponse extends SkillSaveResponse {
+  /** The original's revision the call read, whether or not it stored a revision. */
+  forked_from: SkillForkedFrom | null;
+}
+
+/** POST /v1/skill.fork: the published revision of the skill `name` of `fromNamespace` as
+ *  the next draft revision of the skill of that name in `id.namespace`. The server reads
+ *  the files: the body sends none. `expectedRevision` is the latest revision of the target's
+ *  skill the caller saw, 0 when the namespace holds none. An original the caller cannot
+ *  fork answers one 404, whatever the reason. */
+export async function forkSkill(
+  id: Pick<Identity, "org" | "namespace">,
+  fromNamespace: string,
+  name: string,
+  expectedRevision: number,
+  opts: RequestOpts = {},
+): Promise<SkillForkResponse> {
+  return post<SkillForkResponse>(
+    "/v1/skill.fork",
+    {
+      org: id.org,
+      namespace: id.namespace,
+      from_namespace: fromNamespace,
+      name,
+      expected_revision: expectedRevision,
+    },
     opts.signal,
   );
 }
@@ -394,6 +498,10 @@ export interface SkillDecideResponse {
   revision_state: string;
   /** The served revision's number after the call; 0 when none is served. */
   published_revision: number;
+  /** The operations and tools the published revision named when it was saved, against
+   *  the serving build; empty for a reject and an archive, absent from a server one
+   *  release behind. */
+  operations?: SkillOperation[];
 }
 
 /** POST /v1/skill.decide: one decision on a namespace's skill. Each decision sends its own
@@ -451,8 +559,8 @@ export interface SkillUsage {
   published_at: string | null;
   /** One entry for each revision fetched in the window, highest revision first. */
   fetches: SkillFetches[];
-  /** What needs attention: `draft_waiting`, `unknown_operation`, or a code a later build
-   *  answers. */
+  /** What needs attention: `draft_waiting`, `draft_evidence_gone`, `unknown_operation`, for a
+   *  fork `fork_original_changed` or `fork_original_gone`, or a code a later build answers. */
   stale: string[];
   /** The counts in the server's words. */
   statement: string;

@@ -86,9 +86,11 @@ def _cmd_import(args: argparse.Namespace) -> int:
     from server.cli._ch import check_acceptance, run_connected
     from server.cli.instance_bundle import Bundle, BundleError, TransferRefused
     from server.cli.instance_import import apply, plan_import
+    from server.core import org_quota
     from server.core.ch import sequential_reads
     from server.identity.domain.instance_map import MapError, load_map
     from server.memory.app.blacklist_guard import whole_checks
+    from server.settings import settings
 
     try:  # the bundle's messages name its files; the operator's path names the bundle
         bundle = Bundle.open(args.bundle)
@@ -107,6 +109,9 @@ def _cmd_import(args: argparse.Namespace) -> int:
             return await _plan_and_apply(ch)
 
     async def _plan_and_apply(ch: Any) -> int:
+        # The check and the writes are held to the target orgs' limits, which this process
+        # has not read.
+        await org_quota.load_once()
         try:  # a record the bundle's reader refuses: named as `Bundle.open` names its refusal
             planned = await plan_import(ch, bundle, rules)
         except TransferRefused as e:
@@ -132,7 +137,10 @@ def _cmd_import(args: argparse.Namespace) -> int:
         # reviewed plan.
         await check_acceptance(orgs=planned.orgs)
         try:
-            receipt = await apply(ch, bundle, p, planned.targets)
+            # On chDB the command is the only process on the store: no server runs.
+            receipt = await apply(
+                ch, bundle, p, planned.targets, owns_store=settings.storage == "chdb"
+            )
         except BundleError as e:  # a file changed since the dry run read it
             raise SystemExit(f"{e}: the import stopped part way; run it again") from None
         except TransferRefused as e:

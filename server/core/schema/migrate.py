@@ -7,16 +7,18 @@ Usage:
     loom migrate --dry-run           # what would apply, with SHA-256 and ledger drift
     loom migrate --dry-run --strict  # as above; exit 1 on ledger-only rows or drift
     loom migrate --target N          # apply through migration N only
-    python -m server.core.schema.migrate   # the same, from Make and CI
+    python -m server.cli migrate     # the same, from Make and CI
 
 Invariants:
 - A file is recorded (filename + SHA-256) only after every statement ran and
   every mutation it started finished; a later edit of an applied file is
   checksum drift.
-- Every ALTER waits on the replicas (`alter_sync`, a mutating one also
-  `mutations_sync`) where this user may send the setting: level 3 (active
-  replicas, so a replica restarting mid-deploy does not fail the file) where
-  the server accepts it, else 2. A mutation that fails, or outlives
+- Every ALTER waits on the replicas (`alter_sync`) where this user may send the
+  setting: level 3 (active replicas, so a replica restarting mid-deploy does not
+  fail the file) where the server accepts it, else 2. A statement that mutates a
+  loom table is polled in system.mutations until its mutation is done
+  (`migrate_mutations`), so a rerun waits on a mutation an earlier run started
+  instead of issuing the statement again. A mutation that fails, or outlives
   `LOOM_MIGRATE_MUTATION_WAIT_S`, fails the file unrecorded.
 - A baseline (`-- loom: baseline covers N`) is recorded without running for a
   ledger that holds file N, and `stranded` (refused) for one that holds only
@@ -30,11 +32,11 @@ applies; port 8443 or `LOOM_CH_SECURE=true` opens TLS.
 from __future__ import annotations
 
 import argparse
+import functools
 import logging
 import re
 import socket
 import sys
-import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -47,7 +49,7 @@ from server.core.ch_names import NamedClient
 from server.core.hashing import sha256_text as _checksum
 from server.core.leases import LOCK_TABLE
 from server.core.paths import MIGRATIONS_DIR
-from server.core.schema import table_rebuild, vector_index_ddl
+from server.core.schema import block_columns, table_rebuild, vector_index_ddl, view_cutover
 from server.core.schema.journal import (
     baseline_map,
     classify_ledger,
@@ -63,6 +65,7 @@ from server.core.schema.migrate_lease import (
     LeaseConfig,
     bootstrap_keeper_lock,
 )
+from server.core.schema.migrate_mutations import FileMutations
 from server.core.schema.prechecks import PRECHECKS
 from server.core.schema.vector_codec_ddl import CODEC_SETTINGS_SQL, NO_CODEC, CodecSettings
 
@@ -95,12 +98,15 @@ def client(
 
     from server.core.ch_target import connection_kwargs
 
+    if settings.storage == "chdb":
+        from server.core.chdb import sync_client
+
+        return cast("Client", NamedClient(sync_client(database=settings.ch_database)))
     driver = clickhouse_connect.get_client(
         **connection_kwargs(),
         # A statement waits for its mutation on every replica; the read
         # timeout must outlast that wait, which the runner bounds itself.
-        send_receive_timeout=receive_timeout_s
-        or max(300, int(settings.migrate_mutation_wait_s) + 60),
+        send_receive_timeout=receive_timeout_s or max(300, settings.migrate_mutation_wait_s + 60),
         connect_timeout=connect_timeout_s,
         query_retries=2 if retries else 0,
         autogenerate_session_id=session,
@@ -166,19 +172,32 @@ _MUTATING_ALTER = re.compile(
 )
 
 
-def _sync_settings(stmt: str, accepted: frozenset[str], level: int = 2) -> dict[str, int]:
+def _upper(stmt: str) -> str:
+    return " ".join(stmt.upper().split())
+
+
+def _mutates(up: str) -> bool:
+    """Whether a statement, as `_upper` gives it, starts a mutation: a mutating
+    ALTER or a `DELETE FROM`."""
+    return up.startswith("DELETE FROM ") or (
+        up.startswith("ALTER ") and bool(_MUTATING_ALTER.search(up))
+    )
+
+
+def _sync_settings(
+    stmt: str, accepted: frozenset[str], level: int = 2, *, polled: bool = False
+) -> dict[str, int]:
     """The wait settings for one statement, by its kind: an ALTER waits on
-    the replicas, a mutating one for its mutation too; OPTIMIZE waits and a
-    no-op merge is not an error."""
-    up = " ".join(stmt.upper().split())
+    the replicas, a mutation is waited for too unless the runner polls it
+    (`polled`); OPTIMIZE waits and a no-op merge is not an error."""
+    up = _upper(stmt)
     want: dict[str, int] = {}
     if up.startswith("ALTER "):
         want["alter_sync"] = level
-        if _MUTATING_ALTER.search(up):
-            want["mutations_sync"] = level
-    elif up.startswith("DELETE FROM "):
-        want["lightweight_deletes_sync"] = level
-    elif up.startswith("OPTIMIZE "):
+    if _mutates(up):
+        key = "lightweight_deletes_sync" if up.startswith("DELETE FROM ") else "mutations_sync"
+        want[key] = 0 if polled else level
+    if up.startswith("OPTIMIZE "):
         want["alter_sync"] = level
         want["optimize_throw_if_noop"] = 0
     return {k: v for k, v in want.items() if k in accepted}
@@ -192,8 +211,8 @@ class SyncPolicy:
     accepted: frozenset[str] = frozenset()
     level: int = 2
 
-    def settings_for(self, stmt: str) -> dict[str, int]:
-        return _sync_settings(stmt, self.accepted, self.level)
+    def settings_for(self, stmt: str, *, polled: bool = False) -> dict[str, int]:
+        return _sync_settings(stmt, self.accepted, self.level, polled=polled)
 
 
 NO_SYNC = SyncPolicy()
@@ -234,59 +253,12 @@ def _sync_settings_accepted(ch: Client) -> frozenset[str]:
 
 _MUTATED_TABLE = re.compile(r"^\s*(?:ALTER\s+TABLE|DELETE\s+FROM)\s+loom\.(\w+)", re.I)
 
-_PENDING_MUTATIONS_SQL = (
-    "SELECT table, mutation_id, command, latest_fail_reason FROM system.mutations "
-    "WHERE database = currentDatabase() AND table IN {tables:Array(String)} AND NOT is_done "
-    "ORDER BY create_time LIMIT 100"
-)
 
-
-class MutationError(RuntimeError):
-    """A mutation a migration started failed or outlived the wait."""
-
-
-def _mutated_tables(sql: str) -> list[str]:
-    return sorted({m.group(1) for s in split_statements(sql) if (m := _MUTATED_TABLE.match(s))})
-
-
-def _pending_mutations(ch: Client, tables: list[str]) -> list[tuple[str, str, str, str]]:
-    rows = ch.query(_PENDING_MUTATIONS_SQL, parameters={"tables": tables}).result_rows
-    return [(str(r[0]), str(r[1]), str(r[2]), str(r[3] or "")) for r in rows]
-
-
-def _await_mutations(
-    ch: Client,
-    tables: list[str],
-    before: set[tuple[str, str]],
-    *,
-    wait_s: float,
-    sleep: Callable[[float], None] = time.sleep,
-    clock: Callable[[], float] = time.monotonic,
-) -> None:
-    """Block until the mutations this file started are done. Mutations that
-    were already pending before the file ran (`before`) are not this file's."""
-    started, poll, announced = clock(), 0.5, False
-    while True:
-        rows = [r for r in _pending_mutations(ch, tables) if (r[0], r[1]) not in before]
-        failed = next((r for r in rows if r[3]), None)
-        if failed is not None:
-            raise MutationError(
-                f"mutation {failed[1]} on loom.{failed[0]} ({failed[2][:120]}) failed: "
-                f"{failed[3][:400]}"
-            )
-        if not rows:
-            return
-        if clock() - started >= wait_s:
-            ids = ", ".join(f"loom.{t} {m}" for t, m, _, _ in rows[:5])
-            raise MutationError(
-                f"{len(rows)} mutation(s) still running after {wait_s:.0f} s ({ids}); "
-                "not recorded — rerun once system.mutations shows them done"
-            )
-        if not announced:
-            announced = True
-            print(f"    … waiting for {len(rows)} mutation(s) on {', '.join(tables)}")
-        sleep(poll)
-        poll = min(poll * 2, 5.0)
+def polled_table(stmt: str) -> str | None:
+    """The loom table whose mutation the runner polls for `stmt`, which mutates a
+    loom table; None for any other statement."""
+    m = _MUTATED_TABLE.match(stmt)
+    return m.group(1) if m and _mutates(_upper(stmt)) else None
 
 
 # The ledger read fails with one of these on a fresh cluster (no `loom` database
@@ -531,12 +503,17 @@ def _new_table_layout(ch: Client, codec: CodecSettings) -> tuple[int | None, str
         )
     if not codec.codec:
         return None, (
-            f"vector tables created plain: {CODEC_SETTING} is held at 0 here; "
+            f"vector tables created plain: {CODEC_SETTING} is held at 0 here (on ClickHouse "
+            "Cloud a settings-profile override turns it on, "
+            "docs/operations/deployment.md#recommended-clickhouse-settings); "
             "scripts/ops/vector_codec_rebuild.py codes them once it is on"
         )
     width = _install_vector_width(ch)
     if width is None:
-        return None, "vector tables created plain, as the install's existing ones are"
+        return None, (
+            "vector tables created plain, as the install's existing ones are; "
+            "scripts/ops/vector_codec_rebuild.py codes them in a maintenance window"
+        )
     if not codable(width):
         return None, (
             f"vector tables created plain: width {width} is not a multiple of 8, "
@@ -548,6 +525,21 @@ def _new_table_layout(ch: Client, codec: CodecSettings) -> tuple[int | None, str
             f"general codec after it ({CHAIN_SETTING} is held at 0 here)"
         )
     return width, "Quantized codec available: fresh vector tables are created coded"
+
+
+def _plain_install_refused(ch: Client) -> bool:
+    """With LOOM_VECTOR_CODEC_REQUIRED on, whether new vector tables would be created
+    plain, said on stderr. A property of the install, not of the pending files: `main`
+    asks before the lease and the migrator's own tables, so a refused run sends nothing."""
+    from server.settings import settings
+
+    if not settings.vector_codec_required:
+        return False
+    width, layout = _new_table_layout(ch, _codec_settings(ch))
+    if width is not None:
+        return False
+    print(f"  ✗ LOOM_VECTOR_CODEC_REQUIRED is on: {layout}", file=sys.stderr)
+    return True
 
 
 DIMENSIONS_SETTING = "allow_dimensions_outside_sorting_key"
@@ -615,11 +607,16 @@ def _apply_file(
     codec: CodecSettings = NO_CODEC,
     sync: SyncPolicy = NO_SYNC,
     dims: bool = False,
+    mutations: FileMutations | None = None,
 ) -> None:
+    """Run the file's statements in order. With `mutations`, a statement that
+    mutates a loom table is issued and waited on there."""
     sql = path.read_text()
     stmts = split_statements(sql)
     tolerated = _tolerated_errors(sql)
     rebuilds = table_rebuild.targets_in(sql, stmts)
+    cutover = view_cutover.targets_in(sql, stmts)
+    first_cutover = next(iter(cutover), None)
     if rebuilds:
         table_rebuild.preflight(ch, sql)  # fails before any change when a table holds rows
     if dry:
@@ -630,6 +627,17 @@ def _apply_file(
         print(f"    [{i}/{len(stmts)}] {head} …")
         if stmt in rebuilds:
             table_rebuild.apply(ch, rebuilds[stmt], stmt)
+            continue
+        if stmt in cutover:
+            # The cutover runs every statement it claims at the first of them, once.
+            if stmt == first_cutover:
+                first_cutover = None
+                view_cutover.apply(
+                    ch,
+                    cutover[stmt],
+                    list(cutover),
+                    settings_for=lambda s: {**_consistency_settings(s), **sync.settings_for(s)},
+                )
             continue
         codec_settings: dict[str, int] = {}
         if coded:
@@ -649,21 +657,60 @@ def _apply_file(
         stmt = definer_rewrite(stmt)
         if dims:
             stmt = dimensions_rewrite(stmt)
+        table = polled_table(stmt) if mutations is not None else None
         settings = _stmt_experimental_settings(stmt) or {}
         settings.update(_consistency_settings(stmt))
-        settings.update(sync.settings_for(stmt))
+        settings.update(sync.settings_for(stmt, polled=table is not None))
         settings.update(codec_settings)
         if not nlp_ok:
             # The server forbids enabling NLP functions (ClickHouse Cloud),
             # and there it accepts stem() without the flag.
             settings.pop("allow_experimental_nlp_functions", None)
-        try:
-            ch.command(stmt, settings=settings or None)
-        except Exception as e:
-            code = _error_code(e)
-            if code is None or code not in tolerated:
-                raise
-            print(f"    ~ skipped: server rejected it with code {code}, which this file tolerates")
+        issue = _issue(ch, stmt, settings or None, tolerated, nlp_ok, codec)
+        if mutations is not None and table is not None:
+            mutations.run(i, stmt, table, issue)
+        else:
+            issue()
+
+
+def _issue(
+    ch: Client,
+    stmt: str,
+    settings: dict[str, int] | None,
+    tolerated: set[int],
+    nlp_ok: bool,
+    codec: CodecSettings,
+) -> Callable[[], None]:
+    """What sends one statement. One that sets the block-number columns is sent as it
+    is too; `block_columns.send` answers a server that takes them only at creation."""
+    issue = functools.partial(_command, ch, stmt, settings, tolerated)
+    table = block_columns.statement_table(stmt)
+    if table is None:
+        return issue
+    twin_settings = functools.partial(_twin_settings, nlp_ok, codec)
+    return functools.partial(block_columns.send, ch, table, issue, twin_settings)
+
+
+def _twin_settings(nlp_ok: bool, codec: CodecSettings, create: str) -> dict[str, int]:
+    """The settings a twin's CREATE is sent with: those a file's own CREATE of the
+    table gets."""
+    from server.core.schema.vector_codec_ddl import statement_settings
+
+    settings = _stmt_experimental_settings(create) or {}
+    if not nlp_ok:
+        settings.pop(_NLP_SETTING, None)
+    return {**settings, **statement_settings(create, codec)}
+
+
+def _command(ch: Client, stmt: str, settings: dict[str, int] | None, tolerated: set[int]) -> None:
+    """Send one statement; an error the file tolerates is reported and skipped."""
+    try:
+        ch.command(stmt, settings=settings)
+    except Exception as e:
+        code = _error_code(e)
+        if code is None or code not in tolerated:
+            raise
+        print(f"    ~ skipped: server rejected it with code {code}, which this file tolerates")
 
 
 _NLP_SETTING = "allow_experimental_nlp_functions"
@@ -762,11 +809,15 @@ def _run_file(
     codec_dim: int = 0,
     codec: CodecSettings = NO_CODEC,
 ) -> None:
-    """Apply one file, then wait for the mutations it started."""
+    """Apply one file; each statement waits for the mutations it started."""
     from server.settings import settings as _s
 
-    tables = _mutated_tables(f.read_text())
-    before = {(r[0], r[1]) for r in _pending_mutations(ch, tables)} if tables else set()
+    mutations = FileMutations(
+        ch,
+        level=sync.level,
+        wait_s=_s.migrate_mutation_wait_s,
+        cluster=_s.ch_cluster,
+    )
     _apply_file(
         ch,
         f,
@@ -777,9 +828,9 @@ def _run_file(
         codec=codec,
         sync=sync,
         dims=dims,
+        mutations=mutations,
     )
-    if tables:
-        _await_mutations(ch, tables, before, wait_s=float(_s.migrate_mutation_wait_s))
+    mutations.finish()
 
 
 def _apply_pending(
@@ -928,9 +979,19 @@ def _check_server(args: argparse.Namespace) -> None:
         print(f"  ! {warning}", file=sys.stderr)
 
 
-def main(argv: list[str] | None = None, *, check_server: bool = True) -> int:
+def _unfenced(apply: Callable[[], int]) -> int:
+    return apply()
+
+
+def main(
+    argv: list[str] | None = None,
+    *,
+    check_server: bool = True,
+    fence: Callable[[Callable[[], int]], int] = _unfenced,
+) -> int:
     """The `loom migrate` command. `check_server=False` for the server's boot,
-    which ran the ClickHouse preflight before its first connect."""
+    which ran the ClickHouse preflight before its first connect. `fence` runs the
+    apply of pending files (`loom migrate`'s provider fence; a boot fences before)."""
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -1006,6 +1067,9 @@ def main(argv: list[str] | None = None, *, check_server: bool = True) -> int:
         # database lacks, and recording it would claim their schema.
         return 1
 
+    if _plain_install_refused(ch):
+        return 1
+
     # The ledger is classified against every file; the target limits only what runs.
     runnable = files if args.target is None else through_target(files, args.target)
     to_apply = [f for f in runnable if f.name not in applied]
@@ -1030,11 +1094,14 @@ def main(argv: list[str] | None = None, *, check_server: bool = True) -> int:
     # The apply path is serialised across containers by the KeeperMap lock; the file lock in
     # server/main.py stays the intra-container fast path.
     try:
-        return _apply_under_lease(ch, files, to_apply)
+        return fence(lambda: _apply_under_lease(ch, files, to_apply))
     except KeeperRequired as e:
         print(f"  ✗ {e}", file=sys.stderr)
         return 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(
+        "run `loom migrate` (`python -m server.cli migrate`): it applies the files under "
+        "the provider fence"
+    )

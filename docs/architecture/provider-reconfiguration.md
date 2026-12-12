@@ -60,16 +60,18 @@ A failed startup likewise cannot certify unfinished producers. Model-transition
 `drained` is reversible and does not certify permanent retirement.
 
 A process cannot certify its own retirement on a host that gives no process identity
-(no readable `/proc`), or under ClickHouse storage authority before the deployment has
+(neither a readable `/proc` nor macOS, whose kernel gives its boot session and each
+process's start), or under ClickHouse storage authority before the deployment has
 recorded that authority (a boot with `LOOM_BOOT_MIGRATE` on records it). The process can
-supply neither itself, so it stops retrying once its writes have settled: a `loom` command
-logs one warning and exits with the status of its work, a server's shutdown logs the
-reason, and the row stays nonretired, so a transition waits for it. No command can retire
-a row written without a process identity, because nothing proves its process stopped, and
-Loom has no other recovery for that row. A deployment that will run a transition runs its
-servers and native commands only on hosts with a readable `/proc`. A command that returned,
-and whose writes or retirement then do not settle within
-`LOOM_NATIVE_COMMAND_DRAIN_TIMEOUT_S`, exits 1 with one line that names its participant.
+supply neither itself, so it stops retrying once its writes have settled: a `loom`
+command logs one warning and exits with the status of its work, a server's shutdown logs
+the reason, and the row stays nonretired, so a transition waits for it. No command can
+retire a row written without a process identity, because nothing proves its process
+stopped, and Loom has no other recovery for that row. A deployment that will run a
+transition runs its servers and native commands only on Linux hosts with a readable
+`/proc` or on macOS. A command that returned, and whose writes or retirement then do not
+settle within `LOOM_NATIVE_COMMAND_DRAIN_TIMEOUT_S`, exits 1 with one line that names its
+participant.
 
 The ninth `host_proof` field, `cell-retirement-v1`, identifies this lifecycle.
 Only the guarded shutdown or verified-death writer publishes certified retirement.
@@ -86,9 +88,12 @@ participant counts as stopped; an elapsed TTL alone is no proof. `loom
 provider-lock clear --holder <holder>` frees a key whose holder has no
 participant row, and refuses while the holder renews, heartbeats or has a query
 running. Boot migrations never run under this key: a boot holds it only to check
-that no rebuild is unfinished, after enrolling, so a reconfiguration started while
-it migrates waits for it. A participant frozen for over 60 s may count as stopped;
-it re-enrolls with its next heartbeat and closes its gate on its next refresh.
+that no rebuild is unfinished, after enrolling, so a reconfiguration started while it
+migrates waits for it. A boot checks once before it enrolls too, so a refused boot leaves
+no participant behind. `loom migrate` makes the same check and holds the key until its
+files end instead of enrolling. A boot or `loom migrate` waiting on the key names its
+holder. A participant frozen for over 60 s may count as stopped; it re-enrolls with its
+next heartbeat and closes its gate on its next refresh.
 
 The first coordinator checkpoint freezes endpoint/model identity and valid
 configured prefix widths. Restarting does not adopt changed prefix settings.
@@ -102,7 +107,8 @@ and the old probed width before rebuilding serving calibration.
 `loom participant retire` verifies a stopped process only from the participant's
 recorded verification context: the same host name, kernel boot and PID namespace.
 It does not compare container identities, so the context lasts as long as the
-recorded PID namespace and kernel boot do.
+recorded PID namespace and kernel boot do. On macOS the boot session id alone names
+the boot, since a Mac's host name follows its network.
 
 | The recorded context                                                                                                                      | Where the command can verify the process                                                                            |
 | ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
@@ -187,7 +193,9 @@ drained writers:
 The step runner persists progress only after an effect completes. Effects must be
 idempotent because a process can stop after a database write but before its
 checkpoint is saved. Failures retain the last cursor and expose a fixed error code;
-the administrator's retry action requeues that same transition.
+the administrator's retry action requeues that same transition, and a discard gives
+it up while no live table was replaced ([Discarding a failed
+transition](#discarding-a-failed-transition)).
 
 The progress checkpoint also carries a versioned recovery manifest, with the
 configuration ID, embedding-space fingerprint, frozen prefix dimensions and
@@ -256,6 +264,15 @@ views are preserved, and view rebinding completes before backup cleanup.
 Discovery follows the source tables' `dependencies_database` and
 `dependencies_table` arrays, not their asynchronous loading dependencies.
 Missing view metadata and cross-database dependencies fail closed.
+Before the first rename, publication reads each live table's schema and the live
+views again, and refuses when a schema differs from the one verification checked
+or the views' names, UUIDs or DDL differ from the frozen recipe, as after DDL that
+bypassed the migration fence (a build without it, or by hand): the altered table would
+be dropped with its backup at cleanup, and rebinding the recipe would undo the
+view change, or refuse only once every table was renamed. The refusal renames
+nothing, so the transition can still be discarded. A publication already under
+way is not compared: its views follow the renamed backups, and the rebind's
+identity check guards the resume.
 
 After the last replacement table is live and before the views are re-created,
 publication resets the `derive_index` surface
@@ -295,12 +312,45 @@ verification, replacement preparation, publication and cleanup to the durable
 step runner. It receives an explicit embedder, frozen policy and barrier callback;
 it does not create the coordinator lease or prove distributed quiescence itself.
 
-Boot migrations share the provider configuration fence once its table exists.
-Same-schema restarts skip migration DDL while a transition is pending; upgrades
-with pending migrations must wait for that transition to finish. Retention DDL is
-admitted through the model-work gate and is skipped on a maintenance restart.
+Boot migrations and `loom migrate` share the provider configuration fence once its
+table exists (`server.boot.migrations_fence`), and every way of running the files goes
+through one of them. Same-schema restarts skip migration DDL while a transition is
+pending; upgrades with pending migrations must wait for that transition to finish, a
+failed one included, so no migration writes rows into a table after its snapshot.
+`loom migrate --discard-failed-model-change` lets a transition that failed before
+publication through and discards it once the files applied, under the same lock: its
+copies, which predate the files, are dropped and never published. It runs the CLI write
+gate ([cells](cells.md)) before it takes the lock. Retention DDL is admitted through the
+model-work gate and is skipped on a maintenance restart.
 Apply a changed retention environment after the rebuild by restarting again.
 MCP idle-run sweeps do not start new summarization work during maintenance.
+
+### Discarding a failed transition
+
+`POST /v1/admin/models/discard` (Discard change in Admin › Models) gives up a
+failed transition and keeps the configuration in force. Under the configuration
+lock it:
+
+1. refuses unless the named transition is the pending one, is `failed`, and its
+   parent is the committed configuration;
+2. refuses at the cleanup and activate steps, and whenever a `_backup` copy or a
+   live table commented with this job's marker exists: publication already
+   replaced a live table, so only a retry can finish;
+3. drops the job's copies, each proven by a name that carries the job id and a
+   comment that begins with the job's marker before the first `DROP`; the lock is
+   checked before each `DROP`;
+4. rewrites the failed transition's own row as a committed copy of its parent:
+   the parent's envelope for a dashboard configuration, or only the parent's
+   `action` and `environment` for an environment one. The parent's manifest and
+   recipe are not copied; serving settings follow `parent_id` to them.
+
+A process holding admission for a transition reopens only for a committed row
+that descends from that same id, so committing the failed id itself reopens every
+process, a build without this route included, at its next refresh. The copies go
+first because a commit reopens admission and the erasure census refuses while a
+copy remains. No distributed drain is needed: a discard touches no live table and
+a failed transition's runner does not run. The failed configuration's envelope,
+and the keys entered with it, are not kept.
 
 ## Docker verification
 
@@ -330,7 +380,7 @@ Docker provider-change flow.
 
 The coordinator advances queued jobs through snapshot, rebuild, verification,
 publication, cleanup and activation. Failed jobs remain closed until an explicit
-retry; it resumes their durable cursor. Dashboard progress exposes phase, table
+retry, which resumes their durable cursor, or a discard. Dashboard progress exposes phase, table
 and counters, not private recovery manifests or recipes.
 
 Erasures arriving during a transition receive the same retryable maintenance
@@ -340,7 +390,8 @@ census also inspects every rebuild source, target, prepared copy and backup. It
 counts physical rows, including old replacing versions and tombstones; copies
 without usable scope columns count conservatively across scopes. Unknown copies
 or unreadable counts fail verification rather than being interpreted as zero.
-Copies are removed by rebuild cleanup, not edited underneath its frozen recipe.
+Copies are removed by rebuild cleanup or a discard, not edited underneath the
+frozen recipe.
 An interrupted rebuild therefore cannot leave a snapshot outside erasure
 accounting or report deletion while a copy can resurrect the subject's data.
 

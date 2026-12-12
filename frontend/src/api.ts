@@ -5,6 +5,7 @@
 import { noteCallEnd, noteCallStart } from "./lib/vitalsCounter";
 import { claimsFromToken } from "./lib/boot";
 import { ApiError, apiErrorFromResponse } from "./lib/errors";
+import { DECLARATION, observe } from "./lib/sessionProtection";
 export { ApiError } from "./lib/errors";
 // The two code-plane shapes the shell reads; the plane itself lives in api/code.ts and rides with the Repositories view.
 import type { CodeIndexStatus, CodeRepoSummary } from "./api/code";
@@ -17,16 +18,12 @@ export function getSavedNamespace(): string | null {
   return localStorage.getItem(KEY_NAMESPACE);
 }
 
-/** Save the pick in this browser and as the person's server-side default. */
+/** Save the pick in this browser and, signed in, as the person's server-side default. With
+ *  auth off it stays in this browser: a call that names no namespace keeps landing in
+ *  LOOM_DEFAULT_NAMESPACE, so a dashboard pick never retargets agent writes. */
 export function setSavedNamespace(ns: string): void {
-  // Auth-disabled mode serves exactly one namespace: the SPA identity is
-  // pinned to LOOM_DEFAULT_NAMESPACE and the MCP resolver uses the same
-  // setting, so there is no pick to save — and persisting one to
-  // `loom.user_state` would silently retarget agent writes away from the dashboard. Belt
-  // to the picker's suspenders (`NamespacePicker` shows the one namespace as static text in this mode).
-  if (isAuthDisabled()) return;
   keepSavedNamespace(ns);
-  postDefaultNamespace(ns);
+  if (!isAuthDisabled()) postDefaultNamespace(ns);
 }
 
 /** Save the pick in this browser alone (`savePick`). */
@@ -47,22 +44,46 @@ export function forgetSavedNamespace(): void {
   localStorage.removeItem(KEY_NAMESPACE);
 }
 
-// Auth-disabled mode: when LOOM_AUTH_REQUIRED=false, the server accepts
-// all calls without auth. The SPA skips the TokenGate and synthesises an
-// identity for the server-configured default namespace.
+// Auth-disabled mode: when LOOM_AUTH_REQUIRED=false, the server accepts every call
+// without a token, as its single user. The SPA skips the TokenGate and acts as that user.
 const _AUTH_DISABLED: boolean = !!window.__LOOM_AUTH_DISABLED;
 
 export function isAuthDisabled(): boolean {
   return _AUTH_DISABLED;
 }
 
-// The namespace an auth-disabled deployment serves (LOOM_DEFAULT_NAMESPACE,
-// injected by the dashboard's boot snippet). "local" is the default for `npm run dev`
-// against the static globals.
+// Whether this page's user makes the decisions of a single-user server only this
+// machine reaches (publish, accept, review): the server takes them from the dashboard
+// with sign-in off, as the one person there is (`server/auth/single_user.py`).
+const _SINGLE_USER: boolean = !!window.__LOOM_SINGLE_USER;
+
+export function isSingleUser(): boolean {
+  return _SINGLE_USER;
+}
+
+// Where an auth-disabled deployment's calls that name no namespace land
+// (LOOM_DEFAULT_NAMESPACE, injected by the dashboard's boot snippet). "local" is the
+// default for `npm run dev` against the static globals.
 const _DEFAULT_NAMESPACE: string = window.__LOOM_DEFAULT_NAMESPACE || "local";
 
 export function defaultNamespace(): string {
   return _DEFAULT_NAMESPACE;
+}
+
+/** The single user an auth-disabled page acts as: the subject and org every call without a
+ *  token acts as on the server (the boot snippet names both; "you" in "dev" for `npm run
+ *  dev`). Every namespace is the user's to read, so the role is the platform's. */
+export function authOffWhoami(): WhoAmI {
+  return {
+    // As the server's /v1/whoami answers with no token: every gate that reads it admits
+    // what sign-in off admits.
+    authenticated: false,
+    subject: window.__LOOM_AUTH_OFF_SUBJECT || "you",
+    org: window.__LOOM_AUTH_OFF_ORG || "dev",
+    namespaces: [defaultNamespace()],
+    roles: ["PLATFORM_ADMIN"],
+    is_service_account: false,
+  };
 }
 
 function token(): string | null {
@@ -135,6 +156,14 @@ export function onSignInRejected(fn: () => void): void {
   signInRejected = fn;
 }
 
+/** Forget the stored token in this browser only, as signed out, and leave its session on
+ *  the server alone: with auth off the page acts as the single user, and a `loom login`
+ *  token pasted in while auth was on may still serve its CLI. */
+export function forgetToken(): void {
+  localStorage.setItem(KEY_SIGNED_OUT, "1");
+  clearToken();
+}
+
 /** Sign out: forget the stored token here at once, and end its session on the server
  *  when it belongs to one (the dashboard's SSO token, or a `loom login` token pasted in).
  *  The revocation is sent without waiting for it: `keepalive` lets it finish across the
@@ -145,8 +174,7 @@ export function onSignInRejected(fn: () => void): void {
 export function signOut(): boolean {
   const t = token();
   if (!ownsToken(t)) return false;
-  localStorage.setItem(KEY_SIGNED_OUT, "1");
-  clearToken();
+  forgetToken();
   if (!t || !claimsFromToken(t)?.session) return true;
   fetch("/oauth/revoke", {
     method: "POST",
@@ -182,8 +210,14 @@ export interface WhoAmI {
   subject?: string;
   org?: string;
   namespaces?: string[];
+  /** The `roles` claim as minted. */
   roles?: string[];
+  /** The roles the server's checks count; absent from an older replica (`wieldedRoles`). */
+  wielded_roles?: string[];
   is_service_account?: boolean;
+  /** The token carries a `creator` and acts within that account's live grants; absent from
+   *  an older replica. */
+  delegated?: boolean;
   kid?: string;
   exp?: number;
   iat?: number;
@@ -192,7 +226,7 @@ export interface WhoAmI {
 /** Who the stored token signs in as; with `asToken`, who that token would, asked before
  *  anything is stored. */
 export async function whoami(asToken?: string): Promise<WhoAmI> {
-  const headers = asToken ? { Authorization: `Bearer ${asToken}` } : authHeader();
+  const headers = { ...DECLARATION, ...(asToken ? { Authorization: `Bearer ${asToken}` } : authHeader()) };
   const r = await fetch("/v1/whoami", { headers, signal: boundedSignal() });
   // A refused token answers 200 with authenticated=false. Anything else not ok (a replica
   // whose keys are still loading answers 503) says nothing about the token: it is kept.
@@ -307,6 +341,90 @@ export interface MemoryListResponse {
   next_cursor?: string | null;
 }
 
+/** One row a bulk change selected, with what the call did or would do to it. The three
+ *  marks describe the row before any write; a server one release behind sends none. */
+export interface MemoryApplyRow {
+  memory_key: string;
+  status: "would_apply" | "applied" | "refused" | "noop" | "failed";
+  /** The row's version as decimal text: the number is above 2^53, which a JSON number
+   *  rounds. A write names a previewed row by it; a server one release behind sends none. */
+  version_text?: string;
+  /** Why a row was refused or failed, in the server's words. */
+  detail: string;
+  pinned?: boolean;
+  verified?: boolean;
+  has_files?: boolean;
+}
+
+/** A bulk change's answer: its counts, and one row per memory it selected. */
+export interface MemoryApplyResult {
+  dry_run: boolean;
+  matched: number;
+  applied: number;
+  would_apply: number;
+  refused: number;
+  noop: number;
+  failed: number;
+  /** More memories match than the request's row cap. */
+  truncated: boolean;
+  /** How many of `rows` carry each mark; a server one release behind sends none. */
+  protected?: { pinned: number; verified: number; has_files: number };
+  rows: MemoryApplyRow[];
+}
+
+/** What a bulk expire selects: every predicate given must hold. The three marks only narrow
+ *  what the others select, and each is sent only as `false`, which leaves out the rows that
+ *  carry it. */
+export interface MemoryApplyFilter {
+  tags_all?: string[];
+  memory_type?: string;
+  key_prefix?: string;
+  created_before?: string;
+  pinned?: false;
+  verified?: false;
+  has_files?: false;
+}
+
+/** The preview of a bulk expire of one agent's memories filed under no user and no
+ *  session: what a filter selects, with nothing written. */
+export interface MemoryApplyBody {
+  agent: string;
+  target: { filter: MemoryApplyFilter };
+  action: "expire";
+  expire: { ttl_seconds: number };
+  reason: string;
+  limit: number;
+  dry_run: true;
+}
+
+/** The preview of a change to the memories of one writer that a page lists: the keys, read
+ *  under that writer's agent, user and session, with nothing written. */
+export interface MemoryApplyKeys {
+  agent: string;
+  user_id: string;
+  session_id: string;
+  target: { keys: string[] };
+  action: "delete" | "expire";
+  /** Sent with `expire`. */
+  expire?: { ttl_seconds: number };
+  reason: string;
+  dry_run: true;
+}
+
+/** The write of a previewed change: the previewed rows to change, each at the version the
+ *  preview showed. A row written since is refused, not written over. Without a user and a
+ *  session the rows are read under none, as a filter's preview reads them. */
+export interface MemoryApplyWrite {
+  agent: string;
+  user_id?: string;
+  session_id?: string;
+  target: { rows: Array<{ memory_key: string; version: string }> };
+  action: "delete" | "expire";
+  expire?: { ttl_seconds: number };
+  reason: string;
+  dry_run: false;
+}
+
 export interface Identity {
   org: string;
   namespace: string;
@@ -374,8 +492,9 @@ function asDashboardCall(path: string, body: unknown): unknown {
 }
 
 /** The one request path every authenticated call rides: the inflight counter, the view's
- *  call count, the bounded signal, and a typed ApiError (status, server code, message,
- *  request id) for any non-2xx — never a "403: {json}" string. Answers the ok Response. */
+ *  call count, the bounded signal, the session protection declaration, and a typed ApiError
+ *  (status, server code, message, request id) for any non-2xx — never a "403: {json}"
+ *  string. Answers the ok Response. */
 async function request(
   method: "GET" | "POST",
   path: string,
@@ -420,12 +539,13 @@ async function send(
           headers: {
             "Content-Type": raw ? "application/octet-stream" : "application/json",
             ...headers,
+            ...DECLARATION,
             ...authHeader(),
           },
           body: raw ? body : JSON.stringify(asDashboardCall(path, body)),
           signal: boundedSignal(signal),
         }
-      : { method, headers: { ...headers, ...authHeader() }, signal: boundedSignal(signal) },
+      : { method, headers: { ...headers, ...DECLARATION, ...authHeader() }, signal: boundedSignal(signal) },
   );
   if (r.status === 401 && sent) {
     // The first refusal of the stored token ends the session, before any await, so
@@ -446,12 +566,15 @@ async function send(
   return r;
 }
 
-/** An ok answer's JSON body. A body that is not JSON (a proxy's page in place of Loom's
- *  answer) is an ApiError that says so, not the parser's words: the dashboard passes a
- *  SyntaxError through only for text the person typed or a file they picked. */
+/** An ok answer's JSON body, its privacy flag observed before anything shows it. A body
+ *  that is not JSON (a proxy's page in place of Loom's answer) is an ApiError that says so,
+ *  not the parser's words: the dashboard passes a SyntaxError through only for text the
+ *  person typed or a file they picked. */
 async function readJson<T>(r: Response): Promise<T> {
   try {
-    return (await r.json()) as T;
+    const body: unknown = await r.json();
+    observe(body);
+    return body as T;
   } catch (e) {
     // Only the parser's refusal is a body that is not JSON; anything else (a cut body, an
     // abort) keeps its own name. A DOMException is not an Error in every engine.
@@ -461,8 +584,17 @@ async function readJson<T>(r: Response): Promise<T> {
   }
 }
 
-export async function post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
-  return readJson(await request("POST", path, body, signal));
+/** POST an op's JSON body and parse the answer. `idempotencyKey` goes as the
+ *  `Idempotency-Key` header: a call sent again with the same key and body answers what the
+ *  first one did, so a retry after a lost answer writes nothing twice. */
+export async function post<T>(
+  path: string,
+  body: unknown,
+  signal?: AbortSignal,
+  opts: { idempotencyKey?: string } = {},
+): Promise<T> {
+  const headers = opts.idempotencyKey ? { "Idempotency-Key": opts.idempotencyKey } : undefined;
+  return readJson(await request("POST", path, body, signal, headers));
 }
 
 /** POST JSON and answer the ok Response unread, for a body that streams (the assistant's
@@ -620,6 +752,9 @@ export interface Coverage {
   complete: boolean;
   /** The kinds the answer speaks for: memory alone on a read of content. */
   kinds?: CoverageKind[];
+  /** What in the answer is today's and not of the time asked: `ranking`, `vectors` and
+   *  `access` on a search. Naming them leaves `complete` as it is. */
+  todays?: string[];
   gaps: CoverageGap[];
   /** The block in one line. */
   summary: string;
@@ -783,20 +918,6 @@ export interface ConnectedAgentRow {
   cost_usd: number;
 }
 
-/** Per-agent rollup over agent_events. Filters out sentinels server-side
- *  so the UI only sees real clients. Empty namespace = org-wide. */
-export async function listConnectedAgents(
-  id: Pick<Identity, "org"> & { namespace?: string; window_hours?: number },
-  opts: RequestOpts = {},
-): Promise<{ rows: ConnectedAgentRow[]; window_hours: number }> {
-  const body: Record<string, unknown> = {
-    org: id.org,
-    window_hours: id.window_hours ?? 24,
-  };
-  if (id.namespace) body["namespace"] = id.namespace;
-  return post("/v1/agents.connected", body, opts.signal);
-}
-
 /** The sidebar badge's number — agents first seen inside the window that did something — as one aggregate, no rows. */
 export async function countNewAgents(
   id: Pick<Identity, "org"> & { namespace?: string; window_hours?: number },
@@ -826,6 +947,7 @@ export interface ConflictRow {
   content_sha256: string;
   // A high row comes without its value; the inspector reads it by key.
   sensitivity?: string;
+  capture_origin?: "claude-code" | "codex" | "";
 }
 
 /** The namespace's Review queue counts from one read: `total` conflicted and `proposals`
@@ -846,6 +968,19 @@ export function countReview(
 export interface ReviewCounts {
   total?: number | null;
   proposals?: number | null;
+  backlog?: ConflictBacklog | null;
+}
+
+export interface ConflictSourceCounts {
+  plugin_captured: number;
+  caller_written: number;
+  unknown: number;
+}
+
+export interface ConflictBacklog {
+  pending_judgement: ConflictSourceCounts;
+  resolver_judged: ConflictSourceCounts;
+  cosine_only: ConflictSourceCounts;
 }
 
 // ===== cost.budget_status =====
@@ -869,13 +1004,6 @@ export async function getBudgetStatus(
   opts: RequestOpts = {},
 ): Promise<BudgetStatus> {
   return post("/v1/cost.budget_status", { org: id.org, namespace: id.namespace }, opts.signal);
-}
-
-/** Org-wide 24h LLM spend rollup (all namespaces in the org). For
- *  admin visibility into "what's this tenant burning across the
- *  whole org" without per-namespace summation. */
-export async function getOrgBudgetStatus(id: Pick<Identity, "org">, opts: RequestOpts = {}): Promise<BudgetStatus> {
-  return post("/v1/cost.budget_status", { org: id.org }, opts.signal);
 }
 
 // ============================================================
@@ -923,10 +1051,6 @@ export interface ClaimReleaseResponse {
   grants_revoked: number;
 }
 
-export async function claimRelease(org: string, namespace: string, reason: string = ""): Promise<ClaimReleaseResponse> {
-  return post<ClaimReleaseResponse>("/v1/admin/claim_release", { org, namespace, reason });
-}
-
 /** Mint a JWT for a chosen namespace. Returns 404 if LOOM_SELF_SIGNUP=off. */
 export async function selfSignup(
   namespace: string,
@@ -969,10 +1093,15 @@ export interface MyNamespaceEntry {
   description: string;
   joined_at: string | null;
   is_new: boolean;
+  /** Whether the caller took the namespace up, which is when a session's context pack reads
+   *  its guide and pinned memories. `null`, or no field from a server a release behind,
+   *  states nothing: the row holds no memories for a session, its grant is a request, or
+   *  the state could not be read. */
+  in_sessions?: boolean | null;
 }
 
-/** POST /v1/namespace.mark_seen: the caller picked `namespace` in the picker, so list_mine
- *  stops calling it new. */
+/** POST /v1/namespace.mark_seen: the caller's visit to `namespace`, which takes it up:
+ *  list_mine stops calling it new and answers it as in the caller's sessions. */
 export async function markNamespaceSeen(org: string, namespace: string): Promise<void> {
   return post("/v1/namespace.mark_seen", { org, namespace });
 }
@@ -992,10 +1121,10 @@ export interface MemoryProvenanceLink {
 export interface MemoryProvenance {
   found: boolean;
   source_trace: string;
-  source_kind: string; // conversation | extracted | observed | consolidated | app | manual | other
+  source_kind: string; // conversation | learning | run | contrast | document | extracted | observed | consolidated | app | manual | other
   source_label: string;
   thread_id: string;
-  thread_exists: boolean; // is the source conversation transcript still retained?
+  thread_exists: boolean; // is the source transcript retained where the caller's read scope reads it?
   thread_title: string;
   agent: string;
   session_id: string;
@@ -1021,6 +1150,15 @@ export interface SharingAgentRow {
 /** One agent's activity inside one namespace: the rows the Flow page filters to the namespace it is showing. */
 export interface SharingAgentNamespaceRow extends SharingAgentRow {
   namespace: string;
+  /** Median size, in tokens, of the context packs the agent received in the namespace;
+   *  null when no pack recorded a size, absent from a server that answers none. */
+  pack_tokens_p50?: number | null;
+  /** Largest size, in tokens, of the pack section of guides and pinned memories of
+   *  taken-up namespaces; null and absent as above. */
+  other_namespaces_tokens_max?: number | null;
+  /** Largest size, in tokens, of the pack section of recalled hits from taken-up
+   *  namespaces; null and absent as above. */
+  taken_up_memories_tokens_max?: number | null;
 }
 export interface SharingNamespaceRow {
   namespace: string;
@@ -1029,6 +1167,9 @@ export interface SharingNamespaceRow {
   member_count: number;
   writes_7d: number;
   recalls_7d: number;
+  /** Memories the namespace served to agents in the window, context packs included;
+   *  null when the read failed, absent from a server that answers none. */
+  served_7d?: number | null;
 }
 export interface SharingSummary {
   subject: string;
@@ -1098,6 +1239,9 @@ export interface TokenCreated {
   created_at: string;
   expires_at: string | null;
   mcp_url: string;
+  capture_origin?: "claude-code" | "codex" | null;
+  /** Set by `createToken` for a "My coding agent" token; the server does not send it. */
+  personal?: boolean;
 }
 
 export interface BrowseEntry {
@@ -1141,6 +1285,14 @@ export interface NamespaceGuide {
   note: string;
   updated_by: string;
   updated_at: string | null;
+  /** Of a read at a record time: `current` when the revision read is the newest,
+   *  `changed` when a later one exists. */
+  since?: string;
+  /** Of a read at a record time: when the next revision was written. */
+  superseded_at?: string | null;
+  /** Of a read at a record time: what the answer covers. A read with a time whose answer
+   *  has none is today's guide from a server that did not read the time. */
+  coverage?: Coverage | null;
 }
 
 export interface GuideSaveResult {
@@ -1256,6 +1408,7 @@ export * from "./api/grants";
 export * from "./api/conflicts";
 export * from "./api/tokens";
 export * from "./api/namespaces";
+export * from "./api/historyCoverage";
 export * from "./api/knowledge";
 export * from "./api/conversations";
 export * from "./api/admin";

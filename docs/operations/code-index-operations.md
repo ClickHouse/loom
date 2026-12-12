@@ -51,7 +51,10 @@ when the deployment indexes more than one repository.
 
 - **An embedder.** Chunks are embedded with the server's `LOOM_EMBEDDING_MODEL`.
   `loom code backfill --embed` refuses the fake embedder unless you pass
-  `--allow-fake-embedder` (development only).
+  `--allow-fake-embedder` (development only), and exits 2 before indexing when an
+  HTTP provider refuses the credentials: a 403, a 401 outside the workload-token
+  bearer mode, where the next call reads the token file again, or Gemini's 400
+  `API_KEY_INVALID`.
 - **Writable git mirrors.** The workers run as uid 999 and fetch into the bare clones
   under `var/code_repos` (bind-mounted into the containers). The host operator shares
   that directory with them through a group, gid 999 here. Prepare it once.
@@ -141,6 +144,7 @@ LOOM_CODE_REPOS_JSON='[
 | `github_token`                       | per-entry override of `LOOM_CODE_GITHUB_TOKEN`                                                                                |
 | `forge`                              | `forgejo` for a Forgejo host: its pull requests are read from the host's API                                                  |
 | `git_proxy_identity`                 | the user name its git presents to an operator's [git proxy](#git-through-a-forward-proxy); unset, the deployment's default    |
+| `indexer`                            | who builds the index: `local` (default) or `external`, [another Loom instance](#an-entry-indexed-by-another-loom-instance)    |
 
 Name a `git_remote` host in ASCII, as punycode for an internationalised name: a page
 add refuses any other, so the two spell a host alike.
@@ -236,7 +240,8 @@ and a `.loomignore` file at the indexed commit are honoured as excludes. A depen
 vendored as a git submodule is not in the bare mirror; give it its own entry and name it
 in `depends_on`. The gauge `loom.code.repos_config_errors` reports entries the server
 could not use (invalid JSON, a nameless entry, a namespace with `.` or `/`, a duplicate
-namespace, a clone an earlier entry holds with another remote); 0 means the value parsed
+namespace, a clone an earlier entry holds with another remote, an `indexer` that is
+neither `local` nor `external`); 0 means the value parsed
 clean. While it is not 0 the mirror sweep removes nothing on any host, so the mirrors,
 checkouts and lock files of removed repositories stay until the error is fixed. Entries
 that share a `git_dir` share its clone only when their `git_remote` values, after the
@@ -256,6 +261,51 @@ grant, except for a token that wields `platform_admin`
 ([who wields platform_admin](../architecture/security.md#who-wields-platform_admin)); see
 [restricted namespaces](../guides/tokens-and-grants.md#restricted-namespaces-classificationrestricted).
 
+### An entry indexed by another Loom instance
+
+`indexer: "external"` marks an entry whose index another Loom instance builds:
+
+```bash
+LOOM_CODE_REPOS_JSON='[
+  {"org": "acme", "namespace": "code-myrepo", "repo": "acme/myrepo",
+   "git_branch": "main", "indexer": "external"}
+]'
+```
+
+This deployment's workers do not clone, fetch or index such an entry, and no replica
+keeps a mirror of it. No operation of this build takes an index from another instance,
+so the entry has no index: `code.index_status` reports `indexer: external` and, in
+`quality_warnings`, "No index of this entry has been received from its indexer yet."
+
+- A read that needs git history answers
+  `no_git_mirror: acme/code-myrepo is indexed by another Loom instance` on every host,
+  whatever `LOOM_GIT_HISTORY` says.
+- An ingest pass writes the entry's directory row, so roles can be granted on the
+  namespace, and then leaves the entry alone. The compiler-tier workers skip it, and the
+  lag gauges export no point for it.
+- No repository job is owed to it. It does not count for the sandbox probe and
+  `repo_jobs_unsandboxed`, for `code_repos_untriggered` or for `memory_links_behind`.
+- `git_dir` and `git_remote` are derived as for any entry, and nothing clones or reads
+  them. Entries on one `git_dir` are read as branches of one repository, so the entry is
+  skipped, as any entry is, when another holds its `git_dir` with another `git_remote`:
+  give one of the two a `git_dir` of its own. The [sweep](#mirror-housekeeping) removes
+  a mirror or checkout under `LOOM_CODE_REPOS_ROOT` left from the time this deployment
+  indexed the entry, as one no entry names; one elsewhere stays until you remove it.
+
+What would index the entry here, or read its mirror, refuses it:
+
+| Refused                                                                                                  | Answer                                                                                                                         |
+| -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `code.refresh`, `code.reindex`, `code.repo.add_branch`                                                   | 422 `INDEXED_ELSEWHERE`                                                                                                        |
+| `loom code init`, `backfill` (its index phases), `reconcile`, `repack`, `scip-full`, `lint-instructions` | exits with "… is indexed by another Loom instance: run this command on that instance"                                          |
+| `scripts/scip_harness/run_python_delta.sh` without `DELTA_OUT` (the Python tier run by hand)             | exits with "run_python_delta: … is indexed by another Loom instance: run it on that instance", before it fetches or checks out |
+
+`loom code backfill --phase embed` reads the database only and still runs. An `indexer`
+that is neither `local` nor `external` skips the entry: indexing it here would clone a
+repository meant for another instance. Add the key once every replica runs a build that
+reads it; an older build ignores it and clones the entry's remote
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 152).
+
 ## First index
 
 ```bash
@@ -267,7 +317,8 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
 - `init` is optional: the ingest pass clones a missing mirror in the background, for an
   operator-configured entry too, and logs the path it clones into (`loom doctor`'s
   `code_mirrors` line names an operator `git_dir` that is missing, so a mistyped path
-  is not a silent multi-GB clone). The mirror is a cache of the remote ClickHouse
+  is not a silent multi-GB clone; on a host with `LOOM_GIT_HISTORY=none` the line says
+  the host keeps no mirrors). The mirror is a cache of the remote ClickHouse
   records: every serving host clones the mirrors of indexed entries at boot
   (`LOOM_CODE_MIRROR_WARMUP`) and, every `LOOM_CODE_MIRROR_FETCH_INTERVAL_S`, fetches
   the refs the leader's pass recorded in ClickHouse that it lacks (no `ls-remote`, and
@@ -409,7 +460,11 @@ Then:
   report whose answer the pick model words `high` or `medium`
   ([the pick](../features/integrations/claude-code.md#model-picked-pointers-for-a-bug-report)).
 - `loom code describe --top-pct 20` (optional, LLM cost) writes one-line descriptions for
-  the most central chunks. `--limit N` starts at most N description calls. `--max-usd D`
+  the most central chunks. `--prefix src/auth --top-pct 100` describes one area whole: the
+  files under that directory ranked within it, then those without a file summary yet.
+  The prefix is a directory, with or without the trailing slash: `src/authorship.py`
+  is not under `src/auth`. `--limit N`
+  starts at most N description calls. `--max-usd D`
   stops before a call that would take the run's spend past D dollars: it counts each
   call in flight, and the next one, at the cost of the dearest description so far, and
   runs one description at a time until one has reported a cost. A call that costs more
@@ -496,11 +551,16 @@ dashboard keeps the producer it was added with and has no `scip_extra_producers`
 note says that selecting the tiers means removing the repository, which purges its index,
 and adding it again with no producer. Each tier works in its own tree: the named producer
 (C/C++ when the entry names none) in `scip_checkout_dir`, every other one in
-`<scip_checkout_dir>.<producer>`.
+`<scip_checkout_dir>.<producer>`. On Loom Lite with `code_scip_apply` off, a tier that is
+switched off is noted with the variable that turns it on, with or without a watermark. While
+`code_scip_apply` runs, each upload it applies moves the watermark of the tier it names: a
+switched-off tier with a watermark gets no note, and one without is noted as having no
+applied upload, with `code.scip_status` named for a batch already sent.
 
-All the workers are enabled by default, and the Docker image carries every indexer:
-scip-python, scip-typescript, scip-go, and for C/C++ clang 22, lld, CMake, ninja and
-scip-clang. Upstream builds scip-clang for x86_64 Linux only, so the arm64 image has
+All the workers are enabled by default (Loom Lite starts with them off: its
+[defaults](../architecture/loom-lite.md#defaults)), and the Docker image carries every
+indexer: scip-python, scip-typescript, scip-go, and for C/C++ clang 22, lld, CMake, ninja
+and scip-clang. Upstream builds scip-clang for x86_64 Linux only, so the arm64 image has
 the rest of the C/C++ toolchain but no scip-clang: point `LOOM_CODE_SCIP_CLANG_PATH` at
 your own build, or the C/C++ tier records `scip-clang missing` as a skip. Each worker
 initializes a missing or empty working tree directory as a Git repository and fetches
@@ -785,9 +845,10 @@ manifest and lockfile name. Treat every compiler-tier run as running code the re
 authors wrote, on the host that runs it.
 
 Loom runs every repository job (clone, fetch and `ls-remote`, `git submodule update`,
-dependency installs and the compiler-tier harnesses) inside one boundary built on
-[bubblewrap](https://github.com/containers/bubblewrap)
-(`server/code/app/index/sandbox.py`) when the host can run it:
+dependency installs and the compiler-tier harnesses) inside one boundary
+(`server/code/app/index/sandbox.py`) when the host can run it. On Linux it is built on
+[bubblewrap](https://github.com/containers/bubblewrap); macOS runs a Seatbelt profile
+instead (_On macOS_ below). On Linux:
 
 - its own user, pid, network, mount, ipc and uts namespaces, no capabilities, no new user
   namespaces, and a seccomp filter that refuses `ptrace`, `mount`, `unshare`, `setns`,
@@ -801,6 +862,11 @@ dependency installs and the compiler-tier harnesses) inside one boundary built o
   `var/bin/scip-clang` is mounted as that one file). Where one of those paths lies
   inside any other mounted directory (a mirror inside the server's Python
   prefix, `var/` under a system path), an empty mount covers it inside the sandbox.
+  So does one over the `var/` of `/usr/local` and of every read-only mount: a
+  toolchain on `PATH` mounts its `bin` directory's parent, and a package manager's
+  prefix keeps the data of the services it runs there (Homebrew's
+  `var/postgresql@17`). Its `etc/` stays readable, as Homebrew's TLS libraries read
+  their CA certificates there.
   The install root is the exception, since the server's Python may run from it. A host
   whose Python prefix or a system path is, or sits inside, one of Loom's data paths
   runs no sandboxed job: no empty mount could hide that data, and `/v1/health` and
@@ -824,6 +890,20 @@ dependency installs and the compiler-tier harnesses) inside one boundary built o
   hard total. The colours set `pids_limit: 8192` on each container as that backstop.
   Each job also has a wall-clock timeout that kills its whole tree; the job's pid namespace
   guarantees no process it started outlives it;
+- an OOM score: on Linux each repository job, with or without the sandbox, and each
+  mirror or checkout `git gc` and repack, starts through `choom` at `oom_score_adj` 1000,
+  which every process it forks inherits. The kernel ranks a process by its memory plus
+  its score in thousandths of the memory the OOM applies to, so a job gets a head start
+  over the server of (1000 - the server's score)/1000 of that memory. In a Guaranteed
+  pod (the server at -997) that is more than all of it, so a job always goes first. In
+  the chart's default Burstable web pod the kubelet gives the server 1000 - 1000 x
+  request / node memory, about 875 for its 2Gi request on a 16 GiB node: the head start
+  is about an eighth, and a server larger than a job by more than that goes first. In a
+  BestEffort pod every process already runs at 1000, and the score changes nothing. A
+  killed job moves no tier commit, and its tier retries on the next pass. Without
+  `choom` on `PATH` (the image has it) jobs and gc start at the server's own score, and
+  each server process logs one warning. The score is a preference, not a bound: a job
+  may lower it back to the container's own;
 - bounded output in the server: a job's stderr, and the stdout of a build, install or
   clone, keep only their last 1 MiB; a command whose stdout Loom parses (`ls-remote`,
   fetch) may print up to 64 MiB, and past that the whole job is killed and fails. A file
@@ -855,6 +935,80 @@ dependency installs and the compiler-tier harnesses) inside one boundary built o
   reset it, or the proxy closed it), the relay ends its connection after at least a
   second without a byte from the client. A client that never reads what it was sent
   keeps its relay connection, and so its relay slot, for up to the idle timeout.
+
+**On macOS** each job runs under a Seatbelt profile, which macOS ships, so nothing is
+installed. A launcher (`server/code/app/index/seatbelt_exec.py`) sets the job's rlimits
+and starts its command under the profile; the probe runs `true` the same way. The
+profile refuses whatever it does not allow (`(deny default)`), and names each refusal
+below as well, since macOS leaves some operations (process information, System V shared
+memory, I/O Registry properties) allowed under that default. What the profile gives,
+and where it falls short of the Linux sandbox:
+
+- reads: the system (`/System`, `/usr`, `/bin`, `/sbin`), `/dev`'s sinks and random
+  sources (`/dev/null`, `/dev/zero`, `/dev/random`, `/dev/urandom`, `/dev/tty`,
+  `/dev/dtracehelper`, `/dev/fd`), the command line tools, the Xcode whose git
+  `/usr/bin/git` runs (the one `xcode-select` chose or, when none was chosen, the one
+  `xcode-select -p` finds) and the server's `DEVELOPER_DIR` if it is set, the CA
+  certificates, the user and group files, the server's Python, the toolchains on the
+  job's `PATH` (by the same rule as on Linux) and the job's own paths. Nothing else: not
+  `HOME`, `/Users`, `/Volumes`, the rest of `/opt` and `/private`, other temporary
+  directories, Loom's data beyond the job's own checkout or mirror, the `var/` of
+  `/usr/local` and of a toolchain's prefix, where a package manager keeps its services'
+  data, or any other device, such as the uid's terminals (`/dev/ttys*`). Unlike under
+  bubblewrap, any file's metadata (whether it exists, its size and times) stays
+  readable, so a path resolves. A hard link, clone or copy of a file the job cannot
+  read is refused too. A path matches in any case the volume accepts (APFS by default
+  ignores case), so a `PATH` entry that spells `HOME`, or a directory in it, in another
+  case is not mounted either;
+- toolchains: as on Linux, none under `HOME` is mounted, so a compiler tier on a Mac
+  finds only tools installed elsewhere (a package manager's prefix's `bin/`, a `node`
+  and `scip-typescript` outside `HOME`). macOS checks running a program apart from
+  reading it, and the profile allows both in the same places: a job runs programs from
+  the system, the toolchains and its own paths alone, so a binary under `HOME` or in a
+  prefix's `var/` does not run, by name, by its full path, through
+  `/System/Volumes/Data`, in another case or through a link the job makes. A
+  tool installed under `HOME` (`~/go/bin`, `~/.local/bin`) does not run even when it
+  reads nothing there: install it outside `HOME`. Every repository job of a Mac host
+  runs under the profile, those of `LOOM_CODE_REPOS_JSON`'s entries included;
+- writes: the job's writable paths, its scratch directory (its `HOME` and `TMPDIR`) and
+  `/dev`'s sinks alone;
+- no Mach service, so no DNS, keychain or user-database lookup. An `ssh` remote fails
+  on macOS, as ssh looks its own user up first: use an HTTPS remote. Adding one from
+  the page (`code.repo.add`, `code.repo.add_branch`, `code.repo.remote_branches`) is
+  refused with `REMOTE_REFUSED` before any job runs, and an operator entry's clone of
+  one fails;
+- no shared memory, POSIX or System V, which any process of the uid could open by name
+  or key, no device driver (IOKit) and no I/O Registry property, such as the host's
+  serial number and hardware UUID. A job can still create a System V segment, which it
+  can neither attach nor remove and which outlives it: macOS allows 32 on the host
+  (`kern.sysv.shmmni`), so a job can use them all up. POSIX named semaphores stay
+  open, as Python's `multiprocessing` locks need them: a job can open a semaphore of
+  the uid whose name it knows (`multiprocessing` names its own at random);
+- no signal to, process information about, task port of (what a debugger or `ps` uses)
+  or arguments and environment of any process outside the job. The host's process
+  list (pids and command names) stays visible;
+- network: none, except, for a network job, the relay's port on loopback and the egress
+  proxy's socket. The job shares the host's network stack, so the server binds the relay
+  a free port for each job and hands the socket over; any local process can reach that
+  port while the job runs, and the proxy gives it no more than the job. macOS caps the
+  relay's listen backlog at `kern.ipc.somaxconn` (128), so a burst of up to that many
+  connections beyond the 32 bridges waits in the backlog, and one past it waits on
+  TCP's retries;
+- rlimits: CPU time and file size as on Linux. macOS counts RLIMIT_NPROC per uid across
+  the host, so the launcher sets it, soft and hard, to `LOOM_CODE_SANDBOX_MAX_PIDS`
+  processes (threads do not count) beyond what the uid runs when the job starts, but
+  at most half of what the uid's limit leaves it, so a fork bomb, or several jobs at
+  once, leaves the server and the operator's session room to fork. That limit is the
+  server's soft RLIMIT_NPROC, which fork checks, no higher than `kern.maxprocperuid`
+  (`launchctl limit maxproc` shows what launchd gives a server it starts, such as 6000
+  soft and 9000 hard). A
+  job that would get fewer than 64 (or fewer than the setting, when it is lower) is
+  refused with exit 126. Processes of the uid that end meanwhile give the job more.
+  macOS refuses to lower RLIMIT_DATA and RLIMIT_AS, so a job's memory is not bounded;
+- when the job's command exits, the launcher kills every other process left in its
+  process group, and the timeout kills the group. A process that left the group
+  (`setsid`) outlives the job, still under the profile: no pid namespace ends it, and
+  none ends the job if the server dies.
 
 Every git a repository job runs reads no system or global git config and allows only
 the `https` and `ssh` transports (`protocol.allow=never`); `ext::` and `file://` are
@@ -909,8 +1063,9 @@ _Without the sandbox_ says what that runs, and the
 [quickstart](../getting-started/quickstart.md#optional-index-a-repository-on-the-released-stack)
 has the released stack's commands.
 
-**Requirements.** `bwrap` and `prlimit` (util-linux) on `PATH` (the image has both) and
-unprivileged user namespaces. Docker's defaults block bwrap three ways, and the colour
+**Requirements.** On Linux, `bwrap` and `prlimit` (util-linux) on `PATH` (the image has
+both) and unprivileged user namespaces; util-linux's `choom` is optional (the OOM score
+above); macOS needs nothing. Docker's defaults block bwrap three ways, and the colour
 compose relaxes each as narrowly as it can:
 
 ```yaml
@@ -1083,9 +1238,23 @@ in the registry (the active rows of `loom.code_repos` whose `row_kind` is not `a
 platform admin would not add removed with `code.repo.remove`.
 
 `/v1/health` and `loom doctor` keep reporting `repo_jobs_unsandboxed` as a warning, with
-a message that names the setting. The dashboard reads that warning, not the setting, and
+a message that names the setting. The dashboard reads that report, not the setting, and
 offers no **Add repository** or **Add branch** while it stands: call `code.repo.add` and
 `code.repo.add_branch` directly.
+
+The report is `info`, not a warning, on a deployment where git is the only repository
+job a background worker runs and it reaches nothing directly:
+`LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED` and `LOOM_CODE_GIT_PROXY_URL` are set, and
+every compiler-tier worker is switched off (`LOOM_CODE_SCIP_DELTA_ENABLED`,
+`LOOM_CODE_SCIP_TS_DELTA_ENABLED`, `LOOM_CODE_SCIP_PY_DELTA_ENABLED`,
+`LOOM_CODE_SCIP_GO_DELTA_ENABLED` and `LOOM_CODE_SCIP_FULL_ENABLED`). No background job
+then installs dependencies, downloads modules or builds on the host, for an operator's
+repository or a local mirror either, and clone and fetch connect only to the operator's
+proxy. The switches stop the workers, not a command: `loom code scip-full`, run by
+hand, still runs an operator repository's build on the host as a plain process, and the
+report says so. The dashboard's banner lists warnings and errors, so it no longer shows
+the report there; `/v1/health` and `loom doctor` still list it, and the Repositories
+page still offers no add. Switching a compiler-tier worker on makes it a warning again.
 
 Each Go entry has its own module cache under `LOOM_CODE_SCIP_GO_MODCACHE`
 (`<root>/<org>/<namespace>`): `go` does not re-check the sums of modules already in its
@@ -1423,9 +1592,11 @@ has a gold question set; it is never run in CI, whose embedder is fake
   still write the namespace: a live entry lock or `code.refresh` lease on it, or a code
   worker's pass that may have begun before then (an enabled worker with no finished pass
   yet counts), until that pass's deadline; a worker status that cannot be read refuses
-  too. The recovery worker retries the erasure; once it has given up, repeat the request. This is
-  best effort: a statement already sent, or a writer of an older build, can still leave
-  rows, and `verify.residue` then fails the saga so it is repeated.
+  too. On Loom Lite only the code workers its one process runs count, since no other
+  process opens its data directory. The recovery worker retries the erasure; once it has
+  given up, repeat the request. This is best effort: a statement already sent, or a
+  writer of an older build, can still leave rows, and `verify.residue` then fails the
+  saga so it is repeated.
 
 ## When a tier fails
 
@@ -1486,11 +1657,54 @@ The record is read where each reader already looks:
   [restricted](../architecture/security.md#restricted-namespaces); a restricted one reads
   as "a restricted entry", as does one whose classification cannot be read. Any other
   caller reads no entry, since `/v1/health` answers without a token;
-- for push alerting, the `loom.code.tier_failing` and `loom.code.tier_lag_commits`
-  gauges carry each tier the `code_tier_failing` problem reports
-  ([telemetry](../features/observability/telemetry.md)), with an alert in
-  `deploy/dashboards/code_plane.json` and, for Prometheus, the chart's rule
-  ([alert rules](./kubernetes.md#alert-rules)).
+- for push alerting, the `loom.code.tiers_failing` gauge counts the entries the
+  `code_tier_failing` problem reports, by tier, kind, owner and severity, beside
+  `loom.code.tier_entries` ([telemetry](../features/observability/telemetry.md)), with an
+  alert in `deploy/dashboards/code_plane.json` and, for Prometheus, the chart's rules
+  ([alert rules](./kubernetes.md#alert-rules)). They fire on many entries across orgs
+  failing for a cause the operator owns or may own, never on one entry, and never on a
+  kind the tenant owns. The gauges count only the tiers whose worker is enabled, since
+  no other runner keeps a tier's entry count: a tier run from cron with its worker off,
+  or fetch and ingest under `code.refresh` alone, is in the problem, not in the gauges.
+
+On Loom Lite a compiler tier whose record's worker is switched off is left out of all of
+these: no other process opens its data directory, so the tier runs nowhere and its last
+record is not a live failure. Turning the tier back on shows the record until its next
+pass.
+
+Any other record stays until a run of its tier rewrites or drops it, so a tier that
+nothing runs any more keeps its last failure: it stays a `code_tier_failing` problem,
+and the ingest pass keeps counting its frozen watermark's lag, so it can turn `error`.
+Once the worker's switch-off has rolled out to every instance, stop the tier's cron jobs
+(`loom code scip-delta`, `loom code scip-full`, `loom code entry-lock --tier`) and run
+`loom code forget-tier --tier <tier>`. It drops the tier's failing records on every
+configured entry (`--org` and `--namespace` narrow it) through the record's own writer,
+each under the entry's lock, and leaves ok records alone. It skips an org this cell does
+not admit (suspended, offboarding, deleted or with no registry row), a namespace being
+erased and an entry whose lock another pass holds, and counts an entry whose lock cannot
+be taken (no writable `LOOM_CODE_SCIP_LOCK_DIR` on this host, say) as failed; either
+exits 1, and a rerun drops what is left. It exits 2, with nothing declared or written,
+when `--org` and `--namespace` name no configured entry. A `code.refresh` call runs the
+fetch and ingest tiers of its entry again, so a record it writes after the drop is a
+live result.
+
+The command exits 4 while the tier's worker finished a supervisor pass, on any instance,
+within two of its intervals plus pass deadlines: about 34 minutes for fetch and ingest
+and about 28.5 hours for `clang_full` at the default settings. Only finished supervisor
+passes count, and a later manual pass on the same instance (`loom code backfill`, `loom
+code scip-delta`) does not hide one. A worker held at admission (by a model change, say)
+or still in its first pass on an instance writes no pass row and does not hold the
+command back, which is why the switch-off must reach every instance first. On Loom Lite,
+run it with the server stopped; it refuses at once while the configuration still enables
+the tier's worker, since the server's next start would record the tier again. Running
+servers stop reporting the dropped records at their next code repository refresh.
+
+Each dropped record costs a handful of statements in a row: the entry's lease taken and
+released, one erasure-ledger read, the record read, its next version and a one-row
+insert. That is the cost of one failing pass of the tier on that entry, which wrote the
+record the same way; on a cell where thousands of entries failed, the command runs for
+minutes and adds one part per record to `loom.code_index_state`, merged as a pass's
+writes are.
 
 The kinds (`_KINDS`) and their fixes (`fix_for`) are in
 [`server/code/domain/index/tier_health.py`](../../server/code/domain/index/tier_health.py).
@@ -1499,24 +1713,28 @@ the output to read.
 
 ## Failure model
 
-| Failure                                                                                                             | Behaviour                                                                                                                                                                                                                                                                                | Recovery                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| ------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `git fetch` fails                                                                                                   | watermark unmoved; the entry's `fetch` tier records the error, its kind and fix (`tier_health`)                                                                                                                                                                                          | the next pass (supervisor backoff)                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| crash mid-commit                                                                                                    | the commit is re-run                                                                                                                                                                                                                                                                     | idempotent upserts                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| a file fails to parse                                                                                               | chunks without symbols, `code_files.index_error` set (a parse past `code_parse_timeout_s` or `code_parse_memory_mb` included, and one that could not run in its process)                                                                                                                 | `code.index_errors` lists them; fixed by the next change or a repair (raising either limit re-reads none)                                                                                                                                                                                                                                                                                                                                                                                      |
-| every file fails to parse with `LookupError` "... is loaded from outside the interpreter's site-packages"           | chunks without symbols for every file: tree-sitter or a grammar is installed where the parse process does not see it                                                                                                                                                                     | install the tree-sitter packages into the server interpreter's own environment, not through `PYTHONPATH` or the user site                                                                                                                                                                                                                                                                                                                                                                      |
-| embedding provider down                                                                                             | chunks stored without vectors; lexical search still serves                                                                                                                                                                                                                               | `code_embed_recovery`                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| compiler-tier apply fails                                                                                           | batch `failed` with the error                                                                                                                                                                                                                                                            | `loom code scip-retry <batch_id>`                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| a compiler-tier pass fails or hangs                                                                                 | the harness's timeout ends a hang, and the pass deadline (that timeout plus headroom for the git steps and the apply) cancels anything else; the entry lock is freed; a failure the pass reports (the harness's own timeout included) is recorded with its kind and fix in `tier_health` | the next pass; `workers.status` names the timeout                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| compiler-tier window base unknown (history rewritten, pruned mirror)                                                | every `scripts/scip_harness/` tier exits 3, never an empty delta; the Python, TypeScript and Go workers clear the tier's watermark                                                                                                                                                       | the next run is a full index for that tier (`code_scip_full` for C/C++)                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| a compiler-tier delta is a link, not a regular file, or oversize, or the Go harness writes more deltas than modules | the delta is refused (`FileRefused`, or `Go harness wrote more deltas than its N module(s)`) and the entry's pass fails; the watermark stays; a `FileRefused` delta holds the tier (no harness runs) until an input of its run changes (above), extra deltas rerun every pass            | oversize: raise `LOOM_CODE_SCIP_DELTA_FILE_MAX_MB` and `LOOM_CODE_SCIP_DELTA_MAX_NODES` (they bound work and the path text kept); for a file entry over the round budget raise `LOOM_CODE_SCIP_DELTA_ROUND_MAX_NODES`, within the worker's memory; a file entry over the fixed character cap is named, and no setting changes that cap: the file it indexes is what to split; a link, a non-regular file or extra deltas keep the failure until the repository changes or the entry is removed |
-| GitHub rate limit                                                                                                   | the pass ends, cursor unmoved                                                                                                                                                                                                                                                            | the next pass                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| branch force-pushed (watermark no longer an ancestor)                                                               | watermark reset to the new head, logged                                                                                                                                                                                                                                                  | `loom code backfill` to re-derive                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| weekly graph stats fail                                                                                             | last week's ranks keep serving                                                                                                                                                                                                                                                           | the next weekly pass                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Failure                                                                                                                     | Behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | Recovery                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| --------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `git fetch` fails                                                                                                           | watermark unmoved; the entry's `fetch` tier records the error, its kind and fix (`tier_health`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | the next pass (supervisor backoff)                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| crash mid-commit                                                                                                            | the commit is re-run                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | idempotent upserts                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| a file fails to parse                                                                                                       | chunks without symbols, `code_files.index_error` set (a parse past `code_parse_timeout_s` or `code_parse_memory_mb` included, and one that could not run in its process)                                                                                                                                                                                                                                                                                                                                                                                                               | `code.index_errors` lists them; fixed by the next change or a repair (raising either limit re-reads none)                                                                                                                                                                                                                                                                                                                                                                                      |
+| every file fails to parse with `LookupError` "... is loaded from outside the interpreter's site-packages"                   | chunks without symbols for every file: tree-sitter or a grammar is installed where the parse process does not see it                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | install the tree-sitter packages into the server interpreter's own environment, not through `PYTHONPATH` or the user site                                                                                                                                                                                                                                                                                                                                                                      |
+| embedding provider down                                                                                                     | chunks stored without vectors; lexical search still serves                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `code_embed_recovery`                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| embedding provider refuses the key (a 403, a 401 outside the workload-token bearer mode, or Gemini's 400 `API_KEY_INVALID`) | `loom code backfill --embed` exits 2 before indexing; ingest stores a refused batch as stubs with one call; on a 401 or that 400, `code_embed_recovery` leaves the org's stubs with no attempt spent and records a failed leg each time it asks, at most once per full-scan interval, and `--phase embed` stops and exits 1; a 403 is charged to each text, stored as its status and code                                                                                                                                                                                              | fix the key: recovery embeds them once the wait (`LOOM_CODE_EMBED_RECOVERY_FULL_SCAN_SECONDS`) is over; rows marked failed by an earlier outage, or by 403s, need `loom code backfill --phase embed --include-poisoned`                                                                                                                                                                                                                                                                        |
+| compiler-tier apply fails                                                                                                   | batch `failed` with the error                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `loom code scip-retry <batch_id>`                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| a compiler-tier pass fails or hangs                                                                                         | the harness's timeout ends a hang, and the pass deadline (that timeout plus headroom for the git steps and the apply) cancels anything else; the entry lock is freed; a failure the pass reports (the harness's own timeout included) is recorded with its kind and fix in `tier_health`                                                                                                                                                                                                                                                                                               | the next pass; `workers.status` names the timeout                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| compiler-tier window base unknown (history rewritten, pruned mirror)                                                        | every `scripts/scip_harness/` tier exits 3, never an empty delta; the Python, TypeScript and Go workers clear the tier's watermark                                                                                                                                                                                                                                                                                                                                                                                                                                                     | the next run is a full index for that tier (`code_scip_full` for C/C++)                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| a compiler-tier document fails to parse or convert (a string that is not UTF-8, say)                                        | the converter skips it with a warning, which the worker logs, and converts the rest; the file keeps its compiler rows; a delta marks it stale if that file is in its window, and after one that fails to parse, so is a window file with a factory call, whose constructor may be in it, or with a symbol the rest of the index leaves with several bases, one of which it may show to reach another (`code.callers` and `code.callees` name it in `scip_stale_files`), and a full run does not retire them; with `LOOM_CODE_SCIP_STOP_ON_FAILED_DOCUMENT=true` the pass fails instead | the next delta that carries the file without skipping it empties the mark, and N-1 neither reads nor empties one (rule 150); a mark of a file the entry no longer keeps is emptied by the tier's next apply, and one of a tier the entry no longer runs by `DELETE FROM loom.code_index_state WHERE org = '<org>' AND namespace = '<namespace>' AND startsWith(state_key, 'scip_stale:<tier>:')`                                                                                               |
+| a compiler-tier document's path is not UTF-8                                                                                | the converter drops it with the warning a window gives such a name (`scip_to_delta: warning: skipping a path that is not UTF-8`), which the worker does not log, and converts the rest; nothing is listed or marked stale, with `LOOM_CODE_SCIP_STOP_ON_FAILED_DOCUMENT=true` too                                                                                                                                                                                                                                                                                                      | none: no tier holds a row under such a name                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| a compiler-tier delta is a link, not a regular file, or oversize, or the Go harness writes more deltas than modules         | the delta is refused (`FileRefused`, or `Go harness wrote more deltas than its N module(s)`) and the entry's pass fails; the watermark stays; a `FileRefused` delta holds the tier (no harness runs) until an input of its run changes (above), extra deltas rerun every pass                                                                                                                                                                                                                                                                                                          | oversize: raise `LOOM_CODE_SCIP_DELTA_FILE_MAX_MB` and `LOOM_CODE_SCIP_DELTA_MAX_NODES` (they bound work and the path text kept); for a file entry over the round budget raise `LOOM_CODE_SCIP_DELTA_ROUND_MAX_NODES`, within the worker's memory; a file entry over the fixed character cap is named, and no setting changes that cap: the file it indexes is what to split; a link, a non-regular file or extra deltas keep the failure until the repository changes or the entry is removed |
+| GitHub rate limit                                                                                                           | the pass ends, cursor unmoved                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | the next pass                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| branch force-pushed (watermark no longer an ancestor)                                                                       | watermark reset to the new head, logged                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `loom code backfill` to re-derive                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| weekly graph stats fail                                                                                                     | last week's ranks keep serving                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | the next weekly pass                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
-The code index's gauges (`loom.code.index_lag_commits`, `loom.code.stale_files`,
-`loom.code.tier_lag_seconds`, `loom.code.embed_backlog`, `loom.code.files_errored`) are
-catalogued in [telemetry](../features/observability/telemetry.md); what to alert on is in
+The code index's fleet gauges (`loom.code.tiers_behind`, `loom.code.tiers_failing`,
+`loom.code.entries_with_stale_files` and their denominators) are catalogued in
+[telemetry](../features/observability/telemetry.md); one entry's lag and errored files
+are in `code.status` and `code.coverage`; what to alert on is in
 [monitoring](./monitoring.md#what-to-alert-on), and the "Loom — Code Plane" dashboard is
 defined in `deploy/dashboards/code_plane.json`.
 

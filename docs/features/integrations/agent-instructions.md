@@ -96,16 +96,17 @@ above); only the file and its header differ. Most of these clients also read
 `AGENTS.md`, so keep one copy where one file serves several of them; a client that reads
 two files with the block sees it twice, which costs context but changes nothing.
 
-| Client                                                         | File                                                                   | Header before the block                                                      |
-| -------------------------------------------------------------- | ---------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| Codex without the plugin, and any agent that reads `AGENTS.md` | `AGENTS.md` at the repository root                                     | none                                                                         |
-| Zed                                                            | the first instruction file it finds (below)                            | none                                                                         |
-| Claude Code without the plugin                                 | `CLAUDE.md` at the repository root, or `AGENTS.md` (below)             | none                                                                         |
-| Cursor                                                         | `.cursor/rules/loom.mdc`                                               | `---`, `description: Loom memory and code index`, `alwaysApply: true`, `---` |
-| Devin Desktop (Windsurf)                                       | `.devin/rules/loom.md` (`.windsurf/rules/loom.md` on a Windsurf build) | `---`, `trigger: always_on`, `---`                                           |
-| Cline                                                          | `.clinerules/loom.md`                                                  | none                                                                         |
-| VS Code (GitHub Copilot)                                       | `.github/copilot-instructions.md`                                      | none                                                                         |
-| Kiro (IDE and CLI)                                             | `.kiro/steering/loom.md`, or `AGENTS.md` at the repository root        | none                                                                         |
+| Client                                                         | File                                                                             | Header before the block                                                      |
+| -------------------------------------------------------------- | -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| Codex without the plugin, and any agent that reads `AGENTS.md` | `AGENTS.md` at the repository root                                               | none                                                                         |
+| Zed                                                            | the first instruction file it finds (below)                                      | none                                                                         |
+| Claude Code without the plugin                                 | `CLAUDE.md` at the repository root, or `AGENTS.md` (below)                       | none                                                                         |
+| Cursor                                                         | `.cursor/rules/loom.mdc`                                                         | `---`, `description: Loom memory and code index`, `alwaysApply: true`, `---` |
+| Gemini CLI                                                     | `GEMINI.md` at the repository root; `AGENTS.md` when `context.fileName` lists it | none                                                                         |
+| Devin Desktop (Windsurf)                                       | `.devin/rules/loom.md` (`.windsurf/rules/loom.md` on a Windsurf build)           | `---`, `trigger: always_on`, `---`                                           |
+| Cline                                                          | `.clinerules/loom.md`                                                            | none                                                                         |
+| VS Code (GitHub Copilot)                                       | `.github/copilot-instructions.md`                                                | none                                                                         |
+| Kiro (IDE and CLI)                                             | `.kiro/steering/loom.md`, or `AGENTS.md` at the repository root                  | none                                                                         |
 
 Zed reads only the first instruction file it finds (`.rules`, `.cursorrules` and others
 before `AGENTS.md`), so the block goes in that one, or in `AGENTS.md` when the repository
@@ -131,6 +132,11 @@ instructions** setting in `/config`: on an older client, or where that setting r
 Kiro includes a steering file with no front matter in every interaction, and a custom
 agent reads steering only when its `resources` list `file://.kiro/steering/**/*.md`
 ([Kiro CLI](../../guides/headless-bots.md#kiro-cli)).
+
+Gemini CLI loads `GEMINI.md` from the repository and from parent directories. Set
+`context.fileName` in `settings.json` to a list such as `["AGENTS.md", "GEMINI.md"]` when
+the block should also live in `AGENTS.md`
+([Gemini CLI context files](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/gemini-md.md)).
 
 A session that reads no instruction file takes the block in its system prompt instead:
 a bare `claude -p` run, or an Agent SDK session with its setting sources off
@@ -241,6 +247,57 @@ skill the [MCP transport serves](../../reference/mcp.md#skills) carry the same r
 The block has no line for it: every session would pay for an act few sessions make.
 What a report checks, its states and who reads it are in
 [knowledge reports](../../architecture/knowledge-reports.md).
+
+## Proposing a correction to shared knowledge
+
+An agent prepares a [correction](../../architecture/corrections.md) when a person or a
+report says a shared fact is wrong, the fact is not the agent's own, and a shared
+document of the namespace states the right value. A correction is the record of that
+investigation and ends with a change plan; it changes no memory and no document. No
+toolset lists its ops, so the agent runs each through `loom_op`, with `writer` on the
+namespace and on a connection that routes writes:
+
+1. `knowledge.corrections.open` names what is in doubt in `inputs`: `report:<report_id>`,
+   `memory:<memory_id>` or `document:<source URI>`. The same inputs opened again return
+   the same record, so a session that stopped resumes it.
+2. `knowledge.corrections.checkpoint` records one stage of the work with the references
+   it read in `inspected`. Loom reads each under the agent's token and keeps the revision
+   read.
+3. `knowledge.corrections.close` ends the correction with a `result`. The result
+   `awaiting_review` carries the `plan`: each item revises one row at the version the
+   agent read, or adds a row under a key that holds none.
+
+An item needs evidence of what is right: a quote the
+[citation check](../knowledge.md#checking-a-quote) finds in a shared document of the
+namespace, or a report among its `supports`. A failed run or a reflection alone is
+refused with 422 `unsupported`, and the correction stays open
+([checks at submission](../../architecture/corrections.md#checks-at-submission)).
+
+Nothing in a plan is served until it is accepted. A person who administers the namespace
+and did not prepare the plan accepts it with `loom corrections accept`, over HTTP,
+through an SDK or from the dashboard's [Review queue](../dashboard.md#the-review-queue),
+never over MCP ([who accepts](../../architecture/corrections.md#who-accepts)). The agent
+tells the person the answer's `correction_id`.
+
+Where the namespace requires independent review
+([the review rule](../memory/writing.md#the-review-rule)), a service account's write to
+shared memory waits for a person or is refused:
+
+- `memory.set` under a key that holds no accepted fact is stored as a proposal. The
+  answer has `status: "proposed"` and its `advisories` begin with a line whose code is
+  `review_required`. The fact is recalled once an admin accepts it, and a second write
+  of the key revises the same proposal, so the agent does not write it again under
+  another key.
+- `memory.set` under a key that holds an accepted fact answers 409 `KEY_HOLDS_FACT` and
+  changes nothing: the way forward is a correction.
+- A batch, an extraction and an import answer each entry on its own: a proposal, or
+  skipped over a key that holds an accepted fact.
+- Any other op that would serve new shared text answers 403 `AUTH_INSUFFICIENT` with
+  `reason: "review_required"` and stores nothing.
+
+The plugins' `loom-memory` skill, its standalone and served copies and the guide
+`mentor.guide` serves say how to read the proposed receipt; the `loom-mentor` skill and
+the guide name the three calls. The block has no line for either.
 
 ## Related
 

@@ -36,11 +36,20 @@ saved in Claude Code](#verify-shared-memory-between-claude-code-and-codex).
   machine: there the plugins and the local connections for
   [Cursor](../features/integrations/cursor.md#mcp-tools) and
   [VS Code](../features/integrations/vscode.md#local-single-user-server) connect without
-  one. Create one in the dashboard at `<server>/settings` → **Tokens**, or ask an operator
-  to run
-  `loom mint-token --subject you --org <org> --namespaces <namespace> --roles writer`. On
-  a server with self-signup open, the Claude Code plugin can sign the machine up by itself
-  on the first session. See [what happens with no credential](#no-token-yet).
+  one. Create one in the dashboard with the **My coding agent** credential type: the token
+  acts as you on every machine, so the sessions it records are yours, as when you sign in.
+  **Connect an agent** and the first-run checklist pick it for you; at `<server>/settings`
+  → **Tokens** you pick a type for each token (**Standard** for a script, a CI job or a
+  shared bot). Or ask an operator to run
+  `loom mint-token --subject <your sign-in email> --org <org> --namespaces <namespace> --roles writer --user-token`.
+  On a server with self-signup open, the Claude Code plugin can sign the machine up by
+  itself on the first session. See [what happens with no credential](#no-token-yet).
+- **A Standard token, or one `loom mint-token` made without `--user-token`, is its own
+  writer**, not you, even in your personal namespace. Where recording is off, it finds only
+  the sessions it wrote itself, not the ones your sign-in or your other machines wrote.
+  Make a **My coding agent** token instead; the Claude Code plugin says so once at session
+  start ("Loom: this token writes as itself, so in _namespace_ it finds only the sessions
+  it wrote.").
 
 <a id="claude-code"></a>
 
@@ -52,7 +61,8 @@ to the first prompt, and gives the agent tools to save and search facts.
 
 ```bash
 claude plugin marketplace add ClickHouse/loom
-claude plugin install loom@loom \
+claude plugin marketplace update loom
+claude plugin install clickhouse-loom@loom \
   --config "server_url=https://loom.example.com/mcp?toolset=coding&schema_profile=plugin" \
   --config token=<writer JWT>
 ```
@@ -67,7 +77,7 @@ session. Loom's session primer arrives at the top, and from then on:
 - `loom_search`, `loom_memory_set` and the code tools are available as MCP tools.
 
 Then set Loom up in each repository you work in: in a session there, run
-`/loom:loom-setup`. Where prompts get no code pointers it writes a short block into the
+`/clickhouse-loom:loom-setup`. Where prompts get no code pointers it writes a short block into the
 repository's `CLAUDE.md` that says when Loom's code search is worth a call; without that
 block the agent rarely searches the index
 ([the instruction block](../features/integrations/claude-code.md#the-instruction-block)).
@@ -76,7 +86,7 @@ you connect to indexes the checkout's own repository, the code index's pointers 
 prompt. The pointers of a search answer say when to search, so setup writes no block
 there once its index is ready. In any other
 checkout the plugin sends no prompt text to the code index.
-`--config prompt_pack=off` stops the pointers, `/loom:loom-status` says why they do or
+`--config prompt_pack=off` stops the pointers, `/clickhouse-loom:loom-status` says why they do or
 do not arrive, and
 `--config prompt_context=false` stops everything it adds to a prompt
 ([what a prompt gets](../features/integrations/claude-code.md#what-a-prompt-gets)).
@@ -247,7 +257,7 @@ revoked credentials and by-ID reads, before relying on a team deployment.
 
 ## Check that it works
 
-1. In Claude Code, run `/loom:loom-status`. It reports the server the plugin calls, whether
+1. In Claude Code, run `/clickhouse-loom:loom-status`. It reports the server the plugin calls, whether
    the token is accepted and can write the namespace, and any captured batches that never
    reached the server.
 2. Tell the agent something durable, for example "our deploy window is Tuesday and
@@ -352,4 +362,4 @@ self-signup leaves the session without a token, and the primer says how to get o
   mistakes to avoid.
 - [Code index](../features/code-index/overview.md): ask Loom about a repository the server
   indexes.
-- [Troubleshooting](../operations/troubleshooting.md), starting from `/loom:loom-status`.
+- [Troubleshooting](../operations/troubleshooting.md), starting from `/clickhouse-loom:loom-status`.

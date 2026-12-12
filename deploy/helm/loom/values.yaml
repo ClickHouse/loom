@@ -15,6 +15,12 @@ fullnameOverride: ""
 
 replicaCount: 3
 
+# The OTel service.name of every Loom pod of the release (LOOM_OTEL_SERVICE_NAME, set
+# here only); "" = <fullname>.<release namespace>. Prometheus's OTLP receiver exports the
+# pods under the job loom/<this name>, and the alert rules select that job, so each
+# release's rules read only its own series.
+otelServiceName: ""
+
 # Public URL clients reach Loom on (LOOM_PUBLIC_BASE_URL). Required: a pod that
 # listens on every interface refuses to start without it.
 publicBaseUrl: ""
@@ -38,8 +44,8 @@ clickhouse:
 postgres:
   # The direct endpoint, never a transaction pooler. "" = the ClickHouse authority.
   # Both Secrets are required with it, and the names it renders (LOOM_STORAGE_AUTHORITY,
-  # LOOM_PG_DSN, LOOM_PG_DURABILITY, LOOM_PG_POOL_MAX_SIZE, PGPASSWORD) are refused in env,
-  # extraEnv, secrets.extra and, as settings, settingsFile.
+  # LOOM_PG_DSN, LOOM_PG_DURABILITY, PGPASSWORD and the connection sizes below) are refused
+  # in env, extraEnv, secrets.extra and, as settings, settingsFile.
   host: ""
   # 1 to 65535.
   port: 5432
@@ -61,13 +67,29 @@ postgres:
   # LOOM_PG_DURABILITY: synchronous refuses to start when the server's
   # synchronous_standby_names is empty; local accepts commits the primary alone holds.
   durability: synchronous
-  # LOOM_PG_POOL_MAX_SIZE: connections per Loom process, at least LOOM_PG_POOL_MIN_SIZE
-  # (2 by default); a smaller pool fails at boot.
-  poolMaxSize: 20
+  # LOOM_PG_POOL_MAX_SIZE of each web process and the chart's Job pods: pooled
+  # connections per process, at least 2 (boot refuses fewer).
+  poolMaxSize: 4
+  # LOOM_PG_DEDICATED_MAX_SESSIONS and LOOM_PG_DEDICATED_LONG_MAX_SESSIONS of the same
+  # processes: sessions outside the pool for request-bounded work and for work with no
+  # statement timeout, an erasure or the boot migration (each at least 1).
+  dedicatedMax: 2
+  dedicatedLongMax: 1
+  # The connections the cell's Postgres gives this release; "" = none checked. Set, every
+  # render refuses values whose pods, through a rollout, could open more
+  # (docs/operations/postgres.md#connection-budget). It needs webWorkers set.
+  connectionBudget: ""
+  # Connections the budget keeps for operator commands (`kubectl exec ... loom ...`).
+  operatorReserve: 16
+  # For a render that cannot read the cluster (helm template, Argo CD): the sum of the
+  # running Deployments' loom.clickhouse.com/pg-connections annotations (the web one, and a
+  # workers Deployment while one still runs), which the upgrade's old pods can still open.
+  # "" = the new web figure.
+  previousConnections: ""
 
-# Private deployment-identity listener on web and workers Deployment pods.
-# 0 disables it; otherwise a whole number from 1 to 65535, except the HTTP port 7777.
-# Configure only here, including when external envFrom sources are used.
+# Private deployment-identity listener on the web and workers pods. 0 disables it; otherwise
+# a whole number from 1 to 65535, except the HTTP port 7777. Configure only here, including
+# when external envFrom sources are used.
 cellProbe:
   port: 0
 
@@ -168,7 +190,9 @@ resources:
 probes:
   startup:
     # A first boot can run the migrations, or wait on another pod's
-    # migration lease, and clone the git mirrors: up to 15 minutes.
+    # migration lease, and clone the git mirrors: up to 15 minutes. The
+    # readings alert rules wait out the same budget after a release first
+    # exports before a missing reading fires.
     periodSeconds: 10
     failureThreshold: 90
   readiness:
@@ -187,14 +211,48 @@ podDisruptionBudget:
   enabled: true
   maxUnavailable: 1
 
-# Alert rules for the Prometheus Operator (a PrometheusRule), for a deployment that
-# exports Loom's metrics over OTLP into Prometheus. Off by default: the chart
-# installs no CRD. The thresholds are the LOOM_CODE_TIER_FAILING_* settings.
+# Alert rules for the Prometheus Operator (a PrometheusRule `<fullname>-alerts`), for a
+# deployment that exports Loom's metrics over OTLP into Prometheus: the groups of
+# rules/*.rules.yaml, the postgres and delivery ones only with postgres.host. Off by
+# default: the chart installs no CRD. The values below are starting thresholds; each
+# one derived from settings states its formula, so change it with them. The code-tier
+# values set fleet floors, and when one entry counts as failing is the
+# LOOM_CODE_TIER_FAILING_* settings. Runbooks: docs/operations/alerts.md.
 alerts:
   prometheusRule:
     enabled: false
     # Extra labels the Prometheus instance selects rules by (e.g. release: prometheus).
     labels: {}
+    # The page each rule's runbook_url links into, at the alert's own section.
+    runbookUrl: https://loom.clickhouse.com/docs/operations/alerts
+    # Seconds the oldest memory delivery may wait (LoomDeliveryBehind): twice
+    # LOOM_PG_REQUEST_LEASE_SECONDS plus LOOM_PG_DELIVERY_IDLE_INTERVAL_SECONDS, 2 x 5 + 10.
+    deliveryOldestPendingSeconds: 20
+    # Seconds with no delivery backlog reading from any process (LoomBacklogNotRead):
+    # three LOOM_OTEL_METRICS_EXPORT_INTERVAL_S periods, 3 x 60.
+    backlogNotReadSeconds: 180
+    # Seconds since a retention sweep's last rescan, or its last backlog reading
+    # (LoomSweepRescanStale, LoomSweepReadingsStopped): twice LOOM_PG_SWEEP_RESCAN_SECONDS,
+    # 2 x 600.
+    sweepRescanAlertSeconds: 1200
+    # The age past which a retention sweep's backlog, held for 15 minutes, fires
+    # LoomSweepBehind: a caught-up sweep reads about one pass and its interval.
+    sweepBehindSeconds: 900
+    # The code-index fleet rules fire only above these floors: at least
+    # codeTierMinEntries entries, and failing entries in at least
+    # min(codeTierFailingMinOrgs, the orgs running the tier) orgs.
+    codeTierMinEntries: 5
+    codeTierFailingMinOrgs: 3
+    # Shares of a tier's entries: failing (operator-side or shared causes), the rise of
+    # those over an hour, those also far behind, and of the measured entries those
+    # behind; entries with no known lag over all the tier's entries.
+    codeTierFailingRatio: 0.05
+    codeTierFailingRiseRatio: 0.02
+    codeTierFailingErrorRatio: 0.02
+    codeTierBehindRatio: 0.05
+    codeTierUnmeasuredRatio: 0.05
+    # Share of the followed code namespaces whose memory links newly trail their head.
+    codeLinksBehindRiseRatio: 0.02
 
 autoscaling:
   # Rate-limit shares resize by themselves as pods come and go.
@@ -217,6 +275,14 @@ ingress:
   #    paths: [{ path: /, pathType: Prefix }]
   tls: []
 
+# Org hosts (LOOM_ORG_HOST_SUFFIX): with `suffix` set (`orgs.example.com`), a request to
+# `<org>.orgs.example.com` acts in that org alone, and the ingress routes `*.<suffix>` to
+# the server. `tlsSecret` names the Secret of a wildcard certificate for `*.<suffix>`.
+# Roll the build out to every pod before setting the suffix, then add the wildcard DNS name.
+orgHost:
+  suffix: ""
+  tlsSecret: ""
+
 serviceAccount:
   create: true
   name: ""
@@ -235,7 +301,8 @@ nodeSelector:
 tolerations: []
 priorityClassName: ""
 
-# Spread pods over zones and nodes; off with topologySpread.enabled=false.
+# Spread pods over zones and nodes; off with topologySpread.enabled=false. The workers pods
+# always schedule anyway: a bound claim fixes their zone.
 topologySpread:
   enabled: true
   zoneSkew: 1
@@ -248,6 +315,10 @@ podSecurityContext:
   runAsUser: 999
   runAsGroup: 999
   fsGroup: 999
+  # Without it the kubelet chowns every file of a volume at each pod start: hours on a
+  # workers claim of millions of mirror and checkout files. Keep it if you replace
+  # podSecurityContext.
+  fsGroupChangePolicy: OnRootMismatch
   seccompProfile:
     type: RuntimeDefault
 securityContext:
@@ -256,16 +327,28 @@ securityContext:
   capabilities:
     drop: [ALL]
 
-# The pod's cache at /app/var: git mirrors and checkouts, the Go module cache
-# and lock files. Every pod rebuilds it (mirrors are cloned again), so it is
-# lost with the pod. emptyDir counts against node storage and evicts the pod
-# past sizeLimit; ephemeral gives each pod its own volume from a StorageClass.
-# Size it for full clones of every indexed repository plus the Go module cache;
-# the workers pods (`workers.cache`) also hold one checkout per compiler tier,
-# and the pod that runs an instance transfer holds its bundle twice.
+# A web pod's cache at /app/var: git mirrors, the Go module cache and lock files. Every pod
+# rebuilds it (mirrors are cloned again), so it is lost with the pod. emptyDir counts
+# against node storage and evicts the pod past sizeLimit; ephemeral gives each pod its own
+# volume from a StorageClass; existingClaim mounts a PersistentVolumeClaim you created
+# (`cache.existingClaim`), so the mirrors survive a pod roll. A ReadWriteOnce claim is held
+# by one pod at a time: the Deployment then uses the Recreate strategy (the old pod stops
+# before the new one starts), and the chart refuses more than one replica for it, any
+# autoscaling, and one claim for both roles. Size it for full clones of every indexed
+# repository plus the Go module cache; the pod that runs an instance transfer holds its
+# bundle twice. The workers pods keep theirs on `workers.claim`, or on the claim
+# `workers.claim.existingClaim` names.
 cache:
   volume: emptyDir
   sizeLimit: 20Gi
+  # The claim's name, with volume: existingClaim. The claim is created outside the chart.
+  existingClaim: ""
+
+  # false: the web pods clone no git mirror, at boot or on a read, and only the workers
+  # pods do, on claims that outlive a rollout. Needs `workers.enabled`. A web pod's
+  # history read then answers without a mirror unless `ephemeral.dataSourceRef` brought
+  # one (docs/operations/kubernetes.md#cache-and-git-mirrors).
+  cloneMirrors: true
   ephemeral:
     storageClassName: ""
     size: 50Gi
@@ -304,12 +387,15 @@ sandbox:
 mustMatchChange:
   publish: ""
 
-# Separate background-workers Deployment (LOOM_SERVES_TRAFFIC=false). Off: the
-# web pods elect one leader that runs the workers in a child process.
+# Separate background-workers StatefulSet (LOOM_SERVES_TRAFFIC=false). Off: the web pods
+# elect one leader that runs the workers in a child process. With `enabled` off the chart
+# switches the compiler tiers off on the web pods unless env, extraEnv or settingsFile turns
+# one on (docs/operations/kubernetes.md#compiler-tiers).
 workers:
   enabled: false
   # One leader runs the workers; a second pod is a warm standby that takes the
   # lease within seconds of a graceful stop (30 s after a crash) and gets a PDB.
+  # With 1, every rollout stops the workers while the only pod is replaced: run 2.
   replicaCount: 1
   # Sized for the C++ compiler tier: scip-clang runs `scipClangJobs` translation
   # units at once, a few GiB each on a large tree. Without a C++ entry 2 CPUs
@@ -324,9 +410,26 @@ workers:
   # LOOM_CODE_SCIP_CLANG_JOBS on the workers pods (a web pod that leads the
   # workers runs 1); 0 = half the node's CPUs, which the memory limit rarely covers.
   scipClangJobs: 4
-  # Merged over `cache` for the workers pods: mirrors plus a checkout (and its
-  # build tree) per compiler tier, the Go module cache.
-  cache: {}
+  # Each workers pod's claim at /app/var: git mirrors, a checkout and build tree per
+  # compiler tier, the Go module cache and instance transfer scratch. It outlives rollouts
+  # and is deleted with its pod's ordinal on a scale-down, or with the StatefulSet. Fixed at
+  # install: an upgrade that changes it fails (Forbidden), so grow a claim by editing its
+  # PVC (cache-<release>-workers-<n>) on a StorageClass with allowVolumeExpansion
+  # (docs/operations/kubernetes.md#the-workers-claims).
+  claim:
+    # A claim you created, mounted at /app/var instead of a claim per pod: one pod holds it, so
+    # the chart refuses more than one replicaCount, and it outlives the release. Empty: a claim
+    # per pod, made from storageClassName and size below.
+    existingClaim: ""
+    # "" = the cluster's default StorageClass: without one the claims stay Pending and no
+    # workers pod starts. Unused with existingClaim.
+    storageClassName: ""
+    size: 100Gi
+  # Postgres sizes of each workers process: a workers pod, or with `enabled` false
+  # the child the leading web pod starts. Its 60-odd loops share the pool.
+  pgPoolMaxSize: 8
+  pgDedicatedMax: 2
+  pgDedicatedLongMax: 2
 
 # A daily CronJob that runs `loom export-analytics`: the previous UTC day's
 # usage and a namespace snapshot as Parquet in an S3 bucket, for a data

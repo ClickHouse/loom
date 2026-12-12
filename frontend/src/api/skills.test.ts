@@ -4,7 +4,9 @@ import {
   countSkillDrafts,
   decideSkill,
   deleteSkill,
+  forkSkill,
   getLatestSkill,
+  getSkill,
   heldRevisions,
   listSkillDrafts,
   listSkills,
@@ -13,7 +15,7 @@ import {
 } from "./skills";
 
 // The skills client's requests: what the list read asks for, how the latest revision of a
-// namespace's skill is found, and what a save, a delete and a decision send.
+// namespace's skill is found, and what a save, a fork, a delete and a decision send.
 
 function stubFetch(...bodies: unknown[]) {
   const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => new Response("{}", { status: 200 }));
@@ -161,6 +163,34 @@ describe("getLatestSkill", () => {
     expect(sent(fetchMock, 1)).toMatchObject({ revision: 2, history: true, include_files: true });
   });
 
+  // Fails if a read that asks for evidence does not send the flag, if the read of the latest
+  // revision drops it on either of its two reads, or if a read that did not ask sends it:
+  // a built-in's read would then be refused or cost the server a role check.
+  it("getSkill sends include_evidence when asked", async () => {
+    const asked = stubFetch(detail({ revision: 2 }));
+    await getSkill(
+      { org: "acme", namespace: "team" },
+      { name: "deploy-notes", kind: "team" },
+      { includeEvidence: true },
+    );
+    expect(sent(asked)).toMatchObject({ name: "deploy-notes", kind: "team", include_evidence: true });
+
+    const plain = stubFetch(detail({ revision: 2 }));
+    await getSkill({ org: "acme", namespace: "team" }, { name: "loom", kind: "builtin" });
+    expect(sent(plain)).not.toHaveProperty("include_evidence");
+
+    const published = detail({
+      revision: 1,
+      content: "one",
+      history: [act("save", 1), act("publish", 1), act("save", 2)],
+    });
+    const both = stubFetch(published, detail({ revision: 2, unserved_content: "two", history: published.history }));
+    await getLatestSkill({ org: "acme", namespace: "team" }, "deploy-notes", { includeEvidence: true });
+    expect(both).toHaveBeenCalledTimes(2);
+    expect(sent(both, 0)).toMatchObject({ history: true, include_evidence: true });
+    expect(sent(both, 1)).toMatchObject({ revision: 2, history: true, include_evidence: true });
+  });
+
   // Fails if a second read is made for a skill whose published revision is its latest, or
   // for one that is not there.
   it("reads once when the first answer is the latest, or finds nothing", async () => {
@@ -194,6 +224,33 @@ describe("saveSkill and deleteSkill", () => {
     expect(sent(fetchMock)).not.toHaveProperty("source");
   });
 
+  // Fails if a save that was given no evidence sends the field (a revision that named none
+  // would be saved as one that names an empty list on purpose), if a save given entries
+  // sends other than those, or if an empty list, which says "cite none", is left out.
+  it("saveSkill sends evidence only when given", async () => {
+    const files = [{ path: "SKILL.md", text: "---\nname: deploy-notes\n---\n" }];
+    const none = stubFetch({ written: true, conflict: false, revision: 3, refusals: [], current: null });
+    await saveSkill({ org: "acme", namespace: "team" }, files, 2);
+    expect(sent(none)).not.toHaveProperty("evidence");
+
+    const evidence = [{ kind: "memory", namespace: "team", id: "0b0e7a52-3c1d-4f6e-9a57-2f4d8f0c6a11" }];
+    const given = stubFetch({
+      written: true,
+      conflict: false,
+      revision: 3,
+      refusals: [],
+      current: null,
+      ignored_args: ["evidence"],
+    });
+    const saved = await saveSkill({ org: "acme", namespace: "team" }, files, 2, { evidence });
+    expect(sent(given)).toMatchObject({ files, expected_revision: 2, evidence });
+    expect(saved.ignored_args).toEqual(["evidence"]);
+
+    const empty = stubFetch({ written: true, conflict: false, revision: 3, refusals: [], current: null });
+    await saveSkill({ org: "acme", namespace: "team" }, files, 2, { evidence: [] });
+    expect(sent(empty).evidence).toEqual([]);
+  });
+
   // Fails if the whole skill's delete leaves the revision out: the op reads a missing
   // number as 0 today, and the request says which delete it is.
   it("deletes a revision, or with 0 the whole skill", async () => {
@@ -204,6 +261,28 @@ describe("saveSkill and deleteSkill", () => {
     expect(sent(fetchMock)).toMatchObject({ org: "acme", namespace: "team", name: "deploy-notes", revision: 2 });
     await deleteSkill({ org: "acme", namespace: "team" }, "deploy-notes", 0);
     expect(sent(fetchMock, 1)).toMatchObject({ name: "deploy-notes", revision: 0 });
+  });
+});
+
+describe("forkSkill", () => {
+  // Fails if the call site is absent, or the browser sends files: the server reads the
+  // original's bytes, so the copy cannot differ from what was published.
+  it("forkSkill posts to the fork op", async () => {
+    const original = { namespace: "platform", name: "deploy-notes", revision: 4, content_sha256: "a".repeat(64) };
+    const answer = { written: true, conflict: false, revision: 1, refusals: [], current: null, forked_from: original };
+    const fetchMock = stubFetch(answer);
+    const forked = await forkSkill({ org: "acme", namespace: "apps" }, "platform", "deploy-notes", 0);
+    expect(forked.forked_from).toEqual(original);
+    expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/v1\/skill\.fork$/);
+    expect(sent(fetchMock)).toMatchObject({
+      org: "acme",
+      namespace: "apps",
+      from_namespace: "platform",
+      name: "deploy-notes",
+      expected_revision: 0,
+    });
+    expect(sent(fetchMock)).not.toHaveProperty("files");
+    expect(sent(fetchMock)).not.toHaveProperty("source");
   });
 });
 

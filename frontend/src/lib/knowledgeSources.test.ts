@@ -1,10 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
   accessRuleWords,
+  copiesWords,
+  copiesWithheld,
+  outsideBound,
+  withheldSourcesWords,
   copiesExpired,
   detailsHidden,
   credentialLabel,
+  cutLine,
   emptySourceForm,
+  evidenceWords,
   folderIds,
   kindLabel,
   databaseIds,
@@ -17,11 +23,15 @@ import {
   sourceFormFingerprint,
   sourceFormProblems,
   notImported,
+  sourceActions,
   syncBadge,
   syncCounts,
+  syncRequestWords,
   toggleInclude,
   unconvertedDetail,
+  workerModeWords,
   type KnowledgeSourceSync,
+  type SourceCaller,
   type SourceForm,
 } from "./knowledgeSources";
 
@@ -73,17 +83,87 @@ describe("syncBadge", () => {
   });
 
   it("reads an ok turn cut short as incomplete, one with another note as synced with a note", () => {
-    const cut = "pass bound reached";
-    expect(syncBadge(sync({ status: "ok", error: cut }))).toMatchObject({ text: "Incomplete", tone: "warn" });
-    expect(syncBadge(sync({ status: "ok", error: "listing: incomplete search" })).text).toBe("Incomplete");
-    expect(syncBadge(sync({ status: "ok", error: "listing: an item listed nothing; item 1: http_404" })).text).toBe(
-      "Incomplete",
-    );
+    const cut = sync({ status: "ok", error: "pass bound reached", cut_reason: "documents" });
+    expect(syncBadge(cut)).toEqual({
+      text: "Incomplete",
+      tone: "warn",
+      tip: "Stopped at the per-pass document limit; continues at the next sync pass.",
+    });
+    // A turn that left no note is still incomplete when the server names a bound.
+    expect(syncBadge(sync({ status: "ok", cut_reason: "reader_bound" })).text).toBe("Incomplete");
     expect(syncBadge(sync({ status: "ok", error: "item 2: http_404" }))).toMatchObject({
       text: "Synced with a note",
       tone: "warn",
     });
     expect(syncBadge(sync({ status: "no_transcript" }))).toMatchObject({ text: "no_transcript", tone: "warn" });
+  });
+
+  it("each word has its sentence", () => {
+    const line = (cut_reason: string) => cutLine(sync({ status: "ok", cut_reason }));
+    expect(line("documents")).toBe("Stopped at the per-pass document limit; continues at the next sync pass.");
+    expect(line("time")).toBe("Stopped at the per-pass time limit; continues at the next sync pass.");
+    expect(line("rate_limited")).toBe("Stopped by the source's rate limit; continues at the next sync pass.");
+    expect(line("reader_bound")).toBe(
+      "Stopped at the reader's own limit before the end of the listing; continues at the next sync pass.",
+    );
+    // A word a later server sends is shown as it is.
+    expect(line("quota")).toBe("Stopped early (quota); continues at the next sync pass.");
+    expect(cutLine(sync({ status: "ok" }))).toBe("");
+    expect(cutLine(sync({ status: "ok", cut_reason: "" }))).toBe("");
+    // The three continuations: the end of a rate limit's back-off, an assigned source
+    // cut any other way, any other source.
+    const limited = sync({ status: "failed", cut_reason: "rate_limited", next_due_at: "2026-03-01T12:30:00+00:00" });
+    expect(cutLine(limited, "worker")).toBe("Stopped by the source's rate limit; continues at Mar 1, 2026, 12:30 UTC.");
+    const partial = sync({ status: "importing", cut_reason: "reader_bound" });
+    // A partial listing is due at once, so the server answers the time of the list call:
+    // that is no time the turn goes on at.
+    expect(cutLine({ ...partial, next_due_at: "2026-03-01T12:30:00+00:00" }, "worker")).toBe(
+      "Stopped at the reader's own limit before the end of the listing; continues at its worker's next turn.",
+    );
+    expect(cutLine(partial, "worker")).toBe(
+      "Stopped at the reader's own limit before the end of the listing; continues at its worker's next turn.",
+    );
+    expect(cutLine(partial, "shared")).toBe(
+      "Stopped at the reader's own limit before the end of the listing; continues at the next sync pass.",
+    );
+  });
+
+  it("no text of the error decides the badge", () => {
+    for (const error of ["pass bound reached", "listing: incomplete search", "listing: an item listed nothing"]) {
+      expect(syncBadge(sync({ status: "ok", error }))).toEqual({
+        text: "Synced with a note",
+        tone: "warn",
+        tip: `The last sync noted: ${error}.`,
+      });
+    }
+  });
+
+  it("says what stopped a turn on the statuses that keep their badge", () => {
+    const partial = sync({ status: "importing", cut_reason: "reader_bound" });
+    expect(syncBadge(partial, "worker")).toEqual({
+      text: "Importing",
+      tone: "muted",
+      tip: "Stopped at the reader's own limit before the end of the listing; continues at its worker's next turn.",
+    });
+    expect(syncBadge(sync({ status: "rate_limited", error: "rate_limited" }))).toEqual({
+      text: "Rate limited",
+      tone: "warn",
+      tip: "Stopped by the source's rate limit; continues at the next sync pass.",
+    });
+    const limited = sync({
+      status: "failed",
+      reason: "rate_limited",
+      cut_reason: "rate_limited",
+      next_due_at: "2026-03-01T12:30:00+00:00",
+    });
+    expect(syncBadge(limited, "worker")).toEqual({
+      text: "Sync failed",
+      tone: "danger",
+      tip: "Stopped by the source's rate limit; continues at Mar 1, 2026, 12:30 UTC.",
+    });
+    // A turn that failed for another cause keeps its tip, whatever the server sends.
+    const failed = sync({ status: "failed", reason: "timeout", cut_reason: "reader_bound" });
+    expect(syncBadge(failed, "worker").tip).toBe("Retried by itself.");
   });
 
   // An assigned source's statuses: each says who acts next, and calls an MCP server
@@ -150,6 +230,77 @@ describe("syncBadge", () => {
     // A turn that ended after the removal imported again; a source never expired says nothing.
     expect(copiesExpired({ ...gone, last_synced_at: "2026-03-09T09:40:00+00:00" }, created)).toBe("");
     expect(copiesExpired(sync({ status: "ok", verified_at: "2026-03-02T09:00:00+00:00" }), created)).toBe("");
+  });
+
+  // A source verified on March 2 under a 36-hour withhold bound and a seven-day age bound,
+  // read on March 4: withheld since the evening of March 3, deleted on March 9.
+  const CREATED = "2026-03-01 09:00:00";
+  const NOW = Date.parse("2026-03-04T12:00:00Z");
+  const WITHHELD = sync({
+    status: "ok",
+    verified_at: "2026-03-02T09:00:00+00:00",
+    copies_withheld_at: "2026-03-03T21:00:00+00:00",
+    copies_delete_at: "2026-03-09T09:00:00+00:00",
+    copies_withheld: 42,
+  });
+
+  // Fails when the row of a withheld source does not say how many copies, since when and
+  // until when, or counts a source nobody ever verified from anything but its creation.
+  it("a withheld source's line gives the count, the last verified time and the deletion date", () => {
+    expect(copiesWithheld(WITHHELD, CREATED, NOW)).toBe(
+      "42 copies withheld: not verified since Mar 2, 2026, 09:00 UTC. Deleted on Mar 9, 2026, 09:00 UTC unless the worker verifies them.",
+    );
+    expect(copiesWithheld({ ...WITHHELD, verified_at: "" }, CREATED, NOW)).toContain(
+      "not verified since Mar 1, 2026, 09:00 UTC.",
+    );
+  });
+
+  it("one copy is singular and an absent count names none", () => {
+    expect(copiesWithheld({ ...WITHHELD, copies_withheld: 1 }, CREATED, NOW)).toMatch(/^1 copy withheld: /);
+    for (const copies_withheld of [null, undefined])
+      expect(copiesWithheld({ ...WITHHELD, copies_withheld }, CREATED, NOW)).toMatch(
+        /^Copies withheld: not verified since Mar 2, 2026, 09:00 UTC\. Deleted on /,
+      );
+  });
+
+  // Fails when a row says copies are withheld of a source that holds none, that is still
+  // served, whose copies are already deleted, or whose server sent no times.
+  it("a count of zero and a passed deletion time give no line", () => {
+    expect(copiesWithheld({ ...WITHHELD, copies_withheld: 0 }, CREATED, NOW)).toBe("");
+    const at = (time: string) => copiesWithheld(WITHHELD, CREATED, Date.parse(time));
+    // Exactly at the withhold time the copies are still served; exactly at the deletion
+    // time they are still withheld.
+    expect(at("2026-03-03T21:00:00Z")).toBe("");
+    expect(at("2026-03-03T21:00:01Z")).not.toBe("");
+    expect(at("2026-03-09T09:00:00Z")).not.toBe("");
+    expect(at("2026-03-09T09:00:01Z")).toBe("");
+    expect(copiesWithheld(sync({ status: "ok", copies_withheld: 3 }), CREATED, NOW)).toBe("");
+    expect(copiesWithheld({ ...WITHHELD, copies_delete_at: "soon" }, CREATED, NOW)).toBe("");
+  });
+
+  // Fails when a source whose last turn ended ok reads "Synced" while its copies are
+  // withheld, or when a status that names its own remedy loses its badge to the withheld one.
+  it("the badge reads Copies withheld only over a status that asks for nobody", () => {
+    const line = copiesWithheld(WITHHELD, CREATED, NOW);
+    for (const status of ["ok", "importing", ""])
+      expect(syncBadge({ ...WITHHELD, status }, "worker", 0, line)).toEqual({
+        text: "Copies withheld",
+        tone: "warn",
+        tip: line,
+      });
+    const kept = ["needs_reconnect", "blocked", "revoked", "failed"].map(
+      (status) => syncBadge({ ...WITHHELD, status }, "worker", 0, line).text,
+    );
+    expect(kept).toEqual(["Needs reconnecting", "Blocked", "Access withdrawn", "Sync failed"]);
+    expect(syncBadge(WITHHELD, "worker", 0, "").text).toBe("Synced");
+  });
+
+  it("the toggle's words count the sources with withheld copies", () => {
+    const counts = { expired_sources_week: 0, silent_sources: 0 };
+    expect(withheldSourcesWords({ ...counts, withheld_sources: 1 })).toBe("1 source has withheld copies");
+    expect(withheldSourcesWords({ ...counts, withheld_sources: 3 })).toBe("3 sources have withheld copies");
+    for (const none of [{ ...counts, withheld_sources: 0 }, counts, null, undefined])
+      expect(withheldSourcesWords(none)).toBe("");
   });
 });
 
@@ -532,5 +683,340 @@ describe("accessRuleWords", () => {
     expect(words(null, null)).toMatchObject({ copy: "", later: "" });
     expect(words()).toMatchObject({ copy: "", later: "" });
     expect(words(true, null)).toMatchObject({ copy: "Loom keeps a copy of each document.", later: "" });
+  });
+
+  it("a live owner-only worker source's sentence does not mention copies", () => {
+    for (const noun of NOUNS) {
+      const live = accessRuleWords(
+        { reader_policy: "owner_only", stores_copy: false, later_matches: false },
+        noun,
+        true,
+      );
+      expect(live).toEqual({
+        stated: true,
+        policy: `Only the source's owner reads it, whoever can see this ${noun}.`,
+        limits: [],
+        // A worker source has no permission listing for a token to read through.
+        token: "",
+        copy: "Read from the provider when asked; no copy is kept.",
+        later: "Only the selected resources; nothing is added later.",
+      });
+      // One that keeps a copy words the copies, as any owner-only source does.
+      expect(accessRuleWords({ reader_policy: "owner_only", stores_copy: true }, noun, true)).toMatchObject({
+        policy: `Only the source's owner reads the copies, whoever can see this ${noun}.`,
+        token: "",
+        copy: "Loom keeps a copy of each document.",
+      });
+    }
+    // Without `worker` every sentence is the one any other source reads.
+    expect(
+      accessRuleWords({ reader_policy: "owner_only", stores_copy: false, later_matches: false }, "collection"),
+    ).toMatchObject({
+      policy: "Only the source's owner reads the copies, whoever can see this collection.",
+      token: TOKEN,
+      later: "Only the files selected are imported.",
+    });
+  });
+
+  it("words team access and each reason a worker source is read by nobody", () => {
+    for (const noun of NOUNS) {
+      const policy = (reader_policy: string, reason = "") => accessRuleWords({ reader_policy, reason }, noun, true);
+      expect(policy("current_team_access")).toMatchObject({
+        stated: true,
+        policy: `The source's owner reads it, and each member of this ${noun} who links their own account reads it through that account.`,
+        token: "",
+      });
+      expect(policy("unavailable", "worker_copies_off").policy).toBe(
+        "Nobody can read this source: an operator of this deployment has stored copies of worker sources turned off.",
+      );
+      expect(policy("unavailable", "worker_paused").policy).toBe("Nobody can read this source while it is paused.");
+      // A live registration keeps no copy for the sentence to name.
+      expect(policy("unavailable", "mirrored_sources_off").policy).toBe(
+        "Nobody can read this source: an operator of this deployment has permission-checked sources turned off, which a live read also needs.",
+      );
+      // A reason it does not know keeps the fallback, and a registration that does not
+      // decode states no rule.
+      expect(policy("unavailable", "a_later_reason").policy).toBe(
+        "Nobody can read the copies on this deployment for now.",
+      );
+      expect(policy("not_stated")).toMatchObject({
+        stated: false,
+        policy: "This server does not say who can read the copies.",
+        later: "",
+      });
+    }
+  });
+});
+
+describe("workerModeWords", () => {
+  const row = (
+    worker: { mode: string; interval_seconds?: number | null } | null | undefined,
+    stores_copy: boolean | null = null,
+  ) =>
+    workerModeWords({
+      kind: "mcp",
+      // A mode a later server writes is still a string on the wire.
+      worker: worker as never,
+      access_rule: { reader_policy: "owner_only", stores_copy },
+    });
+
+  it("words each mode, its interval and a copy the rule says is kept", () => {
+    expect(row({ mode: "live" }, false)).toBe("read live");
+    expect(row({ mode: "snapshot" }, true)).toBe("snapshot, copy stored");
+    // The copy part is left out when the server does not say.
+    expect(row({ mode: "snapshot" })).toBe("snapshot");
+    expect(row({ mode: "selected_refresh", interval_seconds: 300 }, true)).toBe(
+      "refreshed every 5 minutes, copy stored",
+    );
+    expect(row({ mode: "selected_refresh", interval_seconds: 86_400 })).toBe("refreshed every 1 day");
+  });
+
+  it("names an interval by its largest whole unit", () => {
+    const every = (interval_seconds: number) => row({ mode: "selected_refresh", interval_seconds });
+    expect(every(3600)).toBe("refreshed every 1 hour");
+    expect(every(5400)).toBe("refreshed every 90 minutes");
+    expect(every(60)).toBe("refreshed every 1 minute");
+    expect(every(301)).toBe("refreshed every 301 seconds");
+    // No interval answered: the mode alone.
+    expect(row({ mode: "selected_refresh", interval_seconds: null }, true)).toBe("refreshed, copy stored");
+  });
+
+  it("prints nothing for a mode it does not know, a row with no registration, or another source", () => {
+    expect(row({ mode: "a_later_mode" }, true)).toBe("");
+    expect(row(null, true)).toBe("");
+    expect(row(undefined, true)).toBe("");
+    const worker = { mode: "live" } as const;
+    expect(workerModeWords({ kind: "gdrive", worker })).toBe("");
+    // An assigned source states who syncs it, not a registration's mode.
+    expect(workerModeWords({ kind: "mcp", worker, worker_subject: "sa:fleet:scout", managed_by: "sa:host" })).toBe("");
+  });
+});
+
+describe("evidenceWords", () => {
+  const unowned = (mode: string, code: string | undefined, policy = "source_permission_checked") =>
+    evidenceWords({
+      credential_mode: mode,
+      access_rule: { reader_policy: policy },
+      owned_by_caller: false,
+      permission_evidence: code,
+      // An administrator may be shown no sync time: the words never read it.
+      sync: sync({ last_synced_at: "" }),
+    });
+  const NOT_CURRENT = {
+    badge: "Not current",
+    text: "Nobody can read these copies now: no current listing of the provider's permissions vouches for them. A sync that completes its listing makes them current.",
+  };
+
+  it("evidence words answer for a source no person owns", () => {
+    for (const mode of ["shared", "crawl"]) {
+      expect(unowned(mode, "fresh")).toEqual({ badge: "", text: "Current." });
+      expect(unowned(mode, "stale")).toEqual(NOT_CURRENT);
+      expect(unowned(mode, "unknown")).toEqual({
+        badge: "",
+        text: "Not known. Open the source again in a moment.",
+      });
+      // A reader who is no administrator, and an older server: no row.
+      expect(unowned(mode, "")).toBeNull();
+      expect(unowned(mode, undefined)).toBeNull();
+      // Only a source whose copies the provider's permissions decide has the state.
+      for (const policy of ["collection_wide", "unavailable", "not_stated", "owner_only", ""])
+        expect(unowned(mode, "fresh", policy)).toBeNull();
+    }
+    // A connected source keeps its own answers.
+    expect(unowned("connected", "")).toEqual({ badge: "", text: "Shown to the source's owner." });
+    expect(unowned("connected", "stale")?.text).toBe(
+      "Not listed yet. Nobody can read the copies until the first sync completes.",
+    );
+    // A mode a later server writes has no row.
+    expect(unowned("worker", "fresh")).toBeNull();
+  });
+
+  it("an unknown code for an unowned source never reads as current", () => {
+    for (const mode of ["shared", "crawl"])
+      for (const code of ["a_later_code", "FRESH", "fresh "]) {
+        const words = unowned(mode, code);
+        expect(words).toEqual({ badge: "", text: "Not known. Open the source again in a moment." });
+        expect(words?.text).not.toContain(code.trim());
+      }
+  });
+});
+
+describe("outsideBound", () => {
+  // Fails when a flag has another sentence than its own, or the empty word, a missing
+  // field or a word of a newer server prints anything.
+  it("each flag has its sentence", () => {
+    expect(outsideBound({ outside_bound: "withhold" })).toBe(
+      "Turns arrive less often than the bound: its copies will be withheld between turns.",
+    );
+    expect(outsideBound({ outside_bound: "delete" })).toBe(
+      "Turns arrive less often than the bound: its copies will be deleted between turns.",
+    );
+    expect(outsideBound({ outside_bound: "" })).toBe("");
+    expect(outsideBound({})).toBe("");
+    expect(outsideBound({ outside_bound: "archive" })).toBe("");
+  });
+});
+
+describe("sourceActions", () => {
+  const registered = {
+    kind: "mcp",
+    worker_subject: "",
+    managed_by: "",
+    owned_by_caller: false,
+    paused: false,
+    worker: { mode: "selected_refresh" as const, interval_seconds: 900, resource_count: 2 },
+    sync: sync(),
+  };
+  const assigned = { ...registered, worker: null, worker_subject: "sa:fleet:scout", managed_by: "sa:host-control" };
+  const reader: SourceCaller = { subject: "rae", admin: false, writer: false, platformAdmin: false, closed: false };
+  const writer = { ...reader, writer: true };
+  const admin = { ...writer, admin: true };
+  const registrant = { ...writer, subject: "sa:host-control" };
+  const platformAdmin = { ...reader, platformAdmin: true };
+  const names = (...args: Parameters<typeof sourceActions>) => sourceActions(...args).map((item) => item.action);
+
+  // Fails when a caller is offered an item the server refuses them, or loses one it serves.
+  it("the actions offered follow the kind and the caller", () => {
+    const owned = { ...registered, owned_by_caller: true };
+    // A registration: its owner with the writer role and the place's administrator.
+    expect(names(owned, writer)).toEqual(["pause", "sync", "retire"]);
+    expect(names(registered, admin)).toEqual(["pause", "sync", "retire"]);
+    expect(names({ ...owned, paused: true }, writer)).toEqual(["resume", "sync", "retire"]);
+    // A live registration stores nothing to refresh.
+    expect(names({ ...owned, worker: { mode: "live" } }, writer)).toEqual(["pause", "retire"]);
+    // An owner without the writer role is refused by the server, and so is another writer.
+    expect(names(owned, reader)).toEqual([]);
+    expect(names(registered, writer)).toEqual([]);
+    expect(names(registered, registrant)).toEqual([]);
+    expect(names(registered, platformAdmin)).toEqual([]);
+    expect(names(registered, reader)).toEqual([]);
+    // A worker row the server reads as neither kind carries no `worker` block: the server
+    // refuses its pause and its refresh, and removes it.
+    expect(names({ ...registered, worker: null }, admin)).toEqual(["retire"]);
+    // An assigned source: the subject that assigned it retires it, pauses it with the
+    // writer role and resumes it with the admin role; any writer asks for a sync, and a
+    // platform admin retires only.
+    expect(names(assigned, registrant)).toEqual(["pause", "sync", "retire"]);
+    expect(names({ ...assigned, paused: true }, registrant)).toEqual(["sync", "retire"]);
+    expect(names({ ...assigned, paused: true }, { ...registrant, admin: true })).toEqual(["resume", "sync", "retire"]);
+    expect(names(assigned, { ...registrant, writer: false })).toEqual(["retire"]);
+    expect(names(assigned, admin)).toEqual(["sync"]);
+    expect(names(assigned, writer)).toEqual(["sync"]);
+    expect(names(assigned, platformAdmin)).toEqual(["retire"]);
+    expect(names(assigned, reader)).toEqual([]);
+    // The server's flag decides the owner: an assigned source has none.
+    expect(names({ ...assigned, owned_by_caller: true }, writer)).toEqual(["sync"]);
+    // A source that is no worker source is not this function's.
+    expect(names({ ...registered, kind: "gdrive" }, admin)).toEqual([]);
+  });
+
+  // Fails when a place that refuses a pause and a sync still offers them, or drops Retire.
+  it("a closed place offers Retire alone", () => {
+    const closed = { closed: true };
+    expect(names({ ...registered, owned_by_caller: true }, { ...writer, ...closed })).toEqual(["retire"]);
+    expect(names(registered, { ...admin, ...closed })).toEqual(["retire"]);
+    expect(names(assigned, { ...registrant, ...closed })).toEqual(["retire"]);
+    expect(names(assigned, { ...platformAdmin, ...closed })).toEqual(["retire"]);
+    expect(names(assigned, { ...writer, ...closed })).toEqual([]);
+    expect(names(registered, { ...writer, ...closed })).toEqual([]);
+  });
+
+  // Fails when a server that pauses no source is asked to pause or refresh one.
+  it("an entry without the paused field offers no pause and no refresh of a registered source", () => {
+    const { paused: _paused, ...older } = registered;
+    expect(names({ ...older, owned_by_caller: true }, writer)).toEqual(["retire"]);
+    expect(names(older, admin)).toEqual(["retire"]);
+    // An assigned source keeps the sync any writer could already ask for.
+    const { paused: _held, ...olderAssigned } = assigned;
+    expect(names(olderAssigned, registrant)).toEqual(["sync", "retire"]);
+    expect(names(olderAssigned, writer)).toEqual(["sync"]);
+  });
+
+  // Fails when a caller the server would answer `denied` (an administrator who is not the
+  // owner, an owner without the writer role) is offered the edit, when an entry of a server
+  // that replaces no selection offers it, or when a closed place does.
+  it("edit selection is offered to the owner alone, and only when the entry carries the source id", () => {
+    const id = "0b9d7c1e-5a55-4a0e-9a53-6f0f4d1f3c11";
+    const held = { ...registered, worker: { ...registered.worker, source_id: id } };
+    const owned = { ...held, owned_by_caller: true };
+    expect(names(owned, writer)).toEqual(["edit-selection", "pause", "sync", "retire"]);
+    // A paused registration keeps its flag through a replacement.
+    expect(names({ ...owned, paused: true }, writer)).toEqual(["edit-selection", "resume", "sync", "retire"]);
+    // The owner who is also the place's administrator.
+    expect(names(owned, admin)).toEqual(["edit-selection", "pause", "sync", "retire"]);
+    // An administrator who is not the owner manages the source and does not edit it.
+    expect(names(held, admin)).toEqual(["pause", "sync", "retire"]);
+    expect(names(owned, reader)).toEqual([]);
+    expect(names(held, writer)).toEqual([]);
+    // No id on the entry: the server that answered replaces no selection.
+    expect(names({ ...registered, owned_by_caller: true }, writer)).toEqual(["pause", "sync", "retire"]);
+    expect(names({ ...owned, worker: { ...registered.worker, source_id: null } }, writer)).toEqual([
+      "pause",
+      "sync",
+      "retire",
+    ]);
+    expect(names(owned, { ...writer, closed: true })).toEqual(["retire"]);
+    // An assigned source is changed where it was assigned, whatever its entry carries.
+    expect(names({ ...assigned, owned_by_caller: true, worker: held.worker }, registrant)).toEqual([
+      "pause",
+      "sync",
+      "retire",
+    ]);
+  });
+
+  // Fails when a paused source's Sync now is offered with no reason, when the reason of a
+  // withdrawn source is lost to the pause, or when a source that is not paused carries one.
+  it("sync now on a paused source carries its reason, after a withdrawn one's", () => {
+    const syncItem = (...args: Parameters<typeof sourceActions>) =>
+      sourceActions(...args).find((item) => item.action === "sync");
+    expect(syncItem({ ...assigned, paused: true }, writer)).toEqual({
+      action: "sync",
+      reason: "Paused by sa:host-control",
+    });
+    expect(syncItem({ ...registered, paused: true }, admin)).toEqual({ action: "sync", reason: "Paused" });
+    const withdrawn = "Access was withdrawn at the provider. Assign the source again to sync it.";
+    expect(syncItem({ ...assigned, paused: true, sync: sync({ status: "revoked" }) }, writer)?.reason).toBe(withdrawn);
+    expect(syncItem({ ...assigned, sync: sync({ status: "revoked" }) }, writer)?.reason).toBe(withdrawn);
+    expect(syncItem(assigned, writer)).toEqual({ action: "sync" });
+    expect(syncItem(registered, admin)).toEqual({ action: "sync" });
+  });
+});
+
+describe("copiesWords", () => {
+  // Fails when a word reads as another's sentence, when an answer without a word claims
+  // anything about the copies, or when a word of a later server is dropped.
+  it("each copies word has its sentence, and an unknown word is shown as sent", () => {
+    expect(copiesWords({ copies: "kept" })).toBe("Stored copies are kept.");
+    expect(copiesWords({ copies: "kept" }, "pause")).toBe(
+      "Stored copies are kept. They are not served while it is paused.",
+    );
+    expect(copiesWords({ copies: "kept" }, "resume")).toBe("Stored copies are kept.");
+    const times = { copies_withheld_at: "2030-01-02T00:00:00+00:00", copies_delete_at: "2030-01-09T00:00:00+00:00" };
+    expect(copiesWords({ copies: "expiring", ...times }, "pause")).toBe(
+      "Its copies are withheld after Jan 2, 2030, 00:00 UTC and deleted on Jan 9, 2030, 00:00 UTC unless it is resumed and verified.",
+    );
+    expect(copiesWords({ copies: "retiring" })).toBe("Its stored copies will be removed.");
+    expect(copiesWords({ copies: "none" }, "pause")).toBe("Nothing is stored for this source.");
+    expect(copiesWords({ copies: "" }, "pause")).toBe("");
+    expect(copiesWords({})).toBe("");
+    expect(copiesWords({ copies: "archived" })).toBe("archived");
+    expect(copiesWords({ copies: "constructor" })).toBe("constructor");
+  });
+});
+
+describe("syncRequestWords", () => {
+  // Fails when a worker source's request is said to start at the sync worker's pass.
+  it("words a worker source's request by its kind", () => {
+    const out = { enabled: true, starts_after: "" };
+    expect(syncRequestWords(out, "registered")).toBe("Requested. It is read again at its next turn.");
+    expect(syncRequestWords(out, "assigned")).toBe("Requested. Its worker starts it at its next check.");
+    expect(syncRequestWords(out)).toBe("Requested. It starts at the next scheduled pass.");
+    // A registration's request also waits for the switch that keeps worker copies.
+    expect(syncRequestWords({ ...out, enabled: false }, "registered")).toBe(
+      "Requested. Nothing runs until sync and stored worker copies are on for this deployment.",
+    );
+    expect(syncRequestWords({ ...out, enabled: false })).toBe(
+      "Requested. Sync is off on this deployment: nothing runs until it is on.",
+    );
   });
 });

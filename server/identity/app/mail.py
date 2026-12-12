@@ -1,6 +1,7 @@
 """The emails Loom sends over SMTP when `smtp_url`, `mail_from` and `public_base_url` are
-set: `grants.invite`'s invitation link and its notice to a person granted at once, and
-`namespace.join`'s email telling a namespace's admins of a new request. A failed send is
+set: `grants.invite`'s invitation link and its notice to a person granted at once,
+`namespace.join`'s email telling a namespace's admins of a new request, and the link that
+verifies a self-service org sign-up. A failed send is
 logged and reported as not sent: the invitation stands, and whoever made it copies the
 link instead, the grant stands untold, or the request waits in the dashboard."""
 
@@ -87,6 +88,23 @@ def _request(to: str, *, requester: str, namespace: str, role: str, url: str) ->
     return msg
 
 
+def _org_signup(to: str, *, org: str, url: str) -> EmailMessage:
+    msg = EmailMessage()
+    msg["From"] = settings.mail_from
+    local, _, domain = to.rpartition("@")
+    msg["To"] = f"{local}@{idna.encode(domain).decode('ascii')}"
+    # The caller checked `org` against the org name rule: a DNS label.
+    msg["Subject"] = f"Confirm the Loom org {org}"
+    msg["Date"] = formatdate(usegmt=True)
+    msg["Message-ID"] = make_msgid(domain=parseaddr(settings.mail_from)[1].rpartition("@")[2])
+    msg.set_content(
+        f"Someone signed up for the Loom org {org} with this address.\n\n"
+        f"To create it, open this link and confirm:\n{url}\n\n"
+        "The link works for 24 hours. If you did not sign up, ignore this email.\n"
+    )
+    return msg
+
+
 def _send(msg: EmailMessage) -> None:
     u = urlsplit(settings.smtp_url)
     host = u.hostname or ""
@@ -145,6 +163,12 @@ async def send_request(to: str, *, requester: str, namespace: str, role: str, ur
     return await _deliver(
         lambda: _request(to, requester=requester, namespace=namespace, role=role, url=url)
     )
+
+
+async def send_org_signup(to: str, *, org: str, url: str) -> bool:
+    """Mail `to` the link that verifies its sign-up for `org`; True when the mail server
+    took it."""
+    return await _deliver(lambda: _org_signup(to, org=org, url=url))
 
 
 async def _deliver(build: Callable[[], EmailMessage]) -> bool:

@@ -33,10 +33,12 @@ VERSIONS = 10
 AGENTS, USERS = 5, 1000
 # The budget of a page of 100 at another time, at p95.
 PAGE_BUDGET_S = 1.5
-# The sent form may be slower than its alternative by this share, and no more.
-SLOWER_BY = 1.25
-# A difference under this is the noise of one statement on a shared machine.
-NOISE_US = 10_000
+# Where the sent form is held to be no slower than its alternative, its median may be
+# over the other's by this share of the other's, or by the spread of the runs when that
+# is more.
+SLOWER_BY = 0.25
+# One statement's runs differ in the bytes they read by hundredths of a percent.
+BYTES_JITTER = 1.01
 RUNS = 5
 REQUESTS = 20
 
@@ -95,47 +97,77 @@ def _seed(ch: Any, me: dict[str, str], base: datetime) -> None:
 
 
 def _measure(ch: Any, sql: str, params: dict[str, Any]) -> tuple[list[Any], dict[str, int]]:
-    """The rows of one run of `sql` and what `system.query_log` recorded of it."""
-    query_id = f"past-scale-{uuid.uuid4().hex}"
-    rows = ch.query(sql, parameters=params, settings={"query_id": query_id}).result_rows
+    """The rows of one run of `sql` and what `system.query_log` recorded of it, found by
+    its `log_comment`: an embedded engine (Loom Lite) names each statement's query id
+    itself."""
+    tag = f"past-scale-{uuid.uuid4().hex}"
+    rows = ch.query(sql, parameters=params, settings={"log_comment": tag}).result_rows
+    return rows, _logged(ch, tag)
+
+
+def _logged(ch: Any, tag: str) -> dict[str, int]:
+    """What `system.query_log` recorded of the one statement sent with the comment `tag`:
+    the rows and bytes it read, its time in microseconds and its peak memory."""
     ch.command("SYSTEM FLUSH LOGS query_log")
     logged = ch.query(
         "SELECT read_rows, read_bytes, dateDiff('microsecond', query_start_time_microseconds,"
-        " event_time_microseconds) FROM system.query_log"
-        " WHERE type = 'QueryFinish' AND query_id = {id:String}",
-        parameters={"id": query_id},
+        " event_time_microseconds), memory_usage FROM system.query_log"
+        " WHERE type = 'QueryFinish' AND log_comment = {tag:String}",
+        parameters={"tag": tag},
     ).result_rows
-    assert len(logged) == 1, (query_id, logged)
-    read_rows, read_bytes, micros = (int(n) for n in logged[0])
-    return rows, {"rows": read_rows, "bytes": read_bytes, "us": micros}
+    assert len(logged) == 1, (tag, logged)
+    read_rows, read_bytes, micros, memory = (int(n) for n in logged[0])
+    return {"rows": read_rows, "bytes": read_bytes, "us": micros, "memory": memory}
 
 
 def _pair(
-    ch: Any, name: str, sent: str, other: str, params: dict[str, Any]
-) -> tuple[dict[str, int], dict[str, int]]:
-    """`sent`, the statement the code sends, against `other`, each run `RUNS` times in
-    turn: the median time and the rows and bytes read of each. Fails when they return
-    different rows, or when `sent` is slower than `other` by more than a quarter."""
-    runs: dict[str, list[dict[str, int]]] = {"sent": [], "other": []}
-    answers: dict[str, list[Any]] = {}
-    for _ in range(RUNS):
-        for form, sql in (("sent", sent), ("other", other)):
-            rows, cost = _measure(ch, sql, params)
-            runs[form].append(cost)
-            assert answers.setdefault(form, rows) == rows, f"{name}: {form} is not stable"
+    ch: Any,
+    name: str,
+    sent: str,
+    other: str,
+    params: dict[str, Any],
+    *,
+    reads_no_more: bool = True,
+    no_slower: bool = False,
+) -> None:
+    """`sent`, the statement the code sends, against `other`: each is run once to warm
+    it, then `RUNS` times in turn, and the rows and bytes read, the peak memory and the
+    times of each are printed. Fails when the two return different rows. With
+    `reads_no_more`, fails when `sent` read more rows than `other`, or more bytes by
+    over a hundredth, in most of the turns: a merge between the two runs of a turn
+    moves what the later one reads by a granule, and it lands in one turn. With
+    `no_slower`, fails when the median time of `sent` is over that of `other` by more
+    than a quarter and by more than the spread of either form's runs with its fastest
+    and slowest left out: under that spread a difference between two medians is the
+    noise of the runs."""
+    forms = (("sent", sent), ("other", other))
+    answers = {form: _measure(ch, sql, params)[0] for form, sql in forms}
     assert answers["sent"] == answers["other"], f"{name}: the two forms return different rows"
-    figures = []
-    for form in ("sent", "other"):
-        median = statistics.median(c["us"] for c in runs[form])
-        figures.append({**runs[form][0], "us": int(median)})
+    runs: dict[str, list[dict[str, int]]] = {"sent": [], "other": []}
+    for _ in range(RUNS):
+        for form, sql in forms:
+            rows, cost = _measure(ch, sql, params)
+            assert rows == answers[form], f"{name}: {form} is not stable"
+            runs[form].append(cost)
+    times = {form: sorted(c["us"] for c in costs) for form, costs in runs.items()}
+    median = {form: statistics.median(us) for form, us in times.items()}
+    for form, costs in runs.items():
         print(
-            f"{name:<28} {form:<6} rows {figures[-1]['rows']:>10,}  "
-            f"bytes {figures[-1]['bytes']:>12,}  median {median / 1000:>8.1f} ms"
+            f"{name:<28} {form:<6} rows {costs[0]['rows']:>10,}  "
+            f"bytes {costs[0]['bytes']:>12,}  memory {max(c['memory'] for c in costs):>11,}  "
+            f"median {median[form] / 1000:>7.1f} ms  "
+            f"({times[form][0] / 1000:.1f} to {times[form][-1] / 1000:.1f})"
         )
-    ours, theirs = figures
-    slower = ours["us"] > theirs["us"] * SLOWER_BY and ours["us"] - theirs["us"] > NOISE_US
-    assert not slower, f"{name}: the form the code sends is slower by more than 25%: {figures}"
-    return ours, theirs
+    if reads_no_more:
+        turns = list(zip(runs["sent"], runs["other"], strict=True))
+        for unit, allowed in (("rows", 1.0), ("bytes", BYTES_JITTER)):
+            more = sum(ours[unit] > theirs[unit] * allowed for ours, theirs in turns)
+            assert more * 2 < RUNS, f"{name}: the sent form reads more {unit}: {runs}"
+    if no_slower:
+        over = median["sent"] - median["other"]
+        spread = max(us[-2] - us[1] for us in times.values())
+        slower = over > median["other"] * SLOWER_BY and over > spread
+        assert not slower, f"{name}: the form the code sends is slower past the noise: {times}"
 
 
 def _granules(ch: Any, sql: str, params: dict[str, Any]) -> tuple[int, int]:
@@ -186,12 +218,15 @@ async def _each_deletes_one(
 
 
 async def test_final_cost_measured(client, me, ch_client) -> None:
-    """The statement that names a page's keys is measured against the three forms it
-    could take instead: with `FINAL`, with the aggregation in key order, and with the
-    cursor as a tuple comparison. Fails when the form the code sends returns other rows
-    than its alternative or is slower than it by more than 25%, when the cursor form
-    sent selects more granules than the tuple form, or when a page of 100 takes more
-    than 1.5 s at p95, also when each of its hundred users holds a deletion."""
+    """The statement that names a page's keys is measured against the four forms it
+    could take instead: with no fence leg, with `FINAL`, with the aggregation in key
+    order, and with the cursor as a tuple comparison. Fails when the form the code sends
+    returns other rows than its alternative or reads more rows or bytes than it, when
+    it is slower than the form with `FINAL` or with no fence leg past the noise of the
+    runs, when the cursor form sent selects more granules than the tuple form, or when
+    a page of 100 takes more than 1.5 s at p95, also when each of its hundred users
+    holds a deletion. The times against the forms in key order and with the tuple
+    cursor are printed and not held: nothing claims the sent form is the faster."""
     base = _now() - timedelta(days=VERSIONS + 2)
     _seed(ch_client, me, base)
     known = base + timedelta(days=VERSIONS // 2, hours=12)  # five versions a key count
@@ -210,15 +245,25 @@ async def test_final_cost_measured(client, me, ch_client) -> None:
         query, record_ns, scope=WHOLE_NAMESPACE, after=None, limit=101, **fence
     )
     # The statement leaves out the users an erasure's fence holds: with no such erasure
-    # it returns the rows it returns without that leg, and the pair shows what it costs.
+    # it returns the rows it returns without that leg, and the pair shows what it costs,
+    # the rows of the erasure ledger among it.
     assert sent.count(store._UNFENCED) == 1
-    _pair(ch_client, "with the fence's leg", sent, sent.replace(store._UNFENCED, ""), params)
+    unfenced = sent.replace(store._UNFENCED, "")
+    _pair(
+        ch_client,
+        "with the fence's leg",
+        sent,
+        unfenced,
+        params,
+        reads_no_more=False,
+        no_slower=True,
+    )
     table = "FROM loom.memory_versions\n"
     assert sent.count(table) == 1
-    ours, final = _pair(
-        ch_client, "FINAL", sent, sent.replace(table, "FROM loom.memory_versions FINAL\n"), params
-    )
-    assert ours["rows"] <= final["rows"]
+    with_final = sent.replace(table, "FROM loom.memory_versions FINAL\n")
+    _pair(ch_client, "FINAL", sent, with_final, params, no_slower=True)
+    # In key order the aggregation reads the same rows on this namespace; a larger one
+    # (`LOOM_PAST_TIME_KEYS`) shows whether the setting stops it early.
     _pair(
         ch_client,
         "aggregation in key order",
@@ -270,6 +315,124 @@ async def test_final_cost_measured(client, me, ch_client) -> None:
         )
     over = {name: _p95(times) for name, times in pages.items() if _p95(times) > PAGE_BUDGET_S}
     assert not over, f"a page of 100 over {PAGE_BUDGET_S} s at p95 with {KEYS:,} keys: {over}"
+
+
+class _Sent:
+    """Takes the statement a store read sends, and answers it with no rows."""
+
+    sql = ""
+    params: dict[str, Any]
+
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        self.sql, self.params = sql, dict(params or {})
+        return []
+
+
+def _key_at(ch: Any, me: dict[str, str], order: str, offset: int) -> tuple[str, ...]:
+    """The key `offset` keys from one end of the namespace, in key order `order`."""
+    by = ", ".join(
+        f"{column} {order}" for column in ("agent", "user_id", "session_id", "memory_key")
+    )
+    rows = ch.query(
+        "SELECT agent, user_id, session_id, memory_key FROM loom.memory"
+        f" WHERE org = {{org:String}} AND namespace = {{ns:String}} ORDER BY {by}"
+        " LIMIT 1 OFFSET {offset:UInt32}",
+        parameters={"org": me["org"], "ns": me["namespace"], "offset": offset},
+    ).result_rows
+    return tuple(str(part) for part in rows[0])
+
+
+async def test_the_heads_the_history_lacks_measured(me, ch_client) -> None:
+    """The statement that reads the heads the history holds no version of
+    (`store.heads_behind`), in the three ranges it is sent with: up to the last key of a
+    first page of 100, after the cursor of the last page of 100, and the whole scope, as
+    a search and a list that ends on its first page send it. Fails when it names a key
+    of a namespace whose every head has its history, when it is refused under the
+    ceilings of a caller-shaped read, when a page of 100 reads more than a tenth of the
+    rows the whole scope does, when the whole scope answers under a row limit that
+    holds its version rows and not its rows with them or is refused under one that
+    holds both, or when the statement reads more rows or bytes than it does with the set
+    of the history's keys built as a key condition, or is slower than that form past the
+    noise of the runs. Prints the rows and bytes read, the memory and the time of each."""
+    from server.core.ch import caller_shaped_ceilings
+
+    assert KEYS >= 2_000
+    base = _now() - timedelta(days=VERSIONS + 2)
+    _seed(ch_client, me, base)
+    known = base + timedelta(days=VERSIONS // 2, hours=12)
+    record_ns = _stamp(known) + 999
+    query = store.ScopeQuery(
+        me["org"],
+        me["namespace"],
+        "*",
+        "*",
+        "*",
+        head=store.HeadFilters(served=list_served_statuses()),
+    )
+    ranges = {
+        "first page of 100": (None, _key_at(ch_client, me, "ASC", 99)),
+        "last page of 100": (_key_at(ch_client, me, "DESC", 100), None),
+        "whole scope": (None, None),
+    }
+    ceilings = {k: int(v) for k, v in caller_shaped_ceilings().items() if v > 0}
+    print(f"\n{KEYS:,} keys, {KEYS * VERSIONS:,} version rows")
+    statements: dict[str, _Sent] = {}
+    figures = {}
+    for name, (after, up_to) in ranges.items():
+        sent = statements[name] = _Sent()
+        await store.heads_behind(
+            query,
+            record_ns,
+            scope=WHOLE_NAMESPACE,
+            after=after,
+            up_to=up_to,
+            since_s=int(time.time()),
+            margin_s=60,
+            ch=sent,  # type: ignore[arg-type]
+        )
+        runs = []
+        for _ in range(RUNS):
+            tag = f"past-scale-{uuid.uuid4().hex}"
+            settings = {"log_comment": tag, "read_overflow_mode": "throw", **ceilings}
+            rows = ch_client.query(sent.sql, parameters=sent.params, settings=settings).result_rows
+            assert rows == [], f"{name}: every head has its history, and the read names {rows[:3]}"
+            runs.append(_logged(ch_client, tag))
+        figures[name] = cost = {
+            **runs[0],
+            "us": int(statistics.median(c["us"] for c in runs)),
+            "memory": max(c["memory"] for c in runs),
+        }
+        print(
+            f"{name:<20} rows {cost['rows']:>10,}  bytes {cost['bytes']:>12,}  "
+            f"memory {cost['memory']:>12,}  median {cost['us'] / 1000:>8.1f} ms"
+        )
+    for page in ("first page of 100", "last page of 100"):
+        assert figures[page]["rows"] * 10 <= figures["whole scope"]["rows"], figures
+    whole, off = statements["whole scope"], "use_index_for_in_with_subqueries = 0"
+    # The rows and the version rows count together against a caller-shaped read's limit:
+    # a limit half the scope's keys below the rows the statement read refuses it. `FINAL`
+    # reads some granules of the rows twice, so both limits are taken from that figure.
+    throw = {"read_overflow_mode": "throw"}
+    read = figures["whole scope"]["rows"]
+    assert read >= KEYS * (VERSIONS + 1), figures
+    # Either leg alone reads at most `read - KEYS` rows: this limit holds each and not both.
+    with pytest.raises(Exception, match="TOO_MANY_ROWS"):
+        ch_client.query(
+            whole.sql,
+            parameters=whole.params,
+            settings={**throw, "max_rows_to_read": read - KEYS // 2},
+        )
+    inside = {**throw, "max_rows_to_read": read + 1024}
+    assert ch_client.query(whole.sql, parameters=whole.params, settings=inside).result_rows == []
+    assert whole.sql.count(off) == 1
+    _pair(
+        ch_client,
+        "set as a key condition",
+        whole.sql,
+        whole.sql.replace(off, off[:-1] + "1"),
+        whole.params,
+        no_slower=True,
+    )
 
 
 # The keys a run of dropped keys holds, and the most statements a page behind it sends:

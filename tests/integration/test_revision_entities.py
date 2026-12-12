@@ -418,7 +418,10 @@ async def test_an_empty_declaration_is_not_left_for_the_worker_to_tag(ch, org) -
 
     await _revised(org, memory_id, entities=[])
 
-    assert await find_unentitied_keys(batch_size=10, org_filter=org, ch=ch) == []
+    assert (
+        await find_unentitied_keys(batch_size=10, org_filter=org, ch=ch, exclude_orgs=frozenset())
+        == []
+    )
     # The mark that keeps the worker away is not an entity a read shows.
     got = await handle_memory_get(
         MemoryGetInput(

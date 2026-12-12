@@ -22,7 +22,14 @@ from server.memory.api.models_loom_search import SearchInput, SearchOutput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.loom_search.answer_first import withheld_note
 from server.memory.app.loom_search.tracker_leg import tracker_text_lines
-from server.memory.domain import code_change
+from server.memory.domain import code_change, served_label
+from server.memory.domain.context_layout import (
+    DISPUTE_UNSHOWN,
+    dispute_item_line,
+    place_dispute_items,
+    unshown_note,
+    unshown_notes,
+)
 from server.memory.domain.cut_mark import rest_mark
 from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS
@@ -212,43 +219,51 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                         "enum": list(get_args(SearchInput.model_fields["recipe"].annotation)),
                         "default": "",
                         "description": (
-                            "Optional retrieval profile. Empty uses Loom's default; "
-                            "fast is cheapest, quality widens hybrid recall, verbatim/code "
-                            "favor lexical matches, temporal and graph specialize retrieval."
+                            "Retrieval profile. Empty is Loom's default; fast is cheapest, "
+                            "quality widens hybrid recall, verbatim/code favor lexical matches."
                         ),
                     },
                     "page": {
                         "type": "string",
                         "default": "",
-                        "description": (
-                            "A `memory.next_page` handle from a previous loom_search "
-                            "response: serves the next slice of that same ranked list "
-                            "without searching again. Leave empty for a new question."
-                        ),
+                        # The tool's description says what a page is.
+                        "description": "`memory.next_page` of a previous response.",
                     },
                     "explain": {
                         "type": "boolean",
                         "default": False,
                         "description": (
-                            "Append a `why:` note per memory hit naming the ranking "
-                            "terms that placed it (key match, date proximity, entity, "
-                            "plane gate, …) and the server's provenance note."
+                            "A `why:` note per memory hit: its ranking terms and provenance."
                         ),
                     },
                     "live": {
                         "type": "boolean",
                         "default": False,
                         "description": (
-                            "Search the asker's connected sources without storing results; "
-                            "disabled by default."
+                            "Search the asker's connected sources without storing results."
                         ),
+                    },
+                    # The listing's ceiling has room for these words alone
+                    # (`test_mcp_listing_budget.py`). The answer's text names what the field
+                    # did not search.
+                    "reviewed_only": {
+                        "type": "boolean",
+                        "description": "Only memory another person verified.",
+                    },
+                    "known_as_of": {
+                        "type": "string",
+                        "description": "ISO time: answer from what was recorded by then.",
+                    },
+                    "as_of": {
+                        "type": "string",
+                        "description": "ISO date: answer about what held on that date.",
                     },
                     "bodies": {
                         "type": "string",
                         "enum": ["full", "excerpt", "none", "unit"],
                         "default": "excerpt",
                         "description": (
-                            "Memory: excerpt (default, 200 chars), full (1,200 chars; a "
+                            "Memory: excerpt (200 chars), full (1,200 chars; a "
                             "summary its head), unit (whole values within "
                             f"{_UNIT_BUDGET_TOKENS:,} tokens), "
                             "or none (keys, scores). More via memory.get."
@@ -911,6 +926,11 @@ def _next_step(hit: dict[str, Any]) -> str:
     return str(guidance.get("next_step") or "") if isinstance(guidance, dict) else ""
 
 
+def _dispute_of(hit: dict[str, Any]) -> Any:
+    guidance = hit.get("use_guidance")
+    return guidance.get("definition_dispute") if isinstance(guidance, dict) else None
+
+
 def _memory_section_lines(
     memory: dict[str, Any],
     mem_hits: list[dict[str, Any]],
@@ -918,6 +938,7 @@ def _memory_section_lines(
     *,
     explain: bool = False,
     instructions: bool = True,
+    namespace: str = "",
 ) -> list[str]:
     """The memory section of the loom_search text.
 
@@ -929,7 +950,18 @@ def _memory_section_lines(
     reading rule rides once, ahead of the block. Without a block (a later
     page) the agent reads the plain hit lines, which carry the block line's
     note for a hit that names code (`code_change.hit_note`), under the block's
-    sentence on what was compared.
+    sentence on what was compared. An undecided hit's line carries its label
+    (`served_label.label`) before its served text and no `[use: …]`, under the legend
+    of the labels printed (`served_label.legend`).
+
+    The block prints the other claims of a disputed definition under its paragraph
+    (`render_reader_block`). The plain lines print them too: under the hit's line, one
+    indented item per other claim, its body on one line and cut as the hit's excerpt
+    is. A claim that is itself a hit of `namespace`, the one the search addressed, is
+    printed once: its own line starts with the lead. A disputed definition whose
+    dispute object is incomplete says so (`unshown_notes`): once for the definitions
+    that share a key with it, after the last of them printed, and after the read that
+    lists every claim when no line named it yet.
     """
     block = str(memory.get("reader_block") or "").strip()
     out: list[str] = []
@@ -961,22 +993,107 @@ def _memory_section_lines(
     out.append("\nMemory hits:")
     if compared := code_change.compared(h.get("code_state") or "" for h in mem_hits[:top_k]):
         out.append(compared)
-    for h in mem_hits[:top_k]:
-        excerpt = (h.get("content_excerpt") or "").replace("\n", " ").strip()
+    shown = mem_hits[:top_k]
+    labels = [served_label.label(h.get("stage") or "", h.get("said_by") or "") for h in shown]
+    if legend := served_label.legend(labels):
+        out.append(legend)
+    disputes = [
+        (
+            str(h.get("memory_key") or "")
+            if (h.get("namespace") or namespace) == namespace
+            else "",
+            _dispute_of(h),
+        )
+        for h in shown
+    ]
+    leads, under = place_dispute_items(disputes)
+    read_named = False
+    for h, lbl, lead, claims, noted in zip(
+        shown, labels, leads, under, unshown_notes(disputes), strict=True
+    ):
+        served = served_label.text(
+            h.get("content_excerpt") or "",
+            h.get("stage") or "",
+            h.get("memory_type") or "",
+            json_text=True,
+        )
+        excerpt = served.replace("\n", " ").strip()
         ns_label = h.get("namespace") or "-"
         code = code_change.hit_note(h)
         why = why_note(h) if explain else (h.get("explanation") or "").replace("\n", " ").strip()
         rest = rest_mark(h)
+        said = served_label.lead(lbl) + (f"{lead} " if lead else "")
+        note = ""
+        if noted and not claims:
+            # No item is printed under the hit: the note ends its own text.
+            note, read_named = unshown_note(read=not read_named), True
         out.append(
-            f"  - [{h.get('memory_key')}] (ns={ns_label}){code} {excerpt[:200]}{rest}"
-            + (f" [use: {step}]" if (step := _next_step(h)) else "")
+            f"  - [{h.get('memory_key')}] (ns={ns_label}){code} {said}{excerpt[:200]}{rest}{note}"
+            # A step beside the label would be a second instruction on one line.
+            + (f" [use: {step}]" if (step := _next_step(h)) and not lbl else "")
             + ((f" [why: {why}]" if explain else f" ({why})") if why else "")
         )
+        for claim in claims:
+            item = dispute_item_line(claim, body_chars=200, read=not read_named)
+            out.append(f"      {item}")
+            read_named = True
+        if noted and claims:
+            out[-1] += DISPUTE_UNSHOWN
     return out
 
 
 # How many skipped namespaces the loom_search text names before "and N more".
 _SKIPPED_NAMED = 5
+
+
+def _covered(payload: dict[str, Any]) -> list[str]:
+    """The first line of the text of an answer for another time: what it covers (the
+    time, the one namespace searched and what is today's). None with no time field."""
+    coverage = payload.get("coverage")
+    return [str(coverage["summary"])] if coverage else []
+
+
+# The sections a `reviewed_only` search answers as not run (`fanout.NOT_SEARCHED`).
+_SKIPPABLE = ("knowledge", "profile", "conversations")
+
+
+def _not_searched(payload: dict[str, Any], arguments: dict[str, Any]) -> str:
+    """The line of a `reviewed_only` answer that names what was not searched: the
+    sections the answer marks `skipped`, the tracker, and the live sources when the call
+    asked for them. "" for any other answer."""
+    skipped = [
+        name for name in _SKIPPABLE if (payload.get(name) or {}).get("skipped") == "reviewed_only"
+    ]
+    if not skipped:
+        return ""
+    names = [*skipped, "tracker", *(["live sources"] if arguments.get("live") else [])]
+    return f"Not searched (reviewed_only): {', '.join(names)}"
+
+
+def _count_lines(
+    payload: dict[str, Any],
+    arguments: dict[str, Any],
+    top_k: int,
+    counts: tuple[int, int, int, int],
+) -> list[str]:
+    """The lines the text starts with: the tracker verdict and the count of each
+    section's hits (`counts`: memory, profile, knowledge, conversations). A
+    `reviewed_only` answer counts its memory hits alone and names what it did not search."""
+    mem_n, prof_n, know_n, conv_n = counts
+    query = arguments.get("query", "")
+    if not_searched := _not_searched(payload, arguments):
+        # No count is printed for a section that did not run: a zero would read as
+        # "searched, nothing found".
+        return [
+            f"loom_search '{query}': {mem_n} memory hit{'' if mem_n == 1 else 's'} "
+            f"verified by another person.{withheld_note(payload)}",
+            not_searched,
+        ]
+    return tracker_text_lines(payload.get("tracker"), top_k) + [
+        f"loom_search '{query}': {mem_n} memory, {prof_n} profile, "
+        f"{know_n} knowledge, {conv_n} conversation hit"
+        f"{'' if (mem_n + prof_n + know_n + conv_n) == 1 else 's'}.{withheld_note(payload)}"
+    ]
 
 
 def search_answer(
@@ -985,21 +1102,19 @@ def search_answer(
     """The MCP result of `search.query` (the `loom_search` tool): the text
     summary clients read first — the tracker verdict, the counts, then each
     section's hits — and the lean structured result. `payload` is the op's
-    output as the handler assembled it; `namespace` the one it addressed."""
+    output as the handler assembled it; `namespace` the one it addressed. A
+    `reviewed_only` answer counts its memory hits alone and names what it did not
+    search (`_count_lines`)."""
     top_k = int(arguments.get("top_k") or 5)
     explain = bool(arguments.get("explain") or False)
-    query = arguments.get("query", "")
     mem_hits = payload["memory"].get("results") or []
     know_hits = payload["knowledge"].get("results") or []
     prof_hits = payload["profile"].get("results") or []
     conv = payload["conversations"]
     conv_hits = conv.get("results") or conv.get("hits") or []
-    mem_n, know_n, prof_n, conv_n = len(mem_hits), len(know_hits), len(prof_hits), len(conv_hits)
-    lines = tracker_text_lines(payload.get("tracker"), top_k) + [
-        f"loom_search '{query}': {mem_n} memory, {prof_n} profile, "
-        f"{know_n} knowledge, {conv_n} conversation hit"
-        f"{'' if (mem_n + prof_n + know_n + conv_n) == 1 else 's'}.{withheld_note(payload)}"
-    ]
+    lines = _count_lines(
+        payload, arguments, top_k, (len(mem_hits), len(prof_hits), len(know_hits), len(conv_hits))
+    )
     if skipped := payload.get("namespaces_skipped"):
         named = ", ".join(skipped[:_SKIPPED_NAMED])
         more = len(skipped) - _SKIPPED_NAMED
@@ -1018,7 +1133,12 @@ def search_answer(
         _due = _instructions_due(mcp_session_id)  # The rule once per session
         lines.extend(
             _memory_section_lines(
-                payload["memory"], mem_hits, top_k, explain=explain, instructions=_due
+                payload["memory"],
+                mem_hits,
+                top_k,
+                explain=explain,
+                instructions=_due,
+                namespace=namespace,
             )
         )
     if know_hits:
@@ -1069,7 +1189,7 @@ def search_answer(
             },
         }
     return {
-        "content": [{"type": "text", "text": "\n".join(lines)}],
+        "content": [{"type": "text", "text": "\n".join(_covered(payload) + lines)}],
         "isError": False,
         "structuredContent": structured,
     }

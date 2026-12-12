@@ -20,9 +20,9 @@ SOURCES_SCOPE_PARAMS = {"col_prefix": "col-", "col_readable": ["col-board"]}
 
 
 async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from bench.code_grep_replay import RECOUNT_SQL
     from server.identity.app.traffic_class_registry import REGISTRY_CLASS_SQL
     from server.identity.store import namespace_census as nc
-    from server.insights.app.ops import _read_schema_sql
     from server.insights.store.admin import budget_violations_sql
     from server.llm.cache import read_sql
     from server.memory.app import chunk_links as cl
@@ -33,14 +33,12 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store.sweeps import entity_vectors_live_sql
     from server.memory.workers.orphan_vector_reconcile import orphan_identities_sql
     from server.memory.workers.usage_fold import ACTED_STATEMENT, IDENTITY_STATEMENT
-    from server.observability import grep_replay_probe as gp
 
     scoped = c["scoped"]
     # a bound on no column, on one key, and past (or up to the end of) one agent
     bounds = ((), sweep_sql.SORT_KEY, sweep_sql.AGENT_KEY)
     for sql in (
         read_sql(),
-        _read_schema_sql(),
         ir.integrity_counts_sql(),
         ir.DIM0_WITH_VECTOR_SQL,
         ir.TOMBSTONE_STATUS_DRIFT_SQL,
@@ -78,16 +76,21 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
         orphan_identities_sql(),
         ACTED_STATEMENT,
         IDENTITY_STATEMENT,
-        gp.LEDGER_SQL,
-        gp.RECOUNT_SQL,
+        RECOUNT_SQL,
     ):
         await ch.query_all(sql, {})
 
 
 async def _recall(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.knowledge.domain.session_reach import NamespaceReach, Reach
     from server.memory.domain.recall import RecallFilter, build_count_sql, build_recall_sql
 
     f = RecallFilter(
+        reach=Reach(
+            me="human:a@x.io",
+            mine=("human:a@x.io",),
+            by_ns={NS: NamespaceReach(NS, False, False, False, 0, "")},
+        ),
         tokens=["deploy", "window"],
         match="all" if c["filters"] else "any",
         since=datetime(2026, 1, 1, tzinfo=UTC) if c["filters"] else None,
@@ -136,6 +139,8 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await status_store.latest_rows(ch=ch)
     await status_store.resume_cursor("embedding_worker", ch=ch)
+    # What one worker's passes of 28 days counted: its own range of the sort key.
+    await status_store.counts_reading(status_store.COUNTS_READING_WORKER, ch=ch)
     # ops.incidents: the deployment's failing workers, the org's request failures and its
     # failing document sources.
     from server.insights.store import ops as ops_store
@@ -153,26 +158,31 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.observability import budget
 
     await budget.namespaces_over_cap([(ORG, NS), (ORG, "n2")], ch=ch)
-    # The usage fold's lightweight UPDATE of loom.memory's counters.
+    # The usage fold's batch: the cut, the totals page, the identity read, the
+    # reinforcement rows.
     from server.memory.workers import usage_fold as uf
 
     now = datetime(2026, 1, 1, tzinfo=UTC)
-    target = uf._Target(
-        memory_id="00000000-0000-0000-0000-000000000001",
-        org=ORG,
-        namespace=NS,
-        agent="a",
-        user_id="-",
-        memory_key="k1",
-        evidence=1,
-        recall=1,
-        last_recalled=now,
-        reinforcement=None,
-        last_activity=now,
-    )
-    await uf._fold_memory_rows(ch, [target], 10)
-    await uf._derive_watermark(ch, now)
     await uf._fold_batch(ch, uf.UsageFoldConfig(), uf.UsageFoldResult(), (now, ORG, NS, "m1"))
+
+
+# The usage fold's cut always answers one row.
+_FOLD_CUT_ROWS = rows_by_substring(
+    {"max(b) AS last": [{"n": 1, "last": datetime(2026, 1, 1), "read_at": datetime(2026, 1, 2)}]}
+)
+
+
+async def _usage_reconcile(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The usage reconcile walk's step: the next org, a slice end, the slice's totals,
+    from an org's first key or from a key inside it, to a key or to the org's end."""
+    from server.memory.store import usage
+
+    after = (NS, "6b47c9b7-0000-0000-0000-000000000001") if c["inside"] else None
+    upto = (NS, "6b47c9b7-0000-0000-0000-000000000009") if c["bounded"] else None
+    await usage.next_usage_org(ORG, ch=ch)
+    await usage.usage_slice_end(ORG, after, rows=100_000, ch=ch)
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+    await usage.usage_slice_totals(ORG, after, upto, since=at, before=at, ch=ch)
 
 
 async def _admin_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -409,8 +419,30 @@ async def _held_documents(ch: RecordingCH, c: dict[str, Any]) -> None:
     await pg_publish.held_documents(ORG, NS, [("a", "-", "-", "k1", 7)], ch=ch)
 
 
+async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The retired-version purge's statements: the keyset walk over the retired versions,
+    the documents of a namespace whose versions may go, the two deletes and the read of
+    unfinished mutations."""
+    from datetime import datetime
+
+    from server.knowledge.store import retired_purge as store
+
+    before = datetime(2031, 5, 1)
+    versions = [("fake-ngram-1024", "doc://a", 7)]
+    await store.retired_before(ch, before, store.START, 10)
+    await store.retired_before(ch, before, (ORG, NS, *versions[0]), 10)
+    await store.purgeable_documents(
+        ch, ORG, NS, ["doc://a"], deleted_before=before, written_before=1_900_000_000 * 10**9
+    )
+    await store.delete_chunks(ch, ORG, NS, versions)
+    await store.delete_supersessions(ch, ORG, NS, versions)
+    await store.unfinished_mutations(ch)
+
+
 async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The relink pass's reads: the namespaces holding key links, a page of key links
+    """The relink pass's statements: the namespaces holding links, a slice of row links
+    with the count of those without their row's key (a leg's first slice, a later one,
+    and the same rows read again), the insert that keys a slice, a page of key links
     with the rows that lack a link (the first page, one after a key link and one inside
     a key link), the rest of what a page's rows lack, the rows linking a fact at another
     value (every row, and those written since a time), the rows retired behind another,
@@ -429,6 +461,11 @@ async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
         (store.TRIPLES, ("alice", "know", "bob", "k1")),
         (store.PAIRS, ("alice", "bob", "k1")),
     ):
+        await store.key_slice(ch, tables, **scope, after="", limit=10)
+        await store.key_slice(ch, tables, **scope, after=row, limit=10)
+        await store.key_slice(ch, tables, **scope, after=row, last=row)
+        await store.key_links(ch, tables, **scope, after="", last=row)
+        await store.key_links(ch, tables, **scope, after=row, last=row)
         await store.unlinked_page(ch, tables, **scope, after=(), limit=10)
         await store.unlinked_page(ch, tables, **scope, after=(*key, ""), limit=10)
         await store.unlinked_page(ch, tables, **scope, after=(*key, row), limit=10)
@@ -499,12 +536,19 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await sources.assigned_copies(ORG, NS, item.source_id, "", 500, ch=ch)
     await sources.count_assigned_copies(ORG, NS, item.source_id, ch=ch)
+    # The source list's count of withheld copies: several sources' copies in one
+    # statement, grouped by the source id each address names.
+    await sources.count_copies_by_source(
+        ORG, NS, [item.source_id, "00000000-0000-0000-0000-000000000002"], ch=ch
+    )
     # The copies of the documents a turn names: at most 500 addresses, each a point of
     # the documents' sort key inside (org, namespace) and a granule of the chunks',
     # which sort by embedding model before address.
     await sources.assigned_stored_at(
         ORG, NS, item.source_id, [f"source-doc:{item.source_id}:" + "a" * 64], ch=ch
     )
+    # The copy at one address, as a put reads it: whether its chunks are live.
+    await sources.document_at(ORG, NS, f"source-doc:{item.source_id}:" + "a" * 64, ch=ch)
     # The copy age scan: every org's active assigned sources, from the start and from a
     # cursor.
     await sources.assigned_sources_page(("", "", ""), ch=ch)
@@ -513,10 +557,32 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     # namespace of its org, then the sync state of each in one read.
     await sources.assigned_across(ORG, "sa:docs-sync", ch=ch)
     await sources.read_states_of(ORG, [(NS, "decks"), ("team-ops", "runbooks")], ch=ch)
+    # The advice of a changed copy bound: every org's active assigned sources whose
+    # stored gap between verified turns is above the bound.
+    await sources.sources_with_gap_above(3600, limit=20, ch=ch)
+    # The stamp read of the withhold bound: the active assigned sources of a request's
+    # namespaces.
+    await sources.assigned_in(ORG, [NS, "team-ops"], limit=10_001, ch=ch)
     # Whether a namespace was made as an agent's home, by its directory tag.
     await sources.trust_made(
         ORG, NS, prefix="machine:", claim_tag="machine:agent-signup:claimed", ch=ch
     )
+
+
+async def _source_exclusions(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.knowledge.store import source_exclusions as lists
+    from server.knowledge.store import sources
+
+    # The lists of a namespace's sources in one read by key, and one list's write.
+    await lists.read(ORG, NS, ["decks", "runbooks"], ch=ch)
+    await lists.write(
+        ORG, NS, "decks", source_id="00000000-0000-0000-0000-000000000001", detail="", ch=ch
+    )
+    # The copies an exclusion names, each a point of the documents' sort key inside
+    # (org, namespace): an assigned source's by its key range, any other's by its tag.
+    uri = "source-doc:00000000-0000-0000-0000-000000000001:" + "a" * 64
+    await sources.copies_named(ORG, NS, [uri], prefix=uri[:-64], ch=ch)
+    await sources.copies_named(ORG, NS, ["https://docs.example.com/d/1"], tag="source:decks", ch=ch)
 
 
 async def _source_requests(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -614,6 +680,12 @@ def cases() -> list[Case]:
             {},
         ),
         Case(
+            "workers.source_exclusions",
+            "server.knowledge.store.source_exclusions",
+            _source_exclusions,
+            {},
+        ),
+        Case(
             "workers.decision_records",
             "server.memory.store.records",
             _decision_records,
@@ -622,6 +694,7 @@ def cases() -> list[Case]:
         Case("workers.audit_publish", "server.memory.store.pg_publish", _audit_publish, {}),
         Case("workers.held_documents", "server.memory.store.pg_publish", _held_documents, {}),
         Case("workers.graph_relink", "server.memory.store.graph_relink", _graph_relink, {}),
+        Case("workers.retired_purge", "server.knowledge.store.retired_purge", _retired_purge, {}),
         Case(
             "workers.vector_retirement",
             "server.memory.store.embeddings",
@@ -670,6 +743,12 @@ def cases() -> list[Case]:
             {"scoped": (False, True)},
         ),
         Case(
+            "workers.usage_reconcile",
+            "server.memory.store.usage",
+            _usage_reconcile,
+            {"inside": (False, True), "bounded": (False, True)},
+        ),
+        Case(
             "memory_recall.builder",
             "server.memory.domain.recall",
             _recall,
@@ -685,6 +764,7 @@ def cases() -> list[Case]:
             "server.memory.workers.orphan_vector_reconcile",
             _worker_passes,
             {"scoped": (False, True)},
+            rows=_FOLD_CUT_ROWS,
         ),
         Case(
             "admin_repo.readers",

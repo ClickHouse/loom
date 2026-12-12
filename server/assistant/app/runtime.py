@@ -17,7 +17,7 @@ import json
 import logging
 import time
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 import httpx
@@ -30,11 +30,12 @@ from server.assistant.domain.support import UNCHECKED
 from server.auth import fail_closed, sharing
 from server.auth.answer_tokens import ANSWER_JTI_PREFIX, is_answer_token
 from server.auth.authz import CachedGate, check_authorized
+from server.auth.default_namespace import auth_off_subject
 from server.auth.delegation import delegate
 from server.auth.directory import directory
-from server.auth.jwt import AuthInfo, new_jti
+from server.auth.jwt import AuthInfo, mint_token, new_jti
 from server.auth.session_protection import protected_for
-from server.core import request_tail, request_work, shielded
+from server.core import request_tail, request_work, shielded, tenant_slots
 from server.core.ch import set_query_tag
 from server.core.diagnostics import private_work
 from server.core.errors import (
@@ -137,6 +138,41 @@ def admitted_messages(messages: Any) -> list[dict[str, str]]:
     return kept
 
 
+def caller(auth: AuthInfo | None, org: str = "") -> AuthInfo:
+    """Who an answer acts for: the presented token's principal, or with auth off the
+    server's single user (`single_user`), in the asked `org` (the sign-up org where the
+    request names none, as on the chat route)."""
+    if auth is not None:
+        return auth
+    if settings.auth_actually_required():
+        raise AuthInsufficientError("the assistant answers as its caller: present a token")
+    return AuthInfo(
+        subject=auth_off_subject(),
+        org=org or settings.self_signup_org,
+        namespaces=("*",),
+        roles=(Role.ADMIN,),
+        is_service_account=False,
+    )
+
+
+def single_user(auth: AuthInfo) -> bool:
+    """Whether `auth` is the auth-off single user `caller` stands in for, not a presented
+    token: every verified token has an id (`jwt.token_id_of`)."""
+    return not auth.token_id and not settings.auth_actually_required()
+
+
+def _answer_claims(auth: AuthInfo, org: str, namespace: str) -> AuthInfo:
+    """The single user's answer token as the gate reads it: `viewer` on the namespace
+    alone, in `org`, scoped so a grant above viewer never raises it (`authz`)."""
+    return replace(
+        auth,
+        org=org,
+        namespaces=(namespace,),
+        roles=(Role.VIEWER,),
+        ns_roles=((namespace, Role.VIEWER.name.lower()),),
+    )
+
+
 def refuse_org_wide(auth: AuthInfo) -> None:
     """An org-wide (`*`) token cannot ask: an answer reads one org."""
     if auth.org == "*":
@@ -175,8 +211,11 @@ async def authorize(auth: AuthInfo, org: str, namespace: str) -> None:
                 reason="token_expires_soon",
                 left_s=left,
             )
+    # The single user needs no token, but the answer's tool calls present one: the gate
+    # decides that token, so an ask is admitted where its answer can read.
+    gated = _answer_claims(auth, org, namespace) if single_user(auth) else auth
     try:
-        await check_authorized(auth, Role.VIEWER, org, namespace)
+        await check_authorized(gated, Role.VIEWER, org, namespace)
     except PermissionError as e:
         if isinstance(e, LoomServerError):
             raise
@@ -190,6 +229,11 @@ async def asker_line(auth: AuthInfo, org: str, namespace: str) -> str:
     "how do I…" for this caller; it carries no subject or name, and grants nothing (the
     answer's token decides every read). Run once an answer is admitted, it never refuses
     one: a check that cannot run gives the role as unknown."""
+    if single_user(auth):
+        return (
+            "Loom, for how-to answers only: auth is off on this server, so this question "
+            "comes from its single user, who needs no token or grant for a call."
+        )
     try:
         role = await _gate_role(auth, org, namespace)
         place = _place(org, namespace)
@@ -246,6 +290,16 @@ def _place(org: str, namespace: str) -> str:
 async def _afford(org: str, namespace: str) -> None:
     """Refuse unconfigured models, a disabled org or an unreadable or spent share."""
     reason = service.configuration_error()
+    if reason in service.TOKEN_STATE_REASONS:
+        # It clears once this process next reads the token state from ClickHouse, so a
+        # client may ask again: not an operator's fix.
+        raise AssistantUnavailableError(
+            "the native assistant cannot answer",
+            reason=reason,
+            category="dependency",
+            retryable=True,
+            retry_after_s=5,
+        )
     if reason:
         raise AssistantUnavailableError("the native assistant cannot answer", reason=reason)
     if await switched_off(org):
@@ -269,7 +323,24 @@ async def _afford(org: str, namespace: str) -> None:
 async def answer_token(auth: AuthInfo, org: str, namespace: str, *, mirrored: bool = False) -> str:
     """The token one answer's tool calls read under: delegated from the caller's,
     `viewer` on the namespace alone, no longer-lived than an answer may run, and ended
-    with the caller's token, subject or sign-in session."""
+    with the caller's token, subject or sign-in session. The auth-off single user has no
+    token to delegate from: its answer's token is minted with the same role, namespace
+    and lifetime (`_answer_claims`)."""
+    jti = f"{ANSWER_JTI_PREFIX}{new_jti()}"
+    if single_user(auth):
+        claims = _answer_claims(auth, org, namespace)
+        return mint_token(
+            claims.subject,
+            claims.org,
+            list(claims.namespaces),
+            [r.name.lower() for r in claims.roles],
+            ns_roles=dict(claims.ns_roles),
+            ttl_seconds=int(settings.assistant_answer_ttl_s),
+            is_service_account=auth.is_service_account,
+            consumer=ASSISTANT_CONSUMER,
+            jti=jti,
+            session_protection=protected_for(auth),
+        )
     delegated = await delegate(
         auth,
         org=org,
@@ -285,7 +356,7 @@ async def answer_token(auth: AuthInfo, org: str, namespace: str, *, mirrored: bo
     return delegated.mint(
         auth.subject,
         consumer=ASSISTANT_CONSUMER,
-        jti=f"{ANSWER_JTI_PREFIX}{new_jti()}",
+        jti=jti,
         reads_as_creator=bool(reader and reader == delegated.creator),
         session_protection=protected_for(auth),
         answer_mirrors=mirrored and protected_for(auth),
@@ -306,10 +377,13 @@ def _take_slot(org: str, namespace: str) -> int:
 
 
 async def open_answer(auth: AuthInfo, org: str, namespace: str) -> Ticket:
-    """After `authorize` and the caller's rate-limit buckets: the cost refusals, the
-    answer's slot, its token and its asker line, run before anything streams, so a
-    refused request is an HTTP error and pays for no line. The stream gives the slot
-    back; so does `Ticket.release` on a refusal after this."""
+    """After `authorize` and the caller's rate-limit buckets: the org's vector-scan
+    admission, the cost refusals, the answer's slot, its token and its asker line, run
+    before anything streams, so a refused request is an HTTP error and pays for no line.
+    The stream gives the slot back; so does `Ticket.release` on a refusal after this."""
+    # Its memory scans come from tool calls after model calls: admitted now or refused
+    # before any spend, never partway through the answer.
+    tenant_slots.admit_vector_scans(org)
     mirrored = await _mirror_admission(org, namespace)
     with private_work() if mirrored else contextlib.nullcontext():
         await _afford(org, namespace)

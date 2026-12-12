@@ -32,6 +32,7 @@ CLIENT_CALL = (
     "called by a client program (a plugin hook, a bot, a CI job, an import or sync script), "
     "not by a person"
 )
+NEEDS_CHECKOUT = "needs a working tree and the repository's git history"
 
 
 def _named_once(*groups: dict[str, str]) -> dict[str, str]:
@@ -101,6 +102,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "context.pack",
             "conversation.append",
             "conversation.compact",
+            "conversation.import",
             "decision.chain",
             "decision.outcome",
             "decision.precedents",
@@ -190,6 +192,18 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ),
         CLIENT_CALL,
     ),
+    # ---- a platform's own administration
+    dict.fromkeys(
+        ("org.create", "org.get", "org.list", "org.update"),
+        "a platform admin onboards orgs from the API or an SDK, on a deployment with a "
+        "router; a self-hosted dashboard has no org directory to show",
+    ),
+    dict.fromkeys(
+        ("org.retention", "org.set_retention"),
+        "an org admin sets the org's default retention from the API or an SDK; the "
+        "Namespaces page shows each namespace's own retention, and the value the org "
+        "default gives is in namespace.get's effective retention",
+    ),
     # ---- a chat client's own feature
     dict.fromkeys(
         (
@@ -202,6 +216,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "a chat client calls it for the message its user picks, and the user finds saved "
         "messages there",
     ),
+    # ---- a repository's instruction files, read from a checkout
+    dict.fromkeys(("memory.instructions_sync",), NEEDS_CHECKOUT),
     # ---- the dashboard does this through another op
     {
         "grants.share_agent": (
@@ -216,12 +232,13 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "run by the program that exports from another memory system; the dashboard imports "
             "files with memory.import_curated"
         ),
-        "memory.apply": (
-            "the Memories page's bulk actions call the per-row ops (memory.pin, memory.delete)"
-        ),
         "memory.cross_promote": (
             "the memory drawer's Copy to… (memory.copy_to) makes the same copy with its lineage "
             "link; this by-id form needs admin on both namespaces"
+        ),
+        "memory.delete_version": (
+            "the Memories page deletes the rows ticked on it with memory.apply, which "
+            "tombstones each row at the version its preview showed"
         ),
         "memory.search_trace": "Recall Lab explains each ranking with memory.search explain=true",
         "memory.touch": (
@@ -258,26 +275,9 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "the assistant agent's SQL tool; no dashboard page calls it until the Assistant "
             "page's chat"
         ),
-        "knowledge.corrections.apply": "a person accepts a plan with `loom corrections accept`",
-        "knowledge.corrections.cancel": (
-            "hosts and reviewers list and cancel corrections through the API, the SDKs and "
-            "the CLI; no dashboard page calls it until the Review queue shows corrections"
-        ),
-        "knowledge.corrections.get": (
-            "hosts and reviewers read a correction through the API, the SDKs and the CLI; no "
-            "dashboard page calls it until the Review queue shows corrections"
-        ),
-        "knowledge.corrections.list": (
-            "hosts and reviewers list and cancel corrections through the API, the SDKs and "
-            "the CLI; no dashboard page calls it until the Review queue shows corrections"
-        ),
-        "run.revision_runs": (
-            "read through the API, the command line and the SDKs; no dashboard page calls "
-            "it until the Served revisions section"
-        ),
-        "knowledge.schema_checks.set": (
-            "an admin attaches a check through the API or the CLI; the dashboard has no "
-            "attach dialog yet"
+        "knowledge.source.exclude": (
+            "read and changed through the API, the command line and the SDKs; the Sources "
+            "page lists each source and its documents and has no exclusion control"
         ),
         "knowledge.source.live": (
             "Requires a protected live result view; the dashboard reads stored copies"
@@ -298,9 +298,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "a worker subject's protocol with the server: it answers ids and hashes for "
             "the worker to compare; the Library shows the copies as documents"
         ),
-        "knowledge.source.worker_accounts": (
-            "Experimental source worker setup; the dashboard has no account enrollment view yet"
-        ),
         "knowledge.source.worker_approve": (
             "Experimental source worker setup; the dashboard has no worker approval view yet"
         ),
@@ -308,20 +305,20 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "an account host's control plane assigns a source and is the only place it is "
             "changed; the Sources page lists the source and who manages it"
         ),
+        "knowledge.source.worker_capabilities": (
+            "Experimental source worker setup; the dashboard has no capabilities panel yet"
+        ),
         "knowledge.source.worker_enroll": (
             "Experimental source worker setup; the dashboard has no account enrollment view yet"
         ),
         "knowledge.source.worker_link": (
             "Experimental source worker setup; the dashboard has no team source view yet"
         ),
-        "knowledge.source.worker_preview": (
-            "Experimental source worker setup; the dashboard has no worker source setup view yet"
-        ),
         "knowledge.source.worker_profiles": (
             "Experimental source worker setup; the dashboard has no worker approval view yet"
         ),
-        "knowledge.source.worker_register": (
-            "Experimental source worker setup; the dashboard has no worker source setup view yet"
+        "knowledge.source.worker_resources": (
+            "Experimental source worker setup; the dashboard has no resource picker yet"
         ),
         "knowledge.source.worker_unlink": (
             "Experimental source worker setup; the dashboard has no team source view yet"

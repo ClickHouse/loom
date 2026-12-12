@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from server.core.naming import named
+from server.memory.api.models_common import IdentityName
 
 ReportKindWire = Literal["missing", "incorrect", "outdated"]
 ReportStateWire = Literal["open", "taken", "needs_evidence", "resolved", "dismissed"]
@@ -17,7 +18,80 @@ ReportActionWire = Literal["take", "release", "request_evidence", "resolve", "di
 # namespace's shared copy of a key, or the namespace's own document; empty for none.
 ResolutionKindWire = Literal["", "memory", "shared", "document"]
 
-_EVIDENCE_HELP = "References only, never copied text: gap:<id>, reflection:<id> or run:<id>."
+# The ops whose answer a search reference reports.
+SearchOpWire = Literal["search.query", "memory.search", "knowledge.search"]
+HitKindWire = Literal["memory", "document"]
+# The request ids the transport accepts from a caller (`_CALLER_REQUEST_ID` in
+# server/transport/_common.py). A copy, since nothing below the transport imports it;
+# tests/unit/test_knowledge_reports.py holds the two together.
+REQUEST_ID_PATTERN = r"^[A-Za-z0-9._-]{1,64}$"
+# Code-shaped text and no closed list: a code a newer build serves is kept.
+_CODE_PATTERN = r"^[a-z_]{0,40}$"
+
+_EVIDENCE_HELP = (
+    "References only, never copied text: gap:<id>, reflection:<id>, run:<id> or"
+    " schema_check:<result id>."
+)
+
+
+def _version_number(v: int | str, name: str) -> int:
+    """A version sent as a number or as decimal text, inside the UInt64 it is stored in."""
+    if isinstance(v, str):
+        if not (v.isascii() and v.isdigit()):
+            raise ValueError(f"`{name}` is a version number")
+        v = int(v)
+    if not 0 <= v < 2**64:
+        raise ValueError(f"`{name}` is a version number")
+    return v
+
+
+class KnowledgeReportSearchHit(BaseModel):
+    """One hit of the search a report names."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: HitKindWire
+    key: str = Field(
+        min_length=1, max_length=512, description="The memory key, or the document's source URI."
+    )
+    version: int | str = Field(
+        default=0,
+        description="The hit's version or revision; a decimal string keeps a memory version"
+        " exact in JavaScript.",
+    )
+
+    @field_validator("version")
+    @classmethod
+    def _decimal(cls, v: int | str) -> int:
+        return _version_number(v, "version")
+
+
+class KnowledgeReportSearch(BaseModel):
+    """What a search that found nothing usable answered, as its caller reports it: the
+    request id and the verdict fields of the answer, never the query text."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    request_id: str = Field(
+        pattern=REQUEST_ID_PATTERN,
+        description="The X-Request-Id of the search's response.",
+    )
+    op: SearchOpWire = Field(description="The op that searched.")
+    abstain_code: str = Field(
+        default="", pattern=_CODE_PATTERN, description="The answer's abstain_code."
+    )
+    term_leg: str = Field(default="", pattern=_CODE_PATTERN, description="The answer's term_leg.")
+    retrieval_risk: str = Field(
+        default="", pattern=_CODE_PATTERN, description="The answer's retrieval_risk."
+    )
+    degraded: list[Annotated[str, Field(max_length=200)]] = Field(
+        default_factory=list, max_length=8, description="The answer's degraded entries."
+    )
+    hits: list[KnowledgeReportSearchHit] = Field(
+        default_factory=list,
+        max_length=20,
+        description="The hits the answer served that were not usable.",
+    )
 
 
 class KnowledgeReportsSubmitInput(BaseModel):
@@ -29,8 +103,8 @@ class KnowledgeReportsSubmitInput(BaseModel):
     org: str
     namespace: str
     agent: str = "-"
-    user_id: str = "-"
-    session_id: str = "-"
+    user_id: IdentityName = "-"
+    session_id: IdentityName = "-"
     run_id: str = Field(
         default="",
         max_length=128,
@@ -69,6 +143,11 @@ class KnowledgeReportsSubmitInput(BaseModel):
     related: list[str] = Field(
         default_factory=list, description="Other report ids about the same problem."
     )
+    search: KnowledgeReportSearch | None = Field(
+        default=None,
+        description="For a report with no target: the search that found nothing usable, as"
+        " you report it. Stored once, with the first filing.",
+    )
 
     @field_validator("run_id")
     @classmethod
@@ -79,13 +158,7 @@ class KnowledgeReportsSubmitInput(BaseModel):
     @field_validator("target_version")
     @classmethod
     def _decimal(cls, v: int | str) -> int:
-        if isinstance(v, str):
-            if not (v.isascii() and v.isdigit()):
-                raise ValueError("`target_version` is a version number")
-            v = int(v)
-        if not 0 <= v < 2**64:
-            raise ValueError("`target_version` is a version number")
-        return v
+        return _version_number(v, "target_version")
 
 
 class KnowledgeReportsSubmitOutput(BaseModel):
@@ -123,6 +196,45 @@ class KnowledgeReport(BaseModel):
     def _target_version_text(self) -> KnowledgeReport:
         self.target_version_text = str(self.target_version)
         return self
+
+
+class KnowledgeReportSearchHitServed(BaseModel):
+    kind: str
+    key: str
+    version: int = 0
+    # The same version as a decimal string, exact for a JavaScript caller.
+    version_text: str = ""
+    recorded: bool = Field(
+        default=False,
+        description="True when, as the report was filed, the read record held this item"
+        " under the report's request id and the reporter's token.",
+    )
+
+    @model_validator(mode="after")
+    def _version_text(self) -> KnowledgeReportSearchHitServed:
+        self.version_text = str(self.version)
+        return self
+
+
+class KnowledgeReportSearchServed(BaseModel):
+    """The search a report names, as its reporter stated it. The server confirms no field
+    of it; `recorded` on a hit is the one thing it adds."""
+
+    client_reported: bool = Field(
+        default=True, description="Always true: the caller stated these fields."
+    )
+    request_id: str
+    # Text, so a stored value never fails a read.
+    op: str
+    abstain_code: str = ""
+    term_leg: str = ""
+    retrieval_risk: str = ""
+    degraded: list[str] = Field(default_factory=list)
+    hits: list[KnowledgeReportSearchHitServed] = Field(
+        default_factory=list,
+        description="The hits the reporter named that you may know of; the rest are left"
+        " out with no count.",
+    )
 
 
 class KnowledgeReportDetail(KnowledgeReport):
@@ -166,6 +278,11 @@ class KnowledgeReportDetail(KnowledgeReport):
     )
     target_session_id: str = Field(
         default="", description="The session_id of that memory row; empty as target_agent is."
+    )
+    search: KnowledgeReportSearchServed | None = Field(
+        default=None,
+        description="For a report with no target: the search its reporter named; none"
+        " when they named none.",
     )
 
 

@@ -28,13 +28,14 @@ from server.embedding.documents import document_vector, document_vectors
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import (
+    MemoryAmendInput,
     MemoryUpdateByIdInput,
     MemoryUpdateByIdOutput,
     MemoryUpdateCandidate,
     MemoryUpdateInput,
     MemoryUpdateOutput,
 )
-from server.memory.app import after_write, webhooks
+from server.memory.app import after_write, graph_write_marks, webhooks
 from server.memory.app import provenance as app_provenance
 from server.memory.app.auto_resolution import Follow, follow_beside_response
 from server.memory.app.conflicts import same_key_mark
@@ -56,6 +57,7 @@ from server.memory.domain import lock as _lock
 from server.memory.domain.delete_marks import copied_trace
 from server.memory.domain.embed_text import _build_embed_text, key_axis_text
 from server.memory.domain.excerpt import build_excerpt
+from server.memory.domain.grounding import CITED
 from server.memory.domain.memory_types import is_embedded
 from server.memory.domain.trust import attests, row_content_sha256
 from server.memory.store import key_write_lock, pg_memory
@@ -251,36 +253,11 @@ async def handle_memory_update(input: MemoryUpdateInput) -> MemoryUpdateOutput:
     import server.memory.store as memory_repo
 
     ch = get_client()
-    candidates = await _live_rows_for_key(input, ch)
+    candidates = await live_rows_for_key(input, ch)
     if not candidates:
         return MemoryUpdateOutput(updated=False, memory_key=input.memory_key, reason="not_found")
     if len(candidates) > 1:
-        rows = [
-            MemoryUpdateCandidate(
-                memory_id=str(r["memory_id"]),
-                agent=str(r.get("agent") or ""),
-                user_id=str(r.get("user_id") or ""),
-                session_id=str(r.get("session_id") or ""),
-                version=int(r.get("version") or 0),
-                status=str(r.get("status") or ""),
-            )
-            for r in candidates
-        ]
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "code": "AMBIGUOUS_KEY",
-                "message": (
-                    f"memory_key {input.memory_key!r} is live under "
-                    f"{len(rows)} identity tuples in namespace "
-                    f"{input.namespace!r}; pass a named agent/user_id/session_id "
-                    'to narrow it ("-" does not narrow, nor "*" for agent), or '
-                    "memory.update_by_id with one of the ids"
-                ),
-                "memory_key": input.memory_key,
-                "candidates": [c.model_dump() for c in rows],
-            },
-        )
+        raise ambiguous_key(input.memory_key, input.namespace, candidates)
     memory_id = str(candidates[0]["memory_id"])
     existing = await memory_repo.get_by_id(
         memory_id,
@@ -307,7 +284,42 @@ async def handle_memory_update(input: MemoryUpdateInput) -> MemoryUpdateOutput:
     )
 
 
-async def _live_rows_for_key(input: MemoryUpdateInput, ch: Any) -> list[dict[str, Any]]:
+def ambiguous_key(
+    memory_key: str, namespace: str, candidates: Sequence[dict[str, Any]], *, by_id: bool = True
+) -> HTTPException:
+    """409 AMBIGUOUS_KEY for a key live under several identity tuples, listing them.
+    `by_id`: the op has a twin addressed by id to name as the other way out."""
+    rows = [
+        MemoryUpdateCandidate(
+            memory_id=str(r["memory_id"]),
+            agent=str(r.get("agent") or ""),
+            user_id=str(r.get("user_id") or ""),
+            session_id=str(r.get("session_id") or ""),
+            version=int(r.get("version") or 0),
+            status=str(r.get("status") or ""),
+        )
+        for r in candidates
+    ]
+    other = ", or memory.update_by_id with one of the ids" if by_id else ""
+    return HTTPException(
+        status_code=409,
+        detail={
+            "code": "AMBIGUOUS_KEY",
+            "message": (
+                f"memory_key {memory_key!r} is live under "
+                f"{len(rows)} identity tuples in namespace "
+                f"{namespace!r}; pass a named agent/user_id/session_id "
+                f'to narrow it ("-" does not narrow, nor "*" for agent){other}'
+            ),
+            "memory_key": memory_key,
+            "candidates": [c.model_dump() for c in rows],
+        },
+    )
+
+
+async def live_rows_for_key(
+    input: MemoryUpdateInput | MemoryAmendInput, ch: Any
+) -> list[dict[str, Any]]:
     """Live (not tombstoned, not superseded) rows carrying `memory_key`
     under the namespace, newest version first, narrowed by whichever
     identity fields the caller supplied. Expired rows are included: the
@@ -411,7 +423,7 @@ def _update_embedding_row(
         temporal_confidence=getattr(existing, "temporal_confidence", 0.0),
         reinforcement_count=getattr(existing, "reinforcement_count", 1),
         last_reinforced_at=getattr(existing, "last_reinforced_at", None),
-        source_resource_id=getattr(existing, "source_resource_id", "") or "",
+        source_resource_id=memory_row["source_resource_id"] or "",
         mentioned_at=getattr(existing, "mentioned_at", None),
         invalid_at=getattr(existing, "invalid_at", None),
         # The version row's status (a verdict's, else the row's own: a conflicted row edited
@@ -463,7 +475,7 @@ def _refuse_blind_revival(input: Any, existing: MemoryRow) -> None:
         )
 
 
-def _check_update_precondition(input: Any, existing: MemoryRow) -> None:
+def check_update_precondition(input: Any, existing: MemoryRow) -> None:
     """Optimistic concurrency: the live row's hash must match before accepting."""
     if not input.if_match_sha256:
         return
@@ -510,6 +522,7 @@ async def _revised_edges(
     after the response; so do the links of an unchanged value to the pairs the entities
     declared for it do not make."""
     revalued = new_sha != existing.content_sha256
+    graph_write_marks.note_revision(existing, memory_row, new_sha)
     if revalued or entities is not None:
         await project_revised_edges(
             memory_row,
@@ -534,7 +547,7 @@ async def _revised_edges(
         drop_redeclared_edges_beside(scope, memory_id, new_sha, version, op=op)
 
 
-async def _update_sensitivity(
+async def update_sensitivity(
     existing: MemoryRow, serialized_value: str, tags: list[str]
 ) -> tuple[str, list[str]]:
     """(the revised row's sensitivity, its tags with the `sensitivity:` tag): the
@@ -573,7 +586,7 @@ def _revised_fields(input: Any, existing: MemoryRow) -> tuple[Any, str, str, lis
     return new_value, serialized_value, new_sha, new_tags, new_concepts
 
 
-def _enforce_char_limit(char_limit: int | None, serialized_value: str) -> None:
+def enforce_char_limit(char_limit: int | None, serialized_value: str) -> None:
     # Server-enforced char cap (None = no cap). Callers preserving an
     # existing cap read the row's char_limit first and pass it back.
     if char_limit is not None and len(serialized_value) > char_limit:
@@ -669,6 +682,17 @@ def _revised_trace(existing: MemoryRow, new_value: Any) -> dict[str, str]:
     if new_value == existing.value:
         return {}
     return {"source_trace": copied_trace(existing.source_trace)}
+
+
+def _saved_support(input: Any, existing: MemoryRow, pipeline: bool) -> dict[str, str]:
+    """What a caller's save of the text of a row graded `cited` resets: the grade, the
+    stored citations and the source they name, as a `memory.set` revision does. The
+    person who saves the text stands behind it without the old source, also when the
+    text is unchanged. A revision that names no value keeps them, and so does a
+    pipeline's, which nobody asked for."""
+    if pipeline or input.value is None or existing.grounding != CITED:
+        return {}
+    return {"grounding": "", "evidence": "", "source_resource_id": ""}
 
 
 def _refuse_stood_behind(head: MemoryRow) -> None:
@@ -990,9 +1014,9 @@ async def _commit_revision(
     policy: dict[tuple[str, str], int] | None,
 ) -> pg_memory.Committed:
     """Under Postgres: the version row committed over the very head the write read
-    (`heads_unchanged(exact=True)`, as `_insert_revision` checks it on ClickHouse) and the
-    policy its guard ran at, owing its document (the commit decides the old vectors'
-    retirement from the head it replaces). Nothing reaches ClickHouse unless it commits."""
+    (`heads_unchanged`, as `_insert_revision` checks it on ClickHouse) and the policy its
+    guard ran at, owing its document (the commit decides the old vectors' retirement from
+    the head it replaces). Nothing reaches ClickHouse unless it commits."""
     from server.memory.app import pg_admission
     from server.memory.store import pg_publish
 
@@ -1003,7 +1027,7 @@ async def _commit_revision(
             targets=pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW | owed,
             admission=pg_memory.Admission(
                 generations=dict(policy or {}),
-                recheck=pg_memory.heads_unchanged({identity_key(memory_row): existing}, exact=True),
+                recheck=pg_memory.heads_unchanged({identity_key(memory_row): existing}),
             ),
         )
     except (pg_memory.AdmissionMoved, pg_memory.HeadMoved):
@@ -1028,7 +1052,7 @@ async def _publish_revision(
     return None
 
 
-async def _refuse_blacklisted(
+async def refuse_blacklisted(
     org: str, namespace: str, value: str
 ) -> dict[tuple[str, str], int] | None:
     """The blacklist guard, and under the Postgres authority the policy generations it
@@ -1094,17 +1118,17 @@ async def _write_revision(
 
     _lock.assert_unlocked(existing, "value", op=op)
     _refuse_blind_revival(input, existing)
-    _check_update_precondition(input, existing)
+    check_update_precondition(input, existing)
 
     # Above the head it revises: one written on a replica whose clock is ahead included.
     new_version = version_over(existing)
     new_confidence = getattr(input, "confidence", None)
     new_value, serialized_value, new_sha, new_tags, new_concepts = _revised_fields(input, existing)
-    _enforce_char_limit(input.char_limit, serialized_value)
+    enforce_char_limit(input.char_limit, serialized_value)
 
     # Blacklist enforcement ("Refuse") — parity with memory.set, else an
     # edit could smuggle a blacklisted value past the write-time gate.
-    policy = await _refuse_blacklisted(input.org, existing.namespace, serialized_value)
+    policy = await refuse_blacklisted(input.org, existing.namespace, serialized_value)
 
     # The new value meets the namespace the way a memory.set value does — same semantic
     # conflict check, same verdicts — and it runs BEFORE the version is written so a pinned
@@ -1113,7 +1137,7 @@ async def _write_revision(
     # embedding to compare) and when the flag is off.
     # The new value is labelled as memory.set labels one, never below the row's own
     # label: a value that now holds a high shape is 'high' and is not embedded.
-    sensitivity, new_tags = await _update_sensitivity(existing, serialized_value, new_tags)
+    sensitivity, new_tags = await update_sensitivity(existing, serialized_value, new_tags)
     # The list the revision declares, or the row's entities its new value still names.
     declared = input.entities is not None
     entities = _revision_entities(
@@ -1144,9 +1168,15 @@ async def _write_revision(
         run_id=revision_run_id,
         **_authorship(existing, pipeline),
         **_revised_trace(existing, new_value),
+        **_saved_support(input, existing, pipeline),
         tombstoned_at=None,
         char_limit=input.char_limit,
         content_sha256=new_sha,
+        **(
+            memory_repo.capture_columns(app_provenance.capture_origin(), new_sha)
+            if existing.content_sha256 != new_sha
+            else {}
+        ),
         tags=new_tags,
         concepts=new_concepts,
         sensitivity=sensitivity,
@@ -1154,8 +1184,12 @@ async def _write_revision(
         **({"expires_at": None} if input.revive else {}),
         **({} if files is None else {"files": list(files)}),
         **({"confidence": float(new_confidence)} if new_confidence is not None else {}),
-        # A new value is not the redacted one.
-        **({"redacted_at": None, "redaction_reason": ""} if input.value is not None else {}),
+        # A new value is not the redacted one, nor the one a rejection's reason was about.
+        **(
+            {"redacted_at": None, "redaction_reason": "", "rejection_reason": ""}
+            if input.value is not None
+            else {}
+        ),
         **status_cols,
     )
     mark = await same_key_mark(

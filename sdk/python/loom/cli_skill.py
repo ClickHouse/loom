@@ -1,13 +1,15 @@
 """`loom skill list | show | diff | check | save | publish | reject | archive | delete |
-pull | status | usage`: read the skills a server holds, check a folder, save one as a
-draft, decide a revision, delete a revision or a whole skill, write a skill to a folder,
-and report which revisions were fetched.
+pull | status | usage | fork`: read the skills a server holds, check a folder, save one
+as a draft, decide a revision, delete a revision or a whole skill, write a skill to a
+folder, report which revisions were fetched, and fork a skill into another namespace.
 
 `list` prints the catalog `skill.list` answers: it follows the op's cursor through every
 page, or stops after `--limit` rows, and reads no row it does not print. `show` prints
 one skill as `skill.get` answers it: the server's notice, where its text lives (built
-into the server, a declared repository, or Loom alone), `SKILL.md`, then the files
-beside it. Exit 0 when the skill is printed, 1 when there is no such skill.
+into the server, a declared repository, or Loom alone), for a fork where it was forked
+from (`lineage_line`), `SKILL.md`, then the files beside it, and with `--evidence` the
+runs and memories the revision cites (`evidence_lines`). Exit 0 when the skill is
+printed, 1 when there is no such skill.
 
 `diff` reads two revisions with their files, or one revision and a folder, compares
 them here and prints a unified diff a file, then the command that publishes the
@@ -32,11 +34,15 @@ and the content hash. Exit 0 when the package rules pass, 1 on a refusal, 2 when
 folder cannot be read (nothing is sent).
 
 `save` reads a folder and, without `--apply`, only reads the server: the check report,
-the revision the save would write and the one it would replace. With `--apply` it sends
+the revision the save would write and the one it would replace, with what the save does
+to the evidence that revision cites (`evidence_drop_line`). With `--apply` it sends
 the folder to `skill.save` with the `--expected-revision` given, 0 when none is: the
 number is never filled from a read, so a save never replaces a revision its writer has
 not seen. Exit 0 when the save would be accepted or was stored, 1 on a refusal or a
 conflict, 2 when the folder cannot be read.
+
+`save --from-memory` saves a draft the server builds from the memories named, which it
+cites as its evidence, in place of a folder (`loom.cli_skill_from_memory`).
 
 `delete` names a skill `<namespace>/<name>` and, without `--apply`, only reads it: which
 revisions would go and whether the published one is among them. With `--apply` it calls
@@ -51,6 +57,9 @@ caller is listed. A server that answers neither field prints neither.
 
 `usage` prints which revisions of a namespace's skills were fetched and which skills
 are stale, in the server's sentences (`loom.cli_skill_usage`).
+
+`fork` copies another namespace's published skill into a namespace as a draft, after a
+plan that shows what the fork replaces (`loom.cli_skill_fork`).
 
 `pull` writes a revision to a folder beside a lock file and `status` compares such
 folders with what the server serves (`loom.cli_skill_pull`). `check`, `save` and `diff`
@@ -68,6 +77,7 @@ import difflib
 import json
 import shlex
 import sys
+import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -75,6 +85,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from loom.cli_declaration import agent_options
 from loom.errors import LoomError
 from loom.skills import FolderError, FolderFiles, read_folder
 
@@ -100,19 +111,22 @@ LIST_PAGE_ROWS = 200
 
 _GROUP_HELP = """List and read the skills a Loom server holds, check a skill folder against
 its package rules, save one as a draft, publish, reject or archive it, delete a
-revision or a whole skill, write a published skill to a folder, and report which
-revisions were fetched.
+revision or a whole skill, write a published skill to a folder, report which
+revisions were fetched, and fork another namespace's skill.
 
   loom skill list
   loom skill show loom --builtin
   loom skill check skills/deploy-notes
   loom skill save skills/deploy-notes --namespace team
+  loom skill save --from-memory team/deploy/rollback --namespace team --name deploy-rules \
+    --description "Rules to read before a deploy"
   loom skill diff team/deploy-notes
   loom skill publish team/deploy-notes --revision 2 --sha256 <content_sha256>
   loom skill delete team/deploy-notes --revision 2
   loom skill pull team/deploy-notes --to skills
   loom skill status skills
   loom skill usage team
+  loom skill fork platform/deploy-notes --namespace apps
 """
 
 _LIST_HELP = """List skills: the ones your namespaces hold, then the ones built into the
@@ -148,6 +162,10 @@ A skill built into the server is named alone, with --builtin. A namespace's skil
 named <namespace>/<name>; --revision N reads one revision of it, and --history lists
 every act recorded on it.
 
+A skill with an open draft prints one line that names the draft's revision. When the
+draft may have nobody to publish it, the next line says why and what fixes it: the
+server runs without sign-in, or no other administrator of the namespace holds a grant.
+
 The notice says how the server serves the skill, not what a client has loaded. The
 text of a revision that is not published is printed under a line that says so: read it
 to review it, not to follow it.
@@ -155,6 +173,14 @@ to review it, not to follow it.
 The source: line says where the text of the revision shown lives: built into this
 server, repository-backed with the repository, path and commit its save declared (Loom
 fetched none of them), or Loom-managed when the save declared none.
+
+A revision that is a fork prints one line more: the skill and revision it was forked
+from, that its text changed since it was forked, or that the original is in a namespace
+this token cannot read.
+
+--evidence prints the runs and memories the revision cites as what it was built from,
+one line an entry: its position, kind, namespace and id, and available or gone. An
+entry in a namespace this token cannot read is counted and not printed.
 
 Exit 0 when the skill is printed, 1 when there is no such skill, 2 when the server does
 not serve skill.get.
@@ -189,11 +215,30 @@ save would write, the revision it would replace and the command that saves it.
 when the flag is absent (a new skill). The server refuses the save when the skill has
 moved past N, and the command prints the revision it holds.
 
+--evidence KIND:NAMESPACE:ID names a run or a memory the draft was built from, as
+run:<namespace>:<run id> or memory:<namespace>:<memory id>; repeat it, 50 times at most.
+The server stores the ids alone, refuses the save when one names no row this token can
+read, and publishes the revision only while each row still exists. To drop an entry,
+save the same folder again without its flag. A save keeps no entry of the revision it
+replaces: when the two cite other entries, the plan says how many each cites.
+
+--from-memory NAMESPACE/KEY builds the draft from a memory instead of a folder; repeat
+it, 50 times at most with the --evidence flags counted. The value is split at its first
+slash. The server writes SKILL.md from a fixed template, with no model: --name and
+--description are its frontmatter, and each memory is one section under its key. The
+draft cites each memory as evidence. A memory this token does not read, one labelled
+high and one filed under a user are refused, and nothing is saved.
+
+  loom skill save --from-memory team/deploy/rollback --from-memory team/deploy/freeze \
+    --namespace team --name deploy-rules --description "Rules to read before a deploy"
+
 A saved revision is a draft: the namespace's writers read it, and no session is served
 it until an administrator other than its author, signed in as a person, publishes it.
 
-Exit 0 when the save would be accepted or was stored, 1 on a refusal or a conflict, 2
-when the folder cannot be read or the server does not serve skill.save.
+Exit 0 when the save would be accepted or was stored, 1 on a refusal or a conflict,
+when a memory is refused or when the server did not record the evidence, 2 when the
+folder cannot be read, the flags do not go together, an --evidence or --from-memory
+value is malformed, or the server does not serve skill.save or does not build drafts.
 """
 
 _DIFF_HELP = """Compare two revisions of a namespace's skill, or a revision and a folder.
@@ -310,8 +355,8 @@ def _caller_flags(p: Any) -> None:
 def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "skill",
-        help="list and read the server's skills, check a folder, save, decide, delete, pull "
-        "and report fetches",
+        help="list and read the server's skills, check a folder, save, decide, delete, pull, "
+        "report fetches and fork",
         description=_GROUP_HELP,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -346,14 +391,28 @@ def add_parser(sub: Any) -> None:
     show.add_argument(
         "--history", action="store_true", help="list every act recorded on a namespace's skill"
     )
+    show.add_argument(
+        "--evidence",
+        action="store_true",
+        help="list the runs and memories the revision cites, and whether each exists",
+    )
     _caller_flags(show)
     check = _action(actions, "check", "check a folder and list the operations it names", _HELP)
     check.add_argument("dir", help="the skill folder: it holds SKILL.md")
     check.add_argument("--namespace", help="namespace to check under (default: the token's first)")
     _caller_flags(check)
     save = _action(actions, "save", "save a folder as a namespace's next draft", _SAVE_HELP)
-    save.add_argument("dir", help="the skill folder: it holds SKILL.md")
+    save.add_argument("dir", nargs="?", help="the skill folder: it holds SKILL.md")
     save.add_argument("--namespace", required=True, help="the namespace that holds the skill")
+    save.add_argument(
+        "--from-memory",
+        action="append",
+        default=[],
+        metavar="NAMESPACE/KEY",
+        help="build the draft from this memory instead of a folder (repeatable)",
+    )
+    save.add_argument("--name", help="with --from-memory: the draft's name")
+    save.add_argument("--description", help="with --from-memory: the draft's description")
     save.add_argument(
         "--expected-revision",
         type=int,
@@ -364,6 +423,13 @@ def add_parser(sub: Any) -> None:
     save.add_argument("--source-repo", metavar="R", help="the repository the folder is from")
     save.add_argument("--source-path", metavar="P", help="the folder's path in that repository")
     save.add_argument("--source-commit", metavar="C", help="the commit the files are from")
+    save.add_argument(
+        "--evidence",
+        action="append",
+        default=[],
+        metavar="KIND:NAMESPACE:ID",
+        help="a run or a memory the draft was built from (repeatable)",
+    )
     save.add_argument("--apply", action="store_true", help="save the draft (default: only read)")
     _caller_flags(save)
     delete = _action(actions, "delete", "delete a revision or a whole skill", _DELETE_HELP)
@@ -375,10 +441,11 @@ def add_parser(sub: Any) -> None:
     _caller_flags(delete)
     _add_review_parsers(actions)
     # Imported here: the modules take their helpers from this one.
-    from loom import cli_skill_pull, cli_skill_usage
+    from loom import cli_skill_fork, cli_skill_pull, cli_skill_usage
 
     cli_skill_pull.add_parsers(actions)
     cli_skill_usage.add_parsers(actions)
+    cli_skill_fork.add_parsers(actions)
 
 
 def _add_review_parsers(actions: Any) -> None:
@@ -576,24 +643,94 @@ def _source_line(answer: dict[str, Any]) -> str:
     )
 
 
-def render_show(answer: dict[str, Any]) -> str:
-    """One skill as text: the notice, the source, `SKILL.md`, then each file's path, size
-    and digest, and its text where the answer carries it. The text of a revision that is
-    not published follows a line that says so; a skill with nothing published and no
-    revision named prints its state and its open draft."""
+def lineage_line(answer: dict[str, Any]) -> str:
+    """What `skill.get` says of where the answered revision's text came from; "" for a
+    revision that is no fork, and for an answer without the field. The original is
+    named only in an answer that holds it: the server leaves it out for a caller who
+    may not read its namespace."""
+    if not answer.get("forked"):
+        return ""
+    original = answer.get("forked_from")
+    if not original:
+        return "a fork (the original is in a namespace this token cannot read)"
+    skill = f"{original.get('namespace')}/{original.get('name')}"
+    named = f"{skill}, revision {original.get('revision')}"
+    if answer.get("content_sha256") == original.get("content_sha256"):
+        return f"forked from {named}"
+    return f"changed since it was forked from {named}"
+
+
+# Why a draft may have nobody to publish it, by the code a server answers
+# (`no_publisher`). The dashboard prints the same sentences (`noPublisherLine` in
+# frontend/src/views/skills/revision.ts).
+_NO_PUBLISHER = {
+    "sign_in_off": (
+        "Nobody can publish this draft: the server runs without sign-in, so no caller is "
+        "a person. Turn sign-in on."
+    ),
+    "no_other_admin": (
+        "No other administrator of {namespace} holds a grant, so this draft may have "
+        "nobody to publish it. Grant the admin role to a second person; an administrator "
+        "whose token carries the role can publish it now."
+    ),
+}
+
+
+def no_publisher_line(code: object, namespace: object) -> str:
+    """Why a draft of `namespace` may have nobody to publish it, and what fixes it; ""
+    for no code and for a code a later server answers that this build has no words for."""
+    return _NO_PUBLISHER.get(str(code or ""), "").replace("{namespace}", str(namespace))
+
+
+def evidence_lines(answer: dict[str, Any]) -> list[str]:
+    """The evidence of the revision a `skill.get` with `include_evidence` answered: one
+    line an entry the caller may read, with the position a refused publish names, then
+    how many entries were withheld and who could read them when they saved. Nothing for
+    an answer that holds no revision of a namespace's skill."""
+    if answer.get("kind") != "team" or not answer.get("revision"):
+        return []
+    count = int(answer.get("evidence_count") or 0)
+    if not count:
+        return ["evidence: none"]
+    entries = answer.get("evidence") or []
+    lines = ["evidence:"]
+    for e in entries:
+        state = "available" if e.get("available") else "gone"
+        lines.append(
+            f"  {e.get('position')}. {e.get('kind')} {e.get('namespace')} {e.get('id')}  {state}"
+        )
+    more = count - len(entries)
+    if answer.get("evidence_withheld") and more > 0:
+        are = "1 more entry is" if more == 1 else f"{more} more entries are"
+        savers = ", ".join(str(name) for name in answer.get("contributors") or [])
+        could = f"; {savers} could read them when they saved this revision" if savers else ""
+        lines.append(f"  {are} in namespaces this token cannot read{could}.")
+    return lines
+
+
+def render_show(answer: dict[str, Any], waits: str = "", *, evidence: bool = False) -> str:
+    """One skill as text: the notice, the source, the lineage of a fork, `SKILL.md`, then
+    each file's path, size and digest, and its text where the answer carries it. The text
+    of a revision that is not published follows a line that says so; a skill with nothing
+    published and no revision named prints its state. A draft shown says why it may have
+    nobody to publish it. An open draft that is not the revision shown is named, with
+    `waits`, that sentence of the draft, under it. With `evidence`, the lines of
+    `evidence_lines` come last."""
     parts = [_shown(answer.get("notice"))] if answer.get("notice") else []
+    if reason := no_publisher_line(answer.get("no_publisher"), answer.get("namespace")):
+        parts.append(_shown(reason))
     if answer.get("kind") == "team" and answer.get("revision"):
         parts += [_shown(line) for line in _listing_lines(answer)]
-    source = _source_line(answer)
-    if source:
-        parts.append(_shown(source))
+    parts += [_shown(line) for line in (_source_line(answer), lineage_line(answer)) if line]
     draft = answer.get("open_draft") or {}
     if not answer.get("revision") and answer.get("kind") == "team":
         parts.append(_shown(f"{answer.get('state')}: no revision is published."))
-        if draft:
-            parts.append(
-                _shown(f"Revision {draft.get('revision')} is an open draft: --revision shows it.")
-            )
+    if draft and draft.get("revision") != answer.get("revision"):
+        parts.append(
+            _shown(f"Revision {draft.get('revision')} is an open draft: --revision shows it.")
+        )
+        if waits:
+            parts.append(_shown(waits))
     if answer.get("content"):
         parts += ["", _text(answer.get("content"))]
     elif answer.get("unserved_content"):
@@ -611,6 +748,8 @@ def render_show(answer: dict[str, Any]) -> str:
     history = answer.get("history") or []
     if history:
         parts += ["", "history:", *(_shown(_history_line(entry)) for entry in history)]
+    if evidence and (cited := evidence_lines(answer)):
+        parts += ["", *(_shown(line) for line in cited)]
     return "\n".join(parts)
 
 
@@ -637,7 +776,12 @@ async def _session(
     from loom.agent import Agent
 
     agent = Agent(
-        args.org or "", namespace or "", "loom-cli", base_url=server, profile=args.profile
+        args.org or "",
+        namespace or "",
+        "loom-cli",
+        base_url=server,
+        profile=args.profile,
+        **agent_options(),
     )
     try:
         # The identity, from the token unless given, as `loom call` reads it.
@@ -753,6 +897,23 @@ def _list(args: argparse.Namespace, server: str | None) -> int:
     return 0
 
 
+def _open_draft_waits(args: argparse.Namespace, server: str | None, answer: dict[str, Any]) -> str:
+    """Why the open draft a `show` without `--revision` names may have nobody to publish
+    it: the answer of one more read, of that revision and with no file text. "" when no
+    draft is open, when the server says nothing, and when the read fails: the skill is
+    printed either way."""
+    draft = (answer.get("open_draft") or {}).get("revision")
+    if args.revision is not None or not draft:
+        return ""
+    namespace = str(answer.get("namespace") or "")
+    fields = {"name": answer.get("name"), "kind": "team", "revision": draft}
+    try:
+        second = _read(args, server, fields, namespace)
+    except (LoomError, httpx.HTTPError, OSError):
+        return ""
+    return no_publisher_line((second or {}).get("no_publisher"), namespace)
+
+
 def _show(args: argparse.Namespace, server: str | None) -> int:
     namespace, _, name = args.skill.rpartition("/")
     if args.builtin == bool(namespace):
@@ -771,13 +932,20 @@ def _show(args: argparse.Namespace, server: str | None) -> int:
         fields["revision"] = args.revision
     if args.history:
         fields["history"] = True
+    if args.evidence:
+        fields["include_evidence"] = True
     answer = _read(args, server, fields, namespace or None)
     if answer is None:
         return 2
+    # A server without the field serves the read and answers no evidence.
+    ignored = "include_evidence" in (answer.get("ignored_args") or [])
     if args.json:
         print(json.dumps(answer, indent=2))
     elif answer.get("found"):
-        print(render_show(answer))
+        waits = _open_draft_waits(args, server, answer)
+        print(render_show(answer, waits, evidence=args.evidence and not ignored))
+    if ignored:
+        print("This server answers no evidence: it is one release behind.", file=sys.stderr)
     if not answer.get("found"):
         print("loom skill show: no such skill", file=sys.stderr)
         return 1
@@ -802,10 +970,13 @@ def _check(args: argparse.Namespace, server: str | None) -> int:
     return 0 if answer.get("ok") else 1
 
 
-def _replaced(args: argparse.Namespace, server: str | None, name: str) -> dict[str, Any] | None:
-    """The skill's latest revision as the server answers it to this caller: its number,
-    state, author and when it was saved. An empty mapping when the namespace holds no
-    such skill; None when the server does not serve a read."""
+def _latest_read(
+    args: argparse.Namespace, server: str | None, name: str, *, evidence: bool = False
+) -> tuple[int, dict[str, Any]] | None:
+    """The number of the skill's latest revision and what `skill.get` answers this
+    caller for it, with its history; `evidence` asks for the rows it cites too. 0 and
+    an empty answer when the namespace holds no such skill; None when the server does
+    not serve a read."""
     # One page holds every skill of a namespace: the query keeps each skill whose name
     # or description holds `name`, and 200 is the op's largest page and the most skills
     # a namespace holds.
@@ -822,11 +993,27 @@ def _replaced(args: argparse.Namespace, server: str | None, name: str) -> dict[s
     rows = [s for s in listed.get("skills") or [] if s.get("name") == name]
     latest = int(rows[0].get("latest_revision") or 0) if rows else 0
     if not latest:
-        return {}
-    fields = {"name": name, "revision": latest, "history": True}
+        return 0, {}
+    fields: dict[str, Any] = {"name": name, "revision": latest, "history": True}
+    if evidence:
+        fields["include_evidence"] = True
     got = _read(args, server, fields, args.namespace)
-    if got is None:
-        return None
+    return None if got is None else (latest, got)
+
+
+def _replaced(args: argparse.Namespace, server: str | None, name: str) -> dict[str, Any] | None:
+    """The mapping of `replaced_of` for the skill's latest revision; None when the
+    server does not serve a read."""
+    read = _latest_read(args, server, name)
+    return None if read is None else replaced_of(*read)
+
+
+def replaced_of(latest: int, got: dict[str, Any]) -> dict[str, Any]:
+    """The skill's latest revision as the server answered it to this caller: its number,
+    state, author and when it was saved. An empty mapping when the namespace holds no
+    such skill."""
+    if not latest:
+        return {}
     acts = got.get("history") or []
     saved = [h for h in acts if h.get("act") == "save" and h.get("revision") == latest]
     return {
@@ -840,32 +1027,133 @@ def _replaced(args: argparse.Namespace, server: str | None, name: str) -> dict[s
     }
 
 
-def render_plan(folder: str, namespace: str, replaced: dict[str, Any]) -> str:
-    """What a save would do, and the command that does it."""
-    command = f"loom skill save {folder} --namespace {namespace} --apply"
+# The entries one draft cites, as the server bounds them.
+EVIDENCE_MAX = 50
+_EVIDENCE_KINDS = ("run", "memory")
+
+
+def evidence_entries(values: list[str]) -> list[dict[str, str]] | str:
+    """The `--evidence` values as the entries `skill.save` takes, in order, or the
+    sentence that says why they are not. A value is split at its first two colons: the
+    id is everything after the second."""
+    if len(values) > EVIDENCE_MAX:
+        return f"a draft cites at most {EVIDENCE_MAX} entries"
+    entries: list[dict[str, str]] = []
+    for value in values:
+        kind, _, rest = value.partition(":")
+        namespace, _, id = rest.partition(":")
+        if kind not in _EVIDENCE_KINDS or not namespace or not id:
+            return "name evidence as run:<namespace>:<run id> or memory:<namespace>:<memory id>"
+        entries.append({"kind": kind, "namespace": namespace, "id": id})
+    return entries
+
+
+def _entry_key(entry: dict[str, Any]) -> tuple[str, str, str]:
+    """An entry as the server compares it: a memory's id in its canonical form."""
+    kind, id = str(entry.get("kind")), str(entry.get("id"))
+    if kind == "memory":
+        try:
+            id = str(uuid.UUID(id))
+        except ValueError:
+            pass
+    return kind, str(entry.get("namespace")), id
+
+
+def replaced_evidence_count(got: dict[str, Any]) -> int | None:
+    """How many entries the revision a save would replace cites, from a read that asked
+    for its evidence; None when the server answered no count: one a release behind
+    ignores the flag."""
+    if "include_evidence" in (got.get("ignored_args") or []) or "evidence_count" not in got:
+        return None
+    return int(got["evidence_count"])
+
+
+def evidence_drop_line(got: dict[str, Any], evidence: list[dict[str, str]]) -> str:
+    """What a save over the revision `got` answers does to the evidence that revision
+    cites; "" when it cites none, when the server answered no count, and when this
+    save's entries are the same set as the entries answered with none withheld. An
+    entry the server withheld counts as dropped: this caller could not cite it."""
+    count = replaced_evidence_count(got)
+    if not count:
+        return ""
+    mine = {_entry_key(entry) for entry in evidence}
+    answered = {_entry_key(entry) for entry in got.get("evidence") or []}
+    if not got.get("evidence_withheld") and answered == mine:
+        return ""
+    cited = "1 entry" if count == 1 else f"{count} entries"
+    return f"Revision {got.get('revision')} cites {cited}; this save cites {len(mine) or 'none'}."
+
+
+def replaced_plan(
+    args: argparse.Namespace, server: str | None, name: str, evidence: list[dict[str, str]]
+) -> tuple[dict[str, Any], str] | None:
+    """What a save of `name` would replace, with the count of the evidence that revision
+    cites, and the line of `evidence_drop_line`; None when the server does not serve a
+    read."""
+    read = _latest_read(args, server, name, evidence=True)
+    if read is None:
+        return None
+    latest, got = read
+    replaced = replaced_of(latest, got)
+    count = replaced_evidence_count(got)
+    if replaced and count is not None:
+        replaced["evidence_count"] = count
+    return replaced, evidence_drop_line(got, evidence)
+
+
+def replaces_lines(replaced: dict[str, Any]) -> list[str]:
+    """The revision a new draft would be and the one it would replace, from the mapping
+    of `_replaced`."""
     if not replaced:
-        lines = ["next revision: 1 (a new skill)", "replaces: nothing"]
-    else:
-        lines = [
-            f"next revision: {replaced['next']}",
-            f"replaces: revision {replaced['revision']} ({replaced['state']}), saved by "
-            f"{replaced['author']} at {replaced['saved_at']}",
-        ]
+        return ["next revision: 1 (a new skill)", "replaces: nothing"]
+    return [
+        f"next revision: {replaced['next']}",
+        f"replaces: revision {replaced['revision']} ({replaced['state']}), saved by "
+        f"{replaced['author']} at {replaced['saved_at']}",
+    ]
+
+
+def render_plan(
+    folder: str,
+    namespace: str,
+    replaced: dict[str, Any],
+    evidence: list[dict[str, str]] | None = None,
+    dropped: str = "",
+) -> str:
+    """What a save would do, and the command that does it. `dropped` is the line of
+    `evidence_drop_line`."""
+    command = f"loom skill save {folder} --namespace {namespace} --apply"
+    lines = replaces_lines(replaced)
+    if replaced:
         command += f" --expected-revision {replaced['revision']}"
+    if dropped:
+        lines.append(dropped)
+    if evidence:
+        lines.append(f"evidence: {len(evidence)} entries")
+        for entry in evidence:
+            cited = f"{entry['kind']}:{entry['namespace']}:{entry['id']}"
+            lines.append(f"  {cited}")
+            command += f" --evidence {cited}"
+        lines.append("The server checks at the save that each exists and that this token reads it.")
     lines += ["nothing was saved. To save this folder as a draft:", f"  {command}"]
     return "\n".join(_shown(line) for line in lines)
 
 
-def render_saved(answer: dict[str, Any], expected: int) -> str:
-    """The answer of `skill.save` as text."""
+def render_saved(answer: dict[str, Any], expected: int, *, findings: bool = True) -> str:
+    """The answer of `skill.save` as text. A save that wrote prints the findings of its
+    answer first, unless the caller prints them itself (`findings=False`)."""
     name = f"{answer.get('namespace')}/{answer.get('name')}"
     if answer.get("written"):
+        found = (answer.get("findings") or []) if findings else []
         line = (
             f"saved {name} revision {answer.get('revision')} as a draft "
             f"(content_sha256 {answer.get('content_sha256')})"
         )
-        waits = "Waits for an administrator other than its author, signed in as a person."
-        return f"{_shown(line)}\n{waits}"
+        waits = no_publisher_line(answer.get("no_publisher"), answer.get("namespace")) or (
+            "Waits for an administrator other than its author, signed in as a person."
+        )
+        lines = [*(_note_line("finding", f) for f in found), line, waits]
+        return "\n".join(_shown(printed) for printed in lines)
     elif answer.get("conflict"):
         current = answer.get("current") or {}
         line = (
@@ -886,14 +1174,26 @@ def render_saved(answer: dict[str, Any], expected: int) -> str:
 
 
 def _save(args: argparse.Namespace, server: str | None) -> int:
+    # Imported here: the module takes its helpers from this one.
+    from loom import cli_skill_from_memory
+
+    if fault := cli_skill_from_memory.fault(args):
+        print(f"loom skill save: {fault}; nothing was sent", file=sys.stderr)
+        return 2
+    if args.from_memory:
+        return cli_skill_from_memory.save(args, server)
     folder = Path(args.dir)
     try:
         files = read_folder(folder)
     except (FolderError, OSError) as e:
         print(f"loom skill save: {_shown(e)}; nothing was sent", file=sys.stderr)
         return 2
+    evidence = evidence_entries(args.evidence)
+    if isinstance(evidence, str):
+        print(f"loom skill save: {evidence}; nothing was sent", file=sys.stderr)
+        return 2
     if not args.apply:
-        return _plan(args, server, folder, files)
+        return _plan(args, server, folder, files, evidence)
     # The number the caller gave, never one read here: a save replaces only a revision
     # its writer has seen.
     expected = args.expected_revision or 0
@@ -903,32 +1203,60 @@ def _save(args: argparse.Namespace, server: str | None) -> int:
     source = {"repo": args.source_repo, "path": args.source_path, "commit": args.source_commit}
     if any(source.values()):
         fields["source"] = {key: value for key, value in source.items() if value}
+    if evidence:
+        fields["evidence"] = evidence
+    return send_save(args, server, fields, expected)
+
+
+def send_save(
+    args: argparse.Namespace, server: str | None, fields: dict[str, Any], expected: int
+) -> int:
+    """Send one `skill.save` of `fields` and print its answer: the exit code of a save,
+    0 when stored or unchanged, 1 on a refusal, a conflict or evidence the server did
+    not record, 2 when the server does not serve the op."""
     answer, _ = _ask(args, server, SAVE_OP, fields, args.namespace)
     if answer is None:
         return 2
     print(json.dumps(answer, indent=2) if args.json else render_saved(answer, expected))
     refused = bool(answer.get("conflict") or answer.get("refusals"))
+    if "evidence" in (answer.get("ignored_args") or []):
+        # A server without the field serves the save and stores no evidence.
+        print(
+            "This server did not record the evidence: it is one release behind. Save again "
+            "after the upgrade.",
+            file=sys.stderr,
+        )
+        return 1
     return 1 if refused else 0
 
 
-def _plan(args: argparse.Namespace, server: str | None, folder: Path, files: FolderFiles) -> int:
+def _plan(
+    args: argparse.Namespace,
+    server: str | None,
+    folder: Path,
+    files: FolderFiles,
+    evidence: list[dict[str, str]],
+) -> int:
     """`save` without `--apply`: reads only."""
     answer, build = _ask(args, server, OP, {"files": list(files)}, args.namespace)
     if answer is None:
         return 2
     local = local_findings(folder.resolve(), files, answer)
-    replaced: dict[str, Any] | None = {}
+    replaced: dict[str, Any] = {}
+    dropped = ""
     if answer.get("ok"):
-        replaced = _replaced(args, server, str(answer.get("name") or ""))
-        if replaced is None:
+        held = replaced_plan(args, server, str(answer.get("name") or ""), evidence)
+        if held is None:
             return 2
+        replaced, dropped = held
     if args.json:
         report = {**answer, "findings": [*answer.get("findings", []), *local]}
-        print(json.dumps({"check": report, "replaces": replaced or None}, indent=2))
+        plan = {"check": report, "replaces": replaced or None}
+        print(json.dumps({**plan, **({"evidence": evidence} if evidence else {})}, indent=2))
     else:
         print(render(answer, local, build))
         if answer.get("ok"):
-            print(render_plan(args.dir, args.namespace, replaced or {}))
+            print(render_plan(args.dir, args.namespace, replaced, evidence, dropped))
     return 0 if answer.get("ok") else 1
 
 
@@ -1165,9 +1493,27 @@ def _misplaced(decision: str, answer: dict[str, Any], now: str) -> bool:
     return decision == "reject" and now == "draft" and revision != open_draft
 
 
+def _unserved(answer: dict[str, Any]) -> list[str]:
+    """The names of an answer's `operations` the server does not serve, in the order
+    answered; none for an answer without the field."""
+    return [str(op.get("name")) for op in answer.get("operations") or [] if not op.get("known")]
+
+
+def _unserved_lines(names: list[str]) -> list[str]:
+    """The sentence that names them, then one name a line; no line for none. It
+    refuses nothing: a skill may name an operation of another server version, or a
+    tool of its host."""
+    if not names:
+        return []
+    noun = "operation" if len(names) == 1 else "operations"
+    head = f"Names {len(names)} {noun} this server does not serve:"
+    return [head, *(f"  {name}" for name in names)]
+
+
 def decision_plan(decision: str, answer: dict[str, Any], sha256: str = "") -> dict[str, Any] | None:
     """What a decision would do, from a read of the skill: the revision, its hash and
-    author, and the state now and after. `state_after` is empty when the server would
+    author, the state now and after, and for a publish the operations the revision
+    names that the server does not serve. `state_after` is empty when the server would
     refuse. An archive reads the skill and is planned on the skill's state; None when
     the read found nothing to decide."""
     if not answer.get("found"):
@@ -1185,6 +1531,7 @@ def decision_plan(decision: str, answer: dict[str, Any], sha256: str = "") -> di
         "state_after": after if approved else "",
         "sha256_matches": approved,
         "changes": approved and bool(after) and after != now,
+        "unknown_operations": _unserved(answer) if decision == "publish" else [],
     }
 
 
@@ -1196,6 +1543,7 @@ def render_decision_plan(skill: str, plan: dict[str, Any], command: str) -> str:
         f"  author          {plan['author']}",
         f"  state now       {plan['state_now']}",
         f"  state after     {plan['state_after'] or 'unchanged: the server would refuse'}",
+        *_unserved_lines(plan["unknown_operations"]),
     ]
     run = ""
     if not plan["sha256_matches"]:
@@ -1217,11 +1565,13 @@ def render_decision_plan(skill: str, plan: dict[str, Any], command: str) -> str:
 
 def render_decided(skill: str, answer: dict[str, Any]) -> str:
     """The answer of `skill.decide` as text: the revision and the skill as the call
-    left them."""
+    left them, then the operations a published revision names that the server does not
+    serve."""
     revision, published = answer.get("revision"), answer.get("published_revision")
     what = f"{skill} revision {revision} is {answer.get('revision_state')}" if revision else skill
     serving = f"revision {published} is served" if published else "no revision is served"
-    return _shown(f"{what}; the skill is {answer.get('state')}: {serving}")
+    result = f"{what}; the skill is {answer.get('state')}: {serving}"
+    return "\n".join(_shown(line) for line in (result, *_unserved_lines(_unserved(answer))))
 
 
 def _decide(args: argparse.Namespace, server: str | None) -> int:
@@ -1272,7 +1622,7 @@ def _decide(args: argparse.Namespace, server: str | None) -> int:
 
 def run(args: argparse.Namespace, server: str | None) -> int:
     """Run `loom skill <action>`; a request that fails raises, as every command's does."""
-    from loom import cli_skill_pull, cli_skill_usage
+    from loom import cli_skill_fork, cli_skill_pull, cli_skill_usage
 
     actions = {
         "list": _list,
@@ -1287,5 +1637,6 @@ def run(args: argparse.Namespace, server: str | None) -> int:
         "pull": cli_skill_pull.pull,
         "status": cli_skill_pull.status,
         "usage": cli_skill_usage.usage,
+        "fork": cli_skill_fork.fork,
     }
     return actions[args.action](args, server)

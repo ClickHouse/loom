@@ -12,12 +12,13 @@ from typing import Any, Literal
 from fastapi import HTTPException
 
 from server.auth.context import current_auth
+from server.core import usage_counters
 from server.core.ch import caller_shaped, get_client
 from server.core.datetimes import naive_utc_now
 from server.core.past_time import Instants
 from server.core.tag_sql import TagFilter, list_tag_filter, tag_where
 from server.identity.app.request_scope import request_scope
-from server.identity.domain.read_scope import scope_where
+from server.identity.domain.read_scope import scope_where, session_where, user_where
 from server.memory.api.models_bulk import MemoryBulkGetInput, MemoryBulkGetOutput
 from server.memory.api.models_crud import (
     MemoryGetOutput,
@@ -36,9 +37,10 @@ from server.memory.api.models_search import (
     MemoryAggregateOutput,
     _AggregateRow,
 )
-from server.memory.app.get_output import duplicate_of_shown, row_output
+from server.memory.app.get_output import duplicate_of_shown, reads_usage_totals, row_output
 from server.memory.app.provenance import writer_actor
 from server.memory.app.served_superseded import ServedFlags, shown_successors
+from server.memory.domain import memory_stage
 from server.memory.domain import trust as _trust
 from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.identity_columns import IdentityColumn
@@ -132,7 +134,9 @@ async def handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
     if at is not None:
         out = await past_time_list.list_at(input, *at)
     else:
-        await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
+        await pg_validation.admit(
+            input.org, [input.namespace], owed=pg_memory.MEMORY_ROW, stamps=False
+        )
         with own_write_reads():
             out = await _handle_memory_list(input)
     _record_read_exposure("memory.list", input, [e.memory_key for e in out.entries])
@@ -232,6 +236,7 @@ async def _hidden_under_prefix(
         contains=input.contains or None,
         pinned_only=input.pinned_only,
         conflicted_only=input.conflicted_only,
+        undecided_only=input.undecided_only,
         include_tombstoned=input.include_tombstoned,
         include_duplicates=True,
         include_superseded=True,
@@ -314,6 +319,7 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
             contains=input.contains or None,
             pinned_only=input.pinned_only,
             conflicted_only=input.conflicted_only,
+            undecided_only=input.undecided_only,
             order_by="created_at_desc",
             limit=input.limit + 1,
             offset=input.offset,
@@ -420,6 +426,7 @@ async def _list_counts(
         input.contains or "",
         bool(input.pinned_only),
         bool(input.conflicted_only),
+        bool(input.undecided_only),
         bool(input.include_tombstoned),
         tuple(sorted(_served.items())),
         namespace_version,
@@ -438,6 +445,7 @@ async def _list_counts(
             contains=input.contains or None,
             pinned_only=input.pinned_only,
             conflicted_only=input.conflicted_only,
+            undecided_only=input.undecided_only,
             include_tombstoned=input.include_tombstoned,
             **_served,
             scope=scope,
@@ -453,6 +461,7 @@ async def _list_counts(
             contains=input.contains or None,
             pinned_only=input.pinned_only,
             conflicted_only=input.conflicted_only,
+            undecided_only=input.undecided_only,
             include_tombstoned=input.include_tombstoned,
             created_since=_today_start,
             **_served,
@@ -494,26 +503,32 @@ async def _list_by_score(
         "ns": input.namespace,
         "lim": input.limit + 1,
     }
+    # `*` on an identity axis drops that axis from WHERE, the rule the recency path
+    # (`memory_repo.list_by_namespace`) applies; comparing `agent = '*'` literally would return
+    # 0 rows for every namespace-wide caller. The writer columns are selected so a wildcard
+    # read can tell whose row each entry is, as the recency entries do.
+    # The fold's table has no session column, so its join is narrowed by the writer's
+    # predicates alone.
+    scope = request_scope()
+    writer = user_where(scope, params)
+    sessions = session_where(scope, params)
+    for axis, pname, predicates in (
+        ("agent", "agent", writer),
+        ("user_id", "uid", writer),
+        ("session_id", "sid", sessions),
+    ):
+        val = getattr(input, axis)
+        if val != "*":
+            predicates.append(f"{axis} = {{{pname}:String}}")
+            params[pname] = val
     where = [
         "org = {org:String}",
         "namespace = {ns:String}",
         "tombstoned_at IS NULL",
         "status != 'rejected'",
-        *scope_where(request_scope(), params),
+        *writer,
+        *sessions,
     ]
-    # `*` on an identity axis drops that axis from WHERE, the rule the recency path
-    # (`memory_repo.list_by_namespace`) applies; comparing `agent = '*'` literally would return
-    # 0 rows for every namespace-wide caller. The writer columns are selected so a wildcard
-    # read can tell whose row each entry is, as the recency entries do.
-    for axis, col, pname in (
-        ("agent", "agent", "agent"),
-        ("user_id", "user_id", "uid"),
-        ("session_id", "session_id", "sid"),
-    ):
-        val = getattr(input, axis)
-        if val != "*":
-            where.append(f"{col} = {{{pname}:String}}")
-            params[pname] = val
     if not served["include_duplicates"]:
         where.append("status != 'duplicate'")
     if not served["include_superseded"]:
@@ -535,14 +550,20 @@ async def _list_by_score(
         where.append("pinned = 1")
     if input.conflicted_only:
         where.append("status = 'conflicted'")
+    if input.undecided_only:
+        # Unaliased: the usage fold's join adds only `usage_*` columns.
+        where.append(memory_stage.UNDECIDED_SQL)
     # Wider pool so per-type quota trimming has rows to choose from.
     if input.quotas:
         params["lim"] = sum(input.quotas.values()) * 4 + 1
     # Cap value preview at 2 KB so long documents-as-memories don't bloat
     # the response; callers needing full value round-trip via memory.get.
+    # The ORDER BY reads the counters as last folded, from the writer's rows of the fold's
+    # table; the rows served are raised to their usage totals.
+    score = f"{usage_counters.EVIDENCE_COUNT} + {usage_counters.RECALL_COUNT} * 0.5"
     sql = f"""
         SELECT
-            memory_key, memory_type, confidence, version,
+            memory_id, memory_key, memory_type, confidence, version,
             created_at, expires_at, valid_at, pinned, status,
             evidence_count, recall_count, last_recalled_at,
             tags, entities, source_trace, sensitivity,
@@ -551,8 +572,9 @@ async def _list_by_score(
             value_preview AS value,
             value_len > 2048 AS value_truncated
         FROM loom.memory FINAL
+        {usage_counters.folded_join(" AND ".join(writer))}
         WHERE {" AND ".join(where)}
-        ORDER BY (evidence_count + recall_count * 0.5) DESC, created_at DESC
+        ORDER BY ({score}) DESC, created_at DESC
         LIMIT {{lim:UInt64}}
     """
     rows_dict = await get_client().query_all(sql, params=params)
@@ -560,8 +582,20 @@ async def _list_by_score(
         rows_dict = _within_quotas(rows_dict, input.quotas, input.limit + 1)
     truncated = len(rows_dict) > input.limit
     rows_read = min(len(rows_dict), input.limit)
+    rows_dict = rows_dict[: input.limit]
+    totals = await memory_repo.usage_totals_by_id(
+        input.org, input.namespace, [str(r["memory_id"]) for r in rows_dict], ch=get_client()
+    )
     rows_dict = await memory_repo.served_rows(
-        [{**r, "org": input.org, "namespace": input.namespace} for r in rows_dict[: input.limit]]
+        [
+            {
+                **r,
+                **usage_counters.raised(r, totals.get(str(r["memory_id"]))),
+                "org": input.org,
+                "namespace": input.namespace,
+            }
+            for r in rows_dict
+        ]
     )
     # Total in scope (pre-limit, pre-quota) so callers can show "N of TOTAL".
     _total_row = await get_client().query_one(
@@ -631,7 +665,7 @@ def _score_entry(r: dict[str, Any]) -> _MemoryListEntry:
 
 def _project_entries(out: MemoryListOutput, keep: frozenset[str] | None) -> MemoryListOutput:
     """Stamp the resolved field whitelist on every entry so
-    the wire carries only those keys (plus `memory_key` and `sensitivity`). None = untouched."""
+    the wire carries only those keys (plus `LIST_ENTRY_ALWAYS`). None = untouched."""
     if keep is not None:
         for e in out.entries:
             e._projection = keep
@@ -679,17 +713,19 @@ async def handle_memory_aggregate(
     for k in input.filter:
         _assert_safe_ident(k, "filter key")
 
-    # Read the native value_json column; dict-shaped writes populate it, but
-    # scalar values still live in the String `value`, so fall back to
-    # JSONExtract on value when value_json is empty/null.
+    # A string field is read from the stored text, as written: the value_json path of a
+    # row stored with date inference on holds a string that reads as a date as a Date.
+    # The path serves a field that is no string there (a number, or an object an import
+    # keeps beside a string value).
     select_parts: list[str] = []
     group_aliases: list[str] = []
 
     def _json_string(field: str) -> str:
         return (
             f"coalesce("
+            f"  nullIf(JSONExtractString(value, '{field}'), ''), "
             f"  nullIf(toString(value_json.{field}), ''), "
-            f"  JSONExtractString(value, '{field}')"
+            f"  ''"
             f")"
         )
 
@@ -785,7 +821,7 @@ async def follow_duplicate(input: Any, row: Any) -> tuple[Any, str | None]:
             target,
             org=input.org,
             namespace=input.namespace,
-            include_usage_totals=True,
+            include_usage_totals=reads_usage_totals(),
             fresh=True,
             scope=request_scope(),
         )
@@ -920,7 +956,7 @@ async def handle_memory_bulk_get(
     # tombstones it (memory.get does not), so the export lists and reads the same rows. The
     # read leaves out a 'high' row past its retention window: the window is why it has one.
     rows = await memory_repo.get_many_by_keys(identity, wanted, scope=request_scope())
-    if _wants_usage(keep):
+    if _wants_usage(keep) and reads_usage_totals():
         rows = await memory_repo.overlay_usage_totals_many(rows)
     canonical = await _canonical_keys_for_rows(input.org, input.namespace, rows)
     successors = await shown_successors(input.org, input.namespace, rows)
@@ -1019,6 +1055,14 @@ async def handle_memory_keys(input: MemoryKeysInput) -> MemoryKeysOutput:
     keys = [MemoryKeyRef(**r) for r in rows[: input.limit]]
     _record_read_exposure("memory.keys", input, list(dict.fromkeys(k.memory_key for k in keys)))
     return MemoryKeysOutput(keys=keys, truncated=len(rows) > input.limit)
+
+
+async def live_row_count(org: str, namespace: str, *, ch: Any | None = None) -> int:
+    """How many memory rows of the namespace are not tombstoned, served or not, ignoring
+    the caller's read scope."""
+    import server.memory.store as memory_repo
+
+    return await memory_repo.live_row_count(org, namespace, ch=ch)
 
 
 async def memory_tally(org: str, namespace: str) -> tuple[int, datetime | None]:

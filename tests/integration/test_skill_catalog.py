@@ -60,6 +60,20 @@ MISSING = {
     "open_draft": None,
     "operations": [],
     "history": [],
+    # Filled for a draft alone.
+    "no_publisher": "",
+    # Filled for a revision that is a fork.
+    "forked": False,
+    "forked_from": None,
+    # Filled by a read that asks for evidence alone; a missing skill names none.
+    "evidence_count": 0,
+    "evidence": [],
+    "evidence_withheld": False,
+    # Filled by a read at a record time alone.
+    "recorded_at": None,
+    "since": "",
+    "superseded_at": None,
+    "coverage": None,
 }
 
 

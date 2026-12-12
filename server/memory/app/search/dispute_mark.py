@@ -7,6 +7,10 @@ derived at each response, a later page's when that page is served.
 
 A hit reads `none` only on proof: the revision it served is the claim that was compared
 and the namespace's definitions were all located. Every other outcome is `unknown`.
+
+A search that keeps reviewed rows only serves another claim's body only when a person
+other than its writer attested the claim's current content; any other claim is listed
+without its body and the object reads `incomplete`.
 """
 
 from __future__ import annotations
@@ -21,7 +25,15 @@ from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 
 # The module, not its names: it imports this package, which may be loading it.
 from server.memory.app import definition_disputes, read_receipts
-from server.memory.domain.definition_disputes import ALLOWED, ALTERNATIVES, SUSPECTED, Claim, State
+from server.memory.domain.copy_rules import verified_by_another
+from server.memory.domain.definition_disputes import (
+    ALLOWED,
+    ALTERNATIVES,
+    BOTH_STAND,
+    SUSPECTED,
+    Claim,
+    State,
+)
 from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
 from server.memory.domain.memory_types import DEFINITION
 from server.memory.domain.search_types import is_shared_row
@@ -44,9 +56,10 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 _NAMESPACE_WIDE = ("-", "-", "-")
-# A state with nothing to clarify: definitions for different scopes, or a recorded
-# decision that both apply.
-_SETTLED: tuple[State, ...] = (ALTERNATIVES, ALLOWED)
+# The deadline of a response's guidance reads, the mark among them. A mark that misses
+# it reads `unknown`.
+# not a setting: a share of one search's time, kept well under the search's own deadline
+MARK_TIMEOUT_S = 0.2
 
 
 @dataclass(frozen=True)
@@ -83,18 +96,22 @@ async def read_marks(
     served_versions: dict[int, int],
     *,
     timeout_s: float,
+    reviewed_only: bool = False,
 ) -> dict[int, Mark]:
     """The mark of each definition hit, by its index in `hits`; a hit with none reads
     `unknown`. `served_versions` holds, by index, the version of the head whose body a
     hit served. Never raises: a failed or late read marks nothing and notes it. No
     statement runs for a search that served no definition hit, nor for a token narrowed
-    to one user or session, which is shown no other claim."""
+    to one user or session, which is shown no other claim. `reviewed_only` is set for a
+    page of a search that kept reviewed rows only, whatever the page's own call sends:
+    the marks then carry no body of a claim whose review is not confirmed, as under
+    `input.reviewed_only`."""
     wanted = {
         i: hit.memory_key
         for i, hit in enumerate(hits)
         if _definition_hit(input, hit) and (_copy(hit) or i in served_versions)
     }
-    if not wanted or input.as_of is not None or request_scope().narrowed:
+    if not wanted or request_scope().narrowed:
         return {}
     try:
         found = await asyncio.wait_for(
@@ -109,8 +126,9 @@ async def read_marks(
         return {}
     marks: dict[int, Mark] = {}
     bodies = RESPONSE_BODIES
+    reviewed = input.reviewed_only or reviewed_only
     for i, key in wanted.items():
-        mark = _mark(hits[i], key, served_versions.get(i), found, bodies)
+        mark = _mark(hits[i], key, served_versions.get(i), found, bodies, reviewed)
         if mark is not None:
             marks[i] = mark
             if mark.detail is not None:
@@ -147,9 +165,11 @@ def _mark(
     served_version: int | None,
     found: KeyDisputes,
     bodies: int,
+    reviewed_only: bool,
 ) -> Mark | None:
     """The mark of one definition hit, or None for `unknown`. `bodies` is how many more
-    claim bodies the response may carry."""
+    claim bodies the response may carry. Under `reviewed_only` a claim keeps its body
+    only when another person attested its head's current content."""
     entry = found.claims.get(key)
     if key in found.unread or entry is None or not _served_claim(hit, served_version, entry[0]):
         return None
@@ -162,6 +182,9 @@ def _mark(
     for other_key in sorted(others)[:OTHER_CLAIMS]:
         claim, head = found.claims[other_key]
         body = claim.body
+        if body is not None and reviewed_only and not verified_by_another(head):
+            cut = True
+            body = None
         if body is not None and (bodies <= 0 or len(body) > OTHER_BODY_CHARS):
             cut = True
             body = body[:OTHER_BODY_CHARS] if bodies > 0 else None
@@ -188,7 +211,7 @@ def _mark(
         incomplete=cut or len(others) > OTHER_CLAIMS or found.capped or found.moved(key),
     )
     return Mark(
-        "none" if state in _SETTLED else "unresolved",
+        "none" if state in BOTH_STAND else "unresolved",
         detail,
         tuple(found.claims[o.memory_key][1] for o in listed),
     )
@@ -198,7 +221,7 @@ def _state(states: list[State]) -> State:
     """The state one object serves for a key in several disputes: the worst of them."""
     if SUSPECTED in states:
         return SUSPECTED
-    open_states = [s for s in states if s not in _SETTLED]
+    open_states = [s for s in states if s not in BOTH_STAND]
     if open_states:
         return open_states[0]
     return ALLOWED if ALLOWED in states else ALTERNATIVES

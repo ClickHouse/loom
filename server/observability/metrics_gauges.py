@@ -13,11 +13,11 @@ import logging
 import os
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from functools import partial
 from typing import Any
 
-from server.observability.metrics import _clamp_ns
+from server.observability.metrics import _short_label
 from server.settings import settings as _settings
 
 log = logging.getLogger(__name__)
@@ -32,6 +32,9 @@ _worker_failure_lock = threading.Lock()
 # Failures a pass noted and survived (`pass_context.note_failure`),
 # per worker, for the most recent completed pass.
 _worker_partial_failures: dict[str, int] = {}
+# When each worker's repair walk over loom.memory began (Unix seconds), set at every step
+# (`server/memory/workers/repair_walk.py`); a stalled walk shows as a growing age.
+_repair_walk_started: dict[str, float] = {}
 
 
 class _TTLCache:
@@ -104,43 +107,9 @@ class _TTLCache:
         return value
 
 
-# `code_probe` returns {key: [(value, {attr: val}), ...]} — one series per
-# (org, namespace[, tier]) — so a stalled second repo cannot hide behind a
-# deployment-wide max().
+# A census probe returns {key: [(value, {attr: val}), ...]}: one series per bounded
+# attribute set (a tier, a table), never per tenant.
 CodeSeries = dict[str, list[tuple[float, dict[str, str]]]]
-
-
-def _register_agent_labels_gauge(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
-    """Agent-sourced usage labels: a day's `used` / `acted` / `harm` per
-    namespace and kind. No probe, no gauge. Cached 15 minutes."""
-    if probe is None:
-        return
-    cache = _TTLCache(900.0, probe)
-
-    def _cb(_options: Any) -> Any:
-        from opentelemetry.metrics import Observation
-
-        data = cache.get() or {}
-        return [Observation(v, attributes=a) for v, a in data.get("agent_labels_24h", [])]
-
-    meter.create_observable_gauge(
-        name="loom.memory.agent_labels_24h",
-        callbacks=[_cb],
-        description="Usage labels an agent wrote in the last 24 h per namespace and kind "
-        "(used = memory.outcome used / run.complete memories_used, acted, harm); "
-        "memory.ask's own cited-key credit is excluded. The top "
-        "LOOM_OTEL_AGENT_LABELS_MAX_NAMESPACES namespaces are named, the "
-        "rest are summed under loom.namespace=other",
-        unit="1",
-    )
-    meter.create_observable_gauge(
-        name="loom.memory.agent_labels_namespaces_at_pace",
-        callbacks=[_cached_series(cache, "agent_labels_namespaces_at_pace")],
-        description="Namespaces per org whose agent-written labels of the last 24 h are "
-        "at or above a daily pace of 1,000 a month / 30; "
-        "read with agent_labels_24h, which names only the top N",
-        unit="1",
-    )
 
 
 # The storage housekeeping readings, one series per table
@@ -209,6 +178,25 @@ _STORAGE_GAUGES: tuple[tuple[str, str, str, str], ...] = (
         "(storage probe, every five minutes); above 0 the SLIs undercount",
         "1",
     ),
+    (
+        "loom.cost.rollup_missed_rows",
+        "cost_rollup_missed_rows",
+        "Ledger rows the cost rollup will never count: rows of the last two days its "
+        "month's mark passed before their insert committed, and rows taken in the last "
+        "day dated before the two months it folds (storage probe, every five minutes). "
+        "Affects cost.summary and dashboards, not budgets, which read "
+        "loom.agent_spend_hourly",
+        "1",
+    ),
+    (
+        "loom.budget.rollup_missed_usd",
+        "budget_rollup_missed_usd",
+        "Paid ledger spend (USD) of the three hours before loom.agent_spend_hourly's "
+        "mark whose insert committed after the mark had passed it, so the cost-cap "
+        "reads never count it (storage probe, every five minutes); above 0 the caps "
+        "undercount",
+        "USD",
+    ),
 )
 
 
@@ -228,87 +216,43 @@ def _register_storage_gauges(meter: Any, probe: Callable[[], CodeSeries] | None)
 
 
 def _register_agent_trust_gauges(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
-    """How far each agent trust is towards its --max-agents, per `loom.trust`
-    (operator-registered, so bounded). No probe, no gauges. Cached five minutes."""
+    """The workload trusts' deployment totals. No probe, no gauges. Cached five minutes."""
     if probe is None:
         return
     cache = _TTLCache(300.0, probe)
-    meter.create_observable_gauge(
-        name="loom.auth.trust_agents",
-        callbacks=[_cached_series(cache, "agent_trust_agents")],
-        description="Live agents of an active workload trust (a released one does not count), "
-        "as its --max-agents counts them, by loom.org and loom.trust",
-        unit="1",
-    )
-    meter.create_observable_gauge(
-        name="loom.auth.trust_agents_used_ratio",
-        callbacks=[_cached_series(cache, "agent_trust_used_ratio")],
-        description="loom.auth.trust_agents over the trust's --max-agents; at 1 every "
-        "new agent of the trust is refused",
-        unit="1",
-    )
-
-
-def _register_code_lag_gauges(meter: Any, series: Callable[[str], Callable[[Any], Any]]) -> None:
-    """Per-tier lag, in commits and in seconds, from `code_probe`'s series."""
-    meter.create_observable_gauge(
-        name="loom.code.index_lag_commits",
-        callbacks=[series("code_index_lag_commits")],
-        description="First-parent commits between the fast-tier watermark "
-        "(git_head) and the fetched branch tip, per namespace. 0 = current. "
-        "This, not index_age_seconds, is the staleness alert: a release "
-        "branch with no new commits is current however old its last one.",
-        unit="1",
-    )
-    meter.create_observable_gauge(
-        name="loom.code.scip_lag_commits",
-        callbacks=[series("code_scip_lag_commits")],
-        description="First-parent commits between a compiler tier's watermark "
-        "and the fast tier (git_head), per namespace and `tier` (clang, "
-        "python, typescript, go; every tier with a watermark). 0 = converged.",
-        unit="1",
-    )
-    meter.create_observable_gauge(
-        name="loom.code.tier_lag_seconds",
-        callbacks=[series("code_tier_lag_seconds")],
-        description="Seconds since the oldest commit a tier has not reached "
-        "landed (committer time), per namespace and `tier`: `fast` against "
-        "the fetched branch tip, a compiler tier against git_head. 0 = caught "
-        "up. A frozen watermark while git_head moves grows it without bound; "
-        "this is the tier-lag alert.",
-        unit="s",
-    )
-
-
-def _register_memory_link_gauges(meter: Any, series: Callable[[str], Callable[[Any], Any]]) -> None:
-    """How far each repository's memory links trail its index, and the links by state,
-    from `code_probe`'s series."""
-    meter.create_observable_gauge(
-        name="loom.memory.code_link_lag_commits",
-        callbacks=[series("memory_link_lag_commits")],
-        description="First-parent commits between the commit a repository's memory links "
-        "were last checked at (memory_links_checked) and its indexed head (git_head), per "
-        "repository holding a live link (`loom.namespace` is its code namespace). 0 = "
-        "every link state is the indexed head's. No observation = no live link, or no "
-        "check yet.",
-        unit="1",
-    )
-    meter.create_observable_gauge(
-        name="loom.memory.code_link_lag_seconds",
-        callbacks=[series("memory_link_lag_seconds")],
-        description="Seconds since the oldest indexed commit a repository's memory links "
-        "have not been checked at landed (committer time). 0 = caught up. It grows "
-        "while the link pass fails, is cut or is off as the index moves; this is the "
-        "memory-trails-code alert.",
-        unit="s",
-    )
-    meter.create_observable_gauge(
-        name="loom.memory.code_links",
-        callbacks=[series("memory_code_links")],
-        description="Live memory-to-code links per repository and `state` (fresh, moved, "
-        "changed, unresolved, missing, pending), counted on the code counts clock.",
-        unit="1",
-    )
+    for name, key, description, unit in (
+        (
+            "loom.auth.trust_agents",
+            "agent_trust_agents",
+            "Live agents of the active workload trusts (a released one does not count), "
+            "as each trust's --max-agents counts them",
+            "{agent}",
+        ),
+        (
+            "loom.auth.trusts",
+            "agent_trusts",
+            "Active workload trusts with an agent claim",
+            "{trust}",
+        ),
+        (
+            "loom.auth.trusts_at_cap",
+            "agent_trusts_at_cap",
+            "Active workload trusts that have made their --max-agents; every new agent of "
+            "such a trust is refused",
+            "{trust}",
+        ),
+        (
+            "loom.auth.trusts_surging",
+            "agent_trusts_surging",
+            "Active workload trusts that made LOOM_OTEL_TRUST_SURGE_AGENTS agents or more in "
+            "the last LOOM_OTEL_TRUST_SURGE_WINDOW_S seconds: a leaked issuer key or a "
+            "runaway control plane",
+            "{trust}",
+        ),
+    ):
+        meter.create_observable_gauge(
+            name=name, callbacks=[_cached_series(cache, key)], description=description, unit=unit
+        )
 
 
 def _cached_series(cache: _TTLCache | None, key: str) -> Callable[[Any], Any]:
@@ -336,8 +280,32 @@ def _level_reading(cache: _TTLCache, key: str) -> Callable[[Any], Any]:
     return _cb
 
 
+# When this process started, for the audit verify lag before any progress row exists.
+_PROCESS_STARTED = time.time()
+
+
+def _audit_verify_lag_reading(cache: _TTLCache) -> Callable[[Any], Any]:
+    """Seconds since the oldest audit window the verifier has yet to verify, read from
+    its durable progress row, so every process reports it whichever one runs the
+    verifier, or none does. With no progress row, the seconds since this process
+    started; nothing while the verifier is off or before the first reading."""
+
+    def _cb(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        if not _settings.audit_verifier_enabled:
+            return []
+        data = cache.get() or {}
+        if "audit_verify_open_since" not in data:
+            return []
+        since = data["audit_verify_open_since"] or _PROCESS_STARTED
+        return [Observation(max(time.time() - since, 0.0))]
+
+    return _cb
+
+
 def _register_backlog_gauges(meter: Any, _reading: Callable[[str], Callable[[Any], Any]]) -> None:
-    """Embedding backlog and vector count, from the state probe."""
+    """Embedding backlog and vector table rows, from the state probe."""
     meter.create_observable_gauge(
         name="loom.embed.pending",
         callbacks=[_reading("embed_pending")],
@@ -346,16 +314,19 @@ def _register_backlog_gauges(meter: Any, _reading: Callable[[str], Callable[[Any
         unit="1",
     )
     meter.create_observable_gauge(
-        name="loom.vectors.total",
-        callbacks=[_reading("vectors_total")],
-        description="Embedded vectors present, for capacity planning against "
-        "the brute-force/index threshold",
-        unit="1",
+        name="loom.vectors.stored_rows",
+        callbacks=[_reading("vectors_stored_rows")],
+        description="Rows in the active parts of loom.memory_embeddings, unmerged "
+        "versions and tombstoned rows included, as a brute-force scan reads them; "
+        "from the parts' metadata",
+        unit="{row}",
     )
 
 
 def _register_process_gauges(meter: Any) -> None:
-    """File descriptors and the ClickHouse slot gate of this process; no store is touched."""
+    """File descriptors, the ClickHouse slot gate, the usage meter's unlanded age and,
+    under the Postgres authority, the Postgres connections of this process; no store is
+    touched."""
 
     # Process descriptors: fd exhaustion otherwise first shows as every
     # embedding pass failing. Each process
@@ -369,7 +340,7 @@ def _register_process_gauges(meter: Any) -> None:
             value = open_fds if which == "open" else limit
             if value < 0:
                 return []
-            return [Observation(value, attributes={"loom.pid": str(os.getpid())})]
+            return [Observation(value)]
 
         return _cb
 
@@ -416,31 +387,28 @@ def _register_process_gauges(meter: Any) -> None:
         unit="By",
     )
 
-    # The ClickHouse slot gate of this process — one
-    # semaphore the size of the connection pool. `waiters` above zero for
-    # more than a moment is the process running out of connections;
-    # `overloaded_total` counts the requests refused with 503 OVERLOADED
-    # after waiting `ch_pool_wait_ms`; `timeouts_total` the statements
-    # cut at their class deadline. Cumulative counters read as gauges so a
-    # panel can `delta()` them; no store is touched.
+    # The ClickHouse slot gate of this process — one semaphore the size of the connection
+    # pool. `waiters` above zero for more than a moment is the process running out of
+    # connections; `overloaded_total` counts the statements refused with 503 OVERLOADED
+    # before they were sent (no pool slot, or no share slot within the class deadline);
+    # `timeouts_total` the statements cut at their class deadline; `share_in_use` and
+    # `share_waiters` the pool's share (`bulk_share()`). Cumulative counters read as gauges
+    # so a panel can `delta()` them; no store is touched.
     def _pool_cb(key: str) -> Callable[[Any], Any]:
         def _cb(_options: Any) -> Any:
             from opentelemetry.metrics import Observation
 
             from server.core.ch import pool_reading
 
-            return [
-                Observation(
-                    int(pool_reading().get(key, 0)),
-                    attributes={"loom.pid": str(os.getpid())},
-                )
-            ]
+            return [Observation(int(pool_reading().get(key, 0)))]
 
         return _cb
 
     for key, desc in (
         ("in_use", "Pooled ClickHouse connections in use by this process"),
         ("waiters", "Statements waiting for a ClickHouse pool slot in this process"),
+        ("share_in_use", "Slots of the pool's share in use by this process"),
+        ("share_waiters", "Statements waiting for a slot of the pool's share in this process"),
         ("overloaded_total", "Statements refused with 503 OVERLOADED (cumulative)"),
         ("timeouts_total", "Statements cut at their class deadline (cumulative)"),
     ):
@@ -450,6 +418,142 @@ def _register_process_gauges(meter: Any) -> None:
             description=desc,
             unit="1",
         )
+
+    # The process admission pools (server/core/admission.py): what each holds, and the
+    # requests each refused (cumulative, by reason; too_large is a 413).
+    def _admission_cb(key: str, label: str) -> Callable[[Any], Any]:
+        def _cb(_options: Any) -> Any:
+            from opentelemetry.metrics import Observation
+
+            from server.core.admission import reading
+
+            return [Observation(n, attributes={label: name}) for name, n in reading()[key].items()]
+
+        return _cb
+
+    meter.create_observable_gauge(
+        name="loom.admission.in_use",
+        callbacks=[_admission_cb("in_use", "pool")],
+        description="What this process's admission pools hold, by pool: requests, held "
+        "calls and uploads in flight, body and upload bytes reserved",
+        unit="1",
+    )
+    meter.create_observable_gauge(
+        name="loom.admission.refused_total",
+        callbacks=[_admission_cb("refused_total", "reason")],
+        description="Requests this process refused with 429 SERVER_BUSY, by the pool that "
+        "was full, or with 413 for a body larger than its pool (too_large); cumulative",
+        unit="1",
+    )
+
+    def _unlanded_cb(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        from server.observability import usage_meter
+
+        return [Observation(round(usage_meter.unlanded_s(), 1))]
+
+    meter.create_observable_gauge(
+        name="loom.meter.unlanded_s",
+        callbacks=[_unlanded_cb],
+        description="Age, seconds, of this process's oldest usage-meter increment no "
+        "flush has landed; 0 when every increment has landed",
+        # an annotation unit: an OTLP-to-Prometheus export names it loom_meter_unlanded_s
+        unit="{second}",
+    )
+
+    def _org_usage_age_cb(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        from server.core import org_quota
+
+        return [Observation(round(org_quota.measure_age_s(), 1))]
+
+    meter.create_observable_gauge(
+        name="loom.org_usage.measure_age_s",
+        callbacks=[_org_usage_age_cb],
+        description="Age, seconds, of the last count of every org's live memories and "
+        "sources this process read; 0 where no org limit is counted",
+        # an annotation unit: an OTLP-to-Prometheus export names it
+        # loom_org_usage_measure_age_s
+        unit="{second}",
+    )
+    # Under the ClickHouse authority too: an erasure reaches a pre-copy's Postgres.
+    if _settings.pg_dsn:
+        _register_pg_pool_gauges(meter)
+
+
+def _register_pg_pool_gauges(meter: Any) -> None:
+    """This process's Postgres connections (server/core/pg.py): the pool, the sessions
+    it opens outside it by class, and the refusals of each with 503 OVERLOADED. A
+    connect that fails is an outage, counted with POSTGRES_UNAVAILABLE, never here.
+    Each process exports its own series under its service.instance.id (host:pid)."""
+
+    def _pool_cb(key: str) -> Callable[[Any], Any]:
+        def _cb(_options: Any) -> Any:
+            from opentelemetry.metrics import Observation
+
+            from server.core.pg import pool_reading
+
+            return [Observation(int(pool_reading()[key]))]
+
+        return _cb
+
+    for key, desc in (
+        ("in_use", "Pooled Postgres connections in use by this process"),
+        ("idle", "Pooled Postgres connections open and idle in this process"),
+        ("size", "Pooled Postgres connections open in this process"),
+        ("max", "Most pooled Postgres connections this process opens"),
+        ("waiters", "Tasks waiting for a pooled Postgres connection in this process"),
+    ):
+        meter.create_observable_gauge(
+            name=f"loom.pg.pool.{key}", callbacks=[_pool_cb(key)], description=desc, unit="1"
+        )
+
+    def _dedicated_cb(key: str) -> Callable[[Any], Any]:
+        def _cb(_options: Any) -> Any:
+            from opentelemetry.metrics import Observation
+
+            from server.core.pg import pool_reading
+
+            return [
+                Observation(counts[key], attributes={"class": name})
+                for name, counts in pool_reading()["dedicated"].items()
+            ]
+
+        return _cb
+
+    meter.create_observable_gauge(
+        name="loom.pg.dedicated.in_use",
+        callbacks=[_dedicated_cb("in_use")],
+        description="Postgres sessions this process holds open outside the pool, by class",
+        unit="1",
+    )
+    meter.create_observable_gauge(
+        name="loom.pg.dedicated.max",
+        callbacks=[_dedicated_cb("max")],
+        description="Most Postgres sessions this process opens outside the pool, by class",
+        unit="1",
+    )
+
+    def _overloaded_cb(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        from server.core.pg import pool_reading
+
+        return [
+            Observation(count, attributes={"kind": kind})
+            for kind, count in pool_reading()["overloaded_total"].items()
+        ]
+
+    meter.create_observable_gauge(
+        name="loom.pg.overloaded_total",
+        callbacks=[_overloaded_cb],
+        description="Waits for a pooled Postgres connection or a dedicated session that ran "
+        "out, by kind (cumulative): a request's wait answers 503 OVERLOADED; proof counts "
+        "retirement proofs that waited past their deadline",
+        unit="1",
+    )
 
 
 def _register_store_gauges(meter: Any, _reading: Callable[[str], Callable[[Any], Any]]) -> None:
@@ -524,16 +628,7 @@ def _register_integrity_gauges(meter: Any, _reading: Callable[[str], Callable[[A
         "return a hit that resolves to nothing. Should be 0.",
         unit="1",
     )
-    # Erasure residue: what a saga that stopped before
-    # its census leaves readable. Both read 0 only when every erased
-    # namespace's graph and entity vectors left with its memories.
-    meter.create_observable_gauge(
-        name="loom.integrity.orphan_entity_vectors",
-        callbacks=[_reading("orphan_entity_vectors")],
-        description="Entity vectors whose memory row is gone — the entity "
-        "boost can still rank an erased key from its entity text. Should be 0.",
-        unit="1",
-    )
+    # Erasure residue: what a saga that stopped before its census leaves readable.
     meter.create_observable_gauge(
         name="loom.integrity.orphan_graph_namespaces",
         callbacks=[_reading("orphan_graph_namespaces")],
@@ -596,94 +691,73 @@ def _register_integrity_gauges(meter: Any, _reading: Callable[[str], Callable[[A
         name="loom.integrity.graph_facts_unlinked",
         callbacks=[_reading("graph_facts_unlinked")],
         description="Graph facts the last relink pass found with no row link at their "
-        "memory's current value, and linked. Should be 0 from the pass after.",
+        "memory's current value, and linked, plus the row links it found without their "
+        "row's sort key, and keyed. Should be 0 from the pass after.",
         unit="1",
     )
+    meter.create_observable_gauge(
+        name="loom.integrity.census_walk_seconds",
+        callbacks=[_reading("census_walk_seconds")],
+        description="How long the integrity census's last finished walk over every "
+        "org took: an invariant that reads 0 was read within the last two walks",
+        unit="s",
+    )
 
 
-def _register_retention_gauges(meter: Any, rseries: Callable[[str], Callable[[Any], Any]]) -> None:
-    """The retention census, one series per org."""
-    # Retention census, per org: what the store holds that
-    # nobody asks for. Panels read these before anyone proposes forgetting.
-    meter.create_observable_gauge(
-        name="loom.retention.active_rows",
-        callbacks=[rseries("retention_active_rows")],
-        description="Live, active memory rows per org",
-    )
-    meter.create_observable_gauge(
-        name="loom.retention.never_recalled_ratio",
-        callbacks=[rseries("retention_never_recalled_ratio")],
-        description="Share of active rows older than 7 days that no read has ever "
-        "recalled (recall_count = 0), per org",
-    )
-    meter.create_observable_gauge(
-        name="loom.retention.low_information_rows",
-        callbacks=[rseries("retention_low_information_rows")],
-        description="Active rows whose value is under 25 characters, per org — "
-        "general content the extractor should have refused",
-    )
-    meter.create_observable_gauge(
-        name="loom.retention.sensitive_without_expiry",
-        callbacks=[rseries("retention_sensitive_without_expiry")],
-        description="Active rows with a sensitivity tier and no expires_at, per org "
-        "(the sensitivity retention window sets one at write when enabled)",
-    )
-    meter.create_observable_gauge(
-        name="loom.retention.stale_candidates",
-        callbacks=[rseries("retention_stale_candidates")],
-        description="Active, unpinned, non-durable rows older than 45 days with no "
-        "recall in 45 days, per org. A count only: Loom "
-        "retires no memory by age",
-    )
+# The fleet tier-lag gauges the code probe exports, one series per tier the
+# deployment runs (zeros included), counted over the entries with no tenant-owned
+# failing record on the tier.
+_CODE_LAG_GAUGES: tuple[tuple[str, str, str, str], ...] = (
+    (
+        "loom.code.tiers_behind",
+        "code_tiers_behind",
+        "Entries running a tier whose lag, counted by the ingest pass against the tip it "
+        "last fetched, is above LOOM_CODE_STALE_AFTER_COMMITS",
+        "{entry}",
+    ),
+    (
+        "loom.code.tiers_measured",
+        "code_tiers_measured",
+        "Entries running a tier whose lag is known (fetched within two ingest passes, "
+        "each LOOM_CODE_INGEST_INTERVAL_SECONDS plus LOOM_CODE_INGEST_MAX_PASS_SECONDS, "
+        "and counted against that tip)",
+        "{entry}",
+    ),
+    (
+        "loom.code.tiers_unmeasured",
+        "code_tiers_unmeasured",
+        "Entries running a tier whose lag is not known: not fetched within two ingest "
+        "passes, not counted yet, or a count that failed",
+        "{entry}",
+    ),
+    (
+        "loom.code.tiers_behind_orgs",
+        "code_tiers_behind_orgs",
+        "Distinct orgs among the entries loom.code.tiers_behind counts",
+        "{org}",
+    ),
+    (
+        "loom.code.tiers_unmeasured_orgs",
+        "code_tiers_unmeasured_orgs",
+        "Distinct orgs among the entries loom.code.tiers_unmeasured counts",
+        "{org}",
+    ),
+    (
+        "loom.code.entries_with_stale_files",
+        "code_entries_with_stale_files",
+        "Entries whose last content reconciliation found more stale paths than one "
+        "reconcile pass heals (LOOM_CODE_RECONCILE_HEAL_PER_PASS): drift outpaces repair",
+        "{entry}",
+    ),
+)
 
 
 def _register_code_plane_gauges(meter: Any, series: Callable[[str], Callable[[Any], Any]]) -> None:
-    """The code plane, one series per (loom.org, loom.namespace)."""
-    #
-    # Per namespace, so a stalled second repo is not hidden behind a healthy
-    # first; a panel that wants the deployment-wide figure takes max() over
-    # the series.
-    meter.create_observable_gauge(
-        name="loom.code.index_age_seconds",
-        callbacks=[series("code_index_age_seconds")],
-        description="Seconds since the code plane's fast-tier watermark "
-        "(git_head) last advanced, per namespace. The rollout SLO reads "
-        "this: ingest lag < 5 min p99. No observation = not backfilled.",
-        unit="s",
-    )
-    meter.create_observable_gauge(
-        name="loom.code.scip_age_seconds",
-        callbacks=[series("code_scip_age_seconds")],
-        description="Seconds since the C++ compiler tier's watermark "
-        "(scip_commit) last advanced, per namespace — how long "
-        "compiler-exact answers have trailed the fast tier.",
-        unit="s",
-    )
-    meter.create_observable_gauge(
-        name="loom.code.stale_files",
-        callbacks=[series("code_stale_files")],
-        description="Indexed paths whose live chunks predate a change to the "
-        "file at the branch head (content reconciliation, hourly). Watermarks "
-        "count commits walked; this counts rows that are actually current. "
-        "0 = every indexed file reflects its head content.",
-        unit="1",
-    )
-    meter.create_observable_gauge(
-        name="loom.code.scip_py_age_seconds",
-        callbacks=[series("code_scip_py_age_seconds")],
-        description="Seconds since the Python compiler tier's watermark "
-        "(scip_commit_py) last advanced, per namespace.",
-        unit="s",
-    )
-    meter.create_observable_gauge(
-        name="loom.code.pr_cursor_age_seconds",
-        callbacks=[series("code_pr_cursor_age_seconds")],
-        description="Seconds between now and the PR-history cursor "
-        "(pr_cursor = updated_at of the newest merged PR synced), per "
-        "namespace: how far behind GitHub the PR history is. Falls back "
-        "to the cursor row's updated_at when the value is not a datetime.",
-        unit="s",
-    )
+    """The fleet code-plane counts of the code probe, and the repo config's errors."""
+    for name, key, description, unit in _CODE_LAG_GAUGES:
+        meter.create_observable_gauge(
+            name=name, callbacks=[series(key)], description=description, unit=unit
+        )
 
     # A configuration error is a state: it is logged once per process and
     # this gauge carries whether it still holds.
@@ -703,55 +777,6 @@ def _register_code_plane_gauges(meter: Any, series: Callable[[str], Callable[[An
         "single-repo fallback is in force), a nameless entry, a duplicate "
         "namespace. 0 = the configuration parsed clean; no observation = "
         "not evaluated yet in this process. Each condition is logged once.",
-        unit="1",
-    )
-    meter.create_observable_gauge(
-        name="loom.code.files_errored",
-        callbacks=[series("code_files_errored")],
-        description="Live code_files rows with a non-empty index_error, "
-        "per namespace — what code.index_errors lists.",
-        unit="1",
-    )
-    meter.create_observable_gauge(
-        name="loom.code.embed_backlog",
-        callbacks=[series("code_embed_backlog")],
-        description="Live code_chunks stubs (embedding_dim=0, not "
-        "poisoned) awaiting the code_embed_recovery worker, per namespace.",
-        unit="1",
-    )
-    meter.create_observable_gauge(
-        name="loom.code.edges_unqualified",
-        callbacks=[series("code_edges_unqualified")],
-        description="Parser-tier call edges whose target is a bare, "
-        "unqualified name, per namespace — the shape a repo-wide name "
-        "match takes when it binds `parse`/`check` to an unrelated "
-        "same-named function. Compare against loom.code.symbols{tier="
-        "treesitter}; a rising share means the name table grew ambiguous.",
-        unit="1",
-    )
-    meter.create_observable_gauge(
-        name="loom.code.edges_low_confidence",
-        callbacks=[series("code_edges_low_confidence")],
-        description="Parser-tier call edges at the 0.6 grade (unique "
-        "repo-wide name match, no same-file or enclosing-class evidence), "
-        "per namespace. These are what code.callers min_confidence=0.7 "
-        "drops and what a graph-weighted ranking must not trust blindly.",
-        unit="1",
-    )
-    meter.create_observable_gauge(
-        name="loom.code.symbols",
-        callbacks=[series("code_symbols")],
-        description="Live code_symbols rows per namespace and tier "
-        "(treesitter|scip) — a drop is a bad apply or tombstone sweep.",
-        unit="1",
-    )
-    meter.create_observable_gauge(
-        name="loom.code.grep.wrong_abstain_24h",
-        callbacks=[series("code_grep_wrong_abstain_24h")],
-        description="code.grep calls of the trailing 24 h that abstained on a "
-        "literal the namespace's live chunks contain, per org/namespace/"
-        "consumer: the ledger's abstains recounted against "
-        "the corpus in one scan. 0 = every abstain was a true no-match.",
         unit="1",
     )
 
@@ -791,6 +816,15 @@ def _register_worker_gauges(meter: Any) -> None:
         unit="1",
     )
 
+    meter.create_observable_gauge(
+        name="loom.repair.walk_age_seconds",
+        callbacks=[_repair_walk_ages],
+        description="Seconds since the current walk of a repair scan over loom.memory "
+        "began, per worker (embedding_worker, entity_extractor). It grows past the "
+        "walk's usual length when the walk stalls.",
+        unit="s",
+    )
+
     # Breaker state needs no CH round-trip, so it gets its own callback.
     def _breaker(_options: Any) -> Any:
         from opentelemetry.metrics import Observation
@@ -827,27 +861,32 @@ def health_problem_series(problems: list[dict[str, Any]]) -> list[tuple[int, dic
 
 
 def code_tier_series(
-    rows: Sequence[Mapping[str, Any]],
-) -> tuple[list[tuple[int, dict[str, str]]], list[tuple[int, dict[str, str]]]]:
-    """(failing, lag) points, one per entry and tier the `code_tier_failing` problem
-    reports: its failed passes in a row, labelled with the error kind and the tier's
-    severity as the problem grades it, and the commits it trails the fetched tip by
-    (no point when unknown). Labelled raw, as the other code-plane gauges are: one
-    series per configured or registered entry and tier."""
-    failing: list[tuple[int, dict[str, str]]] = []
-    lag: list[tuple[int, dict[str, str]]] = []
-    for r in rows:
-        attrs = {"loom.org": r["org"], "loom.namespace": r["namespace"], "tier": r["tier"]}
-        failing.append(
-            (r["failed_passes"], {**attrs, "kind": r["kind"], "severity": r["severity"]})
-        )
-        if (behind := r["lag_commits"]) >= 0:
-            lag.append((behind, attrs))
-    return failing, lag
+    counts: Mapping[str, Mapping[str, Any]],
+) -> dict[str, list[tuple[int, dict[str, str]]]]:
+    """The fleet tier gauges' points from `tier_health.fleet_counts`: per tier the
+    deployment runs, its entries and orgs, the failing entries per (kind, owner,
+    severity) with their zeros, and the orgs with an operator or shared failure."""
+    out: dict[str, list[tuple[int, dict[str, str]]]] = {
+        "entries": [],
+        "orgs": [],
+        "failing": [],
+        "failing_orgs": [],
+    }
+    for tier, c in sorted(counts.items()):
+        attrs = {"tier": tier}
+        out["entries"].append((int(c["entries"]), attrs))
+        out["orgs"].append((int(c["orgs"]), attrs))
+        out["failing_orgs"].append((int(c["failing_orgs"]), attrs))
+        for (kind, owner, severity), n in sorted(c["failing"].items()):
+            labels = {**attrs, "kind": kind, "owner": owner, "severity": severity}
+            out["failing"].append((int(n), labels))
+    return out
 
 
 def _register_code_tier_gauges(meter: Any) -> None:
-    """The failing code-index tiers this process last read; in-process, no store read."""
+    """The code-index tiers as this process last read them, and the memory links that
+    trail their repositories; in-process, no store read, so every replica exports the
+    same counts and rules reduce across instances with max."""
 
     def _points(series: str) -> Callable[[Any], Any]:
         def _cb(_options: Any) -> Any:
@@ -856,8 +895,8 @@ def _register_code_tier_gauges(meter: Any) -> None:
             try:
                 from server.observability.state_inputs import state_inputs
 
-                failing, lag = code_tier_series(state_inputs().failing_code_tiers())
-                points = {"failing": failing, "lag": lag}[series]
+                counts = state_inputs().code_tier_counts()
+                points = code_tier_series(counts)[series] if counts is not None else []
             except Exception:  # noqa: BLE001 — a gauge reading must not fail export
                 return []
             return [Observation(v, attributes=a) for v, a in points]
@@ -865,26 +904,73 @@ def _register_code_tier_gauges(meter: Any) -> None:
         return _cb
 
     meter.create_observable_gauge(
-        name="loom.code.tier_failing",
+        name="loom.code.tiers_failing",
         callbacks=[_points("failing")],
         description=(
-            "Failed passes in a row of a code-index tier the `code_tier_failing` health "
-            "problem reports, per namespace, `tier`, error `kind` and the tier's "
-            "`severity` as the problem grades it (warn, error); a tier reports from the "
-            "problem's warn threshold until its next successful pass"
+            "Entries the `code_tier_failing` health problem reports failing, per `tier`, "
+            "error `kind`, its `owner` (tenant, operator or shared) and `severity` (warn, "
+            "error); 0 for every kind and severity of a tier the deployment runs"
         ),
-        # an annotation unit: an OTLP-to-Prometheus export names it loom_code_tier_failing
-        unit="{pass}",
+        # an annotation unit: an OTLP-to-Prometheus export names it loom_code_tiers_failing
+        unit="{entry}",
     )
     meter.create_observable_gauge(
-        name="loom.code.tier_lag_commits",
-        callbacks=[_points("lag")],
+        name="loom.code.tier_entries",
+        callbacks=[_points("entries")],
         description=(
-            "Commits a code-index tier the `code_tier_failing` problem reports trails the "
-            "fetched branch tip by, as the entry's last published status counted it (a lower "
-            "bound), per namespace and `tier`; reported while its lag is known"
+            "Configured entries that run a tier: fetch and ingest every entry this "
+            "deployment indexes itself, a compiler tier the entries its worker owns"
         ),
-        unit="{commit}",
+        unit="{entry}",
+    )
+    meter.create_observable_gauge(
+        name="loom.code.tier_orgs",
+        callbacks=[_points("orgs")],
+        description="Distinct orgs with an entry that runs a tier",
+        unit="{org}",
+    )
+    meter.create_observable_gauge(
+        name="loom.code.tiers_failing_orgs",
+        callbacks=[_points("failing_orgs")],
+        description=(
+            "Distinct orgs with an entry failing a tier at warn or error with a kind the "
+            "operator or both sides can cause (owner operator or shared)"
+        ),
+        unit="{org}",
+    )
+
+    def _links(which: str) -> Callable[[Any], Any]:
+        def _cb(_options: Any) -> Any:
+            from opentelemetry.metrics import Observation
+
+            try:
+                from server.observability.state_inputs import state_inputs
+
+                behind, repos = state_inputs().code_link_counts()
+            except Exception:  # noqa: BLE001 — a gauge reading must not fail export
+                return []
+            value = behind if which == "behind" else repos
+            return [Observation(value)] if value is not None else []
+
+        return _cb
+
+    meter.create_observable_gauge(
+        name="loom.memory.code_link_repos_behind",
+        callbacks=[_links("behind")],
+        description=(
+            "Repositories whose memory links have trailed their indexed head for longer "
+            "than a link pass may take (the `memory_links_behind` health problem's count)"
+        ),
+        unit="{repository}",
+    )
+    meter.create_observable_gauge(
+        name="loom.memory.code_link_repos",
+        callbacks=[_links("repos")],
+        description=(
+            "Indexed code namespaces the memory link pass follows: an upper bound of the "
+            "repositories holding a live link"
+        ),
+        unit="{repository}",
     )
 
 
@@ -938,6 +1024,71 @@ def _register_health_gauges(meter: Any) -> None:
         unit="1",
     )
 
+    def _cache_evictions(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        from server.core.ttl_cache import evictions
+
+        return [Observation(n, attributes={"cache": name}) for name, n in evictions()]
+
+    # A count that keeps rising means a cache drops entries requests still read: its
+    # cap is below this process's working set (raise it in process_cache_entries).
+    meter.create_observable_counter(
+        name="loom.cache.evictions",
+        callbacks=[_cache_evictions],
+        description="Live entries a process cache dropped for its cap since start, by cache",
+        unit="1",
+    )
+
+    def _retention(name: str) -> Callable[[Any], Any]:
+        def observe(_options: Any) -> Any:
+            from opentelemetry.metrics import Observation
+
+            from server.storage.retention_state import readings
+
+            return [Observation(v, attributes=dict(k)) for k, v in readings(name).items()]
+
+        return observe
+
+    # Read from the retention workers' last passes in the lease holder; untenanted, per
+    # table. A process that stops running them stops reporting after three passes.
+    for name, description, unit in (
+        ("restamp_pending_pairs", "Retention changes a table has not restamped yet", "1"),
+        (
+            "restamp_oldest_change_time_seconds",
+            "When the oldest retention change a table has not restamped was made "
+            "(Unix seconds; 0 with none pending)",
+            "s",
+        ),
+        ("restamp_orgs_waiting", "Orgs with a retention change a table has not restamped", "1"),
+        ("recalc_pending_pairs", "Retention lowerings a table has not recalculated yet", "1"),
+        ("patch_bytes", "Uncompressed bytes of a table's lightweight-update patch parts", "By"),
+        ("hold_entries", "Lengthened namespaces and orgs a table's TTL holds, by kind", "1"),
+        (
+            "hold_unapplied_namespaces",
+            "Lengthened namespaces and orgs missing from a table's installed TTL",
+            "1",
+        ),
+        ("backfill_pending_tables", "Retention stamps whose backfill has not finished", "1"),
+        (
+            "ttl_unapplied",
+            "1 when the last reconcile pass could not install a table's planned TTL, else 0",
+            "1",
+        ),
+    ):
+        meter.create_observable_gauge(
+            name=f"loom.retention.{name}",
+            callbacks=[_retention(name)],
+            description=description,
+            unit=unit,
+        )
+    meter.create_observable_counter(
+        name="loom.retention.patch_refusals",
+        callbacks=[_retention("patch_refusals")],
+        description="Lightweight restamps ClickHouse refused for patch size since start",
+        unit="1",
+    )
+
     def _audit_dropped(_options: Any) -> Any:
         from opentelemetry.metrics import Observation
 
@@ -979,8 +1130,6 @@ def register_state_gauges(
     *,
     ch_probe: Callable[[], dict[str, Any]],
     code_probe: Callable[[], CodeSeries] | None = None,
-    retention_probe: Callable[[], CodeSeries] | None = None,
-    agent_labels_probe: Callable[[], CodeSeries] | None = None,
     storage_probe: Callable[[], CodeSeries] | None = None,
     agent_trusts_probe: Callable[[], CodeSeries] | None = None,
 ) -> None:
@@ -993,32 +1142,29 @@ def register_state_gauges(
     cache, refreshed off the export thread, so the 3s export interval turns
     into neither CH load nor export timeouts.
 
-    `code_probe` feeds the per-namespace code-plane gauges. It FINAL-scans
-    the code tables (millions of symbol rows on a ClickHouse-sized repo), so
-    it gets its own cache at a slower cadence — one query a minute.
+    `code_probe` feeds the fleet code-tier lag counts and the stale-files count:
+    one read of the small code_index_state table, on its own one-minute cache.
     """
     try:
         cache = _TTLCache(30.0, ch_probe)
         reading = partial(_level_reading, cache)
 
         code_cache = _TTLCache(60.0, code_probe) if code_probe is not None else None
-        # Retention census: one FINAL pass over loom.memory, on its own clock.
-        ttl_r = float(_settings.otel_retention_census_s)
-        retention_cache = _TTLCache(ttl_r, retention_probe) if retention_probe is not None else None
-
-        _rseries = partial(_cached_series, retention_cache)
         _series = partial(_cached_series, code_cache)
 
-        _register_agent_labels_gauge(meter, agent_labels_probe)
         _register_storage_gauges(meter, storage_probe)
         _register_agent_trust_gauges(meter, agent_trusts_probe)
-        _register_code_lag_gauges(meter, _series)
-        _register_memory_link_gauges(meter, _series)
         _register_backlog_gauges(meter, reading)
         _register_process_gauges(meter)
         _register_store_gauges(meter, reading)
+        meter.create_observable_gauge(
+            name="loom.audit.verify_lag_seconds",
+            callbacks=[_audit_verify_lag_reading(cache)],
+            description="Seconds since the oldest audit window the verifier has yet to "
+            "verify; grows while the verifier is behind, stalled or not running",
+            unit="s",
+        )
         _register_integrity_gauges(meter, reading)
-        _register_retention_gauges(meter, _rseries)
         _register_code_plane_gauges(meter, _series)
         _register_worker_gauges(meter)
         _register_health_gauges(meter)
@@ -1064,7 +1210,7 @@ def set_worker_consecutive_failures(name: str, count: int) -> None:
     """Publish a worker's current failure streak for the gauge. Never raises."""
     try:
         with _worker_failure_lock:
-            _worker_failure_streaks[_clamp_ns(name)] = max(0, int(count))
+            _worker_failure_streaks[_short_label(name)] = max(0, int(count))
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -1079,9 +1225,27 @@ def set_worker_partial_failures(name: str, count: int) -> None:
     """Publish how many leg failures a worker's latest pass noted. Never raises."""
     try:
         with _worker_failure_lock:
-            _worker_partial_failures[_clamp_ns(name)] = max(0, int(count))
+            _worker_partial_failures[_short_label(name)] = max(0, int(count))
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
+
+
+def set_repair_walk_started(worker: str, started: float) -> None:
+    """Publish when a worker's current repair walk began. Never raises."""
+    try:
+        with _worker_failure_lock:
+            _repair_walk_started[_short_label(worker)] = float(started)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def _repair_walk_ages(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    with _worker_failure_lock:
+        items = list(_repair_walk_started.items())
+    now = time.time()
+    return [Observation(max(0.0, now - t), attributes={"worker": w}) for w, t in items]
 
 
 def worker_partial_failures() -> dict[str, int]:

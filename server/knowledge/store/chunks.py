@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from itertools import groupby, pairwise
 from typing import Any, TypedDict, cast
@@ -464,6 +464,7 @@ async def copy_revision(
     to_namespace: str,
     to_version: int,
     to_revision: int,
+    stamp: tuple[int, int, int],
     ch: _CHClient | None = None,
 ) -> bool:
     """Copy the live chunks of the source's `revision`, of any version up to
@@ -481,16 +482,21 @@ async def copy_revision(
         "to_ns": to_namespace,
         "to_v": to_version,
         "to_rev": to_revision,
+        "rd": stamp[0],
+        "ord": stamp[1],
+        "wd": stamp[2],
     }
     picked = f"namespace = {{ns:String}} AND {SERVED_SQL}"
     # The rows are picked in an inner query: an outer WHERE would read the replaced
     # columns, not the stored ones. `SELECT *` keeps a column a newer build added.
     # `created_at` is when they were written there: what the erasure ledger is read
-    # against for a later move of them.
+    # against for a later move of them. `stamp` is the target's retention stamps
+    # (`retention_days`, `org_retention_days`, `warm_days`), never the source's.
     await ch.execute(
         "INSERT INTO loom.chunks SELECT * REPLACE ({to_ns:String} AS namespace,"
         f" {{to_v:UInt64}} AS doc_version, {_WITH_REVISION_SQL} AS chunk_metadata,"
-        " now() AS created_at)"
+        " now() AS created_at, {rd:UInt16} AS retention_days,"
+        " {ord:UInt16} AS org_retention_days, {wd:UInt16} AS warm_days)"
         " FROM (SELECT * FROM loom.chunks WHERE org = {org:String}"
         f" AND source_uri = {{uri:String}} AND {picked})",
         params=params,
@@ -672,35 +678,46 @@ async def mark_docs_superseded(
     )
 
 
+def _excluded(exclude: Callable[[dict[str, Any]], str] | None, params: dict[str, Any]) -> str:
+    """` AND <term>` for the rows a scan leaves out, its values set in `params`; ''
+    when it leaves out none."""
+    term = exclude(params) if exclude is not None else ""
+    return f" AND {term}" if term else ""
+
+
 async def find_doc_duplicate_clusters(
     org: str,
     namespace: str,
     *,
     limit: int = 50,
+    exclude: Callable[[dict[str, Any]], str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[DocDuplicateCluster]:
     """List live docs grouped by `content_sha256` where the cluster
     has more than one distinct `source_uri`. Excludes empty hashes.
-    Ordered by cluster size desc.
+    Ordered by cluster size desc. `exclude` sets its values in the statement's
+    parameters and returns a term over `namespace` and `source_uri` for the rows the
+    scan leaves out; '' leaves out none.
     """
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "ns": namespace, "lim": int(limit)}
     rows = await ch.query_all(
-        """
+        f"""
         SELECT
             content_sha256,
             count() AS doc_count,
             groupArray(50)((doc_id, source_uri, title, ingested_at)) AS docs
         FROM loom.documents FINAL
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
+        WHERE org = {{org:String}}
+          AND namespace = {{ns:String}}
           AND superseded_at IS NULL
-          AND content_sha256 != ''
+          AND content_sha256 != ''{_excluded(exclude, params)}
         GROUP BY content_sha256
         HAVING uniqExact(source_uri) > 1
         ORDER BY doc_count DESC
-        LIMIT {lim:UInt32}
+        LIMIT {{lim:UInt32}}
         """,
-        params={"org": org, "ns": namespace, "lim": int(limit)},
+        params=params,
     )
     return cast(list[DocDuplicateCluster], rows)
 
@@ -710,13 +727,16 @@ async def find_chunk_duplicate_clusters(
     namespace: str,
     *,
     limit: int = 50,
+    exclude: Callable[[dict[str, Any]], str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[ChunkDuplicateCluster]:
     """List chunks grouped by `content_sha256` where the cluster spans
     more than one `source_uri` — the boilerplate-overlap signal. Higher
-    cardinality than doc clustering, so callers opt in.
+    cardinality than doc clustering, so callers opt in. `exclude` is
+    `find_doc_duplicate_clusters`'s.
     """
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "ns": namespace, "lim": int(limit)}
     rows = await ch.query_all(
         """
         SELECT
@@ -730,13 +750,15 @@ async def find_chunk_duplicate_clusters(
           AND """
         + _LIVE_SQL
         + """
-          AND content_sha256 != ''
+          AND content_sha256 != ''"""
+        + _excluded(exclude, params)
+        + """
         GROUP BY content_sha256
         HAVING uri_count > 1
         ORDER BY chunk_count DESC
         LIMIT {lim:UInt32}
         """,
-        params={"org": org, "ns": namespace, "lim": int(limit)},
+        params=params,
     )
     return cast(list[ChunkDuplicateCluster], rows)
 

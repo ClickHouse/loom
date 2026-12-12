@@ -426,6 +426,34 @@ async fn expired_profile_rotates_before_business_and_preserves_metadata() {
 }
 
 #[tokio::test]
+async fn org_host_that_hands_sign_in_off_still_refreshes_there() {
+    let handed =
+        json!({"error": "sign_in_elsewhere", "authorization_server": "https://loom.example"});
+    let server = Server::new(vec![response(404, handed, ""), tokens(), ok()]);
+    let (dir, login) = credentials(&server, 0);
+    client(&server, login).get("key").await.unwrap();
+    assert!(server.request().await.line.contains("/.well-known"));
+    let exchange = server.request().await;
+    assert!(exchange.line.contains("POST /oauth/token"));
+    assert_eq!(
+        saved(&dir)["profiles"]["test"]["refresh_token"],
+        "refresh-new"
+    );
+}
+
+#[tokio::test]
+async fn a_404_naming_no_sign_in_host_keeps_the_session_for_later() {
+    let server = Server::new(vec![response(404, json!({"detail": "Not Found"}), "")]);
+    let (dir, login) = credentials(&server, 0);
+    assert!(client(&server, login).get("key").await.is_err());
+    assert!(server.request().await.line.contains("/.well-known"));
+    assert_eq!(
+        saved(&dir)["profiles"]["test"]["refresh_token"],
+        "refresh-old"
+    );
+}
+
+#[tokio::test]
 async fn provider_refreshes_401_once_with_stable_request_identity() {
     use clickhouse_loom::{CredentialFuture, CredentialProvider};
     struct Provider;

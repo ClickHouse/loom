@@ -3,11 +3,11 @@
 The row_hash is per-row (SHA-256 of the canonical row), not a chain. This repo
 does not compute it — that lives in `server.observability.audit`; appends go
 through the audit writer. Reads here: trace by request_id, recent events by
-(org, namespace), and the audit-verifier worker's window scan.
+(org, namespace), and the audit-verifier worker's span pages.
 
 Checkpoints (loom.audit_checkpoints) are the one thing this repo writes: the
 verifier seals closed windows through `insert_checkpoint` and recounts them
-through `window_stats`.
+through `window_stats`; its progress and requeue rows are audit rows (`audit.emit_strict`).
 """
 
 from __future__ import annotations
@@ -141,39 +141,106 @@ async def list_page(
     return [_hydrate(r) for r in rows]
 
 
-async def verify_window(
-    look_back_seconds: int,
+# The columns of a verified row: the hashed ones, and the partition a break names.
+_VERIFY_COLUMNS = (
+    "toYYYYMM(ts) AS partition, ts, event_type, org, namespace, actor, subject, request_id, "
+    "row_hash"
+)
+
+
+_K_TS = "fromUnixTimestamp64Milli({k_ts:Int64}, 'UTC')"
+# (org, namespace, event_type, ts) >= the keyset's, as the primary key can read it.
+_KEY_BOUND = (
+    "org > {k_org:String} OR (org = {k_org:String} AND (namespace > {k_ns:String} "
+    "OR (namespace = {k_ns:String} AND (event_type > {k_et:String} "
+    f"OR (event_type = {{k_et:String}} AND ts >= {_K_TS})))))"
+)
+_KEYSET = (
+    "(org, namespace, event_type, ts, request_id, row_hash) > ({k_org:String}, "
+    f"{{k_ns:String}}, {{k_et:String}}, {_K_TS}, {{k_rid:String}}, {{k_hash:FixedString(64)}})"
+)
+
+
+async def verify_page(
+    span: tuple[int, int],
     *,
-    after: tuple[Any, str, str] | None = None,
+    after: list[Any] | None = None,
     limit: int = 10_000,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """One page of raw rows for the audit_verifier's per-row hash check,
-    oldest first: at most `limit` rows of the look-back window strictly
-    after the keyset `after` = (ts, request_id, row_hash) of the previous
-    page's last row. `toYYYYMM(ts) AS partition` lets the worker report a
-    break's partition without a second read."""
+    """One page of raw rows for the audit_verifier's per-row hash check: the rows of
+    the span [a, b) (epoch seconds) in sort-key order, after the keyset `after` =
+    [org, namespace, event_type, ts_ms, request_id, row_hash] of the previous page's
+    last row. The bound on the sort key is spelled as an OR chain, which the primary key
+    prunes with (a tuple comparison it does not); request_id and row_hash are not in
+    the key and break ties in the six-column keyset. Two identical rows
+    have the same key, so `WITH TIES` ends a page only after every row equal to its
+    last, and the next page's strict bound skips none of them."""
     ch = ch or _default_client()
-    params: dict[str, Any] = {"lb": int(look_back_seconds), "lim": int(limit)}
+    params: dict[str, Any] = {"a": span[0] * 1000, "b": span[1] * 1000, "lim": int(limit)}
     keyset = ""
     if after is not None:
-        keyset = (
-            "AND (ts, request_id, row_hash) > "
-            "({a_ts:DateTime64(3)}, {a_rid:String}, {a_hash:FixedString(64)})"
+        org, ns, et, ts_ms, rid, row_hash = after
+        keyset = f"AND ({_KEY_BOUND}) AND {_KEYSET}"
+        params.update(
+            {
+                "k_org": org,
+                "k_ns": ns,
+                "k_et": et,
+                "k_ts": int(ts_ms),
+                "k_rid": rid,
+                "k_hash": row_hash,
+            }
         )
-        params.update({"a_ts": after[0], "a_rid": after[1], "a_hash": after[2]})
     return await ch.query_all(
         f"""
-        SELECT toYYYYMM(ts) AS partition, ts, event_type, org, namespace,
-               actor, subject, request_id, row_hash
+        SELECT {_VERIFY_COLUMNS}
         FROM loom.audit_log
-        WHERE ts >= toDateTime64(now() - INTERVAL {{lb:UInt32}} SECOND, 3, 'UTC')
+        WHERE ts >= fromUnixTimestamp64Milli({{a:Int64}}, 'UTC')
+          AND ts < fromUnixTimestamp64Milli({{b:Int64}}, 'UTC')
           {keyset}
-        ORDER BY ts, request_id, row_hash
-        LIMIT {{lim:UInt32}}
+        ORDER BY org, namespace, event_type, ts, request_id, row_hash
+        LIMIT {{lim:UInt32}} WITH TIES
         """,
         params=params,
     )
+
+
+async def latest_progress(event_type: str, *, ch: _CHClient | None = None) -> str | None:
+    """The subject of the newest `event_type` row under org '-', namespace '-' (the
+    verifier's progress); None when there is none."""
+    ch = ch or _default_client()
+    row = await ch.query_one(
+        """
+        SELECT subject FROM loom.audit_log
+        WHERE org = '-' AND namespace = '-' AND event_type = {et:String}
+        ORDER BY ts DESC
+        LIMIT 1
+        """,
+        params={"et": event_type},
+    )
+    return None if row is None else str(row["subject"])
+
+
+async def system_rows_since(
+    event_type: str, since: float | None, *, ch: _CHClient | None = None
+) -> list[tuple[float, str, str]]:
+    """(ts as epoch seconds, row_hash, subject) of the `event_type` rows under org '-',
+    namespace '-' newer than `since` (epoch seconds; None: every one)."""
+    ch = ch or _default_client()
+    where = ""
+    params: dict[str, Any] = {"et": event_type}
+    if since is not None:
+        where = "AND ts > fromUnixTimestamp64Milli({since:Int64}, 'UTC')"
+        params["since"] = int(since * 1000)
+    rows = await ch.query_all(
+        f"""
+        SELECT toUnixTimestamp64Milli(ts) AS ts_ms, row_hash, subject FROM loom.audit_log
+        WHERE org = '-' AND namespace = '-' AND event_type = {{et:String}} {where}
+        """,
+        params=params,
+    )
+    return [(int(r["ts_ms"]) / 1000, hash_text(r.get("row_hash")), str(r["subject"])) for r in rows]
 
 
 TAMPER_EVENT = "audit.tamper_detected"

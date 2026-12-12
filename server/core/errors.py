@@ -53,6 +53,16 @@ class VectorInputTooLargeError(ValidationError):
     status_code = 422
 
 
+class ScopeTooLargeError(ValidationError):
+    """422 — a memory.search or memory.search_trace reads the whole namespace and the
+    namespace holds more vector rows than `search_scope_ceiling_rows`. Narrow it with
+    read_scope (own_user with user_id, own_session with session_id), user_id, session_id
+    or session_ids, or an agent under scope private."""
+
+    code = "SCOPE_TOO_LARGE"
+    status_code = 422
+
+
 class BadConfigError(ValidationError):
     """422 — a document source's config or items it cannot use, or a change it cannot
     make; the message, Loom's own, names what to fix."""
@@ -113,9 +123,19 @@ class OrderRecentNoRerankError(ValidationError):
 
 class OrderRecentNeedsAWordError(ValidationError):
     """422 — a `knowledge.search` asks for `order: "recent"` with a query that holds no
-    word to match: add one, or read documents by date with `knowledge.list`."""
+    word to match and no `contains`: add one, or read documents by date with
+    `knowledge.list`."""
 
     code = "ORDER_RECENT_NEEDS_A_WORD"
+    status_code = 422
+
+
+class TooManyTokensError(ValidationError):
+    """422 — a `knowledge.search` asks for `match: "all"` with more words in its query
+    than one statement takes a term for: shorten the query, or send `contains` for an
+    exact string."""
+
+    code = "TOO_MANY_TOKENS"
     status_code = 422
 
 
@@ -221,14 +241,30 @@ class UnknownBranchError(LoomServerError):
 
 
 class PreconditionFailedError(LoomServerError):
-    """409 — `if_match_sha256` mismatch, a stale `approved_sha256`, an erasure that
-    landed while a `namespace.restore` ran, or a copy rule saved with another source or
-    past the 100 its namespace holds. A mismatch returns the live hash so the caller can
-    retry without a separate read; for `approved_sha256`, show the current text again
-    and approve that, never resend the returned hash unseen. An allow of two definitions
-    (`conflicts.resolve`) returns the second one's live hash as `peer_current_sha256`. A
-    copy rule's refusal carries no hash: delete the rule and save another, or delete a
-    rule first. A category register's refusal carries no hash: list the categories again.
+    """409 — `if_match_sha256` mismatch, a stale `approved_sha256`, an erasure during a
+    `namespace.restore`, or a copy rule refused for its source, its ceiling of 100 or
+    its schedule's revision. A schedule is refused when it is sent with a save that
+    stores a new revision, or for a revision the rule is not at, and with `reason:
+    "unverified"` on a deployment that does not require sign-in, which no retry
+    changes. A mismatch returns the live hash so the caller can retry without a
+    separate read; for `approved_sha256`, show the current text again and approve
+    that, never resend the returned hash unseen.
+    An allow of two definitions and a confirm that two disagree (`conflicts.resolve`)
+    return the second one's live hash as `peer_current_sha256`. A copy rule's refusal
+    carries no hash: delete the rule and save another, or delete a rule first; for a
+    schedule, save the rule without one when the message says its revision is not
+    stored, preview the revision the message names, then consent to it. A service
+    account's `memory.copy_rule.run` answers it for a rule that is not due, with
+    `next_due` (UTC): call again then; and where scheduled and requested runs are
+    turned off (`copy_rule_runs_enabled`), which an operator changes. A category
+    register's refusal carries no hash: list the categories again. `org.set_retention`
+    answers it, with no hash, on a ClickHouse-only deployment (set each namespace's
+    `retention_days`), and until every table under namespace retention reads its
+    retention stamps and every live process runs the release that added it: retry once
+    the backfill and the rollout are done. On a ClickHouse-only deployment
+    `namespace.register` answers it, with no hash, for a `retention_days` or `warm_days`
+    that would render a table's TTL past the server's `max_query_size`: clear another
+    namespace's value, or have the operator raise the limit.
     `knowledge.corrections.open` answers it with `reason:
     "attempts_exhausted"` once one opener's input set has had 20 attempts: open a
     correction on another set of inputs. `knowledge.corrections.cancel` answers it with
@@ -240,7 +276,17 @@ class PreconditionFailedError(LoomServerError):
     "stage_differs"` when the stage's name is stored with other content: record the
     stage under another name. `namespace.join` answers it with `reason: "no_admin"` for
     a request on a restricted namespace with no admin, which nobody could approve: ask
-    again once the namespace has an admin."""
+    again once the namespace has an admin. `knowledge.vector_search_set` answers it with
+    `reason: "not_eligible"` when `hnsw` may not be set for the namespace: the message
+    is the sentence `knowledge.vector_search_status` answers as `refusal`.
+    `skill.decide` answers it for a publish of a skill revision whose evidence is gone
+    (`reason: "evidence_unavailable"`, with `positions` and `contributors`): a
+    contributor saves the revision again without those entries.
+    `curator.opinions_request` answers it for a prerequisite of the curator that does
+    not hold, with `gate`, `title` and `changed_by` as `curator.status` lists it under
+    `setup`: the role named changes it; and while the namespace's newest request is
+    open, with its `request_id` and `state` (`queued` or `running`): ask again once
+    `curator.status` reports it closed."""
 
     code = "PRECONDITION_FAILED"
     status_code = 409
@@ -259,9 +305,10 @@ class PreconditionFailedError(LoomServerError):
 
 
 class ChecksRequiredError(LoomServerError):
-    """409 — a write holds new served text under a memory key a required regression suite
-    covers, and the suite holds no satisfied checks for that exact text at its current
-    revision. Nothing was written. `held` lists up to 50 held keys in batch order, each
+    """409 — a write holds new served text under a memory key or a document address a
+    required regression suite covers, and the suite holds no satisfied checks for that
+    exact text at its current revision. Nothing was written. `held` lists up to 50 held
+    keys in batch order, each
     with `memory_key`, `suite`, `revision`, `state`, the deciding set's `passed`, `failed`
     and `unavailable` cases, and `content_sha256`, the hash results are recorded under;
     `held_total` counts every held key. An administrator of the namespace records passing
@@ -269,8 +316,15 @@ class ChecksRequiredError(LoomServerError):
     succeeds. A token narrowed below the namespace reads `state` as '' and no counts.
     `content_sha256` is '' for a row graded `high` whose value the request did not carry:
     read the row with `memory.get_by_id` for its hash, or, when a restore is refused, the
-    key's newest version with `memory.history`. Resending the write alone changes
-    nothing."""
+    key's newest version with `memory.history`, or, when a namespace rollback is refused,
+    the key's newest version at or before the rollback's instant with `memory.history`
+    (`until`). Resending the write alone changes nothing.
+
+    A document write answers it the same way for new text under an address a required
+    suite covers: each `held` entry carries `source_uri` in place of `memory_key`, and
+    its `content_sha256`, the hash of the document's title and text, is always served.
+    Results for a document are recorded with `source_uri`. Nothing of the refused
+    revision is stored, and the stored revision stays served."""
 
     code = "CHECKS_REQUIRED"
     status_code = 409
@@ -280,11 +334,17 @@ class ChecksRequiredError(LoomServerError):
     # A restore's key holds no live row, so `memory.get_by_id` answers nothing for it.
     LIVE_ROW_READ = "the row with memory.get_by_id"
     DELETED_ROW_READ = "the key's newest version with memory.history"
+    # A rollback holds an earlier version: the live row holds another text and hash.
+    ROLLED_BACK_ROW_READ = (
+        "the key's newest version at or before the rollback's instant with "
+        "memory.history (its `until`)"
+    )
 
     def __init__(self, held: Sequence[Any], *, narrowed: bool = False) -> None:
         super().__init__("")
         # Each entry answers `wire(narrowed=..., value_carried=...)` with its served shape
-        # (`server.memory.domain.suite_gate.Held`).
+        # (`server.memory.domain.suite_gate.Held`); a held document answers
+        # `wire(narrowed=...)` (`server.knowledge.domain.document_gate.HeldDocument`).
         self.held = list(held)
         self.narrowed = narrowed
         self.value_carried = False
@@ -306,8 +366,11 @@ class ChecksRequiredError(LoomServerError):
         return self
 
     def _render(self) -> None:
+        # A held document always serves its hash, so its entry takes no `value_carried`.
         wire = [
-            entry.wire(narrowed=self.narrowed, value_carried=self.value_carried)
+            entry.wire(narrowed=self.narrowed)
+            if hasattr(entry, "source_uri")
+            else entry.wire(narrowed=self.narrowed, value_carried=self.value_carried)
             for entry in self.held
         ]
         self.extra = {"held": wire[: self.WIRE_MAX], "held_total": len(wire)}
@@ -316,13 +379,16 @@ class ChecksRequiredError(LoomServerError):
 
 
 def _checks_required_message(wire: list[dict[str, Any]], hash_read: str) -> str:
+    """The one sentence of the refusal, worded from its first entry: a memory key's, or
+    a document's when the entry names a `source_uri`."""
     first = wire[0]
+    document = "source_uri" in first
     state = f", {first['state']}" if first["state"] else ""
     if first["content_sha256"]:
         act = (
             "an administrator of the namespace records passing results for content hash "
-            f"{first['content_sha256']} with knowledge.suites.submit_results, then send "
-            "the same write again"
+            f"{first['content_sha256']} with knowledge.suites.submit_results"
+            f"{' (source_uri)' if document else ''}, then send the same write again"
         )
     else:
         act = (
@@ -331,9 +397,11 @@ def _checks_required_message(wire: list[dict[str, Any]], hash_read: str) -> str:
             "send the same write again"
         )
     more = len(wire) - 1
-    rest = f"; {more} more {'key is' if more == 1 else 'keys are'} held" if more else ""
+    one, many = ("document is", "documents are") if document else ("key is", "keys are")
+    rest = f"; {more} more {one if more == 1 else many} held" if more else ""
+    name = first["source_uri"] if document else first["memory_key"]
     return (
-        f"'{first['memory_key']}' is held by required regression suite '{first['suite']}' "
+        f"'{name}' is held by required regression suite '{first['suite']}' "
         f"(revision {first['revision']}{state}): {act}{rest}."
     )
 
@@ -426,6 +494,138 @@ class WrongCellError(LoomServerError):
         super().__init__(message, org=org, cell=cell)
 
 
+class QuotaExceededError(LoomServerError):
+    """409 — the write would take its org past its limit on what it holds: `unit`
+    (`memories` or `documents`), `limit`, and the org's `usage`, which counts from the
+    count taken at `measured_at` (UTC; null before the first). `adding` is what the write
+    adds. Nothing was written. Revisions of live memories and sources, deletes and erasure
+    stay open: delete what the org no longer needs, or ask a platform admin to raise the
+    org's limit (`/v1/admin/tenant_quota.set`)."""
+
+    code = "QUOTA_EXCEEDED"
+    status_code = 409
+
+    def __init__(
+        self, unit: str, limit: int, usage: int, adding: int, measured_at: str | None
+    ) -> None:
+        super().__init__(
+            f"this org holds {usage} live {unit}, and adding {adding} would pass its limit "
+            f"of {limit}: delete some, or ask a platform admin to raise the limit",
+            unit=unit,
+            limit=limit,
+            usage=usage,
+            adding=adding,
+            measured_at=measured_at,
+        )
+
+
+class RepoQuotaError(LoomServerError):
+    """409 — the org holds as many repository indexes as its limit (`limit`): an
+    org's own limit set through `/v1/admin/tenant_quota.set`, else
+    `code_self_service_max_repos`. Nothing was added; remove one (`code.repo.remove`) or ask
+    a platform admin to raise the limit."""
+
+    code = "REPO_QUOTA"
+    status_code = 409
+
+    def __init__(self, limit: int) -> None:
+        super().__init__(
+            f"this org already holds {limit} repository indexes; remove one or ask a "
+            "platform admin to raise the limit",
+            limit=limit,
+        )
+
+
+class OrgSuspendedError(LoomServerError):
+    """403 — the org a call acts in is not active in this cell's org registry: suspended,
+    or in a state this build does not know (docs/architecture/cells.md, "The org
+    registry"). The call wrote nothing; a platform admin can make the org active again.
+    Worker passes leave the org's queued work in place until it is active again."""
+
+    code = "ORG_SUSPENDED"
+    status_code = 403
+
+    def __init__(self, org: str, state: str) -> None:
+        super().__init__(
+            f"org {org!r} is {state}, not active: this cell refuses calls in it",
+            org=org,
+            state=state,
+        )
+
+
+class OrgNotFoundError(LoomServerError):
+    """404 — the org a call acts in has no row in this cell's org registry, which is
+    required here (docs/architecture/cells.md, "The org registry"). Nothing was written."""
+
+    code = "ORG_NOT_FOUND"
+    status_code = 404
+
+    def __init__(self, org: str) -> None:
+        super().__init__(
+            f"this cell's org registry, which is required here, has no row for org {org!r}: "
+            "a platform admin creates it with org.create",
+            org=org,
+        )
+
+
+class OrgExistsError(LoomServerError):
+    """409 — `org.create` names an org the org directory holds from another create request,
+    an org placed before the directory registered it, or another spelling of a placed org's
+    name; with no router, a sign-up names an org already in use (docs/architecture/cells.md,
+    "The org directory"). Nothing was written; `org.get` reads the org, or create it under
+    another name."""
+
+    code = "ORG_EXISTS"
+    status_code = 409
+
+    def __init__(self, message: str, org: str) -> None:
+        super().__init__(message, org=org)
+
+
+class CellFullError(LoomServerError):
+    """409 — `org.create` found every cell it may place the new org on closed, not attached,
+    or at its placement limit (`loom cell limit`); the message names each cell and why.
+    Nothing was written; an operator raises a limit, opens a cell or attaches one."""
+
+    code = "CELL_FULL"
+    status_code = 409
+
+
+class OwnerClaimSpentError(LoomServerError):
+    """409 — an org's owner claim was redeemed, expired or reissued before this redeem spent
+    it (docs/architecture/cells.md, "Owner claims"). Nothing was written; a platform admin
+    reissues the claim with `org.update`."""
+
+    code = "OWNER_CLAIM_SPENT"
+    status_code = 409
+
+
+class DirectoryReconcilingError(LoomServerError):
+    """409 — the cell an org is placed on has not read the router's org directory to its end
+    since its last control claim or a directory restore, so the directory writes no row of
+    its orgs yet; the message names the cell. Nothing was written; the cell catches up within
+    seconds: retry after `retry_after_s`."""
+
+    code = "DIRECTORY_RECONCILING"
+    status_code = 409
+
+    def __init__(self, message: str, *, retry_after_s: int = 5) -> None:
+        super().__init__(message, retry_after_s=retry_after_s)
+
+
+class OrgRegistryUnavailableError(LoomServerError):
+    """503 — the org ops need the router's org directory, which the first cell of a router
+    serves (`LOOM_CELL` set, under the Postgres authority), and an org's own cell for its
+    `remove_org_admin`. Here an org is the claim its tokens carry. Not retried: only the
+    deployment's configuration changes it."""
+
+    code = "ORG_REGISTRY_UNAVAILABLE"
+    status_code = 503
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+
+
 class SourceReplacedError(LoomServerError):
     """409 — the document source was removed and added again as another source
     during the call (an update's or a rotate's probe, a sync request, a push
@@ -460,6 +660,14 @@ class SourceRetiringError(LoomServerError):
     cleared; retry then, or use another name."""
 
     code = "SOURCE_RETIRING"
+    status_code = 409
+
+
+class SourcePausedError(LoomServerError):
+    """409 — the worker source is paused, so it takes no refresh request. Resume it with
+    `knowledge.source.update` (`paused: false`), then ask again."""
+
+    code = "SOURCE_PAUSED"
     status_code = 409
 
 
@@ -538,22 +746,32 @@ class GrantBusyError(LoomServerError):
 
 class OverloadedError(LoomServerError):
     """503 — too busy, retry: a namespace's document-source lease, definition-promotion or
-    credit-retraction claim, the ClickHouse pool or its streams, ClickHouse's shared
-    memory, the document bucket's transfers or streams, an override's lock, the blacklist's
-    regex matchers, or a conversation delete or compaction stayed contended. The pool:
-    every pooled connection was busy past `ch_pool_wait_ms`; ClickHouse's memory: a
-    statement found the server's or the ClickHouse user's memory, which every query
-    shares, used up; the lock or lease: a sibling held it past its wait; the matchers:
+    credit-retraction claim, the ClickHouse pool or its streams, ClickHouse's shared memory,
+    the process's Postgres pool or one of its classes of Postgres sessions, the document
+    bucket's transfers or streams, an override's lock, the blacklist's regex matchers, or a
+    conversation delete or compaction stayed contended. The ClickHouse pool: every pooled
+    connection was busy past `ch_pool_wait_ms`, or no slot of the pool's share freed within
+    the statement's class deadline; the Postgres pool or a session class
+    (`pg.PgPoolBusyError`, `pg.PgSessionBusyError`): every connection or session stayed in
+    use past `pg_acquire_wait_ms`, or a background task's statement timeout; ClickHouse's
+    memory: a statement found the server's or the ClickHouse user's memory, which every
+    query shares, used up; the lock or lease: a sibling held it past its wait; the matchers:
     the org's share of them stayed busy, and the write is refused rather than stored
-    unchecked; a conversation delete or compaction: writes to the thread's embeddings
-    kept landing; insights.query while its replica's probe has no answer from
-    ClickHouse; a document source a build without items cannot read, while such a build
-    may still serve; a source another write changed during an update's or a rotate's
-    probe; `knowledge.corrections.open` while a live replica lacks the corrections table
-    (`retry_after_s` 30) or while another open of the same inputs by the same opener
-    holds their claim, and a checkpoint, a close or a cancel of a correction likewise.
-    Safe to resend on an idempotent op, or when it came before the handler ran;
-    `retry_after_s` is the wait."""
+    unchecked; a conversation delete or compaction: writes to the thread's embeddings kept
+    landing; insights.query while its replica's probe has no answer from ClickHouse; a
+    document source a build without items cannot read, while such a build may still serve; a
+    source another write changed during an update's or a rotate's probe;
+    `knowledge.corrections.open` while a live replica lacks the corrections table
+    (`retry_after_s` 30) or while another open of the same inputs by the same opener holds
+    their claim, and a checkpoint, a close or a cancel of a correction likewise; a service
+    account's `memory.copy_rule.run` while a live replica lacks the copy rule run table
+    (`retry_after_s` 30), or while another run of the rule is writing; a retention
+    lengthening (`namespace.register`, `org.set_retention`) a table's full hold list cannot
+    take, until its next hold restamp; `namespace.register` turning a namespace's review
+    rule on while a live replica lacks the rule's column (`retry_after_s` 30); a write the
+    review rule checks while the namespace's rule cannot be read (`retry_after_s` 1). Safe
+    to resend on an idempotent op, or when it came before the handler ran; `retry_after_s`
+    is the wait."""
 
     code = "OVERLOADED"
     status_code = 503
@@ -568,8 +786,9 @@ class OverrideBusyError(OverloadedError):
 
 
 class RateLimitedError(LoomServerError):
-    """429 — the caller is over one of its admission limits (the org's in-flight
-    requests); `retry_after_s` is the hint the SDK's retry layer honours."""
+    """429 — the caller is over one of its admission limits (for example the org's in-flight
+    requests or its requests scanning memory vectors); `retry_after_s` is the hint the SDK's
+    retry layer honours."""
 
     code = "RATE_LIMITED"
     status_code = 429
@@ -635,7 +854,12 @@ class BackendUnavailableError(LoomServerError):
     when the directory that names the token's person could not be read, or when its
     write fence stayed contended: resend the same call. A list at another time answers
     it when each of its three readings of a page met an erasure the reading before it
-    lacked: resend once the erasures have landed.
+    lacked: resend once the erasures have landed. `cost.summary` answers it when the
+    cost rollup refreshed between its two reads three times running: resend the call.
+    A read of several memory keys answers it when each of its four fetches lacked the
+    version its locate had just named for a key, because the key was written again and
+    that version merged away, or the fetch's replica trails the locate's: resend the
+    call.
 
     The proof is not read when it runs past its deadline, or when the store is too busy
     to run one of its statements: every pooled connection in use, or ClickHouse short of
@@ -685,6 +909,11 @@ class BackendTimeoutError(LoomServerError):
 # A read the server could not make now (down, past its deadline, out of connections):
 # answered 503/504 so a caller retries, never a refusal or an empty answer.
 BACKEND_NOT_NOW = (BackendUnavailableError, BackendTimeoutError, OverloadedError)
+
+# The org registry's refusals (docs/architecture/cells.md, "The org registry"): the
+# caller's, never retried. A path that turns them into its own answer names this tuple, so
+# a refusal added here reaches every such path.
+ORG_REFUSED = (OrgSuspendedError, OrgNotFoundError)
 
 
 class EmbedTimeoutError(LoomServerError):
@@ -813,9 +1042,14 @@ class AnalysisUnavailableError(LoomServerError):
 
 
 class AssistantUnavailableError(LoomServerError):
-    """The native assistant cannot answer: it is disabled, authentication is off,
-    or its provider, model price or credentials are missing. `detail.reason` names
-    the refusal; `/v1/health` reports a configured assistant that cannot answer."""
+    """The native assistant cannot answer: it is disabled, lacks a provider, model, price or
+    credentials, has a zero answer ceiling, or uses a route Loom refuses while the inference
+    gateway is required. Those routes are Bedrock, Vertex, and a local model at a host
+    LOOM_INFERENCE_GATEWAY_HOSTS does not list. With auth off the assistant also refuses while
+    the revocation list or signing keyring its answer tokens are checked against is not fresh,
+    retryable since each clears once the process next reads its own table (loom.revoked_tokens
+    or loom.signing_keys) from ClickHouse. `detail.reason` names the refusal; `/v1/health`
+    reports a configured assistant that cannot answer."""
 
     code = "ASSISTANT_UNAVAILABLE"
     status_code = 503
@@ -864,6 +1098,7 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "IDEMPOTENT_TAKEN_OVER": ("capacity", True),
     "ADMISSION_CONTENDED": ("capacity", True),
     "PROJECTION_BEHIND": ("capacity", True),
+    "DIRECTORY_RECONCILING": ("capacity", True),
     # Passing results for the held text end it; resending the same write alone does not.
     "CHECKS_REQUIRED": ("input", False),
     # Committed already, and its message says not to make the write again.
@@ -875,6 +1110,11 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "OVERRIDE_NOT_STORED": ("configuration", False),
     "CODED_WIDTH_MISMATCH": ("configuration", False),
     "ANALYSIS_UNAVAILABLE": ("configuration", False),
+    "ORG_REGISTRY_UNAVAILABLE": ("configuration", False),
+    "CELL_FULL": ("configuration", False),
+    # The org holds its limit: a delete or a raised limit ends it, not a resend.
+    "QUOTA_EXCEEDED": ("capacity", False),
+    "REPO_QUOTA": ("capacity", False),
     "ASSISTANT_UNAVAILABLE": ("configuration", False),
     "ASSISTANT_UPSTREAM_FAILED": ("dependency", True),
     "GATEWAY_REQUIRED": ("configuration", False),
@@ -950,13 +1190,58 @@ def classified(detail: dict[str, Any], status: int) -> dict[str, Any]:
     }
 
 
+def default_code(status: int) -> str:
+    """The code a 4xx raised with no code of its own is answered under on MCP."""
+    return {
+        400: "BAD_REQUEST",
+        403: "AUTH_INSUFFICIENT",
+        404: "RESOURCE_NOT_FOUND",
+        409: "CONFLICT",
+        422: "VALIDATION_FAILED",
+        423: "LOCKED",
+        429: "RATE_LIMITED",
+    }.get(status, f"HTTP_{status}")
+
+
+# A 401 means the credential itself failed: the client must re-authenticate, so MCP
+# answers it as a transport error, never a refusal.
+NOT_REFUSALS = frozenset({401})
+
+
+def status_and_detail(e: BaseException) -> tuple[int, Any, dict[str, str]] | None:
+    """The status, detail and headers of a LoomServerError or an HTTPException; None for
+    any other error."""
+    if isinstance(e, LoomServerError):
+        return int(e.status_code), e.to_detail(), {}
+    status = getattr(e, "status_code", None)
+    if isinstance(status, int) and hasattr(e, "detail"):  # fastapi/starlette HTTPException
+        return status, getattr(e, "detail", None), dict(getattr(e, "headers", None) or {})
+    return None
+
+
+def wire_code(error: BaseException | str | None, row_code: str) -> str:
+    """The code MCP answers `error` under, which the request metrics carry for it on both
+    transports: the detail's own code, else the default code of a 4xx refusal, else
+    INTERNAL_ERROR. A 401 is never a refusal, so without a code it is INTERNAL_ERROR.
+    `row_code` for an error with no status."""
+    if not isinstance(error, BaseException) or (got := status_and_detail(error)) is None:
+        return row_code
+    status, detail, _ = got
+    if isinstance(detail, dict) and detail.get("code"):
+        return str(detail["code"])
+    if 400 <= status < 500 and status not in NOT_REFUSALS:
+        return default_code(status)
+    return "INTERNAL_ERROR"
+
+
 def handler_failure_detail(detail: Any, status: int, idempotent: bool) -> Any:
     """A handler's 5xx on an op that is not idempotent may follow a write the call
     made, so resending it unchanged is not safe: `retryable` false. A 4xx, an idempotent
-    op and a detail with no code (which carries no class at all) are left as they are."""
+    op, a detail with no code (which carries no class at all) and an error that names
+    `retryable` itself (a refusal raised before any write) are left as they are."""
     if idempotent or status < 500 or not isinstance(detail, dict) or not detail.get("code"):
         return detail
-    return {**detail, "retryable": False}
+    return {**detail, "retryable": detail.get("retryable", False)}
 
 
 # Each code's entry in the error catalogue; an HTTP error names it in a `Link` header.

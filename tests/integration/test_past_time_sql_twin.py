@@ -202,14 +202,15 @@ async def test_sql_reduction_agrees_with_function(store_client, ch_client) -> No
         assert not any(r.head_differs for r in got), f"seed {seed}"
 
 
-async def test_scope_too_large_refused_before_reading(
+async def test_scope_too_large_refused_on_the_count(
     store_client, ch_client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A scope that holds more rows than one request may read is refused before a row
-    of it is read, with the way to ask for less; under the ceiling it is served. The
-    statement leaves out the users under an erasure by a read of the erasure ledger,
-    which is made while the statement is planned: the statement is refused while it is
-    planned and reads only that ledger."""
+    """A scope that holds more rows than one request may read is refused on ClickHouse's
+    count of the rows the statement would read, with the way to ask for less; under the
+    ceiling it is served. `loom.memory_versions` carries a projection, and ClickHouse
+    checks the ceiling of a read of such a table as the read starts, not while it plans
+    the statement: the refused statement reads the erasure ledger, which leaves out the
+    users under an erasure, and its first block of the scope, then stops."""
     from server.core.ch import caller_shaped, query_tag
     from server.core.errors import ValidationError
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -239,7 +240,7 @@ async def test_scope_too_large_refused_before_reading(
                 ch=store_client,
             )
 
-    monkeypatch.setattr(settings, "ch_caller_shaped_max_rows_to_read", rows // 4)
+    monkeypatch.setattr(settings, "ch_caller_shaped_max_rows_to_read", rows // 2)
     with pytest.raises(ValidationError, match=r"narrow it \(a prefix, an agent"):
         await page()
     ch_client.command("SYSTEM FLUSH LOGS query_log")
@@ -248,10 +249,11 @@ async def test_scope_too_large_refused_before_reading(
         " AND type != 'QueryStart'",
         parameters={"tag": tag},
     ).result_rows
-    assert logged and all(str(kind) == "ExceptionBeforeStart" for kind, _ in logged), logged
-    # Refused while planned, so no read of the scope began. The rows logged are the
-    # ledger's, which a FINAL read may count more than once.
-    assert max(read for _, read in logged) < rows // 4, logged
+    assert logged and all(str(kind).startswith("Exception") for kind, _ in logged), logged
+    # Refused on the count and not on the rows read: the rows logged are the ledger's,
+    # which a FINAL read may count more than once, and one block of the scope, together
+    # under the ceiling.
+    assert max(read for _, read in logged) < rows // 2, logged
     monkeypatch.setattr(settings, "ch_caller_shaped_max_rows_to_read", rows * 4)
     assert len(await page()) == 10
 
@@ -320,6 +322,66 @@ async def test_a_key_whose_head_rows_differ_is_returned_for_the_caller_to_judge(
             assert differs[key] is True, (key, differs)
         else:
             assert not differs.get(key), (key, differs)
+
+
+async def test_the_as_of_set_holds_a_key_whose_head_rows_differ(store_client, ch_client) -> None:
+    """The as-of set of a search reads without FINAL too: a key whose head version holds
+    an `active` row and a `rejected` row is in the set, for the caller to judge, whichever
+    of the two the statement reads as the head; a key whose one head row is `rejected`
+    is not, and a key whose one head row is `active` is. The keys differ in their
+    expiry, so the statement reads the `active` row as the head of some and the
+    `rejected` row as the head of others. A merge may fold two rows into one: the test
+    asserts on the rows the history held at the call."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store.past_time import ScopeQuery
+    from server.memory.store.past_time_search import SearchSet, as_of_set
+
+    org = unique_org("past-search-differs")
+    start = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=3)
+    version = _stamp(start)
+    twice = [f"status-{i}" for i in range(4)]
+
+    def row(status: str, day: int = 1) -> SimpleNamespace:
+        return SimpleNamespace(
+            version=version,
+            invalid_at=None,
+            tombstoned_at=None,
+            expires_at=datetime(2090, 1, day, tzinfo=UTC),
+            created_at=start,
+            status=status,
+            redacted_at=None,
+            redaction_reason="",
+        )
+
+    # One insert a row: rows of one insert are folded before they are stored.
+    for status in ("active", "rejected"):
+        both = {key: [row(status, day)] for day, key in enumerate(twice, start=1)}
+        _insert(ch_client, org, both | {"same" if status == "active" else "refused": [row(status)]})
+
+    def held() -> dict[str, int]:
+        rows = ch_client.query(
+            "SELECT memory_key, count() FROM loom.memory_versions WHERE org = {org:String}"
+            " GROUP BY memory_key",
+            parameters={"org": org},
+        ).result_rows
+        return {str(key): int(n) for key, n in rows}
+
+    search = SearchSet(
+        query=ScopeQuery(org, "twin", "a", "-", "-"),
+        served=("active", "conflicted"),
+        excluded_types=("episodic",),
+    )
+    as_of = as_of_set(search, version + 999, scope=WHOLE_NAMESPACE, **_FENCE)
+    for _ in range(5):
+        before = held()
+        rows = await store_client.query_all(as_of.by_version(), as_of.params)
+        if before == held():  # no merge folded rows while the statement ran
+            break
+    heads = {str(r["memory_key"]): int(r["head_version"]) for r in rows}
+    assert heads.get("same") == version and "refused" not in heads, heads
+    for key in twice:
+        if before[key] == 2:
+            assert heads.get(key) == version, (key, heads)
 
 
 async def test_head_rows_that_differ_in_a_filtered_column_are_returned_and_flagged(

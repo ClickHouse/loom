@@ -13,31 +13,29 @@ import asyncio
 import itertools
 import logging
 import math
+from datetime import datetime
 from typing import Any
 
+from server.core import pg
 from server.core.ch_writes import async_insert_settings, encodable_row
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client
 from server.core.shielded import to_its_end
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
+from server.memory.store import pg_memory
+from server.memory.store.key_slices import key_range_where
 
 log = logging.getLogger(__name__)
 
 # Usage event kinds. `used` is an AGENT's label — memory.outcome
 # outcome="used" or run.complete memories_used; `used_cited` is memory.ask's
 # own credit for the keys its synthesized answer cited, kept apart so the
-# ranking fold can weigh the two differently and the agent-label gauge can
-# leave the self-credit out. `acted` is the server's observation of reliance;
-# `harm` is an agent's negative label.
+# ranking fold can weigh the two differently. `acted` is the server's
+# observation of reliance; `harm` is an agent's negative label.
 USED_EVENT = "used"
 USED_CITED_EVENT = "used_cited"
 ACTED_EVENT = "acted"
 HARM_EVENT = "harm"
-# The kinds an agent (not the server, not memory.ask) wrote: what the
-# two-counter worth term may read, and what the daily gauge
-# counts. `recall`, `evidence` (also written by extraction and auto-promote),
-# `contradicted` and `used_cited` are server-sourced and excluded.
-AGENT_LABEL_EVENT_TYPES: tuple[str, ...] = (USED_EVENT, ACTED_EVENT, HARM_EVENT)
 
 # Bounded so an unresponsive CH can't grow memory unbounded; overflow flushes
 # (back-pressure, not drop). The flush loop drains on cancellation at shutdown.
@@ -370,10 +368,14 @@ async def newest_key_ids(
     `memory_key`. A key is shared by every session's copy of the same fact (hundreds of
     rows for a generic key); usage on each copy would turn one read into hundreds of
     events, so the newest live row carries it. `scope` keeps the pick inside a narrowed
-    reader's rows, the ones it could have been served."""
+    reader's rows, the ones it could have been served. Under Postgres, from the
+    authority's heads by key; ClickHouse sorts `loom.memory` by key last, so its read
+    scans the namespace."""
     pairs = {(ns, k) for ns, keys in ns_keys.items() for k in keys if ns and k}
     if not pairs:
         return []
+    if pg.enabled():
+        return await pg_memory.newest_live_ids(org, pairs, scope=scope)
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,
@@ -417,3 +419,74 @@ async def used_harm_totals(
         params={"org": org, "ns": namespace, "ids": memory_ids},
     )
     return {str(r["mid"]): (int(r.get("used") or 0), int(r.get("harm") or 0)) for r in rows}
+
+
+# The usage reconcile walk's key: loom.memory_usage_totals' sort key after its org. A
+# memory_id bound is a String compared with the UUID column, so it compares as a UUID, in
+# the key's order; a text comparison (`toString(memory_id) > ...`) would skip ids.
+UsageKey = tuple[str, str]
+USAGE_KEY_COLUMNS = ("namespace", "memory_id")
+
+
+async def next_usage_org(after: str, *, ch: _CHClient | None = None) -> str | None:
+    """The first org above `after` that holds usage totals, None when none does: one read
+    of the sort key's first column."""
+    row = await (ch or _default_client()).query_one(
+        "SELECT org FROM loom.memory_usage_totals WHERE org > {after:String} ORDER BY org LIMIT 1",
+        params={"after": after},
+    )
+    return str(row["org"]) if row else None
+
+
+async def usage_slice_end(
+    org: str, after: UsageKey | None, *, rows: int, ch: _CHClient | None = None
+) -> UsageKey | None:
+    """The key `rows` rows past `after` in `org`'s totals, the last of the slice that
+    starts there; None when the org has fewer, so the slice runs to its end. A part row
+    not merged yet counts as a row, which only shortens the slice."""
+    params: dict[str, Any] = {"skip": max(0, int(rows) - 1)}
+    where = key_range_where(USAGE_KEY_COLUMNS, org, after, None, params)
+    row = await (ch or _default_client()).query_one(
+        f"""
+        SELECT namespace, toString(memory_id) AS mid
+        FROM loom.memory_usage_totals
+        WHERE 1{where}
+        ORDER BY org, namespace, memory_id
+        LIMIT 1 OFFSET {{skip:UInt64}}
+        """,
+        params=params,
+    )
+    return (str(row["namespace"]), str(row["mid"])) if row else None
+
+
+async def usage_slice_totals(
+    org: str,
+    after: UsageKey | None,
+    upto: UsageKey | None,
+    *,
+    since: datetime,
+    before: datetime,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The absolute totals of the memories in one slice of `org`'s keys whose newest totals
+    row was stamped in [since, before). The inner row-level stamp filter only picks ids;
+    the outer read sums every part row of a picked memory, all of which the slice holds
+    since its bounds are on the key, and the HAVING on that absolute max leaves out a
+    memory with any row at or past `before`."""
+    params: dict[str, Any] = {"since": since, "before": before}
+    where = key_range_where(USAGE_KEY_COLUMNS, org, after, upto, params)
+    return await (ch or _default_client()).query_all(
+        f"""
+        SELECT namespace, toString(memory_id) AS mid,
+               sum(recall_count) AS recall_total, sum(evidence_count) AS evidence_total,
+               max(last_recalled_at) AS last_recalled, max(bumped_at) AS bumped
+        FROM loom.memory_usage_totals
+        WHERE 1{where}
+          AND (namespace, memory_id) IN (
+              SELECT namespace, memory_id FROM loom.memory_usage_totals
+              WHERE 1{where} AND bumped_at >= {{since:DateTime}})
+        GROUP BY namespace, memory_id
+        HAVING bumped < {{before:DateTime}}
+        """,
+        params=params,
+    )

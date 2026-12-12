@@ -20,6 +20,8 @@ from tests.unit.schema_ddl import column_names, columns
 
 # (repository module, constant, table, columns the DDL fills and no writer sends)
 CASES: list[tuple[str, str, str, frozenset[str]]] = [
+    ("server.auth.local_orgs", "COLUMNS", "loom.org_directory", frozenset()),
+    ("server.core.org_admins", "CH_COLUMNS", "loom.org_admins", frozenset()),
     ("server.knowledge.store.query_history", "_COLUMNS", "loom.query_history_sources", frozenset()),
     ("server.knowledge.store.reports", "COLUMNS", "loom.knowledge_reports", frozenset()),
     (
@@ -30,6 +32,12 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
     ),
     ("server.knowledge.store.corrections", "COLUMNS", "loom.corrections", frozenset()),
     ("server.memory.store.copy_rules", "_COLUMNS", "loom.memory_copy_rules", frozenset()),
+    (
+        "server.memory.store.copy_rule_runs",
+        "_COLUMNS",
+        "loom.memory_copy_rule_runs",
+        frozenset(),
+    ),
     (
         "server.memory.store.finding_counts",
         "COLUMNS",

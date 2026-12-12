@@ -190,6 +190,141 @@ async def test_a_plain_insert_projects_its_edges_as_an_embedded_write_does(
     await after_write.drain(timeout_s=1.0)
     assert seen["project_kw"]["wait_visible"] is True
     assert seen["project_kw"]["content_sha256"] == "sha"
+    # On ClickHouse every write answers once its row is in.
+    assert seen["project_kw"]["answered_at_commit"] is False
+
+
+# A write that answers at its commit (first, no relations) never sees its flush pending.
+_GRAPH_CASES = [
+    (revised, relations, flush)
+    for revised in (True, False)
+    for relations in (True, False)
+    for flush in ("landed", "pending")
+    if revised or relations or flush == "landed"
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revised,relations,flush", _GRAPH_CASES)
+async def test_under_postgres_a_write_projects_its_graph_after_its_flush(
+    post_insert, monkeypatch, revised, relations, flush
+) -> None:
+    # Every edge close judges a pair by the rows in `loom.memory`. A first write without
+    # relations answers at its commit and its projection waits for the flush; any other
+    # waits for its flush before answering. Past its lease each projects all the same.
+    from types import SimpleNamespace
+
+    from server.core import pg_lease
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.store import pg_publish
+    from server.settings import settings
+
+    seen, gate = post_insert
+    gate.set()
+    stated: list[str] = []
+    waited: list[bool] = []
+
+    async def _commit(*_: Any, **__: Any) -> Any:
+        return SimpleNamespace()
+
+    async def _publish(*_: Any, wait: bool, **__: Any) -> None:
+        waited.append(wait)
+        if flush == "pending":
+            raise pg_lease.PublicationPending()
+
+    async def _relations(*_: Any, **__: Any) -> None:
+        stated.append("relations")
+
+    async def _nothing(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(set_commit, "commit_set_rows", _commit)
+    monkeypatch.setattr(pg_publish, "publish", _publish)
+    monkeypatch.setattr(set_commit, "_announce_set", _nothing)
+    monkeypatch.setattr(set_commit, "project_stated_relations", _relations)
+    w = set_commit._SetWrite(
+        input=MemorySetInput(
+            org="o",
+            namespace="n",
+            agent="a",
+            memory_key="k",
+            value="Alice works with Bob",
+            relations=[("alice", "works_with", "bob")] if relations else [],
+        ),
+        version=2,
+        retyped_from="",
+        existing=None,
+        expires_at=None,
+        new_sha="sha",
+        memory_row={"version": 2},
+        memory_id="m1",
+        had_existing_row=revised,
+    )
+    await asyncio.wait_for(set_commit._set_plain_insert(w, object()), timeout=1.0)
+    await after_write.drain(timeout_s=1.0)
+    waits = revised or relations
+    assert waited == [waits]
+    assert seen["project_kw"]["content_sha256"] == "sha"
+    assert seen["project_kw"]["answered_at_commit"] is not waits
+    assert stated == ["relations"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revised,relations,flush", _GRAPH_CASES)
+async def test_under_postgres_an_embedded_write_projects_its_graph_after_its_flush(
+    post_insert, monkeypatch, revised, relations, flush
+) -> None:
+    # A searchable type takes the embedded path. A first write without relations answers
+    # at its commit and its projection waits for the flush; past its lease any other
+    # write projects its edges and its stated relations all the same.
+    from server.core import pg_lease
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app import set_chunks
+    from server.settings import settings
+
+    seen, gate = post_insert
+    gate.set()
+    stated: list[str] = []
+
+    async def _relations(*_: Any, **__: Any) -> None:
+        stated.append("relations")
+
+    async def _no_chunks(*_: Any, **__: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(set_commit, "project_stated_relations", _relations)
+    monkeypatch.setattr(set_commit, "follow_beside_response", lambda **_: None)
+    monkeypatch.setattr(set_chunks, "write_set_chunks_fail_open", _no_chunks)
+    w = set_commit._SetWrite(
+        input=MemorySetInput(
+            org="o",
+            namespace="n",
+            agent="a",
+            memory_key="k",
+            value="Alice works with Bob",
+            relations=[("alice", "works_with", "bob")] if relations else [],
+        ),
+        version=2,
+        retyped_from="",
+        existing=None,
+        expires_at=None,
+        new_sha="sha",
+        memory_row={"version": 2},
+        memory_id="m1",
+        had_existing_row=revised,
+    )
+    waits = revised or relations
+    if flush == "pending":
+        w.pending = pg_lease.PublicationPending()
+    cfg = type("Cfg", (), {"policy": "newest_wins"})()
+    clear = ConflictResult(verdict="clear", peers=[])
+    await asyncio.wait_for(set_commit._set_after_write(w, object(), cfg, clear, "", []), 1.0)
+    await after_write.drain(timeout_s=1.0)
+    assert seen["project_kw"]["content_sha256"] == "sha"
+    assert seen["project_kw"]["answered_at_commit"] is not waits
+    assert stated == ["relations"]
 
 
 @pytest.mark.asyncio
@@ -210,6 +345,7 @@ async def test_set_returns_before_its_entity_projection_lands(post_insert) -> No
         "ents": ents,
         "content_sha256": "sha",
         "high": False,
+        "answered_at_commit": False,  # on ClickHouse its row is in before it answers
     }
     assert seen["project_kw"] == want
     assert "entities" not in seen["order"]

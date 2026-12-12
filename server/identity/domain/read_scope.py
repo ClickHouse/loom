@@ -158,15 +158,25 @@ def scope_where(scope: ReadFilters, params: dict[str, Any], alias: str = "") -> 
     params added to `params`. Nothing under `namespace`: the reader's own body
     filters apply as before. Under `own_user` only the user's rows match (a
     row stamped '-' belongs to no user and is not served, as in search)."""
+    return user_where(scope, params, alias) + session_where(scope, params, alias)
+
+
+def user_where(scope: ReadFilters, params: dict[str, Any], alias: str = "") -> list[str]:
+    """`scope_where`'s user predicate alone."""
     if not scope.narrowed:
         return []
     col = f"{alias}." if alias else ""
-    parts = [f"{col}user_id = {{scope_uid:String}}"]
     params["scope_uid"] = scope.user_id
-    if scope.scope == "own_session":
-        parts.append(f"{col}session_id = {{scope_sid:String}}")
-        params["scope_sid"] = scope.session_id
-    return parts
+    return [f"{col}user_id = {{scope_uid:String}}"]
+
+
+def session_where(scope: ReadFilters, params: dict[str, Any], alias: str = "") -> list[str]:
+    """`scope_where`'s session predicate alone: one under `own_session`."""
+    if scope.scope != "own_session":
+        return []
+    col = f"{alias}." if alias else ""
+    params["scope_sid"] = scope.session_id
+    return [f"{col}session_id = {{scope_sid:String}}"]
 
 
 def scope_and(scope: ReadFilters, params: dict[str, Any], alias: str = "") -> str:
@@ -378,6 +388,7 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "code.repo.remote_branches": _CODE_INDEX,
     "code.repo.remove": _CODE_INDEX,
     "code.repo.set_access": _CODE_INDEX,
+    "code.repo.set_documents": _CODE_INDEX,
     "code.repo.set_source": _CODE_INDEX,
     "code.repos": _CODE_INDEX,
     "code.review_brief": _CODE_INDEX,
@@ -530,6 +541,9 @@ NARROW_REFUSED_PREFIXES: tuple[str, ...] = (
 # namespace-scoped caller.
 NARROW_REFUSED_OPS = frozenset(
     {
+        # A sync writes refs for every user's memories in the namespace and moves the
+        # namespace's watermark.
+        "memory.instructions_sync",
         "knowledge.source.live",
         "knowledge.source.worker.claim",
         "knowledge.source.worker.commit",
@@ -538,11 +552,14 @@ NARROW_REFUSED_OPS = frozenset(
         "knowledge.source.worker_accounts",
         "knowledge.source.worker_approve",
         "knowledge.source.worker_assign",
+        "knowledge.source.worker_capabilities",
+        "knowledge.source.worker_disconnect",
         "knowledge.source.worker_enroll",
         "knowledge.source.worker_link",
         "knowledge.source.worker_preview",
         "knowledge.source.worker_profiles",
         "knowledge.source.worker_register",
+        "knowledge.source.worker_resources",
         "knowledge.source.worker_unlink",
     }
 )

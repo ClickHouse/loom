@@ -621,14 +621,32 @@ export interface ReminderBrief {
   moreAccounts: number;
   /** The address of the namespace's Stewardship tab, as the server wrote it. */
   url: string;
+  /** The assigned sources whose copies were withheld when the task was posted, and the
+   *  earliest time one of them is deleted, as an ISO time (null when the brief holds
+   *  none); null when the brief counts no such source. */
+  sources: { withheld: number; deleteAt: string | null } | null;
 }
 
 const briefText = (v: unknown) => (typeof v === "string" ? v : "");
 const briefCount = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
 
+/** The `waiting` keys the panel draws as one sentence: the second is a time in epoch
+ *  seconds, which a count row would print as a number of sources. */
+const SOURCES_WITHHELD = "sources_withheld";
+const SOURCES_DELETE_AT = "sources_delete_at";
+
+function briefSources(waiting: Record<string, unknown>): ReminderBrief["sources"] {
+  const withheld = briefCount(waiting[SOURCES_WITHHELD]);
+  if (!withheld) return null;
+  const at = new Date(briefCount(waiting[SOURCES_DELETE_AT]) * 1000);
+  // Epoch 0 is an absent key, and a number past a Date's range is no time.
+  return { withheld, deleteAt: at.getTime() > 0 ? at.toISOString() : null };
+}
+
 /** A reminder's brief (`server/memory/domain/reminders.py::brief`) as the panel draws it.
  *  Every number is the server's: the stewardship states that hold an item, the items
- *  nobody can act on, then what else waits. A part that is missing or of another type
+ *  nobody can act on, then what else waits. The two keys about sources with withheld
+ *  copies leave the counts for `sources`. A part that is missing or of another type
  *  reads as empty. */
 export function reminderBrief(brief: Record<string, unknown> | null | undefined): ReminderBrief {
   const b = brief ?? {};
@@ -642,7 +660,7 @@ export function reminderBrief(brief: Record<string, unknown> | null | undefined)
     // The keys with words first, in their order, as the server's sentence lists them.
     ...Object.keys(WAITING_LABEL).map((key) => ({ label: WAITING_LABEL[key], n: briefCount(waiting[key]) })),
     ...Object.keys(waiting)
-      .filter((key) => !Object.hasOwn(WAITING_LABEL, key))
+      .filter((key) => !Object.hasOwn(WAITING_LABEL, key) && key !== SOURCES_WITHHELD && key !== SOURCES_DELETE_AT)
       .map((key) => ({ label: key.replace(/_/g, " "), n: briefCount(waiting[key]) })),
   ].filter((c) => c.n > 0);
   const accounts = (Array.isArray(b.responsible) ? b.responsible : []).flatMap((r) =>
@@ -656,6 +674,7 @@ export function reminderBrief(brief: Record<string, unknown> | null | undefined)
     accounts,
     moreAccounts: briefCount(b.more_accounts),
     url: briefText(b.url),
+    sources: briefSources(waiting),
   };
 }
 

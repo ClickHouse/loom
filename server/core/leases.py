@@ -102,6 +102,7 @@ class LeaseBusy(Exception):
 
     def __init__(self, name: str, holder: str | None = None) -> None:
         super().__init__(name)
+        self.name = name
         self.holder = holder
 
 
@@ -344,12 +345,15 @@ async def take(
     may_take_over: Callable[[str], Awaitable[bool]] | None = None,
     expect_free: bool = False,
     raise_busy: bool = False,
+    on_wait: Callable[[str], None] | None = None,
 ) -> Lease | None:
     """The lease on `name`, or None while another holder keeps it past `wait_s`
     (`raise_busy`: LeaseBusy naming the holder the last attempt read). `renew` keeps it
-    renewed until `release`. Raises LeaseUnavailable when the store cannot answer."""
+    renewed until `release`. `on_wait` hears each new holder an attempt finds, once;
+    it must not raise. Raises LeaseUnavailable when the store cannot answer."""
     until = time.monotonic() + wait_s
     lease: Lease | None = None
+    announced: str | None = None
     try:
         lease = Lease(
             name,
@@ -361,7 +365,12 @@ async def take(
         )
         # No attempt starts after the wait, however late we woke; 0 is one attempt.
         won = await lease.attempt() if wait_s <= 0 or time.monotonic() < until else False
-        while not won and (left := until - time.monotonic()) > 0:
+        while not won:
+            if on_wait is not None and lease.blocker not in (None, announced):
+                announced = lease.blocker
+                on_wait(announced)
+            if (left := until - time.monotonic()) <= 0:
+                break
             await asyncio.sleep(min(poll_s, left))
             if time.monotonic() >= until:
                 break
@@ -512,6 +521,11 @@ def work_left(lease: Lease, ttl_s: float) -> float:
     """Seconds left for the work under `lease` (`_WORK_SHARE` of its TTL), counted
     from when its winning attempt was sent."""
     return lease.renewed_at + ttl_s * _WORK_SHARE - time.monotonic()
+
+
+def claim_ttl_s(work_s: float) -> float:
+    """The TTL of a claim whose block needs `work_s` seconds (`_WORK_SHARE`)."""
+    return work_s / _WORK_SHARE
 
 
 def statement_bound(ttl_s: float) -> float:

@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.core.repo_base import _CHClient, _default_client
-from server.knowledge.domain.reports import OPEN_STATES
+from server.knowledge.domain.reports import FINAL_STATES, OPEN_STATES
 
 TABLE = "loom.knowledge_reports"
 
@@ -42,6 +42,7 @@ COLUMNS: tuple[str, ...] = (
     "resolution_kind",
     "resolution_key",
     "resolution_agent",
+    "search",
     "actor",
     "written_by",
     "source_class",
@@ -49,6 +50,9 @@ COLUMNS: tuple[str, ...] = (
     "updated_at",
 )
 _SELECT = ", ".join(f"`{c}`" for c in COLUMNS)
+# The queue serves no search reference, the widest column of a report: a page reads the
+# namespace's reports before its limit, so it leaves the column unread.
+_LIST_SELECT = ", ".join(f"`{c}`" for c in COLUMNS if c != "search")
 # A change reads the head another replica just wrote: a stale head would pass a version
 # check and write a second version with the same number.
 _SEQUENTIAL = " SETTINGS select_sequential_consistency = 1"
@@ -94,6 +98,23 @@ async def latest_many(
     return [dict(r) for r in rows]
 
 
+async def reporters(
+    org: str, pairs: list[tuple[str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], str]:
+    """The reporter of each `(namespace, report_id)` pair that exists, read with
+    sequential consistency: one statement for a record that names reports of several
+    namespaces."""
+    if not pairs:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT namespace, report_id, reporter FROM {TABLE} FINAL"
+        " WHERE org = {org:String}"
+        " AND (namespace, report_id) IN {pairs:Array(Tuple(String, String))}" + _SEQUENTIAL,
+        params={"org": org, "pairs": pairs},
+    )
+    return {(str(r["namespace"]), str(r["report_id"])): str(r["reporter"]) for r in rows}
+
+
 async def list_reports(
     org: str,
     namespace: str,
@@ -106,12 +127,14 @@ async def list_reports(
     reporter: str,
     limit: int,
     copies: list[str] | None = None,
+    oldest_first: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The namespace's reports, newest change first, read with sequential consistency so
-    a page shows every acknowledged change. An empty filter matches every report;
-    `reporter` and `assignee` compare exactly. With `copies`, a document report is listed
-    only when its copy is one of them, before the limit."""
+    """The namespace's reports, newest change first, or with `oldest_first` the oldest
+    filed first, read with sequential consistency so a page shows every acknowledged
+    change. An empty filter matches every report; `reporter` and `assignee` compare
+    exactly. With `copies`, a document report is listed only when its copy is one of
+    them, before the limit. A row holds every column but `search`."""
     where = ["org = {org:String}", "namespace = {ns:String}"]
     params: dict[str, Any] = {"org": org, "ns": namespace, "limit": limit}
     if states:
@@ -135,10 +158,42 @@ async def list_reports(
     if copies is not None:
         where.append("(target_kind != 'document' OR has({copies:Array(String)}, target_copy))")
         params["copies"] = copies
+    order = "created_at ASC, report_id" if oldest_first else "updated_at DESC, report_id"
     rows = await (ch or _default_client()).query_all(
-        f"SELECT {_SELECT} FROM {TABLE} FINAL WHERE {' AND '.join(where)}"
-        " ORDER BY updated_at DESC, report_id LIMIT {limit:UInt32}" + _SEQUENTIAL,
+        f"SELECT {_LIST_SELECT} FROM {TABLE} FINAL WHERE {' AND '.join(where)}"
+        f" ORDER BY {order} LIMIT {{limit:UInt32}}" + _SEQUENTIAL,
         params=params,
+    )
+    return [dict(r) for r in rows]
+
+
+async def item_report_refs(
+    org: str,
+    namespace: str,
+    target_kind: str,
+    target_key: str,
+    *,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """Up to `limit` of the reports about the namespace's own item at `target_key`,
+    newest filed first: each report's id, state, the version and content hash it named
+    and the revision that resolved it, and no one's words. A report on a mirrored copy
+    at the same address is not one of them. Read with sequential consistency."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT report_id, state, target_version, target_sha256, resolution_revision,"
+        f" created_at FROM {TABLE} FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND target_kind = {tk:String} AND target_key = {tkey:String} AND target_copy = ''"
+        " ORDER BY created_at DESC, report_id"
+        " LIMIT {limit:UInt32}" + _SEQUENTIAL,
+        params={
+            "org": org,
+            "ns": namespace,
+            "tk": target_kind,
+            "tkey": target_key,
+            "limit": int(limit),
+        },
     )
     return [dict(r) for r in rows]
 
@@ -205,5 +260,49 @@ async def open_on_targets(
         " at_agent, at_user, at_session, newest"
         " LIMIT {n:UInt32}" + _SEQUENTIAL,
         params={"org": org, "ns": namespace, "states": list(OPEN_STATES), "n": int(limit)},
+    )
+    return [dict(r) for r in rows]
+
+
+async def open_on_memory_claims(
+    org: str,
+    namespace: str,
+    claims: list[tuple[str, str]],
+    *,
+    reporter: str | None,
+    per_claim: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """Up to `per_claim` of the reports that are not closed on each of `claims`, a
+    namespace-wide memory row's `(memory_key, content_sha256)`: by key, newest change
+    first, each with its id, kind, state and reporter and no one's words. A report on
+    another identity's row of the key, or on another text of it, is on another target
+    and takes no place among them. With `reporter`, only that person's. No claim, no
+    statement. The caller opens `own_write_reads` to read a report it just filed."""
+    if not claims:
+        return []
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "claims": claims,
+        "closed": sorted(FINAL_STATES),
+        "each": int(per_claim),
+        "total": int(per_claim) * len(claims),
+    }
+    mine = ""
+    if reporter is not None:
+        mine = " AND reporter = {reporter:String}"
+        params["reporter"] = reporter
+    rows = await (ch or _default_client()).query_all(
+        "SELECT report_id, kind, state, target_key, target_sha256, reporter, updated_at"
+        f" FROM {TABLE} FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND target_kind = 'memory'"
+        " AND agent = '-' AND user_id = '-' AND session_id = '-'"
+        " AND (target_key, target_sha256) IN {claims:Array(Tuple(String, String))}"
+        " AND state NOT IN {closed:Array(String)}"
+        + mine
+        + " ORDER BY target_key, updated_at DESC, report_id"
+        " LIMIT {each:UInt32} BY target_key LIMIT {total:UInt32}",
+        params=params,
     )
     return [dict(r) for r in rows]

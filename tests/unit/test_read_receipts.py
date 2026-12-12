@@ -32,6 +32,7 @@ from server.memory.domain.read_receipts import (
 )
 from server.memory.store import read_receipts as store
 from server.settings import settings
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.clock_fake import ManualClock, idle_time
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -238,6 +239,7 @@ def test_a_row_holds_the_tables_columns_and_no_content() -> None:
         "user_id": "-",
         "session_id": "-",
         "consumer": "",
+        "as_of_ns": 0,
     }
     # a document is filed under the namespace that holds it, by revision and chunk
     assert [document[c] for c in ("namespace", "item_key", "version", "doc_version")] == [
@@ -466,6 +468,90 @@ def test_a_read_that_names_no_user_is_not_filed_under_the_tokens_subject(
     _run(_op(lambda: rr.note_document("n", "doc://a", revision=1)), input)
     [[row]] = written
     assert (row["actor"], row["user_id"], row["session_id"]) == ("svc-reader", "-", "-")
+
+
+def _scope_raises(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
+    """The request of a token `support-bot` whose read scope raises `error` when read,
+    and which named user `u-17` and session `s-4` to the transport."""
+    from server.auth import context as auth_context
+    from server.identity.app import request_scope as scope_mod
+    from server.observability import genai
+
+    def refused() -> Any:
+        raise error
+
+    token = SimpleNamespace(subject="support-bot", token_id="tok-7")
+    monkeypatch.setattr(auth_context, "current_auth", lambda: token)
+    monkeypatch.setattr(scope_mod, "request_scope", refused)
+    traced = {"agent": "planner", "user_id": "u-17", "session_id": "s-4"}
+    monkeypatch.setattr(genai, "request_identity", lambda: traced)
+
+
+def _unresolved_scopes() -> list[Any]:
+    from server.core.errors import AuthInsufficientError, IdentityIncompleteError
+
+    return [
+        pytest.param(IdentityIncompleteError("own_session requires session_id"), id="incomplete"),
+        pytest.param(AuthInsufficientError("the scope does not allow '*'"), id="refused"),
+    ]
+
+
+@pytest.mark.parametrize("refusal", _unresolved_scopes())
+def test_an_unresolved_scope_is_filed_under_the_subject_with_no_user_or_session(
+    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]], refusal: Exception
+) -> None:
+    """A document op takes no user or session, so a token narrowed to a user or a session
+    can be served a read whose scope did not resolve. Nothing validated the user and
+    session that request names, in its input or to the transport: the receipt names the
+    token alone, with the run, agent and consumer of any receipt."""
+    from server.observability import run_context
+
+    _scope_raises(monkeypatch, refusal)
+    input = SimpleNamespace(org="o", namespace="n", user_id="u-18", session_id="s-5")
+
+    async def _go() -> None:
+        run_context.set_ledger_run("run-1")
+        await _op(lambda: rr.note_document("n", "doc://a", revision=1))(input)
+        await after_write.drain()
+
+    asyncio.run(_go())
+    [[row]] = written
+    assert (row["actor"], row["token_id"]) == ("support-bot", "tok-7")
+    assert (row["user_id"], row["session_id"]) == ("-", "-")
+    assert (row["org"], row["run_id"], row["agent"]) == ("o", "run-1", "planner")
+    assert rr._raised == 0
+
+
+def test_a_scope_that_could_not_be_checked_writes_no_receipt(
+    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]]
+) -> None:
+    """Only the two refusals of a scope that does not resolve file a read under the
+    subject. Any other error says nothing about the token: the read answers, the answer
+    has no receipt and the loss is counted."""
+    _scope_raises(monkeypatch, RuntimeError("the auth context is gone"))
+    out = object()
+    assert _run(_op(lambda: rr.note_document("n", "doc://a", revision=1), out)) is out
+    assert written == [] and (rr._raised, rr._queued) == (1, [])
+
+
+@pytest.mark.parametrize("refusal", _unresolved_scopes())
+def test_no_such_receipt_while_a_replica_cannot_erase_receipts(
+    monkeypatch: pytest.MonkeyPatch,
+    written: list[list[dict[str, Any]]],
+    caplog: pytest.LogCaptureFixture,
+    refusal: Exception,
+) -> None:
+    """The replica gate is asked before the reader is built: a read under a scope that
+    does not resolve is counted by the gate's line, like any answer it refuses."""
+    _scope_raises(monkeypatch, refusal)
+    monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": store.MIGRATION - 1}])
+    with caplog.at_level("WARNING", logger=rr.__name__):
+        _run(_op(lambda: rr.note_document("n", "doc://a", revision=1)))
+    assert written == [] and (rr._unrecorded, rr._raised, rr._queued) == (1, 0, [])
+    assert _said(caplog, "read receipts") == [
+        f"read receipts not written: a live replica is older than migration {store.MIGRATION} "
+        "(answers not recorded since the process started: 1)"
+    ]
 
 
 def _read_bound_as(raw_args: dict[str, Any], auth: Any) -> None:
@@ -1149,6 +1235,80 @@ def test_each_kind_of_loss_is_logged_at_most_once_a_minute_with_its_total(
     assert written == []
 
 
+def test_a_minute_of_lost_receipts_is_one_line_with_a_count(
+    monkeypatch: pytest.MonkeyPatch,
+    written: list[list[dict[str, Any]]],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An answer whose rows cannot be built is one more kind of loss: counted each time,
+    logged at most once a minute for every handler together, with the total since the
+    process started and the handler of the answer the line is written for."""
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(rr.time, "monotonic", clock.monotonic)
+
+    def broken(_input: Any, _out: Any) -> list[Item]:
+        raise RuntimeError("boom")
+
+    async def search(_input: Any) -> None:
+        _note_k()
+
+    async def get(_input: Any) -> None:
+        _note_k()
+
+    lost_search = rr.records_receipts(broken)(search)
+    lost_get = rr.records_receipts(broken)(get)
+    with caplog.at_level("WARNING", logger=rr.__name__):
+        _run(lost_search)  # the first loss is logged
+        for _ in range(58):
+            clock.advance(1)
+            _run(lost_get)  # inside the minute, from another handler: counted, not logged
+        assert len(_said(caplog, "not recorded")) == 1
+        clock.advance(2)
+        _run(lost_get)  # a minute after the first line: logged again, with the total
+    assert _said(caplog, "not recorded") == [
+        "read receipts of search not recorded (non-fatal; answers lost this way since the "
+        "process started: 1): boom",
+        "read receipts of get not recorded (non-fatal; answers lost this way since the "
+        "process started: 60): boom",
+    ]
+    assert rr._raised == 60 and written == []
+    rr._reset_for_tests()
+    assert rr._raised == 0
+
+
+def test_receipt_inserts_failing_for_a_minute_log_once_and_serve_every_read(
+    monkeypatch: pytest.MonkeyPatch,
+    written: list[list[dict[str, Any]]],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A store that refuses every receipt insert for a minute costs no read its answer
+    and one line of the log: each read answers, each failed insert is counted, and the
+    next line waits out the minute."""
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(rr.time, "monotonic", clock.monotonic)
+
+    async def _down(_rows: list[dict[str, Any]], **_kw: Any) -> None:
+        raise RuntimeError("store down")
+
+    monkeypatch.setattr(store, "insert", _down)
+    out = object()
+    op = _op(_note_k, out)
+    with caplog.at_level("WARNING", logger=rr.__name__):
+        for _ in range(60):  # a read a second, each with its own failed insert
+            assert _run(op) is out
+            clock.advance(0.99)
+        assert len(_said(caplog, "write failed")) == 1
+        clock.advance(1)
+        assert _run(op) is out
+    assert _said(caplog, "write failed") == [
+        "read-receipt write failed (non-fatal; inserts failed since the process started: 1, "
+        "rows lost now: 1): store down",
+        "read-receipt write failed (non-fatal; inserts failed since the process started: 61, "
+        "rows lost now: 1): store down",
+    ]
+    assert (rr._failed, rr._raised, rr._queued) == (61, 0, []) and written == []
+
+
 # ------------------------------------------------------------------------- the hash
 
 
@@ -1604,6 +1764,7 @@ def test_a_stack_records_the_stored_revision_of_the_rows_it_selects(
     from server.memory.app.served_reads import stack_keys
 
     stored = {"memory_key": "k", "value": "v", "version": 6, "content_sha256": SHA}
+    stored["memory_id"] = "00000000-0000-0000-0000-00000000000a"
     stored["redacted_at"] = _REDACTED_AT if redacted else None
 
     async def handler(input: MemoryStackInput) -> Any:
@@ -1787,8 +1948,9 @@ def test_a_matched_procedure_records_the_stored_revision_of_its_body(
 
 def _answers() -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, ...]]]]:
     """Per receipted op: a real input, a real answer that carries memory `k` (and, where
-    the op serves documents, a chunk of `doc://a`), the notes its read makes, and the
-    receipts it must write."""
+    the op serves documents, a chunk of `doc://a`: a hit of a document search, or a
+    passage a packed answer shows), the notes its read makes, and the receipts it must
+    write."""
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
     from server.memory.api.models_ask import MemoryAskInput, MemoryAskOutput
     from server.memory.api.models_brief import MemoryBriefInput, MemoryBriefOutput
@@ -1820,10 +1982,14 @@ def _answers() -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, 
     lookup = SimpleNamespace(**ident)
     search = MemorySearchOutput(results=[_hit("k", version=7)], embedding_model="e")
     documents = KnowledgeSearchOutput(results=[_document_hit()], embedding_model="e")
+    passage = Item(DOCUMENT, "n", "doc://a", 3, 2)
+    ask = MemoryAskOutput(answer="", results=[_hit("k", version=7)])
+    ask._knowledge_passages = [_document_hit()]
     brief = MemoryBriefOutput()
     brief._evidence_hits = [_hit("k", version=7)]
+    brief._knowledge_passages = [_document_hit()]
     pack = ContextPackOutput(rendered="", sections={}, section_count=0, token_budget=1)
-    pack._served_items = [Item(MEMORY, "n", "k", 7)]
+    pack._served_items = [Item(MEMORY, "n", "k", 7), passage]
     for_file = MemoryForFileOutput(
         path="a.py",
         total=1,
@@ -1832,13 +1998,17 @@ def _answers() -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, 
     )
     stack = MemoryStackOutput.model_validate(
         {
-            "entries": [{"section": "pinned", "memory_key": "k", "tokens": 1}],
-            "tokens_used": 1,
+            "entries": [
+                {"section": "pinned", "memory_key": "k", "tokens": 1},
+                {"section": "knowledge", "memory_key": "doc://a", "tokens": 1},
+            ],
+            "tokens_used": 2,
             "tokens_budget": 10,
             "truncated": False,
             "section_counts": {},
         }
     )
+    stack.entries[1]._document = passage
     match = ProcedureMatchOutput.model_validate(
         {
             "matches": [
@@ -1862,19 +2032,14 @@ def _answers() -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, 
     both._memory_hits = search.results
     return {
         "memory.search": (MemorySearchInput(**ident, query="q"), search, note_row, row),
-        "memory.ask": (
-            MemoryAskInput(**ident, query="q"),
-            MemoryAskOutput(answer="", results=[_hit("k", version=7)]),
-            note_row,
-            row,
-        ),
-        "memory.brief": (MemoryBriefInput(**ident, query="q"), brief, note_row, row),
+        "memory.ask": (MemoryAskInput(**ident, query="q"), ask, note_both, row + chunk),
+        "memory.brief": (MemoryBriefInput(**ident, query="q"), brief, note_both, row + chunk),
         "search.query": (SearchInput(**ident, query="q"), both, note_both, row + chunk),
         "memory.get": (lookup, object(), note_row, row),
         "memory.get_by_id": (lookup, object(), note_row, row),
         "memory.bulk_get": (lookup, object(), note_row, row),
-        "context.pack": (ContextPackInput(**ident, query="q"), pack, note_row, row),
-        "memory.stack": (MemoryStackInput(**ident), stack, note_row, row),
+        "context.pack": (ContextPackInput(**ident, query="q"), pack, note_both, row + chunk),
+        "memory.stack": (MemoryStackInput(**ident), stack, note_both, row + chunk),
         "memory.for_file": (
             MemoryForFileInput(org="o", namespace="n", path="a.py"),
             for_file,
@@ -1946,13 +2111,9 @@ def test_an_mcp_sessions_run_labels_every_receipted_op() -> None:
     assert {name for name in _LABELLED_READS if not ops[name].read_only} == set()
 
 
-@pytest.mark.parametrize("name", sorted(RECEIPTED))
-def test_each_receipted_op_writes_what_its_answer_carried(
-    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]], name: str
-) -> None:
-    """Through the registered op's own handler, its read stood in: the op pairs the
-    answer's real wire model with the notes and writes the revision the read held. A
-    renamed field would make an extractor find nothing, with every stand-in test green."""
+def _serve(monkeypatch: pytest.MonkeyPatch, name: str) -> list[tuple[Any, ...]]:
+    """Run the registered op `name` with its read stood in by its answer of `_answers`,
+    check that the op returns that answer, and return the receipts it must write."""
     from server.memory.store import served
     from server.operations.registry import OPERATIONS_BY_NAME
 
@@ -1979,7 +2140,83 @@ def test_each_receipted_op_writes_what_its_answer_carried(
     handler = OPERATIONS_BY_NAME[name].handler
     monkeypatch.setattr(_receipts_wrapper(handler), "__wrapped__", _read)
     assert _run(handler, input) is answer
+    return expected
+
+
+@pytest.mark.parametrize("name", sorted(RECEIPTED))
+def test_each_receipted_op_writes_what_its_answer_carried(
+    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]], name: str
+) -> None:
+    """Through the registered op's own handler, its read stood in: the op pairs the
+    answer's real wire model with the notes and writes the revision the read held. A
+    renamed field would make an extractor find nothing, with every stand-in test green."""
+    expected = _serve(monkeypatch, name)
     assert _receipts(written) == expected
+
+
+# The packed answers: each shows document passages beside its memory rows.
+_PACKED = ["context.pack", "memory.stack", "memory.ask", "memory.brief"]
+
+
+@pytest.mark.parametrize("name", _PACKED[:2])
+def test_no_passage_receipt_while_a_replica_cannot_erase_receipts(
+    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]], name: str
+) -> None:
+    """A live replica without the table's erasure step closes the write for a passage
+    as for a memory row: the answer is served, counted once, and nothing is queued."""
+    monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": store.MIGRATION - 1}])
+    _serve(monkeypatch, name)
+    assert written == [] and (rr._unrecorded, rr._queued) == (1, [])
+
+
+def _insert_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _down(_rows: list[dict[str, Any]], **_kw: Any) -> None:
+        raise RuntimeError("store down")
+
+    monkeypatch.setattr(store, "insert", _down)
+
+
+@pytest.mark.parametrize("name", _PACKED[:2])
+def test_a_failed_receipt_insert_does_not_fail_the_pack(
+    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]], name: str
+) -> None:
+    """The store raises on the insert that carries the answer's memory and passage
+    rows: the pack and the stack are answered, and the loss is counted."""
+    _insert_fails(monkeypatch)
+    _serve(monkeypatch, name)
+    assert written == [] and (rr._failed, rr._queued) == (1, [])
+
+
+@pytest.mark.parametrize("name", _PACKED[2:])
+def test_a_failed_receipt_insert_does_not_fail_the_ask(
+    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]], name: str
+) -> None:
+    _insert_fails(monkeypatch)
+    _serve(monkeypatch, name)
+    assert written == [] and (rr._failed, rr._queued) == (1, [])
+
+
+def test_a_passage_item_names_the_namespace_that_holds_its_document() -> None:
+    """The item of one hit: a hit that names a namespace is filed there, one that names
+    none under the request's, and a hit with no address is no item."""
+    hit = _document_hit(namespace="hr")
+    assert rr.document_item(hit, "n") == Item(DOCUMENT, "hr", "doc://a", 3, 2)
+    assert rr.document_item(_document_hit(), "n") == Item(DOCUMENT, "n", "doc://a", 3, 2)
+    assert rr.document_item(hit.model_dump(), "n") == Item(DOCUMENT, "hr", "doc://a", 3, 2)
+    assert rr.document_item(SimpleNamespace(source_uri="", chunk_idx=0), "n") is None
+    assert rr.document_item(SimpleNamespace(source_uri="doc://a"), "") is None
+    assert rr.document_item(SimpleNamespace(source_uri="doc://a"), "n") == Item(
+        DOCUMENT, "n", "doc://a", 0, -1
+    )
+
+
+def test_an_answer_no_model_made_names_no_passage() -> None:
+    """An ask that ended before synthesis carries no passage: its items are its hits."""
+    from server.memory.api.models_ask import MemoryAskOutput
+
+    out = MemoryAskOutput(answer="", results=[_hit("k", version=7)])
+    assert rr.ask_items(SimpleNamespace(namespace="n"), out) == [Item(MEMORY, "n", "k", 7)]
+    assert "_knowledge_passages" not in out.model_dump()
 
 
 def test_the_served_reads_log_and_the_receipts_name_the_same_rows() -> None:
@@ -1988,3 +2225,138 @@ def test_the_served_reads_log_and_the_receipts_name_the_same_rows() -> None:
     out = SimpleNamespace(matches=[SimpleNamespace(memory_key="p", namespace="")])
     input = SimpleNamespace(namespace="n")
     assert rr.memory_rows(served_reads.procedure_keys)(input, out) == [Item(MEMORY, "n", "p")]
+
+
+# ------------------------------------------------- the match of a request's items
+
+
+class _Statements:
+    """A client that keeps each statement it is sent and answers no row."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
+        self.sent.append((" ".join(sql.split()), params))
+        return []
+
+
+def test_the_request_match_is_scoped_and_bounded() -> None:
+    """The statement reads only the items asked for, in the org and namespace, of the
+    last day, under the request id and the actor, compares no version and carries a
+    limit; it takes at most `MATCH_ITEMS` distinct pairs and is not sent for none."""
+    ch = _Statements()
+    items = [(MEMORY, "k"), (DOCUMENT, "doc://a"), (MEMORY, "k")]
+    asyncio.run(store.request_items("o", "n", "req-1", "alice", items, ch=ch))
+    [(sql, params)] = ch.sent
+    for predicate in (
+        "FROM loom.read_receipts WHERE",
+        "org = {org:String}",
+        "namespace = {ns:String}",
+        "(kind, item_key) IN {items:Array(Tuple(String, String))}",
+        "ts >= now() - INTERVAL 1 DAY",
+        "request_id = {rid:String}",
+        "actor = {actor:String}",
+        "LIMIT 1 BY kind, item_key LIMIT {n:UInt32}",
+    ):
+        assert predicate in sql, predicate
+    assert " OR " not in sql and "version" not in sql
+    assert params == {
+        "org": "o",
+        "ns": "n",
+        "items": [(MEMORY, "k"), (DOCUMENT, "doc://a")],
+        "rid": "req-1",
+        "actor": "alice",
+        "n": 20,
+    }
+    assert store.MATCH_ITEMS == 20
+    many = [(MEMORY, f"k{i}") for i in range(25)]
+    asyncio.run(store.request_items("o", "n", "req-1", "alice", many, ch=ch))
+    assert ch.sent[1][1]["items"] == many[:20]
+    assert asyncio.run(store.request_items("o", "n", "req-1", "alice", [], ch=ch)) == set()
+    assert len(ch.sent) == 2
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_request_match_finds_only_the_caller_s_receipts_of_the_request() -> None:
+    """Run against the table: a receipt matches only under the same org, namespace, item,
+    request id and actor and within a day, whatever version it holds."""
+
+    def receipt(key: str, **other: Any) -> str:
+        row = {
+            "ts": "now() - INTERVAL 1 HOUR",
+            "org": "'o'",
+            "namespace": "'n'",
+            "kind": f"'{MEMORY}'",
+            "item_key": f"'{key}'",
+            "version": "7",
+            "operation": "'memory.search'",
+            "request_id": "'req-1'",
+            "actor": "'alice'",
+            **other,
+        }
+        return (
+            f"INSERT INTO loom.read_receipts ({', '.join(row)}) VALUES ({', '.join(row.values())})"
+        )
+
+    ch = LocalCH(
+        ddl("read_receipts"),
+        receipt("held"),
+        # The same passage recorded for two chunks is one item.
+        receipt("held", chunk_idx="2"),
+        receipt("other-version", version="9"),
+        receipt("as-document", kind=f"'{DOCUMENT}'"),
+        receipt("other-org", org="'o2'"),
+        receipt("other-namespace", namespace="'n2'"),
+        receipt("other-request", request_id="'req-2'"),
+        receipt("other-actor", actor="'bob'"),
+        receipt("no-actor", actor="''"),
+        receipt("too-old", ts="now() - INTERVAL 25 HOUR"),
+    )
+    keys = (
+        "held",
+        "other-version",
+        "as-document",
+        "other-org",
+        "other-namespace",
+        "other-request",
+        "other-actor",
+        "no-actor",
+        "too-old",
+        "never-served",
+    )
+    items = [(MEMORY, key) for key in keys]
+    found = asyncio.run(store.request_items("o", "n", "req-1", "alice", items, ch=ch))
+    assert found == {(MEMORY, "held"), (MEMORY, "other-version")}
+    # With authentication off every caller is the empty actor.
+    found = asyncio.run(store.request_items("o", "n", "req-1", "", items, ch=ch))
+    assert found == {(MEMORY, "no-actor")}
+
+
+def test_the_match_and_the_receipt_name_one_subject(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`recorded` asks for the subject a receipt of the same token is written under, and
+    reads nothing while receipts are off or for no item."""
+    from server.auth import context as auth_context
+
+    asked: list[tuple[Any, ...]] = []
+
+    async def request_items(*args: Any, **_: Any) -> set[tuple[str, str]]:
+        asked.append(args)
+        return {(MEMORY, "k")}
+
+    monkeypatch.setattr(store, "request_items", request_items)
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    token = SimpleNamespace(subject="Alice@Example.com", token_id="tok-1")
+    monkeypatch.setattr(auth_context, "current_auth", lambda: token)
+    items = [(MEMORY, "k"), (DOCUMENT, "doc://a")]
+    assert asyncio.run(rr.recorded("o", "n", "req-1", items)) == {(MEMORY, "k")}
+    assert asked == [("o", "n", "req-1", "Alice@Example.com", items)]
+    assert rr._request_reader(SimpleNamespace(org="o")).actor == "Alice@Example.com"
+    # No token (authentication off) is the empty subject on both sides.
+    monkeypatch.setattr(auth_context, "current_auth", lambda: None)
+    asyncio.run(rr.recorded("o", "n", "req-1", items))
+    assert asked[1][3] == "" == rr._request_reader(SimpleNamespace(org="o")).actor
+    assert asyncio.run(rr.recorded("o", "n", "req-1", [])) == set()
+    monkeypatch.setattr(settings, "read_receipts_enabled", False)
+    assert asyncio.run(rr.recorded("o", "n", "req-1", items)) == set()
+    assert len(asked) == 2

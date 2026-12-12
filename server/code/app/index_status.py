@@ -34,11 +34,12 @@ from server.code.api.models_status import (
 from server.code.app.common import require_code_intel, resolve_code_identity
 from server.code.app.index.ingest_stats import shown_index_error
 from server.code.app.spans import set_code_span_attributes
-from server.code.app.ttl_cache import TtlCache
+from server.code.domain.index import repo_documents
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.state import IndexState, shown_detail
 from server.code.store.index import CodeRepo
 from server.core.background import create_deferred_task
+from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 from server.settings import settings
 
@@ -130,10 +131,13 @@ _SNAPSHOT_EXCLUDE = frozenset(
     {"ops", "request_fields", "op_maturity", "op_reach", "op_toolsets", "files", "lang", "workers"}
 )
 _SNAPSHOT_STATE_VALUE_MAX = 1024
-# The state keys a listing row reads (`indexed_at` from git_head, the bootstrap stage); the
-# rest of the map is code.index_status's, which never reads a published row. Slim rows that
-# kept the whole map were still ~10 KiB each.
-_SNAPSHOT_STATE_KEYS = frozenset({"git_head", "bootstrap_stage", "clone_head"})
+# The state keys a listing row reads (`indexed_at` from git_head, the bootstrap stage, the
+# repository's file documents option and what its last pass left); the rest of the map is
+# code.index_status's, which never reads a published row. Slim rows that kept the whole
+# map were still ~10 KiB each.
+_SNAPSHOT_STATE_KEYS = frozenset(
+    {"git_head", "bootstrap_stage", "clone_head", repo_documents.STATE_KEY, repo_documents.HEAD_KEY}
+)
 
 
 def slim_status_snapshot_json(st: CodeIndexStatusOutput) -> str:
@@ -220,7 +224,7 @@ def reset_repo_status_cache() -> None:
 _lag_cache: dict[tuple[str, str, str], int] = {}
 _LAG_CACHE_MAX = 4096
 _ledger_passes_cache: TtlCache[str, dict[str, dict[str, Any]]] = TtlCache(
-    lambda: settings.code_status_ledger_passes_ttl_s, maxsize=16
+    lambda: settings.code_status_ledger_passes_ttl_s, name="code.ledger_passes", maxsize=16
 )
 
 
@@ -236,7 +240,7 @@ async def _commit_missing(gitrepo: Any, git_dir: str, shas: tuple[str, ...]) -> 
     return False
 
 
-async def _lag_between(gitrepo: Any, git_dir: str, since: str, until: str) -> int:
+async def lag_between(gitrepo: Any, git_dir: str, since: str, until: str) -> int:
     """`commit_count_between`, remembered: the pair is immutable history."""
     key = (git_dir, since, until)
     hit = _lag_cache.get(key)
@@ -274,7 +278,7 @@ async def _clone_lags(
         # remembered per sha pair — a warm status costs one git call.
         marks = [(k, val(k)) for k in lags if val(k)]
         lag_counts = await asyncio.gather(
-            *(_lag_between(gitrepo, cfg.git_dir, wm, clone_head) for _, wm in marks)
+            *(lag_between(gitrepo, cfg.git_dir, wm, clone_head) for _, wm in marks)
         )
         for (name, _), n in zip(marks, lag_counts, strict=True):
             lags[name] = n
@@ -287,16 +291,20 @@ async def _clone_lags(
 
 def tier_health_rows(state: IndexState, lags: dict[str, int]) -> list[CodeTierHealth]:
     """Each recorded tier's health, with the lag of the watermark the tier advances
-    (`lags` is keyed by state key: `git_head` for ingest, each compiler tier's own)."""
+    (`lags` is keyed by state key: `git_head` for ingest, each compiler tier's own),
+    leaving out a tier switched off on Lite (`switched_off_tiers`)."""
     from dataclasses import asdict
 
+    from server.code.app.index.tier_health import switched_off_tiers
     from server.code.domain.index import tier_health
 
+    off = switched_off_tiers()
     return [
         CodeTierHealth(
             **asdict(h), lag_commits=lags.get(tier_health.WATERMARK_FOR_TIER.get(tier, ""), -1)
         )
         for tier, h in tier_health.from_state(state).items()
+        if tier not in off
     ]
 
 
@@ -424,6 +432,7 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
         namespace=ns,
         provider=cfg.provider,
         profile=cfg.profile,
+        indexer=cfg.indexer,
         compiler_candidates=candidates,
         quality_warnings=warnings + await _calibration_warnings(org, ns),
         git_head=git_head,
@@ -500,6 +509,8 @@ async def _index_quality(
 ) -> tuple[list[str], list[str]]:
     from server.code.app.index.producer_inference import tree_producers, worker_owns
     from server.code.domain.index.compiler_tiers import TIERS
+    from server.code.domain.index.repos import externally_indexed
+    from server.workers.registry import enabled_worker_names
 
     try:
         candidates = await tree_producers(repo, cfg.org, cfg.namespace)
@@ -507,6 +518,12 @@ async def _index_quality(
         degradations.partial("code_index", "compiler_inference_unread", e)
         logger.debug("code status: compiler inference unavailable for %s: %s", cfg.namespace, e)
         candidates = []
+    if externally_indexed(cfg):
+        # No fetch, pass or compiler tier of this deployment is owed to the entry: the
+        # one gap to name is an index that has not arrived.
+        if git_head:
+            return candidates, []
+        return candidates, ["No index of this entry has been received from its indexer yet."]
 
     def value(key: str) -> str:
         return _s((state.get(key) or {}).get("value"))
@@ -516,16 +533,59 @@ async def _index_quality(
         warnings.append("Fast index has not completed its first pass.")
     if fetch_overdue:
         warnings.append("The repository mirror is overdue for a fetch.")
+    # code_scip_apply moves a tier's watermark when it applies an upload for it
+    applies_uploads = "code_scip_apply" in enabled_worker_names()
+    switched_off = _switched_off_notes(applies_uploads=applies_uploads)
     for producer in candidates:
         spec = next((tier for tier in TIERS if tier.producer == producer), None)
-        if spec is None or value(spec.watermark_key):
+        if spec is None:
+            continue
+        if value(spec.watermark_key):
+            # while uploads are applied, a watermark counts as fed
+            if producer in switched_off and not applies_uploads:
+                warnings.append(switched_off[producer])
             continue
         if cfg.scip_producer and not await worker_owns(repo, cfg, producer):
             warnings.append(_unselected_tier_note(spec.tool, producer, cfg))
+        elif producer in switched_off:
+            # with uploads applied, no watermark means no upload has been applied yet
+            warnings.append(switched_off[producer])
         else:
             names = ", ".join(spec.workers)
             warnings.append(f"{spec.tool} is available for this tree but has not run ({names}).")
     return candidates, warnings
+
+
+def _switched_off_notes(*, applies_uploads: bool) -> dict[str, str]:
+    """A note per compiler tier none of whose workers runs anywhere (`switched_off_tiers`).
+    With `applies_uploads` (code_scip_apply runs), the text is for a tier with no watermark:
+    it names code.scip_ingest and code.scip_status beside the switch."""
+    from server.code.app.index.tier_health import RECORDED_BY, switched_off_tiers
+    from server.code.domain.index.compiler_tiers import TIERS
+
+    off = switched_off_tiers()
+    if not off:
+        return {}
+    notes = {}
+    for spec in TIERS:
+        tiers = [tier for tier, worker in RECORDED_BY.items() if worker in spec.workers]
+        if off.issuperset(tiers):
+            names = " and ".join(f"LOOM_{RECORDED_BY[tier].upper()}_ENABLED" for tier in tiers)
+            them = "them" if len(tiers) > 1 else "it"
+            if applies_uploads:
+                switch = "the switches" if len(tiers) > 1 else "the switch"
+                notes[spec.producer] = (
+                    f"{spec.tool} is switched off here ({names}) and no {spec.tool} index "
+                    "uploaded through code.scip_ingest has been applied yet; upload one "
+                    "(code.scip_status shows a batch already sent) "
+                    f"or set {switch} to true where {spec.tool} is installed."
+                )
+            else:
+                notes[spec.producer] = (
+                    f"{spec.tool} is switched off here ({names}); "
+                    f"set {them} to true where {spec.tool} is installed."
+                )
+    return notes
 
 
 def published_clone_head(state: IndexState, branch: str) -> str:
@@ -915,7 +975,7 @@ async def handle_code_index_errors(input: CodeIndexErrorsInput) -> CodeIndexErro
 
 
 _recent_commits_cache: TtlCache[tuple[str, str, int], list[dict[str, Any]]] = TtlCache(
-    lambda: settings.code_status_recent_commits_ttl_s, maxsize=256
+    lambda: settings.code_status_recent_commits_ttl_s, name="code.recent_commits", maxsize=256
 )
 
 
@@ -936,6 +996,7 @@ async def handle_code_recent_commits(input: CodeRecentCommitsInput) -> CodeRecen
     """List the most recently indexed commits of a repository, decorated with subject and time from
     the clone."""
     from server.code.app.index import gitrepo
+    from server.code.app.index.mirrors import history_dir
     from server.code.domain.index.repos import repo_for_namespace
 
     require_code_intel()
@@ -946,12 +1007,19 @@ async def handle_code_recent_commits(input: CodeRecentCommitsInput) -> CodeRecen
     # instead of two subprocesses per row (870 ms p50 for a page of rows).
     meta: dict[str, tuple[str, int]] = {}
     shas = [_s(r.get("commit")) for r in rows]
-    if cfg and cfg.git_dir and any(shas):
+    named = [s for s in shas if s]
+    # A status read: the mirror as it stands, and no clone started for it.
+    git_dir, gap = await history_dir(cfg, clone=False) if named else ("", "")
+    if git_dir:
         try:  # best-effort decoration from the bare clone
-            meta = await gitrepo.commit_meta_many(cfg.git_dir, [s for s in shas if s])
-        except Exception as e:  # noqa: BLE001 — a missing clone leaves rows undecorated
+            meta = await gitrepo.commit_meta_many(git_dir, named)
+        except Exception as e:  # noqa: BLE001 — an unreadable clone leaves rows undecorated
             degradations.partial("git_mirror", "commit_meta_unread", e)
             logger.debug("code.recent_commits: clone metadata unavailable for %s: %s", ns, e)
+    elif gap:
+        # No mirror on this host: no git is started, and the rows say why they carry no
+        # subject and time.
+        degradations.partial("git_mirror", "commit_meta_unread", gap)
     out: list[CodeRecentCommitRow] = []
     for r, sha in zip(rows, shas, strict=True):
         subject, committed_at = "", ""

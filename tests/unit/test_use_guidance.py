@@ -90,3 +90,29 @@ def test_procedure_and_allegation_do_not_change_publication() -> None:
     result = guidance_for_row(ROW | {"status": "conflicted"}, **opts)
     assert result.next_step == "clarify_dispute"
     assert result.lifecycle.status == "conflicted"
+
+
+@pytest.mark.parametrize("source", ["changed", "missing", "not_syncing"])
+def test_a_source_to_recheck_decides_before_review(source: str) -> None:
+    """Fails when a source that changed, is missing or is not syncing leaves the step a
+    current human review decides, or `not_syncing` is read as a value this build does
+    not know."""
+    result = guidance_for_row(ROW | REVIEW, source_state=source, code_state="fresh", dispute="none")
+    assert result.freshness.source == source
+    assert (result.next_step, result.reasons[0]) == ("recheck_source", "source_recheck_needed")
+    assert "source_unchanged" not in result.reasons and "freshness_unknown" not in result.reasons
+
+
+def test_stage_undecided_appended() -> None:
+    from server.memory.domain.use_guidance import at_code_state, with_dispute
+
+    opts: dict[str, Any] = dict(source_state="unchanged", code_state="fresh", dispute="none")
+    plain = guidance_for_row(ROW, **opts)
+    undecided = guidance_for_row(ROW, stage="undecided", **opts)
+    # the reason follows the rules' reasons; the step is the one the other facts decide
+    assert undecided.reasons[1] == "stage_undecided"
+    assert [r for r in undecided.reasons if r != "stage_undecided"] == plain.reasons
+    assert undecided.next_step == plain.next_step
+    assert "stage_undecided" not in guidance_for_row(ROW, stage="decided", **opts).reasons
+    assert "stage_undecided" in at_code_state(undecided, "changed").reasons
+    assert "stage_undecided" in with_dispute(undecided, "unresolved", None).reasons

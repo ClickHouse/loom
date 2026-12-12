@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
@@ -15,6 +15,7 @@ import { NamespaceReminderInbox } from "../../flows/NamespaceReminderInbox";
 import { StewardshipReviewDialog } from "../../flows/StewardshipReviewDialog";
 import { AgentBadge } from "../../components/AgentBadge";
 import { confirmAction } from "../../components/ConfirmDialog";
+import { RewrittenSinceMark } from "../../components/RewrittenSinceMark";
 import { TableSkeleton } from "../../components/Skeleton";
 import { toast, toastError } from "../../components/Toast";
 import { Chip, TipTarget, Unavailable } from "../../components/ui";
@@ -24,7 +25,8 @@ import { RowMenu } from "../../components/ui/RowMenu";
 import { fmtInt } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
-import { useIdentity, useStore } from "../../lib/state";
+import { isSingleUser } from "../../api";
+import { STEWARDSHIP_ITEM_KEYS, useIdentity, useStore } from "../../lib/state";
 import {
   ABSENT,
   DOCUMENT_UNAVAILABLE_WHY,
@@ -39,6 +41,7 @@ import {
 } from "../../lib/stewardship";
 import { useOpReason } from "../../lib/useOpReason";
 import { useRowNav } from "../../lib/useRowNav";
+import { useUrlParam } from "../../lib/useUrlParam";
 import { MORE_SHOWN, useShowMore } from "../../lib/useShowMore";
 
 // The item dialog opens on a click: its chunk loads on the first open, here and in the
@@ -87,6 +90,8 @@ function targetKey(t: StewardTarget): string {
 
 const NONE_YET = <span className="text-text-muted">—</span>;
 
+const GONE = "That item is not under stewardship any more.";
+
 /** The counts over every item of the namespace, whatever the filters: the total, then each
  *  state and each problem that holds an item, then the items nobody can act on. */
 function countsLine(list: StewardshipList): string {
@@ -106,7 +111,9 @@ function countsLine(list: StewardshipList): string {
  * Stewardship: who answers for each shared memory and each document of the namespace, as a
  * register. Each row is an item (a memory by its key, a document by its address), its
  * steward, whether its review is current, its last and next review and what keeps the
- * steward from acting. A writer who is signed in as a person records a review from
+ * steward from acting. A document whose text was stored again since its review under the
+ * same content hash carries a mark beside its state, with a link to the document.
+ * A writer who is signed in as a person records a review from
  * the row's menu; a service account, and anyone on a deployment with sign-in off, is told a
  * review needs a person. An admin changes or removes a steward and ends stewardship there, and
  * names the fallback steward; a first assignment is made from the memory's own menu or the
@@ -117,6 +124,10 @@ function countsLine(list: StewardshipList): string {
  * It reads when the tab opens, for a role that reaches the list, and again when a filter
  * changes (every filter runs on the server) or the memory drawer over it writes. A deployment
  * that does not serve stewardship says so in one line.
+ *
+ * An address that names an item (`STEWARDSHIP_ITEM_KEYS`) draws that item first, marked as selected,
+ * and gives its link the focus; when the whole list (no filter, not cut) does not hold it, a line
+ * says so over the list.
  */
 export function StewardshipPanel() {
   const identity = useIdentity();
@@ -128,8 +139,10 @@ export function StewardshipPanel() {
   const assignReason = useOpReason("stewardship.assign", identity.namespace);
   const reviewRole = useOpReason("stewardship.review", identity.namespace);
   // A review is a person's: the server refuses a service account, and with sign-in off a
-  // call carries no principal.
-  const noPerson = useStore((s) => s.whoami?.authenticated === false || s.whoami?.is_service_account === true);
+  // call carries no principal, except the single user's on a server only this machine reaches.
+  const noPerson = useStore(
+    (s) => (s.whoami?.authenticated === false && !isSingleUser()) || s.whoami?.is_service_account === true,
+  );
   const reviewReason = reviewRole ?? (noPerson ? NEEDS_PERSON : null);
   const [mine, setMine] = useState(false);
   const [problemsOnly, setProblemsOnly] = useState(false);
@@ -161,13 +174,39 @@ export function StewardshipPanel() {
     [identity.org, identity.namespace, mine, problemsOnly, states.join(), reload, memoriesVersion, listReason],
   );
 
-  const items = list?.items ?? NONE;
+  const listed = list?.items ?? NONE;
+  const namedKind = useUrlParam(STEWARDSHIP_ITEM_KEYS[0]);
+  const namedKey = useUrlParam(STEWARDSHIP_ITEM_KEYS[1]);
+  const namedAgent = useUrlParam(STEWARDSHIP_ITEM_KEYS[2]) || "-";
+  const named = namedKind !== null && namedKey !== null;
+  const selected = named
+    ? (listed.find(
+        (i) => i.target_kind === namedKind && i.target_key === namedKey && (i.agent || "-") === namedAgent,
+      ) ?? null)
+    : null;
+  const selectedKey = selected ? rowKey(selected) : null;
+  // The item the address names leads, whatever the list's order.
+  const items = useMemo(
+    () => (selected ? [selected, ...listed.filter((i) => i !== selected)] : listed),
+    [listed, selected],
+  );
   const {
     shown,
     list: box,
     moreLabel,
     showMore,
   } = useShowMore<StewardshipItem, HTMLDivElement>(items, MORE_SHOWN, ROWS);
+  // The focus goes to the named item's link once, when its row is first drawn: a later
+  // read of the same list leaves the focus where the person put it.
+  const focused = useRef<string | null>(null);
+  useEffect(() => {
+    if (selectedKey === focused.current) return;
+    focused.current = selectedKey;
+    if (selectedKey === null) return;
+    ROWS.rows(box.current)
+      .find(([key]) => key === selectedKey)?.[1]
+      .focus();
+  }, [selectedKey, box]);
   // The keys are one tab stop, as every row list (lib/useRowNav).
   const nav = useRowNav({
     enabled: !inspectedMemoryKey && editing === null && reviewing === null && shown.length > 0,
@@ -202,6 +241,8 @@ export function StewardshipPanel() {
     if (sure) await change(item, { steward: "", review_every_days: 0 }, `Ended stewardship of ${item.target_key}`);
   };
   const filtered = mine || problemsOnly || states.length > 0;
+  // A filter or a cut list may hide the item: only the whole list says that it is gone.
+  const gone = named && !selected && !filtered && !list.truncated && answered === asked;
   const toggleState = (state: string) =>
     setStates((on) => (on.includes(state) ? on.filter((s) => s !== state) : [...on, state]));
   const fallback = list.fallback_steward ?? "";
@@ -234,6 +275,11 @@ export function StewardshipPanel() {
           ))}
         </span>
       </div>
+      {gone && (
+        <p className="m-0 text-sm text-text-muted" role="status">
+          {GONE}
+        </p>
+      )}
       {items.length === 0 && filtered ? (
         <ListState
           kind="filtered"
@@ -266,6 +312,7 @@ export function StewardshipPanel() {
                 headers={HEADERS}
                 rows={shown.map((item) => ({
                   id: rowKey(item),
+                  "aria-current": item === selected ? ("true" as const) : undefined,
                   items: [
                     {
                       label: (
@@ -282,6 +329,7 @@ export function StewardshipPanel() {
                           >
                             {item.target_key}
                           </Link>
+                          {item === selected && <Badge text="Selected" state="neutral" size="sm" />}
                           {isDocument(item) && <Badge text="Document" state="neutral" size="sm" />}
                           {!!item.agent && item.agent !== "-" && <AgentBadge agent={item.agent} />}
                           {item.state === "missing" && (
@@ -309,10 +357,14 @@ export function StewardshipPanel() {
                     {
                       label:
                         item.state && item.state !== "missing" ? (
-                          <Badge text={stateLabel(item.state)} state={stateTone(item.state)} size="sm" />
+                          <div className="flex min-w-0 flex-wrap items-center gap-2">
+                            <Badge text={stateLabel(item.state)} state={stateTone(item.state)} size="sm" />
+                            {item.rewritten_since_review && <RewrittenSinceMark uri={item.target_key} />}
+                          </div>
                         ) : (
                           NONE_YET
                         ),
+                      overflowMode: "wrap",
                     },
                     {
                       label: item.last_review ? (

@@ -22,8 +22,10 @@ from server.operations.toolsets import (
     ASSISTANT_NAMED_AGENT_OPS,
     MCP_ASSISTANT_OPS,
     MCP_TOOLSETS,
+    assistant_ops,
     is_assistant,
     is_toolset,
+    op_toolsets,
 )
 from server.settings import settings
 from server.transport import mcp_call, mcp_op, mcp_primer
@@ -206,6 +208,38 @@ def test_the_hidden_plane_searches_open_on_the_assistant_toolset_only(
     with pytest.raises(_Stop):
         _call(search, {"query": "q"})
     assert len(bound) == 1
+
+
+def test_tune_apply_is_on_no_assistant_roster() -> None:
+    """Fails when the op that applies drafts joins the assistant's roster or a curated
+    one: the assistant drafts and a person approves, so the write is reached only by
+    name, and never on the read-only listing."""
+    op = OPERATIONS_BY_NAME["namespace.tune_apply"]
+    assert op.name not in MCP_ASSISTANT_OPS
+    assert op.name not in {o.name for o in assistant_ops()}
+    assert op_toolsets(op.name) == []
+    assert mcp_op.reachable(op, "core") and not mcp_op.reachable(op, "readonly")
+
+
+def test_findings_history_is_on_no_assistant_roster() -> None:
+    """Fails when the stored counts join the assistant's roster or a curated one, or
+    stop being callable by name: the assistant reads the live reports, and a table of 90
+    days is not a tool result it can cite."""
+    op = OPERATIONS_BY_NAME["namespace.findings_history"]
+    assert op.name not in MCP_ASSISTANT_OPS
+    assert op.name not in {o.name for o in assistant_ops()}
+    assert op_toolsets(op.name) == []
+    for toolset in ("core", "all", "readonly"):
+        assert mcp_op.reachable(op, toolset), toolset
+    req = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "loom_op", "arguments": {"op": op.name, "arguments": {"days": 7}}},
+    }
+    routed, answered = mcp_op.route(req, toolset="core", auth=None)
+    assert answered is None
+    assert routed["params"] == {"name": op.mcp_tool_name, "arguments": {"days": 7}}
 
 
 def test_loom_op_is_not_routed_on_the_assistant_toolset() -> None:
@@ -801,8 +835,8 @@ def _admin_of_unheld_org(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(tenancy, "_held", {"acme"})
-    monkeypatch.setattr(tenancy, "_not_held", {})
-    monkeypatch.setattr(tenancy, "_elsewhere", {})
+    tenancy._not_held.clear()
+    tenancy._elsewhere.clear()
     RecordingCH(strict=False).install(monkeypatch)
     return principal(Role.PLATFORM_ADMIN, org="o", namespaces=("alice",), service_account=False)
 
@@ -813,7 +847,7 @@ def admin_of_org_elsewhere(monkeypatch: pytest.MonkeyPatch) -> Any:
     from server.auth import tenancy
 
     admin = _admin_of_unheld_org(monkeypatch)
-    monkeypatch.setattr(tenancy, "_elsewhere", {"o": "us-1"})
+    tenancy._elsewhere.put("o", "us-1")
     return admin
 
 

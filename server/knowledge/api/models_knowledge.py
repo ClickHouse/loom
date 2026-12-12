@@ -22,6 +22,7 @@ from pydantic import (
 )
 
 from server.core.naming import NAMESPACE_MAX_LEN
+from server.core.past_time import Coverage
 from server.knowledge.api.models_live_search import KnowledgeLiveResults, LiveSourceRef
 from server.knowledge.api.models_query import (
     MAX_DATASETS,
@@ -155,7 +156,31 @@ class _SyncedFrom(BaseModel):
     uploaded_by: str = ""
 
 
+# The hit fields only a search at a past record time carries.
+_PAST_TIME_HIT_FIELDS = ("doc_version", "recorded_at", "since", "superseded_at", "restored_since")
+# The fields of a `knowledge.get` answer only a read at a past record time or of a
+# revision carries.
+_PAST_TIME_GET_FIELDS = (
+    "as_recorded",
+    "passages",
+    "doc_version",
+    "recorded_at",
+    "since",
+    "superseded_at",
+    "restored_since",
+    "history_coverage",
+)
+
+
 class _SearchHit(BaseModel):
+    @model_serializer(mode="wrap")
+    def _omit_past_time(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if self.since is None:
+            for name in _PAST_TIME_HIT_FIELDS:
+                data.pop(name, None)
+        return data
+
     use_guidance: UseGuidance | None = None
     source_uri: str
     chunk_idx: int
@@ -228,6 +253,18 @@ class _SearchHit(BaseModel):
     # most and who uploaded it (no one for an MCP worker copy). None for every other
     # chunk.
     synced_from: _SyncedFrom | None = None
+    # With `known_as_of`: the stamp of the ingestion that wrote this chunk.
+    doc_version: int | None = None
+    # With `known_as_of`: that stamp as a time.
+    recorded_at: datetime | None = None
+    # With `known_as_of`: `current` when the ingestion is live now and is of the
+    # document's current revision, else `changed`.
+    since: Literal["current", "changed"] | None = None
+    # With `known_as_of`: when the ingestion was retired; null while it is live.
+    superseded_at: datetime | None = None
+    # With `known_as_of`: true when a restore recorded without the delete's time followed
+    # the time asked, so the document may have been deleted then.
+    restored_since: bool | None = None
     # The chunk's context (title, description, breadcrumb), shown to a reranker; not served.
     _context: str = PrivateAttr(default="")
     # A mirrored chunk's stored document, `(mirror, source_uri)`; not served.
@@ -237,6 +274,9 @@ class _SearchHit(BaseModel):
     # The document version of the chunk the hit serves: with the date and the address,
     # the hit's row in a search ordered by date; not served.
     _doc_version: int = PrivateAttr(default=0)
+    # Whether the source of a worker's copy is syncing (`source_freshness`); '' for a
+    # hit that is no such copy. Not served: the hit's `use_guidance` carries it.
+    _source_state: str = PrivateAttr(default="")
 
 
 class KnowledgeSearchInput(BaseModel):
@@ -283,6 +323,16 @@ class KnowledgeSearchInput(BaseModel):
     # `order: "recent"`; send it with the same query and filters (`top_k` may change).
     # Unset reads the first page.
     cursor: str | None = None
+    # all: keep only chunks whose text or context holds every word of the query (a run
+    # of letters or digits of three bytes or more), in every mode; a query of more than
+    # 32 words is refused (TOO_MANY_TOKENS). Default any: one word is enough for the
+    # lexical leg.
+    match: Literal["any", "all"] = "any"
+    # Keep only chunks whose text holds this exact string, in any case (1-200
+    # characters): an error code, a UUID, a hyphenated name, a quoted line, which words
+    # would split. Every mode filters by it; with `order: "recent"` the query needs no
+    # word. Unset = no such filter.
+    contains: str | None = Field(default=None, min_length=1, max_length=200)
     # Weight of the lexical leg in reciprocal-rank fusion (hybrid mode).
     # 1.0 = equal weight; lower it for queries whose tokens are ubiquitous
     # in the corpus (paths, boilerplate) where the lexical leg cannot
@@ -327,6 +377,14 @@ class KnowledgeSearchInput(BaseModel):
     # (LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT), "none" = off, "builtin:openai[:<model>]",
     # "builtin:cohere[:<model>]" or an endpoint name in LOOM_RERANK_ENDPOINTS_JSON (no URL).
     rerank: RerankName = ""
+    # Rank this request by brute force even where a namespace's index is on: slower,
+    # highest recall. Default false.
+    brute_force: bool = False
+    # Record time: search the passages `namespace` served at that instant, ranked with
+    # today's model, with a `coverage` block. One namespace is read: `namespaces`, an
+    # explicit `namespace_scope: "all_mine"`, `order: "recent"`, `cursor` and
+    # `live_sources` are refused with it. None = what is held now.
+    known_as_of: datetime | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
     live_sources: list[LiveSourceRef] = Field(
         default_factory=list,
         max_length=3,
@@ -370,6 +428,19 @@ class KnowledgeSearchInput(BaseModel):
         return out
 
 
+class VectorIndexSkip(BaseModel):
+    # A searched namespace whose document vector search method is `hnsw`.
+    namespace: str
+    # Why this search ranked it by brute force: `building` (the index is not ready),
+    # `merging` (its parts hold too many rows to rescore for this page size), `filtered`
+    # (the request carries a filter, or a source of the namespace is withheld),
+    # `page_size` (the request asks for too many rows),
+    # `requested` (`brute_force`), `unverified` (nothing vouched for the index in the
+    # last ten minutes) or `failed` (a read of the index failed, timed out or came back
+    # short).
+    reason: str
+
+
 class KnowledgeSearchOutput(BaseModel):
     # Hits best first (empty when nothing matched): when `reranked_by` is set, the
     # reranked head in the reranker's order, then the rest by `score`; else by `score`
@@ -389,6 +460,13 @@ class KnowledgeSearchOutput(BaseModel):
     # current version does not serve them (an older version still being retired, a
     # deleted document, a write not committed); 0 otherwise.
     stale_dropped: int = 0
+    # The methods that ranked the vector leg: `brute_force` (exact), `hnsw` (a
+    # namespace's vector index, approximate) or both; empty when no vector leg ran.
+    vector_methods: list[str] = Field(default_factory=list)
+    # Each searched namespace whose method is `hnsw` that this search ranked by brute
+    # force, as `{namespace, reason}` with the reason `building`, `merging`, `filtered`,
+    # `page_size`, `requested`, `unverified` or `failed`; empty when there is none.
+    vector_index_skipped: list[VectorIndexSkip] = Field(default_factory=list)
     # With `order: "recent"`: the `cursor` that reads the next page, or null when no
     # document follows this page. A page can hold fewer than `top_k` hits and still
     # have one. Absent in relevance order, which is not paged.
@@ -397,6 +475,9 @@ class KnowledgeSearchOutput(BaseModel):
     # when the request named none. It is not paged: a request that sends `cursor` and
     # `live_sources` searches the live sources again.
     live: KnowledgeLiveResults | None = None
+    # What an answer for a past record time covers and what it may leave out; only on an
+    # answer to a request that sent `known_as_of`.
+    coverage: Coverage | None = None
 
     @model_serializer(mode="wrap")
     def _drop_absent_live(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -407,6 +488,9 @@ class KnowledgeSearchOutput(BaseModel):
         # carries the key.
         if "next_cursor" not in self.model_fields_set:
             data.pop("next_cursor", None)
+        # `coverage` only on an answer to a request that sent `known_as_of`.
+        if self.coverage is None:
+            data.pop("coverage", None)
         return data
 
 
@@ -461,6 +545,27 @@ class _KnowledgeBulkEntryResult(BaseModel):
     chunks_created: int
 
 
+class DocumentChecksHeld(BaseModel):
+    """A document text a required regression suite holds.
+
+    The entry a 409 `CHECKS_REQUIRED` of a document write lists for the address."""
+
+    source_uri: str
+    # The required suite that covers the address, and its current revision.
+    suite: str
+    revision: int
+    # The state of the text under that revision; '' for a token narrowed below the
+    # namespace, which also reads no counts (null).
+    state: str = ""
+    # The deciding result set's cases by outcome.
+    passed: int | None = None
+    failed: int | None = None
+    unavailable: int | None = None
+    # The hash of the document's title and text, to record results under with
+    # knowledge.suites.submit_results (`source_uri`); the same write is then stored.
+    content_sha256: str = ""
+
+
 class KnowledgeBulkAddOutput(BaseModel):
     # One result per entry written, in input order: its `source_uri`, new `doc_id` and
     # chunk count.
@@ -468,6 +573,11 @@ class KnowledgeBulkAddOutput(BaseModel):
     # With `replace`: the `source_uri` of each entry skipped because its live document
     # already matches it, in input order. Empty without `replace`.
     unchanged: list[str] = Field(default_factory=list)
+    # The entries not written because a required regression suite holds their text, in
+    # input order; the other entries are written. Once an administrator of the
+    # namespace records passing results for an entry's `content_sha256`, the same entry
+    # is written.
+    skipped_checks_required: list[DocumentChecksHeld] = Field(default_factory=list)
     # Embedding model that produced the chunk vectors.
     embedding_model: str
     # Dimension of the chunk vectors.
@@ -487,6 +597,30 @@ class KnowledgeGetInput(BaseModel):
     source_uri: str
     # Also return a soft-deleted or superseded version; False returns only the live one.
     include_superseded: bool = False
+    # Record time: the document as it was recorded at that instant, with a
+    # `history_coverage` block; a document changed since answers its passages of then.
+    # Not with `revision` (422 AS_OF_AMBIGUOUS) or `include_superseded`. None = the
+    # document as it is now.
+    known_as_of: datetime | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
+    # The document at this published revision (1, 2, ...), by the passages of the newest
+    # ingestion that records it, with a `history_coverage` block. Not with `known_as_of`
+    # or `include_superseded`. None = the document as it is now.
+    revision: int | None = Field(default=None, ge=1, json_schema_extra=MCP_HIDDEN)
+
+
+class DocumentPassage(BaseModel):
+    """One passage of a document as an earlier ingestion wrote it."""
+
+    # Its place in the document, from 0.
+    chunk_idx: int
+    # The passage's text.
+    content: str
+    # The heading breadcrumb the passage sits under; empty for unstructured text.
+    section_path: list[str] = Field(default_factory=list)
+    # The stamp of the ingestion that wrote it.
+    doc_version: int
+    # The document revision it was written as; 0 when the chunk records none.
+    revision: int = 0
 
 
 class KnowledgeOutlineInput(BaseModel):
@@ -638,7 +772,18 @@ class KnowledgeSynthesizeOutput(BaseModel):
 
 
 class KnowledgeGetOutput(BaseModel):
-    # False when no document matched; every other field except `source_uri` is then None.
+    @model_serializer(mode="wrap")
+    def _omit_past_time(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # The fields of a read at a past time ride only on an answer to a request that
+        # sent `known_as_of` or `revision`.
+        data: dict[str, Any] = handler(self)
+        if self.history_coverage is None:
+            for name in _PAST_TIME_GET_FIELDS:
+                data.pop(name, None)
+        return data
+
+    # False when no document matched; every other field except `source_uri` is then None
+    # (and, on a read with `known_as_of` or `revision`, `history_coverage`).
     found: bool
     # The document's identifier (the input `source_uri` when not found).
     source_uri: str
@@ -675,6 +820,31 @@ class KnowledgeGetOutput(BaseModel):
     # When the document's source last changed, ISO 8601 in UTC, as its `metadata` holds
     # it under `source_modified_at`; None when it holds none, or no such time.
     source_modified_at: str | None = None
+    # With `known_as_of` or `revision`: `exact` when the answer is the document's current
+    # row, unchanged since the time asked; `identified` when it is the passages an
+    # earlier ingestion wrote, with today's title, tags and metadata. '' otherwise.
+    as_recorded: Literal["", "exact", "identified"] = ""
+    # On an `identified` answer: the passages in document order. `content`, `format`,
+    # `parser`, `coverage` and `content_sha256` are then null: the full text of an
+    # earlier ingestion is not stored.
+    passages: list[DocumentPassage] | None = None
+    # With `known_as_of` or `revision`: the stamp of the newest ingestion answered.
+    doc_version: int | None = None
+    # With `known_as_of` or `revision`: that stamp as a time.
+    recorded_at: datetime | None = None
+    # With `known_as_of` or `revision`: `current` when what is answered is what the
+    # document holds now, `changed` when it was written again since, `deleted` when it
+    # is deleted now.
+    since: Literal["current", "changed", "deleted"] | None = None
+    # With `known_as_of` or `revision`: when the answered ingestion was retired; null
+    # while it is live.
+    superseded_at: datetime | None = None
+    # With `known_as_of`: true when a restore recorded without the delete's time followed
+    # the time asked, so the document may have been deleted then.
+    restored_since: bool | None = None
+    # With `known_as_of` or `revision`: what the answer covers and what it may leave
+    # out. The extraction's report is `coverage`.
+    history_coverage: Coverage | None = None
 
 
 class KnowledgeListInput(BaseModel):
@@ -691,6 +861,10 @@ class KnowledgeListInput(BaseModel):
     # Require every one of `tags` instead of any one; default off. Not in the MCP listing:
     # the dashboard's stacked tag chips set it.
     tags_every: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # Leave out a document carrying any one of these tags, as written, at most 8; empty
+    # (the default) leaves none out. Not in the MCP listing: a repository's list of
+    # attached documents sets it to leave out the documents made from its files.
+    tags_none: list[str] = Field(default_factory=list, max_length=8, json_schema_extra=MCP_HIDDEN)
     # Documents dated at or after this time, ISO 8601 with an offset: a document's date
     # is its `source_modified_at`, or its write time when it has none. Unset = no lower
     # bound.
@@ -1098,8 +1272,8 @@ class KnowledgeIngestStatusOutput(BaseModel):
     # Runs of the job so far, a retry after a transient failure included.
     attempts: int = 0
     # Why it failed (`format_unavailable`, `encoding`, `incomplete_extraction`,
-    # `revision_conflict`, `too_large`, `no_text`, `retries_exhausted`, ...), or
-    # `retrying` while it waits for its next attempt; empty otherwise.
+    # `revision_conflict`, `too_large`, `no_text`, `quota_exceeded`, `retries_exhausted`,
+    # ...), or `retrying` while it waits for its next attempt; empty otherwise.
     error_code: str = ""
     # The failure in words, for a person; empty when it did not fail.
     error_message: str = ""

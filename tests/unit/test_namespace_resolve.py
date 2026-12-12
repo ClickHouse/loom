@@ -84,9 +84,33 @@ def test_a_restricted_namespace_is_never_suggested_to_an_outsider(
     ]
     monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: repos)
     monkeypatch.setattr("server.tracker.domain.namespaces.configured_namespaces", lambda: {})
+    monkeypatch.setattr(
+        "server.identity.app.namespace_classification._closed", {"clickhouse": frozenset()}
+    )
     got = nr.suggestable("clickhouse", lambda org, ns: False)
     assert got == ["code-clickhouse"]
     assert "code-secret" in nr.suggestable("clickhouse", lambda org, ns: ns == "code-secret")
+
+
+def test_a_closed_namespace_is_suggested_only_where_the_claim_names_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`namespace.join` answers a closed namespace as an absent name to a caller with no
+    grant or request there, a tracker namespace as a repository, so no suggestion names
+    one unless the claim does."""
+    trackers = {
+        "tracker-ops": SimpleNamespace(org="clickhouse", restricted=False),
+        "tracker-docs": SimpleNamespace(org="clickhouse", restricted=False),
+    }
+    monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: [])
+    monkeypatch.setattr("server.tracker.domain.namespaces.configured_namespaces", lambda: trackers)
+    monkeypatch.setattr(
+        "server.identity.app.namespace_classification._closed",
+        {"clickhouse": frozenset({"tracker-ops"})},
+    )
+    assert nr.suggestable("clickhouse", lambda org, ns: False) == ["tracker-docs"]
+    named = nr.suggestable("clickhouse", lambda org, ns: ns == "tracker-ops")
+    assert sorted(named) == ["tracker-docs", "tracker-ops"]
 
 
 # ---- the MCP gate ------------------------------------------------------------------
@@ -95,9 +119,13 @@ def test_a_restricted_namespace_is_never_suggested_to_an_outsider(
 class _Auth:
     org = "clickhouse"
     subject = "sa:agent-x"
+    # What a refusal reads to say whether a role is held without being wielded: none is.
+    roles = wielded_roles = ()
+    ns_roles = ()
 
     def __init__(self, readable: set[str]) -> None:
         self.readable = readable
+        self.namespaces = tuple(readable)  # the claim names what it reads
 
     def can_access(self, org: str, ns: str) -> bool:
         return ns in self.readable
@@ -286,6 +314,9 @@ def _gate(
 
     monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: repos)
     monkeypatch.setattr("server.tracker.domain.namespaces.configured_namespaces", lambda: {})
+    monkeypatch.setattr(
+        "server.identity.app.namespace_classification._closed", {"clickhouse": frozenset()}
+    )
     _claim_gate(monkeypatch)
 
     async def one_request() -> tuple[Any, Any]:

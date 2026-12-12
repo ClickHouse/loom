@@ -41,11 +41,13 @@ class ScratchClickHouse:
             value = value.replace(source, target)
         return value
 
-    async def query_one(self, sql, params=None):
-        return await self.real.query_one(self.sql(sql), params)
+    # Each call passes on what the real client takes beside the statement: a read the
+    # erasure saga sends carries its settings.
+    async def query_one(self, sql, params=None, **kwargs):
+        return await self.real.query_one(self.sql(sql), params, **kwargs)
 
-    async def query_all(self, sql, params=None):
-        return await self.real.query_all(self.sql(sql), params)
+    async def query_all(self, sql, params=None, **kwargs):
+        return await self.real.query_all(self.sql(sql), params, **kwargs)
 
     async def execute(self, sql, params=None, **kwargs):
         return await self.real.execute(self.sql(sql), params, **kwargs)
@@ -140,6 +142,18 @@ async def restore_snapshot(org, tag):
             await conn.execute(f"DROP TABLE public.restore_{tag}_{table}")
 
 
+def connected_source_orgs(client):
+    """Raw connected source registry rows by org, read as the connected-account cleanup
+    of `loom reconcile` reads them: a row whose connection id no account minted stops it."""
+    from server.knowledge.domain.source_bindings import WORKER_HISTORY
+
+    rows = client.query(
+        "SELECT org, count() FROM loom.knowledge_sources "
+        f"WHERE credential_mode = 'connected' AND NOT {WORKER_HISTORY} GROUP BY org ORDER BY org"
+    ).result_rows
+    return {str(org): int(n) for org, n in rows}
+
+
 async def write_and_erase(org, ns):
     value = "content erased after the backup"
     async with pg.dedicated() as conn:
@@ -214,10 +228,12 @@ async def test_erased_permanent_org_reconciles_after_metadata_restore(
     ).run(ch)
     assert repaired["inserted_tenancy"] == 1 and repaired["snapshot_orgs"] == 1
     result = await reconciliation.reconcile(restored, point, apply=True, live=False, ch=ch)
-    # `loom reconcile` refuses while any org holds source worker history: the orgs
-    # name the test that left it.
+    # `loom reconcile` refuses while any org holds source worker history, and its
+    # connected-account cleanup stops on a connected row it cannot retire: the orgs name
+    # the test that left it.
     assert result == (0 if restored == "postgres" else 2), (
-        f"orgs that hold source worker history: {worker_history_orgs(ch_client)}"
+        f"orgs that hold source worker history: {worker_history_orgs(ch_client)}; "
+        f"connected source rows by org: {connected_source_orgs(ch_client)}"
     )
     assert await pg.fetchval("SELECT count(*) FROM loom.memory_current WHERE org=$1", org) == 0
     assert await pg.fetchval("SELECT count(*) FROM loom.tenancy WHERE org=$1", org) == 1

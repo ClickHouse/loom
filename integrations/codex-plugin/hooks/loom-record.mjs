@@ -6,8 +6,9 @@
 // reads, so one process runs an event's recording scripts, and the host
 // waits for it only before a compaction, whose primer reads what they write.
 // The scripts whose answer the host does wait for (a prompt's two lookups, a
-// bug report's test cost and command conventions lines, the context and the
-// test line after a tool call, the gates at Stop) run in the hook itself,
+// bug report's test cost, command conventions and command cost lines, the
+// context and the test line after a tool call, the gates at Stop) run in the
+// hook itself,
 // side by side, and what they answer goes to the host as one answer: what has
 // come when the wait for each is over, so one that is still running then has
 // no answer and the others keep theirs. Of those it starts only the ones
@@ -60,7 +61,7 @@
 // itself is the ledger's, keeping the run's begin, and memory's: reading the
 // test report at SessionEnd for the cost of a run that outlived its command,
 // and noting the runs of a shell command for the repository's command
-// conventions.
+// conventions and what a slow one took for its command cost.
 
 import { recordsToolCall } from "../lib/after-tool.mjs";
 import { spawnDetached } from "../lib/flush-job.mjs";
@@ -135,9 +136,9 @@ const TEST_REPORT = {
 export const WAITED = {
   UserPromptSubmit: [
     { script: "loom-prompt-pack", planes: ["code"], on: (env) => promptPointersMode(env) !== "off" },
-    // A bug report's test cost and command conventions lines need neither the
-    // code plane nor the pointers: they come after the pointer block, or alone
-    // where there is none.
+    // A bug report's test cost, command conventions and command cost lines
+    // need neither the code plane nor the pointers: they come after the
+    // pointer block, or alone where there is none.
     { script: "loom-prompt-rows", planes: ["memory"], on: (env) => promptContextOn(env) && testReportOn(env) },
     { script: "loom-prompt-recall", planes: ["memory"], on: (env) => promptRecallMode(env) !== "off" },
   ],
@@ -145,7 +146,9 @@ export const WAITED = {
     // A read's result is held no longer than the script holds it as a hook of
     // its own (its READ_EXIT_MS).
     { script: "loom-file-context", tools: "Read|Grep|Bash", planes: ["memory"], waitMs: 2000 },
-    { script: "loom-mentor-hint", tools: "mcp__plugin_loom_loom__.*", planes: ["memory", "code"] },
+    // The directory validator allows a plugin server's tools
+    // (mcp__plugin_<plugin>_<server>__) and warns on mcp__loom__, a user-scope server.
+    { script: "loom-mentor-hint", tools: "mcp__plugin_clickhouse-loom_loom__.*", planes: ["memory", "code"] },
     { script: "loom-blast-radius", tools: "Edit|Write|MultiEdit", planes: ["code"] },
     // The test line rides a command that may have written a file. One that only
     // reads wrote none: a file changed out of the hooks' sight waits for the next
@@ -268,6 +271,9 @@ async function hook(script, event, client) {
   if (event.startsWith("PostToolUse") && payload.tool_name === "Bash" && planeEnabled("memory") && countsRuns()) {
     const { noteRuns } = await import("../lib/command-flags.mjs");
     noteRuns(payload.session_id, commandText(payload.tool_input), payload.cwd);
+    // And what the call cost, for the repository's command cost row.
+    const { noteCall } = await import("../lib/command-cost.mjs");
+    noteCall(payload.session_id, payload);
   }
   // An agent's token is left to the copy, or at a prompt to what the hook runs
   // anyway: renewing one is a request.
@@ -276,8 +282,10 @@ async function hook(script, event, client) {
     spawnDetached([script, event, client || "-"], raw, { kind: `record-${event}` });
   } else if (event === "SessionEnd") {
     // No copy runs with no credential, so loom-session-memory does not remove
-    // the command conventions state of a session that lost its own.
+    // the command conventions and command cost state of a session that lost
+    // its own.
     (await import("../lib/command-flags.mjs")).endFlags(payload.session_id);
+    (await import("../lib/command-cost.mjs")).endCommands(payload.session_id);
   }
   const answer = waited ? mergedAnswer(event, await waited) : null;
   // Exits itself: a host that never closes stdin would hold the process open.

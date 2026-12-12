@@ -40,6 +40,8 @@ _FILTER_VALUES = {
     "source_classes": ["asserted"],
     "formats": ["sql"],
     "block_types": ["code"],
+    "match": "all",
+    "contains": "error-42",
 }
 
 
@@ -302,12 +304,15 @@ async def test_no_live_section_without_a_selection(search, monkeypatch):
         "embedding_model": "model",
         "namespaces_skipped": [],
         "stale_dropped": 0,
+        "vector_methods": [],
+        "vector_index_skipped": [],
     }
     assert output.model_dump() == output.model_dump(mode="json") == expected
     assert list(output.model_dump()) == list(expected)
     assert output.model_dump_json() == (
         '{"results":[],"reranked_by":"","embedding_model":"model",'
-        '"namespaces_skipped":[],"stale_dropped":0}'
+        '"namespaces_skipped":[],"stale_dropped":0,'
+        '"vector_methods":[],"vector_index_skipped":[]}'
     )
     assert search.leg == [] and search.published == []
 

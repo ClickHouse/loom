@@ -6,29 +6,44 @@ reached, and takes back exactly what it wrote when an erasure lands meanwhile or
 fails. The answers are in docs/features/knowledge.md, "Restoring a deleted document";
 the ordering and what it cannot take back in docs/architecture/failure-and-recovery.md,
 "Knowledge restore".
+
+A restore removes the delete's retirement rows, so its audit row is what says the document
+was deleted in between: it holds the delete's time and the version the restore wrote, and
+a read at a record time between the two finds no document
+(`server.knowledge.app.past_time`). The row is written and waited for before the first
+write, so no point at which the process stops leaves a restored document without it.
 """
 
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
+from server.core import org_quota
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError, PreconditionFailedError
+from server.core.hashing import sha256_document_text
+from server.core.logging_config import request_id_var
 from server.core.pg_lease import PublicationPending
 from server.core.shielded import shielded
 from server.erasure.app import ledger_reads
 from server.erasure.domain.scopes import may_cover
 from server.knowledge.api.models_knowledge import KnowledgeRestoreInput, KnowledgeRestoreOutput
-from server.knowledge.app import chunk_writes, ingest_run
+from server.knowledge.app import chunk_writes, document_gate, ingest_run
+from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
 from server.knowledge.store import blobs
 from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import restore as restore_repo
 from server.knowledge.store.documents import DocumentRow
 from server.knowledge.store.pg_documents import DocumentErased, HeadMoved
+from server.memory.app.provenance import writer_actor
+from server.observability import audit
+
+RESTORE_EVENT = "knowledge.restore"
 
 # Besides the stamps, restore reads the erasure ledger, which keeps a request 90 days
 # (`TTL requested_at + toIntervalDay(90)` on loom.erasure_requests): a delete older than
@@ -36,7 +51,67 @@ from server.knowledge.store.pg_documents import DocumentErased, HeadMoved
 RESTORE_WINDOW = timedelta(days=89)
 
 
+@dataclass
+class _Call:
+    """One restore call: whether its caller left, and whether its record is written."""
+
+    caller_gone: asyncio.Event
+    recorded: bool = False
+
+
 async def handle_knowledge_restore(input: KnowledgeRestoreInput) -> KnowledgeRestoreOutput:
+    """The restore, and the one audit row a call leaves: the record `_write_back` writes
+    before its first write, or for a call that ends before it a row that names why
+    nothing was restored."""
+    call = _Call(asyncio.Event())
+    output = await _restore(input, call)
+    if not call.recorded:
+        await audit.emit(
+            RESTORE_EVENT,
+            org=input.org,
+            namespace=input.namespace,
+            actor=writer_actor() or "-",
+            subject={
+                "org": input.org,
+                "namespace": input.namespace,
+                "source_uri": input.source_uri,
+                "if_revision": input.if_revision,
+                "restored": False,
+                "reason": output.reason,
+            },
+            request_id=request_id_var.get() or "",
+        )
+    return output
+
+
+async def _record(doc: DocumentRow, at: datetime, restored_version: int) -> None:
+    """Write the restore's record: the delete's time, to the second, and the version the
+    restore writes the document back at. A record that cannot be written refuses the
+    restore, which has written nothing yet."""
+    try:
+        await audit.emit_strict(
+            RESTORE_EVENT,
+            org=doc.org,
+            namespace=doc.namespace,
+            actor=writer_actor() or "-",
+            subject={
+                "org": doc.org,
+                "namespace": doc.namespace,
+                "source_uri": doc.source_uri,
+                "revision": doc.revision,
+                "deleted_at": at.replace(tzinfo=UTC, microsecond=0).isoformat(),
+                "restored_version": restored_version,
+            },
+            request_id=request_id_var.get() or "",
+        )
+    except Exception as e:  # any failure of the insert: no restore without its record
+        raise BackendUnavailableError(
+            "the restore's record could not be written; call knowledge.restore again",
+            operation="knowledge.restore",
+        ) from e
+
+
+async def _restore(input: KnowledgeRestoreInput, call: _Call) -> KnowledgeRestoreOutput:
     org, ns, uri = input.org, input.namespace, input.source_uri
     # Sequential from the first read: a restore right after the caller's delete must see it.
     with own_write_reads():
@@ -50,25 +125,25 @@ async def handle_knowledge_restore(input: KnowledgeRestoreInput) -> KnowledgeRes
         if doc.superseded_at < naive_utc_now() - RESTORE_WINDOW:
             return _answer(doc, restored=False, reason="expired")
         # Run to its end under the claim; a cancelled caller's restore is taken back.
-        caller_gone = asyncio.Event()
         try:
-            return await shielded(
-                _claimed(doc, doc.superseded_at, caller_gone), name="knowledge.restore"
-            )
+            return await shielded(_claimed(doc, doc.superseded_at, call), name="knowledge.restore")
         except asyncio.CancelledError:
-            caller_gone.set()
+            call.caller_gone.set()
             raise
 
 
-async def _claimed(
-    doc: DocumentRow, at: datetime, caller_gone: asyncio.Event
-) -> KnowledgeRestoreOutput:
+async def _claimed(doc: DocumentRow, at: datetime, call: _Call) -> KnowledgeRestoreOutput:
     """The restore under the source's claim, from the re-read to the write back; `at` is
     the delete's time on the retired row."""
     org, ns, uri = doc.org, doc.namespace, doc.source_uri
     # Under the Postgres authority a document whose keys it cannot store is refused (422)
     # before anything is brought back: its write-back and its undo would both be refused.
     documents_repo.check_storable([doc.model_dump()])
+    # Held by a required regression suite before anything is brought back: the hash of
+    # the title and text the write-back stores, never the stored column.
+    admission = await document_gate.require(
+        org, ns, uri, sha256_document_text(f"{doc.title}\n{doc.content}")
+    )
     async with ingest_run.claim_source(org, ns, uri) as held:
         if not held:
             raise BackendUnavailableError(
@@ -97,7 +172,7 @@ async def _claimed(
             if not versions:  # live leftovers of a cut-off restore: retire them again
                 await _relist(doc, ingestions, at)
             return _answer(doc, restored=False, reason="not_restorable")
-        return await _write_back(doc, versions, ingestions, at, caller_gone)
+        return await _write_back(doc, versions, ingestions, at, call, admission)
 
 
 async def _write_back(
@@ -105,10 +180,14 @@ async def _write_back(
     versions: list[int],
     ingestions: list[int],
     at: datetime,
-    caller_gone: asyncio.Event,
+    call: _Call,
+    admission: DocumentAdmission,
 ) -> KnowledgeRestoreOutput:
     """Make the deleted revision live, then take it back if an erasure turned up meanwhile.
-    `versions` empty means the delete's rows are gone (a cut-off restore's leftovers)."""
+    `versions` empty means the delete's rows are gone (a cut-off restore's leftovers). A
+    restore taken back leaves its record: the document's row is deleted again at the
+    delete's time, so the record changes no read."""
+    caller_gone = call.caller_gone
     org, ns, uri = doc.org, doc.namespace, doc.source_uri
     signed = bool(versions)
     # Reads before any write: the undo covers everything from the first write to the answer.
@@ -118,7 +197,11 @@ async def _write_back(
         dropped = {**dropped, "artifact_sha256": ""}  # the sweep took it too
     if caller_gone.is_set():
         return _answer(doc, restored=False, reason="not_restorable")
+    # A restored source is live again: refused at the org's limit before any write.
+    await org_quota.refuse(org, org_quota.DOCUMENTS, documents_repo.new_source(doc))
     restored_version = documents_repo.version_past(doc.version)
+    await _record(doc, at, restored_version)
+    call.recorded = True
     try:
         if versions:
             await chunk_writes.unretire(org, ns, uri, versions, at)
@@ -128,7 +211,9 @@ async def _write_back(
             documents_repo.build_document_row(
                 doc, version=restored_version, superseded_at=None, **dropped
             ),
+            admission=admission,
             over=doc.version,
+            sources_added=documents_repo.new_source(doc),
         )
         live = await chunks_repo.count_active_for_doc(org, ns, uri)
         # An erasure registered while this ran may have passed the rows already.
@@ -177,7 +262,10 @@ async def _undo(
     """Take back what this call wrote and retire its ingestions again at the delete's time:
     its row deleted under a purge, else the newest row written back retired."""
     org, ns, uri = doc.org, doc.namespace, doc.source_uri
+    landed = False
     if purge:
+        # A restored head that landed counted as a live source against the org's limit.
+        landed = await documents_repo.head_is_counted(org, ns, uri, restored)
         # Under the Postgres authority the restored head and any delivery of it go first,
         # so no publication brings the row back.
         await documents_repo.drop_committed(org, ns, uri, restored)
@@ -192,13 +280,18 @@ async def _undo(
                         version=documents_repo.version_past(max(restored, newest.version)),
                         superseded_at=newest.superseded_at or at,
                     ),
+                    admission=NO_NEW_TEXT,
                     over=newest.version,
+                    # Live only when the restored row landed.
+                    sources_added=-documents_repo.live_source(newest),
                 )
             except PublicationPending:
                 pass  # the retired row is committed: the delivery worker publishes it
             except (HeadMoved, DocumentErased):
                 pass  # a later write took the source, or an erasure removed it
     await _relist(doc, ingestions, at)
+    if landed:  # last, once the chunks are retired again
+        await documents_repo.count_off(org, ns, uri, restored)
 
 
 async def _relist(doc: DocumentRow, ingestions: list[int], at: datetime) -> None:

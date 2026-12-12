@@ -77,13 +77,19 @@ def test_no_similarity_expression_as_sort_key(path: str) -> None:
 
 
 # The one statement that reads a vector-similarity index: the candidate read of the
-# document vector index, which its build runs to check and to keep a graph loaded.
-_INDEX_READS = {"server/knowledge/store/vector_index.py"}
+# document vector index, which a document search runs for a namespace whose index is
+# verified, and the index build to check a graph and keep it loaded.
+_INDEX_READS = {"server/knowledge/store/vector_index.py", "server/memory/store/vector_index.py"}
 
 
 def test_only_the_candidate_read_sends_a_vector_index_setting() -> None:
     """A table with no vector-similarity index is read with none of the index's search
-    settings: only the store module of the document vector index names one."""
+    settings: only the store modules of the document and memory vector indexes name
+    one, and the candidate statement keeps the shape ClickHouse reads a graph for."""
+    from server.knowledge.store import vector_index as repo
+
+    assert repo.CANDIDATES.endswith("ORDER BY distance ASC LIMIT {c:UInt32}")
+    assert "WHERE org = {org:String} AND namespace IN {idx:Array(String)} " in repo.CANDIDATES
     holders = {
         path.relative_to(ROOT).as_posix()
         for path in sorted((ROOT / "server").rglob("*.py"))

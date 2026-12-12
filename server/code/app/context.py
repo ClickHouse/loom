@@ -25,10 +25,10 @@ from server.code.app.common import (
 )
 from server.code.app.index_status import _s, _ts_or_empty
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
-from server.code.app.ttl_cache import TtlCache
 from server.code.store.index import CodeRepo
 from server.core.ch import current_query_tag, set_query_tag
 from server.core.errors import OverloadedError
+from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 from server.settings import settings
 
@@ -41,11 +41,14 @@ class _MapArtifact:
     commit_sha: str
 
 
-_MAP_CACHE: TtlCache[tuple[str, str, str, int, str], _MapArtifact] = TtlCache(900.0, maxsize=200)
+_MAP_CACHE: TtlCache[tuple[str, str, str, int, str], _MapArtifact] = TtlCache(
+    900.0, name="code.map", maxsize=200
+)
 
 
 async def handle_code_context_pack(input: CodeContextPackInput) -> CodeContextPackOutput:
     from server.code.app.index.packs import estimate_tokens, fit_pack_budget
+    from server.code.app.index.task_pack import task_title
 
     require_code_intel()
     started = time.monotonic()
@@ -61,7 +64,7 @@ async def handle_code_context_pack(input: CodeContextPackInput) -> CodeContextPa
             query=(
                 f"pr:{input.pr_number}"
                 if input.pr_number
-                else f"task:{input.task[:200]}"
+                else f"task:{task_title(input.task)}"
                 if input.task.strip()
                 else "orientation"
             ),
