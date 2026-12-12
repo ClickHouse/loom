@@ -27,9 +27,10 @@ Direction = Literal["LR", "TB"]
 
 # not a setting: Mermaid's `maxTextSize` default, in UTF-16 units; a longer text does not render.
 MAX_TEXT = 50_000
-# not a setting: the longest text the diagram caps (200 nodes, 400 edges, 40 subgraphs) render to
-# with every label at its escaped cap: at most 113 UTF-16 units per node line, 126 per subgraph
-# with its `end`, 45 per edge, and under 1,960 for the header, comment, `more` node and class lines.
+# The longest text the diagram caps (200 nodes, 400 edges, 40 subgraphs) render to with every
+# label at its escaped cap: at most 113 UTF-16 units per node line, 126 per subgraph with its
+# `end`, 45 per edge, and under 1,960 for the header, comment, `more` node and class lines.
+# not a setting: the sum above, which follows from the caps it names and the label caps below.
 TEXT_BUDGET = 47_600
 # not a setting: Mermaid's `maxEdges` default.
 MAX_EDGES = 500
@@ -37,13 +38,13 @@ MAX_EDGES = 500
 LABEL_MAX = 80
 # not a setting: escaped UTF-16 units of a node or subgraph label, the width TEXT_BUDGET assumes.
 NODE_LABEL_ESCAPED_MAX = 100
-# not a setting: raw characters and escaped UTF-16 units of an edge label, which is generated
-# text (a count, a contract kind).
-EDGE_LABEL_MAX = 24
-EDGE_LABEL_ESCAPED_MAX = 24
-# not a setting: subgraphs in one diagram, and how deep they nest.
-SUBGRAPHS_MAX = 40
-NESTING_MAX = 2
+# Raw characters and escaped UTF-16 units of an edge label, which is generated text (a count, a
+# contract kind).
+EDGE_LABEL_MAX = 24  # not a setting: TEXT_BUDGET assumes it.
+EDGE_LABEL_ESCAPED_MAX = 24  # not a setting: TEXT_BUDGET assumes it.
+# Subgraphs in one diagram, and how deep they nest.
+SUBGRAPHS_MAX = 40  # not a setting: TEXT_BUDGET assumes it.
+NESTING_MAX = 2  # not a setting: TEXT_BUDGET's indentation assumes it.
 
 # Explicit text colours keep the three fills readable on a dark theme; unclassed nodes take
 # the theme's colours.
@@ -131,8 +132,7 @@ def escape_label(
         return escaped
     room, kept = escaped_limit - 1, 0  # "…" takes one unit
     for char in clean[: limit - 1]:
-        entity = entities.get(char)
-        room -= len(entity) if entity else 2 if ord(char) > 0xFFFF else 1
+        room -= utf16_len(entities.get(char, char))
         if room < 0:
             break
         kept += 1

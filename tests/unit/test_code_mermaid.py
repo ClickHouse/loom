@@ -130,6 +130,15 @@ def test_a_label_of_emoji_counts_two_units_each() -> None:
     assert utf16_len(label) == 99
 
 
+def test_a_lone_surrogate_counts_one_unit_as_in_javascript() -> None:
+    # A label read from JSON can hold one; measuring it must not raise.
+    assert utf16_len("\ud800") == 1
+    assert utf16_len("a\udc00😀") == 4
+    label = escape_label("\ud800😀" * 40)
+    assert label == "\ud800😀" * 33 + "…"
+    assert utf16_len(label) == NODE_LABEL_ESCAPED_MAX
+
+
 @pytest.mark.parametrize("label", ADVERSARIAL_LABELS)
 def test_an_adversarial_label_round_trips_and_stays_in_the_grammar(label: str) -> None:
     escaped = escape_label(label)
