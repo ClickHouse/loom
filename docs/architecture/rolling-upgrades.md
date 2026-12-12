@@ -4094,6 +4094,21 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      check it, and the mixed-version gate does not check this rule
      ([conflicts and refusal](../features/memory/conflicts-and-refusal.md#how-a-write-is-judged)).
 
+211. **An org is suspended** (router migration 008 and ClickHouse migration 197, a column
+     each): `org.update` takes `state`. On a cell this is rule 3: the build before this
+     one already refuses every org state but `active` in its gate and its workers'
+     check, so a process of either build refuses a suspended org, and a router replica
+     of the build before it refuses an update that names a state (503 on the first
+     cell). The carry posts a state only to a router whose feed answers `suspended_at`.
+     With no router, the build before this one neither refuses a suspended org nor
+     keeps `state` when it rewrites the org's `loom.org_directory` row, so a suspension
+     answers 503 while a live replica runs a build before migration 197
+     (`instances.every_live_replica_at`), and before a rollback below this build a
+     platform admin makes every suspended org active again, since the older build serves
+     it.
+     `tests/unit/test_org_suspension.py` checks the wait, and the mixed-version gate does
+     not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

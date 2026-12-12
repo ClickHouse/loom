@@ -737,7 +737,7 @@ Fields for every `org` op: [operations/org.md](operations/org.md).
 | [`org.retention`](operations/org.md#orgretention) | The org's default retention; 0 when it was never set. | org_admin | idempotent | no |  |
 | [`org.set_model_calls`](operations/org.md#orgset_model_calls) | Switch the org's model calls off or on. | org_admin | idempotent | no | yes |
 | [`org.set_retention`](operations/org.md#orgset_retention) | Set the org's default retention. | org_admin | idempotent | no | yes |
-| [`org.update`](operations/org.md#orgupdate) | At its version: rename an org's display name, reissue its owner claim, or revoke an org admin a claim made, ending its org admin tokens in the org. | platform_admin | idempotent | hidden | yes |
+| [`org.update`](operations/org.md#orgupdate) | At its version: rename an org's display name, reissue its owner claim, revoke an org admin a claim made, ending its org admin tokens in the org, or suspend or reactivate the org. | platform_admin | idempotent | hidden | yes |
 
 ### policy
 

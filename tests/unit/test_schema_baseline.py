@@ -243,8 +243,9 @@ def test_the_journal_files() -> None:
         "194_session_writers.sql",
         "195_entity_type_rows.sql",
         "196_memory_event_refs.sql",
-        "197_code_file_corpus_revision.sql",
-        "198_code_symbol_corpus_revision.sql",
+        "197_org_directory_state.sql",
+        "198_code_file_corpus_revision.sql",
+        "199_code_symbol_corpus_revision.sql",
     ]
 
 
