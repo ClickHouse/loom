@@ -2720,6 +2720,13 @@ TOOL_DESCRIPTIONS["insights.catalog"] = (
     "per event), and the caps a statement runs under. Call it before writing "
     "SQL for `insights.query`."
 )
+TOOL_DESCRIPTIONS["insights.sql_access"] = (
+    "List the SQL users whose `loom sql-access` grant covers this namespace: "
+    "the views each holds, whether the grant names the namespace, its "
+    "organization or the whole deployment, and the answer in one sentence. "
+    "A caller who administers the namespace also gets each user's name. It "
+    "never lists a SQL user's other namespaces, and grants nothing."
+)
 TOOL_DESCRIPTIONS["insights.query"] = (
     "Run one read-only SQL SELECT (or WITH) over the tables `insights.catalog` "
     "lists, for questions no other read answers: counts, rankings and trends "

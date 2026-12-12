@@ -198,6 +198,8 @@ _FILL_INERT = frozenset(
         "_namespace_worklist",
         # days sets two bound parameters, the first day and the row limit.
         "_namespace_findings_history",
+        # The input is the org and the namespace alone, both bound parameters.
+        "sql_access",
     }
 )
 
@@ -261,6 +263,7 @@ HANDLER_MODULES = (
     ("agents", "server.insights.app.agents"),
     ("memory_for_file", "server.memory.app.for_file"),
     ("memory_proposals", "server.memory.app.proposals_ops"),
+    ("sql_access", "server.insights.app.sql_access"),
 )
 
 
@@ -464,6 +467,9 @@ _HANDLER_ROWS = rows_by_substring(
                 "total": 1,
             }
         ],
+        # insights.sql_access: one SQL user covers the namespace, so the read of its
+        # views renders after the scope read.
+        "FROM loom.sql_access FINAL": [{"user_name": "bi", "scope": "namespace", "at": _DT}],
         # namespace.findings_history: one stored day, so the answer builds a code and a
         # day from the row.
         "FROM loom.namespace_finding_counts FINAL": [
