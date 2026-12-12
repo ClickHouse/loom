@@ -16,6 +16,7 @@ from server.code.api.models_repos import (
     CodeReposOutput,
     CodeRepoSummary,
 )
+from server.code.app import groups
 from server.code.app.common import require_code_intel
 from server.code.app.index_status import _repo_status_cached, _s, _status_cache
 from server.code.app.spans import set_code_span_attributes
@@ -60,11 +61,26 @@ async def handle_code_repos(input: CodeReposInput) -> CodeReposOutput:
         out = await _code_repo_rows(input, set(slugs) if slugs else None)
         if slugs and input.repos:
             out = await _resolve_candidates(input, slugs, out)
+    await _stamp_groups(out)
     set_code_span_attributes(results=len(out), consumer=input.consumer)
     # tier_health always: a caller asking for it by name would get a 422 from a replica
     # of the build before it during a rolling upgrade
     project_rows(out, CodeRepoSummary, input.fields, always=frozenset({"namespace", "tier_health"}))
     return CodeReposOutput(repos=out)
+
+
+async def _stamp_groups(rows: list[Any]) -> None:
+    """Each readable row's `groups`, from its org's cached group list; a request-only row
+    keeps none. A group read that fails leaves the org's rows without them."""
+    for org in {r.org for r in rows if r.readable}:
+        try:
+            held = await groups.holding_map(org)
+        except Exception as e:  # noqa: BLE001 — a group read must not fail the listing
+            degradations.partial("code_index", "groups_unread", e)
+            continue
+        for r in rows:
+            if r.readable and r.org == org:
+                r.groups = held.get(r.namespace, [])
 
 
 def _candidate_slugs(input: CodeReposInput) -> list[str]:
@@ -436,20 +452,36 @@ async def _listing_gate(auth: Any, cfg: Any, state: _DirectoryState) -> bool | N
         return False
 
 
-async def readable_namespaces(auth: Any, org: str) -> list[str]:
-    """The code namespaces of `org` this caller reads, sorted: the entries `code.repos`
-    lists to it as readable, each decided by the listing's own gate (`_listing_gate`) on
-    the listing's directory read, made for the org's entries alone: another org's entry
-    is in no statement. An entry it lists request-only, or hides, is not one. For a
-    refusal that tells a caller which namespace to name."""
+async def listing_gates(
+    auth: Any, org: str, namespaces: Collection[str] | None = None
+) -> dict[str, bool | None]:
+    """How `code.repos` lists each configured code namespace of `org` (those in
+    `namespaces`, or all) to this caller, decided by the listing's own gate
+    (`_listing_gate`) on one directory read made for those entries alone: another
+    entry is in no statement. True readable, False request-only, None hidden; a name with
+    no configured entry is absent. A gate that cannot decide raises."""
     from server.code.app.index.repo_registry import refresh_db_repos
     from server.code.domain.index.repos import configured_repos, derived_once
 
     await refresh_db_repos()
+    wanted = None if namespaces is None else set(namespaces)
     with derived_once():  # the gate is asked of every entry
-        entries = [cfg for cfg in configured_repos() if cfg.org == org]
+        entries = [
+            c
+            for c in configured_repos()
+            if c.org == org and (wanted is None or c.namespace in wanted)
+        ]
+        if not entries:
+            return {}
         state = await _repo_directory_state(auth, entries)
-        return sorted({c.namespace for c in entries if await _listing_gate(auth, c, state)})
+        return {c.namespace: await _listing_gate(auth, c, state) for c in entries}
+
+
+async def readable_namespaces(auth: Any, org: str) -> list[str]:
+    """The code namespaces of `org` this caller reads, sorted: the entries `code.repos`
+    lists to it as readable (`listing_gates`). An entry it lists request-only, or hides,
+    is not one. For a refusal that tells a caller which namespace to name."""
+    return sorted(ns for ns, gate in (await listing_gates(auth, org)).items() if gate)
 
 
 def _known_grant_kw(

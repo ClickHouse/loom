@@ -1790,6 +1790,7 @@ type CodeIndexStatusOutput struct {
 	ChunksEmbedded     *int64                        `json:"chunks_embedded,omitempty"`
 	EmbeddingCoverage  *float64                      `json:"embedding_coverage,omitempty"`
 	EventCoverage      Optional[EventCoverage]       `json:"event_coverage,omitempty"`
+	Groups             *[]string                     `json:"groups,omitempty"`
 }
 
 // CodeLanguageCoverage is a model used by Loom operations.
@@ -2171,6 +2172,59 @@ type CodeRepoDocuments struct {
 	LeftOut      *int64    `json:"left_out,omitempty"`
 }
 
+// CodeRepoGroupDeleteInput is the request to code.repo_group.delete.
+type CodeRepoGroupDeleteInput struct {
+	Org       *string `json:"org,omitempty"`
+	RepoGroup string  `json:"repo_group"`
+}
+
+// CodeRepoGroupDeleteOutput is the response from code.repo_group.delete.
+type CodeRepoGroupDeleteOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	RepoGroup   string             `json:"repo_group"`
+	Deleted     bool               `json:"deleted"`
+	Members     *[]string          `json:"members,omitempty"`
+}
+
+// CodeRepoGroupListInput is the request to code.repo_group.list.
+type CodeRepoGroupListInput struct {
+	Org       *string `json:"org,omitempty"`
+	Namespace *string `json:"namespace,omitempty"`
+}
+
+// CodeRepoGroupListOutput is the response from code.repo_group.list.
+type CodeRepoGroupListOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Groups      []RepoGroup        `json:"groups"`
+}
+
+// CodeRepoGroupSetInput is the request to code.repo_group.set.
+type CodeRepoGroupSetInput struct {
+	Org         *string         `json:"org,omitempty"`
+	RepoGroup   string          `json:"repo_group"`
+	Members     []string        `json:"members"`
+	Description *string         `json:"description,omitempty"`
+	IfVersion   Optional[int64] `json:"if_version,omitempty"`
+}
+
+// CodeRepoGroupSetOutput is the response from code.repo_group.set.
+type CodeRepoGroupSetOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Group       RepoGroup          `json:"group"`
+	Created     bool               `json:"created"`
+	Added       *[]string          `json:"added,omitempty"`
+	Removed     *[]string          `json:"removed,omitempty"`
+}
+
 // CodeRepoRemoteBranchesInput is the request to code.repo.remote_branches.
 type CodeRepoRemoteBranchesInput struct {
 	Org              string  `json:"org"`
@@ -2325,6 +2379,7 @@ type CodeRepoSummary struct {
 	Classification    *string                     `json:"classification,omitempty"`
 	MyStatus          *string                     `json:"my_status,omitempty"`
 	MyRole            *string                     `json:"my_role,omitempty"`
+	Groups            *[]string                   `json:"groups,omitempty"`
 	Source            *string                     `json:"source,omitempty"`
 	Stage             *string                     `json:"stage,omitempty"`
 	StageDetail       *string                     `json:"stage_detail,omitempty"`
@@ -14600,6 +14655,20 @@ type RelatedGrepEvidence struct {
 	DefinitionsNote    *string                       `json:"definitions_note,omitempty"`
 	Truncated          *bool                         `json:"truncated,omitempty"`
 	Dependencies       *[]GrepDependency             `json:"dependencies,omitempty"`
+}
+
+// RepoGroup is a model used by Loom operations.
+type RepoGroup struct {
+	RepoGroup     string    `json:"repo_group"`
+	Members       []string  `json:"members"`
+	Description   *string   `json:"description,omitempty"`
+	Readable      bool      `json:"readable"`
+	Maintainer    bool      `json:"maintainer"`
+	Unreadable    *[]string `json:"unreadable,omitempty"`
+	HiddenMembers *int64    `json:"hidden_members,omitempty"`
+	NotIndexed    *int64    `json:"not_indexed,omitempty"`
+	Version       *int64    `json:"version,omitempty"`
+	UpdatedAt     *string   `json:"updated_at,omitempty"`
 }
 
 // ReportCoverage is a model used by Loom operations.

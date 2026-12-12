@@ -60,6 +60,9 @@ module ClickHouse
         "code.repo.set_access" => OpSpec.new("code.repo.set_access", "code", "repo_set_access", true, false, "admin", "experimental", %w[org namespace classification join_policy confirm].freeze, %w[org namespace classification join_policy].freeze),
         "code.repo.set_documents" => OpSpec.new("code.repo.set_documents", "code", "repo_set_documents", true, false, "admin", "experimental", %w[org namespace enabled paths link_template].freeze, %w[org namespace enabled].freeze),
         "code.repo.set_source" => OpSpec.new("code.repo.set_source", "code", "repo_set_source", true, false, "admin", "experimental", %w[org namespace tracker_namespaces].freeze, %w[org namespace tracker_namespaces].freeze),
+        "code.repo_group.delete" => OpSpec.new("code.repo_group.delete", "code", "repo_group_delete", true, false, "viewer", "experimental", %w[org repo_group].freeze, %w[repo_group].freeze),
+        "code.repo_group.list" => OpSpec.new("code.repo_group.list", "code", "repo_group_list", true, true, "viewer", "experimental", %w[org namespace].freeze, [].freeze),
+        "code.repo_group.set" => OpSpec.new("code.repo_group.set", "code", "repo_group_set", true, false, "viewer", "experimental", %w[org repo_group members description if_version].freeze, %w[repo_group members].freeze),
         "code.repos" => OpSpec.new("code.repos", "code", "repos", true, true, "viewer", "stable", %w[org namespace agent user_id consumer repo repos fields].freeze, [].freeze),
         "code.review_brief" => OpSpec.new("code.review_brief", "code", "review_brief", true, true, "viewer", "experimental", %w[pr_files pr_diff pr_head_sha pr_base_sha org namespace agent user_id consumer pr_number merge_sha sections tier token_budget store open history_at_merge].freeze, [].freeze),
         "code.scip_ingest" => OpSpec.new("code.scip_ingest", "code", "scip_ingest", true, false, "writer", "stable", %w[org namespace agent user_id consumer batch_id seq total_parts commit_sha base_sha producer payload entry_lease_holder].freeze, %w[batch_id seq total_parts payload].freeze),
@@ -831,6 +834,26 @@ module ClickHouse
         # Required: org, namespace, tracker_namespaces.
         def repo_set_source(body = nil, request_options: nil, **fields)
           call_op("code.repo.set_source", body, fields, request_options)
+        end
+
+        # `code.repo_group.delete` (viewer, writes, Idempotency-Key, experimental).
+        # Delete a repository group. The caller must maintain (admin) every member.
+        # Required: repo_group.
+        def repo_group_delete(body = nil, request_options: nil, **fields)
+          call_op("code.repo_group.delete", body, fields, request_options)
+        end
+
+        # `code.repo_group.list` (viewer, read-only, experimental).
+        # The repository groups the caller can see: those with a member the caller reads.
+        def repo_group_list(body = nil, request_options: nil, **fields)
+          call_op("code.repo_group.list", body, fields, request_options)
+        end
+
+        # `code.repo_group.set` (viewer, writes, Idempotency-Key, experimental).
+        # Create or replace a repository group: a named set of 2 to 16 code namespaces of one
+        # Required: repo_group, members.
+        def repo_group_set(body = nil, request_options: nil, **fields)
+          call_op("code.repo_group.set", body, fields, request_options)
         end
 
         # `code.repos` (viewer, read-only).

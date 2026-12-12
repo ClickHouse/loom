@@ -137,6 +137,10 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         "code.repo.add_branch",
         # Nor does an MCP tool change who may read an index.
         "code.repo.set_access",
+        # Group edits are a maintainer's dashboard or CLI action; code.repo_group.list
+        # stays callable by name.
+        "code.repo_group.set",
+        "code.repo_group.delete",
         # A copy rule feeds a namespace from another one under a person's name: a
         # person saves and deletes it. memory.copy_rule.list stays callable.
         "memory.copy_rule.set",

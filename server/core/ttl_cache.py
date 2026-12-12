@@ -100,6 +100,7 @@ CACHE_NAMES = frozenset(
         "code.py_layout",
         "code.recent_commits",
         "code.recent_dirs",
+        "code.repo_groups",
         "code.symbol_stage",
         "code.symbol_stats",
         "code.table_counts",

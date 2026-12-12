@@ -1,0 +1,575 @@
+"""`code.repo_group.list`, `set` and `delete`, and the authorization every read op given
+`repo_group` runs (`groups.authorize`): who sees a group, who edits it, what a refusal
+names, and what an edit leaves stored.
+
+The store is an in-memory table that serves the newest version of a group, as a `FINAL`
+read does. The directory gate is a table per caller: a namespace the caller holds is
+readable, one in `request_only` is listed for the caller to request, any other is hidden.
+Every "nothing is stored" assertion follows a write that landed, so a store that drops
+every write cannot pass it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Collection
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from server.code.api.models_repo_groups import (
+    CodeRepoGroupDeleteInput,
+    CodeRepoGroupListInput,
+    CodeRepoGroupSetInput,
+)
+from server.code.app import groups, repo_groups, repos
+from server.code.domain.repo_groups import MAX_GROUPS_PER_ORG, GroupRecord
+from server.code.store import repo_groups as store
+from server.core import leases
+from server.core.datetimes import naive_utc_now
+from server.core.errors import (
+    AuthInsufficientError,
+    NotFoundError,
+    OverloadedError,
+    PreconditionFailedError,
+    ValidationError,
+)
+from server.operations.base import Role
+from tests.unit.principals import ORG, acting_as, principal
+
+INDEXED = ("orders", "billing", "ledger", "pending", "secret")
+ALICE = principal("admin", subject="alice", namespaces=("orders", "billing", "ledger"))
+BOB = principal("viewer", subject="bob", namespaces=("orders", "billing"))
+CAROL = principal("admin", subject="carol", namespaces=("orders",))
+EVE = principal("admin", subject="eve", org="globex", namespaces=INDEXED)
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    state = SimpleNamespace(
+        rows={},
+        writes=[],
+        tokens=[],
+        indexed=set(INDEXED),
+        request_only={"pending"},
+        unverifiable=set(),
+        held=True,
+        locks={},
+        claims=[],
+        org_reads=0,
+        cap_reads=[],
+    )
+
+    async def fetch_group(org: str, name: str) -> GroupRecord | None:
+        return state.rows.get((org, name))
+
+    async def groups_of_org(org: str, *, fresh: bool = False, ch: Any = None) -> list[GroupRecord]:
+        if fresh:
+            state.cap_reads.append(org)
+        else:
+            state.org_reads += 1
+        return sorted(
+            (r for (o, _), r in state.rows.items() if o == org and not r.is_deleted),
+            key=lambda r: r.repo_group,
+        )
+
+    async def write_group(rec: GroupRecord, *, base_version: int, ch: Any = None) -> None:
+        stored = state.rows.get((rec.org, rec.repo_group))
+        assert stored is None or rec.version > stored.version, "a version went back"
+        assert base_version == (stored.version if stored else 0)
+        state.rows[(rec.org, rec.repo_group)] = rec
+        state.writes.append(rec)
+        state.tokens.append(f"code.repo_group:{rec.org}:{rec.repo_group}:{base_version}")
+
+    def gate(auth: Any, ns: str) -> bool | None:
+        if ns in state.unverifiable:
+            raise OverloadedError("the directory could not be read")
+        if auth is None or ns in auth.namespaces:
+            return True
+        return False if ns in state.request_only else None
+
+    async def listing_gates(
+        auth: Any, org: str, namespaces: Collection[str] | None = None
+    ) -> dict[str, bool | None]:
+        if auth is not None and auth.org not in (org, "*"):
+            return {}
+        asked = state.indexed if namespaces is None else namespaces
+        return {ns: gate(auth, ns) for ns in asked if ns in state.indexed}
+
+    async def row_in_scope(
+        org: str, namespace: str, role: Role, *, hides_answer: bool = True
+    ) -> bool:
+        if namespace in state.unverifiable:
+            raise OverloadedError("the grants could not be read")
+        caller = repo_groups.current_auth()
+        return caller is None or (
+            caller.org == org and namespace in caller.namespaces and max(caller.roles) >= role
+        )
+
+    async def scope_refusal(
+        message: str, required_role: Role, org: str, *namespaces: str
+    ) -> AuthInsufficientError:
+        return AuthInsufficientError(message)
+
+    @asynccontextmanager
+    async def holding(name: str, **kw: Any) -> Any:
+        assert kw == {"ttl_s": 30.0, "wait_s": 5.0}
+        state.claims.append(name)
+        if not state.held:
+            yield False
+            return
+        lock = state.locks.setdefault(name, asyncio.Lock())
+        async with lock:
+            yield True
+
+    async def indexed(org: str) -> set[str]:
+        return set(state.indexed) if org == ORG else set()
+
+    monkeypatch.setattr(store, "fetch_group", fetch_group)
+    monkeypatch.setattr(store, "groups_of_org", groups_of_org)
+    monkeypatch.setattr(store, "write_group", write_group)
+    monkeypatch.setattr(repo_groups, "listing_gates", listing_gates)
+    monkeypatch.setattr(repos, "listing_gates", listing_gates)
+    monkeypatch.setattr(repo_groups, "row_in_scope", row_in_scope)
+    monkeypatch.setattr(repo_groups, "scope_refusal", scope_refusal)
+    monkeypatch.setattr(groups, "scope_refusal", scope_refusal)
+    monkeypatch.setattr(repo_groups, "_indexed", indexed)
+    monkeypatch.setattr(leases, "holding", holding)
+    return state
+
+
+def _stored(state: SimpleNamespace, name: str, *members: str, version: int = 10, **kw: Any) -> None:
+    now = naive_utc_now()
+    state.rows[(ORG, name)] = GroupRecord(
+        org=ORG,
+        repo_group=name,
+        members=members,
+        description=kw.get("description", ""),
+        created_at=now,
+        updated_at=now,
+        is_deleted=kw.get("is_deleted", False),
+        version=version,
+    )
+
+
+async def _list(namespace: str = "", org: str = ORG) -> list[dict[str, Any]]:
+    out = await repo_groups.handle_code_repo_group_list(
+        CodeRepoGroupListInput(org=org, namespace=namespace)
+    )
+    return [g.model_dump() for g in out.groups]
+
+
+async def _set(name: str, *members: str, **kw: Any) -> Any:
+    return await repo_groups.handle_code_repo_group_set(
+        CodeRepoGroupSetInput(org=kw.pop("org", ORG), repo_group=name, members=list(members), **kw)
+    )
+
+
+async def _delete(name: str, org: str = ORG) -> Any:
+    return await repo_groups.handle_code_repo_group_delete(
+        CodeRepoGroupDeleteInput(org=org, repo_group=name)
+    )
+
+
+# list
+
+
+async def test_a_reader_of_every_member_sees_the_whole_group(world) -> None:
+    _stored(world, "checkout", "orders", "billing", description="the checkout path")
+    with acting_as(BOB):
+        (group,) = await _list()
+    assert group["members"] == ["orders", "billing"] and group["readable"] is True
+    assert group["unreadable"] == [] and group["hidden_members"] == 0
+    assert group["description"] == "the checkout path" and group["version"] == 10
+    assert group["maintainer"] is False  # a viewer
+    with acting_as(ALICE):
+        (group,) = await _list()
+    assert group["maintainer"] is True
+
+
+async def test_a_partial_reader_sees_the_members_it_may_request_and_a_count(world) -> None:
+    _stored(world, "everything", "orders", "pending", "secret")
+    with acting_as(BOB):
+        (group,) = await _list()
+    assert group["members"] == ["orders", "pending"] and group["unreadable"] == ["pending"]
+    assert group["hidden_members"] == 1 and "secret" not in str(group)
+    assert group["readable"] is False and group["maintainer"] is False
+
+
+async def test_a_group_with_no_member_the_caller_reads_is_not_listed(world) -> None:
+    _stored(world, "back-office", "ledger", "pending")
+    _stored(world, "hidden", "ledger", "secret")
+    with acting_as(BOB):
+        assert await _list() == []
+        assert await _list(namespace="ledger") == []
+
+
+async def test_a_namespace_filter_answers_only_for_a_namespace_the_caller_reads(world) -> None:
+    _stored(world, "checkout", "orders", "billing")
+    _stored(world, "everything", "orders", "pending", "secret")
+    _stored(world, "back-office", "billing", "ledger")
+    with acting_as(BOB):
+        assert [g["repo_group"] for g in await _list(namespace="orders")] == [
+            "checkout",
+            "everything",
+        ]
+        # pending is request-only and secret hidden: both answer as for no group
+        assert await _list(namespace="pending") == []
+        assert await _list(namespace="secret") == []
+
+
+async def test_a_caller_of_another_org_lists_nothing(world) -> None:
+    _stored(world, "checkout", "orders", "billing")
+    with acting_as(EVE):
+        assert await _list() == []
+    with acting_as(ALICE):
+        assert await _list(org="globex") == []
+
+
+async def test_a_member_no_longer_indexed_is_counted_and_still_needs_a_maintainer(world) -> None:
+    _stored(world, "checkout", "orders", "billing", "retired")
+    with acting_as(ALICE):
+        (group,) = await _list()
+    assert group["members"] == ["orders", "billing"] and group["not_indexed"] == 1
+    assert group["readable"] is True
+    # Alice is not admin on 'retired', so set and delete would refuse her
+    assert group["maintainer"] is False
+    with acting_as(None):
+        (group,) = await _list()
+    assert group["maintainer"] is True
+
+
+async def test_an_undecided_admin_check_lists_the_group_without_the_maintainer_flag(
+    world, monkeypatch
+) -> None:
+    _stored(world, "checkout", "orders", "billing")
+    asked: list[bool] = []
+
+    async def undecided(org: str, ns: str, role: Role, *, hides_answer: bool = True) -> bool:
+        asked.append(hides_answer)
+        return False
+
+    monkeypatch.setattr(repo_groups, "row_in_scope", undecided)
+    with acting_as(ALICE):
+        (group,) = await _list()
+    assert group["readable"] is True and group["maintainer"] is False
+    assert asked == [False, False]
+
+
+async def test_the_list_is_cached_per_org_and_an_edit_drops_it(world) -> None:
+    _stored(world, "checkout", "orders", "billing")
+    with acting_as(ALICE):
+        await _list()
+        await _list()
+        assert world.org_reads == 1
+        await _set("back-office", "billing", "ledger")
+        assert [g["repo_group"] for g in await _list()] == ["back-office", "checkout"]
+    assert world.org_reads == 2
+
+
+# set
+
+
+async def test_an_admin_of_every_member_creates_a_group(world) -> None:
+    with acting_as(ALICE):
+        out = await _set("checkout", " orders", "billing", "orders", description="pay")
+    assert out.created is True and out.added == ["orders", "billing"] and out.removed == []
+    assert out.group.members == ["orders", "billing"] and out.group.maintainer is True
+    (rec,) = world.writes
+    assert rec.members == ("orders", "billing") and rec.description == "pay"
+    assert rec.version == out.group.version > 0 and not rec.is_deleted
+    assert world.tokens == ["code.repo_group:acme:checkout:0"]
+    assert world.claims == ["code.repo_group/acme/checkout"]
+
+
+async def test_a_replace_reports_what_changed_and_keeps_the_creation_time(world) -> None:
+    _stored(world, "checkout", "orders", "billing")
+    created = world.rows[(ORG, "checkout")].created_at
+    with acting_as(ALICE):
+        out = await _set("checkout", "billing", "ledger", if_version=10)
+    assert out.created is False and out.added == ["ledger"] and out.removed == ["orders"]
+    rec = world.rows[(ORG, "checkout")]
+    assert rec.created_at == created and rec.version > 10
+    assert world.tokens == ["code.repo_group:acme:checkout:10"]
+
+
+async def test_a_caller_who_does_not_maintain_a_new_member_is_refused(world) -> None:
+    with acting_as(CAROL), pytest.raises(AuthInsufficientError) as caught:
+        await _set("checkout", "orders", "pending")
+    assert str(caught.value) == (
+        "code.repo_group.set: you do not maintain these members of repository group "
+        "'checkout': pending; ask a maintainer of those repositories to make the change"
+    )
+    assert caught.value.extra == {
+        "repo_group": "checkout",
+        "not_maintained": ["pending"],
+        "hidden_members": 0,
+    }
+    assert world.writes == []
+
+
+async def test_a_viewer_of_every_member_does_not_maintain_them(world) -> None:
+    with acting_as(BOB), pytest.raises(AuthInsufficientError) as caught:
+        await _set("checkout", "orders", "billing")
+    assert caught.value.extra["not_maintained"] == ["orders", "billing"]
+    assert world.writes == []
+
+
+async def test_a_typed_hidden_member_and_a_typed_unknown_one_get_the_same_words(world) -> None:
+    """An edit is no way to learn which namespaces exist: a member typed that the caller
+    cannot see is named as one it can, in the words an unknown name gets."""
+    answers = {}
+    for typed in ("secret", "nosuch"):
+        with acting_as(CAROL), pytest.raises(AuthInsufficientError) as caught:
+            await _set("checkout", "orders", typed)
+        answers[typed] = (str(caught.value).replace(typed, "X"), caught.value.extra)
+    assert answers["secret"][0] == answers["nosuch"][0]
+    assert "not indexed" not in answers["secret"][0]
+    assert answers["secret"][1]["not_maintained"] == ["secret"]
+    assert answers["nosuch"][1]["not_maintained"] == ["nosuch"]
+    assert world.writes == []
+
+
+async def test_a_stored_member_the_caller_cannot_see_is_counted_not_named(world) -> None:
+    _stored(world, "everything", "orders", "secret", "pending")
+    with acting_as(CAROL), pytest.raises(AuthInsufficientError) as caught:
+        await _set("everything", "orders", "billing", if_version=10)
+    assert str(caught.value) == (
+        "code.repo_group.set: you do not maintain these members of repository group "
+        "'everything': pending, billing; and 1 repository you cannot see; ask a maintainer "
+        "of those repositories to make the change"
+    )
+    assert caught.value.extra["hidden_members"] == 1
+    assert world.rows[(ORG, "everything")].members == ("orders", "secret", "pending")
+
+
+async def test_an_admin_names_only_indexed_namespaces_of_the_org(world) -> None:
+    with acting_as(None), pytest.raises(ValidationError) as caught:
+        await _set("checkout", "orders", "nosuch", "gone")
+    assert str(caught.value) == (
+        "code.repo_group.set: not indexed code namespaces of org 'acme': nosuch, gone"
+    )
+    assert world.writes == []
+
+
+async def test_a_group_needs_two_distinct_members(world) -> None:
+    with acting_as(ALICE), pytest.raises(ValidationError) as caught:
+        await _set("checkout", "orders", " orders ", "")
+    assert "at least 2 distinct members" in str(caught.value)
+    assert world.writes == [] and world.claims == []
+
+
+async def test_a_caller_of_another_org_cannot_edit_it(world) -> None:
+    _stored(world, "checkout", "orders", "billing")
+    with acting_as(EVE):
+        with pytest.raises(AuthInsufficientError, match="cannot act in org 'acme'"):
+            await _set("checkout", "orders", "billing", org=ORG)
+        with pytest.raises(AuthInsufficientError, match="cannot act in org 'acme'"):
+            await _delete("checkout")
+    assert world.writes == [] and world.claims == []
+
+
+async def test_an_unverifiable_grant_refuses_the_edit(world) -> None:
+    world.unverifiable.add("billing")
+    with acting_as(ALICE), pytest.raises(OverloadedError):
+        await _set("checkout", "orders", "billing")
+    assert world.writes == []
+
+
+@pytest.mark.parametrize(
+    ("stored", "if_version", "current"),
+    [
+        ({"version": 10}, 0, 10),  # 0 creates only
+        ({"version": 10}, 9, 10),  # a stale version
+        (None, 4, 0),  # no such group
+        ({"version": 10, "is_deleted": True}, 10, 0),  # deleted since it was read
+    ],
+)
+async def test_a_stale_if_version_answers_409_with_the_live_version(
+    world, stored: dict[str, Any] | None, if_version: int, current: int
+) -> None:
+    if stored is not None:
+        _stored(world, "checkout", "orders", "billing", **stored)
+    with acting_as(ALICE), pytest.raises(PreconditionFailedError) as caught:
+        await _set("checkout", "orders", "ledger", if_version=if_version)
+    assert caught.value.extra["current_version"] == current
+    assert world.writes == []
+
+
+async def test_a_matching_or_absent_if_version_writes(world) -> None:
+    _stored(world, "checkout", "orders", "billing")
+    with acting_as(ALICE):
+        first = await _set("checkout", "orders", "ledger", if_version=10)
+        second = await _set("checkout", "orders", "billing")  # no precondition: replaces
+        third = await _set("back-office", "billing", "ledger", if_version=0)
+    assert first.group.version < second.group.version
+    assert third.created is True and len(world.writes) == 3
+
+
+async def test_a_recreated_group_continues_the_deleted_ones_versions(world) -> None:
+    _stored(world, "checkout", "orders", "billing", version=10**20)
+    with acting_as(ALICE):
+        gone = await _delete("checkout")
+        tomb = world.rows[(ORG, "checkout")]
+        again = await _set("checkout", "orders", "ledger", if_version=0)
+    assert gone.deleted is True and gone.members == ["orders", "billing"]
+    assert tomb.is_deleted and tomb.version == 10**20 + 1
+    assert again.created is True and again.added == ["orders", "ledger"]
+    assert again.group.version == 10**20 + 2
+    assert world.tokens == [
+        f"code.repo_group:acme:checkout:{10**20}",
+        f"code.repo_group:acme:checkout:{10**20 + 1}",
+    ]
+
+
+async def test_an_org_at_the_cap_creates_no_group_but_replaces_one(world) -> None:
+    for i in range(MAX_GROUPS_PER_ORG):
+        _stored(world, f"g{i:03d}", "orders", "billing")
+    with acting_as(ALICE):
+        with pytest.raises(ValidationError, match="this org has 200 repository groups"):
+            await _set("one-more", "orders", "billing")
+        assert world.cap_reads == [ORG]
+        await _set("g000", "orders", "ledger", if_version=10)
+    assert [w.repo_group for w in world.writes] == ["g000"]
+
+
+async def test_of_two_edits_from_one_version_one_lands_and_one_answers_409(world) -> None:
+    _stored(world, "checkout", "orders", "billing")
+    with acting_as(ALICE):
+        results = await asyncio.gather(
+            _set("checkout", "orders", "ledger", if_version=10),
+            _set("checkout", "billing", "ledger", if_version=10),
+            return_exceptions=True,
+        )
+    landed = [r for r in results if not isinstance(r, BaseException)]
+    refused = [r for r in results if isinstance(r, PreconditionFailedError)]
+    assert len(landed) == 1 and len(refused) == 1
+    assert refused[0].extra["current_version"] == landed[0].group.version
+    assert len(world.writes) == 1
+
+
+async def test_an_edit_held_past_the_wait_answers_503(world) -> None:
+    _stored(world, "checkout", "orders", "billing")
+    world.held = False
+    with acting_as(ALICE):
+        with pytest.raises(OverloadedError, match="another edit of repository group 'checkout'"):
+            await _set("checkout", "orders", "ledger")
+        with pytest.raises(OverloadedError):
+            await _delete("checkout")
+    assert world.writes == []
+
+
+# delete
+
+
+async def test_delete_needs_admin_on_every_stored_member(world) -> None:
+    _stored(world, "checkout", "orders", "billing")
+    with acting_as(CAROL), pytest.raises(AuthInsufficientError) as caught:
+        await _delete("checkout")
+    # billing is neither listed to Carol nor typed by her: counted, never named
+    assert str(caught.value) == (
+        "code.repo_group.delete: you do not maintain 1 repository of repository group "
+        "'checkout' that you cannot see; ask a maintainer of those repositories to make the "
+        "change"
+    )
+    assert caught.value.extra["not_maintained"] == [] and caught.value.extra["hidden_members"] == 1
+    assert world.writes == []
+    with acting_as(ALICE):
+        await _delete("checkout")
+    assert world.rows[(ORG, "checkout")].is_deleted
+
+
+async def test_delete_of_a_missing_or_deleted_group_is_404(world) -> None:
+    _stored(world, "checkout", "orders", "billing", is_deleted=True)
+    with acting_as(ALICE):
+        for name in ("checkout", "nosuch"):
+            with pytest.raises(NotFoundError) as caught:
+                await _delete(name)
+            assert str(caught.value) == f"code.repo_group.delete: no repository group {name!r}"
+    assert world.writes == []
+
+
+# groups.authorize, run by every read op given repo_group
+
+
+async def test_authorize_answers_the_indexed_members_in_stored_order(world) -> None:
+    _stored(world, "checkout", "billing", "retired", "orders")
+    with acting_as(BOB):
+        assert await groups.authorize(ORG, " checkout ", op="code.search") == [
+            "billing",
+            "orders",
+        ]
+
+
+async def test_authorize_answers_a_missing_group_and_an_unread_one_alike(world) -> None:
+    _stored(world, "back-office", "ledger", "pending")
+    texts = []
+    for name in ("back-office", "nosuch"):
+        with acting_as(BOB), pytest.raises(NotFoundError) as caught:
+            await groups.authorize(ORG, name, op="code.search")
+        texts.append(str(caught.value).replace(name, "X"))
+    assert texts[0] == texts[1] == "code.search: no repository group 'X'"
+
+
+async def test_authorize_refuses_a_partial_reader_and_names_what_to_request(world) -> None:
+    _stored(world, "everything", "orders", "pending", "secret", "billing")
+    with acting_as(BOB), pytest.raises(AuthInsufficientError) as caught:
+        await groups.authorize(ORG, "everything", op="code.search")
+    assert str(caught.value) == (
+        "code.search: repository group 'everything' has members you cannot read: pending; "
+        "and 1 repository you cannot see; ask a maintainer of those repositories for access, "
+        "or call again without repo_group (namespaces=[orders, billing] searches the members "
+        "you can read)"
+    )
+    assert caught.value.extra == {
+        "repo_group": "everything",
+        "request_access": ["pending"],
+        "hidden_members": 1,
+    }
+
+
+async def test_authorize_fails_closed_when_a_gate_cannot_decide(world) -> None:
+    _stored(world, "checkout", "orders", "billing")
+    world.unverifiable.add("billing")
+    with acting_as(BOB), pytest.raises(OverloadedError):
+        await groups.authorize(ORG, "checkout", op="code.search")
+
+
+# the groups field of code.repos and code.index.status
+
+
+async def test_the_groups_holding_a_namespace_are_in_name_order(world) -> None:
+    _stored(world, "zeta", "orders", "billing")
+    _stored(world, "alpha", "billing", "orders")
+    _stored(world, "mid", "billing", "ledger")
+    assert await groups.holding(ORG, "orders") == ["alpha", "zeta"]
+    assert await groups.holding_map(ORG) == {
+        "billing": ["alpha", "mid", "zeta"],
+        "orders": ["alpha", "zeta"],
+        "ledger": ["mid"],
+    }
+
+
+async def test_code_repos_stamps_readable_rows_and_survives_a_failed_group_read(
+    world, monkeypatch
+) -> None:
+    _stored(world, "checkout", "orders", "billing")
+    rows = [
+        SimpleNamespace(org=ORG, namespace="orders", readable=True, groups=[]),
+        SimpleNamespace(org=ORG, namespace="pending", readable=False, groups=[]),
+        SimpleNamespace(org=ORG, namespace="ledger", readable=True, groups=[]),
+    ]
+    await repos._stamp_groups(rows)
+    assert [r.groups for r in rows] == [["checkout"], [], []]
+
+    async def broken(org: str, *, fresh: bool = False, ch: Any = None) -> list[GroupRecord]:
+        raise OverloadedError("ClickHouse is busy")
+
+    groups.invalidate(ORG)
+    monkeypatch.setattr(store, "groups_of_org", broken)
+    for r in rows:
+        r.groups = []
+    await repos._stamp_groups(rows)
+    assert [r.groups for r in rows] == [[], [], []]

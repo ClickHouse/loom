@@ -251,6 +251,8 @@ class CodeIndexStatusOutput(BaseModel):
     # Whether memories that name this repository's PRs and issues are checked for being out
     # of date, and if not why and who fixes it (`line`); null for a namespace no entry indexes.
     event_coverage: EventCoverage | None = None
+    # The repository groups holding this namespace (code.repo_group.list), in name order.
+    groups: list[str] = Field(default_factory=list)
 
 
 # ============================================================

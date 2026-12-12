@@ -1,0 +1,86 @@
+# Repository groups
+
+A repository group is a named set of 2 to 16 code namespaces of one org, such as the services that call each other. A maintainer of every member creates, changes and deletes it, with `loom repo-group` or the `code.repo_group.*` operations. This page covers what a group holds, who sees and edits one, the commands, the limits and the refusals. How groups are stored and kept consistent is in [repository groups architecture](../../architecture/repository-groups.md).
+
+## What a group holds
+
+| Field         | Holds                                                                                                                                   |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `repo_group`  | the name: lowercase letters, digits and `-`, starting with a letter or a digit, at most 63 characters                                   |
+| `members`     | 2 to 16 indexed code namespaces of the org ([one namespace is one branch](overview.md#one-namespace-is-one-branch)), in the order given |
+| `description` | at most 280 characters                                                                                                                  |
+| `version`     | changes with every edit; send it as `if_version` to replace the group only while nobody else has changed it                             |
+
+A namespace can be a member of several groups. `code.repos` and `code.index_status` list the groups holding each namespace you read in its `groups` field, in name order. A member whose repository is removed stays in the group: it is counted as `not_indexed` and skipped until the repository is added again.
+
+## Who sees a group
+
+`code.repo_group.list` answers every group of the org with a member you read, with the gate `code.repos` uses for each repository ([who can read](repositories.md#who-can-read)). With `namespace`, it answers only the groups holding that namespace, and none when you do not read it. A caller of another org gets none.
+
+| Field            | In the answer                                                                                                          |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `members`        | the members you read or may request, in the group's order                                                              |
+| `unreadable`     | the members you may request: **Request access** on the repository's card on the Repositories page, or `namespace.join` |
+| `hidden_members` | how many members you cannot see; they are not named                                                                    |
+| `not_indexed`    | how many members are no longer indexed                                                                                 |
+| `readable`       | `true` when you read every indexed member                                                                              |
+| `maintainer`     | `true` when you are admin on every member, so `code.repo_group.set` and `code.repo_group.delete` accept your edit      |
+
+## Who edits a group
+
+`code.repo_group.set` creates a group or replaces its members and description. The caller must be admin on every member, the stored ones and the ones sent, and every member sent must be an indexed code namespace of the org. `code.repo_group.delete` needs admin on every stored member. So a maintainer of one repository can neither add it to a group of repositories it does not maintain nor remove another maintainer's repository from one.
+
+`if_version` makes an edit conditional: `0` creates the group only if no live group has the name, and a version replaces the group only while it is at that version. Otherwise the edit answers 409 `PRECONDITION_FAILED` with `current_version`, 0 when no live group has the name: list the group again and decide.
+
+Each edit is written to the audit log (`audit.list`) with the group, its members, the members added and removed, and, for a set, the version it wrote; the description is recorded as a digest. MCP does not serve the edits; a session lists groups with `code.repo_group.list` through `loom_op`.
+
+Another server replica shows an edit within 30 seconds.
+
+## The command
+
+`loom repo-group` uses the stored session (`loom login`) and acts in its org, or in `--org`.
+
+```bash
+loom repo-group list
+loom repo-group list --namespace code-orders --json
+loom repo-group set checkout --member code-orders --member code-billing --description "Checkout path"
+loom repo-group set checkout --add code-ledger --remove code-billing
+loom repo-group delete checkout
+```
+
+- `list` prints one line for each group: its name, how many members you read out of those you can see or count, whether you maintain it, and its description.
+- `set` with `--member` replaces the members, in the order given, and the description; without `--description` the group has none.
+- `set` with `--add` and `--remove` changes the group as you read it, keeps its description unless `--description` gives one, and sends the version it read. When the group changed meanwhile, the command says so and exits 1: run it again. `--add` on a name no group has creates the group. A member no longer indexed is not in the list, so such an edit drops it and prints it as removed.
+- `delete` asks before it deletes in a terminal, and needs `--yes` otherwise. It prints the `loom repo-group set` command that creates the group again.
+
+The full flags are in the [CLI reference](../../reference/cli.md).
+
+## Limits
+
+| Limit                         | Value |
+| ----------------------------- | ----- |
+| Members of a group            | 2–16  |
+| Characters of a member's name | 200   |
+| Characters of a description   | 280   |
+| Live groups of an org         | 200   |
+
+## Refusals
+
+| Refusal                                                                          | Cause                                                          | What to do                                                                             |
+| -------------------------------------------------------------------------------- | -------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| 403 `AUTH_INSUFFICIENT`: "you do not maintain these members of repository group" | you are not admin on a member, stored or sent                  | ask a maintainer of those repositories to make the change                              |
+| 422 `VALIDATION_FAILED`: "not indexed code namespaces of org"                    | a member sent is not an indexed code namespace of the org      | add the repository first ([adding repositories](repositories.md)), or correct the name |
+| 422 `VALIDATION_FAILED`: "needs at least 2 distinct members"                     | fewer than 2 members once blanks and repeats are dropped       | name two or more                                                                       |
+| 422 `VALIDATION_FAILED`: "this org has 200 repository groups"                    | the org is at its limit                                        | delete a group first                                                                   |
+| 409 `PRECONDITION_FAILED`                                                        | `if_version` is not the live version                           | list the group again and send its `current_version`, or 0 to create it                 |
+| 404 `RESOURCE_NOT_FOUND` on `code.repo_group.delete`                             | no live group has the name                                     | list the groups                                                                        |
+| 503 `OVERLOADED`: "another edit of repository group"                             | another edit of the same group held it for more than 5 seconds | retry                                                                                  |
+
+The 403 names each refused member that `code.repos` lists to you, and every member you typed, and counts the others. A member you typed is named the same way whether it exists or not, so an edit does not tell you which namespaces exist.
+
+## Related
+
+- [Repository groups architecture](../../architecture/repository-groups.md)
+- [Adding repositories](repositories.md)
+- [Index an org's repositories for its members](../../guides/code-index-for-an-org.md)
+- [Operations reference: code](../../reference/operations/code.md)

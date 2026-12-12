@@ -286,7 +286,9 @@ class PreconditionFailedError(LoomServerError):
     not hold, with `gate`, `title` and `changed_by` as `curator.status` lists it under
     `setup`: the role named changes it; and while the namespace's newest request is
     open, with its `request_id` and `state` (`queued` or `running`): ask again once
-    `curator.status` reports it closed."""
+    `curator.status` reports it closed. `code.repo_group.set` answers it with
+    `current_version` when `if_version` is stale, 0 where no live group has the name: list
+    the group again and send that version, or 0 to create it."""
 
     code = "PRECONDITION_FAILED"
     status_code = 409

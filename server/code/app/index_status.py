@@ -32,6 +32,7 @@ from server.code.api.models_status import (
     CodeTierHealth,
     CodeWorkerStatus,
 )
+from server.code.app import groups
 from server.code.app.common import require_code_intel, resolve_code_identity
 from server.code.app.index.ingest_stats import shown_index_error
 from server.code.app.spans import set_code_span_attributes
@@ -749,6 +750,10 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
         # per call, from the settings now and this call's head: the status is cached
         has_head = bool(state_value(state, "git_head") or st.git_head)
         st.event_coverage = coverage_for(entry, coverage_cause(entry, has_head=has_head))
+    try:
+        st.groups = await groups.holding(org, ns)
+    except Exception as e:  # noqa: BLE001 — a group read must not fail the status
+        degradations.partial("code_index", "groups_unread", e)
     st.build_commit = settings.build_commit
     cat = code_op_catalogue()
     st.ops, st.request_fields = cat.ops, cat.request_fields

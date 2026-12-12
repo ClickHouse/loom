@@ -506,6 +506,24 @@ type CodeRepoAddOutput = wire.CodeRepoAddOutput
 // CodeRepoDocuments is a model used by Loom operations.
 type CodeRepoDocuments = wire.CodeRepoDocuments
 
+// CodeRepoGroupDeleteInput is the request to code.repo_group.delete.
+type CodeRepoGroupDeleteInput = wire.CodeRepoGroupDeleteInput
+
+// CodeRepoGroupDeleteOutput is the response from code.repo_group.delete.
+type CodeRepoGroupDeleteOutput = wire.CodeRepoGroupDeleteOutput
+
+// CodeRepoGroupListInput is the request to code.repo_group.list.
+type CodeRepoGroupListInput = wire.CodeRepoGroupListInput
+
+// CodeRepoGroupListOutput is the response from code.repo_group.list.
+type CodeRepoGroupListOutput = wire.CodeRepoGroupListOutput
+
+// CodeRepoGroupSetInput is the request to code.repo_group.set.
+type CodeRepoGroupSetInput = wire.CodeRepoGroupSetInput
+
+// CodeRepoGroupSetOutput is the response from code.repo_group.set.
+type CodeRepoGroupSetOutput = wire.CodeRepoGroupSetOutput
+
 // CodeRepoRemoteBranchesInput is the request to code.repo.remote_branches.
 type CodeRepoRemoteBranchesInput = wire.CodeRepoRemoteBranchesInput
 
@@ -3644,6 +3662,9 @@ type RelatedEntity = wire.RelatedEntity
 // RelatedGrepEvidence is a model used by Loom operations.
 type RelatedGrepEvidence = wire.RelatedGrepEvidence
 
+// RepoGroup is a model used by Loom operations.
+type RepoGroup = wire.RepoGroup
+
 // ReportCoverage is a model used by Loom operations.
 type ReportCoverage = wire.ReportCoverage
 
@@ -5586,6 +5607,38 @@ func (s CodeService) RepoSetSource(ctx context.Context, in CodeRepoSetSourceInpu
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[CodeRepoSetSourceOutput](s.client, ctx, "code.repo.set_source", in)
+}
+
+// RepoGroupDelete calls code.repo_group.delete.
+// Use WithInput to supply additional request fields.
+func (s CodeService) RepoGroupDelete(ctx context.Context, repoGroup string, opts ...Option[CodeRepoGroupDeleteInput]) (*CodeRepoGroupDeleteOutput, error) {
+	in := applyOptions(opts)
+	in.RepoGroup = repoGroup
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[CodeRepoGroupDeleteOutput](s.client, ctx, "code.repo_group.delete", in)
+}
+
+// RepoGroupList calls code.repo_group.list.
+// Use WithInput to supply additional request fields.
+func (s CodeService) RepoGroupList(ctx context.Context, opts ...Option[CodeRepoGroupListInput]) (*CodeRepoGroupListOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == nil && s.client.identity.Namespace != "" {
+		in.Namespace = Ptr(s.client.identity.Namespace)
+	}
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[CodeRepoGroupListOutput](s.client, ctx, "code.repo_group.list", in)
+}
+
+// RepoGroupSet calls code.repo_group.set.
+func (s CodeService) RepoGroupSet(ctx context.Context, in CodeRepoGroupSetInput) (*CodeRepoGroupSetOutput, error) {
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[CodeRepoGroupSetOutput](s.client, ctx, "code.repo_group.set", in)
 }
 
 // Repos calls code.repos.
@@ -11411,6 +11464,9 @@ var operationPolicies = map[string]operationPolicy{
 	"code.repo.set_access":                   {idempotent: true, readOnly: false},
 	"code.repo.set_documents":                {idempotent: true, readOnly: false},
 	"code.repo.set_source":                   {idempotent: true, readOnly: false},
+	"code.repo_group.delete":                 {idempotent: true, readOnly: false},
+	"code.repo_group.list":                   {idempotent: true, readOnly: true},
+	"code.repo_group.set":                    {idempotent: true, readOnly: false},
 	"code.repos":                             {idempotent: true, readOnly: true},
 	"code.review_brief":                      {idempotent: true, readOnly: true},
 	"code.scip_ingest":                       {idempotent: true, readOnly: false},

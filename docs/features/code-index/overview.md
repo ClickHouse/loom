@@ -350,6 +350,7 @@ Operator signals (tier lag, stale files, failed passes) are in
 - [operations.md](operations.md): every `code.*` op by task
 - [freshness.md](freshness.md): `as_of`, commit coverage, CI refresh
 - [repositories.md](repositories.md): adding a repository, branches, who can read
+- [repository-groups.md](repository-groups.md): named sets of an org's repositories and who edits them
 - [history-and-prs.md](history-and-prs.md): PR history, backports, bisect
 - [tracker/overview.md](../tracker/overview.md): issue, test and incident records linked to a repository
 - [operations reference](../../reference/operations.md#code): generated arguments

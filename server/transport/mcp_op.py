@@ -269,6 +269,11 @@ def catalog(
 _COPY_RULE_PERSON = (
     "only a person saves or deletes a copy rule: tell the user; memory.copy_rule.list reads them"
 )
+# One text for both group edits: a maintainer makes them outside the chat.
+_REPO_GROUP_EDIT = (
+    "a maintainer of every member edits repository groups with loom repo-group set; "
+    "list them with code.repo_group.list"
+)
 _INSTEAD: dict[str, str] = {
     "memory.append_batch": "a native session client appends its history; nothing to call",
     "memory.bulk_set": "call memory.set once per fact; a batch saves no round trip here",
@@ -305,6 +310,8 @@ _INSTEAD: dict[str, str] = {
     "code.coverage.unwatch": "a bot's watch on its own inbox; nothing to call",
     "code.scip_ingest": "a CI job uploads the SCIP index; nothing to call",
     "code.scip_status": "a CI job uploads the SCIP index and polls its batch; nothing to call",
+    "code.repo_group.set": _REPO_GROUP_EDIT,
+    "code.repo_group.delete": _REPO_GROUP_EDIT,
     # The answers an agent is graded against stay out of its context.
     "knowledge.suites.publish": (
         "file the case with knowledge.suites.add_draft; a maintainer publishes it"

@@ -23588,6 +23588,30 @@
      ],
      "mutually_exclusive": [],
      "arguments": []
+    },
+    "repo-group": {
+     "prog": "loom repo-group",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
     }
    },
    "aliases_of": {
@@ -23675,7 +23699,8 @@
     "corrections": "loom corrections",
     "worklist": "loom worklist",
     "memory": "loom memory",
-    "namespace": "loom namespace"
+    "namespace": "loom namespace",
+    "repo-group": "loom repo-group"
    },
    "choices_help": [
     {
@@ -24102,6 +24127,11 @@
      "dest": "namespace",
      "help": "List the namespaces you reach and whether each is in your sessions (`loom namespace --help`).",
      "metavar": "namespace"
+    },
+    {
+     "dest": "repo-group",
+     "help": "List, set and delete the repository groups of an org: named sets of code namespaces a maintainer of every member edits (`loom repo-group --help`).",
+     "metavar": "repo-group"
     }
    ]
   }
