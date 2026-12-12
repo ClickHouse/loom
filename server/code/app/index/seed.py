@@ -61,6 +61,10 @@ CURSOR_KEY = "seed_cursor"
 CHOOSE, COPY, HEAL, EDGES, DEPENDENTS = "choose", "copy", "heal", "edges", "dependents"
 # The cursor while the build writes its head: the last step before the cursor clears.
 FINISH = "finish"
+# The detail of the `git_head` row the seed's own finish writes (`bootstrap.finish_first_index`):
+# any other build that finishes the branch leaves its own, so a `finish` cursor over a head
+# written by one of those is not the seed publishing (`publishing`).
+SEEDED_HEAD = "seeded"
 # The cursor while a give-up discards the copy: non-empty and not `choose`, so the namespace
 # stays unreadable (`common.seeding`) until the rows are gone, and a call that finds it
 # there runs the give-up again. The give-up clears the cursor as its last write.
@@ -199,6 +203,14 @@ async def clear(repo: Any, org: str, ns: str) -> None:
     await repo.set_state(org, ns, id_seed.SEED_KEY, "")
     await repo.set_state(org, ns, CURSOR_KEY, "")
     id_seed.remember(org, ns, "")
+
+
+async def publishing(repo: Any, org: str, ns: str) -> bool:
+    """Whether the head of `ns` was written by the seed's own finish. A build that is not the
+    seed's (an N-1 replica builds the branch in full and ignores the cursor) writes the head
+    with another detail, even at the head the seed reconciled."""
+    state = await repo.all_state(org, ns)
+    return str((state.get("git_head") or {}).get("detail") or "") == SEEDED_HEAD
 
 
 async def build_step(
@@ -927,8 +939,8 @@ async def _finish(repo: Any, cfg: Any, head: str, base_ns: str) -> dict[str, Any
 
     files = len(await repo.file_identities(cfg.org, cfg.namespace))
     await repo.set_state(cfg.org, cfg.namespace, CARRIED_FROM_KEY, "")
-    # The head is written next: a cursor of `finish` with a head is this build publishing,
-    # not another build's finish (`id_seed.refresh`).
+    # The head is written next, with the seed's own detail: a cursor of `finish` over a head
+    # that carries it is this build publishing, not another build's finish (`publishing`).
     await repo.set_state(
         cfg.org,
         cfg.namespace,

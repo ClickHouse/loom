@@ -58,19 +58,24 @@ async def refresh(repo: Any) -> None:
     builds the branch in full under the namespace's own name and writes no clear — so its
     seed state goes here, where the read already is (`seed.clear`): left armed over those
     rows it would send the next ingest of every file it touches into the base's namespace
-    (rolling-upgrades rule 4). No gate on the fleet stands between the two: the branch is
-    seeded whatever the replicas read, and the residue is what the mixed window costs.
+    (rolling-upgrades rule 4). The cursor alone finds the namespace, not the seed row: a
+    `clear` that stopped after the seed row went and before the cursor did leaves a cursor
+    with a head, and the next refresh settles it again. No gate on the fleet stands between
+    the two: the branch is seeded whatever the replicas read, and the residue is what the
+    mixed window costs.
 
-    A namespace whose cursor is `finish` is the seed's own build publishing: its cursor goes
-    and its seed stays. The map is built aside and swapped in, with the loaded flag, as the
-    last step, after every awaited write has finished. A read or a write that fails logs a
-    warning and leaves the in-memory state as it was: the seeds already loaded stand, and
-    a process that has loaded none is still unknown. A write that already landed stays:
-    `clear` writes the cursor last, so a failure before it leaves the head, the seed and
-    the cursor in place and the next refresh settles the namespace again. A cursor of
-    `giving_up` is a phase like any other here."""
+    A cursor of `finish` is the seed's own build publishing only when the head was written
+    by that build (`seed.publishing`): its cursor goes and its seed stays. An older build
+    that took the branch after the cursor was written and built it in full looks the same
+    from the cursor, so the writer of the head tells them apart. The map is built aside and
+    swapped in, with the loaded flag, as the last step, after every awaited write has
+    finished. A read or a write that fails logs a warning and leaves the in-memory state as
+    it was: the seeds already loaded stand, and a process that has loaded none is still
+    unknown. A write that already landed stays: `clear` writes the cursor last, so a
+    failure before it leaves the head and the cursor in place. A cursor of `giving_up` is a
+    phase like any other here."""
+    from server.code.app.index.seed import CHOOSE, FINISH, clear, publishing
     from server.code.app.index.seed import CURSOR_KEY as SEED_CURSOR_KEY
-    from server.code.app.index.seed import FINISH, clear
 
     global _loaded, _unknown
     try:
@@ -78,18 +83,21 @@ async def refresh(repo: Any) -> None:
         fresh = {
             (org, ns): seed for (org, ns), seed in rows[SEED_KEY].items() if seed and seed != ns
         }
+        # A `choose` cursor holds no seed yet: a namespace that has a head is not the seed's.
         settled = [
-            key for key in fresh if rows["git_head"].get(key) and rows[SEED_CURSOR_KEY].get(key)
+            key
+            for key, cursor in rows[SEED_CURSOR_KEY].items()
+            if cursor and cursor != CHOOSE and rows["git_head"].get(key)
         ]
         for org, ns in settled:
-            if rows[SEED_CURSOR_KEY][(org, ns)] == FINISH:
+            if rows[SEED_CURSOR_KEY][(org, ns)] == FINISH and await publishing(repo, org, ns):
                 await repo.set_state(org, ns, SEED_CURSOR_KEY, "")
                 continue
             logger.info(
                 "chunk id seed: %s/%s was finished by another build; its seed state goes", org, ns
             )
             await clear(repo, org, ns)
-            fresh.pop((org, ns))
+            fresh.pop((org, ns), None)
     except Exception as e:  # noqa: BLE001 — the seeds already loaded stand until the next run
         logger.warning("chunk id seeds not read: %s", e)
         _unknown = not _loaded
