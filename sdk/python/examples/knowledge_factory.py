@@ -1238,15 +1238,17 @@ class Factory:
     def amended(self) -> dict[str, Any]:
         """The text of the correction's later attempts and of the publication: the
         fixture's, or in an agent run the definition the command proposed."""
+        proposed = self.held.proposed
         return dict(
-            self.held.proposed.get("definition") or self.fixture["curation.json"]["amended"]
+            proposed["definition"] if proposed else self.fixture["curation.json"]["amended"]
         )
 
     def sentence(self) -> str:
         """The words of the source document a plan cites: the fixture's, or in an agent
-        run, once the command proposed, the sentence it gave."""
-        curation = self.fixture["curation.json"]
-        return str(self.held.proposed.get("supporting_sentence") or curation["supporting_sentence"])
+        run, once the command proposed, the sentence it gave, as it gave it. An empty
+        one is cited empty: the fixture's sentence never stands in for the command's."""
+        held = self.held.proposed or self.fixture["curation.json"]
+        return str(held["supporting_sentence"])
 
     def collection(self, name: str) -> tuple[str, str]:
         """The name of the collection this run creates for the fixture's `name`, and

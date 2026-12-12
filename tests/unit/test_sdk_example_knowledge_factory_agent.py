@@ -1035,8 +1035,14 @@ async def test_a_body_of_the_commands_own_is_published_inside_the_reviewed_field
             "The weekly numbers source has one row per reporting week with two columns.",
             "quote_lacks_the_corrected_column",
         ),
+        # A command that cites nothing is not given the fixture's sentence.
+        ("", "quote_lacks_the_corrected_column"),
     ],
-    ids=["a sentence the document lacks", "a quote without the corrected column"],
+    ids=[
+        "a sentence the document lacks",
+        "a quote without the corrected column",
+        "an empty sentence",
+    ],
 )
 async def test_a_proposal_whose_citation_is_not_found_is_cancelled_and_nothing_is_published(
     kf: ModuleType, server: ScriptedLoom, tmp_path: Path, sentence: str, reason: str
@@ -1044,6 +1050,9 @@ async def test_a_proposal_whose_citation_is_not_found_is_cancelled_and_nothing_i
     change = f"reply['answer']['supporting_sentence'] = {sentence!r}"
     result = await rejected_proposal(kf, server, tmp_path, change)
     assert rule_detail(result).startswith(f"{reason} proposed ")
+    # The plan the reviewer read cites the command's sentence as it gave it.
+    plans = [call["body"].get("plan") for call in staged(server, "review", CLOSE)]
+    assert [plan[0]["citations"][0]["quote"] for plan in plans if plan] == [sentence]
     # The reviewed fields are the fixture's: the two hashes are equal.
     hashes = rule_detail(result).split()[2::2]
     assert len(hashes) == 2 and len(set(hashes)) == 1
