@@ -1186,7 +1186,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`sections` you write from your own context: goal, status, decisions "
         "(what + why), dead_ends (tried + why_not), open_questions, next_steps, "
         "files, constraints, pointers. Filled sections replace the stored ones; "
-        "decisions and dead ends append. `brief_key` names it (default "
+        "constraints and pointers merge, and decisions, dead ends and done "
+        "items append. `brief_key` names it (default "
         "auto/<project>/<branch>). Not for facts; those belong in memory.set."
     ),
     "session.brief_get": (

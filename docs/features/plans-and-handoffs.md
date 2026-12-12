@@ -6,10 +6,11 @@ seo:
 
 # Plans and handoffs with Loom
 
-Loom keeps the state of unfinished work in three planes built for it: session briefs, the task inbox, and
+Loom keeps the state of unfinished work in three places built for it: session briefs, the task inbox, and
 working memory, where the coding plugins keep a note of where each session stopped. Memory and knowledge
-documents hold what stays true once the work is done. This page shows where a plan, a progress note and a handoff go, what the next session is
-given without asking, and how to hand work to a teammate or to another agent.
+documents hold what stays true once the work is done. This page shows where a plan, a progress note and a
+handoff go, what the next session is given without asking, and how to hand work to a teammate or to another
+agent.
 
 ## Where each piece goes
 
@@ -25,11 +26,13 @@ given without asking, and how to hand work to a teammate or to another agent.
 ## Why a plan is not a document
 
 A knowledge document has no kind and no lifecycle. It stays live and searchable until someone deletes it
-(`knowledge.delete`), and the only age-based removal is a retention window that applies to every document
-alike, set by the operator (`LOOM_RETENTION_DOCUMENTS_DAYS`) or by a namespace admin (`retention_days`). A
-plan stored as a document keeps answering `loom_search` after its branch merges, and a later agent follows
-steps that were finished or dropped. The note and the briefs are never embedded or searched, so a finished
-plan never ranks beside facts, and `task.pull` never returns a finished task.
+(`knowledge.delete`). The only age-based removal is a table retention window that applies to every document
+alike: the operator's `LOOM_RETENTION_CHUNKS_DAYS` for the searched chunks and, under the ClickHouse
+authority, `LOOM_RETENTION_DOCUMENTS_DAYS` or a namespace admin's `retention_days`
+([retention](../reference/configuration.md#retention)). A plan stored as a document keeps answering
+`loom_search` after its branch merges, and a later agent follows steps that were finished or dropped. The
+note and the briefs are never embedded or searched, so a finished plan never ranks beside facts, and
+`task.pull` never returns a finished task.
 
 When a repository's Markdown files are documents (`code.repo.set_documents`, off by default), they follow the
 trunk ([Markdown files as documents](code-index/repositories.md#markdown-files-as-documents)). A plan file
@@ -52,9 +55,11 @@ ones it leaves empty. It merges `constraints` and `pointers` into the stored lis
   `loom-session` skill saves a brief the agent writes from its own context, and stores it whether or not the
   namespace records.
 - **Shared by several worktrees or agents.** The default key holds the checkout's directory name and branch,
-  so two worktrees get two briefs. Save the plan under a key you name, such as `plan/ledger-move`, and every
-  session in the namespace reads and revises the same brief. Pass `if_revision` with the revision you read,
-  and the save is refused with 409 when another save has landed since ([a brief is not a lock](#limits)).
+  so two worktrees get two briefs. Save the plan under a key you name, such as `plan/ledger-move` (the
+  `loom-session` skill takes it as its argument), and every session in the namespace can read and revise the
+  same brief. The plugins' automatic saves keep revising the branch's own brief unless
+  `LOOM_SESSION_BRIEF_KEY` names the shared key. Pass `if_revision` with the revision you read, and the save
+  is refused with 409 when another save has landed since ([a brief is not a lock](#limits)).
 
 ```python
 from loom import Agent
@@ -83,10 +88,11 @@ handoff links with it.
 
 ## Hand a step to another agent
 
-When another agent or a person does a step, post it to their inbox with `task.create`: a `kind`, a `title`, a
-`brief` object with what the step needs, and `parent_task_id` when it follows from another task. The task
-carries its own lifecycle, from `triage` or `todo` through `in_progress` to `done`, `failed`, `wont_do` or
-`cancelled`, and `task.history` keeps every move. The poster follows the moves with `task.updates`.
+When another agent or a person does a step, post it to their inbox with `task.create`: an `inbox`, a `kind`,
+a `title`, a `brief` object with what the step needs, and `parent_task_id` when it follows from another
+task. The task carries its own lifecycle, from `triage` or `todo` through `in_progress` to `done`, `failed`,
+`wont_do` or `cancelled`, and `task.history` keeps every move. The poster follows the moves with
+`task.updates`.
 
 A coding session whose namespace owns an inbox with tasks in triage or to do gets one primer line with the
 counts (`LOOM_TASK_INBOX_LINE=off` drops it), and claims a task with `task.pull` from the `tasks` MCP
@@ -112,10 +118,11 @@ project's saved briefs.
 
 ## Hand work to a teammate
 
-1. Save the brief under a key the teammate will recognise, such as `handoff/ledger-move`, with the
-   `loom-session` skill or `session.brief_save`.
-2. Commit and push what the teammate needs. The handoff records the saved commit and whether the checkout
-   had uncommitted changes.
+1. Commit and push what the teammate needs.
+2. Save the brief under a key the teammate will recognise, such as `handoff/ledger-move`, with the
+   `loom-session` skill. It records the commit, whether the checkout had uncommitted changes and whether a
+   remote-tracking branch holds the commit. A `session.brief_save` call of your own needs `head_sha`, the
+   full commit, for the dashboard to offer the link.
 3. On the dashboard's Conversations page, open the brief, select the revision and choose **Copy handoff
    link**. Paste the link into the pull request or issue.
 4. The teammate, with viewer access to the namespace, opens the link and chooses **Copy restore prompt**, or

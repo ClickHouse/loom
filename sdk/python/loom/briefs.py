@@ -66,7 +66,8 @@ class BriefsClient:
         if_revision: int | None = None,
     ) -> dict[str, Any]:
         """Revise (or start) a brief. `sections` you wrote replace the stored
-        ones (decisions / dead ends append); `events` are revised into it
+        ones, except constraints and pointers, which merge, and decisions, dead
+        ends and done items, which append; `events` are revised into it
         server-side. Returns ``{brief_key, revision, changed, author,
         rendered, stats}``."""
         return await self._post(

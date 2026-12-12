@@ -463,9 +463,10 @@ repeats the previous save's session and `event_cursor` is a retry and writes not
 `if_revision` refuses a save (409) when the stored revision is another one.
 
 **Restoring is the person's choice.** The coding plugins save briefs at compaction and
-session end with zero model tokens on the client, and the session-start primer only
-names the saved briefs. Loading one happens when the person asks, through the
-`loom-session` skill or the briefs section of the dashboard's Conversations page.
+session end with zero model tokens on the client, and the session-start primer names
+the saved briefs only with `LOOM_SESSION_BRIEF_PRIMER=on`. Loading one happens when the
+person asks, through the `loom-session` skill or the briefs section of the dashboard's
+Conversations page.
 `brief_get(full=true)` appends the client's own last compaction summary verbatim below
 the brief. Briefs never load on their own: only the person knows which line of work they are resuming.
 

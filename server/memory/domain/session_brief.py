@@ -804,9 +804,10 @@ def merge_sections(prev: BriefSections | None, rev: WindowRevision) -> BriefSect
 
 
 def overlay_sections(prev: BriefSections | None, given: BriefSections) -> BriefSections:
-    """A brief the agent wrote itself (`sections` on the save): every section
-    it filled replaces the previous one; history sections it filled append;
-    the ones it left empty keep the previous value."""
+    """A brief the agent wrote itself (`sections` on the save): every state
+    section it filled replaces the previous one, except constraints and pointers,
+    which merge into the previous ones; history sections append; the ones it left
+    empty keep the previous value."""
     p = prev or BriefSections()
     return BriefSections(
         goal=given.goal or p.goal,
