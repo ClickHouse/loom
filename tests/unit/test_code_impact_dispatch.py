@@ -304,6 +304,7 @@ def test_partial_relationship_languages() -> None:
     assert dispatch._partial_relationships("clickhouse.go")
     assert dispatch._partial_relationships("web/src/Grid.tsx")
     assert dispatch._partial_relationships("server/memory/app/x.py")
+    assert dispatch._partial_relationships("Sources/Notes/Store.swift")  # no compiler tier
     assert not dispatch._partial_relationships("src/Core/Field.cpp")
     assert not dispatch._partial_relationships("")
 

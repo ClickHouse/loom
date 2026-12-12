@@ -49,7 +49,7 @@ def _segments(path: str) -> list[str]:
 
 def is_test_unit_path(path: str) -> bool:
     """Whether `path` holds test units under the conventions of Go, Python,
-    TypeScript / JavaScript, Java / Kotlin, C#, Rust, C / C++, Ruby, bats, or
+    TypeScript / JavaScript, Java / Kotlin, C#, Swift, Rust, C / C++, Ruby, bats, or
     the ClickHouse test trees (`coverage_claim.is_test_file`)."""
     p = path.strip().lstrip("./")
     if not p or p.endswith(".pb.go"):
@@ -86,6 +86,9 @@ def is_test_unit_path(path: str) -> bool:
     if base.endswith(".cs"):
         # `InvoiceTests.cs`, or a test project's directory: `Billing.Tests`, `UnitTests`
         return base.endswith(("Test.cs", "Tests.cs")) or any(d.endswith("Tests") for d in dirs)
+    if base.endswith(".swift"):
+        # `StoreTests.swift`, or a Swift package's test tree: `Tests/NotesTests/…`
+        return base.endswith(("Test.swift", "Tests.swift")) or "Tests" in dirs
     if base.endswith(".rs"):
         return base.endswith("_test.rs") or "tests" in dirs
     if base.endswith((".cc", ".cpp", ".cxx", ".c")):

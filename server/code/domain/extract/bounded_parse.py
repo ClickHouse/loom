@@ -68,6 +68,7 @@ _LOADERS = (
     "tree_sitter_python:language",
     "tree_sitter_ruby:language",
     "tree_sitter_rust:language",
+    "tree_sitter_swift:language",
     "tree_sitter_tlaplus:language",
     "tree_sitter_typescript:language_typescript",
     "tree_sitter_typescript:language_tsx",

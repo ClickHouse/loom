@@ -95,14 +95,15 @@ _PARTIAL_RELATIONSHIP_SUFFIXES = (
     ".kt",
     ".rs",
     ".cs",
+    ".swift",
 )
 
 
 def _partial_relationships(path: str) -> bool:
     """A seed whose compiler tier records override / implementation relationships only
     partially (scip-go: standard-library interfaces; scip-typescript: transitive bases;
-    the Python and Rust producers: none) or not at all (C#, which has no compiler tier)
-    keeps the fast-tier hierarchy walk."""
+    the Python and Rust producers: none) or not at all (C# and Swift, which have no
+    compiler tier) keeps the fast-tier hierarchy walk."""
     return path.endswith(_PARTIAL_RELATIONSHIP_SUFFIXES)
 
 

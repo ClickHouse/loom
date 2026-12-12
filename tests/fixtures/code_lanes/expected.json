@@ -158,6 +158,17 @@
   "sql/views/rollup.sql | calls | column": 3,
   "sql/views/rollup.sql | calls | table": 4,
   "sql/views/rollup.sql | calls | view": 1,
+  "swift/notes/Sources/App/main.swift | calls | class": 1,
+  "swift/notes/Sources/App/main.swift | calls | function": 3,
+  "swift/notes/Sources/Notes/BaseStore.swift | calls | function": 1,
+  "swift/notes/Sources/Notes/Note.swift | calls | function": 2,
+  "swift/notes/Sources/Notes/Note.swift | inherits | interface": 1,
+  "swift/notes/Sources/Notes/Store.swift | calls | function": 3,
+  "swift/notes/Sources/Notes/Store.swift | calls | struct": 1,
+  "swift/notes/Sources/Notes/Store.swift | inherits | class": 1,
+  "swift/notes/Tests/NotesTests/StoreTests.swift | calls | class": 1,
+  "swift/notes/Tests/NotesTests/StoreTests.swift | calls | function": 2,
+  "swift/notes/Tests/NotesTests/StoreTests.swift | calls | struct": 1,
   "thrift/acme/machines.thrift | includes | file": 1,
   "thrift/acme/machines.thrift | inherits | interface": 1,
   "thrift/acme/machines.thrift | uses_type | enum": 2,
@@ -1973,6 +1984,54 @@
     "statement": 5,
     "table": 2,
     "view": 2
+   }
+  },
+  "swift/notes/Sources/App/main.swift": {
+   "facets": {},
+   "includes": [],
+   "lang": "swift",
+   "symbols": {
+    "function": 1
+   }
+  },
+  "swift/notes/Sources/Notes/BaseStore.swift": {
+   "facets": {},
+   "includes": [],
+   "lang": "swift",
+   "symbols": {
+    "class": 1,
+    "function": 4
+   }
+  },
+  "swift/notes/Sources/Notes/Note.swift": {
+   "facets": {},
+   "includes": [],
+   "lang": "swift",
+   "symbols": {
+    "class": 1,
+    "enum": 1,
+    "function": 6,
+    "interface": 1,
+    "struct": 1,
+    "type": 1
+   }
+  },
+  "swift/notes/Sources/Notes/Store.swift": {
+   "facets": {},
+   "includes": [],
+   "lang": "swift",
+   "symbols": {
+    "class": 1,
+    "function": 7
+   }
+  },
+  "swift/notes/Tests/NotesTests/StoreTests.swift": {
+   "facets": {},
+   "includes": [],
+   "lang": "swift",
+   "symbols": {
+    "class": 1,
+    "function": 2
    }
   },
   "thrift/acme/machines.thrift": {

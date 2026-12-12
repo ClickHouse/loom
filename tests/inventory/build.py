@@ -90,6 +90,7 @@ _LANG_WORKFLOWS: tuple[str, ...] = (
     "rust",
     "shell",
     "sql",
+    "swift",
     "thrift",
     "tla",
     "ts",
