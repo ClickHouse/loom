@@ -63,6 +63,7 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
         frozenset(),
     ),
     ("server.memory.store.code_links", "LINK_COLS", "loom.memory_code_links", frozenset()),
+    ("server.memory.store.event_refs", "COLS", "loom.memory_event_refs", frozenset()),
     (
         "server.memory.app.extraction_queue",
         "COLUMNS",
