@@ -11,7 +11,7 @@ import weakref
 import pytest
 
 from server import boot
-from tests.unit.lifespan_calls import lifespan, lifespan_calls
+from tests.unit.lifespan_calls import lifespan_calls, lifespan_node
 
 
 def test_the_freeze_collects_first_so_no_garbage_is_kept() -> None:
@@ -64,7 +64,7 @@ def test_the_lifespan_freezes_once_its_workers_are_built_and_before_they_run() -
     assert [c for c in lifespan_calls() if c in wanted] == wanted
     # start_all() only creates the workers' tasks, which first run at the lifespan's next
     # suspension point: none may come before the freeze.
-    tree = lifespan()
+    tree = lifespan_node()
     lines = {ast.unparse(n.func): n.lineno for n in ast.walk(tree) if isinstance(n, ast.Call)}
     start, freeze = lines["supervisor.start_all"], lines["boot.freeze_startup_heap"]
     suspensions = [
