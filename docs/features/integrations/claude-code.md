@@ -7,9 +7,10 @@ The `clickhouse-loom` plugin for Claude Code does three things in one install:
 - **Captures the session** through lifecycle hooks: tool calls, chat turns, a run record,
   a working-memory note, a session brief and the session's facts. The hooks make no model
   call, and the agent has nothing to remember to do.
-- **Steers the agent to the code index** inside a Loom-indexed repository. Whole-file
-  reads and tree-wide greps are redirected to `code.*` operations, and an edit gets the
-  file's rules before it, and its blast radius and the tests linked to the file after it.
+- **Steers the agent to the code index** inside a Loom-indexed repository. A whole-file
+  read of a file over 800 lines is refused with the file's declarations, and a one-file
+  grep for a symbol with its definition. An edit gets the file's rules before it, and its
+  blast radius and the tests linked to the file after it.
 
 Installed for one of the two, memory or the code index, it does only that one's part
 ([Modes](#modes)).

@@ -1250,7 +1250,8 @@ ancestry checks, and a namespace whose head moved meanwhile reads as unknown.
 The coding-agent plugins run one code hook, `hooks/loom-code-shunt.mjs`, before a read
 or a search. It refuses a call only with the index's answer: a whole-file read of a file
 over 800 lines with the file's declarations, and a one-file grep for a symbol with its
-definition. Every other call runs.
+definition. Every other code read or search runs (a one-file grep that asks for lines runs
+as a content grep); a GitHub issue search is answered apart (below).
 
 The hook is one policy and a thin adapter per client:
 
@@ -1268,8 +1269,8 @@ The hook is one policy and a thin adapter per client:
   a verdict: allow, deny with the refusal text, or rewrite with a new tool input. Each
   read or search it judged is one event: `answered`, or `ran_locally` with its reason.
   A GitHub issue search is judged apart (`lib/tracker-shunt.mjs`) and records no event.
-- The ledger (`lib/shunt-ledger.mjs`) logs each event and flushes the batch as
-  `code.outcome` rows before the hook replies.
+- The ledger (`lib/shunt-ledger.mjs`) logs each event and, on an answer or once 50 lines
+  are pending, flushes the batch as `code.outcome` rows before the hook replies.
 
 The closed sets every verdict and event names (clients, decisions, reasons, tool names)
 are in `lib/code-contract.mjs`. The server keeps the same reasons

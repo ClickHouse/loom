@@ -1,8 +1,9 @@
-// The code hook's closed sets, the plugin's copy of the server's. Constants
-// only, with no imports, so an adapter reads them without loading the policy.
+// The code hook's closed sets. Constants only, with no imports, so an adapter
+// reads them without loading the policy. RAN_LOCALLY_REASONS is the server's
+// SHUNT_PASS_REASONS (tests/unit/test_code_observability.py).
 // lib/code-policy.mjs re-exports them.
 
-/** Every client a code call can come from, in the server's order. */
+/** Every client a code call can come from. */
 export const CLIENT_IDS = Object.freeze([
   "claude-code",
   "codex",
@@ -41,7 +42,9 @@ export const RAN_LOCALLY_REASONS = Object.freeze([
   "index_unanswered", // the index did not answer the lookup in full: nothing to refuse with
 ]);
 
-/** What the agent did after an answer, in precedence order. */
+/** What the agent did after an answer, in the enum's order: for a hook answer
+ *  re_ran > worked_around > followed > none; fell_back follows an MCP answer
+ *  only. */
 export const FOLLOWS = Object.freeze(["none", "followed", "worked_around", "re_ran", "fell_back"]);
 
 /** A judged call's tool: the client's own name, or a shell's prefix and program. */
