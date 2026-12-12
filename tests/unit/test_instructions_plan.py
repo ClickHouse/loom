@@ -999,17 +999,36 @@ async def test_a_generated_block_is_read_and_never_edited(world: World) -> None:
     assert out.new_text == text.replace(f"{learned}\n", f"{learned}\n{added}\n")
     assert [(a.memory_id, a.line, a.applied) for a in out.already_stated] == [(mid(1), 12, False)]
     assert [(u.memory_id, u.line, u.applied) for u in out.updated] == [(mid(2), 13, False)]
-    new = out.new_text
-    drift = sync.target_drift(
+    assert _copy_drift(out.new_text, body) == []
+
+
+async def test_a_new_learned_section_goes_above_a_generated_block_with_text_below(
+    world: World,
+) -> None:
+    """With text of the file's own below the copy, a new section still goes above it, so
+    the copy's check finds no lesson line below it."""
+    world.memory(3, "Keep the changelog current.")
+    body = f"# Repository rules\n\n- {RULE}"
+    copy = sync.block_text("AGENTS.md", body)
+    text = f"# Mine\n\n{copy}\n\n## Local notes\n\nMine.\n"
+    out = await plan({"CLAUDE.md": text})
+    added = line(3, "Keep the changelog current.")
+    learned = f"<!-- loom:learned -->\n## Rules learned in Loom sessions\n\n{added}\n\n"
+    assert out.new_text == text.replace(copy, f"{learned}{copy}")
+    assert _copy_drift(out.new_text, body) == []
+
+
+def _copy_drift(text: str, body: str) -> list[sync.Drift]:
+    """The drift `loom instructions sync --check` reports on CLAUDE.md copying `body`."""
+    return sync.target_drift(
         "claude-code",
-        new,
-        sync.parse_sync(new),
+        text,
+        sync.parse_sync(text),
         source="AGENTS.md",
         body=body,
         skip_reason="",
         clients=("claude-code",),
     )
-    assert drift == []
 
 
 # ---- size notes and the Codex cut

@@ -15,6 +15,7 @@ import json
 import os
 import secrets
 import socket
+import time
 from pathlib import Path
 
 import pytest
@@ -24,6 +25,7 @@ from loom.agent import Agent
 
 from server import cli as server_cli
 from server.cli.login import SDK_COMMANDS
+from tests.unit.code_fixtures import assert_linear
 
 SETUP = (
     "<!-- loom:start (managed by Loom setup: edits here are overwritten) -->\n\n## Loom\n\n"
@@ -315,6 +317,20 @@ def test_a_claude_md_that_imports_the_source_gets_no_block_and_the_reason(
     assert not (repo / "CLAUDE.md").exists()
 
 
+def test_a_source_that_imports_itself_converges(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The copy's own `@AGENTS.md` is no import that makes the copy redundant."""
+    _write(repo, "AGENTS.md", f"{SOURCE}\nSee @AGENTS.md first.\n")
+    _write(repo, "CLAUDE.md", "# Mine\n")
+    assert _sync(capsys, "--client", "claude-code", "--apply")[0] == 0
+    written = _snapshot(repo)
+    assert "See @AGENTS.md first." in (repo / "CLAUDE.md").read_text()
+    assert _sync(capsys, "--check")[0] == 0
+    assert _sync(capsys, "--apply")[1] == "CLAUDE.md: up to date\n"
+    assert _snapshot(repo) == written
+
+
 @pytest.mark.parametrize(
     ("target", "copy"),
     [
@@ -396,10 +412,11 @@ def test_a_claude_md_holding_the_source_text_gets_no_block(
         ('{"context": ', False),
         # Gemini CLI strips comments before it parses the file.
         ('// mine\n{"context": /* list */ {"fileName": ["a//b", "AGENTS.md"]}}\n', True),
+        ('{"context": {"fileName": "AGENTS.md"}}\n/* unfinished', True),
         # The old top-level key, which Gemini CLI's settings loader no longer reads.
         ('{"contextFileName": ["AGENTS.md", "GEMINI.md"]}', False),
     ],
-    ids=["list", "string", "other-file", "not-json", "comments", "old-key"],
+    ids=["list", "string", "other-file", "not-json", "comments", "unclosed-comment", "old-key"],
 )
 def test_gemini_settings_naming_the_source_skip_gemini(
     repo: Path, capsys: pytest.CaptureFixture[str], settings: str, skipped: bool
@@ -416,18 +433,52 @@ def test_gemini_settings_naming_the_source_skip_gemini(
         assert (repo / "GEMINI.md").read_text() == f"{BLOCK}\n"
 
 
+# Each `"` opens a string whose escaped quotes never close it.
+@pytest.mark.parametrize("unit", ["/* ", '\\"'], ids=["comment", "string"])
+def test_gemini_settings_with_unclosed_openers_are_read_in_linear_time(unit: str) -> None:
+    """A committed .gemini/settings.json full of comment or string openers that never
+    close costs the run and the lint one pass over the file."""
+
+    def cost(size: int) -> float:
+        files = {".gemini/settings.json": unit * (size // len(unit))}
+        started = time.process_time()
+        assert sync.double_load("gemini", files, "AGENTS.md", "Rules.") == ""
+        return time.process_time() - started
+
+    assert_linear(cost, 25_000, 100_000, floor=0.05)
+
+
 @pytest.mark.parametrize(
-    "unreadable",
-    [".gemini/settings.json/", ".gemini", "GEMINI.md/", ".claude/CLAUDE.md/"],
-    ids=["settings-is-a-folder", "gemini-is-a-file", "other-target-is-a-folder", "claude-md"],
+    ("unreadable", "kind"),
+    [
+        (".gemini/settings.json", "folder"),
+        (".gemini", "file"),
+        ("GEMINI.md", "folder"),
+        (".claude/CLAUDE.md", "folder"),
+        # `Path.resolve` raises on a link loop before Python 3.13.
+        ("GEMINI.md", "loop"),
+        (".gemini/settings.json", "loop"),
+    ],
+    ids=[
+        "settings-is-a-folder",
+        "gemini-is-a-file",
+        "other-target-is-a-folder",
+        "claude-md",
+        "other-target-links-to-itself",
+        "settings-links-to-itself",
+    ],
 )
 def test_a_file_the_run_only_reads_never_blocks_it(
-    repo: Path, capsys: pytest.CaptureFixture[str], unreadable: str
+    repo: Path, capsys: pytest.CaptureFixture[str], unreadable: str, kind: str
 ) -> None:
-    if unreadable.endswith("/"):
-        (repo / unreadable).mkdir(parents=True)
-    else:
+    path = repo / unreadable
+    if kind == "folder":
+        path.mkdir(parents=True)
+    elif kind == "file":
         _write(repo, unreadable, "a file where a folder is read\n")
+    else:
+        path.parent.mkdir(exist_ok=True)
+        path.symlink_to(path.name)
     assert _sync(capsys, "--client", "copilot", "--apply")[:2] == (
         0,
         f"{COPILOT}: wrote the generated block (AGENTS.md, sha256:{DIGEST})\n"
@@ -709,21 +760,32 @@ def _linked_source(root: Path) -> None:
             None,
             ["--source", "../AGENTS.md", "--client", "copilot"],
             'the source "../AGENTS.md" must be a file inside the repository and outside .git, '
-            'written with "/" and without "..", spaces, parentheses or control characters',
+            'written with "/" and without "..", colons, spaces, parentheses or control '
+            "characters",
         ),
         (
             # The clone's config, which can hold credentials, is no file to copy.
             lambda r: _write(r, ".git/config", "[core]\n"),
             ["--source", ".git/config", "--client", "copilot"],
             'the source ".git/config" must be a file inside the repository and outside .git, '
-            'written with "/" and without "..", spaces, parentheses or control characters',
+            'written with "/" and without "..", colons, spaces, parentheses or control '
+            "characters",
+        ),
+        (
+            # On Windows `root / "C:/…"` is that path, outside the repository.
+            None,
+            ["--source", "C:/Users/me/.aws/credentials", "--client", "copilot"],
+            'the source "C:/Users/me/.aws/credentials" must be a file inside the repository '
+            'and outside .git, written with "/" and without "..", colons, spaces, parentheses '
+            "or control characters",
         ),
         (
             # TOML holds no raw U+007F, so the saved file could not be read back.
             lambda r: _write(r, "a\x7f.md", "Rules.\n"),
             ["--source", "a\x7f.md", "--client", "copilot"],
             'the source "a\x7f.md" must be a file inside the repository and outside .git, '
-            'written with "/" and without "..", spaces, parentheses or control characters',
+            'written with "/" and without "..", colons, spaces, parentheses or control '
+            "characters",
         ),
         (
             lambda r: (r / "AGENTS.md").unlink(),
@@ -761,6 +823,7 @@ def _linked_source(root: Path) -> None:
         "codex",
         "source-outside",
         "source-in-git",
+        "source-on-a-drive",
         "source-control-character",
         "source-missing",
         "nothing-configured",
@@ -869,11 +932,14 @@ def test_check_without_config_passes_unless_a_block_is_orphaned(
     _write(repo, "CLAUDE.md", QUOTED)
     assert _sync(capsys, "--check") == nothing
     _write(repo, "GEMINI.md", f"{BLOCK}\n")
-    code, out, _ = _sync(capsys, "--check")
-    assert code == 1
-    assert out.splitlines()[0] == (
+    # `--apply` refuses with no client, so the last line names what fixes an orphan.
+    assert _sync(capsys, "--check") == (
+        1,
         "GEMINI.md: a generated block that .loom/instructions.toml does not name. Delete it, "
-        "or add the client: loom instructions sync --client gemini --apply"
+        "or add the client: loom instructions sync --client gemini --apply\n"
+        "1 file(s) hold a generated block .loom/instructions.toml does not name. Delete it, "
+        "or name the clients: loom instructions sync --client <clients> --apply\n",
+        "",
     )
     _write(repo, "AGENTS.md", SOURCE)
     _write(repo, ".loom/instructions.toml", 'clients = ["copilot"]\n')

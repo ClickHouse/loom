@@ -119,9 +119,14 @@ def repo_root(start: Path) -> Path:
 
 
 def _path(root: Path, rel: str) -> Path:
-    """`root / rel`, refused when a symbolic link on the way would lead elsewhere."""
+    """`root / rel`, refused when it leaves the root, as a drive does on Windows, or a
+    symbolic link on the way would lead elsewhere or loops."""
     path = root / rel
-    if path.resolve() != path:
+    try:
+        resolved = path.resolve()
+    except RuntimeError:  # a link loop, before Python 3.13
+        resolved = None
+    if resolved != path or not path.is_relative_to(root):
         raise sync.SyncRefused(sync.link_refused(rel))
     return path
 
@@ -345,11 +350,19 @@ def _check(
         source = wanted.source
         for p in drifted:
             print("\n".join(f"{p.path}: {d.message}" for d in p.drift))
-        print(
-            f"{len(drifted)} file(s) drift from {source}. Edit {source} if needed, then run: "
-            f"{sync.COMMAND} (without Loom: pip install clickhouse-loom, then "
-            f"python -m {sync.COMMAND})."
-        )
+        if wanted.clients:
+            print(
+                f"{len(drifted)} file(s) drift from {source}. Edit {source} if needed, then "
+                f"run: {sync.COMMAND} (without Loom: pip install clickhouse-loom, then "
+                f"python -m {sync.COMMAND})."
+            )
+        else:
+            # Only an orphaned block drifts, and `--apply` refuses with no client.
+            print(
+                f"{len(drifted)} file(s) hold a generated block {sync.CONFIG_PATH} does not "
+                "name. Delete it, or name the clients: loom instructions sync --client "
+                "<clients> --apply"
+            )
     elif not wanted.clients:
         # A saved file that does not parse is refused unless `--client` is given.
         state = "names no client" if saved else "is missing"

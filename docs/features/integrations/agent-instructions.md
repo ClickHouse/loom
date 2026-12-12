@@ -218,7 +218,8 @@ A client that reads the source already gets no copy, and the run says why:
 
 - a `CLAUDE.md` or `GEMINI.md` that imports the source or holds its text. An import is
   `@AGENTS.md` at the start of a line or after a space, outside code, as Claude Code and
-  Gemini CLI read one; the path is the whole word, so `@AGENTS.md.` is no import;
+  Gemini CLI read one; the path is the whole word, so `@AGENTS.md.` is no import. Neither
+  counts inside the file's own copy: a source that names itself keeps its copy;
 - a `GEMINI.md` where `.gemini/settings.json` lists the source in `context.fileName`;
 - a `CLAUDE.md` where Claude Code reads `AGENTS.md` itself. A repository whose only
   instruction file Claude Code reads is `AGENTS.md` gets no `CLAUDE.md` copy: Claude Code

@@ -73,8 +73,9 @@ _IMPORT: Final = re.compile(r"(?<!\S)@(\S+)")
 # A code span on one line: a run of backticks, up to the next run of the same length.
 _CODE_SPAN: Final = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)")
 # A comment of `.gemini/settings.json`, which Gemini CLI strips before it parses the file,
-# or a string, kept whole so a `//` inside one stays.
-_JSON_COMMENT: Final = re.compile(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*[\s\S]*?\*/')
+# or a string, kept whole so a `//` inside one stays. An unclosed string or comment runs
+# to the end, as Gemini CLI reads one, so each opener matches and the pass is linear.
+_JSON_COMMENT: Final = re.compile(r'("(?:\\.|[^"\\])*"?)|//[^\n]*|/\*[\s\S]*?(?:\*/|\Z)')
 _NAMES: Final = {"claude-code": "Claude Code", "gemini": "Gemini CLI"}
 # The files whose import or text of the source makes a client read it already.
 _OWN_FILES: Final = {"claude-code": ("CLAUDE.md", ".claude/CLAUDE.md"), "gemini": ("GEMINI.md",)}
@@ -175,13 +176,16 @@ def config(source: str, clients: Iterable[str]) -> Config:
         path in ("", ".")
         or source.startswith("/")
         or ".." in source.split("/")
+        # A drive on Windows (`C:/`), where `root / source` is that absolute path.
+        or ":" in source
         # A case-insensitive file system reads `.GIT` as `.git`.
         or ".git" in path.casefold().split("/")
         or _SOURCE_REFUSED.search(source)
     ):
         raise SyncRefused(
             f'the source "{source}" must be a file inside the repository and outside .git, '
-            'written with "/" and without "..", spaces, parentheses or control characters'
+            'written with "/" and without "..", colons, spaces, parentheses or control '
+            "characters"
         )
     names = set(clients)
     if unknown := sorted(names - CLIENTS.keys()):
@@ -363,9 +367,16 @@ def blanked(text: str, block: SyncBlock) -> str:
 
 def imports(text: str, importer: str, source: str) -> int:
     """The 1-based line of `importer` that imports `source` (`_IMPORT`, from the
-    importer's folder) outside a code fence and a code span, 0 when none does."""
+    importer's folder) outside its generated block, a code fence and a code span, 0 when
+    none does: a copy of a source that names itself imports it, and a decision on that
+    import would remove the copy that holds it."""
+    try:
+        own = parse_sync(text)
+    except SyncRefused:
+        own = None  # markers that do not parse hold no block
     folder = posixpath.dirname(importer)
-    for number, (line, fenced) in enumerate(_fenced(text), start=1):
+    lines = _fenced(blanked(text, own) if own else text)
+    for number, (line, fenced) in enumerate(lines, start=1):
         # A code span ends a text run, so a path right after one starts a token.
         tokens = () if fenced else _IMPORT.findall(_CODE_SPAN.sub(" ", line))
         # `~/` is the home folder, outside the repository.

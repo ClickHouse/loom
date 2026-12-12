@@ -107,7 +107,7 @@ def test_setup_and_fence_untouched() -> None:
 
 def test_unterminated_setup_blocks_to_end() -> None:
     doc = parse(f"# App\n<!-- loom:start\n- a <!-- {M1} -->\n")
-    assert (sorted(doc.blocked), doc.trailing_block, file_markers(doc)) == ([1, 2], 1, [])
+    assert (sorted(doc.blocked), doc.trailing_setup, file_markers(doc)) == ([1, 2], 1, [])
 
 
 def test_comment_block_blocked() -> None:
@@ -154,9 +154,36 @@ def test_generated_block_is_read_and_ends_the_learned_section() -> None:
 def test_section_before_trailing_generated_block() -> None:
     """A learned section inside the copy is AGENTS.md's: a new one goes above the block."""
     doc = parse(f"# App\n\n{_COPY}")
-    assert (doc.section, doc.trailing_block) == (None, 2)
+    assert (doc.section, doc.generated_start) == (None, 2)
     new, _ = apply(doc, Edits(add=[_ADD]))
     assert new == f"# App\n\n{LEARNED}\n{HEADING}\n\n{_ADD}\n\n{_COPY}"
+
+
+def test_section_before_a_generated_block_with_text_below() -> None:
+    """Text of the file's own below the copy keeps a new section above the copy, where
+    `loom instructions sync` wants every lesson line."""
+    doc = parse(f"# App\n\n{_COPY}\n## Local notes\n")
+    new, _ = apply(doc, Edits(add=[_ADD]))
+    assert new == f"# App\n\n{LEARNED}\n{HEADING}\n\n{_ADD}\n\n{_COPY}\n## Local notes\n"
+
+
+def test_a_generated_block_keeps_its_fences_and_comments_blocked() -> None:
+    """A fenced example in the copy is code, as in its source: no rule, no cited line and no
+    import. A fence the copy leaves open ends at its end marker."""
+    header, end = _COPY.splitlines()[0], "<!-- loom-sync: end -->"
+    copy = (
+        f"{header}\n\n# Rules\n\n```md\n@AGENTS.md\n- fenced <!-- {M1} -->\n```\n"
+        f"<!--\n- commented\n-->\n- copied\n\n```text\nopen\n\n{end}\n"
+    )
+    text = f"# App\n\n{copy}\n- after\n"
+    doc = parse(text)
+    assert doc.generated == set(range(2, 19))
+    assert sorted(doc.blocked) == [6, 7, 8, 9, 10, 11, 12, 15, 16, 17]
+    assert [i for i, _ in rule_lines(doc)] == [13, 20]
+    assert file_markers(doc) == []
+    texts = {"CLAUDE.md": text, "AGENTS.md": "x"}
+    assert default_target(texts, "claude-code") == "CLAUDE.md"
+    assert startup_paths(texts, "claude-code", "CLAUDE.md") == {"CLAUDE.md"}
 
 
 def test_learned_section_bounds() -> None:

@@ -321,7 +321,7 @@ async def lint_repo(
     targets = files if files else select_targets(tree, globs)
     linting = set(targets)
     reports: list[FileReport] = []
-    texts: dict[str, str] = {}  # the regular files read that `_sync_drift` reads too
+    texts: dict[str, str] = {}  # the regular files read that `_sync_drift` may read too
     copies: dict[str, sync.SyncBlock] = {}  # the regular instruction files holding a copy
     for path in targets:
         try:
@@ -348,10 +348,11 @@ async def lint_repo(
             continue
         text = _decoded(raw)
         block = _copy_block(path, text)
-        if path in regular and (block or path in sync.READ_PATHS):
+        # Any instruction file may be the source.
+        if path in regular and (is_instruction_file(path) or path in sync.READ_PATHS):
             texts[path] = text
-            if block:
-                copies[path] = block
+        if block and path in regular:
+            copies[path] = block
         # A generated copy's references are its source's: reported there once when this
         # run lints the source, else here.
         linted = sync.blanked(text, block) if block and block.source in linting else text

@@ -239,6 +239,25 @@ def test_lint_repo_reads_config_and_source_at_head(tmp_path: Path) -> None:
     assert report.drift_count == 1
 
 
+def test_lint_repo_reads_each_blob_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The source and the targets the loop lints are not read again for their drift."""
+    from server.code.app.index import gitrepo
+
+    cfg = _repo(tmp_path, **{COPILOT: _copy(), "GEMINI.md": f"# Mine\n\n{_copy()}"})
+    read: list[str] = []
+    show_file = gitrepo.show_file
+
+    async def counted(git_dir: str, sha: str, path: str, **kw: Any) -> bytes | None:
+        read.append(path)
+        return await show_file(git_dir, sha, path, **kw)
+
+    monkeypatch.setattr(gitrepo, "show_file", counted)
+    report = asyncio.run(lint_repo(cfg))
+    assert _drift(report) == {}
+    assert sorted(read) == sorted(set(read))
+    assert {"AGENTS.md", "GEMINI.md", COPILOT} <= set(read)
+
+
 def test_drift_is_reported_per_file_with_its_message(tmp_path: Path) -> None:
     edited = _copy().replace("not src", "never src")
     cfg = _repo(tmp_path, **{COPILOT: edited, "CLAUDE.md": f"# Mine\n\n{_copy()}"})
@@ -279,7 +298,7 @@ def test_drift_is_reported_per_file_with_its_message(tmp_path: Path) -> None:
             {".loom/instructions.toml": 'source = ".git/config"\nclients = ["copilot"]\n'},
             ".loom/instructions.toml",
             '.loom/instructions.toml: the source ".git/config" must be a file inside the '
-            'repository and outside .git, written with "/" and without "..", spaces, '
+            'repository and outside .git, written with "/" and without "..", colons, spaces, '
             "parentheses or control characters; fix it, or name the clients again: loom "
             "instructions sync --client <clients> --apply",
         ),
