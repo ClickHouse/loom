@@ -2795,10 +2795,11 @@ searchable until you import it
    While the switch is off, `conversation.append` answers `stored: false` and
    `reason` `logging_disabled`.
 2. Ask the agent what an earlier session decided. It calls `loom_search`. The
-   `conversations` section of that result is `conversation.search`: cosine similarity
-   on the turn embeddings, and a substring match only when the embedder is down.
-   A hit is an excerpt, the first 240 characters unless
-   `LOOM_CONVERSATION_SEARCH_EXCERPT_CHARS` is changed. Read the whole turn with
+   `conversations` section of that result is `conversation.search`: the turns ranked by
+   their words (BM25) and by meaning, fused. A hit is an excerpt, 200 characters centred
+   on the match unless `LOOM_CONVERSATION_SEARCH_EXCERPT_CHARS` is changed. For an exact
+   error or phrase, or a time window, the agent calls `conversation.search` through
+   `loom_op` with `phrase`, `since` or `until`. Read the whole turn with
    `conversation.get` through `loom_op`
    (`{"op": "conversation.get", "arguments": {"thread_id": "<id>", "include_messages": true, ...}}`).
    `conversation.get` is not on the default tool list.
@@ -2811,9 +2812,9 @@ through `loom_search`. `search.query` with a token minted `--read-scope own_user
 `conversation.search` is refused: `AUTH_INSUFFICIENT`, because the op cannot keep its
 answer inside that token's read scope. `search.query` with `--read-scope own_session`,
 or `own_user` without a pinned user id, returns `IDENTITY_INCOMPLETE`: `search.query`
-takes no `user_id` or `session_id`, so the scope cannot be filled in. Ranking, the
-excerpt and the fallback are in
-[reading and searching](../conversations-and-sessions.md#reading-and-searching).
+takes no `user_id` or `session_id`, so the scope cannot be filled in. Ranking and the
+excerpt are in
+[searching past sessions](../conversations-and-sessions.md#searching-past-sessions).
 
 ## Related
 

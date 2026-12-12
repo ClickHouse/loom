@@ -101,7 +101,7 @@ module ClickHouse
         "conversation.list_saved_messages" => OpSpec.new("conversation.list_saved_messages", "conversation", "list_saved_messages", true, true, "viewer", "experimental", %w[org namespace agent user_id conversation_id limit cursor fields].freeze, %w[org namespace agent user_id].freeze),
         "conversation.save_message" => OpSpec.new("conversation.save_message", "conversation", "save_message", true, false, "writer", "experimental", %w[org namespace agent conversation_id message_id role content user_id].freeze, %w[org namespace agent conversation_id message_id role content user_id].freeze),
         "conversation.saved_status" => OpSpec.new("conversation.saved_status", "conversation", "saved_status", true, true, "viewer", "experimental", %w[org namespace agent user_id conversation_id message_ids].freeze, %w[org namespace agent user_id conversation_id message_ids].freeze),
-        "conversation.search" => OpSpec.new("conversation.search", "conversation", "search", true, true, "viewer", "experimental", %w[org namespace agent query thread_id run_id role user_id top_k namespace_scope].freeze, %w[org namespace agent query].freeze),
+        "conversation.search" => OpSpec.new("conversation.search", "conversation", "search", true, true, "viewer", "experimental", %w[org namespace agent query phrase search_mode order since until mine thread_id run_id role user_id top_k namespace_scope lexical_weight].freeze, %w[org namespace agent].freeze),
         "conversation.search_saved_messages" => OpSpec.new("conversation.search_saved_messages", "conversation", "search_saved_messages", true, true, "viewer", "experimental", %w[org namespace agent user_id query conversation_id role top_k search_mode lexical_weight].freeze, %w[org namespace agent user_id query].freeze),
         "conversation.set_logging" => OpSpec.new("conversation.set_logging", "conversation", "set_logging", true, false, "writer", "experimental", %w[org namespace enabled].freeze, %w[org namespace enabled].freeze),
         "conversation.threads" => OpSpec.new("conversation.threads", "conversation", "threads", true, true, "viewer", "stable", %w[org namespace agent window_days limit offset fields].freeze, %w[org namespace].freeze),
@@ -191,7 +191,7 @@ module ClickHouse
         "knowledge.reads" => OpSpec.new("knowledge.reads", "knowledge", "reads", true, true, "viewer", "experimental", %w[org namespace days source_uris].freeze, %w[org namespace].freeze),
         "knowledge.reports.evidence" => OpSpec.new("knowledge.reports.evidence", "knowledge", "reports_evidence", false, false, "writer", "experimental", %w[org namespace report_id evidence].freeze, %w[org namespace report_id evidence].freeze),
         "knowledge.reports.get" => OpSpec.new("knowledge.reports.get", "knowledge", "reports_get", true, true, "viewer", "experimental", %w[org namespace report_id].freeze, %w[org namespace report_id].freeze),
-        "knowledge.reports.list" => OpSpec.new("knowledge.reports.list", "knowledge", "reports_list", false, false, "viewer", "experimental", %w[org namespace states kinds target_kind target_key assignee reporter assigned_to_me filed_by_me limit].freeze, %w[org namespace].freeze),
+        "knowledge.reports.list" => OpSpec.new("knowledge.reports.list", "knowledge", "reports_list", false, false, "viewer", "experimental", %w[org namespace states kinds target_kind target_key assignee reporter assigned_to_me filed_by_me target_version group_by limit].freeze, %w[org namespace].freeze),
         "knowledge.reports.submit" => OpSpec.new("knowledge.reports.submit", "knowledge", "reports_submit", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id kind target_kind target_key target_version target_sha256 target_doc_id problem suggested_correction evidence related search].freeze, %w[org namespace kind problem].freeze),
         "knowledge.reports.update" => OpSpec.new("knowledge.reports.update", "knowledge", "reports_update", false, false, "admin", "experimental", %w[org namespace report_id action reason resolution_revision resolution_kind resolution_key resolution_agent related expected_version].freeze, %w[org namespace report_id].freeze),
         "knowledge.restore" => OpSpec.new("knowledge.restore", "knowledge", "restore", true, false, "writer", "experimental", %w[org namespace source_uri if_revision].freeze, %w[org namespace source_uri].freeze),
@@ -287,7 +287,7 @@ module ClickHouse
         "memory.for_file" => OpSpec.new("memory.for_file", "memory", "for_file", true, true, "viewer", "stable", %w[org namespace path tags top_k token_budget include_conflicted extra_namespaces include_taken_up].freeze, %w[org namespace path].freeze),
         "memory.get" => OpSpec.new("memory.get", "memory", "get", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id memory_key if_version include_recall_breakdown known_as_of as_of version stated_dates_only fields follow].freeze, %w[org namespace agent memory_key].freeze),
         "memory.get_by_id" => OpSpec.new("memory.get_by_id", "memory", "get_by_id", true, true, "viewer", "stable", %w[org memory_id known_as_of as_of stated_dates_only omit_high_value].freeze, %w[org memory_id].freeze),
-        "memory.health" => OpSpec.new("memory.health", "memory", "health", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id silent_after_days top_k].freeze, %w[org namespace].freeze),
+        "memory.health" => OpSpec.new("memory.health", "memory", "health", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id silent_after_days top_k events_only].freeze, %w[org namespace].freeze),
         "memory.history" => OpSpec.new("memory.history", "memory", "history", true, true, "viewer", "experimental", %w[org namespace agent user_id session_id run_id memory_key limit since until cursor].freeze, %w[org namespace agent memory_key].freeze),
         "memory.import" => OpSpec.new("memory.import", "memory", "import", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id entries dry_run].freeze, %w[org namespace agent entries].freeze),
         "memory.import_curated" => OpSpec.new("memory.import_curated", "memory", "import_curated", false, false, "writer", "experimental", %w[org namespace content source_uri heading_level extra_tags].freeze, %w[org namespace content].freeze),
@@ -316,7 +316,7 @@ module ClickHouse
         "memory.record.query" => OpSpec.new("memory.record.query", "memory", "record_query", true, true, "viewer", "stable", %w[org namespace schema_name filters predicates as_of known_as_of limit].freeze, %w[org namespace schema_name].freeze),
         "memory.record.write" => OpSpec.new("memory.record.write", "memory", "record_write", false, false, "writer", "stable", %w[org namespace schema_name memory_key memory_id agent user_id session_id fields valid_at valid_to].freeze, %w[org namespace schema_name fields].freeze),
         "memory.redact" => OpSpec.new("memory.redact", "memory", "redact", true, false, "admin", "experimental", %w[org memory_id version reason redacted_by].freeze, %w[org memory_id version].freeze),
-        "memory.reindex" => OpSpec.new("memory.reindex", "memory", "reindex", true, false, "admin", "experimental", %w[org namespace limit force].freeze, %w[org namespace].freeze),
+        "memory.reindex" => OpSpec.new("memory.reindex", "memory", "reindex", true, false, "admin", "experimental", %w[org namespace limit force cursor].freeze, %w[org namespace].freeze),
         "memory.reject" => OpSpec.new("memory.reject", "memory", "reject", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id memory_key rejection_reason].freeze, %w[org namespace agent memory_key].freeze),
         "memory.related" => OpSpec.new("memory.related", "memory", "related", true, true, "viewer", "experimental", %w[org namespace agent user_id session_id run_id memory_key top_k min_overlap].freeze, %w[org namespace agent memory_key].freeze),
         "memory.resolve_orphan_duplicates" => OpSpec.new("memory.resolve_orphan_duplicates", "memory", "resolve_orphan_duplicates", true, false, "writer", "stable", %w[org namespace limit dry_run].freeze, %w[org namespace].freeze),
@@ -1119,8 +1119,8 @@ module ClickHouse
         end
 
         # `conversation.search` (viewer, read-only, experimental).
-        # Rank conversation messages by embedding similarity to `query`.
-        # Required: org, namespace, agent, query.
+        # Find recorded user and assistant turns by words, phrase or meaning.
+        # Required: org, namespace, agent.
         def search(body = nil, request_options: nil, **fields)
           call_op("conversation.search", body, fields, request_options)
         end

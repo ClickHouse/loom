@@ -98,7 +98,7 @@ describe("ThreadReplayDialog", () => {
         thread={{
           thread_id: "t-1",
           namespace: "ns",
-          hit: { thread_id: "t-1", msg_id: "2", role: "tool", content_excerpt: "ran the tests", ts: now },
+          hit: { thread_id: "t-1", msg_id: "3", said: "assistant", content_excerpt: "ship it", ts: now },
         }}
         onClose={() => {}}
       />,
@@ -110,8 +110,43 @@ describe("ThreadReplayDialog", () => {
     const turns = [...document.querySelectorAll<HTMLElement>("[data-msg-id]")];
     expect(turns).toHaveLength(3);
     // The hit's turn alone is marked; styles.css strokes it.
-    expect(turns.filter((t) => t.hasAttribute("data-highlighted")).map((t) => t.dataset.msgId)).toEqual(["2"]);
-    expect(document.querySelector("[data-highlighted]")).toHaveTextContent("ran the tests");
+    expect(turns.filter((t) => t.hasAttribute("data-highlighted")).map((t) => t.dataset.msgId)).toEqual(["3"]);
+    expect(document.querySelector("[data-highlighted]")).toHaveTextContent("ship it");
+  });
+
+  it("strokes the turn a centred excerpt was cut from", async () => {
+    getConversationThread.mockResolvedValue({
+      ...detail,
+      messages: [
+        {
+          msg_id: "1",
+          agent: "planner",
+          role: "user",
+          content: "first line\n\nthe deploy hit ECONNRESET twice, then",
+          ts: now,
+        },
+        { msg_id: "1", agent: "other", role: "user", content: "a different turn", ts: now },
+      ],
+    } as ConversationThreadDetail);
+    render(
+      <ThreadReplayDialog
+        identity={identity}
+        thread={{
+          thread_id: "t-1",
+          namespace: "ns",
+          hit: {
+            thread_id: "t-1",
+            msg_id: "1",
+            said: "user",
+            content_excerpt: "…line the deploy hit ECONNRESET…",
+            ts: now,
+          },
+        }}
+        onClose={() => {}}
+      />,
+    );
+    await screen.findByText("a different turn");
+    expect(document.querySelector("[data-highlighted]")).toHaveTextContent("ECONNRESET");
   });
 
   it("names the thread's agent in the neutral agent badge, and dates an old thread by its day", async () => {

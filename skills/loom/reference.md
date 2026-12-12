@@ -155,7 +155,7 @@ yourself on any other call that takes one.
 | Op | Use it to |
 |---|---|
 | `conversation.append` | Store a turn of a thread (only when the namespace owner turned logging on; `stored: false` otherwise). Idempotent on `msg_id`. |
-| `conversation.search`†‡, `conversation.threads` | Find past turns; list threads. |
+| `conversation.search`†, `conversation.threads` | Find past turns; list threads. |
 | `session.brief_save`†, `session.brief_get`†, `session.brief_list`† | Save and restore the condensed state of one line of work for a later session or another agent. |
 
 Storing a turn does not create a memory; send the transcript to

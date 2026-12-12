@@ -303,7 +303,8 @@ CODED_READS: tuple[Read, ...] = (
         function="vector_search",
         table="loom.conversation_embeddings",
         final=True,
-        limit=22,
+        # the meaning leg of a default page of 20 (`session_search.leg_window`)
+        limit=82,
         multiplier=_MULTIPLIER,
         read_filter=_MODEL_ROWS,
     ),

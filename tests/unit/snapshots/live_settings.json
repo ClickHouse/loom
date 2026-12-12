@@ -79,6 +79,7 @@
  "code_tier_failing_warn_passes",
  "context_offload_max_bytes",
  "conversation_search_excerpt_chars",
+ "conversation_search_max_candidates",
  "conversation_search_min_similarity",
  "copy_rule_runs_enabled",
  "copy_rule_runs_max_runs_per_pass",

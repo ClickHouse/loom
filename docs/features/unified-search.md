@@ -32,7 +32,7 @@ flowchart LR
 | Memory        | `memory.search` over every author with `render="reader"`, `paging=true`, `quality_filter=true`, `short_summaries=true`; under a code scope also the `decision` memories in the scoped repository's trunk code namespace, when the caller may read it (1.5 s bound).                                                                  | The hit clears the precision floor (below).                                              |
 | Knowledge     | `knowledge.search`; under a code scope also the scoped repository's docs (1.5 s bound). Leaves out rules promoted for another agent (tagged `agent:<other>`); see [extraction](./memory/extraction.md#rules-the-assistant-states-about-itself). A [noise section](./knowledge.md#searching) ranks below the hits close to the query. | Similarity ≥ `LOOM_MCP_LOOM_SEARCH_KNOWLEDGE_MIN_SIMILARITY` (0.30).                     |
 | Profile       | Profile sections in scope, matched by words, then by cosine against `label` + value.                                                                                                                                                                                                                                                 | A word match, or cosine ≥ `LOOM_MCP_LOOM_SEARCH_PROFILE_MIN_SIMILARITY` (0.38).          |
-| Conversations | `conversation.search` over every author.                                                                                                                                                                                                                                                                                             | Cosine ≥ `LOOM_CONVERSATION_SEARCH_MIN_SIMILARITY` (0.30).                               |
+| Conversations | `conversation.search` over every author.                                                                                                                                                                                                                                                                                             | A word match (BM25) or cosine ≥ `LOOM_CONVERSATION_SEARCH_MIN_SIMILARITY` (0.30).        |
 | Tracker       | `tracker.similar` over readable tracker namespaces. A defect-shaped query under `X-Loom-Code-Scope` uses the duplicate check. One shared 3 s budget includes namespace discovery.                                                                                                                                                    | General matches cite their issue or PR and tracker namespace; a duplicate verdict leads. |
 
 A leg that fails returns `{"error": ...}` under its own key; the other sections still answer.
@@ -303,8 +303,9 @@ curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
 | Code                                          | `code.search` and the other [code tools](./code-index/overview.md)            |
 | The all-plane search from HTTP or an SDK      | `search.query`                                                                |
 
-`memory.search`, `knowledge.search` and `conversation.search` are hidden from MCP: neither listed nor callable through
-`loom_op`. Call them over HTTP or the SDKs. MCP serves `search.query` only as `loom_search`.
+`memory.search` and `knowledge.search` are hidden from MCP: neither listed nor callable through `loom_op`. Call them
+over HTTP or the SDKs. MCP serves `search.query` only as `loom_search`. `conversation.search` is not listed, and an agent
+calls it through `loom_op` to search past sessions by words, phrase or time window.
 
 ## `context.pack`
 

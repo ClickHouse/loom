@@ -10,7 +10,6 @@ import pytest
 from server.auth import service_accounts
 from server.auth.jwt import AuthInfo
 from server.auth.service_accounts import RegistryUnreadable
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.app import session_reach as app
 from server.knowledge.domain.session_reach import reach_from_rows, reach_sql
 from server.knowledge.store import conversations as conversation_repo
@@ -353,9 +352,18 @@ async def test_the_saved_keyword_search_reads_only_turns_in_reach() -> None:
     ch = LocalCH(*_TEAM_TURNS)
 
     async def found(reach: Any) -> set[str]:
-        rows = await conversation_repo.lexical_saved_messages(
-            ORG, "team", "*", ["rollout"], scope=WHOLE_NAMESPACE, user_id="u", reach=reach, ch=ch
+        from server.knowledge.store.session_lexical import TurnFilter, rank_conversations
+
+        turns = TurnFilter(
+            org=ORG,
+            namespaces=["team"],
+            reach=reach,
+            narrow="any",
+            narrow_tokens=["rollout"],
+            user_id="u",
+            saved_only=True,
         )
+        rows = await rank_conversations(turns, None, window=10, order="recent", ch=ch)
         return {r["msg_id"] for r in rows}
 
     assert await found(_ben(recording=False)) == {"m2"}

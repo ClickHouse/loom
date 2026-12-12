@@ -1226,6 +1226,12 @@ type ErasureStepResult = wire.ErasureStepResult
 // EventCoverage is a model used by Loom operations.
 type EventCoverage = wire.EventCoverage
 
+// EventRef is a model used by Loom operations.
+type EventRef = wire.EventRef
+
+// EventStaleSample is a model used by Loom operations.
+type EventStaleSample = wire.EventStaleSample
+
 // EvidenceChunk is a model used by Loom operations.
 type EvidenceChunk = wire.EvidenceChunk
 
@@ -1840,6 +1846,9 @@ type KnowledgeReportSearchHitServed = wire.KnowledgeReportSearchHitServed
 
 // KnowledgeReportSearchServed is a model used by Loom operations.
 type KnowledgeReportSearchServed = wire.KnowledgeReportSearchServed
+
+// KnowledgeReportTarget is a model used by Loom operations.
+type KnowledgeReportTarget = wire.KnowledgeReportTarget
 
 // KnowledgeReportsEvidenceInput is the request to knowledge.reports.evidence.
 type KnowledgeReportsEvidenceInput = wire.KnowledgeReportsEvidenceInput
@@ -6201,9 +6210,8 @@ func (s ConversationService) SavedStatus(ctx context.Context, in ConversationSav
 
 // Search calls conversation.search.
 // Use WithInput to supply additional request fields.
-func (s ConversationService) Search(ctx context.Context, query string, opts ...Option[ConversationSearchInput]) (*ConversationSearchOutput, error) {
+func (s ConversationService) Search(ctx context.Context, opts ...Option[ConversationSearchInput]) (*ConversationSearchOutput, error) {
 	in := applyOptions(opts)
-	in.Query = query
 	if in.Agent == "" {
 		in.Agent = s.client.identity.Agent
 	}

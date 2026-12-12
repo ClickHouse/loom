@@ -112,7 +112,8 @@ built from it is right.
   precision, read/write seconds, and a capacity curve under `--noise K`.
 - **`beam.py`** — BEAM: ten memory abilities on 128K–10M-token chats, graded
   with BEAM's rubric judge plus its event-ordering metric. `--fetch` pulls
-  chats; `--dry` runs with no network.
+  chats; `--dry` runs with no network. `--answerer agent` runs the
+  raw-sessions-versus-extracted agent study on the same chats.
 - **`musique.py`** — MuSiQue-Ans multi-hop QA (200-question sample):
   supporting-paragraph recall@k reported separately from fixed-reader EM/F1.
 - **`msc_dmr.py`** — Multi-Session Chat deep-memory retrieval, the public
@@ -418,6 +419,14 @@ Latency, throughput and storage at scale.
   with no server, and the delivery worker's drain rate over a staged backlog (`drain`,
   in its own process; `scale_drain.py`). Free with the fake providers; point it only
   at a private ClickHouse and Postgres
+  ([results](../docs/benchmarks/results.md#memory-at-scale)).
+- **`cost_per_million.py`** — cost per million memories at list prices: each memory
+  op's ClickHouse CPU a call from `results/scale_memory.json`'s cost runs, priced a
+  million calls, and every line of a Postgres-mode cell's monthly bill a million
+  memories, fixed for peak, from those runs and the prices and cell in
+  `results/cost_prices.json`. It prints the results page's two tables and the
+  sentences that state their inputs, which `tests/unit/test_cost_per_million.py`
+  holds to its output. Free: it reads committed files and calls nothing
   ([results](../docs/benchmarks/results.md#memory-at-scale)).
 - **`web_cpu_per_op.py`** — the release check of the web tier's CPU: starts this
   checkout's web tier at one process and times each call's main-thread CPU for

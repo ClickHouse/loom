@@ -256,54 +256,46 @@ def test_a_padded_org_reads_that_orgs_fanout_for_the_home(
     assert (asked, arguments["namespace"]) == ([ORG], "alice")
 
 
-def test_the_conversation_fallback_reads_the_same_namespaces(
+def test_the_conversation_search_reads_the_same_namespaces(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from datetime import datetime
 
     from server.knowledge.api.models_conversations import ConversationSearchInput
-    from server.knowledge.app import conversations
-    from server.knowledge.store import conversations as conversation_repo
-    from server.knowledge.store.conversations import MessageRow
-    from tests.unit.session_reach_fakes import no_directory_rows
-
-    class _NoEmbedder:
-        model_name = "fake"
-
-        async def embed(self, text: str) -> list[float]:
-            raise RuntimeError("embedder down")
+    from server.knowledge.app import conversations, session_search
+    from server.knowledge.domain.session_refs import SessionHit
 
     async def _fanout(org: str, *_: object) -> Fanout:
         return Fanout(org=org, namespaces=("work", "home"), cap=1)
 
     read: list[list[str]] = []
 
-    async def _substring(
-        org: str, namespaces: list[str], *_a: object, **_k: object
-    ) -> list[MessageRow]:
-        read.append(list(namespaces))
-        return [
-            MessageRow(
-                org=org,
+    async def _search(q: Any) -> Any:
+        read.append(list(q.namespaces))
+        hits = [
+            SessionHit(
                 namespace=ns,
-                agent="a",
-                thread_id="t",
+                session_id="t",
                 msg_id=ns,
-                role="user",
-                content=f"in {ns}",
+                content_hash=1,
+                said="user",
                 ts=datetime(2026, 1, {"local": 1, "work": 2}[ns]),
+                writer="",
+                source="conversation",
+                match="lexical",
+                turn=1,
             )
-            for ns in reversed(namespaces)
+            for ns in reversed(q.namespaces)
         ]
+        return session_search.SessionPage(hits=hits)
 
-    monkeypatch.setattr(conversations, "get_embedder", lambda: _NoEmbedder())
     monkeypatch.setattr(fanout_mod, "resolve_fanout", _fanout)
-    monkeypatch.setattr(conversation_repo, "search_substring", _substring)
-    monkeypatch.setattr(conversation_repo, "session_reach_rows", no_directory_rows)
+    monkeypatch.setattr(session_search, "search", _search)
     search = ConversationSearchInput(org=ORG, namespace="local", agent="a", query="in")
     out = asyncio.run(conversations.handle_conversation_search(search))
-    assert read == [["local", "work"]], "every namespace in one statement"
-    assert [(h.namespace, h.msg_id) for h in out.hits] == [("work", "work"), ("local", "local")]
+    assert read == [["local", "work"]], "every namespace in one search"
+    # a hit names its namespace only when it is not the addressed one
+    assert [(h.namespace, h.msg_id) for h in out.hits] == [("work", "work"), ("", "local")]
     assert out.namespaces_skipped == ["home"]
 
 

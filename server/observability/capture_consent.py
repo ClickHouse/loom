@@ -29,6 +29,7 @@ import logging
 import time
 from typing import Any
 
+from server.core.ttl_cache import MISS, TtlCache
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -38,14 +39,11 @@ log = logging.getLogger(__name__)
 # is not a surprise. Shorter would put a query on the hot path for no real gain;
 # longer starts to feel like the setting is ignored.
 _TTL_S = 60.0
-# Bounded so a hostile or buggy caller cannot grow this without limit. On overflow
-# the whole cache is dropped rather than evicting one entry: a miss costs one query
-# and re-populates, and the alternative is tracking LRU order for a map that is one
-# row per tenant in practice.
-_MAX_ENTRIES = 5000
 
-# (org, namespace) -> (expires_at_monotonic, consent | None)
-_cache: dict[tuple[str, str], tuple[float, bool | None]] = {}
+# (org, namespace) -> consent or None, kept _TTL_S from its read's start
+_cache: TtlCache[tuple[str, str], bool | None] = TtlCache(
+    _TTL_S, name="observability.capture_consent", maxsize=5000
+)
 
 
 # Capture levels, least to most permissive: a read spanning several namespaces
@@ -77,15 +75,13 @@ async def resolve(org: str, namespace: str) -> str:
         return global_default()
 
     key = (org, namespace)
-    now = time.monotonic()
-    hit = _cache.get(key)
-    if hit is not None and hit[0] > now:
-        return _level_for(hit[1])
+    hit = _cache.get(key, MISS)
+    if hit is not MISS:
+        return _level_for(hit)
 
+    started = time.monotonic()
     override = await _load(org, namespace)
-    if len(_cache) >= _MAX_ENTRIES:
-        _cache.clear()
-    _cache[key] = (now + _TTL_S, override)
+    _cache.put(key, override, started=started)
     return _level_for(override)
 
 
