@@ -180,6 +180,8 @@ UNBOUNDED: dict[str, str] = {
     "server/memory/app/embedder_calibration.py::_ns_found_at": _FOLLOW_UP_KEYED,
     "server/memory/app/embedder_calibration.py::_ns_negative_at": _FOLLOW_UP_KEYED,
     "server/memory/app/embedder_calibration.py::_ns_overrides": _FOLLOW_UP_KEYED,
+    "server/memory/app/graph_settle.py::_owed": _OWED,
+    "server/memory/app/graph_settle.py::_settling": _IN_FLIGHT,
     "server/memory/app/graph_write_marks.py::_projecting": _IN_FLIGHT,
     "server/memory/app/graph_write_marks.py::_unrecorded": _OWED,
     "server/memory/app/intent_marks.py::_pending": _OWED,
