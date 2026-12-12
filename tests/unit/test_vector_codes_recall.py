@@ -1102,8 +1102,8 @@ def test_the_memory_leg_limits_are_the_ones_the_sites_bind(
 
     top_k = MemorySearchInput.model_fields["top_k"].default
 
-    async def no_key_axis(*_: Any, **__: Any) -> str:
-        return "cosineDistance(e.embedding, {q:Array(Float32)})"
+    async def no_key_axis(*_: Any, **__: Any) -> tuple[str, str]:
+        return "cosineDistance(e.embedding, {q:Array(Float32)})", "distance"
 
     async def codes(*_: Any, **__: Any) -> bool:
         return True

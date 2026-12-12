@@ -343,12 +343,13 @@ def _bm25_hybrid_rank_score(
     )
     # Match on any query token OR a strong semantic neighbour (distance
     # < 0.6); the OR keeps semantic-only hits the hybrid score should
-    # still surface.
+    # still surface. `value_distance` is the fact statement's bare value
+    # distance (fact_sql), so the query vector is not named a second time.
     where.append(
         "(hasAnyTokens(e.content_excerpt_lc, {query_tokens:Array(String)}) "
         "OR hasAnyTokens(e.content_excerpt_stem, {query_stem_tokens:Array(String)}) "
         "OR hasAnyTokens(e.content_excerpt_lemma, {query_lemma_tokens:Array(String)}) "
-        "OR cosineDistance(e.embedding, {q:Array(Float32)}) < 0.6)"
+        "OR value_distance < 0.6)"
     )
     return rank_score_expr
 
