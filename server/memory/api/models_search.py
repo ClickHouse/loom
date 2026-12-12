@@ -479,6 +479,9 @@ class MemorySearchInput(BaseModel):
     # `unit` or `source` body, since the parent reads every row it serves. The decisions
     # pass pins `bodies` to none or full, so that skip is for the retry.
     _merged_into_parent: bool = False
+    # Internal: the request's first pass settled `namespace_scope`; a pass that re-enters
+    # with this input keeps that scope and reads no deployment default.
+    _scope_settled: bool = False
     # Internal: the caller takes no `body_budget_tokens` (search.query), so a shared row
     # the body budget cut is named no larger budget: its `next` is empty.
     _no_larger_budget: bool = False

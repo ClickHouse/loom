@@ -919,6 +919,157 @@ async def test_an_adopted_reread_carries_the_hits_of_the_one_taken_up_read(
     assert world.take_up_reads == 1 and len(world.queries("t1")) == 1
 
 
+# --- the deployment's default scope changes while a request runs --------------------
+
+
+def _fan_out(monkeypatch: pytest.MonkeyPatch, *namespaces: str) -> list[str]:
+    """The caller's fan-out is `namespaces`. Returns the orgs it was resolved for, one
+    for each pass that read as `all_mine`."""
+    from server.auth.fanout import Fanout
+
+    resolved: list[str] = []
+
+    async def _fanout(org: str, cap: int | None = None, kinds: str | None = None) -> Fanout:
+        resolved.append(org)
+        return Fanout(org=org, namespaces=namespaces, cap=32)
+
+    monkeypatch.setattr("server.memory.app.search.scope.resolve_fanout", _fanout)
+    return resolved
+
+
+def _default_turns(monkeypatch: pytest.MonkeyPatch, later: str) -> None:
+    """The deployment's default scope becomes `later` at the first read of a namespace:
+    after the request settled its scope, and before a pass re-enters."""
+    import server.memory.app.retrieval as retrieval
+    from server.settings import settings
+
+    faked = retrieval.vector_search
+
+    async def _leg(q: Any, **kw: Any) -> list[SearchHit]:
+        monkeypatch.setattr(settings, "memory_search_default_namespace_scope", later)
+        return await faked(q)
+
+    monkeypatch.setattr(retrieval, "vector_search", _leg)
+
+
+@pytest.mark.parametrize(
+    ("asked", "first", "later", "settled_as"),
+    [
+        ("taken_up", "this", "all_mine", "taken_up"),
+        ("taken_up", "all_mine", "this", "all_mine"),
+        (None, "this", "all_mine", "this"),
+        (None, "all_mine", "this", "all_mine"),
+    ],
+)
+async def test_a_pass_that_re_enters_keeps_the_scope_the_request_settled(
+    world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    asked: str | None,
+    first: str,
+    later: str,
+    settled_as: str,
+) -> None:
+    """Fails when a pass that re-enters with the settled request (the re-read of a
+    namespace written a moment ago, the re-read of the home pool, the iterative retry)
+    reads the deployment default a second time and settles another scope than the first
+    pass did."""
+    from server.memory.app.search.request import _resolve_search_input
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_search_default_namespace_scope", first)
+    sent = MemorySearchInput(org="o", namespace=HOME, query="q", namespace_scope=asked)
+    settled, *_ = await _resolve_search_input(sent)
+    assert settled.namespace_scope == settled_as
+    monkeypatch.setattr(settings, "memory_search_default_namespace_scope", later)
+    for re_entered in (
+        settled,
+        settled.model_copy(update={"_pass_depth": 1}),
+        settled.model_copy(update={"_pass_depth": 1, "_merged_into_parent": True}),
+    ):
+        again, *_ = await _resolve_search_input(re_entered)
+        assert again.namespace_scope == settled_as
+    # A request sent after the change settles on the new default.
+    fresh, *_ = await _resolve_search_input(sent)
+    assert fresh.namespace_scope == ("all_mine" if later == "all_mine" else asked or "this")
+
+
+async def test_a_default_that_turns_all_mine_mid_request_answers_one_taken_up_search(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the re-read of an empty home pool reads the deployment default again:
+    it then reads every namespace of the caller, as `all_mine` does, beside the taken-up
+    read of the first pass, and the answer names the taken-up namespace twice."""
+    from server.memory.app.search import guidance
+
+    world.env.hits_by_ns[HOME] = []
+    world.namespace("t1", ("a", 0.9))
+    # A home pass that read `t1` would serve its row: it reads the heads `world` holds.
+    monkeypatch.setattr(guidance, "guidance_heads", taken_up.guidance_heads)
+    fanned = _fan_out(monkeypatch, HOME, "t1")
+    _default_turns(monkeypatch, "all_mine")
+    out = await _search()
+    assert len(world.queries(HOME)) == 2  # the home pool was read again
+    assert out.namespaces_searched == [HOME, "t1"]
+    assert out.results == [] and _keys(out) == [("t1", "a")]
+    assert out.retrieval_work["taken_up_namespaces"] == 1
+    # the home legs read the home namespace alone: the one read of `t1` is the taken-up one
+    assert fanned == [] and len(world.queries("t1")) == 1
+
+
+async def test_a_default_that_turns_this_mid_request_answers_one_all_mine_search(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the re-read of a request settled as `all_mine` reads the home
+    namespace alone once the default is `this`: with no taken-up read either, that is
+    less than each of the two scopes answers."""
+    import server.memory.app.retrieval as retrieval
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_search_default_namespace_scope", "all_mine")
+    world.taken.append("t1")
+    world.env.hits_by_ns["t1"] = [_leg_hit("t1-key", 0.85, agent=None, text="t1")]
+    fanned = _fan_out(monkeypatch, HOME, "t1")
+    faked = retrieval.vector_search
+    reads: dict[str, int] = {}
+
+    async def _leg(q: Any, **kw: Any) -> list[SearchHit]:
+        reads[q.namespace] = reads.get(q.namespace, 0) + 1
+        hits = await faked(q)
+        return [] if reads[q.namespace] == 1 else hits  # the first pass: a lagging replica
+
+    monkeypatch.setattr(retrieval, "vector_search", _leg)
+    _default_turns(monkeypatch, "this")
+    out = await _search()
+    assert out.retrieval_work["read_your_writes_retry"] is True
+    assert reads == {HOME: 2, "t1": 2} and len(fanned) == 2  # each pass read both namespaces
+    assert sorted(r.memory_key for r in out.results) == ["home-1", "home-2", "t1-key"]
+    assert out.namespaces_searched == [HOME, "t1"]
+    assert out.taken_up_results == [] and world.take_up_reads == 0
+    assert "taken_up_namespaces" not in out.retrieval_work
+
+
+async def test_a_joined_answer_names_a_namespace_once(world: _World) -> None:
+    """Fails when `namespaces_searched` repeats a namespace that the home read and the
+    taken-up read both searched, or moves a namespace from the place it was read in."""
+
+    async def _ended() -> None:
+        return None
+
+    read = taken_up._Read(
+        work={"vector_queries": 2}, read=["t1", "t2"], answers={"t1": [], "t2": []}
+    )
+    read.task = asyncio.ensure_future(_ended())
+    await read.task
+    asked = MemorySearchInput(org="o", namespace=HOME, query="q", namespace_scope="taken_up")
+    out = SimpleNamespace(
+        results=[], namespaces_searched=[HOME, "t2"], namespaces_skipped=[], retrieval_work={}
+    )
+    degradations.begin()
+    await taken_up.finish(SimpleNamespace(taken_up=read, input=asked), out)
+    assert out.namespaces_searched == [HOME, "t2", "t1"]
+    assert out.retrieval_work["taken_up_namespaces"] == 2
+
+
 # --- chaos: each fails when the search raises or `results` change -------------------
 
 
