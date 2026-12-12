@@ -250,7 +250,7 @@ class StatusMixin(CodeRepoBase):
             """,
             p,
         )
-        # The source languages read as text, by extension (`lang_text._ext` lower-cases)
+        # The source languages read as text, by extension (`lang_text._ext` lower-cases).
         # The filter repeats the extension expression: a WHERE that names the `ext` alias
         # would resolve to it ahead of any column, which `test_sql_alias_shadow` refuses.
         text_exts = await self._ch.query_all(
