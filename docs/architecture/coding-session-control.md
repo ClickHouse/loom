@@ -103,8 +103,8 @@ sends anything, by the first rule that matches:
 A fork names its parent in its transcript's first rows (Claude Code's `sessionId`,
 Codex's `session_meta`). A `/clear` names no parent: the start hook reads the session the
 same client process ran before from the MCP project context file
-(`$TMPDIR/loom-mcp-project-<12 hex>.json`), which every start now publishes for any
-client, before it publishes the new session there. A new record that must hold spans or a
+(`$TMPDIR/loom-mcp-project-<12 hex>.json`), which every start publishes for any client,
+before it publishes the new session there. A new record that must hold spans or a
 copied-history bound but cannot be written holds the whole session off through an
 offhold file; when that fails too, the start says the session reads on.
 

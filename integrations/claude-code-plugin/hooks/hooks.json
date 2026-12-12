@@ -61,7 +61,7 @@
         ]
       },
       {
-        "matcher": "mcp__plugin_clickhouse-loom_loom__.*|mcp__loom__.*",
+        "matcher": "mcp__[a-z0-9_-]*loom[a-z0-9_-]*__.*",
         "hooks": [
           {
             "type": "command",

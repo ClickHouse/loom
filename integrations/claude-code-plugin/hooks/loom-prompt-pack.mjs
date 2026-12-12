@@ -118,7 +118,7 @@ import {
 import { symbolAnswerText } from "../lib/code-shunt.mjs";
 import { renderBlast } from "../lib/blast-radius.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
-import { noRecallNow, offView } from "../lib/session-switches.mjs";
+import { noRecallNow, offView, stripSwitch } from "../lib/session-switches.mjs";
 
 // `auto`, `on` or `off`; off too in a mode without the code plane.
 const POINTERS = planeEnabled("code") ? promptPointersMode() : "off";
@@ -237,7 +237,8 @@ async function main() {
     return;
   }
   const started = Date.now();
-  const prompt = String(payload.prompt || "");
+  // Under Codex and the generic wiring the payload still holds the switch line.
+  const prompt = stripSwitch(String(payload.prompt || ""));
   const lookup = codeLookup(prompt, token);
   if (!lookup) {
     scheduleExit(0);

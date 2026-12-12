@@ -161,7 +161,7 @@ the agent to reply with the answer (`lib/session-switches.mjs`).
   its history was copied. SessionStart writes it: a fork of an off session
   starts off, a fork of an unknown one never sends its copied history, and a
   `/clear` of an off session stays off, through the client's MCP project
-  context file (`lib/mcp-project.mjs`), which every start now publishes. A
+  context file (`lib/mcp-project.mjs`), which every start publishes. A
   record that cannot be read is off. An off switch whose record cannot be
   written holds the session off through `$TMPDIR/loom-offhold-<12 hex>.json`
   for as long as the temp directory keeps it, and says so.

@@ -12,7 +12,7 @@ import { durablePath, writeDurable } from "../lib/durable-state.mjs";
 import { processIdentity, publishProject } from "../lib/mcp-project.mjs";
 import { newRecord } from "../lib/session-lineage.mjs";
 import { T_HOLD } from "../lib/session-switches.mjs";
-import { hostEnv } from "./host-env.mjs";
+import { hostEnv, withEnv } from "./host-env.mjs";
 
 const HOLD = fileURLToPath(new URL("../hooks/loom-tool-hold.mjs", import.meta.url));
 const SHUNT = fileURLToPath(new URL("../hooks/loom-code-shunt.mjs", import.meta.url));
@@ -106,9 +106,13 @@ test("helper refuses with the hold text", async (t) => {
   const b = await box(t);
   b.put("s1", OFF);
   // The helper finds its session through the context file SessionStart
-  // publishes for the client process: here, this test's process.
+  // publishes for the client process: here, this test's process, under the
+  // home the helper gets (on Windows the file's name holds it).
   const client = processIdentity(process.pid);
-  assert.ok(publishProject({ cwd: b.dir, session_id: "s1" }, { client, tmp: b.tmp }));
+  const published = withEnv({ HOME: b.home, USERPROFILE: b.home }, () =>
+    publishProject({ cwd: b.dir, session_id: "s1" }, { client, tmp: b.tmp }),
+  );
+  assert.ok(published);
   for (const args of [["list"], ["get", "x"], ["save"]]) {
     const { code, stdout } = await b.run([BRIEF, ...args], "{}");
     assert.equal(code, 3, args[0]);

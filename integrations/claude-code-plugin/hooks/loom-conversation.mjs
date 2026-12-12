@@ -35,7 +35,7 @@ import {
 } from "../lib/loom-client.mjs";
 import { dispatchFlush } from "../lib/flush-job.mjs";
 import { readRecording } from "../lib/recording.mjs";
-import { isSwitchRow, keptTurns, noteLineSpans, offView } from "../lib/session-switches.mjs";
+import { isSwitchRow, keptTurns, noteLineSpans, offView, personRow } from "../lib/session-switches.mjs";
 import { readCursor, writeCursor } from "../lib/tmp-state.mjs";
 import { fileSize, readLinesFrom } from "../lib/transcript.mjs";
 import { appendTurn, journalCursorPath, readJournal, readJournalCursor, rowsSince } from "../lib/turn-journal.mjs";
@@ -187,7 +187,11 @@ async function main() {
       continue;
     }
     const turn = turnFrom(obj) || switchEcho(obj);
-    if (turn) turns.push({ ...turn, msg_id: obj.uuid || `${sessionId}-o${line.start}`, start: line.start });
+    if (!turn) continue;
+    // A row the person did not type (a subagent's prompt, text the client
+    // injected) never sets a switch: one that reads as a switch is dropped.
+    if (!personRow(obj) && turn.role === "user" && isSwitchRow(turn.content)) continue;
+    turns.push({ ...turn, msg_id: obj.uuid || `${sessionId}-o${line.start}`, start: line.start });
   }
 
   if (turns.length === 0) {

@@ -57,7 +57,7 @@ import {
   renderRecall,
 } from "../lib/prompt-recall.mjs";
 import { readCache } from "../lib/repo-scope.mjs";
-import { noRecallNow, offView } from "../lib/session-switches.mjs";
+import { noRecallNow, offView, stripSwitch } from "../lib/session-switches.mjs";
 import { readJsonFile, sessionStatePath, writeCursor, writeJsonFile } from "../lib/tmp-state.mjs";
 
 // "first" recalls once, when the task is stated, and leaves later lookups to
@@ -160,7 +160,8 @@ async function main() {
     scheduleExit(0);
     return;
   }
-  const prompt = String(payload.prompt || "");
+  // Under Codex and the generic wiring the payload still holds the switch line.
+  const prompt = stripSwitch(String(payload.prompt || ""));
   // A prompt that names a definition is the code index's to answer, where the code
   // plane runs: by the pointers when they are on, else by the agent's own lookup.
   const lookup = MODE === "first" && planeEnabled("code") ? codeLookup(prompt, token) : null;

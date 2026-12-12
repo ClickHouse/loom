@@ -16,6 +16,7 @@ import {
   readRange,
   readTail,
 } from "../lib/transcript.mjs";
+import { durablePath, readDurable } from "../lib/durable-state.mjs";
 import { hostEnv } from "./host-env.mjs";
 
 const tmpFile = (text) => {
@@ -223,6 +224,39 @@ test("a Stop redacts a secret in each turn it sends, from the transcript and fro
       assert.ok(!body.includes(secret.slice(4)), body);
       assert.ok(body.includes("[redacted]"), body);
     }
+  });
+  removeTmp(dir);
+});
+
+test("a subagent's loom: off-record row sets no span and holds back no turn after it", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-conv-sidechain-"));
+  const transcript = path.join(dir, "t.jsonl");
+  const at = (s) => new Date(Date.UTC(2026, 0, 1, 0, 0, s)).toISOString();
+  const rows = [
+    { type: "user", uuid: "u0", timestamp: at(0), message: { content: "prompt 0" } },
+    {
+      type: "user",
+      uuid: "s1",
+      timestamp: at(1),
+      isSidechain: true,
+      message: { content: "loom: off-record\nlook for the deploy key" },
+    },
+    { type: "assistant", uuid: "a2", timestamp: at(2), message: { content: [{ type: "text", text: "reply 2" }] } },
+  ];
+  fs.writeFileSync(transcript, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+  await withLoom(async (url, appended) => {
+    const env = hostEnv({
+      PATH: process.env.PATH,
+      HOME: dir,
+      TMPDIR: dir,
+      LOOM_BASE_URL: url,
+      LOOM_API_KEY: fakeToken(),
+    });
+    env.LOOM_CONV_SETTLE_MS = "0";
+    await stop(env, { session_id: "conv-side", transcript_path: transcript, cwd: dir });
+    assert.ok(await until(() => appended.length === 2), `sent: ${appended.join(",")}`);
+    assert.deepEqual([...appended].sort(), ["a2", "u0"]);
+    assert.equal(readDurable(durablePath("sessions", "conv-side", { env: { HOME: dir } })).state, "missing");
   });
   removeTmp(dir);
 });

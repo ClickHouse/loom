@@ -68,7 +68,7 @@ export function keepCloses(closes, spans) {
 }
 
 /** `a` and `b` as one span list: one span per start, an open end over a closed one. */
-function mergeSpans(a, b) {
+export function mergeSpans(a, b) {
   const byStart = new Map();
   for (const [s, e] of [...a, ...b]) {
     const prior = byStart.get(s);
