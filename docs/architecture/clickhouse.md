@@ -787,10 +787,10 @@ that is a bare distance call. `ORDER BY 1 - cosineDistance(…) DESC`, a second 
 `LIMIT n BY`, a window function or a `JOIN` fall back to a full scan silently. Vector
 queries order by a bare distance alias and compute similarity in Python. ClickHouse replaces
 each `{q:Array(Float32)}` placeholder with its own copy of the vector literal, so the fact
-leg's statement names the vector once: without the key axis its `value_distance` is
-`distance`, and with it the other uses read the vector through the alias `query_vector` (one
-placeholder took 3.5 ms less CPU than two on a 21k-row read). The chunk leg reads candidates
-with no `FINAL` or `JOIN`, then looks them up by primary key under `FINAL`.
+leg's statement binds the vector once, as `query_vector` in its `value_distance` column, and
+`distance` and the key axis read those aliases (on a 21k-row read of 3,072-dim vectors in
+one part, 44.9 ms of CPU with one placeholder against 48.4 ms with two). The chunk leg reads
+candidates with no `FINAL` or `JOIN`, then looks them up by primary key under `FINAL`.
 `tests/unit/test_vector_search_query_shape.py` guards the shape. A `knowledge.search`
 ordered by date (`order: "recent"`) therefore runs no vector leg: its one statement sorts
 the lexical matches by `dated_at` with `LIMIT 1 BY` the document version, over the two

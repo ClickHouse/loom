@@ -20,12 +20,9 @@ def _main_leg_threads_sql(settings_obj: Any) -> str:
     return f"max_threads = {pin},\n            " if pin > 0 else ""
 
 
-async def _fact_distance_expr(q: SearchQuery, ch: _CHClient, settings_obj: Any) -> tuple[str, str]:
-    """Phase 6's vector fragment: the `distance` expression and the bare value distance the
-    vector modes order by. Resolves the key axis for this read."""
-    # ClickHouse puts its own copy of the vector literal in place of each
-    # `{q:Array(Float32)}`, so the statement names it once (one placeholder
-    # took 3.5 ms less CPU than two on a 21k-row read, same rows).
+async def _fact_distance_expr(q: SearchQuery, ch: _CHClient, settings_obj: Any) -> str:
+    """Phase 6's vector fragment: the `distance` expression over the statement's
+    `value_distance`. Resolves the key axis for this read."""
     # Key-embedding axis. Referencing `memory_key_embedding`
     # at all makes ClickHouse read the whole bf16 column for every candidate
     # row — the eager IF cannot skip it, and lazy materialization does not
@@ -33,18 +30,13 @@ async def _fact_distance_expr(q: SearchQuery, ch: _CHClient, settings_obj: Any) 
     # is the bare value distance and the column is never named in the query.
     key_axis_on = await resolve_key_axis(q, ch=ch, settings_obj=settings_obj)
     if not key_axis_on:
-        return "cosineDistance(e.embedding, {q:Array(Float32)})", "distance"
-    # On, the other uses read the vector through its alias `query_vector`.
-    distance = (
-        "least("
-        "cosineDistance(e.embedding, {q:Array(Float32)} AS query_vector), "
-        "cosineDistance("
+        return "value_distance"
+    return (
+        "least(value_distance, cosineDistance("
         "if(e.memory_key_embedding_dim = length(query_vector)"
         " AND length(e.memory_key_embedding) = length(query_vector),"
-        " e.memory_key_embedding, e.embedding), query_vector)"
-        ")"
+        " e.memory_key_embedding, e.embedding), query_vector))"
     )
-    return distance, "cosineDistance(e.embedding, query_vector)"
 
 
 async def _fact_leg_sql(
@@ -57,10 +49,6 @@ async def _fact_leg_sql(
     internal_limit = max(int(q.top_k) * 4, 60)
     params["internal_limit"] = internal_limit
 
-    from server.settings import settings as _vs_settings
-
-    distance_expr, value_distance_expr = await _fact_distance_expr(q, ch, _vs_settings)
-
     # The codes-first read applies only when ORDER BY is a BARE
     # cosineDistance(col, ref). The `least(value_dist, key_dist)` composite
     # that `distance` aliases does NOT qualify (full sort). So vector modes
@@ -69,10 +57,8 @@ async def _fact_leg_sql(
     # 4× over-fetch partially covers the key-embedding gap. Lexical keeps
     # composite ordering (token WHERE filter).
     if q.search_mode in ("semantic", "hybrid", "bm25_hybrid", "rrf"):
-        value_distance_select = f"{value_distance_expr} AS value_distance,"
         order_clause = "ORDER BY value_distance ASC"
     else:  # lexical — token-match WHERE filter
-        value_distance_select = ""
         order_clause = "ORDER BY rank_score DESC, distance ASC, e.memory_key ASC"
 
     # PREWHERE only the identity tuple (stable across versions). PREWHERE runs
@@ -88,6 +74,8 @@ async def _fact_leg_sql(
     prewhere_clauses = [w for w in where if w in prewhere_keys]
     rest_clauses = [w for w in where if w not in prewhere_keys]
 
+    from server.settings import settings as _vs_settings
+
     # This leg's identity PREWHERE prunes granules
     # before FINAL merges them, so FINAL is the cheaper plan here (42 vs
     # 103 ms on a 148-row namespace, same bytes, identical rows).
@@ -96,6 +84,7 @@ async def _fact_leg_sql(
     where_sql = " WHERE " + " AND ".join(rest_clauses) if rest_clauses else ""
 
     # use_query_cache is deliberately NOT set — it breaks write-then-read.
+    distance_expr = await _fact_distance_expr(q, ch, _vs_settings)
     select_from = f"""
         SELECT
             e.memory_key       AS memory_key,
@@ -105,12 +94,13 @@ async def _fact_leg_sql(
             e.version          AS version,
             -- The content hash, for the read receipt of a hit this leg ranks.
             e.content_sha256   AS content_sha256,
+            -- ClickHouse copies the vector for every placeholder: bind it once.
+            cosineDistance(e.embedding, {{q:Array(Float32)}} AS query_vector) AS value_distance,
             -- Multi-vector axis: min(value_dist, key_dist). CH's IF is eager,
             -- so we can't gate cosineDistance on key-dim; the inner IF falls
             -- back to the value embedding on dim mismatch, making `least` a
             -- no-op for rows without a key embedding.
             {distance_expr} AS distance,
-            {value_distance_select}
             ({t.entity_boost_expr}) AS entity_boost_sql,
             ({t.lexical_score_expr}) AS lexical_sql,
             -- Decomposition of the user-derived terms, so a
