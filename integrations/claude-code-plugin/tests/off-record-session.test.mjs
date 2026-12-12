@@ -246,11 +246,14 @@ test("nothing from an off span is sent after on-record: conversation, session me
   ];
   // The off prompt, its reply and the ids of its model turns.
   const OFF_SPAN = ["OFF-SECRET", "f1 now returns", '"msg_0"', '"msg_3"', '"msg_done_0"'];
+  // Codex starts a prompt's hooks at once, and the journal writer that reads the
+  // on-record prompt before its switch is written stays off (the test above):
+  // the writer runs first here, so the prompt is journaled.
   for (const [label, run] of [
     ["claude-code transcript", { helper: false }],
     ["claude-code journal", { helper: false, transcript: false }],
-    ["codex transcript", { codex: true, owned: false }],
-    ["codex journal", { codex: true, owned: false, transcript: false }],
+    ["codex transcript", { codex: true, owned: false, writer: "first" }],
+    ["codex journal", { codex: true, owned: false, transcript: false, writer: "first" }],
   ]) {
     const { requests, rounds } = await runSession({ ...run, prompts });
     onlyMarks(rounds[0], `${label}: the off prompt`);
