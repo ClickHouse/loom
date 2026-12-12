@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import secrets
 import socket
 from pathlib import Path
 
@@ -289,6 +290,8 @@ def test_a_claude_md_that_imports_the_source_gets_no_block_and_the_reason(
     for rel, text, line in (
         ("CLAUDE.md", "# Mine\n\n@AGENTS.md\n", 3),
         (".claude/CLAUDE.md", "# Mine\n@../AGENTS.md\n", 2),
+        # Claude Code and Gemini CLI take an import anywhere in a line.
+        ("CLAUDE.md", "# Mine\n\nSee @AGENTS.md first, and `make`.\n", 3),
     ):
         path = _write(repo, rel, text)
         code, out, _ = _sync(capsys, "--client", "claude-code", "--apply")
@@ -306,6 +309,21 @@ def test_an_import_inside_a_fence_is_no_import(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     text = "# Mine\n\n```text\n@AGENTS.md\n```\n"
+    _write(repo, "CLAUDE.md", text)
+    _sync(capsys, "--client", "claude-code", "--apply")
+    assert (repo / "CLAUDE.md").read_text() == f"{text}\n{BLOCK}\n"
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["# Mine\n\nNot `@AGENTS.md` in code.\n", "# Mine\n\nFollow @AGENTS.md.\n"],
+    ids=["code-span", "another-name"],
+)
+def test_a_mention_that_imports_no_source_gets_a_block(
+    repo: Path, capsys: pytest.CaptureFixture[str], text: str
+) -> None:
+    # `@AGENTS.md.` names a file AGENTS.md. that a client finds no import of: a copy too
+    # many repeats the rules, a copy too few loses them.
     _write(repo, "CLAUDE.md", text)
     _sync(capsys, "--client", "claude-code", "--apply")
     assert (repo / "CLAUDE.md").read_text() == f"{text}\n{BLOCK}\n"
@@ -330,7 +348,12 @@ def test_a_claude_md_holding_the_source_text_gets_no_block(
         ('{"context": {"fileName": "AGENTS.md"}}', True),
         ('{"context": {"fileName": ["GEMINI.md"]}}', False),
         ('{"context": ', False),
+        # Gemini CLI strips comments before it parses the file.
+        ('// mine\n{"context": /* list */ {"fileName": ["a//b", "AGENTS.md"]}}\n', True),
+        # The old top-level key, which Gemini CLI's settings loader no longer reads.
+        ('{"contextFileName": ["AGENTS.md", "GEMINI.md"]}', False),
     ],
+    ids=["list", "string", "other-file", "not-json", "comments", "old-key"],
 )
 def test_gemini_settings_naming_the_source_skip_gemini(
     repo: Path, capsys: pytest.CaptureFixture[str], settings: str, skipped: bool
@@ -512,6 +535,20 @@ def test_a_whitespace_change_in_a_code_block_reaches_the_copies(
     assert b"\r\n  ci:\r\n  steps: 2\r\n" in path.read_bytes()
 
 
+@pytest.mark.parametrize(
+    "fenced", ["```\ncode", "````\ncode\n```"], ids=["unclosed", "closed-by-a-shorter-run"]
+)
+def test_a_source_ending_inside_a_code_fence_converges(
+    repo: Path, capsys: pytest.CaptureFixture[str], fenced: str
+) -> None:
+    # The fence runs to the end of the copy's text, past the blank line before the end
+    # marker, which the hash leaves out.
+    _write(repo, "AGENTS.md", f"{RULES}\n{fenced}\n")
+    assert _sync(capsys, "--client", "copilot", "--apply")[0] == 0
+    assert _sync(capsys, "--check")[0] == 0
+    assert _sync(capsys, "--apply")[1] == f"{COPILOT}: up to date\n"
+
+
 def test_a_crlf_cursor_file_is_up_to_date(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _write(repo, CURSOR, CURSOR_FILE.replace("\n", "\r\n"))
     _write(repo, ".loom/instructions.toml", 'clients = ["cursor"]\n')
@@ -538,6 +575,12 @@ def _symlink(root: Path) -> None:
     (root / COPILOT).symlink_to(root.parent / "elsewhere.md")
 
 
+def _linked_source(root: Path) -> None:
+    # A link inside the repository: the command reads the source too, so it refuses it.
+    (root / "AGENTS.md").rename(root / "RULES.md")
+    (root / "AGENTS.md").symlink_to("RULES.md")
+
+
 @pytest.mark.parametrize(
     ("setup", "args", "line"),
     [
@@ -550,7 +593,13 @@ def _symlink(root: Path) -> None:
             _symlink,
             ["--client", "copilot"],
             f"{COPILOT} is a symbolic link or leaves the repository; loom instructions sync "
-            "writes regular files only",
+            "reads and writes regular files only",
+        ),
+        (
+            _linked_source,
+            ["--client", "copilot"],
+            "AGENTS.md is a symbolic link or leaves the repository; loom instructions sync "
+            "reads and writes regular files only",
         ),
         (
             lambda r: _write(r, "GEMINI.md", b"# \xff\n"),
@@ -572,6 +621,12 @@ def _symlink(root: Path) -> None:
             lambda r: _write(r, "AGENTS.md", f"{SETUP}\n"),
             ["--client", "copilot"],
             "AGENTS.md renders to nothing once Loom's setup block is left out",
+        ),
+        (
+            lambda r: _write(r, "AGENTS.md", f"{SOURCE}\n{QUOTED}"),
+            ["--client", "copilot"],
+            f'AGENTS.md quotes "{sync.SYNC_PREFIX}", which a copy cannot hold: every target '
+            "would read as malformed. Reword that line",
         ),
         (
             lambda r: _write(r, "CLAUDE.md", f"# Mine\n\n{HEADER}\n"),
@@ -639,10 +694,12 @@ def _symlink(root: Path) -> None:
     ids=[
         "source-is-target",
         "symlink",
+        "source-is-a-link",
         "not-utf8",
         "unpaired-marker",
         "two-setup-blocks",
         "renders-to-nothing",
+        "source-quotes-the-marker",
         "malformed-target",
         "two-generated-blocks",
         "over-1-mib",
@@ -669,6 +726,31 @@ def test_refusals_write_nothing(
     before = _snapshot(repo.parent)
     assert _sync(capsys, *args, "--apply") == (2, "", f"loom instructions: {line}\n")
     assert _snapshot(repo.parent) == before
+
+
+def test_a_write_follows_no_link_at_its_temporary_name_and_keeps_the_mode(
+    repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outside = _write(repo.parent, "outside.md", "theirs\n")
+    planted = repo / f".github/.copilot-instructions.md.{'0' * 16}.tmp"
+    planted.parent.mkdir()
+    planted.symlink_to(outside)
+    with monkeypatch.context() as m:
+        m.setattr(secrets, "token_hex", lambda nbytes: "0" * 16)
+        code, out, err = _sync(capsys, "--client", "copilot", "--apply")
+    assert (code, out) == (2, "")
+    assert err.startswith("loom instructions: [Errno 17] File exists")
+    assert (outside.read_text(), os.readlink(planted)) == ("theirs\n", str(outside))
+    assert not (repo / COPILOT).exists()
+    umask = os.umask(0)
+    os.umask(umask)
+    assert _sync(capsys, "--client", "copilot", "--apply")[0] == 0
+    path = repo / COPILOT
+    assert path.stat().st_mode & 0o777 == 0o666 & ~umask
+    path.chmod(0o600)
+    _write(repo, "AGENTS.md", SOURCE.replace("before a push", "before every push"))
+    assert _sync(capsys, "--apply")[0] == 0
+    assert path.stat().st_mode & 0o777 == 0o600
 
 
 # --- W6.4: --check names the file, the source and the command

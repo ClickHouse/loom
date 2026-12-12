@@ -59,7 +59,16 @@ SYNC_END: Final = "<!-- loom-sync: end -->"
 # file name holds. No file name needs the other control characters.
 _SOURCE_REFUSED: Final = re.compile(r"[\s()\\\x00-\x1f\x7f\ud800-\udfff\uFEFF]")
 _FENCE: Final = re.compile(r"`{3,}|~{3,}")
-_IMPORT: Final = re.compile(r"@(\S+)")
+# An import as Claude Code and Gemini CLI take one: `@` and a path at the start of a line
+# or after a space, outside code. The path is the whole token, so `@AGENTS.md.` is no
+# import of AGENTS.md: a copy skipped where a client finds no import loses the rules,
+# and one more copy only repeats them.
+_IMPORT: Final = re.compile(r"(?<!\S)@(\S+)")
+# A code span on one line: a run of backticks, up to the next run of the same length.
+_CODE_SPAN: Final = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)")
+# A comment of `.gemini/settings.json`, which Gemini CLI strips before it parses the file,
+# or a string, kept whole so a `//` inside one stays.
+_JSON_COMMENT: Final = re.compile(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*[\s\S]*?\*/')
 _NAMES: Final = {"claude-code": "Claude Code", "gemini": "Gemini CLI"}
 # The files whose import or text of the source makes a client read it already.
 _OWN_FILES: Final = {"claude-code": ("CLAUDE.md", ".claude/CLAUDE.md"), "gemini": ("GEMINI.md",)}
@@ -88,7 +97,8 @@ class SyncBlock:
 
 @dataclass(frozen=True)
 class Drift:
-    # missing, edited, stale, order, malformed, foreign, orphan, redundant, source_missing
+    # missing, edited, stale, order, malformed, foreign, orphan, redundant, source_missing,
+    # link
     kind: str
     message: str
 
@@ -134,7 +144,10 @@ def digest(body: str) -> str:
     parts: list[str] = []
     for fenced, run in itertools.groupby(_fenced(body), key=lambda item: item[1]):
         lines = [line.rstrip() for line, _ in run]
-        parts.append(textwrap.dedent("\n".join(lines)) if fenced else words(" ".join(lines)))
+        # A fence left open runs to the end of the body, and a copy's ends with the blank
+        # line `block_text` writes before the end marker: that line is not the source's.
+        code = textwrap.dedent("\n".join(lines)).strip("\n")
+        parts.append(code if fenced else words(" ".join(lines)))
     return hashlib.sha256("\n".join(p for p in parts if p).encode()).hexdigest()[:12]
 
 
@@ -193,6 +206,14 @@ def config_text(cfg: Config) -> str:
     )
 
 
+def link_refused(path: str) -> str:
+    """The line the command refuses `path` with, and the lint's drift on it."""
+    return (
+        f"{path} is a symbolic link or leaves the repository; loom instructions sync reads "
+        "and writes regular files only"
+    )
+
+
 def without_span(text: str, start: int, end: int) -> str:
     """`text` without `text[start:end]` and the blank line written before it: the
     plugin's `withoutBlock`, which undoes `placed` and the plugin's `withBlock`."""
@@ -246,6 +267,11 @@ def render(source: str, text: str) -> tuple[str, list[str]]:
     try:
         block = parse_sync(text)
     except SyncRefused as e:
+        if not SYNC_HEADER_RE.search(text):
+            raise SyncRefused(
+                f'{source} quotes "{SYNC_PREFIX}", which a copy cannot hold: every target '
+                "would read as malformed. Reword that line"
+            ) from None
         raise SyncRefused(f"{source}: {e}") from None
     if block:
         notes.append(
@@ -307,14 +333,16 @@ def blanked(text: str, block: SyncBlock) -> str:
 
 
 def imports(text: str, importer: str, source: str) -> int:
-    """The 1-based line of `importer` that imports `source` (`@path`, from the
-    importer's folder) outside a code fence, 0 when none does."""
+    """The 1-based line of `importer` that imports `source` (`_IMPORT`, from the
+    importer's folder) outside a code fence and a code span, 0 when none does."""
+    folder = posixpath.dirname(importer)
     for number, (line, fenced) in enumerate(_fenced(text), start=1):
-        found = None if fenced else _IMPORT.fullmatch(line.strip())
-        if found and not found[1].startswith("~/"):
-            path = posixpath.join(posixpath.dirname(importer), found[1])
-            if posixpath.normpath(path) == source:
-                return number
+        # A code span ends a text run, so a path right after one starts a token.
+        tokens = () if fenced else _IMPORT.findall(_CODE_SPAN.sub(" ", line))
+        # `~/` is the home folder, outside the repository.
+        paths = (posixpath.join(folder, t) for t in tokens if not t.startswith("~/"))
+        if any(posixpath.normpath(path) == source for path in paths):
+            return number
     return 0
 
 
@@ -334,7 +362,8 @@ def has_text(text: str) -> bool:
 
 def _context_files(settings: str | None) -> list[object]:
     try:
-        names = json.loads(settings or "")["context"]["fileName"]
+        plain = _JSON_COMMENT.sub(lambda m: m[1] or " ", settings or "")
+        names = json.loads(plain)["context"]["fileName"]
     except (ValueError, TypeError, KeyError):
         return []
     return [names] if isinstance(names, str) else names if isinstance(names, list) else []

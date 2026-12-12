@@ -36,6 +36,7 @@ import argparse
 import difflib
 import json
 import os
+import secrets
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -120,10 +121,7 @@ def _path(root: Path, rel: str) -> Path:
     """`root / rel`, refused when a symbolic link on the way would lead elsewhere."""
     path = root / rel
     if path.resolve() != path:
-        raise sync.SyncRefused(
-            f"{rel} is a symbolic link or leaves the repository; loom instructions sync "
-            "writes regular files only"
-        )
+        raise sync.SyncRefused(sync.link_refused(rel))
     return path
 
 
@@ -154,11 +152,19 @@ def _peek(root: Path, rel: str) -> tuple[str | None, bool]:
 
 def write_atomic(path: Path, text: str, bom: bool) -> None:
     """Write through a temporary file in the same folder, renamed over the file with its
-    mode kept, so a reader sees the old text or the new."""
+    mode kept, so a reader sees the old text or the new. The temporary name is random and
+    created only where nothing is, so a link the repository holds under it is refused,
+    never followed."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
+    # `O_BINARY` is where an open is otherwise in text mode, which would rewrite line ends.
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    # 0o666 under the umask, the mode of a file created as usual. Outside the `try`: a
+    # name this run did not create is not its to remove.
+    fd = os.open(tmp, flags, 0o666)
     try:
-        tmp.write_bytes(((sync.BOM if bom else "") + text).encode())
+        with os.fdopen(fd, "wb") as f:
+            f.write(((sync.BOM if bom else "") + text).encode())
         if path.exists():
             os.chmod(tmp, path.stat().st_mode & 0o7777)
         os.replace(tmp, path)

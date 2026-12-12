@@ -19,10 +19,12 @@ configured client's target that holds that text otherwise is malformed; any othe
 only quotes it. `placed` writes the block in place, or at the end when the setup block or
 a lesson line follows it (`order_ok`), and `without_span` removes one as the plugins'
 `withoutBlock` removes the setup block. `double_load` gives the reason a client reads the
-source without a copy, and `target_drift` the drift of one copy; `targets` runs both for
-every client. The header's hash (`digest`) is over the rendered words, so a re-wrap is
-no drift, and over each line of a fenced code block, where whitespace carries meaning,
-without trailing blanks and the indent the block's lines share.
+source without a copy, among them an import (`imports`: `@path` at the start of a line or
+after a space, outside code), and `target_drift` the drift of one copy; `targets` runs
+both for every client. The header's hash (`digest`) is over the rendered words, so a
+re-wrap is no drift, and over each line of a fenced code block, where whitespace carries
+meaning, without trailing blanks, the indent the block's lines share and the blank lines
+that end a fence left open, so a copy's blank line before its end marker is not hashed.
 
 **Command.** `sdk/python/loom/cli_instructions.py` reads every file before it writes one:
 the source, `.loom/instructions.toml` and each client's target, refused when it is a
@@ -30,20 +32,24 @@ symbolic link, leaves the root, is not UTF-8 or is over 1 MiB. A file it only re
 as `.gemini/settings.json` or the target of a client it does not write, is skipped when it
 cannot be read. A refusal of any file writes nothing. A write goes through a temporary
 file renamed over the target, with its mode kept, so a failure halfway leaves each file
-old or new.
+old or new. The temporary file has a random name and is created only where nothing is
+(`O_EXCL`), so a link committed under its name is refused, never followed.
 
 **Lint.** `loom code lint-instructions` reads the same files at the clone's head
 (`server/code/app/index/instructions_lint.py::_sync_drift`, at most eight capped blob
 reads) and reports each copy's drift with the rules' server copy,
 `server/code/domain/index/instruction_sync.py`, which holds the SDK module's code byte for
 byte because the server does not import the SDK. A symbolic link in the tree
-(`gitrepo.ls_tree_modes`) is no file to it, as to the command. Where the config names no
-client it renders no source, so only an orphaned block drifts. A generated block in an
-instruction file that is no client's target is an orphan too, which the command does not
-look for; a file the lint reads only through `--glob` holds no copy. A file over
-`code_ingest_max_file_bytes` is reported as not linted, with no drift. Before it extracts
-references it empties the lines of a generated block whose source the run lints
-(`blanked`), so a copy does not repeat the source's stale references.
+(`gitrepo.ls_tree_modes`) is no file to it, as to the command, except where the command
+refuses it: the config, the source or a configured target that is a link or lies in a
+linked folder is drift `link` on that file, with the command's line (`link_refused`), and
+no other drift is reported. Where the config names no client it renders no source, so
+only an orphaned block drifts. A generated block in an instruction file that is no
+client's target is an orphan too, which the command does not look for; a file the lint
+reads only through `--glob` holds no copy. A file over `code_ingest_max_file_bytes` is
+reported as not linted, with no drift. Before it extracts references it empties the lines
+of a generated block whose source the run lints (`blanked`), so a copy does not repeat the
+source's stale references.
 
 **One format, three readers.** The plugins' setup (`lib/agent-instructions.mjs`) puts its
 block above a generated block, so the copy stays below it: its `SYNC_LINE_RE` and

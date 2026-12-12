@@ -1438,17 +1438,17 @@ async def file_at(git_dir: str, sha: str, path: str, max_bytes: int = 0) -> byte
     return None
 
 
-def _tree_blobs(out: str, field: int = 2) -> dict[str, str]:
-    """path -> object id (`field` 2) or mode (`field` 0) for the blob records of a `-z`
-    `ls-tree -r`: `<mode> <type> <object>\t<path>`, whose path `-z` leaves verbatim. A
-    record of another type is left out: a gitlink is a submodule's pointer, not a file
-    any read here can read, and `blob_ids_at` leaves the same path out of its map."""
-    blobs: dict[str, str] = {}
+def _tree_blobs(out: str) -> dict[str, tuple[str, str]]:
+    """path -> (mode, object id) for the blob records of a `-z` `ls-tree -r`: `<mode>
+    <type> <object>\t<path>`, whose path `-z` leaves verbatim. A record of another type
+    is left out: a gitlink is a submodule's pointer, not a file any read here can read,
+    and `blob_ids_at` leaves the same path out of its map."""
+    blobs: dict[str, tuple[str, str]] = {}
     for record in nul_fields(out):
         meta, _, path = record.partition("\t")
         fields = meta.split()
         if len(fields) == 3 and fields[1] == "blob" and path:
-            blobs[path] = fields[field]
+            blobs[path] = (fields[0], fields[2])
     return blobs
 
 
@@ -1469,13 +1469,15 @@ async def ls_tree_blobs(git_dir: str, sha: str) -> dict[str, str]:
     """path -> blob sha for every blob at a commit: one `git ls-tree -r`,
     metadata only (no blob is read). ~30k paths in well under a second on
     the ClickHouse mirror. A path holding a gitlink is not a blob and is absent."""
-    return _tree_blobs(await _ls_tree_r(git_dir, sha))
+    blobs = _tree_blobs(await _ls_tree_r(git_dir, sha))
+    return {path: oid for path, (_, oid) in blobs.items()}
 
 
 async def ls_tree_modes(git_dir: str, sha: str) -> dict[str, str]:
     """path -> mode for every blob at a commit, `LINK_MODE` for a symbolic link, whose
     blob holds the link's target: the paths `ls_tree` gives, from one `git ls-tree -r`."""
-    return _tree_blobs(await _ls_tree_r(git_dir, sha), field=0)
+    blobs = _tree_blobs(await _ls_tree_r(git_dir, sha))
+    return {path: mode for path, (mode, _) in blobs.items()}
 
 
 async def ls_tree(git_dir: str, sha: str, prefixes: tuple[str, ...] = ()) -> list[str]:

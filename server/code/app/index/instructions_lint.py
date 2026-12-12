@@ -111,6 +111,9 @@ class FileReport:
     skipped: str = ""  # why the file was not linted (over the byte cap)
     # How a copy `loom instructions sync` generated differs from its source.
     drift: list[sync.Drift] = field(default_factory=list)
+    # A file outside the run's instruction files, such as the config or a configured
+    # target missing from the tree, reported for its drift alone.
+    drift_only: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -146,6 +149,10 @@ class LintReport:
         return sum(len(f.drift) for f in self.files)
 
     @property
+    def instruction_files(self) -> int:
+        return sum(1 for f in self.files if not f.drift_only)
+
+    @property
     def tokens(self) -> int:
         return sum(f.tokens for f in self.files)
 
@@ -153,7 +160,7 @@ class LintReport:
         return {
             "head": self.head,
             "files": [f.to_dict() for f in self.files],
-            "instruction_files": len(self.files),
+            "instruction_files": self.instruction_files,
             "instruction_tokens": self.tokens,
             "stale_refs": self.stale_count,
             "drift_findings": self.drift_count,
@@ -307,8 +314,10 @@ async def lint_repo(
     head = await gitrepo.head_sha(cfg.git_dir, cfg.git_branch)
     modes = await gitrepo.ls_tree_modes(cfg.git_dir, head)
     tree = set(modes)
-    # The command reads no symbolic link, so a link holds no copy and decides nothing.
-    regular = {path for path, mode in modes.items() if mode != gitrepo.LINK_MODE}
+    # The command reads no symbolic link: a link holds no copy and decides nothing, and
+    # one where the command reads a file whole is refused (`_sync_drift`).
+    links = {path for path, mode in modes.items() if mode == gitrepo.LINK_MODE}
+    regular = tree - links
     targets = files if files else select_targets(tree, globs)
     linting = set(targets)
     reports: list[FileReport] = []
@@ -355,13 +364,13 @@ async def lint_repo(
         report.tokens = len(text) // 4
         reports.append(report)
     by_path = {r.path: r for r in reports}
-    for path, drift in (await _sync_drift(cfg, head, regular, texts)).items():
+    for path, drift in (await _sync_drift(cfg, head, regular, links, texts)).items():
         named = by_path.get(path)
         if (files and path not in files) or (named and named.skipped):
             continue  # an unread file's drift is unknown, and its report says why
         if named is None:
             # A configured target missing from the tree, or a file the lint did not read.
-            reports.append(named := FileReport(path=path, tokens=0, refs=0))
+            reports.append(named := FileReport(path=path, tokens=0, refs=0, drift_only=True))
         named.drift = drift
     return LintReport(head=head, files=reports)
 
@@ -382,15 +391,28 @@ def _copy_block(path: str, text: str) -> sync.SyncBlock | None:
         return None
 
 
+def _through_link(path: str, links: set[str]) -> bool:
+    """Whether `path` is one of the symbolic `links` or lies in a folder that is one."""
+    parts = path.split("/")
+    return any("/".join(parts[:n]) in links for n in range(1, len(parts) + 1))
+
+
 async def _sync_drift(
-    cfg: Any, head: str, regular: set[str], texts: dict[str, str]
+    cfg: Any, head: str, regular: set[str], links: set[str], texts: dict[str, str]
 ) -> dict[str, list[sync.Drift]]:
     """The drift of every copy `loom instructions sync` generated, by path, at `head`:
     each client `.loom/instructions.toml` names, and any other instruction file the lint
     read that holds a generated block. `regular` holds the paths at `head` that are no
-    symbolic link, the only files read; `texts` the instruction files the lint read, and
-    any other file is read here."""
+    symbolic link, the only files read, and `links` the ones that are; `texts` the
+    instruction files the lint read, and any other file is read here. A file the command
+    refuses, the config, the source or a configured target that is a link or lies under
+    one, is the only drift, on that file and with the command's line."""
     from server.code.app.index import gitrepo
+
+    def refused(*paths: str) -> dict[str, list[sync.Drift]]:
+        return {
+            p: [sync.Drift("link", sync.link_refused(p))] for p in paths if _through_link(p, links)
+        }
 
     async def read(path: str) -> str | None:
         if path not in regular:
@@ -405,6 +427,8 @@ async def _sync_drift(
             return None
         return None if raw is None else _decoded(raw)
 
+    if found := refused(sync.CONFIG_PATH):
+        return found
     saved = await read(sync.CONFIG_PATH)
     try:
         config = sync.parse_config(saved) if saved is not None else None
@@ -412,6 +436,8 @@ async def _sync_drift(
         return {sync.CONFIG_PATH: [sync.Drift("malformed", str(e))]}
     source = config.source if config else sync.DEFAULT_SOURCE
     clients = config.clients if config else ()
+    if clients and (found := refused(source, *(sync.CLIENTS[c] for c in clients))):
+        return found
     # With no client the source is copied nowhere: only an orphaned block can drift.
     source_text = await read(source) if clients else None
     try:
@@ -432,7 +458,7 @@ async def _sync_drift(
 
 def render_report(report: LintReport, *, stale_only: bool = False) -> str:
     lines = [
-        f"instruction files: {len(report.files)} · tokens: {report.tokens:,} · "
+        f"instruction files: {report.instruction_files} · tokens: {report.tokens:,} · "
         f"stale refs: {report.stale_count} · drift: {report.drift_count} · "
         f"head {report.head[:12]}",
     ]

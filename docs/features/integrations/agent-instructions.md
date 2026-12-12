@@ -215,8 +215,9 @@ line comes after it.
 
 A client that reads the source already gets no copy, and the run says why:
 
-- a `CLAUDE.md` or `GEMINI.md` that imports the source (a line `@AGENTS.md` outside a code
-  fence) or holds its text;
+- a `CLAUDE.md` or `GEMINI.md` that imports the source or holds its text. An import is
+  `@AGENTS.md` at the start of a line or after a space, outside code, as Claude Code and
+  Gemini CLI read one; the path is the whole word, so `@AGENTS.md.` is no import;
 - a `GEMINI.md` where `.gemini/settings.json` lists the source in `context.fileName`;
 - a `CLAUDE.md` where Claude Code reads `AGENTS.md` itself. A repository whose only
   instruction file Claude Code reads is `AGENTS.md` gets no `CLAUDE.md` copy: Claude Code
@@ -233,8 +234,10 @@ command to run: a block edited by hand, a source changed since, a block above Lo
 block or a lesson line, a block for a client `.loom/instructions.toml` does not name, and a
 copy a client would read twice. Markers that do not form one whole block are reported
 only in a target `.loom/instructions.toml` names: any other file, such as a page that
-describes them, only quotes them. Run it in CI, where a teammate without Loom who edits a
-copy gets that line:
+describes them, only quotes them. The source is the exception: every copy would hold its
+quote beside the block's own markers, so the command refuses a source that holds
+`<!-- loom-sync:` outside a generated block. Run it in CI, where a teammate without Loom
+who edits a copy gets that line:
 
 ```bash
 pip install clickhouse-loom && python -m loom instructions sync --check
@@ -242,11 +245,14 @@ pip install clickhouse-loom && python -m loom instructions sync --check
 
 `loom code lint-instructions` reports the same drift for an indexed repository at the
 clone's head, and `--fail-on-stale` fails on it
-([code index operations](../../operations/code-index-operations.md)). It also reports a
-generated block in any other instruction file, such as a page under `.claude/rules/`, as
-an orphan to delete, which `--check` does not look for. A copy's references are its
-source's, so a run that lints the source reports a stale one once, there; a run that
-does not, such as one whose source is a page outside `--glob`, reports it on each copy.
+([code index operations](../../operations/code-index-operations.md)). The command reads
+and writes regular files only: it refuses a source, a configured target or
+`.loom/instructions.toml` that is a symbolic link or lies in a linked folder, and the lint
+reports that file with the same line. The lint also reports a generated block in any other
+instruction file, such as a page under `.claude/rules/`, as an orphan to delete, which
+`--check` does not look for. A copy's references are its source's, so a run that lints the
+source reports a stale one once, there; a run that does not, such as one whose source is a
+page outside `--glob`, reports it on each copy.
 
 The copy keeps relative links as written, and a link resolves from the copy's folder: a
 link in `.github/copilot-instructions.md` resolves from `.github/`.

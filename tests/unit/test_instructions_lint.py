@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from loom import cli
 
 from server.cli import code_maintenance
 from server.code.app.index.instructions_lint import (
@@ -311,6 +312,9 @@ def test_a_configured_target_missing_from_the_tree_is_drift(tmp_path: Path) -> N
     missing = [f for f in report.files if f.path == CURSOR]
     assert [(f.tokens, f.refs, f.stale) for f in missing] == [(0, 0, [])]
     assert _drift(report) == {CURSOR: [("missing", f"no generated block. {RUN}")]}
+    # AGENTS.md and the Copilot file: a report of drift alone is no instruction file.
+    assert (len(report.files), report.to_dict()["instruction_files"]) == (3, 2)
+    assert render_report(report).startswith("instruction files: 2 ·")
 
 
 def test_refs_inside_a_generated_block_are_not_linted_twice(tmp_path: Path) -> None:
@@ -358,6 +362,56 @@ def test_a_symbolic_link_is_no_file_to_the_copies(
     cfg = _repo(tmp_path, **{"AGENTS.md": f"{CLEAN}\n", ".loom/instructions.toml": config})
     assert asyncio.run(lint_repo(cfg)).drift_count == 0
     assert _lint_exit(monkeypatch, cfg, fail_on_stale=True) == 0
+
+
+@pytest.mark.parametrize(
+    ("links", "files", "path"),
+    [
+        ({COPILOT: "../AGENTS.md"}, {}, COPILOT),
+        (
+            {"CLAUDE.md": "AGENTS.md"},
+            {".loom/instructions.toml": 'clients = ["claude-code"]\n'},
+            "CLAUDE.md",
+        ),
+        ({"AGENTS.md": "RULES.md"}, {"RULES.md": f"{CLEAN}\n"}, "AGENTS.md"),
+        (
+            {".loom/instructions.toml": "../config.toml"},
+            {"config.toml": CONFIG},
+            ".loom/instructions.toml",
+        ),
+        ({".github": "shared"}, {"shared/copilot-instructions.md": _copy(CLEAN)}, COPILOT),
+    ],
+    ids=["configured-target", "claude-md-to-agents-md", "source", "config", "linked-folder"],
+)
+def test_a_link_the_command_refuses_is_drift_with_its_line(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    links: dict[str, str],
+    files: dict[str, str],
+    path: str,
+) -> None:
+    work = tmp_path / "w"
+    for link, target in links.items():
+        (work / link).parent.mkdir(parents=True, exist_ok=True)
+        (work / link).symlink_to(target)
+    tree = {
+        "AGENTS.md": f"{CLEAN}\n",
+        ".loom/instructions.toml": CONFIG,
+        COPILOT: _copy(CLEAN),
+        "GEMINI.md": _copy(CLEAN),
+        "src/Core/Settings.cpp": "int x;\n",
+        **files,
+    }
+    # A link takes the place of the file, or of the folder, it stands for.
+    kept = {rel: text for rel, text in tree.items() if not set(links) & {rel, rel.split("/")[0]}}
+    cfg = _commit(tmp_path, kept)
+    line = sync.link_refused(path)
+    assert _drift(asyncio.run(lint_repo(cfg))) == {path: [("link", line)]}
+    assert _lint_exit(monkeypatch, cfg, fail_on_stale=True) == 1
+    capsys.readouterr()
+    assert cli.main(["instructions", "sync", "--check", "--root", str(work)]) == 2
+    assert capsys.readouterr().err == f"loom instructions: {line}\n"
 
 
 def test_to_dict_and_render_report_carry_drift() -> None:
