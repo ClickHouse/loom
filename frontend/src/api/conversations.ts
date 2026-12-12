@@ -179,6 +179,9 @@ export interface LearningEntry {
   rationale: string;
   // Which producer filed it; `assistant_turn` is a rule a bot stated about itself.
   source_kind?: string;
+  // What the candidate rests on, by its producer; for a `curator_draft` that answers a
+  // missing-knowledge report, `report:` and the report's id.
+  source_resource_id?: string;
   // The agent an `assistant_turn` rule is for; "" otherwise.
   agent?: string;
   // `curator_draft` rows: the server's hash of `proposed_value`, echoed as `approvedSha256`

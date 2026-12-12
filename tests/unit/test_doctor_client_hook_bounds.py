@@ -15,7 +15,7 @@ import server.cli.doctor_client as dc
 @pytest.fixture(autouse=True)
 def _no_managed_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(dc._CLAUDE_MANAGED_DIRS, sys.platform, tmp_path / "managed")
-    monkeypatch.setitem(dc._CLAUDE_MDM_FILES, sys.platform, tmp_path / "mdm.plist")
+    monkeypatch.setitem(dc._CLAUDE_MDM_DIRS, sys.platform, tmp_path / "mdm")
 
 
 def test_an_override_in_the_managed_settings_names_who_changes_it(tmp_path: Path) -> None:
@@ -24,7 +24,7 @@ def test_an_override_in_the_managed_settings_names_who_changes_it(tmp_path: Path
         json.dumps({"env": {"LOOM_HOOK_TIMEOUT_MS": "8000"}})
     )
     ((_, _, line),) = dc.hook_override_check(tmp_path, {}, None)
-    assert "whoever manages this machine" in line
+    assert "ask whoever sets them" in line
 
 
 def _texts(checks: list[tuple[str, str, str]]) -> list[str]:

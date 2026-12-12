@@ -16,7 +16,11 @@ request for opinions on chosen proposals is served by the next tick, before its 
 its row holds the opinions and the spend, `curator.status` reports its state, and
 `run.list` and `run.get` leave the row out. `curator.opinions_request` answers the plan
 for chosen proposals and stores nothing, files the request the next tick serves, and
-leaves one row when two are filed at once.
+leaves one row when two are filed at once. An open missing-knowledge report is a
+question too, with gap recording off: one a shared document answers gets one private
+draft that names the report and holds none of its words, one no document answers gets
+none, a pass stopped after its write and two passes at once leave one draft, and fifty
+open reports cost a pass ten questions and its limit of calls.
 
 The tick runs in-process, as the supervisor would call it, on the store the server
 under test writes to. It reads every namespace of the store that set a mode, so each
@@ -37,11 +41,14 @@ for every namespace that is on without it.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import math
 import time
 import uuid
 from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -54,6 +61,7 @@ from server.knowledge.workers import knowledge_gaps
 from server.memory.api.models_curator import CuratorOpinionsRequestInput, CuratorStatusInput
 from server.memory.app import (
     curator_draft_review,
+    curator_drafts,
     curator_gates,
     curator_opinions,
     curator_questions,
@@ -62,6 +70,7 @@ from server.memory.app import (
     definition_drafts,
 )
 from server.memory.domain import curator as codes
+from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.store import curator as curator_store
 from server.memory.workers import curator as worker
 from server.observability import cost_accumulator
@@ -77,6 +86,7 @@ from server.tasks.domain.session_runs import (
     pass_started_s,
 )
 from tests.integration._curator import OWNER, _asks, _Model, _opinion_counts, _Org, _propose
+from tests.integration._resources import past_rate_limit
 
 pytestmark = pytest.mark.asyncio
 
@@ -1547,3 +1557,354 @@ async def test_a_restricted_namespace_that_is_not_served_stores_no_counts(
     monkeypatch.setattr(settings, "restricted_serve", True)
     assert (await worker.run_pass())["failed"] == 0
     assert (pass_rows(secret), _finding_counts_rows(ch_client, org, secret)) == (1, 1)
+
+
+# --- an open missing-knowledge report as a question ---
+
+# Twelve reports, each with the one document of its namespace and the answer a model
+# gives when shown both: six the document answers and six it does not.
+CASES: list[dict[str, Any]] = json.loads(
+    (
+        Path(__file__).resolve().parents[1] / "fixtures" / "curator" / "missing_reports.json"
+    ).read_text()
+)["cases"]
+NO_ANSWER = json.dumps({"answer": "none", "value": "", "quotes": []})
+_DRAFTS = (
+    "SELECT toString(candidate_id), status, source_kind, source_resource_id, agent, "
+    "memory_key, proposed_value, rationale, evidence "
+    "FROM loom.learnings_queue FINAL WHERE org = {org:String} AND namespace = {ns:String} "
+    "ORDER BY candidate_id"
+)
+
+
+class _ByReport(_Model):
+    """A model that answers a draft call by the report its prompt shows: `answers` maps a
+    report's text to the answer, and a call that shows none of them is answered that the
+    passages state no answer."""
+
+    def __init__(self, answers: dict[str, str]) -> None:
+        super().__init__(NO_ANSWER)
+        self.answers = answers
+
+    async def complete(self, system: str, user: str, **kw: Any) -> Any:
+        self.prompts.append(user)
+        for problem, answer in self.answers.items():
+            if problem in user:
+                return SimpleNamespace(text=answer)
+        return SimpleNamespace(text=self.answer)
+
+    def asked(self, problem: str) -> int:
+        """How many calls showed the report's text."""
+        return sum(problem in prompt for prompt in self.prompts)
+
+
+def _drafting(monkeypatch: pytest.MonkeyPatch, model: _Model) -> None:
+    """The pass asks `model` for its opinions and its drafts, on a deployment that
+    records no knowledge gap and keeps no query text: a report is the one source of a
+    question."""
+    _asks(monkeypatch, model)
+    monkeypatch.setattr(curator_drafts.llm_client, "get_llm_client", lambda: model)
+    monkeypatch.setattr(settings, "knowledge_gaps_enabled", False)
+    monkeypatch.setattr(settings, "langfuse_capture_io_level", "off")
+
+
+def _scripted(case: dict[str, Any]) -> str:
+    return json.dumps(case["scripted"])
+
+
+async def _report(org: _Org, namespace: str, problem: str, token: str = "") -> str:
+    """File a missing-knowledge report in the namespace over HTTP, as the org's admin
+    or as the holder of `token`. Returns the report's id."""
+    r = await past_rate_limit(
+        lambda: org.client.post(
+            "/v1/knowledge.reports.submit",
+            json={"org": org.org, "namespace": namespace, "kind": "missing", "problem": problem},
+            headers={"Authorization": f"Bearer {token or org.token}"},
+        )
+    )
+    assert r.status_code == 200 and r.json()["state"] == "open", r.text[:400]
+    return str(r.json()["report_id"])
+
+
+async def _reported(org: _Org, case: dict[str, Any]) -> tuple[str, str]:
+    """A namespace in `assist` that holds the case's document and its report. Returns
+    the namespace and the report's id."""
+    team = await org.namespace("assist")
+    document = case["document"]
+    r = await org.client.post(
+        "/v1/knowledge.add",
+        json={"org": org.org, "namespace": team, **document},
+        headers={"Authorization": f"Bearer {org.token}"},
+    )
+    assert r.status_code == 200 and r.json()["chunks_created"] >= 1, r.text[:400]
+    return team, await _report(org, team, case["problem"])
+
+
+def _report_drafts(ch_client: Any, org: _Org, namespace: str) -> list[tuple[Any, ...]]:
+    scope = {"org": org.org, "ns": namespace}
+    return [tuple(r) for r in ch_client.query(_DRAFTS, parameters=scope).result_rows]
+
+
+def _draft_id(org: _Org, namespace: str, report: str) -> str:
+    """The id of the one candidate a report's draft is stored under."""
+    return curator_drafts.candidate_id(
+        org.org, namespace, CURATOR_DRAFT_KIND, codes.report_source(report)
+    )
+
+
+async def _next_pass(org: _Org, namespace: str) -> dict[str, Any]:
+    """Run the namespace's next `assist` pass, a second later than its newest, as the
+    tick of a later cadence would. Returns the questions its row holds."""
+    newest = (await org.passes(namespace))[-1]
+    started_s = pass_started_s(newest["run_id"]) + 1
+    await worker._recorded_pass(org.org, namespace, "assist", started_s, True)
+    row = (await org.passes(namespace))[-1]
+    assert row["run_id"] == pass_run_id(started_s)
+    return dict(row["metadata"]["questions"])
+
+
+async def test_a_missing_report_a_shared_document_answers_gets_a_private_draft(
+    org: _Org, ch_client: Any, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an open missing-knowledge report gets no draft in a namespace that
+    records no gap, when the candidate does not name the report and cite the document,
+    when a column of it or the pass row holds a word of the report or its id, or when a
+    viewer of the namespace is served the draft."""
+    case = CASES[0]
+    model = _ByReport({case["problem"]: _scripted(case)})
+    _drafting(monkeypatch, model)
+    team, report = await _reported(org, case)
+
+    assert (await worker.run_pass())["failed"] == 0
+
+    (row,) = _report_drafts(ch_client, org, team)
+    cid, status, kind, source, agent, key, value, rationale, evidence = row
+    assert cid == _draft_id(org, team, report)
+    assert (status, kind, agent) == ("pending", CURATOR_DRAFT_KIND, PASS_AGENT)
+    assert source == f"report:{report}"
+    assert key == curator_questions.report_draft_key(report) and key.startswith("curator/report/")
+    assert json.loads(value) == case["scripted"]["value"]
+    assert rationale == "Drafted from a shared document; requires admin review."
+    pointer = json.loads(evidence)
+    assert (pointer["kind"], pointer["key"]) == ("document", case["document"]["source_uri"])
+    assert pointer["namespace"] == team and len(pointer["recheck"]) == 1
+    # The reporter's words stay in the report: no column of the candidate holds them.
+    stored = " ".join(str(column) for column in row)
+    assert case["problem"] not in stored and "Nothing says" not in stored
+    # One call, which was shown the report's text and the document's passage.
+    assert model.asked(case["problem"]) == 1
+    (prompt,) = [p for p in model.prompts if case["problem"] in p]
+    assert case["scripted"]["quotes"][0]["text"] in prompt
+
+    (passed,) = await org.passes(team)
+    questions = passed["metadata"]["questions"]
+    question = curator_questions.report_question_hash(report)
+    assert questions["counts"] == {"draftable": 0, "drafted": 1}
+    assert questions["by_hash"] == {question: "drafted"}
+    # The row every viewer reads names no report, question, document or draft key.
+    row_text = json.dumps(passed["metadata"])
+    for private in (report, "report:", "refund", key, case["document"]["source_uri"]):
+        assert private not in row_text
+
+    # An administrator's status names the report beside the draft, and says that only a
+    # draft from a repeated question needs gap recording.
+    served = await org.call("curator.status", namespace=team, sections=["drafts"])
+    (draft,) = served["drafts"]["items"]
+    assert (draft["candidate_id"], draft["report_id"]) == (cid, report)
+    assert (draft["memory_key"], draft["question"]) == (key, None)
+    setup = {entry["code"]: entry for entry in served["setup"]}
+    assert setup["gaps_on"]["needed_for"] == "repeated_questions"
+    assert setup["capture_on"]["needed_for"] == "repeated_questions"
+    listed = await org.call("learnings.list", namespace=team)
+    (entry,) = [r for r in listed["rows"] if r["source_kind"] == CURATOR_DRAFT_KIND]
+    assert (entry["candidate_id"], entry["source_resource_id"]) == (cid, f"report:{report}")
+    # A viewer finds it nowhere: it is no fact, and the queue hides it from them.
+    vik = mint_test_token(
+        org=org.org, namespaces=[team], roles=["viewer"], subject="vik", is_service_account=False
+    )
+    headers = {"Authorization": f"Bearer {vik}"}
+    hidden = await org.client.post(
+        "/v1/learnings.list", json={"org": org.org, "namespace": team}, headers=headers
+    )
+    assert hidden.status_code == 200 and hidden.json()["rows"] == [], hidden.text[:400]
+    found = await org.client.post(
+        "/v1/memory.search",
+        json={"org": org.org, "namespace": team, "query": case["problem"], "agent": "*"},
+        headers=headers,
+    )
+    assert found.status_code == 200 and found.json()["results"] == [], found.text[:400]
+
+
+async def test_a_missing_report_no_shared_document_answers_gets_no_draft(
+    org: _Org, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a report gets a draft in a namespace whose one shared document is
+    about something else, or in a namespace with no document at all, or when the pass
+    row does not say why."""
+    case = CASES[6]
+    model = _ByReport({})
+    _drafting(monkeypatch, model)
+    team, report = await _reported(org, case)
+    bare = await org.namespace("assist")
+    unread = await _report(org, bare, case["problem"])
+
+    assert (await worker.run_pass())["failed"] == 0
+
+    assert _report_drafts(ch_client, org, team) == []
+    assert _report_drafts(ch_client, org, bare) == []
+    (passed,) = await org.passes(team)
+    decided = passed["metadata"]["questions"]["by_hash"]
+    assert list(decided) == [curator_questions.report_question_hash(report)]
+    # No passage of the document is near the report: no call was made for it.
+    assert list(decided.values()) == ["no_evidence"] and model.asked(case["problem"]) == 0
+    # Without a shared document no search is made either.
+    (other,) = await org.passes(bare)
+    assert other["metadata"]["questions"]["by_hash"] == {
+        curator_questions.report_question_hash(unread): "no_evidence"
+    }
+
+
+async def test_the_missing_report_cases_pass_with_the_scripted_model(
+    org: _Org, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a report its document answers gets no draft, or another draft than
+    the one the model wrote from that document, or when a report no document answers
+    gets a draft: twelve namespaces, one tick."""
+    assert [c["expect"] for c in CASES] == ["drafted"] * 6 + ["no_draft"] * 6
+    assert all(c["answerable"] == (c["expect"] == "drafted") for c in CASES)
+    model = _ByReport({case["problem"]: _scripted(case) for case in CASES})
+    _drafting(monkeypatch, model)
+    filed = [await _reported(org, case) for case in CASES]
+
+    assert (await worker.run_pass())["failed"] == 0
+
+    for case, (team, report) in zip(CASES, filed, strict=True):
+        drafts = _report_drafts(ch_client, org, team)
+        (passed,) = await org.passes(team)
+        (code,) = passed["metadata"]["questions"]["by_hash"].values()
+        if case["expect"] == "no_draft":
+            assert drafts == [] and code in ("no_evidence", "answer_none"), (case["name"], code)
+            continue
+        assert code == "drafted", (case["name"], code)
+        (row,) = drafts
+        assert (row[0], row[1], row[3]) == (
+            _draft_id(org, team, report),
+            "pending",
+            f"report:{report}",
+        ), case["name"]
+        assert json.loads(row[6]) == case["scripted"]["value"], case["name"]
+        assert json.loads(row[8])["key"] == case["document"]["source_uri"], case["name"]
+        assert model.asked(case["problem"]) == 1, case["name"]
+
+
+async def test_a_pass_stopped_after_the_model_call_drafts_the_report_once(
+    org: _Org, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tick is cancelled after the model answered and the candidate was stored, before
+    the pass row says so, as the supervisor stops a worker. Fails when the next pass
+    asks the model again or stores a second candidate: it finds the one the stopped
+    pass left, by the id a report's draft always has."""
+    case = CASES[1]
+    model = _ByReport({case["problem"]: _scripted(case)})
+    _drafting(monkeypatch, model)
+    team, report = await _reported(org, case)
+    stored = asyncio.Event()
+    write = curator_drafts.write
+
+    async def stopped_after(row: dict[str, Any], began: float) -> str:
+        answer = await write(row, began)
+        if row["namespace"] == team:
+            stored.set()
+            await asyncio.Event().wait()
+        return answer
+
+    monkeypatch.setattr(curator_drafts, "write", stopped_after)
+    tick = asyncio.create_task(worker.run_pass())
+    await asyncio.wait_for(stored.wait(), timeout=60)
+    tick.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await tick
+    monkeypatch.setattr(curator_drafts, "write", write)
+
+    # The stopped pass left its row open, with no word of what it decided.
+    (left,) = await org.passes(team)
+    assert left["status"] == "active" and not left["metadata"].get("questions")
+    ((cid, status, *_),) = _report_drafts(ch_client, org, team)
+    assert (cid, status) == (_draft_id(org, team, report), "pending")
+
+    questions = await _next_pass(org, team)
+    assert questions["by_hash"] == {
+        curator_questions.report_question_hash(report): "already_drafted"
+    }
+    assert model.asked(case["problem"]) == 1
+    assert [(r[0], r[1]) for r in _report_drafts(ch_client, org, team)] == [(cid, "pending")]
+
+
+async def test_two_passes_at_once_draft_a_report_once(
+    org: _Org, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two passes of one namespace run at once, as two replicas whose lease did not
+    hold them apart. Fails when they leave two candidates for one report, or when
+    neither says it drafted it."""
+    case = CASES[2]
+    model = _ByReport({case["problem"]: _scripted(case)})
+    _drafting(monkeypatch, model)
+    team, report = await _reported(org, case)
+    started_s = int(time.time())
+
+    await asyncio.gather(
+        worker._recorded_pass(org.org, team, "assist", started_s, True),
+        worker._recorded_pass(org.org, team, "assist", started_s + 1, True),
+    )
+
+    ((cid, status, *_),) = _report_drafts(ch_client, org, team)
+    assert (cid, status) == (_draft_id(org, team, report), "pending")
+    first, second = await org.passes(team)
+    question = curator_questions.report_question_hash(report)
+    codes_of = sorted(row["metadata"]["questions"]["by_hash"][question] for row in (first, second))
+    assert codes_of == ["already_drafted", "drafted"]
+    assert 1 <= model.asked(case["problem"]) <= 2
+
+
+async def test_fifty_missing_reports_cost_the_pass_its_call_limit(
+    org: _Org, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fifty open reports that one document is near. Fails when a pass decides more than
+    ten of them or makes more draft calls than its limit, when a second pass of the
+    same day reads other reports, or when it asks again about a report it decided on
+    the same passages."""
+    case = CASES[0]
+    model = _ByReport({})
+    _drafting(monkeypatch, model)
+    team, _ = await _reported(org, case)
+    problems = [f"{case['problem']} Asked a {n}th time." for n in range(49)]
+    for problem in problems:
+        await _report(org, team, problem)
+    day = datetime.now(UTC).date()
+    monkeypatch.setattr(
+        worker.curator_questions, "walk", functools.partial(curator_questions.walk, day=day)
+    )
+
+    def calls() -> int:
+        return model.asked(case["problem"])
+
+    assert (await worker.run_pass())["failed"] == 0
+    (passed,) = await org.passes(team)
+    first = passed["metadata"]["questions"]
+    assert len(first["by_hash"]) == codes.REPORT_QUESTIONS_A_PASS
+    assert first["counts"] == {"draftable": 5, "answer_none": codes.DRAFT_CALLS_A_PASS}
+    assert calls() == codes.DRAFT_CALLS_A_PASS
+
+    # The same day's window holds the same ten: the five the model answered are not
+    # asked again on the passages it read, and the other five are.
+    second = await _next_pass(org, team)
+    assert list(second["by_hash"]) == list(first["by_hash"])
+    assert second["counts"] == {"draftable": 0, "unchanged": 5, "answer_none": 5}
+    assert calls() == 2 * codes.DRAFT_CALLS_A_PASS
+    third = await _next_pass(org, team)
+    assert third["counts"] == {"draftable": 0, "unchanged": 10}
+    assert calls() == 2 * codes.DRAFT_CALLS_A_PASS
+    # No call showed one report twice, and no draft was stored.
+    shown = [p for p in model.prompts if case["problem"] in p]
+    assert len(set(shown)) == len(shown) == 10
+    assert _report_drafts(ch_client, org, team) == []

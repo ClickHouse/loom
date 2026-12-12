@@ -478,12 +478,17 @@ _CENSUS: tuple[Substrate, ...] = (
         final=False,
     ),
     Substrate("loom.entity_degree", "1", None, "entity_graph.delete", None),
+    # In the user scope: a bot rule left with no supporter, and a curator's draft whose
+    # missing-knowledge report is gone, each while it still holds its text.
     Substrate(
         "loom.learnings_queue",
         "1",
         ORPHAN_LEARNINGS,
         "learnings_queue.delete",
         "learnings_queue.delete",
+        # The predicate reads the reports: a replica behind an acknowledged one would
+        # count the draft that answers it as residue.
+        sequential=True,
     ),
     Substrate(
         "loom.learnings_supporters",
