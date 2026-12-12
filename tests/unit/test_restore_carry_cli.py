@@ -34,7 +34,7 @@ def _iso(at: datetime) -> str:
 
 def _authority(ch: RecordingCH, deployment: str = DEPLOYMENT) -> RecordingCH:
     row = {"authority": "clickhouse", "epoch": 1, "deployment_id": deployment}
-    return ch.on("FROM loom.storage_authority", [row])
+    return ch.on("FROM loom.storage_authority", [row]).on("FROM loom.worker_status", [{"n": 0}])
 
 
 @pytest.fixture(autouse=True)
@@ -96,6 +96,7 @@ def _store(*, patterns: bool = True) -> RecordingCH:
         "version": 2,
         "redaction_reason": "leak|human:erin",
         "redacted_at": "2000-01-01T00:00:00Z",
+        "head_keeps": 0,
     }
     ch.on("redacted_at IS NOT NULL", [redacted])
     ch.on(
@@ -332,6 +333,7 @@ def _redaction(at: datetime) -> dict[str, Any]:
         "memory_id": "00000000-0000-0000-0000-0000000000a1",
         "version": 4,
         "redaction_reason": "leak|human:erin",
+        "head_keeps": 0,
     }
 
 
@@ -415,7 +417,7 @@ class _Copy:
         monkeypatch.setattr(blacklist, "add", issuer("blacklist.add", blacklist_add))
         monkeypatch.setattr(saga, "run_saga", issuer("erasure", erased))
         monkeypatch.setattr(memory_repo, "find_history_target", find_history_target)
-        scrubbed = SimpleNamespace(redacted=True)
+        scrubbed = SimpleNamespace(redacted=True, refused_head=False)
         monkeypatch.setattr(curation, "redact_version", issuer("redaction", scrubbed))
         monkeypatch.setattr(grants, "revoke_grant", issuer("grants.revoke", lambda i: _revoked()))
         monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
@@ -920,10 +922,11 @@ def test_a_carried_sweep_tombstone_keeps_the_sweeps_marker(
         return SimpleNamespace(version=11)
 
     monkeypatch.setattr(handlers, "tombstone_head", tombstone_head)
-    swept = _delete(AFTER) | {"swept": "blacklist.sweep:p-1"}
-    assert _run(_record(tmp_path, swept), apply=True, ch=copy.ch) == 0
-    assert calls == [{"refuse_value": False, "expire_reason": "blacklist.sweep:p-1"}]
-    # The audit row of the op the tombstone came from: the sweep, naming its pattern.
+    copy.heads["k2"] = _head(1)
+    swept = [_delete(AFTER, k) | {"swept": "blacklist.sweep:p-1"} for k in ("k1", "k2")]
+    assert _run(_record(tmp_path, *swept), apply=True, ch=copy.ch) == 0
+    assert calls == [{"refuse_value": False, "expire_reason": "blacklist.sweep:p-1"}] * 2
+    # The audit row of the op the tombstones came from, once: the sweep, naming its pattern.
     ((op, audit),) = copy.audits
     assert op == "blacklist.sweep" and audit["subject"]["pattern_id"] == "p-1"
 
@@ -945,14 +948,22 @@ def test_an_erasure_the_copy_holds_unfinished_and_the_record_lacks_is_named(
 
 
 @pytest.mark.parametrize(
-    ("held", "target", "unscrubbed", "status"),
+    ("held", "target", "unscrubbed", "keeps", "status"),
     [
-        ([], True, True, "skipped: the copy does not hold the version"),
-        ([{"redacted_at": NOW}], True, True, "skipped: redacted in the copy"),
-        ([{"redacted_at": None}], False, True, "skipped: the copy does not hold the version"),
+        ([], True, True, 0, "skipped: the copy does not hold the version"),
+        ([{"redacted_at": NOW}], True, True, 0, "skipped: redacted in the copy"),
+        ([{"redacted_at": None}], False, True, 0, "skipped: the copy does not hold the version"),
         # A redaction an earlier entry ran scrubbed this version as one of its copies.
-        ([{"redacted_at": None}], True, False, "skipped: redacted in the copy"),
-        ([{"redacted_at": None}], True, True, "issued"),
+        ([{"redacted_at": None}], True, False, 0, "skipped: redacted in the copy"),
+        ([{"redacted_at": None}], True, True, 0, "issued"),
+        # The store's head serves the version's text: the copy's head keeps it.
+        (
+            [{"redacted_at": None}],
+            True,
+            True,
+            1,
+            "skipped: the copy's head, whose text the store's head still serves",
+        ),
     ],
 )
 def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
@@ -962,6 +973,7 @@ def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
     held: list[dict[str, Any]],
     target: bool,
     unscrubbed: bool,
+    keeps: int,
     status: str,
 ) -> None:
     """A redaction records no refusal: the copy of a backup from before it serves the
@@ -984,17 +996,18 @@ def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
 
     async def redact(*args: Any, **kwargs: Any) -> Any:
         calls.append((args, kwargs))
-        return SimpleNamespace(redacted=True)
+        refused = not kwargs["scrub_head"]  # the version is the copy's head here
+        return SimpleNamespace(redacted=not refused, refused_head=refused)
 
     monkeypatch.setattr(memory_repo, "find_history_target", find)
     monkeypatch.setattr(curation, "redact_version", redact)
-    entry = _redaction(AFTER)
+    entry = _redaction(AFTER) | {"head_keeps": keeps}
     rc = _run(_record(tmp_path, entry), apply=True, ch=copy.ch)
     assert rc == (1 if status.startswith("failed") else 0)
     assert f"v4 at {_iso(AFTER)}: {status}\n" in capsys.readouterr().out
     (read,) = copy.ch.statements("AND (memory_id, version) IN")
     assert read.params == {"org": "o", "pairs": [(entry["memory_id"], 4)]}
-    if status == "issued":
+    if status == "issued" or keeps:
         ((args, kwargs),) = calls
         assert args[0] == "o" and args[2] == 4
         assert kwargs == {
@@ -1002,7 +1015,7 @@ def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
             "reason": "leak",
             "redacted_by": "human:erin",
             "gated": False,
-            "scrub_head": True,
+            "scrub_head": not keeps,
         }
     else:
         assert calls == []
@@ -1094,3 +1107,25 @@ def test_a_read_that_fails_fails_its_batch_and_the_rest_run(
     captured = capsys.readouterr()
     assert captured.out.count(": failed: RuntimeError") == 2 and "2 entries failed" in captured.err
     assert SECRET not in captured.out + captured.err
+
+
+def test_a_dry_run_lists_a_second_delete_of_a_key_as_the_apply_would(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    copy = _Copy(monkeypatch, _copy())
+    copy.heads = {"k1": _head(1)}
+    path = _record(tmp_path, _delete(AFTER, "k1", 10), _delete(AFTER, "k1", 20))
+    assert _run(path, apply=False, ch=copy.ch) == 0
+    out = capsys.readouterr().out
+    assert out.count(": would issue") == 1 and "v20 at " in out
+    assert "skipped: deleted in the copy" in out
+
+
+def test_the_export_refuses_while_a_worker_runs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A removal made between the export and the stop would be lost with the restore."""
+    ch = RecordingCH().on("FROM loom.worker_status", [{"n": 1}])
+    out = tmp_path / "carry.jsonl"
+    assert asyncio.run(restore_carry.export(ch, out)) == 2
+    assert not out.exists() and "a worker reported a pass" in capsys.readouterr().err

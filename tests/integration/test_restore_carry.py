@@ -149,6 +149,10 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     # The copy's head of k8 is the version redacted after the backup.
     k8 = {"agent": "a", "user_id": "u2", "memory_key": "k8"}
     first = await o.call("memory.set", {**k8, "value": f"the first head: {_HEAD_SECRET}"})
+    # The copy's head of k9 is a version redacted after the backup whose text the store's
+    # head still serves: an unpin copies it forward, and a redaction leaves the live head.
+    k9 = {"agent": "a", "user_id": "u2", "memory_key": "k9"}
+    pinned = await o.call("memory.pin", {**k9, "value": "a pinned note the unpin keeps"})
     k6 = {"agent": "a", "user_id": "u2", "memory_key": "k6"}
     assert (await o.call("memory.lock", {**k6, "mode": "no_delete", "reason": "hold"}))["locked"]
     await o.call("grants.create", {"subject": "carol", "role": "writer"})
@@ -168,6 +172,10 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     await o.set("u2", "k8", "the head written after the backup")
     head = {"memory_id": first["memory_id"], "version": str(first["version"]), "reason": "leak"}
     assert (await o.call("memory.redact", head))["redacted"]
+    assert (await o.call("memory.unpin", k9))["unpinned"]
+    kept = {"memory_id": pinned["memory_id"], "version": str(pinned["version"]), "reason": "r"}
+    assert (await o.call("memory.redact", kept))["redacted"]
+    assert "the unpin keeps" in json.dumps(await o.call("memory.get", k9))
     clear = {"agent": "b", "user_id": "u2", "confirm_subject": "u2"}
     assert (await o.call("memory.clear", clear))["total"] >= 1
     pattern = {"pattern": _PATTERN, "reason": "carried", "sweep": True}
@@ -249,6 +257,9 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
         "AND memory_key = 'k8' AND redacted_at IS NOT NULL AND tombstoned_at IS NULL"
     )
     assert _count(ch_client, head_sql, o.org)
+    # k9's copy keeps the text the store's head serves.
+    assert "the unpin keeps" in json.dumps(await o.call("memory.get", k9))
+    assert lines[pinned["memory_id"]].endswith("whose text the store's head still serves"), out
 
     async def head_unsearched() -> bool:
         return ("u2", "k8") not in await o.found_by_search("first head")

@@ -7,9 +7,9 @@ delete and erasure, the tombstones of the deletes a writer asked for and of blac
 sweeps, the redactions, the live blacklist patterns, the completed erasures and the grant
 revocations, each with its time. It holds no memory value, but unsalted SHA-256 digests of
 deleted values, which give away a short or guessable one to enumeration, and in clear the
-keys, user ids, erasure scopes, blacklist patterns, grant subjects and the actors and
-requesters of the removals, because issuing them again needs them: it is written
-owner-only.
+keys, user ids, erasure scopes, blacklist patterns, grant subjects, the actors and
+requesters of the removals and the reasons given for redactions and patterns, because
+issuing them again needs them: it is written owner-only.
 
 `apply`, run with every server and worker stopped, issues again in the restored copy each
 entry the copy lacks, after reading what it holds, and each erasure completed from the
@@ -25,7 +25,7 @@ import os
 import sys
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from itertools import batched
 from pathlib import Path
@@ -33,7 +33,7 @@ from typing import Any, NamedTuple, TextIO
 
 from server.cli._apply import add_apply_flags
 from server.cli._ch import OrgFree, reads, run_connected, writes
-from server.core.datetimes import as_aware_utc, to_naive_utc
+from server.core.datetimes import as_aware_utc, to_naive_utc, to_naive_utc_second
 from server.memory.domain.provenance import cli_actor
 
 FORMAT = "loom-restore-carry"
@@ -93,10 +93,16 @@ _UNHASHED_PAGE = 500
 _UNHASHED_KEY = ("namespace", "agent", "user_id", "session_id", "memory_key")
 # A redaction's scrub of a version, which records no refusal: the named version before
 # the copies on its key a redaction scrubs with it. An expiry's anonymized row is no
-# redaction.
+# redaction. `head_keeps`: the key's live head still serves the version's text, which a
+# redaction leaves (`redaction_lineage.later_copies`), so a copy whose head the version
+# is keeps it.
 _REDACTIONS = (
-    "SELECT namespace, memory_id, version, redaction_reason, redacted_at FROM loom.memory_versions "
-    "WHERE org = {org:String} AND redacted_at IS NOT NULL "
+    "SELECT namespace, memory_id, version, redaction_reason, redacted_at, "
+    "(memory_id, content_sha256) IN (SELECT memory_id, content_sha256 FROM loom.memory FINAL "
+    "WHERE org = {org:String} AND memory_id IN (SELECT memory_id FROM loom.memory_versions "
+    "WHERE org = {org:String} AND redacted_at IS NOT NULL) "
+    "AND redacted_at IS NULL AND tombstoned_at IS NULL) AS head_keeps "
+    "FROM loom.memory_versions WHERE org = {org:String} AND redacted_at IS NOT NULL "
     "AND NOT startsWith(redaction_reason, {anonymized:String}) "
     "ORDER BY redacted_at, version LIMIT 1 BY memory_id, version"
 )
@@ -163,8 +169,9 @@ def _add_restore_carry_parser(sub: Any) -> None:
         help="Write the record of removals from the current store into a new owner-only "
         "file. It holds no memory value, but SHA-256 digests of deleted values, which give "
         "away a short or guessable one to enumeration, and in clear the keys, user ids, "
-        "erasure scopes, blacklist patterns, grant subjects and the actors and requesters "
-        "of the removals. Reads only.",
+        "erasure scopes, blacklist patterns, grant subjects, the actors and requesters of "
+        "the removals and the reasons given for redactions and patterns. Stop every server "
+        "and worker first. Reads only.",
     )
     e.add_argument("--out", required=True, type=Path, help="the file to write; must not exist")
     e.set_defaults(func=_cmd_export)
@@ -358,6 +365,10 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
         return orgs is None or org in orgs
 
     with sequential_reads():
+        # A removal made between the export and the stop would be lost with the restore.
+        if why := await _workers_ran(ch):
+            print(f"loom restore-carry: refused: {why}", file=sys.stderr)
+            return 2
         ledger = f"{_ERASURES}{LIVE_LEDGER} ORDER BY requested_at"
         erasures = [r async for r in stream_rows(ch, ledger, {}) if kept(r["org"])]
         # An erasure that has not completed, abandoned ones included, may have recorded
@@ -491,11 +502,16 @@ async def _apply_refusal(
             f"the point {point.isoformat()} is older than the erasures the record holds "
             f"(from {oldest.isoformat()}): the erasure ledger keeps their requests that long"
         )
+    return await _workers_ran(ch)
+
+
+async def _workers_ran(ch: Any) -> str:
+    """Why the deployment may still be running, or ''."""
     from server.knowledge.store.connected_accounts import restore_workers_recent
 
     try:
         recent = await restore_workers_recent(ch=ch)
-    except Exception:  # noqa: BLE001 — workers that cannot be read refuse the apply
+    except Exception:  # noqa: BLE001 — workers that cannot be read refuse the command
         return "the workers' last passes could not be read"
     if recent:
         return (
@@ -610,15 +626,16 @@ async def _ledger_notes(path: Path, run: _Apply) -> None:
             _LATER_CHECKPOINTS,
             params={
                 "ids": part,
-                "point": to_naive_utc(run.point).replace(microsecond=0),
+                "point": to_naive_utc_second(run.point),
                 "actor": run.actor,
             },
         ):
             print(
                 f"  the copy holds a checkpoint of erasure {row['erasure_id']} at "
                 f"{as_aware_utc(row['at']).isoformat()}, "
-                "after the point: if the backup started later, give that start as --point; "
-                "this one runs the erasure again from the steps done before it"
+                "after the point: the backup started later, ran while the saga did, or this "
+                "store is not a restored copy; --apply runs the erasure again from the steps "
+                "done before the point"
             )
 
 
@@ -631,6 +648,8 @@ class _Apply:
     apply: bool
     point: datetime
     actor: str
+    # The sweeps an audit row was written for: (org, namespace, pattern id).
+    sweeps: set[tuple[str, str, str]] = field(default_factory=set)
 
 
 async def _run(carry: Awaitable[str]) -> str:
@@ -670,9 +689,9 @@ async def _no_read(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
 
 
 class _Tombstone(NamedTuple):
-    """A head the step tombstoned, as a later delete of its key reads it."""
+    """A head the step tombstoned (or, in a dry run, would), as a later delete of its key
+    reads it."""
 
-    version: int
     tombstoned_at: datetime
 
 
@@ -713,20 +732,23 @@ async def _memory_delete(run: _Apply, e: dict[str, Any], held: Any) -> str:
     if int(head.version) >= int(e["version"]):
         return "skipped: the copy holds a later version"
     over = " over the copy's lock" if lock.effective_mode(head) else ""
+    heads[key] = _Tombstone(run.point)  # for a later delete of the key
     if not run.apply:
         return WOULD + over
     from server.memory.app.handlers import tombstone_head
 
-    out = await tombstone_head(head, refuse_value=False, expire_reason=str(e["swept"]))
-    heads[key] = _Tombstone(out.version, run.point)  # for a later delete of the key
+    await tombstone_head(head, refuse_value=False, expire_reason=str(e["swept"]))
     # The op the tombstone came from: a sweep's names its pattern. A tombstone read as a
     # delete through a refusal of its value (`_DELETES`) is audited as a delete.
     if swept := str(e["swept"]):
+        # One row a sweep, as the op writes one a call.
         pattern_id = swept.removeprefix(SWEEP_REASON_PREFIX)
-        sweep = BlacklistSweepInput(
-            org=who["org"], namespace=who["namespace"], pattern_id=pattern_id
-        )
-        await _audit("blacklist.sweep", who["org"], who["namespace"], sweep)
+        if (sweep := (who["org"], who["namespace"], pattern_id)) not in run.sweeps:
+            run.sweeps.add(sweep)
+            sweep_input = BlacklistSweepInput(
+                org=who["org"], namespace=who["namespace"], pattern_id=pattern_id
+            )
+            await _audit("blacklist.sweep", who["org"], who["namespace"], sweep_input)
     else:
         input_obj = MemoryDeleteInput(**who, memory_key=str(e["memory_key"]))
         await _audit("memory.delete", who["org"], who["namespace"], input_obj)
@@ -757,7 +779,8 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     """The version scrubbed again with the reason and actor it was scrubbed with, past the
     op's gates, as `loom reconcile` replays a redaction. When the copy serves it as the
     key's head, the write that replaced it lost with the restore, it is scrubbed in place
-    with its derived rows."""
+    with its derived rows, unless the store's head still serves its text: a redaction
+    leaves the live head."""
     import server.memory.store as memory_repo
     from server.memory.api.models_crud import MemoryRedactInput
     from server.memory.app.curation import redact_version
@@ -777,7 +800,7 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     if target.redacted_at is not None:
         return "skipped: redacted in the copy"
     reason, _, by = str(e["redaction_reason"]).rpartition("|")
-    await redact_version(
+    out = await redact_version(
         org,
         target,
         version,
@@ -785,8 +808,10 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
         reason=reason,
         redacted_by=by,
         gated=False,
-        scrub_head=True,
+        scrub_head=not e["head_keeps"],
     )
+    if out.refused_head:
+        return "skipped: the copy's head, whose text the store's head still serves"
     input_obj = MemoryRedactInput(**where, reason=reason, redacted_by=by)
     await _audit("memory.redact", org, str(e["namespace"]), input_obj)
     return ISSUED
@@ -819,10 +844,10 @@ async def _refusal_rows(run: _Apply, e: dict[str, Any], held: Any) -> str:
     missing = [r for r in _fingerprint_rows(e) if refusals.refusal_key(r) not in held]
     if not missing:
         return "skipped: the copy holds it"
+    held.update(refusals.refusal_key(r) for r in missing)  # for a later entry's rows
     if not run.apply:
         return WOULD
     await refusals.insert_clickhouse(run.ch, missing)
-    held.update(refusals.refusal_key(r) for r in missing)
     return ISSUED
 
 

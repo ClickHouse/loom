@@ -542,19 +542,20 @@ worker stopped ([connected-account authority after a
 restore](#connected-account-authority-after-a-restore), [restoring Lite](#restoring-lite)):
 
 - `loom restore-carry export --out <file>` reads the current store and writes a new file,
-  readable by its owner only. It refuses while an erasure has not completed, an abandoned
-  one included: start the deployment until the recovery worker completes a queued or
-  running one, run a failed one with `loom erasure-re-verify --resume` until it
-  completes, then stop the deployment and export again. The file holds every refusal
-  fingerprint, the tombstone of each delete, clear and blacklist sweep, each redaction,
-  the live blacklist patterns, the completed erasures of the ledger's last 89 days and
-  the grant revocations, each with its time. An erasure requested before those 89 days is
-  not in it: restore a backup younger than that less the longest an erasure runs. It
-  holds no memory value, but it holds unsalted SHA-256 digests of the deleted values,
-  which give away a short or guessable value to anyone who hashes the candidates, and in
-  clear the keys, user ids, erasure scopes, blacklist patterns, grant subjects and the
-  actors and requesters of the removals: keep it as you keep the blacklist, off the
-  machine with the backup.
+  readable by its owner only. It refuses while a worker reported a pass within two lease
+  terms, as the apply does, and while an erasure has not completed, an abandoned one
+  included: start the deployment until the recovery worker completes a queued or running
+  one, run a failed one with `loom erasure-re-verify --resume` until it completes, then
+  stop the deployment and export again. The file holds every refusal fingerprint, the
+  tombstone of each delete, clear and blacklist sweep, each redaction, the live blacklist
+  patterns, the completed erasures of the ledger's last 89 days and the grant
+  revocations, each with its time. An erasure requested before those 89 days is not in
+  it: restore a backup younger than that less the longest an erasure runs. It holds no
+  memory value, but it holds unsalted SHA-256 digests of the deleted values, which give
+  away a short or guessable value to anyone who hashes the candidates, and in clear the
+  keys, user ids, erasure scopes, blacklist patterns, grant subjects, the actors and
+  requesters of the removals and the reasons given for redactions and patterns: keep it
+  as you keep the blacklist, off the machine with the backup.
 - `loom restore-carry apply --file <file> --point <time>` issues again in the restored
   copy each entry the copy lacks, a dry run unless `--apply`. Every entry but an erasure
   is checked against the copy whatever its time: a write lands a while after it draws its
@@ -578,23 +579,25 @@ The apply runs an erasure again under its own id, tombstones a key the copy stil
 at a version older than its delete or sweep, over a lock the copy holds (the delete came
 after its unlock, which the restore lost), scrubs again a version the copy holds
 unredacted, in place when it is the copy's head (the write that replaced it was lost with
-the restore), writes each refusal fingerprint the copy does not hold, adds a pattern the
-copy does not hold under its own id and author, and revokes a grant the copy holds live.
-The erasure runs past the steps the copy's ledger shows done before the point, and leaves
-out the external backends and a pre-copy of `loom authority migrate`, which the restore
-did not bring back. An erasure the copy holds unfinished and the file does not carry is
-named: a carried delete in its scope fails until it ends.
+the restore) unless the store's head still serves its text, which a redaction leaves,
+writes each refusal fingerprint the copy does not hold, adds a pattern the copy does not
+hold under its own id and author, and revokes a grant the copy holds live. The erasure
+runs past the steps the copy's ledger shows done before the point, and leaves out the
+external backends and a pre-copy of `loom authority migrate`, which the restore did not
+bring back. An erasure the copy holds unfinished and the file does not carry is named: a
+carried delete in its scope fails until it ends.
 
 A revocation that would leave a namespace no admin is refused when its other admin was
 granted after the backup: start the server with its workers off
 (`LOOM_BACKGROUND_WORKERS=off`) on an address no client is configured for, grant one
 again with `grants.create`, stop it, and run the apply again. Each delete, redaction,
 pattern, erasure and revocation the apply issues leaves the audit row its op writes, with
-`restore_carry: true`. It prints one line per entry from twice the write limit before the
-point, and one for each earlier entry it issues or that fails, with a count of the rest;
-a pattern is named by its id, never its text. It exits 1 when one failed, after running
-the rest; run again, it issues only what the copy still lacks. The erasure's receipt,
-from `erasure.status` of the same id, is then a census of the restored copy.
+`restore_carry: true`; a sweep's tombstones leave one `blacklist.sweep` row for their
+pattern. It prints one line per entry from twice the write limit before the point, and
+one for each earlier entry it issues or that fails, with a count of the rest; a pattern
+is named by its id, never its text. It exits 1 when one failed, after running the rest;
+run again, it issues only what the copy still lacks. The erasure's receipt, from
+`erasure.status` of the same id, is then a census of the restored copy.
 
 The file does not carry knowledge document deletes, `loom.shared` rows, blacklist
 removals, copy rules and webhooks removed since, token revocations, signing keys or bots,
@@ -844,8 +847,8 @@ removed since. The restore ends both before any client reaches it:
    ```
 
    The record holds no memory value, but it holds digests of the deleted values and, in
-   clear, keys, user ids, erasure scopes, blacklist patterns, grant subjects and actors
-   ([above](#a-backup-from-before-a-delete)). When the current directory is lost,
+   clear, keys, user ids, erasure scopes, blacklist patterns, grant subjects, actors and
+   reasons ([above](#a-backup-from-before-a-delete)). When the current directory is lost,
    nothing records what was removed since the backup.
 
 2. Move the directory aside, copy the backup to its path with `cp -a`, and put its

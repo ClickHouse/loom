@@ -573,7 +573,7 @@
  ],
  "loom restore-carry": [
   "usage: loom restore-carry [-h] {export,apply} ...",
-  "positional arguments: {export,apply} export Write the record of removals from the current store into a new owner-only file. It holds no memory value, but SHA-256 digests of deleted values, which give away a short or guessable one to enumeration, and in clear the keys, user ids, erasure scopes, blacklist patterns, grant subjects and the actors and requesters of the removals. Reads only. apply Issue again in the restored copy every removal of the record it lacks, and every erasure completed from the backup's time on. Stop every server and worker first. Dry run by default.",
+  "positional arguments: {export,apply} export Write the record of removals from the current store into a new owner-only file. It holds no memory value, but SHA-256 digests of deleted values, which give away a short or guessable one to enumeration, and in clear the keys, user ids, erasure scopes, blacklist patterns, grant subjects, the actors and requesters of the removals and the reasons given for redactions and patterns. Stop every server and worker first. Reads only. apply Issue again in the restored copy every removal of the record it lacks, and every erasure completed from the backup's time on. Stop every server and worker first. Dry run by default.",
   "options: -h, --help show this help message and exit"
  ],
  "loom restore-carry export": [
