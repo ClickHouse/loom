@@ -42,7 +42,7 @@ from server.memory.api.models_search import (
 from server.memory.app import scan_ceiling
 from server.memory.app.search import pg_validation, vector_legs, verdict
 from server.memory.app.search.context import SearchContext
-from server.memory.app.search.guidance import _memory_evidence
+from server.memory.app.search.guidance import _memory_evidence, attach_stage
 from server.memory.app.search.review_filter import head_passes
 from server.memory.app.search.scope import _retain_task_result
 from server.memory.domain.search_sql import reads_whole_namespace
@@ -159,7 +159,7 @@ class _Read:
 def launch_take_up_read(input: MemorySearchInput) -> asyncio.Task[list[str]] | None:
     """Start the read of which memory namespaces the caller took up, for the settled
     `input`. None when the request gets no taken-up hit: another scope, a read below the
-    whole namespace, a promoted-scope read, whose rows have no head `_writers` reads, a
+    whole namespace, a promoted-scope read, whose rows have no head `_rows` reads, a
     pass its parent merges, or a re-read of the home pool, whose parent holds the one
     taken-up read of the request. Inside `resolved` the task answers the list handed
     over."""
@@ -349,14 +349,14 @@ async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
     # By similarity, a tie in the order the hits came: a namespace's fan-out position,
     # then its leg's order.
     hits = sorted((h for ns in searched for h in kept[ns] or []), key=lambda h: -h.similarity)
-    writers: dict[int, str] = {}
+    rows: dict[int, dict[str, Any]] = {}
     if hits:
         try:
-            writers = await asyncio.wait_for(_writers(input, hits), deadline - loop.time())
+            rows = await asyncio.wait_for(_rows(input, hits), deadline - loop.time())
         except Exception as e:  # noqa: BLE001 — without its row a hit's sensitivity is unknown
             log.warning("memory.search: the rows of the taken-up hits were not read: %r", e)
             degradations.partial("memory.search", "taken_up_rows_unread", e)
-    output.taken_up_results = _answered(hits, output.results, writers)
+    output.taken_up_results = _answered(hits, output.results, rows)
     output.namespaces_searched = [*output.namespaces_searched, *searched]
     output.namespaces_skipped = [*output.namespaces_skipped, *read.skipped]
     # A new dict: the trace row was built from the home pass's counters.
@@ -368,13 +368,16 @@ async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
     }
 
 
-async def _writers(input: MemorySearchInput, hits: list[_MemorySearchHit]) -> dict[int, str]:
-    """The recorded writer of each hit, by its position, whose current row is accepted and
-    holds the body the hit read. A hit is left out when its leg read no row identity, when
-    its row is gone, expired, redacted, graded high or of a status a search does not
-    serve, and when the row holds another body, or is another revision of a hit whose
-    vector row carries no hash. Under `reviewed_only` a hit whose row does not pass the
-    review rule is left out too, judged on the same read."""
+async def _rows(
+    input: MemorySearchInput, hits: list[_MemorySearchHit]
+) -> dict[int, dict[str, Any]]:
+    """The current row of each hit, by its position, that is accepted and holds the body
+    the hit read: its recorded writer, tags, pin and attestation. A hit is left out when
+    its leg read no row identity, when its row is gone, expired, redacted, graded high or
+    of a status a search does not serve, and when the row holds another body, or is
+    another revision of a hit whose vector row carries no hash. Under `reviewed_only` a
+    hit whose row does not pass the review rule is left out too, judged on the same
+    read."""
     keys: dict[int, IdentityKey] = {
         i: (input.org, *pg_validation.doc_key(h, input.namespace))
         for i, h in enumerate(hits)
@@ -383,29 +386,27 @@ async def _writers(input: MemorySearchInput, hits: list[_MemorySearchHit]) -> di
     heads = await guidance_heads(sorted(set(keys.values())))
     accepted = input.model_copy(update=_ACCEPTED_ONLY)
     _, served = _memory_evidence(accepted, hits, keys, heads, parked=False)
-    return {
-        i: str(row.get("actor") or "")
-        for i, row in served.items()
-        if not input.reviewed_only or head_passes(row)
-    }
+    return {i: row for i, row in served.items() if not input.reviewed_only or head_passes(row)}
 
 
 def _answered(
-    hits: list[_MemorySearchHit], home: Sequence[Any], writers: dict[int, str]
+    hits: list[_MemorySearchHit], home: Sequence[Any], rows: dict[int, dict[str, Any]]
 ) -> list[_MemorySearchHit]:
-    """The first `TAKEN_UP_HITS` of `hits`, in their order, each with its `author`. A hit
-    `writers` does not name is left out, and so is a copy: a hit whose content hash is
-    that of a home hit or of a taken-up hit before it. A hit whose vector row holds no
-    hash matches nothing."""
+    """The first `TAKEN_UP_HITS` of `hits`, in their order, each with its `author`, and
+    its `said_by` and `stage` read from its current row, as a home hit's are
+    (`attach_stage`). A hit with no row in `rows` is left out, and so is a copy: a hit
+    whose content hash is that of a home hit or of a taken-up hit before it. A hit whose
+    vector row holds no hash matches nothing."""
     seen = {h._row_content_sha256 for h in home} - {""}
     out: list[_MemorySearchHit] = []
     for i, hit in enumerate(hits):
         digest = hit._row_content_sha256
-        if i not in writers or digest in seen:
+        if i not in rows or digest in seen:
             continue
         if digest:
             seen.add(digest)
-        hit.author = writers[i]
+        hit.author = str(rows[i].get("actor") or "")
+        attach_stage(hit, rows[i])
         out.append(hit)
         if len(out) == TAKEN_UP_HITS:
             break

@@ -9084,8 +9084,10 @@ def _sql_user(org: str, *namespaces: str) -> typing.Iterator[str]:
 
 
 def _sql_users(r: httpx.Response) -> list[str | None]:
+    """The users listed for a grant these cases make. A grant of the whole deployment
+    is left out: a test beside these holds one for a moment, and it covers every namespace."""
     assert r.status_code == 200, r.text[:300]
-    return [g["user"] for g in r.json()["grants"]]
+    return [g["user"] for g in r.json()["grants"] if g["scope"] != "deployment"]
 
 
 @_NO_SQL_USERS
@@ -9158,3 +9160,46 @@ def test_sql_access_never_lists_a_users_other_namespaces(
                 # Positive control: the grant is listed, by name to the administrator.
                 assert (user if role == "admin" else None) in _sql_users(read), (asked, role)
                 assert other not in read.text, (asked, role)
+
+
+def test_an_admin_minted_token_reads_none_of_the_admins_sessions(control_plane_url: str) -> None:
+    """A token an admin mints for a shared bot carries the admin as `creator`, but it is not
+    the admin: in a shared namespace with recording off it reads only the sessions it wrote,
+    never the admin's. Recording on reads both (the positive control)."""
+    from server.auth.jwt import mint_token
+
+    if not _sign_in_enforced(control_plane_url):
+        pytest.skip("needs a server that enforces auth (LOOM_AUTH_REQUIRED=true)")
+    nonce = _canary()
+    org, ns = unique_org("leak-admin-minted"), f"team-{nonce}"
+    admin_subject = f"admin-{nonce}@example.com"
+    common = {"org": org, "namespaces": [ns], "ttl_seconds": 900}
+    admin = mint_token(subject=admin_subject, roles=["admin"], is_service_account=False, **common)
+    bot = mint_token(subject=f"sa:ci-{nonce}", roles=["writer"], creator=admin_subject, **common)
+    scope = {"org": org, "namespace": ns}
+
+    def ok(token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        r = _post(control_plane_url, token, op, {**scope, **body})
+        assert r.status_code == 200, (op, r.status_code, r.text[:300])
+        return dict(r.json())
+
+    ok(admin, "namespace.register", {"owner_email": admin_subject})
+    ok(admin, "conversation.set_logging", {"enabled": True})
+    for token, thread in ((admin, f"admin-{nonce}"), (bot, f"bot-{nonce}")):
+        turn = {"agent": "a", "thread_id": thread, "role": "user"}
+        ok(token, "conversation.append", {**turn, "content": f"release checklist {nonce}"})
+
+    def found(token: str) -> set[str]:
+        body = {"agent": "*", "query": f"release checklist {nonce}", "top_k": 20}
+        return {h["thread_id"] for h in ok(token, "conversation.search", body)["hits"]}
+
+    def messages(token: str, thread: str) -> int:
+        body = {"agent": "*", "thread_id": thread, "include_messages": True}
+        return len(ok(token, "conversation.get", body)["messages"])
+
+    both = {f"admin-{nonce}", f"bot-{nonce}"}
+    wait_until(lambda: found(bot) == both, description="the bot reads both with recording on")
+    ok(admin, "conversation.set_logging", {"enabled": False})
+    assert found(bot) == {f"bot-{nonce}"}
+    assert messages(bot, f"admin-{nonce}") == 0
+    assert messages(bot, f"bot-{nonce}") == 1

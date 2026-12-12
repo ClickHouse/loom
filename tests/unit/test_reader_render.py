@@ -269,3 +269,41 @@ def test_an_incomplete_dispute_ends_its_last_printed_definition_with_the_note() 
     assert DISPUTE_UNSHOWN not in first and DISPUTE_READ not in first
     assert last.endswith(f"ninety{DISPUTE_READ}{DISPUTE_UNSHOWN}")
     assert last.count(DISPUTE_READ) == 1 and last.count(DISPUTE_UNSHOWN) == 1
+
+
+def test_an_undecided_hit_is_labelled_under_the_legend() -> None:
+    from server.memory.domain import served_label
+
+    guidance = {"next_step": "validate_lead"}
+    hits = [
+        {
+            "memory_key": "ci_cache_redis_sidecar",
+            "memory_type": "decision",
+            "content_excerpt": "Move CI caching to a Redis sidecar — floated by the assistant",
+            "created_at": "2026-12-09",
+            "stage": "undecided",
+            "said_by": "assistant",
+            "use_guidance": guidance,
+        },
+        {
+            "memory_key": "pinned_idea",
+            "memory_type": "decision",
+            "content_excerpt": "Pin exact versions — floated by the assistant",
+            "created_at": "2026-12-08",
+            "stage": "decided",
+            "use_guidance": guidance,
+        },
+    ]
+    block = render_reader_block(hits)
+    parts = block.split("\n\n")
+    assert parts[0] == served_label.legend(["(undecided, said=assistant)"])
+    # a step beside the label would be a second instruction on the line
+    assert parts[1] == (
+        "[2026-12-09] [ci_cache_redis_sidecar] (decision) (undecided, said=assistant) "
+        "Move CI caching to a Redis sidecar — floated by the assistant"
+    )
+    # a decided row prints the option alone, with its step
+    assert (
+        parts[2] == "[2026-12-08] [pinned_idea] [use: validate_lead] (decision) Pin exact versions"
+    )
+    assert served_label.legend([]) == "" and "undecided" not in render_reader_block(hits[1:])

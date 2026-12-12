@@ -541,12 +541,27 @@ def _memory_ops_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
 
 async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+    from server.knowledge.domain.session_reach import NamespaceReach, Reach
     from server.knowledge.store import conversations as R
 
     f = c["filters"]
+    # A shared namespace with recording off, with a retention window when filtered.
+    reach = Reach(
+        me="human:a@x.io",
+        mine=("human:a@x.io",),
+        by_ns={NS: NamespaceReach(NS, False, False, False, 1_700_000_000 if f else 0, "")},
+    )
+    await R.session_reach_rows(ORG, [NS], ch=ch)
     await R.fetch_thread(ORG, NS, AGENT, "t1", ch=ch)
     await R.list_thread(
-        ORG, NS, AGENT, "t1", run_id="r1" if f else None, after=(_DT, "m1") if f else None, ch=ch
+        ORG,
+        NS,
+        AGENT,
+        "t1",
+        run_id="r1" if f else None,
+        after=(_DT, "m1") if f else None,
+        reach=reach,
+        ch=ch,
     )
     await R.search_substring(
         ORG,
@@ -557,13 +572,14 @@ async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
         thread_id="t1" if f else None,
         role="user" if f else None,
         run_id="r1" if f else None,
+        reach=reach,
         ch=ch,
     )
-    await R.count_thread_msgs(ORG, NS, AGENT, "t1", ch=ch)
+    await R.count_thread_msgs(ORG, NS, AGENT, "t1", reach=reach, ch=ch)
     # Saved-message search under a token pinned to one user.
     pinned = ReadFilters(scope="own_user", user_id="u1", session_id=None)
     await R.search_substring(
-        ORG, NS, AGENT, "deploy", scope=pinned, user_id="u1", saved_only=f, ch=ch
+        ORG, NS, AGENT, "deploy", scope=pinned, user_id="u1", saved_only=f, reach=reach, ch=ch
     )
     await R.message_exists(ORG, NS, AGENT, "t1", "m1", live_only=f, ch=ch)
     await R.message_state(ORG, NS, AGENT, "t1", "m1", user_id="u1", ch=ch)
@@ -589,6 +605,7 @@ async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
         user_id="u1",
         conversation_id="t1" if f else None,
         role="user" if f else None,
+        reach=reach,
         ch=ch,
     )
     await R.saved_message_ids(
@@ -1590,6 +1607,7 @@ async def _invites_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
     await namespaces_repo.holds_login_email(ORG, "a@example.com", ch=ch)
     await namespaces_repo.active_kind(ORG, NS, ch=ch)
     await namespaces_repo.login_emails(ORG, ["ann", "bea"], ch=ch)
+    await namespaces_repo.logging_ever_set(ORG, NS, ch=ch)
 
 
 async def _mentor_evidence(ch: RecordingCH, c: dict[str, Any]) -> None:
