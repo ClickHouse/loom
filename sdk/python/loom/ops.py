@@ -254,6 +254,7 @@ OpName = Literal[
     "knowledge.source.worker_accounts",
     "knowledge.source.worker_approve",
     "knowledge.source.worker_assign",
+    "knowledge.source.worker_assign_preview",
     "knowledge.source.worker_capabilities",
     "knowledge.source.worker_disconnect",
     "knowledge.source.worker_enroll",
@@ -733,6 +734,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.worker_accounts",
     "knowledge.source.worker_approve",
     "knowledge.source.worker_assign",
+    "knowledge.source.worker_assign_preview",
     "knowledge.source.worker_capabilities",
     "knowledge.source.worker_disconnect",
     "knowledge.source.worker_enroll",
@@ -3537,6 +3539,18 @@ OPS: dict[str, OpSpec] = {
         "experimental",
         1000,
         True,
+        False,
+    ),
+    "knowledge.source.worker_assign_preview": OpSpec(
+        "knowledge.source.worker_assign_preview",
+        "KnowledgeSourceWorkerAssignPreviewInput",
+        "KnowledgeSourceWorkerAssignPreviewBody",
+        "KnowledgeSourceWorkerAssignPreviewOutput",
+        False,
+        "admin",
+        "experimental",
+        400,
+        False,
         False,
     ),
     "knowledge.source.worker_capabilities": OpSpec(
@@ -11622,6 +11636,8 @@ class CuratorStatusOutput(TypedDict, total=False):
     next_due_at: NotRequired[Optional[str]]
     last_pass: NotRequired[Optional["CuratorLastPass"]]
     setup: NotRequired[list["CuratorSetup"]]
+    mirrored_source: NotRequired[bool]
+    mirrored_source_note: NotRequired[str]
     proposals: NotRequired[Optional["CuratorProposals"]]
     flagged: NotRequired[Optional["CuratorFlagged"]]
     stale: NotRequired[Optional["CuratorFindings"]]
@@ -16613,6 +16629,53 @@ class KnowledgeSourceWorkerAssignOutput(TypedDict, total=False):
     source_id: Required[str]
     created: NotRequired[bool]
     changed: NotRequired[bool]
+
+
+class KnowledgeSourceWorkerAssignPreviewInput(TypedDict, total=False):
+    "Preview an assignment of a document source to a worker subject and write nothing."
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    worker_subject: Required[str]
+    reader: Required[str]
+    ref: Required[str]
+    generation: Required[int]
+    profile_digest: Required[str]
+    selection: Required[str]
+    changed_since: NotRequired[bool]
+    items: Required[list["KnowledgeSourceAssignedItem"]]
+    max_documents: NotRequired[int]
+    paused: NotRequired[bool]
+
+
+class KnowledgeSourceWorkerAssignPreviewBody(TypedDict, total=False):
+    "Preview an assignment of a document source to a worker subject and write nothing."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    worker_subject: Required[str]
+    reader: Required[str]
+    ref: Required[str]
+    generation: Required[int]
+    profile_digest: Required[str]
+    selection: Required[str]
+    changed_since: NotRequired[bool]
+    items: Required[list["KnowledgeSourceAssignedItem"]]
+    max_documents: NotRequired[int]
+    paused: NotRequired[bool]
+
+
+class KnowledgeSourceWorkerAssignPreviewOutput(TypedDict, total=False):
+    name: Required[str]
+    source_id: NotRequired[str]
+    created: Required[bool]
+    changed: Required[bool]
+    access_rule: Required["KnowledgeSourceAccessRule"]
+    stores_copy: Required[bool]
+    includes_later_matches: Required[bool]
+    item_count: Required[int]
 
 
 class KnowledgeSourceWorkerCapabilitiesInput(TypedDict, total=False):

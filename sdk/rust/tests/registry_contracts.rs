@@ -5072,6 +5072,20 @@ fn knowledge_source_worker_assign() {
     );
 }
 #[test]
+fn knowledge_source_worker_assign_preview() {
+    let value: clickhouse_loom::KnowledgeSourceWorkerAssignPreviewInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\",\"worker_subject\":\"sample\",\"reader\":\"sample\",\"ref\":\"sample\",\"generation\":1,\"profile_digest\":\"sample\",\"selection\":\"sample\",\"items\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeSourceWorkerAssignPreviewOutput = serde_json::from_str("{\"name\":\"sample\",\"created\":false,\"changed\":false,\"access_rule\":{\"reader_policy\":\"sample\"},\"stores_copy\":false,\"includes_later_matches\":false,\"item_count\":1}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["source_id"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.worker_assign_preview:source_id"
+    );
+}
+#[test]
 fn knowledge_source_live() {
     let value: clickhouse_loom::KnowledgeSourceLiveInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\",\"resource_id\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
@@ -15504,6 +15518,16 @@ fn curator_status() {
         encoded["setup"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "curator.status:setup"
+    );
+    assert_eq!(
+        encoded["mirrored_source"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "curator.status:mirrored_source"
+    );
+    assert_eq!(
+        encoded["mirrored_source_note"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "curator.status:mirrored_source_note"
     );
     assert_eq!(
         encoded["proposals"],

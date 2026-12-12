@@ -106,6 +106,14 @@ another user's row or document would outlive that user's erasure in someone else
 The recordings in flight per process are bounded by `knowledge_gaps_max_in_flight`; past
 it a miss is dropped and counted.
 
+**The rule mark.** Every row is written with `recorded_rule` 1 (`RECORDED_RULE_MIRROR` in
+`server/knowledge/domain/gaps.py`): its build records no miss for a request that read a
+mirror, so the row does not depend on what a mirror held for its asker. A row written
+without the column reads 0. The gap build, `knowledge.gaps.list` and
+`knowledge.gaps.draft` do not read the mark. The curator's question walk does: in a
+namespace with a mirrored source it counts a person only through a marked row
+([questions in a mirrored namespace](curator.md#questions-in-a-mirrored-namespace)).
+
 **The erasure fence.** A miss is inserted after the response, so a user erasure could run
 between the search and the insert. The recording reads `ledger_reads.unfinished_reaching`
 before the insert and records nothing when an erasure that reaches the miss (the
@@ -221,7 +229,11 @@ decide whether a gap may still be drafted from through one function (`eligibilit
 gaps are on, the asker floor is the one the caller read, the namespace's capture level
 is not `off`, no erasure that may have deleted a question was open at the caller's
 time or has finished since, the gap is in the latest build, and enough distinct people
-still asked one of its questions, counted again from the stored misses.
+still asked one of its questions, counted again from the stored misses. One statement
+counts the askers of each question and, beside them, those with a marked miss.
+`knowledge.gaps.draft` counts every asker. The walk counts the marked ones alone in a
+namespace with a mirrored source (`marked_only`), and answers `older_misses` for a gap
+that reaches the floor only with its other misses.
 
 ## Cost
 
@@ -271,6 +283,11 @@ meanwhile writes nothing and `knowledge.gaps.list` answers 503
 does ([rolling upgrades](rolling-upgrades.md)). The operator turns
 `knowledge_gaps_enabled` on only once every replica runs this build.
 
+A miss recorded by a build without `recorded_rule` reads 0 there, as a row inserted
+without the column does. The curator does not count it in a namespace with a mirrored
+source, so a draft there waits for enough marked misses, and the unmarked ones leave the
+count 7 days after they were recorded. No other reader of the table changes.
+
 Before a rollback to an older build, the operator turns `knowledge_gaps_enabled` off and
 deletes the rows of `loom.search_misses` and `loom.knowledge_gaps`, and runs the same
 delete again for what this build wrote in between. Both writers check the gate once and
@@ -292,6 +309,8 @@ table ([rollback](../operations/upgrades.md#rollback)).
   not `off`; its asker comes from the token, never the body.
 - A request marked as touching a mirror records no miss, and neither does a call made
   inside one.
+- A recorded miss carries the mark of that rule. The gap build and the gap list do not
+  read it.
 
 ## Source entry points
 

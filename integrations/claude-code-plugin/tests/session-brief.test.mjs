@@ -23,6 +23,7 @@ import {
   briefEnabled,
   briefPrimerEnabled,
   journalEvents,
+  lastCheck,
   outputPointers,
   primerLine,
   transcriptEvents,
@@ -262,6 +263,88 @@ test("both transcripts keep the check summary without copying its raw output", (
     assert.ok(note.length <= 400);
     assert.match(note, / — 9 passed in 0\.12s$/);
   }
+});
+
+/** A Claude Code transcript of shell commands and edits, in order: a
+ *  `[command, output, failed]` row is a run, a string an edited path. */
+function runs(...steps) {
+  return steps.flatMap((step, i) => {
+    const id = `t${i}`;
+    const use = (name, input) => ({ type: "assistant", message: { content: [{ type: "tool_use", id, name, input }] } });
+    if (typeof step === "string") return [use("Edit", { file_path: step })];
+    const [command, content, failed] = step;
+    return [
+      use("Bash", { command }),
+      { type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content, is_error: !!failed }] } },
+    ];
+  });
+}
+
+test("the last check is the session's last recognised run, passed or failed", () => {
+  assert.equal(lastCheck([]), "");
+  assert.equal(lastCheck(runs(["ls", "a.py\nb.py\n"])), "", "no runner summary, no check");
+  const passed = runs("src/calc.py", ["pytest -q", "..\n2 passed in 0.19s\n"]);
+  assert.equal(lastCheck(passed), "pytest -q — 2 passed in 0.19s");
+  const failed = runs(
+    ...[
+      ["pytest -q", "2 passed in 0.19s\n"],
+      ["pytest tests -q", "F.\n1 failed, 1 passed in 0.24s\n", true],
+    ],
+  );
+  assert.equal(lastCheck(failed), "pytest tests -q — 1 failed, 1 passed in 0.24s");
+  // A run of a minute or more prints its time twice.
+  const slow = runs(["pytest -q", "..\n===== 2 passed in 62.27s (0:01:02) =====\n"]);
+  assert.equal(lastCheck(slow), "pytest -q — 2 passed in 62.27s (0:01:02)");
+  assert.equal(transcriptEvents(slow).at(-1).text, "verification: pytest -q — 2 passed in 62.27s (0:01:02)");
+  // A run that could not start its tests, or ran none, is the last check too.
+  const broken = runs(["pytest -q", "5 passed in 1.20s\n"], ["pytest -q", "E   ImportError\n1 error in 0.52s\n", true]);
+  assert.equal(lastCheck(broken), "pytest -q — 1 error in 0.52s");
+  // One command that runs two checks names both results, the failure with the pass.
+  const two = runs(["pytest -q; ruff check .", "1 failed, 1 passed in 0.24s\nAll checks passed!\n"]);
+  assert.equal(lastCheck(two), "pytest -q; ruff check . — 1 failed, 1 passed in 0.24s; All checks passed!");
+  // pytest prints warnings before errors: a summary that opens with them is a run too.
+  const warned = runs(["pytest a.py", "5 passed in 1.20s\n"], ["pytest b.py", "1 warning, 1 error in 0.52s\n", true]);
+  assert.equal(lastCheck(warned), "pytest b.py — 1 warning, 1 error in 0.52s");
+  for (const summary of [
+    "no tests ran in 0.01s",
+    "3 deselected in 0.10s",
+    "1 xfailed, 1 xpassed in 0.20s",
+    "2 errors in 1.10s",
+  ]) {
+    assert.equal(
+      lastCheck(runs(["pytest -q", "5 passed in 1.20s\n"], ["pytest -k x", `${summary}\n`])),
+      `pytest -k x — ${summary}`,
+    );
+  }
+  // A check that passed and then failed shows the failure, in each runner's own words.
+  for (const [command, passed, failedLine] of [
+    ["ruff check .", "All checks passed!", "Found 3 errors."],
+    [
+      "mypy server",
+      "Success: no issues found in 12 source files",
+      "Found 2 errors in 1 file (checked 12 source files)",
+    ],
+    ["npx vitest run", " Tests  4 passed (4)", " Tests  1 failed | 3 passed (4)"],
+  ]) {
+    const twice = runs([command, `${passed}\n`], [command, `src/a.ts: wrong\n${failedLine}\n`, true]);
+    // A summary is kept on one line with single spaces.
+    assert.equal(lastCheck(twice), `${command} — ${failedLine.trim().replace(/\s+/g, " ")}`);
+  }
+  assert.equal(
+    lastCheck(runs(["ruff check .", "Found 1 error.\n[*] 1 fixable with the `--fix` option.\n", true])),
+    "ruff check . — Found 1 error.",
+  );
+  // Only a line that is a summary from its first word to its last.
+  assert.equal(lastCheck(runs(["make", "the build hit 1 error in 0.52s of work\nno tests ran here\n"])), "");
+  assert.equal(
+    lastCheck(runs(["make", "Found 3 errors. See the log\nI found 2 errors in 1 file (checked 12 source files)\n"])),
+    "",
+  );
+  // A result older than the last edit does not describe the tree any more.
+  const stale = runs(["pytest -q", "2 passed in 0.19s\n"], "src/calc.py");
+  assert.equal(lastCheck(stale), "pytest -q — 2 passed in 0.19s (files were edited after it)");
+  const long = runs(["pytest " + "tests/integration/test_feature.py ".repeat(30), "9 passed in 0.12s\n"]);
+  assert.ok(lastCheck(long).length <= 390, String(lastCheck(long).length));
 });
 
 test("a window over the cap keeps its head and tail", () => {

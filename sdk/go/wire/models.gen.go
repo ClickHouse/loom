@@ -4623,25 +4623,27 @@ type CuratorStatusInput struct {
 
 // CuratorStatusOutput is the response from curator.status.
 type CuratorStatusOutput struct {
-	IgnoredArgs *[]string                    `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string           `json:"did_you_mean,omitempty"`
-	Mirrored    *bool                        `json:"mirrored,omitempty"`
-	Degraded    *[]string                    `json:"degraded,omitempty"`
-	Mode        *string                      `json:"mode,omitempty"`
-	State       Optional[string]             `json:"state,omitempty"`
-	NextDueAt   Optional[string]             `json:"next_due_at,omitempty"`
-	LastPass    Optional[CuratorLastPass]    `json:"last_pass,omitempty"`
-	Setup       *[]CuratorSetup              `json:"setup,omitempty"`
-	Proposals   Optional[CuratorProposals]   `json:"proposals,omitempty"`
-	Flagged     Optional[CuratorFlagged]     `json:"flagged,omitempty"`
-	Stale       Optional[CuratorFindings]    `json:"stale,omitempty"`
-	Primer      Optional[CuratorPrimer]      `json:"primer,omitempty"`
-	Pin         Optional[CuratorFindings]    `json:"pin,omitempty"`
-	Unpin       Optional[CuratorFindings]    `json:"unpin,omitempty"`
-	Opinions    Optional[CuratorOpinions]    `json:"opinions,omitempty"`
-	Budget      Optional[CuratorBudget]      `json:"budget,omitempty"`
-	Stewardship Optional[CuratorStewardship] `json:"stewardship,omitempty"`
-	Drafts      Optional[CuratorDrafts]      `json:"drafts,omitempty"`
+	IgnoredArgs        *[]string                    `json:"ignored_args,omitempty"`
+	DidYouMean         *map[string]string           `json:"did_you_mean,omitempty"`
+	Mirrored           *bool                        `json:"mirrored,omitempty"`
+	Degraded           *[]string                    `json:"degraded,omitempty"`
+	Mode               *string                      `json:"mode,omitempty"`
+	State              Optional[string]             `json:"state,omitempty"`
+	NextDueAt          Optional[string]             `json:"next_due_at,omitempty"`
+	LastPass           Optional[CuratorLastPass]    `json:"last_pass,omitempty"`
+	Setup              *[]CuratorSetup              `json:"setup,omitempty"`
+	MirroredSource     *bool                        `json:"mirrored_source,omitempty"`
+	MirroredSourceNote *string                      `json:"mirrored_source_note,omitempty"`
+	Proposals          Optional[CuratorProposals]   `json:"proposals,omitempty"`
+	Flagged            Optional[CuratorFlagged]     `json:"flagged,omitempty"`
+	Stale              Optional[CuratorFindings]    `json:"stale,omitempty"`
+	Primer             Optional[CuratorPrimer]      `json:"primer,omitempty"`
+	Pin                Optional[CuratorFindings]    `json:"pin,omitempty"`
+	Unpin              Optional[CuratorFindings]    `json:"unpin,omitempty"`
+	Opinions           Optional[CuratorOpinions]    `json:"opinions,omitempty"`
+	Budget             Optional[CuratorBudget]      `json:"budget,omitempty"`
+	Stewardship        Optional[CuratorStewardship] `json:"stewardship,omitempty"`
+	Drafts             Optional[CuratorDrafts]      `json:"drafts,omitempty"`
 }
 
 // CuratorStewardship is a model used by Loom operations.
@@ -7929,6 +7931,39 @@ type KnowledgeSourceWorkerAssignOutput struct {
 	SourceID    string             `json:"source_id"`
 	Created     *bool              `json:"created,omitempty"`
 	Changed     *bool              `json:"changed,omitempty"`
+}
+
+// KnowledgeSourceWorkerAssignPreviewInput is the request to knowledge.source.worker_assign_preview.
+type KnowledgeSourceWorkerAssignPreviewInput struct {
+	Org           string                        `json:"org"`
+	Namespace     string                        `json:"namespace"`
+	Name          string                        `json:"name"`
+	WorkerSubject string                        `json:"worker_subject"`
+	Reader        string                        `json:"reader"`
+	Ref           string                        `json:"ref"`
+	Generation    int64                         `json:"generation"`
+	ProfileDigest string                        `json:"profile_digest"`
+	Selection     string                        `json:"selection"`
+	ChangedSince  *bool                         `json:"changed_since,omitempty"`
+	Items         []KnowledgeSourceAssignedItem `json:"items"`
+	MaxDocuments  *int64                        `json:"max_documents,omitempty"`
+	Paused        *bool                         `json:"paused,omitempty"`
+}
+
+// KnowledgeSourceWorkerAssignPreviewOutput is the response from knowledge.source.worker_assign_preview.
+type KnowledgeSourceWorkerAssignPreviewOutput struct {
+	IgnoredArgs          *[]string                 `json:"ignored_args,omitempty"`
+	DidYouMean           *map[string]string        `json:"did_you_mean,omitempty"`
+	Mirrored             *bool                     `json:"mirrored,omitempty"`
+	Degraded             *[]string                 `json:"degraded,omitempty"`
+	Name                 string                    `json:"name"`
+	SourceID             *string                   `json:"source_id,omitempty"`
+	Created              bool                      `json:"created"`
+	Changed              bool                      `json:"changed"`
+	AccessRule           KnowledgeSourceAccessRule `json:"access_rule"`
+	StoresCopy           bool                      `json:"stores_copy"`
+	IncludesLaterMatches bool                      `json:"includes_later_matches"`
+	ItemCount            int64                     `json:"item_count"`
 }
 
 // KnowledgeSourceWorkerAttention is a model used by Loom operations.

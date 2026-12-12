@@ -781,7 +781,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     exited and neither `system.processes` nor `system.asynchronous_inserts` shows an
     insert into either table ([knowledge gaps](knowledge-gaps.md#rolling-upgrades)).
     `tests/unit/test_knowledge_gaps.py` checks the refusals; the mixed-version gate does
-    not.
+    not. A miss N-1 records carries no rule mark (`recorded_rule` reads 0): in a
+    namespace with a mirrored source the curator does not count it, so drafts there wait
+    until such misses leave the 7-day count
+    ([the curator](curator.md#questions-in-a-mirrored-namespace)).
 49. **A document source's items** (`loom.knowledge_sources.source_kind`, `items_json`,
     `secret_enc`, migration `096_knowledge_source_items.sql`): N writes a source whose
     items the id-list `config` can hold (only non-recursive folders, at most 20 of
@@ -4101,8 +4104,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_org_suspension.py` checks the wait, and the mixed-version gate does
      not check this rule.
 
-212. **Session word search** (migrations `198_session_lexical.sql` and
-     `199_session_term_backfill.sql`): nothing is gated. N-1's inserts into
+212. **Session word search** (migrations `199_session_lexical.sql` and
+     `200_session_term_backfill.sql`): nothing is gated. N-1's inserts into
      `loom.conversations` and `loom.memory_evidence` feed N's two term views and build the
      text indexes into their parts, so the word statistics stay complete while N-1 serves,
      and N-1 reads none of the new objects. N-1's namespace erasure does not know
