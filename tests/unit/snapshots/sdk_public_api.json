@@ -167,6 +167,7 @@
       "methods": {
         "list": [
           "event_type",
+          "actor",
           "since",
           "limit",
           "cursor"
@@ -4117,7 +4118,8 @@
           "duration_ms",
           "metadata",
           "reflection",
-          "retain"
+          "retain",
+          "used_versions"
         ],
         "get": [
           "run_id"

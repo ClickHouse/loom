@@ -800,14 +800,16 @@ that is a bare distance call. `ORDER BY 1 - cosineDistance(…) DESC`, a second 
 `LIMIT n BY`, a window function or a `JOIN` fall back to a full scan silently. Vector
 queries order by a bare distance alias and compute similarity in Python. The chunk leg
 reads candidates with no `FINAL` or `JOIN`, then looks them up by primary key under
-`FINAL`. ClickHouse copies the vector literal for every `{q:Array(Float32)}` placeholder,
-so the fact leg binds it once, as `query_vector` in its `value_distance` column.
-`distance` and the key distance read those aliases. On 21k rows of 3,072-dim vectors in
-one part, one placeholder cost 44.9 ms of CPU and two cost 48.4 ms.
-`tests/unit/test_vector_search_query_shape.py` guards the shape. A `knowledge.search`
-ordered by date (`order: "recent"`) therefore runs no vector leg: its one statement sorts
-the lexical matches by `dated_at` with `LIMIT 1 BY` the document version, over the two
-lower-case text columns, the chunk keys and `dated_at`.
+`FINAL`. `tests/unit/test_vector_search_query_shape.py` guards the shape. A
+`knowledge.search` ordered by date (`order: "recent"`) therefore runs no vector leg: its
+one statement sorts the lexical matches by `dated_at` with `LIMIT 1 BY` the document
+version, over the two lower-case text columns, the chunk keys and `dated_at`. ClickHouse
+copies the vector literal for every `{q:Array(Float32)}` placeholder, so the fact leg
+binds it once, as `query_vector` in its `value_distance` column. `distance` and the key
+distance read those aliases. On 21k rows of 3,072-dim vectors in one part, one
+placeholder cost 44.9 ms of CPU and two cost 48.4 ms.
+`test_the_fact_statement_names_the_query_vector_once` in
+`tests/unit/test_memory_search_service.py` guards the one placeholder.
 
 ### Where there is a vector index, and why not elsewhere
 
@@ -1825,6 +1827,13 @@ instance transfer's stored bundle and older versions.
   `DELETE FROM` that names such a table, in the statement or through a constant of its
   module; it does not see a table that a caller passes in or another module names.
 
+- **The `entity_communities` pass** removes a namespace's rows of
+  `loom.entity_communities` with a lightweight `DELETE FROM` when its tested read finds
+  no pair a live row names (`server/memory/app/entity_communities.py`): a pass with no
+  row cannot replace the one before it. It reads first whether the namespace holds a
+  row, so a namespace with none sends no delete, and it waits for the delete inside the
+  worker's pass, where no request waits.
+
 - **Instance transfers** remove a transfer's stored bundle with a lightweight
   `DELETE FROM loom.instance_transfer_parts` by transfer id, and its row's older versions
   with one on `loom.instance_transfers` below a version
@@ -1975,8 +1984,6 @@ instance transfer's stored bundle and older versions.
   the namespace's admins claim (the key with no subject) and counts the admins under it.
   A change that rewrites an account's directory row (`loom.namespaces`), from any plane,
   holds that account's claim the same way, before any admins claim.
-  `task_claims`, `oauth_claims` and `grant_claims` exist in the schema and no code path
-  writes or reads them.
 - **Graph projections and graph writes** (`loom.graph_projections`, KeeperMap where the
   server has a Keeper): a projection holds one of 32 slot keys of its namespace and its
   end drops it (a begin whose insert failed uncertainly leaves its slot to go stale); a

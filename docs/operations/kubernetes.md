@@ -89,6 +89,12 @@ new choice of an existing setting, a widened bound). Set such a value in the upg
 after the one that changes the image. A live setting can also change without a rollout
 ([runtime settings](./runtime-settings.md)). `values.yaml` documents the chart's own values.
 
+`settingsFileWithPostgres` holds settings the file takes only with `postgres.host` set, for
+values that suit the [Postgres memory authority](postgres.md) alone, such as the cell
+overlay's entity extraction sizes ([a multi-org
+deployment](clickhouse-cloud.md#a-multi-org-deployment)). A key `settingsFile` also names
+keeps that value, and the chart refuses there what it refuses in `settingsFile`.
+
 ### Preparing a cell
 
 For [cell preparation](../architecture/cells.md#preparing-a-cell), enable the private
@@ -229,6 +235,9 @@ change needs `kubectl rollout restart`. Keep a reloader off the Secret that hold
 release notes ask for every pod at once (state that moves between builds), add
 `--set strategy.rollingUpdate.maxSurge=100%`, and set it back on the next upgrade:
 `--reuse-values` keeps it.
+
+The upgrade to the first release after 1.4 does not roll: every pod stops before the new
+ones start ([the full stop from 1.4](./upgrades.md#the-full-stop-from-14)).
 
 A stopping pod answers not-ready and keeps serving for `shutdown.readyDelaySeconds`
 (15 s) while the Service and the balancer drop it. uvicorn then waits up to

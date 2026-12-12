@@ -150,6 +150,7 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         scope_where=scope_where,
         scope_params=params,
         event_type=input.event_type,
+        actors=input.actor,
         since=input.since,
         limit=input.limit + 1,  # +1 to detect "more"
         ch=ch,

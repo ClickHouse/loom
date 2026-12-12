@@ -1982,3 +1982,62 @@ test("the extraction worker off shows its gap line at most weekly; a fake LLM sh
     /needs attention/,
   );
 });
+
+test("SessionStart syncs the default branch's markers before the pack, and an N-1 server leaves the primer unchanged", async (t) => {
+  const marker = "loom:aaaaaaaaaaaa.11111111";
+  const rulesCheckout = () => {
+    const made = checkout(t);
+    fs.writeFileSync(path.join(made.dir, "AGENTS.md"), `- a rule <!-- ${marker} -->\n`);
+    const git = (...args) =>
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: made.dir });
+    git("add", "-A");
+    git("commit", "-q", "-m", "rules");
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    return made;
+  };
+  const pack = () => ({ rendered: packText(2) });
+  const loom = await fakeLoom({ pack });
+  t.after(loom.close);
+  const { home, dir } = rulesCheckout();
+  const primer = await startSession(loom.url, dir, home);
+  const syncAt = loom.ops.indexOf("memory.instructions_sync");
+  assert.ok(syncAt >= 0 && syncAt < loom.ops.indexOf("context.pack"), loom.ops.join(", "));
+  const sent = loom.bodies["memory.instructions_sync"];
+  assert.equal(sent.repo, XY_REPO);
+  assert.deepEqual(sent.markers, [{ marker, path: "AGENTS.md", loaded_by: ["claude-code", "codex"] }]);
+  // An unchanged commit sends nothing at the next session start.
+  await startSession(loom.url, dir, home);
+  assert.equal(loom.ops.filter((op) => op === "memory.instructions_sync").length, 1);
+
+  // A server without the op answers 404: the primer is the one a sync that worked gives.
+  const old = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      if (req.url === "/v1/memory.instructions_sync") {
+        res.writeHead(404, { "content-type": "application/json" });
+        return res.end('{"detail":"Not Found"}');
+      }
+      const forward = http.request(
+        new URL(req.url, loom.url),
+        { method: req.method, headers: req.headers },
+        (answer) => {
+          res.writeHead(answer.statusCode, answer.headers);
+          answer.pipe(res);
+        },
+      );
+      forward.end(body);
+    });
+  });
+  await new Promise((r) => old.listen(0, "127.0.0.1", r));
+  t.after(() => {
+    old.closeAllConnections();
+    old.close();
+  });
+  const n1 = rulesCheckout();
+  const after = await startSession(`http://127.0.0.1:${old.address().port}`, n1.dir, n1.home);
+  // Each checkout has its own folder name (the project) and recalled-data id.
+  const same = (text) => text.replace(/loom-start-repo-\w+/g, "R").replace(/id="[0-9a-f]+"/g, 'id=""');
+  assert.ok(primer.includes("<memories>"));
+  assert.equal(same(after), same(primer));
+});

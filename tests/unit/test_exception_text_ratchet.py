@@ -79,7 +79,6 @@ BASELINE = {
     "server/erasure/api/erasure.py": 1,
     "server/erasure/app/backends.py": 1,
     "server/erasure/app/handlers.py": 1,
-    "server/erasure/app/saga.py": 1,
     "server/erasure/domain/scopes.py": 1,
     "server/erasure/workers/recovery.py": 1,
     "server/identity/app/claim_release.py": 1,

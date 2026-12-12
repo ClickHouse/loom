@@ -1119,6 +1119,11 @@ fn memory_ask() {
         "memory.ask:memory_keys"
     );
     assert_eq!(
+        encoded["memory_key_versions"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.ask:memory_key_versions"
+    );
+    assert_eq!(
         encoded["results"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.ask:results"
@@ -3471,6 +3476,16 @@ fn memory_reindex() {
     let value: clickhouse_loom::MemoryReindexOutput = serde_json::from_str("{\"processed\":1,\"skipped_already_current\":1,\"target_model\":\"sample\",\"target_dim\":1}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["left_out"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.reindex:left_out"
+    );
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.reindex:next_cursor"
+    );
 }
 #[test]
 fn memory_resolve_orphan_duplicates() {
@@ -5800,6 +5815,11 @@ fn knowledge_reports_list() {
         "knowledge.reports.list:reports"
     );
     assert_eq!(
+        encoded["targets"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.reports.list:targets"
+    );
+    assert_eq!(
         encoded["truncated"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "knowledge.reports.list:truncated"
@@ -6356,6 +6376,11 @@ fn conversation_search() {
         encoded["lexical_truncated"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "conversation.search:lexical_truncated"
+    );
+    assert_eq!(
+        encoded["empty_note"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "conversation.search:empty_note"
     );
 }
 #[test]
@@ -14188,6 +14213,11 @@ fn code_coverage() {
         encoded["as_of_commit"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "code.coverage:as_of_commit"
+    );
+    assert_eq!(
+        encoded["text_languages"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.coverage:text_languages"
     );
     assert_eq!(
         encoded["gaps"],

@@ -597,3 +597,137 @@ async def test_namespace_erasure_drops_its_index_and_leaves_the_other_namespaces
     assert steps["chunk_vectors.drop"]["rows_affected"] == 5
     assert result["census"]["loom.chunk_vectors"] == 0
     assert _index_rows(ch_client, org) == {("keep-me", "alice"): 4}
+
+
+@pytest.mark.asyncio
+async def test_a_reporter_s_erasure_removes_the_draft_of_their_report(
+    control_plane_url: str, mint_test_token, ch_client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One person files three missing-knowledge reports and the curator's pass drafts an
+    answer to each from a shared document: one draft waits, one is rejected and one is
+    accepted. Fails when the reporter's erasure leaves the waiting draft, leaves the
+    text of a decided one, completes with residue, or removes the accepted fact, which
+    is its reviewer's write."""
+    import httpx
+
+    from server.core.ch import get_client
+    from server.memory.app import curator_questions
+    from server.memory.domain.definitions import CURATOR_DRAFT_KIND
+    from server.memory.workers import curator as worker
+    from server.tasks.domain.session_runs import PASS_AGENT
+    from tests.integration._curator import _Org
+    from tests.integration.test_curator_pass import (
+        CASES,
+        _ByReport,
+        _drafting,
+        _report,
+        _report_drafts,
+        _scripted,
+    )
+
+    cases = CASES[:3]
+    model = _ByReport({case["problem"]: _scripted(case) for case in cases})
+    _drafting(monkeypatch, model)
+    ch = get_client()
+    await ch.connect()
+    try:
+        async with httpx.AsyncClient(base_url=control_plane_url, timeout=300) as client:
+            org = _Org(client, mint_test_token)
+            team = await org.namespace("assist")
+            for case in cases:
+                await org.call("knowledge.add", namespace=team, **case["document"])
+            reporter = f"rita-{uuid.uuid4().hex[:6]}"
+            rita = mint_test_token(
+                org=org.org,
+                namespaces=[team],
+                roles=["writer"],
+                subject=reporter,
+                is_service_account=False,
+            )
+            waiting, rejected, accepted = [
+                await _report(org, team, case["problem"], rita) for case in cases
+            ]
+            scope = {"org": org.org, "ns": team}
+            filed_by = ch_client.query(
+                "SELECT DISTINCT reporter FROM loom.knowledge_reports FINAL"
+                " WHERE org = {org:String} AND namespace = {ns:String}",
+                parameters=scope,
+            ).result_rows
+            assert [r[0] for r in filed_by] == [reporter]
+
+            assert (await worker.run_pass())["failed"] == 0
+            drafts = {row[3]: row for row in _report_drafts(ch_client, org, team)}
+            assert set(drafts) == {f"report:{r}" for r in (waiting, rejected, accepted)}
+            assert {row[1] for row in drafts.values()} == {"pending"}
+
+            # A person who administers the namespace decides two of the three.
+            alice = mint_test_token(
+                org=org.org,
+                namespaces=[team],
+                roles=["admin"],
+                subject="alice",
+                is_service_account=False,
+            )
+
+            async def review(report: str, **decision: object) -> None:
+                r = await client.post(
+                    "/v1/learnings.review",
+                    json={
+                        "org": org.org,
+                        "namespace": team,
+                        "candidate_id": drafts[f"report:{report}"][0],
+                        **decision,
+                    },
+                    headers={"Authorization": f"Bearer {alice}"},
+                )
+                assert r.status_code == 200, r.text[:400]
+
+            listed = await client.post(
+                "/v1/learnings.list",
+                json={"org": org.org, "namespace": team},
+                headers={"Authorization": f"Bearer {alice}"},
+            )
+            sha = {r["source_resource_id"]: r["content_sha256"] for r in listed.json()["rows"]}
+            await review(rejected, decision="reject", reason="The page is out of date.")
+            await review(accepted, decision="promote", approved_sha256=sha[f"report:{accepted}"])
+            key = curator_questions.report_draft_key(accepted)
+            fact = await org.call("memory.get", namespace=team, agent=PASS_AGENT, memory_key=key)
+            assert fact["value"] == cases[2]["scripted"]["value"]
+
+            # A run that finds rows behind a step names them as residue and is run again.
+            for _ in range(5):
+                result = await org.call(
+                    "erasure.request",
+                    scope_type="user_id",
+                    scope_value=reporter,
+                    requester="ops@example.com",
+                )
+                if result["status"] == "completed":
+                    break
+            assert result["status"] == "completed", result
+            assert result["census"]["loom.learnings_queue"] == 0
+            assert result["census"]["loom.knowledge_reports"] == 0
+
+            reports = ch_client.query(
+                "SELECT count() FROM loom.knowledge_reports"
+                " WHERE org = {org:String} AND namespace = {ns:String}",
+                parameters=scope,
+            ).result_rows
+            assert reports[0][0] == 0
+            # The waiting draft left with its report; a decided one keeps its decision
+            # and holds no text.
+            left = {
+                row[3]: (row[1], row[2], row[6]) for row in _report_drafts(ch_client, org, team)
+            }
+            assert left == {
+                f"report:{rejected}": ("rejected", CURATOR_DRAFT_KIND, ""),
+                f"report:{accepted}": ("promoted", CURATOR_DRAFT_KIND, ""),
+            }
+            # The accepted fact is its reviewer's write: it is served as before.
+            kept = await org.call("memory.get", namespace=team, agent=PASS_AGENT, memory_key=key)
+            assert (kept["value"], kept["content_sha256"]) == (
+                fact["value"],
+                fact["content_sha256"],
+            )
+    finally:
+        await ch.disconnect()

@@ -1,5 +1,5 @@
 // The Health page's namespace report and an operator's repairs.
-import { post } from "../api";
+import { LONG_CALL_MS, post } from "../api";
 import type { Identity, RequestOpts } from "../api";
 
 type Scope = Pick<Identity, "org" | "namespace">;
@@ -150,9 +150,17 @@ export async function sweepExpired(id: Scope, dryRun: boolean): Promise<ExpirySw
 
 export const REEMBED_LIMIT = 200;
 
-/** POST /v1/memory.reindex: re-embed up to REEMBED_LIMIT memories another embedding model made. */
-export async function reembedMemories(id: Scope): Promise<{ processed: number; target_model: string }> {
-  return post("/v1/memory.reindex", { org: id.org, namespace: id.namespace, limit: REEMBED_LIMIT });
+/** POST /v1/memory.reindex: re-embed up to REEMBED_LIMIT memories with no vector of the current model, below `cursor`. */
+export async function reembedMemories(
+  id: Scope,
+  cursor?: string,
+): Promise<{ processed: number; left_out: number; target_model: string; next_cursor: string | null }> {
+  // A page with texts the provider refuses is split until each is alone, which can outlast the 60 s default.
+  return post(
+    "/v1/memory.reindex",
+    { org: id.org, namespace: id.namespace, limit: REEMBED_LIMIT, cursor },
+    AbortSignal.timeout(LONG_CALL_MS),
+  );
 }
 
 /** POST /v1/facts.expire_by_adapter: tombstone the graph facts one extractor emitted. */

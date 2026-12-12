@@ -89,6 +89,14 @@ reported commit](#check-a-lesson-after-a-code-edit).
   [`namespace.validate`](../reference/operations/namespace.md#namespacevalidate) lists the
   memories whose code changed, was not found again or is gone, and the dashboard shows each
   memory's links and their state.
+- **Memories a merged PR or a closed issue made out of date.** A lesson that calls a PR
+  or issue unfinished ("waiting on #4127") is labelled
+  `(out of date: PR #4127 merged 2026-12-09)` on every read that serves it once the item
+  merges or closes, until its writer rewrites it or keeps it with `memory.verify`. The
+  check needs the repository indexed with PR history (`LOOM_CODE_PR_HISTORY_ENABLED`,
+  and a token for closed issues); `memory.health` names each repository whose memories
+  it cannot check, and why.
+  [Memories made stale by a PR or issue](../concepts/memory.md#memories-made-stale-by-a-pr-or-issue)
 - **Text that follows a rename.** After a rename or a move the link follows, the link
   pass swaps the old name or path for the new one in the text of a lesson written in the
   repository's code namespace, where the swap is certain, nobody holds the lesson and the

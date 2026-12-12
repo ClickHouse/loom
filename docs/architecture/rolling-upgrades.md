@@ -19,6 +19,25 @@ participants can remain live. ClickHouse-authority recovery uses the verified
 deployment's ClickHouse checks. Neither path treats an unknown authority as empty.
 See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline).
 
+## The first release after 1.4 needs a full stop
+
+The upgrade from 1.4 to the first release after it stops every process of the old build
+before the new build boots. A patch carries no migration, so every 1.4 build ends at
+migration 119, and the release after the line starts at 120. The new build's migrations run
+at its first boot under the migration lock, as on every upgrade, and the upgrades after it
+roll under the rules below again. This holds under the ClickHouse authority and the Postgres
+authority alike, from any 1.4 build: rule 185 asks for v1.4.2 only against rows an older
+process stores after its migration, and none runs then. The steps are in
+[the full stop from 1.4](../operations/upgrades.md#the-full-stop-from-14).
+
+The rules spread a change over several releases so that N-1 can serve beside N: a new
+table's writers in one release, its readers in the next, the old table's drop after that.
+The first release after 1.4 ships such changes whole, with no release between them to carry
+their earlier halves, so a 1.4 process serving beside it would read tables the new build no
+longer writes or has dropped. One short stop takes the place of those release boundaries. A
+rule below that names a step for a later release stays as written: for this one upgrade the
+full stop covers it.
+
 ## The rules
 
 1. **Migrations are additive** and run at boot under the migration lock. N-1 keeps
@@ -224,6 +243,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     N-1 ignores `assigned_to_me` and `filed_by_me` on `knowledge.reports.list` and
     names them in `ignored_args`, so an admin is answered the unfiltered queue there; its
     answer carries no `truncated`, and it refuses a caller below admin with 403.
+    N-1 also ignores `group_by` and `target_version` there and names them in
+    `ignored_args`: it answers the flat list and no `targets`, and the reports about
+    every revision of the item. Neither field stores anything.
     `memory.set`'s `if_match_sha256='absent'` uses an existing, nonempty precondition
     field. A build without this meaning refuses it as a hash mismatch, including on a
     missing key, instead of storing an unconditional write. First creation may therefore
@@ -1644,6 +1666,15 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     (rule 104). A rollback with drafts written follows rule 104.
     `tests/unit/test_curator_drafts.py` checks that no draft step runs before the fleet
     is ready.
+    A pass of N also takes the namespace's open missing-knowledge reports as questions
+    ([a report as a question](curator.md#a-report-as-a-question)), with no migration:
+    it sends the embedder and the model the first 600 characters of a report, from the
+    first pass a replica of N runs for a namespace in `assist`, and an operator who
+    wants none sent sets the namespace to `findings` before the first replica is
+    upgraded. N-1 drafts from no report. Its review shows a report's draft as a draft
+    whose question is no longer kept, with the same evidence and the same acceptance by
+    hash, and an erasure it runs leaves a draft whose report it deleted: N's residue
+    census counts that draft, and the next run of the erasure on N removes it.
     `tests/unit/test_curator_worker.py` and `tests/unit/test_namespace_curator_mode.py`
     check how a build treats a mode it does not know, and the mixed-version gate does
     not check this rule.
@@ -3898,18 +3929,38 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      object (an import keeps an object beside a string value) read the column under
      either build: they render such a string of a row N-1 stored in ClickHouse's
      spelling. Such a row holds no embedding row from N-1, whose embeddings insert admits
-     a row only when the hash it stored is the hash of the object in its column. N reads
-     a version written without a new value as it serves the row, the column's object
-     with each string as the row's text holds it, in the embeddings insert, the commit
-     checks and the refusal check: `memory.search` and `context.pack` return the row
-     once N writes its embedding row, as a `memory.set` of its key on N does. A refusal
+     a live row only when the hash the row carries is the hash of the object in its
+     head's column. N's embeddings insert admits a live row only when the hash it carries
+     is the hash of its head's value in one of the two forms a row stores: as a read
+     serves it, the column's object with each string as the row's text holds it, which a
+     verification and a restore store, or as the head's text holds it, which every write
+     stores: `memory.search` and `context.pack` return the row once N writes its
+     embedding row, as a `memory.set` of its key on N does. N takes both hashes from the
+     value the head holds, so it refuses a row over a head that was replaced, deleted or
+     redacted. N reads a version written without a new value as it serves the row in the
+     commit checks and the refusal check. The two forms differ for an object the
+     column does not render as written: one with a whole float or a key that holds a dot,
+     or with a null member or an empty object beside another member. N-1 admits no live
+     embedding row that carries
+     the hash of such an object's text, the hash a write stores. N-1 writes no embedding
+     row for its own write of such an object: `memory.search` and `context.pack` do not
+     return the memory, and N's embedding worker embeds it. Where the object replaced an
+     embedded value, the key keeps that value's embedding row and is found by its text.
+     A live re-emit that N-1 sends over a row N embedded (a status, an expiry, a counter)
+     is refused, so the change is on the memory row and not on its embedding row; a
+     tombstone is admitted. The key's next write on N, or `memory.reindex` with `force`
+     for its namespace, writes the embedding row of its head in both cases. An N-1 worker
+     that takes a stub N queued for such an object embeds it and has its fill refused on
+     each pass, until a worker of N fills it. A refusal
      record of a deleted object is the digest of the object. N-1 takes it of the column's
      object and checks a row by its column. N records the digest of each reading, the
      column's object and the object with each string as the row's text holds it, and its
      check inspects both, so a record of either build refuses a restored or carried
      version of the row on a replica of either build. A rollback
      changes no data: N-1 serves as written the rows
-     whose value N stored and renders its own as before.
+     whose value N stored and renders its own as before. A stub N queued for an
+     object the column does not render as written stays queued: the worker of N-1 embeds
+     it again on each pass and has its fill refused, until the deployment runs N again.
      `tests/integration/test_structured_value_strings.py` checks N's reading,
      `tests/integration/test_carried_version_stored_text.py` the text a version of N
      carries, and the mixed-version gate does not check this rule
@@ -3946,9 +3997,18 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      requires a suite over a source's documents. A sync turn of N-1 carries the
      `checks_held` record of a source's sync state forward without reading it, and
      writes a held file unchecked when its listing names it; N's next full listing
-     finds that file stored at its revision and drops its record. After a rollback N-1
-     writes covered documents unchecked and the stored requirement applies again once
-     N serves. `tests/unit/test_document_suite_gate.py` checks N's side, and the
+     finds that file stored at its revision and drops its record. A build that does
+     not record an assigned source's held puts answers the same 409, records nothing,
+     carries `checks_held` with its `listed` marks, `checks_held_over` and
+     `checks_held_over_pending` through its commits and state updates, neither sweeps
+     nor clears them when it closes a turn, and serves an assigned source's two fields
+     empty: during a rollout the list can differ by replica, miss a put that build
+     refused and keep an entry a turn it closed should have dropped, and the first
+     full listing completed after the rollout sets it right. After a rollback to that
+     build the record stays stored and unserved, and the worker needs no upgrade for
+     it. After a rollback N-1 writes covered documents unchecked and the stored
+     requirement applies again once N serves.
+     `tests/unit/test_document_suite_gate.py` checks N's side, and the
      mixed-version gate does not check this rule
      ([regression suites](regression-suites.md#rolling-upgrades)).
 
@@ -4130,6 +4190,57 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      N. A rollback leaves the indexes, the table and its views in place, and N-1 keeps
      feeding them.
 
+213. **`audit.list` filters by actor** (no migration): `actor` takes 1 to 20 exact
+     actors, and N answers the rows of any of them inside the caller's scope. N-1 does
+     not know the field: it serves the page unfiltered and names `actor` in
+     `ignored_args`, so while both builds serve, a page can hold other actors' rows. A
+     caller that relies on the filter reads `ignored_args` on every page and treats a
+     page that names `actor` as unfiltered: the knowledge factory example fails its
+     check on such a page and never reads it as proof that a principal wrote nothing.
+     The filter is sent again with every cursor, and a cursor one build issued pages
+     on the other (rule 4).
+     `tests/unit/test_audit_repo.py` checks the filter and
+     `tests/unit/test_sdk_example_knowledge_factory.py` the example's failed check; the
+     mixed-version gate does not check this rule.
+
+214. **Contract facets** (`loom.code_contract_facets`, migration
+     `202_code_contract_facets.sql`): N-1 neither reads nor writes the table (rule 1),
+     and N writes no contract kind into `loom.code_test_facets`, so no reader of N-1
+     sees one. The release carries a migration, so an N replica takes the worker lease
+     (rule 6) and only N's ingest changes the rows. N tombstones a file's contract rows
+     when it deletes the file, the old path of a rename included, before the file row.
+     After a rollback, N-1's file delete leaves those rows live at a path that no longer
+     exists. A namespace erasure or repository retire that N-1 runs purges the table
+     too: `code_index.purge` reads the code tables from `system.columns` at run time.
+     `tests/unit/test_contract_facets_table.py` checks that no contract kind is a
+     `code.tests_for` kind or a closest-test weight, and
+     `tests/unit/test_code_tombstone_file.py` the delete step; the mixed-version gate does
+     not check this rule.
+
+215. **Coverage text languages** (no migration): N publishes the namespace's text rows per
+     extension as `cov.text_exts` in the shared `coverage` state row. N-1 accepts N's row
+     and ignores the key. N treats a row without `text_exts`, which N-1 publishes, as
+     stale and computes it again once per counts fingerprint, so while both builds serve
+     a namespace the row can be computed again after each N-1 publication. On the wire,
+     `tier` and `text_languages` are added output fields that N-1 clients drop.
+     `tests/unit/test_code_status_ops.py` checks the recompute, and the mixed-version gate
+     does not check this rule.
+
+216. **A report names versions** (migration `203_run_used_versions.sql`): nothing is
+     gated. N-1 serves a `run.complete` that carries `used_versions`: it stores the keys,
+     ignores the versions and names the field in `ignored_args`. Its argument check has
+     no close field for the name, so the call is not refused as a misspelling of
+     `memories_used`. The Python run scope's close is such a call.
+
+217. **A run row N-1 writes again stores no versions** (no further migration): the run
+     ledger is rewritten whole on a grade, a `run.begin` sent again and a close, and it
+     is not among the tables whose unknown columns are carried, so N-1's write leaves
+     `used_versions` at its default. `run.reliance` on N then reads the item `reported`
+     with an empty `reported_version`, never `reported_and_served`: a state the report
+     did not earn is not answered. A `run.complete` sent again to N stores the versions.
+     N reads a row whose `memories_used` and `used_versions` have different lengths as
+     one that names no version.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -4162,6 +4273,12 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   list the run's memory and no document (`passage_receipts_across`, rule 181). Beside a
   base build without the receipt table this build writes no receipt, so both builds
   serve the two reads and what a run lists is skipped;
+- a `run.complete` that carries `used_versions` is served by a base build that does not
+  know the field, which stores the keys and names the field in `ignored_args`, from the
+  op and from the Python run scope; a run this build closes with the version it was
+  served reads `reported_and_served`, and after a grade by such a base build reads
+  `reported` with an empty `reported_version` (`reported_versions_across`, rules 216 and
+  217; what the run reads is skipped where the base build has no receipt table);
 - a promote by each build, and a demote by the base build, are in the history of shared
   copies: after each, this build states where that history starts and lists no gap of
   the shared copies with a count (`shared_history_across`, rule 158);

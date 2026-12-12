@@ -590,6 +590,27 @@ class _Channel:
         self.after_pause: list[tuple[str, str]] = []
         # Set at every request's start, for a test that waits for one.
         self.asked: asyncio.Event | None = None
+        # A resource's text when it is not the default one.
+        self.texts: dict[str, str] = {}
+        # The ids the server named as changed, answered to the next watch call and then
+        # dropped, as the source worker drops them; `watches` counts the calls.
+        self.changed: tuple[str, ...] = ()
+        self.watches = 0
+
+    async def watch(self, account: Any, *, require_current: Any, **_asked: Any) -> Any:
+        from server.knowledge.app.mcp_worker_read import WorkerWatch
+
+        self.watches += 1
+        named, self.changed = self.changed, ()
+        assert await require_current() == account
+        return WorkerWatch(
+            status="ok",
+            request_id=uuid.uuid4(),
+            watching=True,
+            resumed=True,
+            changed=list(named),
+            list_changed=False,
+        )
 
     async def _answer(self, op: str, scope: Any, require_current: Any) -> str:
         self.calls.append((op, scope.resource_id))
@@ -601,7 +622,7 @@ class _Channel:
             self.entered.set()
             await self.release.wait()
         await require_current()
-        return f"text of {scope.resource_id}"
+        return self.texts.get(scope.resource_id, f"text of {scope.resource_id}")
 
     async def copy(self, scope: Any, *, require_current: Any) -> Any:
         from server.knowledge.app.mcp_worker_read import WorkerDocument, WorkerReading

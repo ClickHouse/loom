@@ -886,6 +886,29 @@ never linked, is not counted. How far each repository's links trail its
 index is a gauge, and a health warning when it lasts
 ([monitoring](../operations/monitoring.md#what-to-alert-on)).
 
+### Memories made stale by a PR or issue
+
+A memory that calls a PR or issue unfinished ("waiting on #4127", "blocked by issue 12")
+is out of date once the item merges or closes after the text was written. Every read
+that serves it labels its line, for example `(out of date: PR #4127 merged 2026-12-09)`,
+under one legend line that says what the label asks: `memory.search` and its reader
+block, the `loom_search` text, `context.pack` (its startup listing, memories, decisions,
+`memory_stack` and `other_namespaces` sections), `memory.stack` and `memory.for_file`.
+A hit, entry or row in JSON carries the item as `event`, and its `use_guidance` asks
+for a recheck (`next_step: recheck_source`, reason `event_recheck_needed`). The label
+stays until the writer rewrites the memory or keeps it with `memory.verify`; a pin
+keeps it.
+
+On a server with sign-in, a labelled memory the caller did not write names its writer
+(`by=<writer>`), and the legend adds that a line with `by=` is a teammate's: the agent
+tells the user about it and never changes it. A server without sign-in has one user, so
+every memory is that user's and the legend never adds this.
+
+Only repositories Loom indexes with PR history, and that the caller may read, label a
+memory. A read that cannot reach the items in time serves its lines unlabelled and
+names `use_guidance: event_state_unknown` in `degraded`
+([memories made stale by an event](../architecture/memory-architecture.md#memories-made-stale-by-an-event)).
+
 ### A memory's text after a rename
 
 A link that followed its definition to another name or path is at its code, and the
@@ -1079,10 +1102,10 @@ what Loom had recorded by T: each key's newest version at T
 ([past-time reads](../features/memory/past-time-reads.md)).
 
 Under `newest_wins`, a templated substitution retires the peer only if the peer's
-`valid_at` is not later than the new row's (a new row that ended with no start is dated
-a second before its `valid_to`), so a backfill of old facts does not retire current
-ones. This is valid time plus a retirement stamp, not a bi-temporal model:
-supersession, not exclusion by date, decides which of two rows is current. A full
+`valid_at` is not later than the new row's (a new row with a `valid_to` and no start is
+dated a second before it), so a backfill of old facts does not retire current ones.
+This is valid time plus a retirement stamp, not a bi-temporal model: supersession, not
+exclusion by date, decides which of two rows is current. A full
 interval model would need every writer to state when each fact ended, which agents
 rarely know.
 

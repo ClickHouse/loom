@@ -20,6 +20,9 @@ export interface ConversationHit {
   ref?: string; // session:<id>#<n>
   title?: string;
   by?: string; // who said it, when not the caller
+  // "evidence": a turn kept for memories from a session that was not recorded, so it has
+  // no thread to open. Absent from a previous build's answer during a rolling upgrade.
+  source?: "conversation" | "evidence";
 }
 
 export type SearchScope = "this" | "all_mine";
@@ -179,6 +182,9 @@ export interface LearningEntry {
   rationale: string;
   // Which producer filed it; `assistant_turn` is a rule a bot stated about itself.
   source_kind?: string;
+  // What the candidate rests on, by its producer; for a `curator_draft` that answers a
+  // missing-knowledge report, `report:` and the report's id.
+  source_resource_id?: string;
   // The agent an `assistant_turn` rule is for; "" otherwise.
   agent?: string;
   // `curator_draft` rows: the server's hash of `proposed_value`, echoed as `approvedSha256`

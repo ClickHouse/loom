@@ -127,8 +127,9 @@ collision cannot turn a different fact into the target of permanent refusal.
 
 Vector maintenance reports only acknowledged replacements. A legacy vector without a
 source hash stays held when its complete source cannot be proved; `--delete-old` keeps
-that organization's old vectors. Run `memory.reindex` with `force=true` to rebuild such
-vectors from the complete authoritative values.
+that organization's old vectors. Run `memory.reindex` with `force=true`, passing each
+call's `next_cursor` back until it is null, to rebuild such vectors from the complete
+authoritative values.
 
 Permanent refusal also applies to `memory.restore` and snapshot restoration. Automatic
 retirement can still be undone when the content has not been refused. Keeping the

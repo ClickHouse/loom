@@ -226,6 +226,19 @@ the same pattern, a `grants.revoke`. With the workers off, none acts on a restor
 before that removal is issued. Stop the process and start the deployment as usual once
 they are issued.
 
+Token revocations, signing keys and bots live in ClickHouse under either authority, so a
+restore of ClickHouse loses those written after the backup: a revoked token, a disabled or
+replaced bot and a retired key work again, and so do the tokens a subject cutoff (an SSO
+adopt, an admin revoke, an org admin removal) or a SCIM deactivation ended. With sign-in on,
+once every process has stopped and before the restore, record them with the deployment's
+configuration as [step 2 of restoring Lite](#restoring-lite) does:
+`loom revoke-token --list --json`, `loom signing-key list` and `loom bot list`. After the
+restore, before the deployment serves, issue each again by its `kind`, as steps 3 and 4
+there do: `loom revoke-token`, `loom bot disable` or the bot's last `loom bot create`, and
+`loom signing-key retire` from the command line, then each other cutoff, SCIM deactivation
+and org admin removal through the server started with its workers off on an address no
+client is configured for, as above.
+
 ## Verifying the audit log after a restore
 
 `python dev/verify_audit_chain.py [--org X] [--ts-since YYYY-MM-DD] [--json]` recomputes
@@ -244,12 +257,12 @@ ClickHouse restore. Each is scoped to one namespace. `namespace.snapshot`,
 by name or over HTTP, or use the [dashboard](../features/dashboard.md)'s Health →
 Repairs tab, where a namespace admin downloads a snapshot, restores one and rolls back.
 
-| Operation            | Role                                                   | Does                                                                                                                                                                                                                                                                                                                                                                      |
-| -------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `memory.restore`     | `WRITER`                                               | reverses one automatic tombstone when no refusal exists                                                                                                                                                                                                                                                                                                                   |
-| `namespace.snapshot` | `ADMIN`                                                | freezes a namespace's memories, types, grants and an audit tail (`include_audit_tail_n`, default 1000) as a JSON payload; `include_embeddings=false` (the default) lets the target re-embed under its own model                                                                                                                                                           |
-| `namespace.restore`  | `VIEWER` on a fresh target, `ADMIN` on an existing one | writes a snapshot payload into `target_namespace` (optionally `rebind_agent`); idempotent by `snapshot_id`. Rows keep `version`, `content_sha256` and the attestation columns, so `verified_by` stays; a payload value its column cannot hold (a memory id that is not a UUID) is refused with 422. A collection is refused: its snapshot restores into a plain namespace |
-| `namespace.rollback` | `ADMIN`                                                | returns every memory head (or `memory_keys`) to the version it had at `as_of`: reinstates the older version as the new head, tombstones keys created after it. Dry run by default (`dry_run=false` applies); at most `max_keys` per call (`truncated` says when to call again)                                                                                            |
+| Operation            | Role                                                   | Does                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| -------------------- | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory.restore`     | `WRITER`                                               | reverses one automatic tombstone when no refusal exists                                                                                                                                                                                                                                                                                                                                                                     |
+| `namespace.snapshot` | `ADMIN`                                                | freezes a namespace's memories, types, grants and an audit tail (`include_audit_tail_n`, default 1000) as a JSON payload; `include_embeddings=false` (the default) lets the target re-embed under its own model                                                                                                                                                                                                             |
+| `namespace.restore`  | `VIEWER` on a fresh target, `ADMIN` on an existing one | writes a snapshot payload into `target_namespace` (optionally `rebind_agent`); idempotent by `snapshot_id`. Rows keep `version`, `content_sha256` and the attestation columns, so `verified_by` stays; a payload value its column cannot hold (a memory id that is not a UUID), or a memory value nested deeper than Loom reads, is refused with 422. A collection is refused: its snapshot restores into a plain namespace |
+| `namespace.rollback` | `ADMIN`                                                | returns every memory head (or `memory_keys`) to the version it had at `as_of`: reinstates the older version as the new head, tombstones keys created after it. Dry run by default (`dry_run=false` applies); at most `max_keys` per call (`truncated` says when to call again)                                                                                                                                              |
 
 Under the Postgres authority a restore leaves out a memory an erasure removed from the
 target while its [deletion evidence](../architecture/storage-authority.md) is kept, and

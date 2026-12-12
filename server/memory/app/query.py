@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 import uuid
 from datetime import datetime
@@ -17,6 +18,7 @@ from server.core.ch import caller_shaped, get_client
 from server.core.datetimes import naive_utc_now
 from server.core.past_time import Instants
 from server.core.tag_sql import TagFilter, list_tag_filter, tag_where
+from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_where, session_where, user_where
 from server.memory.api.models_bulk import MemoryBulkGetInput, MemoryBulkGetOutput
@@ -194,7 +196,12 @@ def _record_read_exposure(operation: str, input: Any, keys: list[str]) -> None:
         log.warning("exposure-ledger schedule failed (non-fatal): %s", e)
 
 
-_list_counts_cache: dict[tuple[Any, ...], tuple[int, int]] = {}
+# A listing's (total, today) counts, keyed by its filters and the namespace version they
+# were read at: a write moves the version, so an entry is never stale and only the bound
+# drops it.
+_list_counts_cache: TtlCache[tuple[Any, ...], tuple[int, int]] = TtlCache(
+    math.inf, name="memory.list_counts", maxsize=2048
+)
 
 
 def reset_list_counts_cache() -> None:
@@ -541,9 +548,7 @@ async def _list_counts(
             scope=scope,
         )
         if remembered:
-            if len(_list_counts_cache) > 2048:
-                _list_counts_cache.clear()
-            _list_counts_cache[count_key] = (total, today)
+            _list_counts_cache.put(count_key, (total, today))
     return total, today
 
 

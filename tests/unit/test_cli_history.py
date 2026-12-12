@@ -1444,6 +1444,41 @@ def test_history_run_of_a_run_id_alone_prints_an_answer_with_no_coverage(
     assert code == 0 and json.loads(out) == older
 
 
+def test_history_run_prints_the_version_a_report_named(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a `reported` item whose report names a version the run was not served
+    prints the line of one whose report names none, or when an item with no named
+    version prints one."""
+    served = {
+        "namespace": "team",
+        "kind": "memory",
+        "state": "reported",
+        "last_served_at": "2029-12-30T10:00:05.000Z",
+        "revisions": [{"versions": ["1893488400000000000"], "past_time": False}],
+    }
+    answer = {
+        **RUN_ANSWER,
+        "items": [
+            {**served, "key": "named", "reported_version": "1893488400000000256"},
+            {**served, "key": "unnamed", "reported_version": ""},
+            # A build one release behind sends no such field.
+            {**served, "key": "older"},
+        ],
+    }
+    _wired(monkeypatch, tmp_path, _Wire(answer))
+
+    code, out, err = _history_run(capsys, "r1")
+
+    assert (code, err) == (0, "")
+    served_at = "  versions 1893488400000000000  last served 2029-12-30T10:00:05.000Z"
+    assert out.splitlines()[:3] == [
+        "memory  named  reported  reported version 1893488400000000256" + served_at,
+        "memory  unnamed  reported" + served_at,
+        "memory  older  reported" + served_at,
+    ]
+
+
 def test_history_run_served_key_lists_runs(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

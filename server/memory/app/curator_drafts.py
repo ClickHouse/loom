@@ -1,9 +1,10 @@
-"""The draft step of an `assist` pass: an answer to a repeated question, drafted from
-one shared document as a private candidate for an administrator's review.
+"""The draft step of an `assist` pass: an answer to a repeated question or to an open
+missing-knowledge report, drafted from one shared document as a private candidate for
+an administrator's review.
 
 After the question walk, the step takes the questions the walk counted as `draftable`,
-most asked first, and goes on with each from where the walk left it. The first step
-that ends a question gives it its code:
+the reports first and then the gaps, most asked first, and goes on with each from where
+the walk left it. The first step that ends a question gives it its code:
 
 5. the material a call would be shown was shown before, and the question was decided
    on it: `unchanged`, and no call;
@@ -11,14 +12,17 @@ that ends a question gives it its code:
    value rests on (`curator_prompts.parse_draft`); the value must not read as sensitive;
 7. each quote stands in the passage it names and in the cited revision of the document
    (`check_citations`);
-8. the gap may still be drafted from;
+8. the gap may still be drafted from, or the report is still open
+   (`report_questions.still_open`): one that is gone ends as `erasure`, one that is no
+   longer open as `report_closed`;
 9. `memory.set` would take the answer as a fact under the question's draft key: a dry
    run, which writes nothing;
 10. one `pending` review candidate is written, where the question has none.
 
 The material is passages of one revision of one document: those of the walk's first
 passage. The candidate holds the answer and a pointer to the document, its revision and
-where each quote stands, never a quote's text. It is not a fact: no search and no
+where each quote stands, never a quote's text. A report's candidate names the report by
+its id (`codes.report_source`) and holds none of its words. It is not a fact: no search and no
 listing of memories serves it, only an administrator of the namespace lists it, and a
 person makes it a fact by accepting its hash (`curator_draft_review`).
 
@@ -47,8 +51,8 @@ from server.core.datetimes import UNIX_EPOCH, to_naive_utc
 from server.core.errors import LoomServerError
 from server.core.naming import is_reserved_name
 from server.knowledge.api.models_citations import Citation, CitationRef
+from server.knowledge.app import report_questions
 from server.knowledge.app.citations import check_citations
-from server.knowledge.app.gap_drafts import BuiltGap
 from server.knowledge.domain import citation_pointer
 from server.knowledge.domain.citations import compared_text
 from server.llm import client as llm_client
@@ -113,13 +117,14 @@ def material_of(passages: Sequence[Any]) -> Material | None:
     return Material(str(first.source_uri), int(first.revision), tuple(same))
 
 
-def material_hash(gap_id: str, material: Material) -> str:
+def material_hash(source_id: str, material: Material) -> str:
     """What a pass row keeps of the material a question was decided on: 12 hex digits of
-    a hash of the question's gap, the document, its revision, each passage and the
-    prompt's version, keyed under a label of its own. Every viewer of the namespace
-    reads the row, and it names neither the document nor a passage."""
+    a hash of the question's source id (its gap, or its report), the document, its
+    revision, each passage and the prompt's version, keyed under a label of its own.
+    Every viewer of the namespace reads the row, and it names neither the document nor
+    a passage."""
     shown = [
-        gap_id,
+        source_id,
         material.key,
         material.revision,
         [
@@ -214,17 +219,23 @@ async def _cited(
 
 
 def candidate(
-    org: str, namespace: str, gap: BuiltGap, value: str, pointer: dict[str, Any], started_s: int
+    org: str,
+    namespace: str,
+    question: questions.Question,
+    value: str,
+    pointer: dict[str, Any],
+    started_s: int,
 ) -> dict[str, Any]:
-    """The review candidate of a drafted answer to `gap`, as the queue stores it. Its
-    id is derived from the gap, so one question has one candidate. `proposed_at` is the
-    start of the pass: an erasure unfinished at any time since then refuses the write
-    and, later, the promotion (`definition_queue.writing`)."""
+    """The review candidate of a drafted answer to `question`, as the queue stores it.
+    Its id is derived from the question's source id, so one question has one candidate,
+    and no column holds a word of the question. `proposed_at` is the start of the pass:
+    an erasure unfinished at any time since then refuses the write and, later, the
+    promotion (`definition_queue.writing`)."""
     return {
-        "candidate_id": candidate_id(org, namespace, CURATOR_DRAFT_KIND, gap.gap_id),
+        "candidate_id": candidate_id(org, namespace, CURATOR_DRAFT_KIND, question.source_id),
         "org": org,
         "namespace": namespace,
-        "memory_key": questions.draft_key(gap.gap_id),
+        "memory_key": question.key,
         "memory_type": "semantic",
         "proposed_value": json.dumps(value),
         "supporter_count": 0,
@@ -232,7 +243,7 @@ def candidate(
         "supporters": [],
         "rationale": codes.DRAFT_RATIONALE,
         "source_kind": CURATOR_DRAFT_KIND,
-        "source_resource_id": gap.gap_id,
+        "source_resource_id": question.source_id,
         "agent": PASS_AGENT,
         "evidence": json.dumps(pointer),
         "status": "pending",
@@ -318,31 +329,52 @@ class _Pass:
     marked_only: bool
 
 
-async def _checked(at: _Pass, gap: BuiltGap, material: Material, draft: Draft) -> str:
+# The code of a report that is no longer open, by what `still_open` answers of it.
+_REPORT_ENDED = {
+    report_questions.GONE: codes.QUESTION_ERASURE,
+    report_questions.CLOSED: codes.QUESTION_REPORT_CLOSED,
+}
+
+
+async def _still_asked(at: _Pass, question: questions.Question) -> str:
+    """Step 8: '' for a question a draft may still rest on, else its code. An erasure
+    may have reached a gap's questions, or the gap lost its askers, counted as the walk
+    counted them. A report is read again: it may be gone, or no longer open. A report
+    read that fails raises, and the question ends as `store_busy`."""
+    if question.gap is not None:
+        return await questions.eligibility(
+            at.org, at.namespace, question.gap, at.built_s, marked_only=at.marked_only
+        )
+    state = await report_questions.still_open(at.org, at.namespace, question.report_id)
+    return _REPORT_ENDED.get(state, "")
+
+
+async def _checked(
+    at: _Pass, question: questions.Question, material: Material, draft: Draft
+) -> str:
     """Steps 7 to 10 for a draft in the required form: the code the question ends
     with."""
     pointer = await _cited(at.org, at.namespace, material, draft, pass_run_id(at.started_s))
     if pointer is None:
         return codes.QUESTION_QUOTE_NOT_FOUND
-    # Step 8: an erasure may have reached the questions, or the gap lost its askers,
-    # counted as the walk counted them.
-    code = await questions.eligibility(
-        at.org, at.namespace, gap, at.built_s, marked_only=at.marked_only
-    )
+    code = await _still_asked(at, question)
     if code:
         return code
-    row = candidate(at.org, at.namespace, gap, draft.value, pointer, at.started_s)
+    row = candidate(at.org, at.namespace, question, draft.value, pointer, at.started_s)
     return await _refused(at.org, at.namespace, row) or await write(row, at.began)
 
 
 async def _drafted(
-    at: _Pass, gap: BuiltGap, material: Material, work: curator_opinions.ModelWork
+    at: _Pass,
+    question: questions.Question,
+    material: Material,
+    work: curator_opinions.ModelWork,
 ) -> str:
     """Steps 6 to 10 for one question: the code it ends with. A failed call, a call out
     of time and a store that does not answer end the question for this pass only. A
     hold on the org's model calls and an erasure are raised to the step."""
     try:
-        text = await _ask(at.org, at.namespace, gap.head, material, at.capture, work)
+        text = await _ask(at.org, at.namespace, question.text, material, at.capture, work)
     except customer.HOLDS:
         raise
     except TimeoutError as e:
@@ -357,7 +389,7 @@ async def _drafted(
     if detect_sensitivity(draft.value):
         return codes.QUESTION_SENSITIVE_VALUE
     try:
-        return await _checked(at, gap, material, draft)
+        return await _checked(at, question, material, draft)
     except customer.HOLDS:
         raise
     except definition_queue.EvidenceErased:
@@ -401,51 +433,49 @@ async def run_step(
     work: curator_opinions.ModelWork,
 ) -> None:
     """The draft step of the pass that began at `began` (monotonic) and `started_s`
-    (epoch seconds): take up the questions `walked` counted as `draftable`, most asked
-    first, with at most `DRAFT_CALLS_A_PASS` calls, and leave on `walked` the code each
+    (epoch seconds): take up the questions `walked` counted as `draftable`, in the
+    walk's order, with at most `DRAFT_CALLS_A_PASS` calls, and leave on `walked` the code each
     ended with and on `work` the calls made. A question not taken up stays
     `draftable`. No call is made before every replica keeps a draft private, or while
     `DRAFT_OPEN_MAX` drafted answers wait for review."""
     if not walked.draftable or not await _ready(org, namespace, work):
         return
-    todo = [
-        (questions.question_hash(gap.gap_id), gap, passages) for gap, passages in walked.draftable
-    ]
+    todo = walked.draftable
     if not await gates.under_draft_cap(org, namespace):
-        for question, _, _ in todo:
-            walked.record(question, codes.QUESTION_DRAFT_CAP)
+        for question, _ in todo:
+            walked.record(question.hash, codes.QUESTION_DRAFT_CAP)
         return
     seen = await _shown_before(org, namespace)
     capture = await capture_consent.resolve_or_off(org, namespace)
     at = _Pass(org, namespace, began, started_s, capture, walked.built_s, walked.marked_only)
     calls = 0
-    for n, (question, gap, passages) in enumerate(todo):
+    for n, (question, passages) in enumerate(todo):
         material = material_of(passages)
         if material is None:
-            walked.record(question, codes.QUESTION_NO_EVIDENCE)
+            walked.record(question.hash, codes.QUESTION_NO_EVIDENCE)
             continue
-        shown = material_hash(gap.gap_id, material)
-        if shown in seen.get(question, ()):
-            walked.record(question, codes.QUESTION_UNCHANGED, shown)
+        shown = material_hash(question.source_id, material)
+        if shown in seen.get(question.hash, ()):
+            walked.record(question.hash, codes.QUESTION_UNCHANGED, shown)
             continue
         if calls >= codes.DRAFT_CALLS_A_PASS:
             continue
         stopped = await _gate(at, work)
         if stopped:
-            for later, _, _ in todo[n:] if stopped != _LEFT else ():
-                walked.record(later, stopped)
+            for later, _ in todo[n:] if stopped != _LEFT else ():
+                walked.record(later.hash, stopped)
             break
         calls += 1
         try:
-            code = await _drafted(at, gap, material, work)
+            code = await _drafted(at, question, material, work)
         except customer.HOLDS:
             # Switched off, or no longer read, since the gate read the switch.
             work.code = codes.MODEL_OFF
             break
         except definition_queue.EvidenceErased:
             # An erasure reached the namespace during the pass: no more is drafted in it.
-            walked.record(question, codes.QUESTION_ERASURE)
+            walked.record(question.hash, codes.QUESTION_ERASURE)
             break
-        walked.record(question, code, shown if code in codes.DRAFT_DECIDED else "")
+        walked.record(question.hash, code, shown if code in codes.DRAFT_DECIDED else "")
     if work.code == codes.MODEL_NOT_CALLED and work.llm_calls:
         work.code = codes.MODEL_OK

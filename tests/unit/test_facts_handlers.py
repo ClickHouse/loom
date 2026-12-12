@@ -963,7 +963,7 @@ async def test_traverse_hub_lookup_fails_open(monkeypatch: pytest.MonkeyPatch) -
     assert "weather" in {n.entity for n in out.nodes} and out.hubs == []
     # The walk says the policy was off, and the memo does not keep it for the next caller.
     assert degradations.current() == ["facts.traverse: hub_policy_off (RuntimeError)"]
-    assert facts_handlers._memo.cache == {}
+    assert len(facts_handlers._walks) == 0
 
 
 def test_is_hub_rules_compose_and_ignore_unknown_degrees() -> None:

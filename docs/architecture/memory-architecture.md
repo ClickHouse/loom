@@ -270,12 +270,13 @@ admits such a fill only while the head holds the stub's content. A filled row th
 other text keeps it until its key is written again or `memory.reindex` runs with `force`;
 one with no key-axis vector is also given it by `loom reembed --key-only`. A row that keeps
 failing accrues `embed_attempts` and is marked `embed_failed_at` so it cannot stall the
-batch. A key the provider refuses (a 401 outside the bearer mode, or Gemini's 400
-`API_KEY_INVALID`) is no row's failure: after one call, the identity's rows (the org's,
-with no identity header set) are held for `LOOM_INFERENCE_REFUSAL_COOLDOWN_SECONDS` with
-no attempt spent, and the pass records a failed leg naming the org, with the status and
-error code, never the provider's message, which can quote part of the key. A 403 stays each row's
-failure, stored the same short way. Every vector leg filters `embedding_dim > 0`.
+batch; `memory.reindex` re-embeds it from its stored value. A key the provider refuses (a
+401 outside the bearer mode, or Gemini's 400 `API_KEY_INVALID`) is no row's failure: after
+one call, the identity's rows (the org's, with no identity header set) are held for
+`LOOM_INFERENCE_REFUSAL_COOLDOWN_SECONDS` with no attempt spent, and the pass records a
+failed leg naming the org, with the status and error code, never the provider's message,
+which can quote part of the key. A 403 stays each row's failure, stored the same short
+way. Every vector leg filters `embedding_dim > 0`.
 
 ### Repair walks
 
@@ -1041,6 +1042,55 @@ read there by the links' sort keys, at a past time only. Both reads are sequenti
 inside the replication window after the namespace's last graph write, as a walk is. A
 labeled `facts.path` reads every open triple.
 
+The other readers of the graph place the same fragment, each in a statement of
+`server/memory/store/graph_reads.py` that also holds the form a namespace is read by
+until `graph_support.applies` answers for it:
+
+- Graph-mode expansion (`expansion_hop_sql`) tests the pairs of its seeds before it
+  ranks their neighbours. Its scope can hold several namespaces, so its fact
+  (`graph_support.SCOPED_PAIRS`) carries the namespace in the pair, in the links' key
+  and in the rows' sort key: a pair is tested in the namespace that stores it, and a
+  pair of a namespace the sweep has not passed is followed on its interval. The search
+  drops a hub from its seeds, so the pairs tested do not grow with the namespace. A hop
+  at the query's date tests a pair as a walk with `as_of` does.
+- The triple match (`triple_match_sql`) returns the keys of the rows that hold a
+  matched relation at their current value, which the test's read of the rows gathers.
+  A relation stored only as facet edges has no row and returns no key.
+- The top entities of `namespace.summary` and the hubs of `memory.outline`
+  (`server/memory/app/graph_entities.py`) rank as before, test the first
+  `limit * WINDOW` ranked entities with the hop statement of a walk that keeps one pair
+  a parent, and rank once more, to `limit * SCAN`, when fewer than `limit` pass. A
+  candidate that hop cannot decide (`short`) has every pair tested in a second
+  statement that reads those candidates alone: a row of the first is the answer for
+  its entity. `loom.entity_degree` ranks and names no fact: it is not read under the
+  test.
+- The communities pass (`community_pairs_sql`) tests the strongest pairs it reads. A
+  pass with no row replaces none, so where the tested read finds no pair the pass
+  counts the pairs that read held (the same statement, `counted`). A read that held
+  every pair of the namespace has shown that no live row names one: the pass removes
+  the namespace's rows from `loom.entity_communities` with a lightweight delete
+  (`retire_passes`), and the entities of its last pass leave with it. A read that was
+  cut tested the strongest pairs only, so the pass removes nothing.
+- `loom entity-export` (`export_pairs_sql`, `export_relations_sql`) tests every fact of
+  the namespace. With `--all` it exports the stored rows and its description says so.
+- `memory.backlinks` (`sharing_memories_sql`) lists the keys of the rows that hold a
+  pair naming an entity of the memory. The memory's own entities are those of the
+  pairs a live row under its key holds (`held_own`, which the fragment reports for
+  one key whatever the cut of a pair's keys), read in the same statement. The read
+  follows no entity over the hub degree the expansion drops a seed at
+  (`graph_reads.HUB_DEGREE`), so the pairs it tests do not grow with the namespace.
+  Each pair it reaches has an end under that degree and so no more keys than it:
+  the keys of a pair are cut there, which drops none, and every key is counted
+  before the listing is cut to `limit`. A pair shares the entity it was reached
+  through: its first, or its second where it is a pair of the memory whose first is
+  a hub.
+
+`tests/unit/test_graph_read_inventory.py` finds every statement under `server/` that
+selects from `loom.entity_triples` or `loom.entity_edges`. It fails when one neither
+places the fragment nor is on its list of statements that serve no fact, each with what
+it is for: the closes and repairs of the write side, the erasure and integrity counts,
+and a ranking whose names another statement tests.
+
 A delete of row links is the mutation `ALTER TABLE … DELETE` on both link tables: the
 drop of the pairs a row stopped naming (`server/memory/store/edge_row_links.py`) and an
 erasure (`server/erasure/store/steps_graph.py`). The mutation writes each part that
@@ -1165,6 +1215,38 @@ the markers still open, when none was made), then reconciles as before.
 London undone over Paris and then revised or retired away leaves Paris current from then
 on, and its earlier interval stays as history. A value that ended on its own stays
 ended.
+
+A value is current only while a live row holds it. A delete and a rejection close none
+of the row's facts, so the value stays open and counts for nothing: the relation is
+read as having no value, and the newest value a live row still holds is stated again as
+above. The interval repair of those markers leaves out the open values no live row
+holds, which are newer and would close them as they start, so it ends nothing of the
+retired row's. An insert into `loom.memory` that carries a deleted, rejected or `high`
+row schedules this beside the response, for the single-valued relations the row links
+(read by `memory_id`, the link table's sort key: a row with no link costs that one
+read). It runs in the process that writes the row to ClickHouse under either memory
+authority, one at a time a namespace, each for every row retired since the one before
+began. A superseded row is left to the follow. A write that makes a row `high` through
+`memory.set`, `memory.update`, `memory.bulk_set` or the sensitivity sweep also closes
+the facts no other live row holds and keeps one value current itself. A row that
+expired by time is settled by the expiry sweep's write. The settle has no record and no
+repair pass: a process that dies before it runs leaves the relation empty, never the
+retired value, until the next write that touches the relation
+([failure and recovery](failure-and-recovery.md#consistency-boundaries)).
+
+A write that may make a row a holder again and states nothing (a restore, a rollback
+page, an accepted proposal, an expiry pass, a touch or a write that keeps the value of a
+row that was expired, ended or `high`) runs the interval repair for the open values of
+the single-valued relations the row links that a live row holds: the value stated again
+while the row held none is the older, and ends when the row's value starts. One value
+stays current. Such a write can land while a retirement's settle runs, so each looks
+after it wrote: the settle reads again, once its markers are in, which of the values it
+left out a live row holds by then, and one that is held takes part in the repair and
+ends the markers; the write's repair is scheduled once its row is in ClickHouse, which
+under the Postgres authority is after its publication and not at its commit, and reads
+the markers that landed before it. A publication its lease leaves to the delivery
+worker is not waited for: both values stay current until the next write of the
+relation.
 
 ### Undo
 
@@ -1291,7 +1373,10 @@ when the newer starts. Every triple row is placed by one key,
 `(start day, seen_at, object)`: its start is its `valid_from`, or, undated, its
 `seen_at`, the arrival of the write that stored it to the microsecond, plus one
 microsecond per triple stated before it in that write (`last_seen`, `invalid_at`,
-`valid_from` and `valid_to` stay whole seconds, the arrival's for the first two).
+`valid_from` and `valid_to` stay whole seconds, the arrival's for the first two). A new
+undated triple whose `valid_to` had passed when it arrived starts a second before that
+end instead (`conflict_date`), so a fact said to have ended never closes a value that
+began on a later day than that second.
 
 Values on different days order by day: Rome from July, imported after London was stated
 undated in October, closes when London was seen, and London undated on Oct 5 closes when
@@ -1343,7 +1428,7 @@ The extraction also writes its inputs:
 
 | Table                                   | Holds                                                                    |
 | --------------------------------------- | ------------------------------------------------------------------------ |
-| `memory_evidence`                       | The turns it read (`memory/app/evidence.py`; read by `memory.recall`).   |
+| `memory_evidence`                       | The turns it read (`memory/app/evidence.py`; read by session search).    |
 | `memory_chunks`, `memory_chunk_sources` | Verbatim chunks and their lineage.                                       |
 | `memory_belief_sources`                 | Evidence links.                                                          |
 | `session_summaries`                     | A session digest.                                                        |
@@ -1431,7 +1516,8 @@ and shared duplicate selection by phrase completion.
    the pool.
 4. **Embed the query** (`embed.py`) within the request's `SearchBudget`.
 5. **Run the legs** (`graph.py`, `vector_legs.py`). Graph mode first expands the query's
-   entities one hop over `entity_edges` and `entity_triples`. The summary legs
+   entities one hop over `entity_edges` and `entity_triples`, where a pair or a relation
+   counts only while a live row states it (`store/graph_reads.py`). The summary legs
    (`summaries.py`, over `session_summaries` and `entity_summaries`) start as side
    tasks. Each namespace then runs `vector_search` (`search.py`), which gathers its legs
    concurrently. Across several unordered namespaces, private ones are searched first
@@ -1520,6 +1606,23 @@ ranking](../concepts/retrieval-and-ranking.md).
 **Why the priors are capped.** Real embedders produce a narrow cosine band. A confidence
 term plus a tag boost can exceed the gap between a good and a mediocre match.
 `LOOM_MEMORY_PRIOR_CAP` bounds the group, so a prior only reorders near-ties.
+
+### Raw turns beside memories
+
+A memory is a belief; the turns it was drawn from stay as evidence. Session search
+(`server/knowledge/app/session_search.py`) reads them beside the recorded conversations:
+the evidence rows of `memory.set_from_messages` are its second source, ranked by BM25 on
+the same word statistics, so a namespace with recording off still answers "what did we say
+about X". `memory.recall` pages that source alone (`server/knowledge/app/evidence_recall.py`),
+and `context.pack`'s `conversations` section shows its turns under a header that ranks
+them below a memory: a quote, not a current fact. Each source keys a turn its own way: a
+recorded turn by its `msg_id` and text hash, an evidence turn by who said it and its
+`content_sha256`, since each extraction window writes its turns again under new ids. The
+statements collapse those copies with `LIMIT 1 BY` and number a session's turns by the
+first copy written, so a later window never renumbers a ref. No statement reads the
+evidence with `FINAL`: an evidence row is written once and never revised.
+[Conversations and sessions](../features/conversations-and-sessions.md#searching-past-sessions)
+has what a caller sees.
 
 ## Background passes
 
@@ -2351,7 +2454,12 @@ the rule. A pending candidate's supporters are re-read right before its delete, 
 supporter that lands between that read and the delete can lose its candidate. A candidate
 carries no `user_id`, and once a user's supporter rows are gone nothing ties an
 unsupported candidate to that user, so the census counts every unsupported candidate that
-still holds its rule in the org, whichever erasure left it.
+still holds its rule in the org, whichever erasure left it. The step also takes each
+`curator_draft` candidate that answers a missing-knowledge report the org no longer
+holds, which the `knowledge_reports.delete` step deleted before it: a pending one is
+deleted, a decided one keeps its decision with its text blanked, and the census counts
+one that still holds its text
+([redaction and erasure](curator.md#redaction-and-erasure)).
 
 Private definition candidates retain their original proposal time in every version.
 Claim, model-completion and review writes share an org lease with the namespace queue
