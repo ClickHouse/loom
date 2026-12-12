@@ -20,7 +20,9 @@ is not a row's failure: the identity's rows wait
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -28,6 +30,7 @@ from typing import Any
 import server.memory.store as memory_repo
 from server.clients._http_errors import CredentialsRefused, refused_credentials, refused_key
 from server.core import org_registry
+from server.core.background import gather_or_cancel
 from server.core.datetimes import utc_now
 from server.core.hashing import hash_text
 from server.core.repo_base import query_all_sliced
@@ -263,49 +266,90 @@ async def _embed_rows(
     rows: list[dict[str, Any]],
     writers: dict[tuple[str, ...], str] | None = None,
     fills: list[_Fill | None] | None = None,
+    started: float | None = None,
 ) -> list[tuple[list[float] | None, str]]:
     """Embed each writer's rows together; held identities retry without spending attempts.
     `fills`, one per row, holds the texts of a row whose head was read (`_fill_of`); a
-    row without one is embedded by its own `content_excerpt`."""
-    out: list[tuple[list[float] | None, str]] = [(None, "")] * len(rows)
+    row without one is embedded by its own `content_excerpt`.
+
+    Up to `embedding_worker_concurrency` calls run at once, each for one writer's rows; a
+    writer with more than the pass's rows over that many is cut into parts, so one org's
+    backlog keeps every call busy. No call starts past half the pass's deadline (counted
+    from `started`, the pass's start), and the calls still running at three quarters of it
+    are cut, so the last quarter writes what the finished calls embedded. The rows of both
+    come back HELD with no retry time: nothing is written for them and the next pass takes
+    them again."""
+    from server.workers.registry import pass_deadline_seconds
+
+    deadline = pass_deadline_seconds("embedding_worker")
+    started = time.monotonic() if started is None else started
+    stop_at, cut_at = started + deadline / 2, started + deadline * 3 / 4
+    out: list[tuple[list[float] | None, str]] = [(None, HELD)] * len(rows)
     fills = fills or [None] * len(rows)
     if writers is None:
         writers = await memory_writers(rows) if identity.reads_writer() else {}
     groups = await customer.groups(attribution_for(r, writers) for r in rows)
-    for who, positions in groups.items():
-        embedded: list[tuple[list[float] | None, str]]
-        group = [rows[i] for i in positions]
-        remaining = max(
-            _HELD_WHO.left(identity.split_by(attribution_for(r, writers))) for r in group
+    width = int(settings.embedding_worker_concurrency)
+    share = -(-len(rows) // width)
+    parts = [
+        (who, positions[i : i + share])
+        for who, positions in groups.items()
+        for i in range(0, len(positions), share)
+    ]
+    untaken = iter(parts)
+
+    async def take_parts() -> None:
+        for who, positions in untaken:
+            if time.monotonic() >= stop_at:
+                return
+            embedded = await _embed_part(embedder, rows, positions, who, writers, fills)
+            for i, one in zip(positions, embedded, strict=True):
+                out[i] = one
+
+    try:
+        async with asyncio.timeout(cut_at - time.monotonic()) as cut:
+            await gather_or_cancel(*(take_parts() for _ in range(min(width, len(parts)))))
+    except TimeoutError:
+        if not cut.expired():
+            raise
+        log.warning(
+            "embedding worker: calls still running near the pass's deadline were cut; "
+            "their rows wait for the next pass"
         )
-        if remaining > 0:
-            _hold(group, writers, remaining)
-            for i in positions:
-                out[i] = (None, HELD)
-            continue
-        try:
-            with customer.attributed(who):
-                if not customer.names_one():
-                    embedded = [(None, customer.NO_CUSTOMER)] * len(positions)
-                else:
-                    embedded = await _embed_group(embedder, group, [fills[i] for i in positions])
-        except customer.ModelCallsDisabled:
-            embedded = [(None, HELD)] * len(positions)
-        except customer.GROUP_HOLDS as e:
-            _hold([rows[i] for i in positions], writers, hold_seconds(e))
-            embedded = [(None, HELD)] * len(positions)
-        except CredentialsRefused as e:
-            # The key, not a row: an attempt spent per row would poison every one of
-            # them before an operator fixes it.
-            log.warning(
-                "embedding worker: the provider refused org %s's key (%s)", who.org, e.args[0]
-            )
-            pass_context.note_failure(e, f"embed:{who.org}")
-            _hold(group, writers, settings.inference_refusal_cooldown_seconds)
-            embedded = [(None, HELD)] * len(positions)
-        for i, one in zip(positions, embedded, strict=True):
-            out[i] = one
     return out
+
+
+async def _embed_part(
+    embedder: Any,
+    rows: list[dict[str, Any]],
+    positions: list[int],
+    who: customer.Attribution,
+    writers: dict[tuple[str, ...], str],
+    fills: list[_Fill | None],
+) -> list[tuple[list[float] | None, str]]:
+    """`(vector, error)` for the rows at `positions`, all of writer `who`."""
+    group = [rows[i] for i in positions]
+    remaining = max(_HELD_WHO.left(identity.split_by(attribution_for(r, writers))) for r in group)
+    if remaining > 0:
+        _hold(group, writers, remaining)
+        return [(None, HELD)] * len(positions)
+    try:
+        with customer.attributed(who):
+            if not customer.names_one():
+                return [(None, customer.NO_CUSTOMER)] * len(positions)
+            return await _embed_group(embedder, group, [fills[i] for i in positions])
+    except customer.ModelCallsDisabled:
+        return [(None, HELD)] * len(positions)
+    except customer.GROUP_HOLDS as e:
+        _hold(group, writers, hold_seconds(e))
+        return [(None, HELD)] * len(positions)
+    except CredentialsRefused as e:
+        # The key, not a row: an attempt spent per row would poison every one of
+        # them before an operator fixes it.
+        log.warning("embedding worker: the provider refused org %s's key (%s)", who.org, e.args[0])
+        pass_context.note_failure(e, f"embed:{who.org}")
+        _hold(group, writers, settings.inference_refusal_cooldown_seconds)
+        return [(None, HELD)] * len(positions)
 
 
 # Held rows retain their embedding attempts.
@@ -326,6 +370,7 @@ def _hold(rows: list[dict[str, Any]], writers: dict[tuple[str, ...], str], secon
 # part is then embedded alone. Halving finds one bad text in a few calls, but takes about 2n
 # calls when every text fails (a 403 for each); embedding the small parts one text at a time
 # keeps that case near n.
+# not a setting: only trades calls between those two cases, nothing a deployment sizes
 _ALONE_UP_TO = 100
 
 
@@ -361,7 +406,7 @@ async def _embed_batch(embedder: Any, texts: list[str]) -> list[tuple[list[float
                 return [(v, "") for v in vecs]
             log.warning(
                 "embedding worker: embed_many returned %d vectors for %d inputs; "
-                "refusing to pair them and splitting the batch",
+                "refusing to pair them and isolating them",
                 len(vecs),
                 len(texts),
             )
@@ -371,7 +416,7 @@ async def _embed_batch(embedder: Any, texts: list[str]) -> list[tuple[list[float
             if refused := refused_key(e):
                 raise CredentialsRefused(refused) from None
             log.info(
-                "embedding worker: batch of %d failed (%s: %s); splitting it",
+                "embedding worker: batch of %d failed (%s: %s); isolating it",
                 len(texts),
                 type(e).__name__,
                 e,
@@ -652,6 +697,7 @@ async def run_pass(
     """Embed all stub rows (one batch up to cfg.batch_size)."""
     cfg = cfg or EmbeddingWorkerConfig()
     result = EmbeddingWorkerResult()
+    started = time.monotonic()
 
     with record_pass("embedding_worker") as rec:
         # Hoisted above reconciliation: the stub's `embedding_model` must match what
@@ -690,11 +736,13 @@ async def run_pass(
         if rows:
             # The texts memory.set stores and embeds for each stub's memory.
             fills = [_fill_of(r, heads.get(memory_repo.identity_key(r))) for r in rows]
-            embedded = await _embed_rows(embedder, rows, writers, fills)
+            embedded = await _embed_rows(embedder, rows, writers, fills, started)
             for r, fill, (vec, embed_err) in zip(rows, fills, embedded, strict=True):
                 if vec is None and embed_err == HELD:
                     if r.get("embed_retry_at") is None:
-                        continue  # switched-off orgs are excluded by the next selection
+                        # A switched-off org (the next selection passes over it), or a
+                        # row the pass had no time for.
+                        continue
                     retries.append(
                         memory_repo.build_embedding_row(
                             **_carry_signals(r),

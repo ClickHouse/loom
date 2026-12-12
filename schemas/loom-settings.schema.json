@@ -2959,13 +2959,6 @@
           "type": "string",
           "description": "\"\" = infer from `embedding_model` (fake-ngram-* → fake, text-embedding-* → openai, gemini* → gemini, local/local:* → local CPU embedder); or pin \"openai\", \"gemini\", \"bedrock\" (Cohere Embed v4), \"local\", \"fake\". Switching providers changes the embedding space: a full re-embed is required."
         },
-        "embedding_request_concurrency": {
-          "default": 1,
-          "maximum": 64,
-          "minimum": 1,
-          "type": "integer",
-          "description": "Requests one OpenAI embedding call sends at once, each of up to 2,000 texts. 1 sends them one after another."
-        },
         "embedding_retry_attempts": {
           "default": 3,
           "minimum": 1,
@@ -2989,6 +2982,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Stubs one recovery worker pass embeds, and the memories its orphan scans read."
+        },
+        "embedding_worker_concurrency": {
+          "default": 1,
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Embedding calls one recovery worker pass has in flight (1: one at a time), each for one org's stubs; an org with more than a pass's stubs over this value is split up."
         },
         "embedding_worker_enabled": {
           "default": true,

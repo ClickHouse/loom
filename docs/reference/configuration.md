@@ -1904,7 +1904,6 @@ Embedding and LLM providers.
 | `LOOM_EMBEDDING_SEND_DIMENSIONS` | `bool` | `False` |  | Send the optional dimensions request parameter to a compatible endpoint. False uses its native output width; responses must still match embedding_dim. |
 | `LOOM_EMBEDDING_RETRY_ATTEMPTS` | `int` | `3` | live | Attempts an embedding call makes on a retryable failure. |
 | `LOOM_EMBEDDING_RETRY_MAX_WAIT_S` | `float` | `10.0` | live | Longest backoff, in seconds, between two attempts of an embedding call. |
-| `LOOM_EMBEDDING_REQUEST_CONCURRENCY` | `int` | `1` | live | Requests one OpenAI embedding call sends at once, each of up to 2,000 texts. 1 sends them one after another. |
 | `LOOM_OPENAI_BASE_URL` | `str` | `'https://api.openai.com/v1'` |  | OpenAI's API root, for the Responses API (<root>/responses) and embeddings: point it at an OpenAI-compatible inference gateway in front of OpenAI (its /v1 root). |
 | `LOOM_ANTHROPIC_BASE_URL` | `str` | `'https://api.anthropic.com'` |  | Anthropic's API root (the Messages API is <root>/v1/messages): point it at a gateway in front of Anthropic. Off the default, the key also goes as a bearer, the scheme gateways take. |
 | `LOOM_BEDROCK_REGION` | `str` | `''` |  | Region for native Bedrock model requests; empty uses the AWS SDK's region chain. AWS credentials use the SDK's role, profile or environment credential chain. |
@@ -1955,6 +1954,7 @@ Embedding and LLM providers.
 | `LOOM_EMBEDDING_WORKER_ENABLED` | `bool` | `True` |  | Recovery worker: retries failed embeds and reconciles orphan scope='shared' rows (the write path embeds inline). |
 | `LOOM_EMBEDDING_WORKER_INTERVAL_SECONDS` | `int` | `5` |  | Seconds between recovery worker passes while there is work. |
 | `LOOM_EMBEDDING_WORKER_BATCH_SIZE` | `int` | `100` | live | Stubs one recovery worker pass embeds, and the memories its orphan scans read. |
+| `LOOM_EMBEDDING_WORKER_CONCURRENCY` | `int` | `1` | live | Embedding calls one recovery worker pass has in flight (1: one at a time), each for one org's stubs; an org with more than a pass's stubs over this value is split up. |
 | `LOOM_EMBEDDING_WORKER_IDLE_INTERVAL_SECONDS` | `int` | `30` |  | Sleep after an idle embedding recovery pass (nothing to embed); `embedding_worker_interval_seconds` resumes once a pass writes a row. |
 | `LOOM_EMBEDDING_WORKER_ORPHAN_RECENT_SECONDS` | `int` | `900` |  | Age window, seconds, of the memories each orphan pass checks, by the hash of their text; older ones are found by the walk over every memory (`repair_slice_rows`), which queues a key with no live embedding row only: a key that holds a vector of other text keeps it until it is written again or `memory.reindex` runs with `force`. A memory is an orphan only once older than `orphan_vector_reconcile_grace_seconds`: keep the window wider, or this read finds nothing. 0 = no windowed read. |
 | `LOOM_LLM_RESPONSE_CACHE_TABLE` | `str` | `'loom.llm_response_cache'` |  | The table the LLM response cache reads and writes; an isolated server whose boot migrations are off points this at its own scratch mirror. |

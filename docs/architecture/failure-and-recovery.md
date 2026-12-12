@@ -544,7 +544,9 @@ So:
 Worker work is not partitioned across processes. A worker keeps up through bounded passes:
 a batch or time budget per pass (for example `embedding_worker` embeds up to
 `LOOM_EMBEDDING_WORKER_BATCH_SIZE` (100) stubs; `usage_fold` folds up to 1000 memories
-within 120 s) and the deadline above. A pass that routinely hits its deadline means the
+within 120 s) and the deadline above. The embedding worker starts no call in the second half
+of its deadline and cuts the calls still running at three quarters of it, so a slow pass
+writes what its finished calls embedded. A pass that routinely hits its deadline means the
 workers container needs more CPU or the provider more quota.
 
 ### Process admission
@@ -634,16 +636,16 @@ cannot take a process's pools. A call over its org's share gets 429 `RATE_LIMITE
 
 ### Batch sizes and queues
 
-| Path                              | Bound                                                                                                                               |
-| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| Request body                      | `LOOM_MAX_REQUEST_BYTES` (32 MiB); 413 above it, or above the body pool once parsed ([process admission](#process-admission))       |
-| `memory.bulk_set`                 | Up to 1000 entries in one `embed_many`; conflict checks up to `LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES` (200)                          |
-| `memory.bulk_get`                 | Up to 1000 keys                                                                                                                     |
-| `memory.set_from_messages`        | Up to 400 messages                                                                                                                  |
-| Embedding requests                | OpenAI: up to 2,000 inputs and 150,000 tokens a request, `LOOM_EMBEDDING_REQUEST_CONCURRENCY` (1) at once; Gemini: up to 100 inputs |
-| `agent_events` emitter            | Queue of 10,000 rows, flushed every 0.1 s or 500 rows                                                                               |
-| Events stream (budget violations) | Queue of 20,000, flushed every `LOOM_EVENTS_STREAM_FLUSH_INTERVAL_S` or `_FLUSH_BATCH` rows                                         |
-| Worker status rows                | Flushed every 15 s or 200 rows                                                                                                      |
+| Path                              | Bound                                                                                                                         |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Request body                      | `LOOM_MAX_REQUEST_BYTES` (32 MiB); 413 above it, or above the body pool once parsed ([process admission](#process-admission)) |
+| `memory.bulk_set`                 | Up to 1000 entries in one `embed_many`; conflict checks up to `LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES` (200)                    |
+| `memory.bulk_get`                 | Up to 1000 keys                                                                                                               |
+| `memory.set_from_messages`        | Up to 400 messages                                                                                                            |
+| Embedding requests                | OpenAI: up to 2,000 inputs and 300,000 tokens a request, counted as UTF-8 bytes without tiktoken; Gemini: up to 100 inputs    |
+| `agent_events` emitter            | Queue of 10,000 rows, flushed every 0.1 s or 500 rows                                                                         |
+| Events stream (budget violations) | Queue of 20,000, flushed every `LOOM_EVENTS_STREAM_FLUSH_INTERVAL_S` or `_FLUSH_BATCH` rows                                   |
+| Worker status rows                | Flushed every 15 s or 200 rows                                                                                                |
 
 ### Vector cost
 

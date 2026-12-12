@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any, ClassVar
 
 from server.clients._http import get_model_client as _http_client
@@ -18,6 +17,7 @@ from server.embedding._provider import (
     retrying,
     split_cached,
     store,
+    token_bound,
     vector,
 )
 from server.llm import customer, gateway
@@ -28,11 +28,9 @@ __all__ = ["EmbedderInputTooLarge", "OpenAIEmbedder"]
 
 # OpenAI's documented input cap for text-embedding-3-*. Tokens, not chars.
 _MAX_INPUT_TOKENS = 8191
-# Inputs a request; OpenAI takes up to 2,048.
-_OPENAI_BATCH_LIMIT = 2000  # not a setting: bounded by the provider limit
-# Half the 300,000 tokens OpenAI takes in one request: headroom over the approximate count
-# without tiktoken, and over the HTTP client's read timeout.
-_MAX_REQUEST_TOKENS = 150_000  # not a setting: derived from the provider limit
+_OPENAI_BATCH_LIMIT = 2000  # not a setting: OpenAI refuses a request of more than 2,048 inputs
+# Counted by `token_bound`, never by the estimate: a request over it is refused whole.
+_MAX_REQUEST_TOKENS = 300_000  # not a setting: OpenAI refuses a request of more tokens
 _HEALTH = "openai:embeddings"
 
 
@@ -58,7 +56,8 @@ def _requests(misses: list[tuple[int, str]]) -> list[list[tuple[int, str]]]:
     request: list[tuple[int, str]] = []
     tokens = 0
     for miss in misses:
-        n = check_size(miss[1], _MAX_INPUT_TOKENS, "OpenAI text-embedding-3")
+        check_size(miss[1], _MAX_INPUT_TOKENS, "OpenAI text-embedding-3")
+        n = token_bound(miss[1])
         if request and (len(request) == _OPENAI_BATCH_LIMIT or tokens + n > _MAX_REQUEST_TOKENS):
             requests.append(request)
             request, tokens = [], 0
@@ -180,41 +179,19 @@ class OpenAIEmbedder:
             return results
 
     async def _embed_many_raw(self, texts: list[str]) -> tuple[list[list[float]], int, list[str]]:
-        """`(vectors in input order, billed_tokens, cache_hit_texts)`; misses go to
-        the API in `_requests`, `embedding_request_concurrency` at a time. A failed
-        request fails the call once the requests sent beside it have answered."""
-        from server.settings import settings
-
+        """`(vectors in input order, billed_tokens, cache_hit_texts)`; misses go
+        to the API in `_requests`, one after another."""
         who = await customer.require()  # before the cache: a hit must not hide a missed path
         results, misses, hits = split_cached(self.model_name, texts)
-        requests = _requests(misses)
-        at_once = settings.embedding_request_concurrency
         billed = 0
-        for start in range(0, len(requests), at_once):
-            wave = requests[start : start + at_once]
-            answers = await asyncio.gather(
-                *(self._send(results, batch, who) for batch in wave), return_exceptions=True
-            )
-            for answer in answers:
-                if isinstance(answer, BaseException):
-                    raise answer
-                billed += answer
+        for batch in _requests(misses):
+            with recording(_HEALTH):
+                async for attempt in retrying():
+                    with attempt:
+                        data = await self._post(self._payload([t for _, t in batch]), who)
+                billed += _report_billed(self.model_name, data)
+                self._store_batch(results, batch, list(data["data"]))
         return filled(results), billed, hits
-
-    async def _send(
-        self,
-        results: list[list[float] | None],
-        batch: list[tuple[int, str]],
-        who: customer.Customer,
-    ) -> int:
-        """One request: its vectors go into their `results` slots; returns its billed tokens."""
-        with recording(_HEALTH):
-            async for attempt in retrying():
-                with attempt:
-                    data = await self._post(self._payload([t for _, t in batch]), who)
-            billed = _report_billed(self.model_name, data)
-            self._store_batch(results, batch, list(data["data"]))
-        return billed
 
     def _store_batch(
         self,

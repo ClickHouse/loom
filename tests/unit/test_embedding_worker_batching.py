@@ -1,4 +1,5 @@
-"""`_embed_batch`: batch the happy path, isolate failures per row.
+"""`_embed_batch`: batch the happy path, isolate failures per row; `_embed_rows`: up to
+`embedding_worker_concurrency` calls at once, none started past half the pass's deadline.
 
 This worker's value is its per-row failure accounting — attempts bumped, poison
 detected, a retry stub re-inserted carrying that row's own error. `embed_many`
@@ -10,11 +11,21 @@ safe.
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from server.memory.workers.embedding import _embed_batch
+from server.llm import customer
+from server.memory.workers import embedding as w
+from server.memory.workers.embedding import EmbeddingWorkerConfig, _embed_batch
+from server.observability import genai
+from server.settings import settings
+from server.workers import registry
+from tests.unit.clock_fake import ManualClock, idle_time
+from tests.unit.test_embedding_worker_fence import _stub, worker_env  # noqa: F401
 
 
 class _Embedder:
@@ -51,8 +62,7 @@ class _Embedder:
 
 @pytest.mark.asyncio
 async def test_happy_path_makes_one_batched_call() -> None:
-    """One request per batch, not one per row: the API takes 100 inputs per
-    request, and one call per row costs ~240 ms each."""
+    """One call per batch, not one per row: one call per row costs ~240 ms each."""
     e = _Embedder()
     out = await _embed_batch(e, [f"t{i}" for i in range(100)])
     assert len(e.calls) == 1 and len(e.calls[0]) == 100
@@ -193,10 +203,7 @@ async def test_each_pass_reads_the_batch_size_setting(monkeypatch: pytest.Monkey
     so an override reaches the next pass; a config built with filters alone takes it too,
     and an explicit `batch_size` still wins."""
     from server.core import org_registry
-    from server.llm import customer
     from server.memory import store as memory_repo
-    from server.memory.workers import embedding as w
-    from server.settings import settings
 
     seen: list[tuple[str, int]] = []
 
@@ -233,3 +240,121 @@ async def test_each_pass_reads_the_batch_size_setting(monkeypatch: pytest.Monkey
         ("orphans", 10),
         ("stubs", 10),
     ]
+
+
+class _Lanes:
+    """Records each call's size and the most calls in flight at once; a call for an org
+    in `hangs` never answers."""
+
+    model_name, dim = "fake-test", 3
+
+    def __init__(self, hangs: tuple[str, ...] = (), on_call: Any = None) -> None:
+        self.calls: list[tuple[str, int]] = []
+        self.in_flight = 0
+        self.most_in_flight = 0
+        self.hangs = hangs
+        self.on_call = on_call
+
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        org = customer.current()
+        self.calls.append((org, len(texts)))
+        if self.on_call:
+            self.on_call()
+        self.in_flight += 1
+        self.most_in_flight = max(self.most_in_flight, self.in_flight)
+        try:
+            for _ in range(3):
+                await asyncio.sleep(0)
+            if org in self.hangs:
+                await asyncio.Event().wait()
+        finally:
+            self.in_flight -= 1
+        return [[1.0, 2.0, 3.0] for _ in texts]
+
+
+@pytest.fixture
+def unmetered(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setattr(settings, "inference_customer_header", "")
+    genai._identity.set(None)
+    yield
+    genai._identity.set(None)
+
+
+def _rows(orgs: int, each: int) -> list[dict[str, Any]]:
+    return [
+        {"org": f"o{o}", "content_excerpt": f"m{o}-{i}"} for o in range(orgs) for i in range(each)
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("concurrency", [1, 4])
+async def test_the_calls_of_many_orgs_run_up_to_the_concurrency_setting_at_once(
+    monkeypatch: pytest.MonkeyPatch, unmetered: None, concurrency: int
+) -> None:
+    """A call names one org, so a pass over 400 orgs makes 400 calls: one after another,
+    they outlast the pass's deadline at the provider's round trip."""
+    monkeypatch.setattr(settings, "embedding_worker_concurrency", concurrency)
+    emb = _Lanes()
+    out = await w._embed_rows(emb, _rows(400, 10))
+    assert sorted(emb.calls) == sorted((f"o{o}", 10) for o in range(400))
+    assert emb.most_in_flight == concurrency
+    assert all(v is not None and err == "" for v, err in out)
+
+
+@pytest.mark.asyncio
+async def test_one_orgs_backlog_is_cut_into_a_part_for_each_call(
+    monkeypatch: pytest.MonkeyPatch, unmetered: None
+) -> None:
+    monkeypatch.setattr(settings, "embedding_worker_concurrency", 4)
+    emb = _Lanes()
+    out = await w._embed_rows(emb, _rows(1, 4000))
+    assert emb.calls == [("o0", 1000)] * 4
+    assert emb.most_in_flight == 4
+    assert all(v is not None for v, _ in out)
+
+
+@pytest.mark.asyncio
+async def test_no_call_starts_in_the_second_half_of_the_passs_deadline(
+    monkeypatch: pytest.MonkeyPatch, unmetered: None
+) -> None:
+    """The rows no call took come back held with no retry time: the pass writes nothing
+    for them and spends none of their attempts, and the next pass takes them."""
+    now = [0.0]
+
+    def slow() -> None:
+        now[0] += 30.0
+
+    monkeypatch.setattr(w, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(registry, "pass_deadline_seconds", lambda name: 100.0)
+    rows = _rows(5, 1)
+    emb = _Lanes(on_call=slow)
+    out = await w._embed_rows(emb, rows)
+    assert emb.calls == [("o0", 1), ("o1", 1)]
+    assert [v is not None for v, _ in out] == [True, True, False, False, False]
+    assert all(err == w.HELD for _, err in out[2:])
+    assert all("embed_retry_at" not in r for r in rows)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("concurrency", [1, 2])
+async def test_a_pass_cuts_its_calls_before_its_deadline_and_writes_the_finished_ones(
+    monkeypatch: pytest.MonkeyPatch,
+    worker_env: dict[str, Any],  # noqa: F811
+    concurrency: int,
+) -> None:
+    """Three orgs: the first one's call answers, the others hang. The pass cuts them at
+    three quarters of its deadline, before the supervisor cancels it, writes the first
+    org's vector and leaves the other stubs as they are, attempts unspent."""
+    worker_env["stubs"][:] = [_stub(org=f"o{i}", memory_key=f"k{i}") for i in range(3)]
+    worker_env["embedder"] = _Lanes(hangs=("o1", "o2"))
+    monkeypatch.setattr(settings, "embedding_worker_concurrency", concurrency)
+    monkeypatch.setattr(registry, "pass_deadline_seconds", lambda name: 60.0)
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(w, "time", clock)
+    with idle_time(asyncio.get_running_loop(), clock):
+        async with asyncio.timeout(60.0):  # the supervisor's deadline (`_bounded_pass`)
+            result = await w.run_pass(EmbeddingWorkerConfig(batch_size=10))
+    assert clock.t == 1045.0
+    written = [r for batch in worker_env["inserted"] for r in batch]
+    assert [(r["org"], r["embedding_dim"]) for r in written] == [("o0", 3)]
+    assert result.embedded_count == 1 and result.failed_count == 0

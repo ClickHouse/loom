@@ -120,9 +120,9 @@ The `Embedder` protocol is `model_name`, `dim`, `async embed(text)` and
   moment, run one. Its entries are keyed by the model's alias and pinned revision. With
   `LOOM_EMBEDDING_CACHE_SHARED` on, a first-seen query costs it one read of
   `loom.embedding_cache` before the inference and one insert after it.
-- **Batches.** An OpenAI request carries up to 2,000 inputs and 150,000 tokens, and one call
-  sends up to `LOOM_EMBEDDING_REQUEST_CONCURRENCY` (1) requests at once; a Gemini request
-  carries up to 100 inputs. `memory.set` embeds value and key in one request.
+- **Batches.** An OpenAI request carries up to 2,000 inputs and 300,000 tokens, counted
+  with tiktoken or, without it, as UTF-8 bytes, which no token count exceeds; a Gemini
+  request carries up to 100 inputs. `memory.set` embeds value and key in one request.
 - **Second vector legs.** `prefix:<dim>:<model>` (a Matryoshka prefix,
   `server/embedding/prefix.py`) and `ctx[<variant>]:<model>` (the served model over
   rewritten text, `server/embedding/alias.py`) are built only when listed in

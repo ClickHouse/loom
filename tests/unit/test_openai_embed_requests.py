@@ -1,52 +1,41 @@
 """How the OpenAI embedder cuts one `embed_many` call into provider requests: up to
-2,000 inputs and 150,000 tokens a request, `embedding_request_concurrency` requests
-at once, every input size-checked before the first request, vectors back in input
-order."""
+2,000 inputs and 300,000 tokens a request, counted as UTF-8 bytes without tiktoken,
+sent one after another, every input size-checked before the first request, vectors
+back in input order."""
 
 from __future__ import annotations
 
-import asyncio
+from collections.abc import Iterator
+from typing import Any
 
 import httpx
 import pytest
 
-from server.embedding import _cache
-from server.embedding._provider import EmbedderInputTooLarge, count_tokens
+from server.embedding import _cache, _provider
+from server.embedding._provider import EmbedderInputTooLarge
 from server.observability import provider_health as ph
-from server.settings import settings
 
 
 class _Resp:
-    def __init__(self, payload: dict) -> None:
+    def __init__(self, payload: dict[str, Any]) -> None:
         self._payload = payload
 
-    def json(self) -> dict:
+    def json(self) -> dict[str, Any]:
         return self._payload
 
 
 class _Client:
     """Answers each request with one vector per input whose first value is the
-    input's number (`t<i>`), and records each request's inputs and the most
-    requests it held at once."""
+    input's number (`t<i>`), and records each request's inputs."""
 
     def __init__(self, fail_request: int | None = None) -> None:
         self.calls: list[list[str]] = []
-        self.in_flight = 0
-        self.most_in_flight = 0
         self.fail_request = fail_request
 
-    async def post(self, url, *, json, headers):
+    async def post(self, url: str, *, json: dict[str, Any], headers: dict[str, str]) -> _Resp:
         texts = list(json["input"])
         self.calls.append(texts)
-        number = len(self.calls)
-        self.in_flight += 1
-        self.most_in_flight = max(self.most_in_flight, self.in_flight)
-        try:
-            for _ in range(3):
-                await asyncio.sleep(0)
-        finally:
-            self.in_flight -= 1
-        if number == self.fail_request:
+        if len(self.calls) == self.fail_request:
             request = httpx.Request("POST", url)
             raise httpx.HTTPStatusError(
                 "400", request=request, response=httpx.Response(400, request=request)
@@ -58,9 +47,16 @@ class _Client:
         return _Resp({"data": data, "usage": {"total_tokens": len(texts)}})
 
 
+class _OneTokenPerCharacter:
+    def encode(self, text: str) -> list[int]:
+        return [ord(c) for c in text]
+
+
 @pytest.fixture(autouse=True)
-def _clean(monkeypatch: pytest.MonkeyPatch):
+def _clean(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    # The server ships without tiktoken; a test that has it says so.
+    monkeypatch.setattr(_provider, "_encoder", lambda: None)
     ph.reset()
     _cache._cache.clear()
     yield
@@ -68,7 +64,7 @@ def _clean(monkeypatch: pytest.MonkeyPatch):
     _cache._cache.clear()
 
 
-def _embedder(monkeypatch: pytest.MonkeyPatch, client: _Client):
+def _embedder(monkeypatch: pytest.MonkeyPatch, client: _Client) -> Any:
     from server.embedding import openai as mod
 
     monkeypatch.setattr(mod, "_http_client", lambda: client)
@@ -80,7 +76,9 @@ def _texts(n: int, filler: str = "") -> list[str]:
     return [f"t{i} {filler}".rstrip() for i in range(n)]
 
 
-async def test_4500_texts_make_three_requests_in_input_order(monkeypatch) -> None:
+async def test_4500_texts_make_three_requests_in_input_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     client = _Client()
     emb = _embedder(monkeypatch, client)
     texts = _texts(4500)
@@ -90,20 +88,48 @@ async def test_4500_texts_make_three_requests_in_input_order(monkeypatch) -> Non
     assert [v[0] for v in vectors] == [float(i) for i in range(4500)]
 
 
-async def test_a_request_holds_at_most_150000_tokens(monkeypatch) -> None:
-    """Half of the 300,000 tokens OpenAI takes in one request, so long texts make
-    smaller requests than 2,000 inputs."""
+# 204 characters of each, which cl100k_base counts at 203 to 217 tokens: 2,000 of them hold
+# 413,000 to 443,000 tokens, where the 4-characters estimate counts 104,000.
+_CJK = {
+    "chinese": "记忆系统保存每个用户的偏好和决定" * 13,
+    "japanese": "記憶はユーザーごとの好みと決定を保存します" * 10,
+    "korean": "메모리는사용자마다선호와결정을저장합니다" * 11,
+    "english": "word " * 800,
+}
+
+
+@pytest.mark.parametrize("filler", _CJK.values(), ids=_CJK.keys())
+async def test_without_tiktoken_a_request_holds_at_most_300000_bytes(
+    monkeypatch: pytest.MonkeyPatch, filler: str
+) -> None:
+    """A byte-level BPE token holds at least one byte, so a request's UTF-8 bytes bound
+    the tokens OpenAI counts in it, in any script; OpenAI refuses a request over 300,000
+    tokens whole, and no retry fixes that."""
     client = _Client()
     emb = _embedder(monkeypatch, client)
-    texts = _texts(700, "word " * 800)
+    texts = _texts(2000, filler[:204])
     vectors = await emb.embed_many(texts)
     assert len(client.calls) > 1
-    assert all(sum(count_tokens(t) for t in call) <= 150_000 for call in client.calls)
+    assert all(sum(len(t.encode()) for t in call) <= 300_000 for call in client.calls)
     assert [c for call in client.calls for c in call] == texts
-    assert [v[0] for v in vectors] == [float(i) for i in range(700)]
+    assert [v[0] for v in vectors] == [float(i) for i in range(2000)]
 
 
-async def test_an_oversized_input_fails_the_call_before_any_request(monkeypatch) -> None:
+async def test_with_tiktoken_a_request_holds_at_most_300000_tokens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_provider, "_encoder", _OneTokenPerCharacter)
+    client = _Client()
+    emb = _embedder(monkeypatch, client)
+    texts = _texts(2000, _CJK["chinese"][:200])
+    await emb.embed_many(texts)
+    assert [len(c) for c in client.calls] == [1461, 539]
+    assert all(sum(len(t) for t in call) <= 300_000 for call in client.calls)
+
+
+async def test_an_oversized_input_fails_the_call_before_any_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     client = _Client()
     emb = _embedder(monkeypatch, client)
     with pytest.raises(EmbedderInputTooLarge):
@@ -111,30 +137,9 @@ async def test_an_oversized_input_fails_the_call_before_any_request(monkeypatch)
     assert client.calls == []
 
 
-@pytest.mark.parametrize("concurrency", [1, 4])
-async def test_requests_go_out_up_to_the_concurrency_setting_at_once(
-    monkeypatch, concurrency: int
+async def test_a_failed_request_fails_the_call_and_sends_no_later_request(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(settings, "embedding_request_concurrency", concurrency)
-    client = _Client()
-    emb = _embedder(monkeypatch, client)
-    vectors = await emb.embed_many(_texts(9000))
-    assert len(client.calls) == 5
-    assert client.most_in_flight == concurrency
-    assert [v[0] for v in vectors] == [float(i) for i in range(9000)]
-
-
-async def test_a_failed_request_fails_the_call_and_sends_no_later_wave(monkeypatch) -> None:
-    monkeypatch.setattr(settings, "embedding_request_concurrency", 2)
-    client = _Client(fail_request=1)
-    emb = _embedder(monkeypatch, client)
-    with pytest.raises(httpx.HTTPStatusError):
-        await emb.embed_many(_texts(5000))
-    assert len(client.calls) == 2
-
-
-async def test_one_at_a_time_stops_at_the_first_failed_request(monkeypatch) -> None:
-    monkeypatch.setattr(settings, "embedding_request_concurrency", 1)
     client = _Client(fail_request=1)
     emb = _embedder(monkeypatch, client)
     with pytest.raises(httpx.HTTPStatusError):

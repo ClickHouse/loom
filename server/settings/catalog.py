@@ -5409,9 +5409,6 @@ class ProviderSettings(ModelSettings):
     embedding_retry_attempts: Annotated[int, LIVE] = Field(default=3, ge=1)
     # Longest backoff, in seconds, between two attempts of an embedding call.
     embedding_retry_max_wait_s: Annotated[float, LIVE] = Field(default=10.0, ge=0)
-    # Requests one OpenAI embedding call sends at once, each of up to 2,000 texts. 1 sends
-    # them one after another.
-    embedding_request_concurrency: Annotated[int, LIVE] = Field(default=1, ge=1, le=64)
     # OpenAI's API root, for the Responses API (<root>/responses) and embeddings:
     # point it at an OpenAI-compatible inference gateway in front of OpenAI (its /v1 root).
     openai_base_url: str = "https://api.openai.com/v1"
@@ -5978,6 +5975,9 @@ class ProviderSettings(ModelSettings):
     embedding_worker_interval_seconds: int = 5
     # Stubs one recovery worker pass embeds, and the memories its orphan scans read.
     embedding_worker_batch_size: Annotated[int, LIVE] = Field(default=100, ge=1, le=20_000)
+    # Embedding calls one recovery worker pass has in flight (1: one at a time), each for
+    # one org's stubs; an org with more than a pass's stubs over this value is split up.
+    embedding_worker_concurrency: Annotated[int, LIVE] = Field(default=1, ge=1, le=64)
     # Sleep after an idle embedding recovery pass (nothing to embed);
     # `embedding_worker_interval_seconds` resumes once a pass writes a row.
     embedding_worker_idle_interval_seconds: int = 30

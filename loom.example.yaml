@@ -453,10 +453,6 @@ settings:
   # Longest backoff, in seconds, between two attempts of an embedding call. [live]
   # embedding_retry_max_wait_s: 10.0
 
-  # Requests one OpenAI embedding call sends at once, each of up to 2,000 texts. 1 sends
-  # them one after another. [live]
-  # embedding_request_concurrency: 1
-
   # OpenAI's API root, for the Responses API (<root>/responses) and embeddings: point it
   # at an OpenAI-compatible inference gateway in front of OpenAI (its /v1 root).
   # [restart]
@@ -694,6 +690,11 @@ settings:
   # Stubs one recovery worker pass embeds, and the memories its orphan scans read.
   # [live]
   # embedding_worker_batch_size: 100
+
+  # Embedding calls one recovery worker pass has in flight (1: one at a time), each for
+  # one org's stubs; an org with more than a pass's stubs over this value is split up.
+  # [live]
+  # embedding_worker_concurrency: 1
 
   # Sleep after an idle embedding recovery pass (nothing to embed);
   # `embedding_worker_interval_seconds` resumes once a pass writes a row. [restart]
