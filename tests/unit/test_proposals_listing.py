@@ -251,6 +251,8 @@ def _answer(
         # No two rows of the fixture hold one text.
         "same_text_keys": [],
         "same_text_total": 0,
+        # Only a `mine` listing serves the tags a keep writes.
+        "kept_tags": [],
     } | fields
 
 
