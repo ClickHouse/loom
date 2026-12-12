@@ -38,6 +38,7 @@ import { sharedTagVocabulary } from "../lib/sharedReads";
 import { readSession, writeSession } from "../lib/afterPaint";
 import {
   getMemory,
+  isSingleUser,
   setMemory,
   pinMemory,
   rowIdentity,
@@ -95,6 +96,14 @@ import { detectEncodedValue } from "../lib/encoded";
 import { useNamespaceRoleRead } from "../lib/namespaceRole";
 import { canCall } from "../lib/canCall";
 import { ACCESS_LOADING, callReason, codeMember } from "../lib/callReason";
+import {
+  NO_PERSON_HERE,
+  outOfDateLines,
+  PERSON_ONLY,
+  STILL_TRUE_DONE,
+  STILL_TRUE_TITLE,
+  stillTrueMessage,
+} from "../lib/outOfDate";
 import { hasWriterClaim } from "../lib/role";
 import { historyChange, previousVersion } from "../lib/historyChange";
 import { PastTimeAnswer, PastTimeControl, timeChosen, usePastRead, usePastTime } from "./PastTimeControl";
@@ -666,6 +675,16 @@ export function MemoryInspector({
   const setReason = member ? null : why("memory.set");
   const deleteReason = member ? null : why("memory.delete");
   const verifyReason = why("memory.verify");
+  // Still true is a person's attestation, sent with no actor: a person signed in, or with
+  // sign-in off the single user of a server only this machine reaches. Anywhere else with
+  // sign-in off the server would refuse it, and the coding agent's keep marks it instead.
+  const person =
+    whoami?.authenticated === false ? isSingleUser() : !!whoami?.subject && whoami.is_service_account === false;
+  const stillTrueReason =
+    verifyReason ??
+    (!whoami ? ACCESS_LOADING : person ? null : whoami.authenticated === false ? NO_PERSON_HERE : PERSON_ONLY);
+  // The actor the server records for that attestation (`memory.verify`).
+  const attester = whoami?.authenticated === false ? "human:you" : `human:${whoami?.subject ?? ""}`;
   // Who a suite's hold tells to record results and offers the suite's page: an administrator
   // of the memory's namespace, when the pages show that namespace.
   const suiteAdmin = !elsewhere && why("knowledge.suites.get") === null;
@@ -798,13 +817,48 @@ export function MemoryInspector({
       setDetail({ ...detail, verified_by: r.verified_by, verified_at: r.verified_at, verification: r.verification });
       onChanged();
     } catch (e) {
-      if (e instanceof ApiError && e.status === 409 && e.code === "PRECONDITION_FAILED") {
-        // The row holds other content than the drawer shows: show what it holds.
-        toastWithId("This memory changed since it was opened. Check the current content, then try again.", "info", e);
+      await verifyFailed(e, "Verify failed");
+    }
+  };
+
+  // A verify refused because the row holds other content than the drawer shows reads the row
+  // again to show what it holds; any other failure is said under `title`.
+  const verifyFailed = async (e: unknown, title: string) => {
+    if (e instanceof ApiError && e.status === 409 && e.code === "PRECONDITION_FAILED") {
+      toastWithId("This memory changed since it was opened. Check the current content, then try again.", "info", e);
+      await reread();
+      return;
+    }
+    toastError(title, e);
+  };
+
+  // Still true signs the text the drawer shows as checked after the event that made it out
+  // of date. It always attests, never revokes: Verify toggles, and on a verified memory it
+  // would take the attestation away. A fresh attestation is dated after the event, so the
+  // mark goes, and the row is read again to show that.
+  const onStillTrue = async () => {
+    if (!detail || stillTrueReason) return;
+    const ok = await confirmAction({
+      title: STILL_TRUE_TITLE,
+      message: stillTrueMessage(detail.actor ?? "", attester),
+      confirmLabel: "Still true",
+    });
+    if (!ok) return;
+    try {
+      const r = await verifyMemory(rowIdentity(identity, detail), memoryKey, {
+        revoke: false,
+        ifMatchSha256: detail.content_sha256,
+      });
+      if (!r.found) {
+        toast("This memory is no longer live", "info");
         await reread();
         return;
       }
-      toastError("Verify failed", e);
+      setDetail({ ...detail, verified_by: r.verified_by, verified_at: r.verified_at, verification: r.verification });
+      toast(STILL_TRUE_DONE, "ok");
+      await reread();
+    } catch (e) {
+      await verifyFailed(e, "Still true failed");
     }
   };
 
@@ -1381,6 +1435,28 @@ export function MemoryInspector({
               <>
                 <TrustPanel detail={detail} conflictCount={conflictCount} />
                 <CodeLinks links={detail.code ?? []} />
+                <OutOfDateEvents detail={detail}>
+                  <Unavailable reason={stillTrueReason}>
+                    <Button type="secondary" htmlType="button" iconLeft="check" onClick={onStillTrue}>
+                      Still true
+                    </Button>
+                  </Unavailable>
+                  {/* The drawer's own Edit and Delete, offered where the footer offers them. */}
+                  {!editing && !renaming && !valueLocked && (
+                    <Unavailable reason={setReason}>
+                      <Button type="secondary" htmlType="button" iconLeft="pencil" onClick={onStartEdit}>
+                        Edit
+                      </Button>
+                    </Unavailable>
+                  )}
+                  {!deleteLocked && (
+                    <Unavailable reason={deleteReason}>
+                      <Button type="danger" htmlType="button" iconLeft="trash" onClick={onDelete}>
+                        Delete
+                      </Button>
+                    </Unavailable>
+                  )}
+                </OutOfDateEvents>
                 {renaming && (
                   <RenameForm
                     identity={identity}
@@ -2529,6 +2605,29 @@ function CodeLinks({ links }: { links: CodeLink[] }) {
           );
         })}
       </ul>
+    </section>
+  );
+}
+
+/** The PRs and issues that make the memory out of date, and what to do about it (the
+ *  `children`): drawn only while one does. */
+function OutOfDateEvents({ detail, children }: { detail: MemoryDetail; children: React.ReactNode }) {
+  const { events, verifiedBefore } = outOfDateLines(detail);
+  if (events.length === 0) return null;
+  return (
+    <section aria-label="Out of date" className="rounded-xl border border-border bg-surface px-4 py-3">
+      <div className="flex items-start gap-2">
+        <Icon name="warning" size="sm" color="var(--color-warn)" aria-hidden="true" className="mt-0.5 shrink-0" />
+        <div className="min-w-0 space-y-1">
+          {events.map((line) => (
+            <p key={line} className="text-sm font-medium text-warn">
+              {line}
+            </p>
+          ))}
+          {verifiedBefore && <p className="text-xs text-text-muted">{verifiedBefore}</p>}
+        </div>
+      </div>
+      <div className="mt-3 flex flex-wrap items-center gap-2">{children}</div>
     </section>
   );
 }

@@ -737,6 +737,9 @@ export interface MemoryDetail {
   resolved_from?: string;
   /** The code the memory is linked to; `symbol` is "" for a file link. */
   code?: CodeLink[];
+  /** The PRs and issues the memory's current text names, in repositories the caller may
+   *  read; absent when there is none. */
+  events?: EventRef[];
   /** The repositories whose instruction files carry this memory, or whose review declined
    *  its line; absent when there is none. */
   instruction_refs?: InstructionRef[];
@@ -822,6 +825,22 @@ export interface CodeLink {
   /** The path and symbol the memory was written against, when the code is now at another; "" otherwise. */
   was_path?: string;
   was_symbol?: string;
+}
+
+/** One PR or issue a memory names (`memory.get`'s `events`; the generated `EventRef`). */
+export interface EventRef {
+  /** "#4127", or a branch name. */
+  ref: string;
+  kind: "unknown" | "pr" | "issue" | "branch";
+  state: "unknown" | "open" | "merged" | "closed";
+  /** "not_planned" for an issue closed as not planned. */
+  state_reason?: string;
+  /** When the item merged or closed. */
+  at?: string | null;
+  cue?: string;
+  /** This item makes the memory out of date now: the memory calls it unfinished, and it
+   *  merged or closed after the memory was written and after its last attestation. */
+  marks?: boolean;
 }
 
 /** One memory by its org-wide id (`memory.get_by_id`), the shape a conflict's
