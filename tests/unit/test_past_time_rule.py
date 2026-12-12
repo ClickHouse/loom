@@ -288,6 +288,42 @@ def test_a_revision_with_no_known_start_answers_back_to_the_start_it_revised() -
     assert text(ask([ended], k(22), day(2))) == "B"
 
 
+def test_a_revision_with_no_known_start_skips_older_starts_after_its_end() -> None:
+    """An older version that starts on or after the revision's end does not bound it:
+    the revision answers before its end, back to an older start before that end if any.
+    Fails when the revision borrows a start on or after its own end, which no date is
+    inside, as for a key whose earlier capture was written after the fact ended."""
+    later = Row(k(20), "A", created_at=day(20), valid_at=day(20))
+    ended = Row(k(21), "B", created_at=day(20), temporal_anchor=day(15), valid_to=day(15))
+    assert [text(ask([later, ended], k(22), day(d))) for d in (2, 14, 15, 25)] == [
+        "B",
+        "B",
+        "ended",
+        "ended",
+    ]
+    first = Row(k(10), "C", created_at=day(20), valid_at=day(5))
+    assert [text(ask([first, later, ended], k(22), day(d))) for d in (2, 7)] == [
+        "no_recorded_assertion",
+        "B",
+    ]
+
+
+def test_an_unmoved_copy_of_an_ended_head_starts_at_its_corrections_end() -> None:
+    """A copy above a correction whose start was not moved (written by a build that
+    took the head's anchor as its start) and that held from an unknown time starts at
+    the correction's end, where `memory.amend` now starts it. Fails when it answers every
+    date before its end and hides the correction."""
+    unknown = Row(k(10), "A", created_at=day(20), temporal_anchor=day(15), valid_to=day(15))
+    fix = Row(k(20), "B", valid_at=day(5), valid_to=day(10), source_trace="amend:1")
+    copy = replace(unknown, version=k(20) + 40)
+    assert [text(ask([unknown, fix, copy], k(21), day(d))) for d in (3, 7, 12, 15)] == [
+        "A",
+        "B",
+        "A",
+        "ended",
+    ]
+
+
 def test_a_correction_of_an_ended_head_answers_inside_its_span() -> None:
     """`memory.amend` re-emits the head above a correction, with a stated start at the
     span's end when the span ends after the head's start or the head held from an

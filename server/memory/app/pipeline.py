@@ -1131,7 +1131,8 @@ async def _step_bulk_write(
         # valid_at precedence: extractor value, then per-call default, then
         # the fact's own temporal_anchor (only if non-future — a fact about a
         # plan is true from when it was stated, not the planned date), then
-        # observation_date. All NULL only when no observation_date was given.
+        # observation_date. NULL when no observation_date was given, and for a fact
+        # that ended on or before that start (below).
         fact_valid_at = parse_iso_dt(fact.get("valid_at")) or state.valid_at
         if fact_valid_at is None:
             obs_dt = parse_iso_dt(state.observation_date)

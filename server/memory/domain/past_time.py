@@ -10,9 +10,9 @@ or before V decides: it answers while V is before its end, and after its end the
 is that the content had ended, so an older version never resumes. A version that starts
 after V is skipped, so the version it replaced still answers for the dates before it. A
 version with no stated start whose anchor and first write are not before its end held
-from an unknown time until that end, and answers back to the start of the nearest older
-version whose start is known. A bounded correction (`source_trace` starting `amend:`)
-decides only inside its own span.
+from an unknown time until that end: it answers back to the end of a correction below
+it, else to the nearest older start before its end, else at any date before its end. A
+bounded correction (`source_trace` starting `amend:`) decides only inside its own span.
 
 Pure: no I/O, and no store type. A caller passes rows of any type with the columns of
 `HeldVersion`.
@@ -129,15 +129,17 @@ def start_before_end[T: datetime](start: T | None, end: datetime | None) -> T | 
     return None
 
 
-def _known_start_below(older: Sequence[HeldVersion]) -> datetime | None:
-    """How far back a version that held from an unknown time answers: to the start of
-    the nearest older version, not a correction, whose start is known; with none, to
-    any date before its end."""
+def _start_below(older: Sequence[HeldVersion], end: datetime | None) -> datetime | None:
+    """How far back a version that held from an unknown time until `end` answers,
+    walking the older versions newest first: to the end of a correction, where
+    `memory.amend` starts the copy above one; else to the nearest known start before
+    `end`; with neither, to any date before `end`."""
     for row in older:
-        if not is_correction(row.source_trace):
-            start = world_start(row)[0]
-            if start is not None:
-                return start
+        if is_correction(row.source_trace):
+            return None if row.valid_to is None else as_aware_utc(row.valid_to)
+        start = start_before_end(world_start(row)[0], end)
+        if start is not None:
+            return start
     return None
 
 
@@ -272,7 +274,7 @@ def decide[R: HeldVersion](
                 return state(row, last_delete)
             continue
         if start is None:
-            start = _known_start_below(live[i + 1 :])
+            start = _start_below(live[i + 1 :], end)
         if start is not None and start > asked:
             continue
         if end is not None and asked >= end:
