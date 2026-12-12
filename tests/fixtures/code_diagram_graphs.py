@@ -1,0 +1,245 @@
+"""The graphs the Mermaid goldens are rendered from.
+
+`tests/unit/test_code_mermaid.py` renders each entry of `GRAPHS` and compares it with
+`tests/fixtures/code_diagram/<name>.mmd` byte for byte; the dashboard's vitest parses every
+golden with Mermaid itself. The graphs have the shapes the diagram kinds draw: directories
+for `module`, symbols with `path:line` for `calls`, plus adversarial labels and the largest
+graph the caps allow.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from server.code.domain.mermaid import (
+    Direction,
+    EdgeStyle,
+    MEdge,
+    MNode,
+    MSubgraph,
+    NodeClass,
+    render_flowchart,
+)
+
+# Text a label must survive: Mermaid keywords and edge syntax, quotes, entities, markup,
+# directives, the characters the builder escapes, control characters, CJK and emoji.
+ADVERSARIAL_LABELS = (
+    "end",
+    "o--x",
+    '"quoted"',
+    "#35;",
+    "<script>",
+    "`md`",
+    "%%{init}",
+    "a|b",
+    "a;b",
+    "A&lt;B",
+    "line\nbreak",
+    "tab\there",
+    "nul\x00byte",
+    "调用者 函数",
+    "emoji 😀 🚀 label",
+    "click n1 call x()",
+    "style n1 fill:#f00",
+    "style::Builder<T>",
+    "x --> y",
+    "[brackets] (parens) {braces}",
+    "50% off",
+)
+
+
+@dataclass(frozen=True)
+class FixtureGraph:
+    nodes: tuple[MNode, ...]
+    edges: tuple[MEdge, ...]
+    subgraphs: tuple[MSubgraph, ...] = ()
+    direction: Direction = "LR"
+    comment: str = ""
+
+    def render(self) -> str:
+        return render_flowchart(
+            self.nodes,
+            self.edges,
+            direction=self.direction,
+            subgraphs=self.subgraphs,
+            comment=self.comment,
+        )
+
+
+def _dir(path: str, label: str, group: str = "", cls: NodeClass = "") -> MNode:
+    return MNode(key=path, label=label, path=path, group=group, cls=cls)
+
+
+def _symbol(
+    key: str, name: str, path: str, line: int, group: str = "", cls: NodeClass = ""
+) -> MNode:
+    label = f"{name} ({path}:{line})" if path else name
+    return MNode(key=key, label=label, path=path, line=line, group=group, cls=cls)
+
+
+_MODULE_DIRS = (
+    _dir("server/code/app", "app/", group="server/code"),
+    _dir("server/code/domain", "domain/", group="server/code"),
+    _dir("server/code/store", "store/", group="server/code"),
+    _dir("server/core", "core/"),
+    _dir("server/memory", "memory/"),
+)
+_MODULE_EDGES = (
+    MEdge("server/code/app", "server/code/domain", "41 calls"),
+    MEdge("server/code/app", "server/code/store", "27 calls"),
+    MEdge("server/code/store", "server/core", "9 calls"),
+    MEdge("server/memory", "server/core", "3 calls", style="dotted"),
+)
+_CODE = MSubgraph("server/code", "server/code/")
+
+
+def _max_size() -> FixtureGraph:
+    """200 nodes in 40 subgraphs nested two deep, 400 labelled edges, every node classed, and
+    every label at its escaped cap of 100 units: a number, 15 quotes (6 units each), an emoji
+    (2) and an ASCII tail cut to fit with its "…"."""
+    worst = '"' * 15 + "😀" + "x" * 70
+    subgraphs = []
+    for top in range(20):
+        subgraphs.append(MSubgraph(f"t{top:02d}", f"{top:02d}{worst}"))
+        subgraphs.append(MSubgraph(f"c{top:02d}", f"{top:02d}{worst}", parent=f"t{top:02d}"))
+    nodes = [
+        MNode(
+            key=f"s{i:03d}",
+            label=f"{i:03d}{worst}",
+            path=f"src/pkg{i // 10:02d}/mod{i:03d}.py",
+            line=i + 1,
+            cls="touched" if i % 2 else "external",
+            group=f"c{i // 10:02d}",
+        )
+        for i in range(200)
+    ]
+    nodes.append(MNode(key="more", label="1,234 more not shown", cls="more"))
+    styles: tuple[EdgeStyle, ...] = ("solid", "thick", "dotted")
+    edges = [
+        MEdge(
+            f"s{i:03d}",
+            f"s{(i + step) % 200:03d}",
+            f"{k:05d} call sites at {k:04d}",
+            style=styles[k % 3],
+        )
+        for k, (i, step) in enumerate((i, step) for step in (1, 7) for i in range(200))
+    ]
+    return FixtureGraph(
+        tuple(nodes), tuple(edges), tuple(subgraphs), comment="code.diagram calls at 0123abc"
+    )
+
+
+GRAPHS: dict[str, FixtureGraph] = {
+    "module_basic": FixtureGraph(
+        _MODULE_DIRS,
+        _MODULE_EDGES,
+        (_CODE,),
+        direction="TB",
+        comment="code.diagram module at 1a2b3c4",
+    ),
+    "module_external": FixtureGraph(
+        (
+            *_MODULE_DIRS,
+            _dir("ext:pydantic", "pydantic", cls="external"),
+            _dir("ext:clickhouse_connect", "clickhouse_connect", cls="external"),
+        ),
+        (
+            *_MODULE_EDGES,
+            MEdge("server/code/app", "ext:pydantic", "6 calls", style="dotted"),
+            MEdge("server/code/store", "ext:clickhouse_connect", "14 calls", style="dotted"),
+        ),
+        (_CODE,),
+        direction="TB",
+        comment="code.diagram module at 1a2b3c4",
+    ),
+    "module_folded": FixtureGraph(
+        (
+            _dir("server/code", "code/"),
+            _dir("server/core", "core/"),
+            _dir("server/memory", "memory/"),
+            MNode(key="more", label="7 more not shown", cls="more"),
+        ),
+        (
+            MEdge("server/code", "server/core", "52 calls"),
+            MEdge("server/memory", "server/core", "18 calls"),
+            MEdge("server/memory", "server/code", "2 calls", style="dotted"),
+        ),
+        direction="TB",
+        comment="code.diagram module at 1a2b3c4",
+    ),
+    "calls_both": FixtureGraph(
+        (
+            _symbol(
+                "sym:read", "handle_code_read", "server/code/app/read.py", 204, "f1", "touched"
+            ),
+            _symbol("sym:fill", "fill_verified_ranges", "server/code/app/read.py", 147, "f1"),
+            _symbol("sym:blob", "_verified_blob", "server/code/app/read.py", 84, "f1"),
+            _symbol("sym:ops", "code_read_op", "server/code/api/ops.py", 382),
+            _symbol("sym:show", "show_file", "server/code/app/index/gitrepo.py", 1310),
+        ),
+        (
+            MEdge("sym:ops", "sym:read"),
+            MEdge("sym:read", "sym:fill"),
+            MEdge("sym:fill", "sym:blob", "2 sites"),
+            MEdge("sym:blob", "sym:show"),
+        ),
+        (MSubgraph("f1", "server/code/app/read.py"),),
+        comment="code.diagram calls at 1a2b3c4",
+    ),
+    "calls_truncated": FixtureGraph(
+        (
+            _symbol(
+                "sym:seed", "caller_counts", "server/code/store/index/edges.py", 635, cls="touched"
+            ),
+            _symbol("sym:a", "brief_callers", "server/code/app/review_brief.py", 512),
+            _symbol("sym:b", "annotate_units", "server/code/app/fan_in.py", 88),
+            _symbol("sym:c", "risk_amp", "server/code/app/risk.py", 140),
+            MNode(key="more", label="12 more not shown", cls="more"),
+        ),
+        (
+            MEdge("sym:a", "sym:seed", "3 sites"),
+            MEdge("sym:b", "sym:seed"),
+            MEdge("sym:c", "sym:seed"),
+        ),
+        direction="TB",
+        comment="code.diagram calls at 1a2b3c4",
+    ),
+    "calls_external": FixtureGraph(
+        (
+            _symbol("sym:seed", "render_map", "server/code/app/context.py", 264, cls="touched"),
+            _symbol("sym:put", "put", "server/core/ttl_cache.py", 120),
+            _symbol("ext:dumps", "json.dumps", "", 0, cls="external"),
+            _symbol("ext:sha", "hashlib.sha256", "", 0, cls="external"),
+        ),
+        (
+            MEdge("sym:seed", "sym:put"),
+            MEdge("sym:seed", "ext:dumps", style="dotted"),
+            MEdge("sym:seed", "ext:sha", "2 sites", style="dotted"),
+        ),
+        comment="code.diagram calls at 1a2b3c4",
+    ),
+    "labels_adversarial": FixtureGraph(
+        tuple(
+            MNode(
+                key=f"k{i:02d}",
+                label=label,
+                path=f"adversarial/{i:02d}.py",
+                line=i + 1,
+                group=f"sg{i % 3}" if i % 4 else "",
+                cls="touched" if i == 0 else "",
+            )
+            for i, label in enumerate(ADVERSARIAL_LABELS)
+        ),
+        tuple(
+            MEdge(f"k{i:02d}", f"k{i + 1:02d}", label if len(label) <= 12 else "")
+            for i, label in enumerate(ADVERSARIAL_LABELS[:-1])
+        ),
+        (
+            MSubgraph("sg0", ADVERSARIAL_LABELS[0]),
+            MSubgraph("sg1", ADVERSARIAL_LABELS[2]),
+            MSubgraph("sg2", ADVERSARIAL_LABELS[6], parent="sg1"),
+        ),
+        comment="code.diagram calls at 1a2b3c4",
+    ),
+    "max_size": _max_size(),
+}

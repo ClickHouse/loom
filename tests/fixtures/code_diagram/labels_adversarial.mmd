@@ -1,0 +1,51 @@
+flowchart LR
+%% code.diagram calls at 1a2b3c4
+subgraph g1 ["#quot;quoted#quot;"]
+  subgraph g2 ["#37;#37;{init}"]
+    n3["#quot;quoted#quot;"]
+    n6["#96;md#96;"]
+    n12["tab here"]
+    n15["emoji 😀 🚀 label"]
+    n18["style#58;#58;Builder#lt;T#gt;"]
+  end
+  n2["o--x"]
+  n8["a#124;b"]
+  n11["line break"]
+  n14["调用者 函数"]
+  n20["[brackets] (parens) {braces}"]
+end
+subgraph g3 ["end"]
+  n4["#35;35#59;"]
+  n7["#37;#37;{init}"]
+  n10["A#38;lt#59;B"]
+  n16["click n1 call x()"]
+  n19["x --#gt; y"]
+end
+n1["end"]
+n5["#lt;script#gt;"]
+n9["a#59;b"]
+n13["nul byte"]
+n17["style n1 fill#58;#35;f00"]
+n21["50#37; off"]
+n1 -->|"end"| n2
+n2 -->|"o--x"| n3
+n3 -->|"#quot;quoted#quot;"| n4
+n4 -->|"#35;35#59;"| n5
+n5 -->|"#lt;script#gt;"| n6
+n6 -->|"#96;md#96;"| n7
+n7 -->|"#37;#37;{init}"| n8
+n8 -->|"a#124;b"| n9
+n9 -->|"a#59;b"| n10
+n10 -->|"A#38;lt#59;B"| n11
+n11 -->|"line break"| n12
+n12 -->|"tab here"| n13
+n13 -->|"nul byte"| n14
+n14 -->|"调用者 函数"| n15
+n15 --> n16
+n16 --> n17
+n17 --> n18
+n18 --> n19
+n19 -->|"x --#gt; y"| n20
+n20 --> n21
+classDef touched fill:#fff3bf,stroke:#e8590c,stroke-width:2px,color:#212529
+class n1 touched
