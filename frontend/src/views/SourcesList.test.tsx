@@ -1853,6 +1853,24 @@ describe("SourcesList", () => {
     expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(2);
   });
 
+  it("the source row shows how many files a suite holds", async () => {
+    const base = LISTED.sources[0]!;
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [
+        { ...base, sync: { ...base.sync, checks_held: [], checks_held_total: 3 } },
+        // A source that holds none, as a mirrored source and an older server answer it.
+        { ...base, name: "handbook" },
+      ],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const row = (await screen.findByRole("button", { name: "design-docs" })).closest("li")!;
+    expect(within(row).getByText("4 documents listed · 4 written · 3 held by a suite")).toBeInTheDocument();
+    const other = screen.getByRole("button", { name: "handbook" }).closest("li")!;
+    expect(within(other).getByText("4 documents listed · 4 written")).toBeInTheDocument();
+    expect(other).not.toHaveTextContent("held by a suite");
+  });
+
   it("keeps Edit items off after an unconfirmed save whose re-read answers 401", async () => {
     writer();
     const initial = {

@@ -9,6 +9,20 @@ import { listTimeTitle, parseChTime } from "./format";
 import { wieldedRoles } from "./role";
 import type { AppState } from "./state";
 
+/** A file whose write a required regression suite holds, as a source's status lists it. */
+export interface HeldDocument {
+  source_uri: string;
+  suite: string;
+  revision: number;
+  /** "" for a token narrowed below the namespace, which is served no counts either. */
+  state: string;
+  passed?: number | null;
+  failed?: number | null;
+  unavailable?: number | null;
+  /** The hash results are recorded under. */
+  content_sha256: string;
+}
+
 /** A source's sync state: a request waiting for the worker, and what its last turn did. */
 export interface KnowledgeSourceSync {
   /** When `sync_now` asked for a pass the worker has not run yet; "" = none waiting. */
@@ -63,6 +77,11 @@ export interface KnowledgeSourceSync {
   error: string;
   /** Which bound cut the last turn short; empty or absent when none did. */
   cut_reason?: string;
+  /** The files a required regression suite holds, by address, at most 20. Absent from an
+   *  older server and empty for a source whose copies are in a mirror: read as none. */
+  checks_held?: HeldDocument[];
+  /** How many files a suite holds, the ones `checks_held` does not list included. */
+  checks_held_total?: number;
 }
 
 /** Who reads the copies a source stores, as the server states it in codes. A later server
@@ -777,8 +796,8 @@ export function syncBadge(
   }
 }
 
-/** "40 documents listed · 3 written · 1 retired · 2 not converted · 1 skipped"; "" before a
- *  first turn. Every count is information: nothing here waits for a person. */
+/** "40 documents listed · 3 written · 1 retired · 2 not converted · 1 skipped · 2 held by a
+ *  suite"; "" before a first turn. The source's details list the held files. */
 export function syncCounts(sync: KnowledgeSourceSync): string {
   if (!sync.status) return "";
   const parts = [`${sync.documents_seen} ${sync.documents_seen === 1 ? "document" : "documents"} listed`];
@@ -786,6 +805,7 @@ export function syncCounts(sync: KnowledgeSourceSync): string {
   if (sync.removed) parts.push(`${sync.removed} retired`);
   if (sync.unconverted) parts.push(`${sync.unconverted} not converted`);
   if (sync.skipped) parts.push(`${sync.skipped} skipped`);
+  if (sync.checks_held_total) parts.push(`${sync.checks_held_total} held by a suite`);
   return parts.join(" · ");
 }
 
@@ -794,6 +814,7 @@ const REASON_LABEL: Record<string, string> = {
   no_extractor: "file type not readable",
   too_large: "over the size limit",
   extractor_unavailable: "file reading unavailable",
+  "write_refused:CHECKS_REQUIRED": "held by a required suite",
 };
 
 /** Why documents were not converted, most first: "file type not readable: 2; http_404: 1".
