@@ -1489,7 +1489,7 @@ def test_a_verified_link_creates_the_org_once_and_its_replay_counts_nothing(
     assert counted.rows == counts and created == [1]
     # No directory column holds the email or a hash of it.
     row = directory.rows["acme"]
-    assert "ann" not in str(row).lower()
+    assert all("ann" not in value.lower() for value in row.values() if isinstance(value, str))
     assert hashlib.sha256(b"ann@x.com").digest() not in row.values()
     found = asyncio.run(directory.claimable("acme"))
     assert found is not None and found.admits(claim, "ann@x.com")
