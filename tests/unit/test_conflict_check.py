@@ -8,7 +8,7 @@ round trip, and the check issues none of them again."""
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from types import SimpleNamespace as NS
 from typing import Any
 
@@ -427,6 +427,10 @@ def test_a_fact_with_an_end_and_no_start_is_dated_a_second_before_its_end() -> N
     coming = datetime(2027, 3, 1)
     plan = replace(successor, valid_at=datetime(2027, 4, 1))
     assert conflict_rules.later_valid_peers([plan], date(None, coming)) == [plan]
+    # An end with an offset is compared in UTC: midnight at +09:00 is 15:00 the day before.
+    tokyo = datetime(2027, 3, 1, tzinfo=timezone(timedelta(hours=9)))
+    evening = replace(successor, valid_at=datetime(2027, 2, 28, 18))
+    assert conflict_rules.later_valid_peers([evening], date(None, tokyo)) == [evening]
     # The repair: an end that had passed on arrival dates the fact; one to come does not.
     assert date(None, end, arrived=now) == datetime(2026, 2, 28, 23, 59, 59)
     assert date(None, end, arrived=end) == datetime(2026, 2, 28, 23, 59, 59)

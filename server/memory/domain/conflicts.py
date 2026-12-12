@@ -10,7 +10,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any
 
-from server.core.datetimes import as_aware_utc
+from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.memory.domain.memory_types import DEFINITION
 
 
@@ -367,9 +367,8 @@ def query_max_distance(threshold: float) -> float:
 
 
 def _as_datetime(v: Any) -> datetime | None:
-    if isinstance(v, datetime):
-        return v.replace(tzinfo=None) if v.tzinfo is not None else v
-    return None
+    """`v` as naive UTC, the form stored peers' dates come in; None when not a datetime."""
+    return to_naive_utc(v) if isinstance(v, datetime) else None
 
 
 def conflict_date(
