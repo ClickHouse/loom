@@ -4226,6 +4226,33 @@ full stop covers it.
      `tests/unit/test_code_status_ops.py` checks the recompute, and the mixed-version gate
      does not check this rule.
 
+216. **Every graph read tests row links** (`loom.entity_triple_rows`,
+     `loom.entity_edge_rows`, `loom.memory`; the migration is rule 199's): N's
+     `facts.list`, `facts.related`, labeled `facts.traverse`, the graph legs of
+     `memory.search`, the top entities of `namespace.summary`, the hubs of
+     `memory.outline`, `memory.backlinks`, the communities pass and
+     `loom entity-export` serve a relation or a pair only while a live row links it at
+     the value the row holds now, as N's walk over pairs does (rule 195), in a
+     namespace a sweep of the `graph_relink` worker that keys links has gone past
+     (rules 126 and 199). Until such a sweep has gone past a namespace N reads it as
+     N-1 does: N-1 serves every open relation and pair in those reads, so the two
+     builds can answer one read differently until N-1 stops serving. The gauge
+     `loom.integrity.graph_facts_unlinked` reads 0 once a pass of the worker finds no
+     fact unlinked and no link to key. A link N-1 writes while both builds serve
+     carries no sort key, and a relation or a pair its revision carries over stays
+     linked at the replaced value (rules 126 and 199): N serves no fact on the
+     strength of such a link until the worker's next sweep, and at no time a fact
+     whose only row N-1 deleted. N-1 runs no settle of a single-valued relation, so a
+     relation whose current value N-1 deleted or rejected reads on N as having no
+     value until the next write that touches it
+     ([failure and recovery](failure-and-recovery.md#consistency-boundaries)). Set
+     `LOOM_GRAPH_RELINK_INTERVAL_S` to 60 while both builds serve (rule 199). After a
+     rollback N-1 serves every open relation and pair again, those of deleted rows
+     among them: a delete ends none on either build.
+     `tests/integration/test_graph_retirement_sequence.py` and
+     `tests/integration/test_graph_retirement_chaos.py` check N's side; the
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
