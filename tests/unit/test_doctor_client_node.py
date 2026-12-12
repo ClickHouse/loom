@@ -28,7 +28,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(dc, "GUI_PATH", str(tmp_path / "gui-path"))
     monkeypatch.setattr(dc, "DARWIN", True)
     monkeypatch.setitem(dc._CLAUDE_MANAGED_DIRS, sys.platform, tmp_path / "managed")
-    monkeypatch.setitem(dc._CLAUDE_MDM_FILES, sys.platform, tmp_path / "mdm.plist")
+    monkeypatch.setitem(dc._CLAUDE_MDM_DIRS, sys.platform, tmp_path / "mdm")
     _settings(tmp_path, {})
     return tmp_path
 

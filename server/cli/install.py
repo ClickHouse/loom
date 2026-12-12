@@ -210,11 +210,12 @@ def _plugin_mounts_the_server(force: bool) -> bool:
     Code already mounts the server from the plugin's `.mcp.json`; a
     user-scope entry on top lists every tool twice and its copy carries no
     code scope. Skip it (and say why) unless --force."""
+    import os
     from pathlib import Path
 
     from server.cli.doctor_client import claude_plugin_installed
 
-    if force or not claude_plugin_installed(Path.home()):
+    if force or not claude_plugin_installed(Path.home(), env=os.environ):
         return False
     print(
         "claude-code: the loom plugin is installed and mounts the server itself — not "
