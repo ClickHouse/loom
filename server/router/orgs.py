@@ -23,7 +23,7 @@ from typing import Any
 
 from server.core import org_names
 from server.router import cell_choice, directory
-from server.router.directory import ACTIVE
+from server.router.directory import ACTIVE, SUSPENDED
 
 FEED_PAGE = 1000  # not a setting: entries per changes answer
 BACKFILL_BATCH = 500  # not a setting: orgs registered per backfill call
@@ -33,7 +33,7 @@ RECONCILE_RETRY_S = 5  # not a setting: a cell's sync worker reads every 2 s
 _FIELDS = (
     "d.org, d.state, d.display_name, d.legacy_name, d.origin, d.version, d.created_at, "
     "d.updated_at, d.request_hash, d.owner_claim_sha256, d.owner_claim_expires_at, "
-    "d.owner_claim_version, d.claimed_at, p.cell, c.host"
+    "d.owner_claim_version, d.claimed_at, d.suspended_at, p.cell, c.host"
 )
 # A row answers the host of the cell its org is placed on, where the org's owner claims it
 # and signs in.
@@ -45,8 +45,8 @@ _CELLS = f"SELECT {directory.CELL_COLUMNS}, reconciled_generation FROM loom_rout
 _CALLER = f"{_CELLS} WHERE cell = $1"
 # The owner claim's columns, as a row answers them: the hash in hex, the times in ISO 8601.
 CLAIM = ("owner_claim_sha256", "owner_claim_expires_at", "owner_claim_version", "claimed_at")
-# The fields a carry posts back beside its version. Not the state: this build writes
-# `active` alone (`directory.OrgState`).
+# The fields a carry posts back beside its version, and the state, which a cell of the
+# build before suspension does not post.
 CARRIED = ("display_name", "legacy_name", "origin", *CLAIM)
 
 
@@ -87,7 +87,7 @@ def answer(row: Any) -> dict[str, Any]:
             "host",
         )
     }
-    for k in ("created_at", "updated_at", "owner_claim_expires_at", "claimed_at"):
+    for k in ("created_at", "updated_at", "owner_claim_expires_at", "claimed_at", "suspended_at"):
         out[k] = row[k].isoformat() if row[k] is not None else None
     for k in ("request_hash", "owner_claim_sha256"):
         out[k] = bytes(row[k]).hex() if row[k] is not None else None
@@ -306,11 +306,14 @@ async def update(
     actor: str,
     display_name: str | None = None,
     claim: tuple[bytes, int, int] | None = None,
+    state: org_names.OrgState | None = None,
 ) -> dict[str, Any]:
     """Change org `name`'s row if it is at `version` (else 409 `PRECONDITION_FAILED`): its
-    display name, and with `claim` (hash, claim version, lifetime in seconds) a reissued
-    owner claim, which must be the next claim version and leaves the org unclaimed, so its
-    redeem adds an org admin. The row at the next version. No state: see `OrgState`."""
+    display name; with `claim` (hash, claim version, lifetime in seconds) a reissued owner
+    claim, which must be the next claim version and leaves the org unclaimed, so its redeem
+    adds an org admin; with `state` a suspension or a reactivation, which sets or clears
+    `suspended_at` (a repeated suspension keeps the first time). Only an active or
+    suspended org changes. The row at the next version."""
     async with directory.session() as conn, conn.transaction():
         await directory.lock_names(conn, [name])
         await _caller(conn, cell_name, presented, first=True)
@@ -320,6 +323,12 @@ async def update(
         if row["version"] != version:
             raise OrgRefused(
                 f"org {name!r} is at version {row['version']}, not {version}: read it again",
+                status=409,
+                code="PRECONDITION_FAILED",
+            )
+        if row["state"] not in (ACTIVE, SUSPENDED):
+            raise OrgRefused(
+                f"org {name!r} is {row['state']}: only an active or suspended org changes",
                 status=409,
                 code="PRECONDITION_FAILED",
             )
@@ -346,12 +355,21 @@ async def update(
                 name,
                 *claim,
             )
+        if state is not None:
+            await conn.execute(
+                "UPDATE loom_router.org_directory SET state = $2, suspended_at = CASE "
+                "WHEN $2 = 'suspended' THEN coalesce(suspended_at, now()) END WHERE org = $1",
+                name,
+                state,
+            )
         await conn.execute(
             "UPDATE loom_router.org_directory SET version = version + 1, updated_at = now() "
             "WHERE org = $1",
             name,
         )
         detail = {"org": name, "version": version + 1, "reissued": claim is not None}
+        if state is not None:
+            detail["state"] = state
         await _audit(conn, actor, "org_update", detail)
         return answer(await conn.fetchrow(f"{_ROWS} WHERE d.org = $1", name))
 
@@ -488,7 +506,8 @@ async def carry(cell_name: str, presented: str, org: str, row: dict[str, Any]) -
     stays (claimed_at) unless the copy holds a later claim version, a reissue. A copy with
     no claim columns (a cell of the build before owner claims) keeps the directory's claim
     version and drops its live claim: the restore may have rewound a redeem, and a platform
-    admin reissues."""
+    admin reissues. A copy with a state (active or suspended) carries a suspension or a
+    reactivation the restore rewound; one with none keeps the directory's state."""
     async with directory.session() as conn, conn.transaction():
         await directory.lock_names(conn, [org])
         await _caller(conn, cell_name, presented)
@@ -511,11 +530,17 @@ async def carry(cell_name: str, presented: str, org: str, row: dict[str, Any]) -
         # A copy with no claim columns posts no claim version: the directory's claim
         # version and claimed_at stay, and its hash and expiry are dropped.
         claim = claim_values(row) if "owner_claim_version" in row else [None] * 4
+        # Only an active or suspended row takes a carried state.
+        kept = "$11::text IS NULL OR d.state NOT IN ('active', 'suspended')"
         await conn.execute(
             "INSERT INTO loom_router.org_directory AS d (org, state, display_name, legacy_name, "
             "origin, version, owner_claim_sha256, owner_claim_expires_at, owner_claim_version, "
-            "claimed_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, coalesce($9::integer, 0), $10) "
-            "ON CONFLICT (org) DO UPDATE SET display_name = excluded.display_name, "
+            "claimed_at, suspended_at) VALUES ($1, coalesce($11::text, $2), $3, $4, $5, $6, $7, "
+            "$8, coalesce($9::integer, 0), $10, CASE WHEN $11 = 'suspended' THEN now() END) "
+            f"ON CONFLICT (org) DO UPDATE SET state = CASE WHEN {kept} THEN d.state ELSE $11 END, "
+            f"suspended_at = CASE WHEN {kept} THEN d.suspended_at "
+            "WHEN $11 = 'suspended' THEN coalesce(d.suspended_at, now()) END, "
+            "display_name = excluded.display_name, "
             "legacy_name = excluded.legacy_name, origin = excluded.origin, "
             "version = excluded.version, updated_at = now(), "
             "owner_claim_sha256 = excluded.owner_claim_sha256, "
@@ -528,6 +553,7 @@ async def carry(cell_name: str, presented: str, org: str, row: dict[str, Any]) -
             *(row[k] for k in ("display_name", "legacy_name", "origin")),
             row["version"] + 1,
             *claim,
+            row.get("state"),
         )
         await _audit(conn, f"cell:{cell_name}", "org_carry", {"org": org, "cell": cell_name})
         return answer(await conn.fetchrow(f"{_ROWS} WHERE d.org = $1", org))

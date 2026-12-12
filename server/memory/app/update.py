@@ -54,6 +54,7 @@ from server.memory.app.set_entities import (
 )
 from server.memory.app.triple_projections import project_stated_relations
 from server.memory.domain import lock as _lock
+from server.memory.domain import memory_stage
 from server.memory.domain.delete_marks import copied_trace
 from server.memory.domain.embed_text import _build_embed_text, key_axis_text
 from server.memory.domain.excerpt import build_excerpt
@@ -122,11 +123,17 @@ async def _revision_supersession(
     org: str,
     existing: Any,
     serialized_value: str,
+    tags: Sequence[str],
     ch: Any,
     policy: str | None,
     follows: list[Follow],
+    *,
+    person_attested: bool = False,
 ) -> None:
-    """Same-key supersession for a revision; `policy` None reads it."""
+    """Same-key supersession for a revision; `policy` None reads it. `tags`: the
+    revision's, which with the row's type, its pin and `person_attested` (the row's
+    attestation binds the revised text) give its stage (an undecided row retires
+    nothing)."""
     from server.memory.app.key_supersession import supersede_same_key_rows
 
     batch = [
@@ -135,6 +142,10 @@ async def _revision_supersession(
             "memory_key": existing.memory_key,
             "value": serialized_value,
             "user_id": existing.user_id,
+            "memory_type": existing.memory_type,
+            "tags": list(tags),
+            "pinned": existing.pinned,
+            "verification": "human" if person_attested else "",
         }
     ]
     await supersede_same_key_rows(
@@ -1154,6 +1165,16 @@ async def _write_revision(
     embedding, key_embedding, key_text, conflict_result = await _embed_and_check(
         input, existing, embedder, serialized_value, cfg_task, op=op
     )
+    # An undecided revision disputes nothing: its conflict lands clear, owing no judgement.
+    # The version carries the row's attestation, which still binds a value it keeps.
+    attested = memory_stage.person_attested(existing.verified_by, existing.verified_sha256, new_sha)
+    conflict_result = memory_stage.undisputed(
+        conflict_result,
+        existing.memory_type,
+        new_tags,
+        pinned=existing.pinned,
+        person_attested=attested,
+    )
     duplicate_of_id, status_cols = _status_columns(conflict_result)
     revision_run_id = _revision_run_id(input, existing)
     # value_json only for dict-shaped values (CH JSON rejects primitives).
@@ -1257,7 +1278,14 @@ async def _write_revision(
         # own revision retires the older rows of its key, one nobody asked for retires none.
         if not pipeline:
             await _revision_supersession(
-                input.org, existing, serialized_value, ch, (await cfg_task).policy, follows
+                input.org,
+                existing,
+                serialized_value,
+                new_tags,
+                ch,
+                (await cfg_task).policy,
+                follows,
+                person_attested=attested,
             )
         await _revised_edges(
             existing, memory_row, new_value, new_sha, sensitivity, entities, declared, op=op, ch=ch
