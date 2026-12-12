@@ -18527,6 +18527,7 @@ class MemoryGetOutput(TypedDict, total=False):
     session_id: NotRequired[str]
     status: NotRequired[Optional[str]]
     code: NotRequired[list["CodeLink"]]
+    events: NotRequired[list["EventRef"]]
     instruction_refs: NotRequired[list["InstructionRef"]]
     superseded_by: NotRequired[str]
     duplicate_of: NotRequired[str]
@@ -18553,6 +18554,18 @@ class MemoryGetOutput(TypedDict, total=False):
     locked_by: NotRequired[str]
     recall_by_agent: NotRequired[list["RecallByAgent"]]
     sensitivity: NotRequired[str]
+
+
+class EventRef(TypedDict, total=False):
+    "One ref of a memory as memory.get serves it."
+
+    ref: Required[str]
+    kind: Required[Literal["unknown", "pr", "issue", "branch"]]
+    state: Required[Literal["unknown", "open", "merged", "closed"]]
+    state_reason: NotRequired[str]
+    at: NotRequired[Optional[str]]
+    cue: NotRequired[str]
+    marks: NotRequired[bool]
 
 
 class InstructionRef(TypedDict, total=False):
@@ -19936,6 +19949,7 @@ class MemoryHealthInput(TypedDict, total=False):
     run_id: NotRequired[str]
     silent_after_days: NotRequired[int]
     top_k: NotRequired[int]
+    events_only: NotRequired[bool]
 
 
 class MemoryHealthBody(TypedDict, total=False):
@@ -19949,6 +19963,7 @@ class MemoryHealthBody(TypedDict, total=False):
     run_id: NotRequired[str]
     silent_after_days: NotRequired[int]
     top_k: NotRequired[int]
+    events_only: NotRequired[bool]
 
 
 class MemoryHealthOutput(TypedDict, total=False):
@@ -19992,6 +20007,25 @@ class MemoryHealthStaleness(TypedDict, total=False):
     pinned: NotRequired[int]
     days_since_reinforced_p50: NotRequired[int]
     days_since_reinforced_p90: NotRequired[int]
+    event_flagged: NotRequired[int]
+    event_flagged_lower_bound: NotRequired[bool]
+    event_flagged_rows: NotRequired[list["EventStaleSample"]]
+    event_coverage: NotRequired[list["EventCoverage"]]
+
+
+class EventStaleSample(TypedDict, total=False):
+    "One out-of-date memory and the event that makes it so."
+
+    memory_key: Required[str]
+    memory_id: Required[str]
+    ref: Required[str]
+    kind: Required[str]
+    state: Required[str]
+    state_reason: NotRequired[str]
+    event_at: Required[str]  # date-time as ISO-8601 text
+    cue: Required[str]
+    by: Required[str]
+    phrase: Required[str]
 
 
 class MemoryHealthFootprint(TypedDict, total=False):

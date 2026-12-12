@@ -8363,6 +8363,7 @@ export interface MemoryGetOutput {
   session_id?: string;
   status?: string | null;
   code?: CodeLink[];
+  events?: EventRef[];
   instruction_refs?: InstructionRef[];
   superseded_by?: string;
   duplicate_of?: string;
@@ -8389,6 +8390,16 @@ export interface MemoryGetOutput {
   locked_by?: string;
   recall_by_agent?: RecallByAgent[];
   sensitivity?: string;
+}
+
+export interface EventRef {
+  ref: string;
+  kind: "unknown" | "pr" | "issue" | "branch";
+  state: "unknown" | "open" | "merged" | "closed";
+  state_reason?: string;
+  at?: string | null;
+  cue?: string;
+  marks?: boolean;
 }
 
 export interface InstructionRef {
@@ -9366,6 +9377,7 @@ export interface MemoryHealthInput {
   run_id?: string;
   silent_after_days?: number;
   top_k?: number;
+  events_only?: boolean;
 }
 
 export interface MemoryHealthTypeRow {
@@ -9392,6 +9404,23 @@ export interface MemoryHealthStaleness {
   pinned?: number;
   days_since_reinforced_p50?: number;
   days_since_reinforced_p90?: number;
+  event_flagged?: number;
+  event_flagged_lower_bound?: boolean;
+  event_flagged_rows?: EventStaleSample[];
+  event_coverage?: EventCoverage[];
+}
+
+export interface EventStaleSample {
+  memory_key: string;
+  memory_id: string;
+  ref: string;
+  kind: string;
+  state: string;
+  state_reason?: string;
+  event_at: string; // date-time
+  cue: string;
+  by: string;
+  phrase: string;
 }
 
 export interface MemoryHealthFootprint {

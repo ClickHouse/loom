@@ -345,7 +345,7 @@ async def guidance_code_states(org: str, rows: Sequence[Mapping[str, Any]]) -> l
 
 
 def head_of(row: Any) -> dict[str, Any]:
-    """A read's memory row in the head shape `current` takes."""
+    """A read's memory row in the head shape `current` and `event_refs.marks` take."""
 
     def get(name: str, default: Any = "") -> Any:
         return getattr(row, name, None) or default
@@ -357,11 +357,14 @@ def head_of(row: Any) -> dict[str, Any]:
         "tags": list(get("tags", [])),
         "files": list(get("files", [])),
         "sha": get("content_sha256"),
+        "status": get("status"),
+        "tombstoned_at": get("tombstoned_at", None),
         "pinned": get("pinned", False),
         "lock_mode": get("lock_mode"),
         "lock_until": get("lock_until", None),
         "verified_by": get("verified_by"),
         "verified_sha256": get("verified_sha256"),
+        "verified_at": get("verified_at", None),
     }
 
 

@@ -1157,6 +1157,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `session_id` | `str` | The session or conversation the row belongs to; `'-'` for none. |
 | `status` | `str \| None` | Lifecycle state from loom.memory.status. |
 | `code` | `list[CodeLink]` | The code this memory is linked to: each link's path, symbol, lines, state (`fresh`, `moved`, `changed`, `unresolved` or `missing`), the `revise` policy's suggestion, and the path and symbol it was written against when the code has since… |
+| `events` | `list[EventRef]` | The PRs and issues this memory's current text names, each with its item's state and whether it makes the memory out of date now (`marks`); only items in repositories the caller may read. |
 | `instruction_refs` | `list[InstructionRef]` | The repositories whose instruction files carry this memory, or whose review declined or kept its line: each ref's repository, file, commit, state and whether it is at the memory's current version. |
 | `superseded_by` | `str` | For a `status='superseded'` row, the memory_id of the row that replaced it ('' otherwise) — the bundle turns it into a `supersedes` edge on the newer row. |
 | `duplicate_of` | `str` | The row this one duplicates (status='duplicate'), and the verdict the row shows on read, derived from `status` (active → clear, conflicted → conflict, duplicate, superseded). |
@@ -1260,6 +1261,7 @@ Knowledge-base health for (org, namespace): how much of what is stored is ever r
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `silent_after_days` | `int` | `30` | A live row with no recall credit and no agent read in this many days is silent; `silent_older` also needs the row to be older than this. |
 | `top_k` | `int` | `10` | How many entries `top_recalled` lists. |
+| `events_only` | `bool` | `False` | True skips the scan of the live rows: only `staleness.event_*` is filled, and every other count is 0. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2872,7 +2874,7 @@ Attest or revoke, refusing content other than `if_match_sha256` with 409 `PRECON
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `found` | `bool` | False when the row does not exist or the caller cannot write its namespace; by memory_id, also when the caller can write more than one live namespace holding it (a restored namespace keeps the ids; pass namespace + memory_key there). |
-| `changed` | `bool` | False when the call was a no-op (already attested by this actor and unchanged, or revoking a row with no attestation). |
+| `changed` | `bool` | False only when revoking a row with no attestation: every attestation writes a version, a repeat by the same actor too. |
 | `memory_id` | `str` | Stable id of the attested row; '' when not found. |
 | `memory_key` | `str` | The row's key; '' when not found. |
 | `namespace` | `str` | The namespace the op reads or writes. |

@@ -4544,6 +4544,49 @@ pub struct CodeLink {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum EventRefKind {
+    #[serde(rename = "unknown")]
+    Unknown,
+    #[serde(rename = "pr")]
+    Pr,
+    #[serde(rename = "issue")]
+    Issue,
+    #[serde(rename = "branch")]
+    Branch,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum EventRefState {
+    #[serde(rename = "unknown")]
+    Unknown,
+    #[serde(rename = "open")]
+    Open,
+    #[serde(rename = "merged")]
+    Merged,
+    #[serde(rename = "closed")]
+    Closed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct EventRef {
+    #[serde(rename = "ref")]
+    pub r#ref: String,
+    pub kind: EventRefKind,
+    pub state: EventRefState,
+    #[serde(default = "default_event_ref_state_reason")]
+    pub state_reason: String,
+    #[serde(default = "default_event_ref_at")]
+    pub at: Option<String>,
+    #[serde(default = "default_event_ref_cue")]
+    pub cue: String,
+    #[serde(default = "default_event_ref_marks")]
+    pub marks: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum InstructionRefState {
     #[serde(rename = "present")]
     Present,
@@ -4833,6 +4876,12 @@ pub struct MemoryGetOutput {
         deserialize_with = "present_value"
     )]
     pub code: Option<Vec<CodeLink>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub events: Option<Vec<EventRef>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -44001,6 +44050,12 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub events: Option<Vec<EventRef>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub instruction_refs: Option<Vec<InstructionRef>>,
     #[serde(
         default,
@@ -48417,6 +48472,23 @@ pub struct MemoryHealthTopRow {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct EventStaleSample {
+    pub memory_key: String,
+    pub memory_id: String,
+    #[serde(rename = "ref")]
+    pub r#ref: String,
+    pub kind: String,
+    pub state: String,
+    #[serde(default = "default_event_stale_sample_state_reason")]
+    pub state_reason: String,
+    pub event_at: String,
+    pub cue: String,
+    pub by: String,
+    pub phrase: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct MemoryHealthStaleness {
     #[serde(default = "default_memory_health_staleness_by_age")]
     pub by_age: std::collections::HashMap<String, Integer>,
@@ -48434,6 +48506,14 @@ pub struct MemoryHealthStaleness {
     pub days_since_reinforced_p50: Integer,
     #[serde(default = "default_memory_health_staleness_days_since_reinforced_p90")]
     pub days_since_reinforced_p90: Integer,
+    #[serde(default = "default_memory_health_staleness_event_flagged")]
+    pub event_flagged: Integer,
+    #[serde(default = "default_memory_health_staleness_event_flagged_lower_bound")]
+    pub event_flagged_lower_bound: bool,
+    #[serde(default = "default_memory_health_staleness_event_flagged_rows")]
+    pub event_flagged_rows: Vec<EventStaleSample>,
+    #[serde(default = "default_memory_health_staleness_event_coverage")]
+    pub event_coverage: Vec<EventCoverage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -48520,6 +48600,12 @@ pub struct MemoryHealthInput {
         deserialize_with = "present_value"
     )]
     pub top_k: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub events_only: Option<bool>,
 }
 impl Default for MemoryHealthInput {
     fn default() -> Self {
@@ -48537,6 +48623,7 @@ impl MemoryHealthInput {
             run_id: None,
             silent_after_days: None,
             top_k: None,
+            events_only: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -48569,6 +48656,10 @@ impl MemoryHealthInput {
     }
     pub fn top_k(mut self, top_k: impl Into<Integer>) -> Self {
         self.top_k = Some(top_k.into());
+        self
+    }
+    pub fn events_only(mut self, events_only: bool) -> Self {
+        self.events_only = Some(events_only);
         self
     }
     pub async fn send(
@@ -80468,6 +80559,18 @@ fn default_code_link_was_path() -> String {
 fn default_code_link_was_symbol() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_event_ref_state_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_event_ref_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_event_ref_cue() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_event_ref_marks() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_instruction_ref_repo_name() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -87294,8 +87397,23 @@ fn default_memory_health_staleness_days_since_reinforced_p50() -> Integer {
 fn default_memory_health_staleness_days_since_reinforced_p90() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_memory_health_staleness_event_flagged() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_health_staleness_event_flagged_lower_bound() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_event_stale_sample_state_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_health_staleness_event_flagged_rows() -> Vec<EventStaleSample> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_health_staleness_event_coverage() -> Vec<EventCoverage> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_memory_health_output_staleness() -> MemoryHealthStaleness {
-    serde_json::from_str("{\"by_age\":{},\"with_validity_end\":0,\"with_validity_end_share\":0.0,\"with_expiry\":0,\"expiring_7d\":0,\"pinned\":0,\"days_since_reinforced_p50\":0,\"days_since_reinforced_p90\":0}").expect("schema default")
+    serde_json::from_str("{\"by_age\":{},\"with_validity_end\":0,\"with_validity_end_share\":0.0,\"with_expiry\":0,\"expiring_7d\":0,\"pinned\":0,\"days_since_reinforced_p50\":0,\"days_since_reinforced_p90\":0,\"event_flagged\":0,\"event_flagged_lower_bound\":false,\"event_flagged_rows\":[],\"event_coverage\":[]}").expect("schema default")
 }
 fn default_memory_health_footprint_value_chars() -> Integer {
     serde_json::from_str("0").expect("schema default")

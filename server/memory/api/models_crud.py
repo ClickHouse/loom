@@ -39,6 +39,7 @@ from server.memory.api.models_instructions import InstructionRef
 from server.memory.domain import memory_stage
 from server.memory.domain.code_change import CodeState
 from server.memory.domain.delete_marks import caller_trace
+from server.memory.domain.event_refs import EventRef
 from server.memory.domain.expire_reasons import caller_reason
 from server.memory.domain.graph_quality import (
     MAX_ENTITY_CHARS,
@@ -157,6 +158,9 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem):
         # An org that never synced an instruction file pays no tokens for the field.
         if not self.instruction_refs:
             data.pop("instruction_refs", None)
+        # A memory that names no PR or issue, and every bulk_get entry, pays no tokens for it.
+        if not self.events:
+            data.pop("events", None)
         # The verdict and its item fields only on an answer for another time; the
         # coverage on the answer itself, not on an entry of a bulk read.
         if self.verdict is None:
@@ -248,6 +252,10 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem):
     # `moved`, `changed`, `unresolved` or `missing`), the `revise` policy's suggestion, and
     # the path and symbol it was written against when the code has since moved.
     code: list[CodeLink] = Field(default_factory=list)
+    # The PRs and issues this memory's current text names, each with its item's state
+    # and whether it makes the memory out of date now (`marks`); only items in
+    # repositories the caller may read. Left out when there is none.
+    events: list[EventRef] = Field(default_factory=list)
     # The repositories whose instruction files carry this memory, or whose review declined
     # or kept its line: each ref's repository, file, commit, state and whether it is at the
     # memory's current version. Left out when there is none.
@@ -1599,8 +1607,8 @@ class MemoryVerifyOutput(BaseModel):
     # memory_id, also when the caller can write more than one live namespace holding it
     # (a restored namespace keeps the ids; pass namespace + memory_key there).
     found: bool
-    # False when the call was a no-op (already attested by this actor and
-    # unchanged, or revoking a row with no attestation).
+    # False only when revoking a row with no attestation: every attestation writes a
+    # version, a repeat by the same actor too.
     changed: bool = False
     # Stable id of the attested row; '' when not found.
     memory_id: str = ""

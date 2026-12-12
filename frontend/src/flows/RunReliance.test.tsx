@@ -420,7 +420,10 @@ describe("RunReliance", () => {
     expect(screen.queryByText(REPORT_NOTE)).toBeNull();
     unmount();
     // One report with no version, from this server or from one that sends no such field.
-    for (const bare of [item({ key: "k_bare", state: "reported", reported_version: "" }), item({ state: "reported" })]) {
+    for (const bare of [
+      item({ key: "k_bare", state: "reported", reported_version: "" }),
+      item({ state: "reported" }),
+    ]) {
       getRunReliance.mockResolvedValue(answer([named, bare]));
       const drawn = render(<RunReliance identity={identity} runId="r2" />);
       await table();

@@ -5206,6 +5206,31 @@ type EventCoverage struct {
 	Line    *string `json:"line,omitempty"`
 }
 
+// EventRef is a model used by Loom operations.
+type EventRef struct {
+	Ref         string           `json:"ref"`
+	Kind        string           `json:"kind"`
+	State       string           `json:"state"`
+	StateReason *string          `json:"state_reason,omitempty"`
+	At          Optional[string] `json:"at,omitempty"`
+	Cue         *string          `json:"cue,omitempty"`
+	Marks       *bool            `json:"marks,omitempty"`
+}
+
+// EventStaleSample is a model used by Loom operations.
+type EventStaleSample struct {
+	MemoryKey   string  `json:"memory_key"`
+	MemoryID    string  `json:"memory_id"`
+	Ref         string  `json:"ref"`
+	Kind        string  `json:"kind"`
+	State       string  `json:"state"`
+	StateReason *string `json:"state_reason,omitempty"`
+	EventAt     string  `json:"event_at"`
+	Cue         string  `json:"cue"`
+	By          string  `json:"by"`
+	Phrase      string  `json:"phrase"`
+}
+
 // EvidenceChunk is a model used by Loom operations.
 type EvidenceChunk struct {
 	SessionID       string    `json:"session_id"`
@@ -9987,6 +10012,7 @@ type MemoryGetOutput struct {
 	SessionID          *string            `json:"session_id,omitempty"`
 	Status             Optional[string]   `json:"status,omitempty"`
 	Code               *[]CodeLink        `json:"code,omitempty"`
+	Events             *[]EventRef        `json:"events,omitempty"`
 	InstructionRefs    *[]InstructionRef  `json:"instruction_refs,omitempty"`
 	SupersededBy       *string            `json:"superseded_by,omitempty"`
 	DuplicateOf        *string            `json:"duplicate_of,omitempty"`
@@ -10032,6 +10058,7 @@ type MemoryHealthInput struct {
 	RunID           *string `json:"run_id,omitempty"`
 	SilentAfterDays *int64  `json:"silent_after_days,omitempty"`
 	TopK            *int64  `json:"top_k,omitempty"`
+	EventsOnly      *bool   `json:"events_only,omitempty"`
 }
 
 // MemoryHealthOutput is the response from memory.health.
@@ -10056,14 +10083,18 @@ type MemoryHealthOutput struct {
 
 // MemoryHealthStaleness is a model used by Loom operations.
 type MemoryHealthStaleness struct {
-	ByAge                  *map[string]int64 `json:"by_age,omitempty"`
-	WithValidityEnd        *int64            `json:"with_validity_end,omitempty"`
-	WithValidityEndShare   *float64          `json:"with_validity_end_share,omitempty"`
-	WithExpiry             *int64            `json:"with_expiry,omitempty"`
-	Expiring7D             *int64            `json:"expiring_7d,omitempty"`
-	Pinned                 *int64            `json:"pinned,omitempty"`
-	DaysSinceReinforcedP50 *int64            `json:"days_since_reinforced_p50,omitempty"`
-	DaysSinceReinforcedP90 *int64            `json:"days_since_reinforced_p90,omitempty"`
+	ByAge                  *map[string]int64   `json:"by_age,omitempty"`
+	WithValidityEnd        *int64              `json:"with_validity_end,omitempty"`
+	WithValidityEndShare   *float64            `json:"with_validity_end_share,omitempty"`
+	WithExpiry             *int64              `json:"with_expiry,omitempty"`
+	Expiring7D             *int64              `json:"expiring_7d,omitempty"`
+	Pinned                 *int64              `json:"pinned,omitempty"`
+	DaysSinceReinforcedP50 *int64              `json:"days_since_reinforced_p50,omitempty"`
+	DaysSinceReinforcedP90 *int64              `json:"days_since_reinforced_p90,omitempty"`
+	EventFlagged           *int64              `json:"event_flagged,omitempty"`
+	EventFlaggedLowerBound *bool               `json:"event_flagged_lower_bound,omitempty"`
+	EventFlaggedRows       *[]EventStaleSample `json:"event_flagged_rows,omitempty"`
+	EventCoverage          *[]EventCoverage    `json:"event_coverage,omitempty"`
 }
 
 // MemoryHealthTopRow is a model used by Loom operations.
@@ -12115,6 +12146,7 @@ type ModelMemoryGetOutput struct {
 	SessionID          *string            `json:"session_id,omitempty"`
 	Status             Optional[string]   `json:"status,omitempty"`
 	Code               *[]CodeLink        `json:"code,omitempty"`
+	Events             *[]EventRef        `json:"events,omitempty"`
 	InstructionRefs    *[]InstructionRef  `json:"instruction_refs,omitempty"`
 	SupersededBy       *string            `json:"superseded_by,omitempty"`
 	DuplicateOf        *string            `json:"duplicate_of,omitempty"`

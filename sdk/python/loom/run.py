@@ -811,7 +811,7 @@ class RunScope:
         sent = used if credited is None else credited
         # One version for each key sent, 0 for a key with none; no field when no key
         # has one, so a block that names no version sends the body it sent without it.
-        versions = [str(self.used_versions.get(k, 0)) for k in sent]
+        versions: list[int | str] = [str(self.used_versions.get(k, 0)) for k in sent]
         try:
             self.completed = await self._client.complete(
                 self.run_id,
