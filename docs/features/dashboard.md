@@ -1549,8 +1549,8 @@ shows the same namespace.
   reaches, and that such a restricted namespace also needs a grant and a token that names
   it. When `namespace.get` cannot answer, the link opens and the server answers each read.
   A URL without `?namespace=`, or a link that stays denied, reads `namespace.get` the same
-  way for a saved pick that neither a claim nor a `namespace.list_mine` row names, and
-  opens it when found live.
+  way for a saved pick that no `namespace.list_mine` row names, a claim the list leaves out
+  included, and opens it when found live.
 - **A link whose `?namespace=` is a collection** opens that collection in the Library
   (`?collection=`), on the default namespace: the header never holds a collection.
 - **A URL without `?namespace=`** opens the default namespace: the saved pick while the
@@ -1560,7 +1560,10 @@ shows the same namespace.
   records opens the first of those on the pages that need no memory namespace; a memory
   page then opens on none and says so. An account that reaches no namespace but reads a
   shared collection (as `collection.list` says, or by a grant of its own when that cannot
-  be read) lands on the Library; a person's own collection alone does not count.
+  be read) lands on the Library; a person's own collection alone does not count. A claim
+  `namespace.list_mine` leaves out (a soft-deleted namespace a sign-in names for its
+  take-back, one a revoked grant caps) is neither landed on nor offered in the picker; the
+  token's claims stand in for the list only when it could not be read.
 - **With no namespace selected**, the memory pages and Skills, Graph, the Review queue,
   Policies and Regression suites, which read only the namespace in use, say so instead of
   reading, and a `?memory=` link opens no memory. The Library opens the person's own files.
