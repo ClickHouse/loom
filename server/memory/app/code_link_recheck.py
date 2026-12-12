@@ -38,7 +38,7 @@ from server.code.domain.successor import (
 from server.core import org_registry
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
-from server.core.ttl_cache import RECENT_USE_S, TtlCache
+from server.core.ttl_cache import TtlCache
 from server.memory.app import code_link_pass as link_pass
 from server.memory.app import code_link_policy as policy
 from server.memory.app import code_link_reads
@@ -213,7 +213,7 @@ _MAX_EDITS = 32
 # (org, repository, start, path, name) -> (the commit that removed its code from its
 # file, the last one it was in), the last 4,096 used
 _anchors: TtlCache[tuple[str, ...], tuple[str, str]] = TtlCache(
-    math.inf, name="memory.code_link_anchors", maxsize=4096, fresh_s=RECENT_USE_S
+    math.inf, name="memory.code_link_anchors", maxsize=4096
 )
 
 

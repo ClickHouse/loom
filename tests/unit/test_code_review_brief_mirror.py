@@ -229,7 +229,7 @@ async def test_mirror_cache_is_bounded_and_evicts_the_least_recently_read_entry(
         return ""
 
     monkeypatch.setattr(gitrepo, "run", no_merge)
-    monkeypatch.setattr(review_brief_sources._mirror_cache, "maxsize", 3)
+    monkeypatch.setattr(review_brief_sources._mirror_cache, "_maxsize", 3)
     for n in (1, 2, 3, 1, 4):  # PR 1 read again before PR 4: PR 2 is the least recent
         assert await review_brief_sources.mirror_merge_facts("g", "master", n) is None
     cache = review_brief_sources._mirror_cache

@@ -35,7 +35,7 @@ from server.auth.context import org_quota_key
 from server.core.background import detached_task
 from server.core.ch import set_query_tag, set_quota_key
 from server.core.errors import ScopeTooLargeError
-from server.core.ttl_cache import RECENT_USE_S, TtlCache
+from server.core.ttl_cache import TtlCache
 from server.memory.store import embeddings
 from server.observability import degradations
 from server.settings import settings
@@ -48,7 +48,6 @@ _counts: TtlCache[tuple[str, str], tuple[float, int]] = TtlCache(
     math.inf,
     name="memory.scan_counts",
     maxsize=lambda: settings.namespace_scan_size_max_namespaces,
-    fresh_s=RECENT_USE_S,
 )
 # The refreshes running, one per (org, namespace).
 _refreshing: dict[tuple[str, str], asyncio.Task[None]] = {}

@@ -12,7 +12,7 @@ from collections.abc import Callable
 from typing import Any
 
 from server.code.app.index.review_brief import FAILED, NOT_BOUND, RESTRICTED, SERVED
-from server.core.ttl_cache import RECENT_USE_S, TtlCache
+from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 from server.settings import settings
 
@@ -29,7 +29,7 @@ _MIRROR_LOG_CANDIDATES = 8
 # (mirror, branch, PR) -> (read at, the merge's facts or None): a hit forever, a miss for
 # `code_review_brief_mirror_miss_ttl_s` (live, so a reader checks a miss's age too).
 _mirror_cache: TtlCache[tuple[str, str, int], tuple[float, dict[str, Any] | None]] = TtlCache(
-    math.inf, name="code.mirror_pr_facts", maxsize=4096, fresh_s=RECENT_USE_S
+    math.inf, name="code.mirror_pr_facts", maxsize=4096
 )
 _MERGE_SUBJECT_RE = re.compile(r"^Merge pull request #\d+ from \S+\s*$")
 

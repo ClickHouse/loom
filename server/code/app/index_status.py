@@ -41,7 +41,7 @@ from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.state import IndexState, shown_detail
 from server.code.store.index import CodeRepo, counts_kept_s
 from server.core.background import create_deferred_task
-from server.core.ttl_cache import RECENT_USE_S, TtlCache
+from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 from server.settings import settings
 
@@ -224,7 +224,7 @@ def reset_repo_status_cache() -> None:
 # remembered per (clone, since, until); the ledger answer is one per process per
 # `code_status_ledger_passes_ttl_s`.
 _lag_cache: TtlCache[tuple[str, str, str], int] = TtlCache(
-    math.inf, name="code.lag_between", maxsize=4096, fresh_s=RECENT_USE_S
+    math.inf, name="code.lag_between", maxsize=4096
 )
 _ledger_passes_cache: TtlCache[str, dict[str, dict[str, Any]]] = TtlCache(
     lambda: settings.code_status_ledger_passes_ttl_s, name="code.ledger_passes", maxsize=16

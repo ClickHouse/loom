@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import math
 import time
+from typing import Any
 
 import pytest
 
@@ -95,14 +96,10 @@ def test_a_cache_with_no_expiry_keeps_its_entry(clock: list[float]) -> None:
     assert c.get("a") == 1
 
 
-def test_a_cache_with_no_expiry_must_name_its_freshness() -> None:
-    with pytest.raises(ValueError, match="fresh_s"):
-        TtlCache(math.inf, name="test")
-
-
-def test_a_ttl_setting_of_inf_never_expires_and_counts_recent_use(clock: list[float]) -> None:
-    """`inf` in a TTL setting means never expire; a drop counts within RECENT_USE_S of use."""
-    c: TtlCache[str, int] = TtlCache(lambda: math.inf, name="test", maxsize=1)
+@pytest.mark.parametrize("ttl", [math.inf, lambda: math.inf], ids=["literal", "setting"])
+def test_no_expiry_counts_a_drop_within_recent_use(clock: list[float], ttl: Any) -> None:
+    """An entry that never expires counts as evicted within RECENT_USE_S of its last use."""
+    c: TtlCache[str, int] = TtlCache(ttl, name="test", maxsize=1)
     c.put("idle", 1)
     clock[0] += ttl_cache.RECENT_USE_S + 1
     assert "idle" in c

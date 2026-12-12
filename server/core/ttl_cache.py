@@ -37,8 +37,8 @@ _CACHES: list[TtlCache[Any, Any]] = []
 # The `default` of a `get` on a cache that stores None as a value, to tell a miss apart.
 MISS: Any = object()
 
-# How long after its last use a dropped entry still counts as an eviction, for the caches
-# that track recent use.
+# How long after its last use a dropped entry that never expires still counts as an
+# eviction, unless its cache or its put names `fresh_s`.
 # not a setting: it defines what loom.cache.evictions counts, alike on every deployment
 RECENT_USE_S = 3600.0
 
@@ -219,9 +219,7 @@ class TtlCache[K, V]:
     """A bounded LRU map whose entries expire `ttl_s` seconds after their `put`.
 
     `fresh_s`: how long after its last put or read a dropped entry counts as an
-    eviction: the entry's TTL by default, or `RECENT_USE_S` when a TTL setting is `inf`.
-    A cache built with `math.inf` names it, or every drop of an entry nobody reads any
-    more would count.
+    eviction: the entry's TTL by default, or `RECENT_USE_S` for an entry that never expires.
     `maxsize` as a callable: the cap is a setting of its own, read at each `put`, and
     `process_cache_entries` does not apply."""
 
@@ -239,8 +237,6 @@ class TtlCache[K, V]:
         self._ttl = ttl_s
         self._maxsize = maxsize if callable(maxsize) else _cap(name, maxsize)
         self.fresh_s = fresh_s
-        if fresh_s is None and not callable(ttl_s) and math.isinf(ttl_s):
-            raise ValueError(f"{name}: a cache with no expiry names fresh_s")
         self._items: OrderedDict[K, _Entry[V]] = OrderedDict()
         self._weigh = weigh
         self.maxweight = int(maxweight)
@@ -263,10 +259,6 @@ class TtlCache[K, V]:
     def maxsize(self) -> int:
         """The entries held at most, read now."""
         return max(1, int(self._maxsize() if callable(self._maxsize) else self._maxsize))
-
-    @maxsize.setter
-    def maxsize(self, value: int) -> None:
-        self._maxsize = value
 
     @overload
     def get(self, key: K) -> V | None: ...

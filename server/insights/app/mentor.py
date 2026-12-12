@@ -76,8 +76,8 @@ CACHE_MAX_ENTRIES = 4096
 # ---------------------------------------------------------------------------
 
 _cache: dict[tuple[str, str, str, int], tuple[float, MentorProfile | None]] = {}
-# Session key -> the per-call channel's state: the codes shown, the hints sent, how often
-# each key was set, and when the session ends on `clock`.
+# Session key -> the per-call channel's state: the codes shown, the hints sent and how
+# often each key was set.
 _sessions: TtlCache[str, dict[str, Any]] = TtlCache(
     6 * 3600.0, name="insights.mentor_sessions", maxsize=8192, fresh_s=RECENT_USE_S
 )
@@ -175,11 +175,10 @@ def profile_read_applies(org: str, namespace: str) -> bool:
     return _ttl() > 0 and bool(org) and bool(namespace)
 
 
-def _session(session_key: str, *, clock: Callable[[], float]) -> dict[str, Any]:
-    now = clock()
+def _session(session_key: str) -> dict[str, Any]:
     st = _sessions.get(session_key)
-    if st is None or st["expires"] <= now:
-        st = {"shown": set(), "count": 0, "set_keys": {}, "expires": now + _sessions.ttl_s}
+    if st is None:
+        st = {"shown": set(), "count": 0, "set_keys": {}}
         _sessions.put(session_key, st)
     return st
 
@@ -543,7 +542,7 @@ def call_hint(
             return None
         if agent in _SILENT_CALLERS or str(arguments.get("consumer") or "") in _SILENT_CALLERS:
             return None
-        st = _session(session_key or f"{org}/{namespace}/{agent}", clock=clock)
+        st = _session(session_key or f"{org}/{namespace}/{agent}")
         res = (
             result.model_dump()
             if hasattr(result, "model_dump")

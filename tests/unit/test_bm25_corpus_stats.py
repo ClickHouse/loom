@@ -235,7 +235,7 @@ async def test_the_frequency_cache_is_bounded_and_keyed_by_org_and_namespace(
     cache = knowledge_bm25._DF_CACHE
     assert len(cache) == 3
     assert all(k in cache for k in [("o", "a", "fox"), ("o", "b", "fox"), ("other", "a", "fox")])
-    monkeypatch.setattr(cache, "maxsize", 4)
+    monkeypatch.setattr(cache, "_maxsize", 4)
     terms = [f"term{i}" for i in range(4)]
     ch.dfs = {("a", term): i + 1 for i, term in enumerate(terms)}
     # A read that fills the cache pushes out every older entry.
@@ -264,7 +264,7 @@ async def test_a_search_wider_than_the_frequency_cache_is_summed_in_clickhouse_a
     from server.core.bm25 import idf
 
     cache = knowledge_bm25._DF_CACHE
-    monkeypatch.setattr(cache, "maxsize", 4)
+    monkeypatch.setattr(cache, "_maxsize", 4)
     ch = _KnowledgeCH({}, {("a", "fox"): 2, ("b", "fox"): 3, ("c", "dog"): 1})
     narrow = await knowledge_bm25.idfs_for(ch, org="o", namespaces=["a"], tokens=["fox"], n_docs=40)
     assert narrow == [idf(2, 40)]

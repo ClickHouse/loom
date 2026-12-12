@@ -11,7 +11,7 @@ import asyncio
 import math
 from collections.abc import Callable
 
-from server.core.ttl_cache import RECENT_USE_S, TtlCache
+from server.core.ttl_cache import TtlCache
 from server.llm.json_text import strip_code_fence
 from server.memory.domain.graph_quality import canonical_entity_text
 from server.memory.domain.search_prompts import (
@@ -139,7 +139,7 @@ def _org_key(key: str) -> str:
 
 # Each answer the LLM gave, by org and text; a miss calls the LLM again.
 _QUERY_ENTITY_CACHE: TtlCache[str, list[list[str]]] = TtlCache(
-    math.inf, name="memory.query_entities", maxsize=2048, fresh_s=RECENT_USE_S
+    math.inf, name="memory.query_entities", maxsize=2048
 )
 
 
@@ -209,7 +209,7 @@ async def extract_query_triples_llm(
 
 
 _VERB_SYNONYM_CACHE: TtlCache[str, list[str]] = TtlCache(
-    math.inf, name="memory.verb_synonyms", maxsize=10_000, fresh_s=RECENT_USE_S
+    math.inf, name="memory.verb_synonyms", maxsize=10_000
 )
 
 

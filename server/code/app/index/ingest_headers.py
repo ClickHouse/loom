@@ -26,7 +26,7 @@ from server.code.domain.extract.bounded_parse import ParseTimeout
 from server.code.domain.extract.edges_treesitter import HeaderDecls, remainder_ctor_sites
 from server.code.domain.extract.lane_units import ancestor_dirs
 from server.code.domain.extract.treesitter import _INCLUDE_RE, ParsedFile
-from server.core.ttl_cache import MISS, RECENT_USE_S, TtlCache
+from server.core.ttl_cache import MISS, TtlCache
 from server.settings import settings
 
 logger = logging.getLogger("loom.code_index.ingest")
@@ -38,7 +38,7 @@ _HEADER_CAP = 12  # headers read per source file, sibling included
 # (org, ns, path) -> the header's text, None when the index holds none (or parsing it ran
 # out of time); kept until a write to the path forgets it.
 _header_cache: TtlCache[tuple[str, str, str], str | None] = TtlCache(
-    math.inf, name="code.header_texts", maxsize=4096, fresh_s=RECENT_USE_S
+    math.inf, name="code.header_texts", maxsize=4096
 )
 
 

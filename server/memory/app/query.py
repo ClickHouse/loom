@@ -18,7 +18,7 @@ from server.core.ch import caller_shaped, get_client
 from server.core.datetimes import naive_utc_now
 from server.core.past_time import Instants
 from server.core.tag_sql import TagFilter, list_tag_filter, tag_where
-from server.core.ttl_cache import RECENT_USE_S, TtlCache
+from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_where, session_where, user_where
 from server.memory.api.models_bulk import MemoryBulkGetInput, MemoryBulkGetOutput
@@ -200,7 +200,7 @@ def _record_read_exposure(operation: str, input: Any, keys: list[str]) -> None:
 # were read at: a write moves the version, so an entry is never stale and only the bound
 # drops it.
 _list_counts_cache: TtlCache[tuple[Any, ...], tuple[int, int]] = TtlCache(
-    math.inf, name="memory.list_counts", maxsize=2048, fresh_s=RECENT_USE_S
+    math.inf, name="memory.list_counts", maxsize=2048
 )
 
 

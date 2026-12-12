@@ -24,29 +24,26 @@ import math
 import re
 from typing import Any
 
-from server.core.ttl_cache import RECENT_USE_S, TtlCache
+from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 
 SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 
 # (git_dir, commit, watermark) -> whether the commit is the watermark's ancestor. History
 # does not change, so an answer never expires; the least recently read goes past the cap.
-_MEMO: TtlCache[tuple[str, str, str], bool] = TtlCache(
-    math.inf, name="code.covered", maxsize=4096, fresh_s=RECENT_USE_S
-)
+_MEMO: TtlCache[tuple[str, str, str], bool] = TtlCache(math.inf, name="code.covered", maxsize=4096)
 
 
 # How far the index has moved past the commit. Immutable history, so memoized per pair:
 # (git_dir, since, until) -> count / paths. A range's paths may run to the diff's 100,000,
 # so the paths memo is also bounded by the paths it holds.
 _COUNT_MEMO: TtlCache[tuple[str, str, str], int] = TtlCache(
-    math.inf, name="code.commits_since", maxsize=4096, fresh_s=RECENT_USE_S
+    math.inf, name="code.commits_since", maxsize=4096
 )
 _PATHS_MEMO: TtlCache[tuple[str, str, str], list[str]] = TtlCache(
     math.inf,
     name="code.paths_since",
     maxsize=512,
-    fresh_s=RECENT_USE_S,
     weigh=len,
     maxweight=400_000,
 )

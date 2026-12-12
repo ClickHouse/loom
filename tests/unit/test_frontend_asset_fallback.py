@@ -116,7 +116,7 @@ def test_the_miss_memory_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.storage import frontend_assets
 
     frontend_assets.cache_clear()
-    monkeypatch.setattr(frontend_assets._MISSES, "maxsize", 3)
+    monkeypatch.setattr(frontend_assets._MISSES, "_maxsize", 3)
     for i in range(5):
         frontend_assets._MISSES.put(f"p-{i:08d}.js", True)
     assert [f"p-{i:08d}.js" in frontend_assets._MISSES for i in range(5)] == [False, False] + [

@@ -45,7 +45,7 @@ from server.code.domain.index.state import (
 )
 from server.core.background import gather_or_cancel
 from server.core.errors import error_kind
-from server.core.ttl_cache import RECENT_USE_S, TtlCache
+from server.core.ttl_cache import TtlCache
 from server.llm import customer
 from server.settings import settings
 
@@ -405,14 +405,12 @@ async def _pin_ledger_merges(cfg: Any) -> None:
 # success not for `code_bootstrap_mirror_refresh_s`.
 _MIRROR_JOBS: dict[tuple[str, str], tuple[asyncio.Task[str], float]] = {}
 # Indexed heads a mirror is known to hold (checked once).
-_HAVE: TtlCache[tuple[str, str], bool] = TtlCache(
-    math.inf, name="code.mirror_heads", maxsize=1024, fresh_s=RECENT_USE_S
-)
+_HAVE: TtlCache[tuple[str, str], bool] = TtlCache(math.inf, name="code.mirror_heads", maxsize=1024)
 # (git_dir, sha) a mirror lacks → (no fetch for it before, fetches made for it). A
 # sha no fetch brings waits `code_bootstrap_mirror_retry_s`, doubled per fetch up to
 # `code_bootstrap_backoff_max_s`. A sha the cap drops starts its wait over.
 _FOREIGN: TtlCache[tuple[str, str], tuple[float, int]] = TtlCache(
-    math.inf, name="code.foreign_commits", maxsize=1024, fresh_s=RECENT_USE_S
+    math.inf, name="code.foreign_commits", maxsize=1024
 )
 
 

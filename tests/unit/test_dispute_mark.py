@@ -1019,7 +1019,7 @@ async def test_the_kept_names_evict_the_least_recently_used_past_their_bound(
     monkeypatch.setattr(disputes, "definition_heads", located)
     monkeypatch.setattr(disputes, "definition_claims", names)
     disputes._kept.clear()
-    monkeypatch.setattr(disputes._kept, "maxsize", 2)
+    monkeypatch.setattr(disputes._kept, "_maxsize", 2)
     for ns in ("one", "two", "one", "three", "one", "two"):
         await disputes._locate_once("o", ns, NOW, 1.0)
     # `one` was read again before `three` came, so `two` left and is read once more.

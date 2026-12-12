@@ -34,7 +34,7 @@ def test_the_rule_is_due_once_per_session_and_always_without_a_session(
 
 
 def test_the_cap_drops_the_least_recently_read_session(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(mcp_tools._INSTRUCTED, "maxsize", 3)
+    monkeypatch.setattr(mcp_tools._INSTRUCTED, "_maxsize", 3)
     for sid in ("s0", "s1", "s2"):
         mcp_tools._instructions_due(sid)
     assert mcp_tools._instructions_due("s0") is False  # read again, so s1 is the one to go

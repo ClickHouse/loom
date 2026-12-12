@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -77,8 +76,8 @@ class NamespaceHealth:
         return self.criticals >= 1 or self.warnings >= 2
 
 
-# (org, namespace) -> (expires at on `clock`, health or None, why it is None or "")
-_cache: TtlCache[tuple[str, str], tuple[float, NamespaceHealth | None, str]] = TtlCache(
+# (org, namespace) -> (health or None, why it is None or "")
+_cache: TtlCache[tuple[str, str], tuple[NamespaceHealth | None, str]] = TtlCache(
     lambda: settings.namespace_health_ttl_seconds, name="memory.namespace_health", maxsize=2048
 )
 
@@ -124,7 +123,6 @@ async def namespace_health(
     namespace: str,
     *,
     window_seconds: int = 7 * 86400,
-    clock: Callable[[], float] = time.monotonic,
 ) -> NamespaceHealth | None:
     """The cached health of (org, namespace); None when the TTL is 0 (the
     section is off), when the lookup failed, or when a failure is still
@@ -133,9 +131,9 @@ async def namespace_health(
     if ttl <= 0:
         return None
     key = (str(org), str(namespace))
-    now = clock()
     hit = _cache.get(key)
-    if hit is None or hit[0] <= now:
+    if hit is None:
+        started = time.monotonic()
         failure = ""
         try:
             health = await _compute(org, namespace, window_seconds)
@@ -146,12 +144,12 @@ async def namespace_health(
         life = ttl
         if health is None:
             life = min(ttl, settings.memory_namespace_health_failure_ttl_s)
-        hit = (now + life, health, failure)
-        _cache.put(key, hit, ttl_s=life)
-    if hit[2]:
+        hit = (health, failure)
+        _cache.put(key, hit, ttl_s=life, started=started)
+    if hit[1]:
         # every pack served from the remembered failure says so
-        degradations.partial("context.pack", "namespace_health_dropped", hit[2])
-    return hit[1]
+        degradations.partial("context.pack", "namespace_health_dropped", hit[1])
+    return hit[0]
 
 
 def _first_clause(remedy: str) -> str:

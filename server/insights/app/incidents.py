@@ -56,7 +56,8 @@ _READ_TTL_S = 5.0
 # Each read parses every one of the org's sync states, their documents' maps included.
 # not a setting: a source's sync state changes once a pass (15 minutes by default)
 _SOURCES_TTL_S = 60.0
-# (read, the org, its collection reach for the sources, or "") -> (answer, failure or "").
+# (read, its key: the org, "org\nreach" for the sources, "" for the worker streaks and the
+# ping) -> (answer, failure or "").
 _cache: TtlCache[tuple[str, str], tuple[Any, str]] = TtlCache(
     _READ_TTL_S, name="insights.incident_reads", maxsize=1024
 )

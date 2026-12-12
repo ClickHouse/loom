@@ -117,7 +117,7 @@ def test_namespace_blocks_are_bounded_and_leave_once_expired(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     repo = _Repo()
-    monkeypatch.setattr(corpus_stats._NS, "maxsize", 2)
+    monkeypatch.setattr(corpus_stats._NS, "_maxsize", 2)
     with patch.object(settings, "code_corpus_stats_ttl_s", 300):
         for i, ns in enumerate(("a", "b", "c")):
             _CLOCK.t = float(i)

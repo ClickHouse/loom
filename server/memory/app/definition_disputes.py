@@ -36,7 +36,7 @@ from server.core import pg
 from server.core.ch import own_write_reads, statement_timeout
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import ValidationError
-from server.core.ttl_cache import RECENT_USE_S, TtlCache
+from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.app.reports import open_requests_on_claims
@@ -361,7 +361,7 @@ class _Kept:
 # first. An entry holds at most `DEFINITION_WORK_CHARS` of names and as much stored text of
 # claims.
 _kept: TtlCache[tuple[str, str, ReadFilters], _Kept] = TtlCache(
-    math.inf, name="memory.definition_names", maxsize=256, fresh_s=RECENT_USE_S
+    math.inf, name="memory.definition_names", maxsize=256
 )
 
 

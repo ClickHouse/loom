@@ -376,7 +376,7 @@ def test_the_back_off_map_stays_bounded_and_forgets_ended_streaks(monkeypatch):
     clock = [1000.0]
     monkeypatch.setattr(app.time, "monotonic", lambda: clock[0])
     _lookup_returns(monkeypatch, TimeoutError())
-    monkeypatch.setattr(app._failed, "maxsize", 16)
+    monkeypatch.setattr(app._failed, "_maxsize", 16)
     for i in range(20):
         asyncio.run(_spellings(_input().model_copy(update={"namespace": f"ns{i}"})))
     assert len(app._failed) == 16
@@ -437,7 +437,7 @@ def test_a_cache_hit_keeps_the_answer_from_being_evicted_first(monkeypatch):
 
     monkeypatch.setattr(app, "spelling_rows", spelling_rows)
     monkeypatch.setattr(app, "get_client", lambda: None)
-    monkeypatch.setattr(app._cache, "maxsize", 2)
+    monkeypatch.setattr(app._cache, "_maxsize", 2)
     first, second, third = (_input(q) for q in ("datalakecatalog", "iceberg", "parquet"))
     for inp in (first, second, first, third, first, second):
         asyncio.run(_spellings(inp))

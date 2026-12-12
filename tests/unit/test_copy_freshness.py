@@ -316,7 +316,7 @@ async def test_a_reserved_name_is_answered_without_a_read() -> None:
 async def test_the_cache_holds_at_most_its_bound(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when the cache keeps more namespaces than its bound, or drops any but the
     one read longest ago."""
-    monkeypatch.setattr(copy_freshness._cache, "maxsize", 3)
+    monkeypatch.setattr(copy_freshness._cache, "_maxsize", 3)
     ch = _store([], [])
     for namespace in ("a", "b", "c", "d"):
         await copy_freshness.stamps(ORG, [namespace], ch=ch)

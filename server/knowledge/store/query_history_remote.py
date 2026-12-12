@@ -13,7 +13,7 @@ from server.core.errors import ValidationError
 from server.core.hosts import vet_host
 from server.core.remote_ch import connect
 from server.core.secrets_at_rest import unseal
-from server.core.ttl_cache import RECENT_USE_S, TtlCache
+from server.core.ttl_cache import TtlCache
 from server.settings import settings
 from server.tracker.domain.source_circuit import SourceCircuit
 
@@ -23,7 +23,6 @@ _BREAKERS: TtlCache[str, SourceCircuit] = TtlCache(
     math.inf,
     name="knowledge.query_history_breakers",
     maxsize=lambda: settings.knowledge_query_history_max_breakers,
-    fresh_s=RECENT_USE_S,
 )
 
 

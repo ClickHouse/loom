@@ -28,7 +28,7 @@ from typing import Any
 from starlette.responses import Response
 
 from server.core.datetimes import naive_utc_now
-from server.core.ttl_cache import RECENT_USE_S, TtlCache
+from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -50,7 +50,6 @@ _CACHE: TtlCache[str, tuple[str, bytes]] = TtlCache(
     math.inf,
     name="storage.frontend_assets",
     maxsize=100_000,
-    fresh_s=RECENT_USE_S,
     weigh=lambda entry: len(entry[1]),
     maxweight=_CACHE_MAX_BYTES,
 )

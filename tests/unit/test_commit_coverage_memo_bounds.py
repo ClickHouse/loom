@@ -38,7 +38,7 @@ def test_the_ancestry_memo_drops_its_least_recently_read_answer(
         return True
 
     monkeypatch.setattr(gitrepo, "is_ancestor", is_ancestor)
-    monkeypatch.setattr(cc._MEMO, "maxsize", 2)
+    monkeypatch.setattr(cc._MEMO, "_maxsize", 2)
     ran = _reads_again(lambda sha: cc.covered("/g", sha, _HEAD), calls)
     # 0 stays (read again before 2 went in); 1 was dropped by 2 and runs again
     assert ran == [_sha(0), _sha(1), _sha(2), _sha(1)]
@@ -54,7 +54,7 @@ def test_the_count_memo_drops_its_least_recently_read_answer(
         return 5
 
     monkeypatch.setattr(gitrepo, "commit_count_between", commit_count_between)
-    monkeypatch.setattr(cc._COUNT_MEMO, "maxsize", 2)
+    monkeypatch.setattr(cc._COUNT_MEMO, "_maxsize", 2)
     ran = _reads_again(lambda sha: cc._commits_since("/g", sha, _HEAD), calls)
     assert ran == [_sha(0), _sha(1), _sha(2), _sha(1)]
 
@@ -69,7 +69,7 @@ def test_the_paths_memo_drops_its_least_recently_read_answer(
         return ["src/a.cpp"]
 
     monkeypatch.setattr(gitrepo, "diff_name_only", diff_name_only)
-    monkeypatch.setattr(cc._PATHS_MEMO, "maxsize", 2)
+    monkeypatch.setattr(cc._PATHS_MEMO, "_maxsize", 2)
     ran = _reads_again(lambda sha: cc._paths_since("/g", sha, _HEAD), calls)
     assert ran == [_sha(0), _sha(1), _sha(2), _sha(1)]
 

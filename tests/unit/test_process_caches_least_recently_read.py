@@ -59,7 +59,7 @@ async def test_a_foreign_commit_the_cap_drops_costs_at_most_one_fetch_a_window(
     monkeypatch.setattr(gitrepo, "run", run)
     monkeypatch.setattr(bootstrap, "fetch_mirror", fetch)
     monkeypatch.setattr(bootstrap, "_MIRROR_JOBS", {})
-    monkeypatch.setattr(bootstrap._FOREIGN, "maxsize", 2)
+    monkeypatch.setattr(bootstrap._FOREIGN, "_maxsize", 2)
     cfg = _Cfg(str(tmp_path))
     retry = settings.code_bootstrap_mirror_retry_s
     high = (clock.t + retry * 2**5, 6)  # the sixth step: 1,920 s at the default retry
@@ -100,7 +100,7 @@ async def test_a_mirror_head_read_again_stays_and_the_least_recent_is_checked_ag
         return ""
 
     monkeypatch.setattr(gitrepo, "run", run)
-    monkeypatch.setattr(bootstrap._HAVE, "maxsize", 2)
+    monkeypatch.setattr(bootstrap._HAVE, "_maxsize", 2)
     cfg = _Cfg(str(tmp_path))
     for want in ("a", "b", "a", "c", "a", "b"):
         assert await bootstrap.holds(cfg, want) is True
@@ -120,7 +120,7 @@ async def test_a_lag_pair_read_again_stays_and_the_least_recent_is_counted_again
             counted.append(since)
             return 3
 
-    monkeypatch.setattr(index_status._lag_cache, "maxsize", 2)
+    monkeypatch.setattr(index_status._lag_cache, "_maxsize", 2)
     for since in ("a", "b", "a", "c", "a", "b"):
         assert await index_status.lag_between(_Git(), "/m", since, "head") == 3
     assert counted == ["a", "b", "c", "b"]
@@ -144,7 +144,7 @@ async def test_a_namespace_override_read_again_stays_past_the_bound(
         return None
 
     monkeypatch.setattr(mod, "_load", load)
-    monkeypatch.setattr(mod._cache, "maxsize", 2)
+    monkeypatch.setattr(mod._cache, "_maxsize", 2)
     for ns in ("a", "b", "a", "c", "a", "b"):
         await resolve("o", ns)
     assert loaded == ["a", "b", "c", "b"]
@@ -185,7 +185,7 @@ async def test_retrieval_defaults_read_again_stay_past_the_bound(
             read.append(params["ns"])
             return {"retrieval_defaults": ""}
 
-    monkeypatch.setattr(retrieval_defaults._cache, "maxsize", 2)
+    monkeypatch.setattr(retrieval_defaults._cache, "_maxsize", 2)
     for ns in ("a", "b", "a", "c", "a", "b"):
         assert await retrieval_defaults.resolve("o", ns, ch=_Ch()) == {}
     assert read == ["a", "b", "c", "b"]
