@@ -2153,7 +2153,8 @@ def _agent_refusals(args: argparse.Namespace) -> list[str]:
 
 
 def _select_dry_items(data: list[dict[str, Any]], args: argparse.Namespace) -> list[dict[str, Any]]:
-    """The items a dry run plans: --question-type, --question-ids, then --limit."""
+    """The items a dry run plans: --question-type, --question-ids, then --limit
+    (unset plans every item, as a stage needs)."""
     if args.question_type:
         wanted = {t.strip() for t in args.question_type.split(",") if t.strip()}
         data = [d for d in data if str(d.get("question_type", "")) in wanted]
@@ -2162,7 +2163,7 @@ def _select_dry_items(data: list[dict[str, Any]], args: argparse.Namespace) -> l
         raw = Path(spec[1:]).read_text().split() if spec.startswith("@") else spec.split(",")
         ids = {t.strip() for t in raw if t.strip()}
         data = [d for d in data if str(d.get("question_id", "")) in ids]
-    return data[: args.limit] if args.limit > 0 else data
+    return data[: args.limit] if (args.limit or 0) > 0 else data
 
 
 async def _run_agent(
@@ -2205,8 +2206,9 @@ async def main() -> int:
     parser.add_argument(
         "--limit",
         type=int,
-        default=50,
-        help="Cap on items processed (cost control). Pass 0 for the full 500.",
+        default=None,
+        help="Cap on items processed (cost control): default 50 for the reader, "
+        "every item for --answerer agent. Pass 0 for the full 500.",
     )
     # The published LongMemEval benchmark runs at --top_k 30 (their
     # library default is 10, but the eval scripts use 30). We match
@@ -2567,8 +2569,9 @@ async def main() -> int:
     # Padding donors come from the whole filtered set, not only the --limit slice,
     # so a small run is padded as far as a full one.
     _donors = dataset
-    if args.limit > 0:
-        dataset = dataset[: args.limit]
+    limit = 50 if args.limit is None else args.limit
+    if limit > 0:
+        dataset = dataset[:limit]
     if args.evidence_position or abs(float(args.context_scale) - 1.0) > 1e-9:
         from bench.lme_variants import apply_variant, distractor_pool
 

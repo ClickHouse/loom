@@ -170,6 +170,16 @@ def _dry(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, data: Path, *extra: st
     return plan
 
 
+def test_dry_plans_every_item_unless_limited(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # The reader's cost default of 50 items must not shrink a stage plan.
+    data = _dataset(tmp_path, 51)
+    assert len(json.loads(_dry(monkeypatch, tmp_path, data).read_text())["items"]) == 51
+    limited = _dry(monkeypatch, tmp_path, data, "--limit", "3")
+    assert len(json.loads(limited.read_text())["items"]) == 3
+
+
 def _paid_argv(data: Path, plan: Path, out: Path, *extra: str) -> list[str]:
     return [
         "--answerer",
