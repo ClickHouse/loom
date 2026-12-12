@@ -140,11 +140,11 @@ def _doc_with_span(
     such a doc off without the code beside it. The chunker carries the rows, so a probe
     takes the doc off by position and never by matching its text against the body."""
     expr = _docstring_node(body)
-    if expr is not None:
-        doc = node_text(expr, source).strip("\"' \n")[:_MAX_DOC]
+    if expr is not None and (doc := node_text(expr, source).strip("\"' \n")[:_MAX_DOC]):
         if _owns_whole_rows(rows, expr.start_point, expr.end_point):
             return doc, (expr.start_point[0] + 1, expr.end_point[0] + 1)
         return doc, (0, 0)
+    # no docstring, or an empty one that says nothing: the comment above is the doc
     comments = _comment_nodes_above(node)
     if not comments:
         return "", (0, 0)
@@ -152,6 +152,15 @@ def _doc_with_span(
     if _owns_whole_rows(rows, comments[0].start_point, comments[-1].end_point):
         return doc, (comments[0].start_point[0] + 1, comments[-1].end_point[0] + 1)
     return doc, (0, 0)
+
+
+def _return_type(node: Any, kind: str, source: bytes) -> str:
+    """The return annotation, so `x = make_client()` types x; a class has none."""
+    if kind == "fixture":
+        return fixture_yield_type(node.child_by_field_name("return_type"), source)
+    if kind == "class":
+        return ""
+    return type_name_of(node.child_by_field_name("return_type"), source)
 
 
 def parse_python(path: str, source: bytes) -> ParsedFile:
@@ -171,12 +180,7 @@ def parse_python(path: str, source: bytes) -> ParsedFile:
         sig = node_text(params, source) if params is not None else ""
         body = node.child_by_field_name("body")
         doc, doc_span = _doc_with_span(node, body, source, rows)
-        # the return annotation, so `x = make_client()` types x
-        rt = ""
-        if kind == "fixture":
-            rt = fixture_yield_type(node.child_by_field_name("return_type"), source)
-        elif kind != "class":
-            rt = type_name_of(node.child_by_field_name("return_type"), source)
+        rt = _return_type(node, kind, source)
         pf.symbols.append(
             Symbol(
                 qualified_name=qname,
