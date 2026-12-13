@@ -13,10 +13,10 @@ vector index beside the document indexes, one named check per number.
     threads. Recorded with it: the new parts each writer's inserts made, with their rate,
     and the index inserts that failed, each of which left its rows unsent (under the
     Postgres authority, a delivery owed to the delivery worker).
-(c) Cache fit: each replica's vector index cache size and the bytes it holds, within the
-    share the build gives the graphs, its cache misses on document searches and on the
-    memory build's statements against one load per graph part, and the builds that failed
-    with `cache_too_small`. `--documents` reads the document index's half alone.
+(c) Cache fit: each replica's cache misses since it started, on document searches and on the
+    memory build's statements, against one load per graph part, beside its vector index
+    cache size and the bytes it holds; and the builds that failed with `cache_too_small`.
+    `--documents` reads the document index's half alone.
 (d) The window after an erasure or a purge: per indexed namespace, the time from its newest
     erasure reset or purge request in the window to the ready row of the build that
     answered it; rebuilds a day by reason (`loom.vector_index.builds`, from Prometheus);
@@ -101,8 +101,10 @@ SERVER_SETTINGS = (
     "SELECT hostName() AS replica, name, toUInt64OrZero(value) AS value "
     f"FROM system.server_settings WHERE name IN ('{CACHE_SIZE}', '{BUILD_THREADS}')"
 )
-CACHE_HELD = (
-    "SELECT hostName() AS replica, toUInt64(greatest(value, 0)) AS bytes "
+# The bytes each replica's cache holds, and the seconds since the replica started: a start
+# empties its cache.
+CACHES = (
+    "SELECT hostName() AS replica, toUInt64(greatest(value, 0)) AS bytes, uptime() AS up_s "
     "FROM system.metrics WHERE metric = 'VectorSimilarityIndexCacheBytes'"
 )
 # The parts that hold a graph: every other part of an index table has no skip index.
@@ -127,9 +129,12 @@ CHURN = (
     "WHERE toUInt32OrZero(splitByChar('_', part)[4]) > 0"
 )
 # The reads of the graphs by replica: document searches (a read of the document index
-# outside the workers) and, with `with_build`, every statement of the memory build.
+# outside the workers) and, with `with_build`, every statement of the memory build; the
+# reads since the replica started apart from the earlier ones (`uptime()` is each replica's
+# own).
 READS = (
     "SELECT hostName() AS replica, startsWith(log_comment, {build:String}) AS build, "
+    "event_time >= now() - toIntervalSecond(uptime()) AS since_start, "
     "count() AS statements, sum(ProfileEvents['VectorSimilarityIndexCacheMisses']) AS misses, "
     "sum(ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds']) / 1e6 "
     "AS cpu_s FROM system.query_log WHERE "
@@ -137,7 +142,7 @@ READS = (
     + " AND type = 'QueryFinish' AND ((query_kind = 'Select' AND has(tables, {chunks:String}) "
     "AND NOT startsWith(log_comment, 'worker.')) "
     "OR ({with_build:UInt8} = 1 AND startsWith(log_comment, {build:String}))) "
-    "GROUP BY replica, build"
+    "GROUP BY replica, build, since_start"
 )
 MERGE_ROWS = (
     "SELECT hostName() AS replica, rows, duration_ms / 1000 AS seconds, "
@@ -188,7 +193,7 @@ def states_sql(spec: IndexSpec) -> str:
 
 STATEMENTS = (
     SERVER_SETTINGS,
-    CACHE_HELD,
+    CACHES,
     GRAPH_PARTS,
     CHURN,
     READS,
@@ -235,6 +240,9 @@ class Replica(NamedTuple):
     name: str
     cache_bytes: int
     held_bytes: int
+    # Seconds since the replica started, None when it did not answer the cache read; its
+    # reads below are those since its start.
+    up_s: int | None
     # The parts of the index tables in scope that hold a graph on this replica now.
     graph_parts: int
     searches: int
@@ -244,11 +252,19 @@ class Replica(NamedTuple):
 
 
 # How a window ended: the build that answered its event is ready again, or is not yet; or
-# its end is unknown, because a later build stamped its own start and ready times over that
-# build's.
+# its end is unknown, because the newest build began too long after the event to be the one
+# that answered it, and its start and ready times are the only ones the state holds.
 READY_AGAIN = "ready"
 NOT_READY = "not ready"
 UNKNOWN = "unknown"
+
+
+class Rebuilds(NamedTuple):
+    """The memory index's builds begun again in the window, by reason; None, and why, when
+    they were not read."""
+
+    counts: Mapping[str, float] | None
+    why_not: str = ""
 
 
 class Window(NamedTuple):
@@ -269,20 +285,21 @@ def check_freshness(
     states: Sequence[IndexState], passes: Sequence[float], refused: Collection[str] | None
 ) -> Check:
     """Every ready index stamped within STAMP_FRESH_SECONDS and no build pass cut at the
-    worker's deadline. A namespace whose method is no longer `hnsw` is being turned off,
-    and its row is not judged. Nor is the row of an org the build refuses (`refused`, as
-    `org_registry.work_refused` reads it): the build neither builds nor stamps its
-    indexes."""
-    if refused is None:
-        return Check(FRESHNESS, UNMEASURED, ["the build takes no org: it cannot read the orgs"])
+    worker's deadline. A namespace whose method is no longer `hnsw` is being turned off, and
+    its row is not judged. Nor is the row of an org the build refuses (`refused`, as
+    `org_registry.work_refused` reads it): the build neither builds nor stamps its indexes.
+    With `refused` None the org registry could not be read, so a stale row may be a refused
+    org's: it is listed, not judged."""
     indexed = [s for s in states if s.method == vi.HNSW]
-    judged = [s for s in indexed if org_registry.takes_work(s.org, refused)]
+    if refused is None:
+        judged = indexed
+        orgs = "the org registry could not be read; refused orgs unknown"
+    else:
+        judged = [s for s in indexed if org_registry.takes_work(s.org, refused)]
+        orgs = f"of orgs the build refuses, not judged {len(indexed) - len(judged):,}"
     ready = [s for s in judged if s.build == vi.READY]
     stale = sorted((s for s in ready if not s.fresh()), key=lambda s: -s.build_age_ms)
-    lines = [
-        f"indexed namespaces {len(indexed):,}, ready {len(ready):,}; of orgs the build "
-        f"refuses, not judged {len(indexed) - len(judged):,}"
-    ]
+    lines = [f"indexed namespaces {len(indexed):,}, ready {len(ready):,}; {orgs}"]
     if ready:
         oldest = max(s.build_age_ms for s in ready) / 1000
         lines.append(
@@ -298,9 +315,10 @@ def check_freshness(
         )
     else:
         lines.append("no memory_vector_index pass in the window")
-    if stale or any(p >= MAX_PASS_SECONDS for p in passes):
+    if any(p >= MAX_PASS_SECONDS for p in passes) or (stale and refused is not None):
         return Check(FRESHNESS, FAIL, lines)
-    return Check(FRESHNESS, PASS if ready and passes else UNMEASURED, lines)
+    measured = ready and passes and refused is not None
+    return Check(FRESHNESS, PASS if measured else UNMEASURED, lines)
 
 
 # (b)
@@ -362,15 +380,20 @@ def check_merges(
 
 
 def check_cache(
-    replicas: Sequence[Replica], churn: int, states: Mapping[IndexSpec, Sequence[IndexState]]
+    replicas: Sequence[Replica],
+    churn: int,
+    states: Mapping[IndexSpec, Sequence[IndexState]],
+    *,
+    hours: int,
 ) -> Check:
     """Every ready graph held on every replica after its first read, and no build failed
-    with `cache_too_small`. A replica that holds its graphs misses once on each part whose
-    graph it loads, so its misses stay within the graph parts it holds now plus `churn`,
-    the parts with a graph the window's part events name (CHURN); one that drops graphs
-    misses again on each read. The graphs a replica holds stay within the share of its
-    cache the build gives them (INDEX_CACHE_SHARE): ClickHouse drops a part's graph with
-    the part, so held bytes past it are graphs that leave no room for the next one."""
+    with `cache_too_small`. A start empties a replica's cache, so its reads are judged from
+    its start: a replica that holds its graphs misses once on each part whose graph it
+    loads, so its misses stay within the graph parts it holds now plus `churn`, the parts
+    with a graph the window's part events name (CHURN); one that drops graphs misses again
+    on each read. The bytes a cache holds are recorded, not judged: a loaded graph weighs
+    more than its bytes on disk, and the graph of an outdated part stays held until
+    ClickHouse removes the part."""
     lines = []
     ready = 0
     for spec, rows in states.items():
@@ -384,17 +407,18 @@ def check_cache(
     over = []
     for r in replicas:
         loads = r.graph_parts + churn
+        misses = r.search_misses + r.build_misses
+        since = ""
+        if r.up_s is not None and r.up_s < hours * 3600:
+            since = f"since its start {r.up_s / 3600:,.1f} h ago, "
         build = f"; memory build statements {r.build_reads:,}, misses {r.build_misses:,}"
         lines.append(
-            f"{r.name}: cache {mib(r.cache_bytes)}, held {mib(r.held_bytes)}; document "
+            f"{r.name}: cache {mib(r.cache_bytes)}, held {mib(r.held_bytes)}; {since}document "
             f"searches {r.searches:,}, misses {r.search_misses:,}{build if memory else ''}; "
             f"at most {loads:,} graph loads"
         )
-        if (
-            r.search_misses + r.build_misses > loads
-            or r.held_bytes > vi.INDEX_CACHE_SHARE * r.cache_bytes
-        ):
-            over.append(r.name)
+        if misses > loads:
+            over.append(f"{r.name} (misses {misses:,} > {loads:,} loads)")
     too_small = [
         (spec, s)
         for spec, rows in states.items()
@@ -410,9 +434,11 @@ def check_cache(
         for spec, s in too_small[:SHOWN]
     ]
     lines.append(
-        "pass line: no replica misses more than once per graph part or holds more than "
-        f"{vi.INDEX_CACHE_SHARE:.0%} of its cache, and no cache_too_small build"
+        "pass line: no replica misses more than once per graph part since its start, and no "
+        "cache_too_small build"
     )
+    if over:
+        lines.append(f"over: {', '.join(over)}")
     if over or too_small:
         return Check(CACHE, FAIL, lines)
     reads = sum(r.searches + r.build_reads for r in replicas)
@@ -422,20 +448,22 @@ def check_cache(
 # (d)
 
 
-# How long after its event the build begins the build that answers it, at most: in its next
-# pass after an erasure's reset, and at its next audit, within an audit period, after a
-# purge request. A pass starts an interval after the last one ends and is cut at its
-# deadline.
-_ONE_PASS_MS = int((PASS_INTERVAL_SECONDS + MAX_PASS_SECONDS) * 1000)
-ANSWER_MS = {vi.RESET_ERASURE: _ONE_PASS_MS, vi.PURGE: vi.AUDIT_SECONDS * 1000 + _ONE_PASS_MS}
+# How long after its event the build begins the build that answers it, at most. A pass reads
+# the states before its turns, so the pass running at an erasure's reset may have read them
+# before it and run on to the worker's deadline; the next starts an interval later, and its
+# turns may reach the namespace only at its own deadline. A purge request is answered at the
+# namespace's next audit: within an audit period, then that bound.
+_PASSES_MS = int((PASS_INTERVAL_SECONDS + 2 * MAX_PASS_SECONDS) * 1000)
+ANSWER_MS = {vi.RESET_ERASURE: _PASSES_MS, vi.PURGE: vi.AUDIT_SECONDS * 1000 + _PASSES_MS}
 
 
 def window_of(state: IndexState, now_ms: int, *, hours: int) -> Window | None:
     """The window after the namespace's newest erasure reset or purge request, when that
     came in the last `hours`; None otherwise. `now_ms` is the clock the state's ages were
     computed by. The window closes at the ready row of the build whose start answered the
-    event (ANSWER_MS). A build that began later, worn, stale or for another purge,
-    holds its own start and ready times, so that window's end is UNKNOWN."""
+    event (ANSWER_MS). A build that began past that bound is not known to have answered it
+    (it may have begun worn, stale or for a later purge), and its start and ready times are
+    the only ones held, so that window's end is UNKNOWN."""
     events = []
     if state.reset_reason == vi.RESET_ERASURE and state.reset:
         events.append((now_ms - state.reset, vi.RESET_ERASURE))
@@ -464,7 +492,8 @@ def _describe(w: Window | None) -> str:
         return f"{w.event}, ready again after {w.seconds:,.0f} s"
     if w.answer == NOT_READY:
         return f"{w.event}, not ready again {w.seconds:,.0f} s after it"
-    return f"{w.event}, its end unknown: a later build began since"
+    bound = ANSWER_MS[w.event] // 1000
+    return f"{w.event}, its end unknown: the newest build began more than {bound:,} s after it"
 
 
 def _longest(seconds: Sequence[float | None], suffix: str = "") -> str:
@@ -475,14 +504,13 @@ def _longest(seconds: Sequence[float | None], suffix: str = "") -> str:
 def check_window(
     states: Sequence[IndexState],
     now_ms: int,
-    rebuilds: Mapping[str, float] | str,
+    rebuilds: Rebuilds,
     build_cpu_s: float,
     merge_cpu_s: float,
     *,
     hours: int,
 ) -> Check:
-    """The windows, the rebuilds a day by reason and the build's CPU, recorded.
-    `rebuilds` is why they were not read when it is a string."""
+    """The windows, the rebuilds a day by reason and the build's CPU, recorded."""
     day = 24 / hours
     indexed = [s for s in states if s.method == vi.HNSW]
     windows = [w for s in indexed if (w := window_of(s, now_ms, hours=hours)) is not None]
@@ -500,16 +528,16 @@ def check_window(
             f"largest indexed namespace {named(largest)} ({largest.counted_rows():,} rows): "
             f"{_describe(window_of(largest, now_ms, hours=hours))}"
         )
-    if isinstance(rebuilds, str):
-        lines.append(f"rebuilds a day by reason: not read ({rebuilds})")
+    if rebuilds.counts is None:
+        lines.append(f"rebuilds a day by reason: not read ({rebuilds.why_not})")
     else:
-        said = ", ".join(f"{k} {n * day:,.1f}" for k, n in sorted(rebuilds.items()))
+        said = ", ".join(f"{k} {n * day:,.1f}" for k, n in sorted(rebuilds.counts.items()))
         lines.append(f"rebuilds a day by reason: {said or 'none'}")
     lines.append(
         f"build statements {build_cpu_s * day:,.1f} CPU-s a day; merges "
         f"{merge_cpu_s * day:,.1f} CPU-s a day"
     )
-    return Check(WINDOW, UNMEASURED if isinstance(rebuilds, str) else RECORDED, lines)
+    return Check(WINDOW, UNMEASURED if rebuilds.counts is None else RECORDED, lines)
 
 
 # The reads
@@ -527,8 +555,9 @@ def prometheus_query(url: str, promql: str) -> list[dict[str, Any]]:
 
 def refused_orgs() -> list[str] | None:
     """The orgs the build refuses, read as its pass reads them
-    (`org_registry.work_refused`): from the cell's Postgres on a cell, from the
-    deployment's own org directory with no router and auth on, none otherwise."""
+    (`org_registry.work_refused`): from the cell's Postgres on a cell, from the deployment's
+    own org directory with no router and auth on, none otherwise. None when they could not
+    be read."""
     from server.cli._ch import disconnect
     from server.core.ch import get_client
 
@@ -541,7 +570,11 @@ def refused_orgs() -> list[str] | None:
         finally:
             await disconnect(ch)
 
-    return asyncio.run(read())
+    try:
+        return asyncio.run(read())
+    except Exception as e:  # noqa: BLE001 — (a)'s ClickHouse figures still print
+        print(f"note: the org registry could not be read: {type(e).__name__}: {e}", flush=True)
+        return None
 
 
 class Cell:
@@ -647,7 +680,8 @@ class Cell:
         rows = self.rows(FAILED_INSERTS, self._index_params())
         return {str(r["writer"]) or "unattributed": int(r["failed"]) for r in rows}
 
-    def reads(self, *, with_build: bool) -> dict[tuple[str, int], dict[str, Any]]:
+    def reads(self, *, with_build: bool) -> dict[tuple[str, int, int], dict[str, Any]]:
+        """READS' rows by replica, build and since_start."""
         db, name = split_table(DOCUMENT_INDEX.index_table)
         params = {
             "hours": self.hours,
@@ -657,27 +691,32 @@ class Cell:
         }
         return self._once(
             (READS, with_build),
-            lambda: {(str(r["replica"]), int(r["build"])): r for r in self.rows(READS, params)},
+            lambda: {
+                (str(r["replica"]), int(r["build"]), int(r["since_start"])): r
+                for r in self.rows(READS, params)
+            },
         )
 
     def replicas(self, specs: Sequence[IndexSpec], *, with_build: bool) -> list[Replica]:
         tables = [spec.index_name for spec in specs]
         sizes = self.server_settings()
-        held = {str(r["replica"]): int(r["bytes"]) for r in self.rows(CACHE_HELD)}
+        caches = {str(r["replica"]): r for r in self.rows(CACHES)}
         parts = {
             str(r["replica"]): int(r["parts"])
             for r in self.rows(GRAPH_PARTS, {"db": self.db, "tables": tables})
         }
         reads = self.reads(with_build=with_build)
         out = []
-        for name in sorted({*sizes, *held, *parts, *(r for r, _ in reads)}):
-            search = reads.get((name, 0), {})
-            build = reads.get((name, 1), {}) if with_build else {}
+        for name in sorted({*sizes, *caches, *parts, *(r for r, _, _ in reads)}):
+            search = reads.get((name, 0, 1), {})
+            build = reads.get((name, 1, 1), {}) if with_build else {}
+            cache = caches.get(name)
             out.append(
                 Replica(
                     name,
                     cache_bytes=sizes.get(name, {}).get(CACHE_SIZE, 0),
-                    held_bytes=held.get(name, 0),
+                    held_bytes=int(cache["bytes"]) if cache else 0,
+                    up_s=int(cache["up_s"]) if cache else None,
                     graph_parts=parts.get(name, 0),
                     searches=int(search.get("statements") or 0),
                     search_misses=int(search.get("misses") or 0),
@@ -693,13 +732,13 @@ class Cell:
 
     def build_cpu_s(self) -> float:
         reads = self.reads(with_build=True)
-        return sum(float(r["cpu_s"] or 0) for (_, build), r in reads.items() if build)
+        return sum(float(r["cpu_s"] or 0) for (_, build, _), r in reads.items() if build)
 
-    def rebuilds(self) -> dict[str, float] | str:
-        """The memory index's builds begun again in the window, by reason; why they were
-        not read, with no Prometheus or one that did not answer."""
+    def rebuilds(self) -> Rebuilds:
+        """The memory index's builds begun again in the window, by reason, unless there is
+        no Prometheus or it did not answer."""
         if not self.prometheus:
-            return "pass --prometheus"
+            return Rebuilds(None, "pass --prometheus")
         match = f'index="{MEMORY_INDEX.index_name}"'
         if self.job:
             match += f",job={json.dumps(self.job)}"
@@ -709,8 +748,8 @@ class Cell:
         try:
             samples = prometheus_query(self.prometheus, promql)
         except Exception as e:  # noqa: BLE001 — (d)'s ClickHouse figures still print
-            return f"Prometheus: {type(e).__name__}: {e}"
-        return {str(s["metric"].get("reason", "")): float(s["value"][1]) for s in samples}
+            return Rebuilds(None, f"Prometheus: {type(e).__name__}: {e}")
+        return Rebuilds({str(s["metric"].get("reason", "")): float(s["value"][1]) for s in samples})
 
 
 def cache(cell: Cell, *, documents: bool) -> Check:
@@ -719,6 +758,7 @@ def cache(cell: Cell, *, documents: bool) -> Check:
         cell.replicas(specs, with_build=not documents),
         cell.churn(specs),
         {spec: cell.states(spec) for spec in specs},
+        hours=cell.hours,
     )
 
 

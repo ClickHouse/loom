@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from scripts.gates import p1h_check as p1h
+from server.core import org_registry
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index.build import MAX_PASS_SECONDS
 from server.core.vectors.index.domain import IndexState
@@ -20,6 +21,7 @@ from server.settings import settings
 from tests.unit import clickhouse_local
 
 NOW_MS = 1_800_000_000_000
+REFUSED_ORGS = p1h.refused_orgs  # the autouse fixture stubs it
 
 
 @pytest.fixture(autouse=True)
@@ -95,8 +97,17 @@ def test_the_stale_rows_of_an_org_the_build_refuses_are_not_judged() -> None:
     assert "ready 1; of orgs the build refuses, not judged 1" in check.lines[0]
 
 
-def test_freshness_is_not_measured_while_the_build_takes_no_org() -> None:
-    assert p1h.check_freshness([state()], [10.0], None).verdict == p1h.UNMEASURED
+def test_with_the_refused_orgs_unknown_freshness_lists_the_stale_rows_unjudged() -> None:
+    check = p1h.check_freshness([state(), state("old", age_s=601)], [10.0], None)
+    assert check.verdict == p1h.UNMEASURED
+    assert check.lines[0] == (
+        "indexed namespaces 2, ready 2; the org registry could not be read; refused orgs unknown"
+    )
+    assert any("stale: acme/old" in line for line in check.lines)
+
+
+def test_a_pass_cut_at_the_deadline_fails_with_the_refused_orgs_unknown() -> None:
+    assert p1h.check_freshness([state()], [MAX_PASS_SECONDS], None).verdict == p1h.FAIL
 
 
 @pytest.mark.parametrize(
@@ -173,6 +184,7 @@ def replica(name: str = "r1", **counts: int) -> p1h.Replica:
     fields = {
         "cache_bytes": 5 << 30,
         "held_bytes": 1 << 30,
+        "up_s": 30 * 86_400,
         "graph_parts": 10,
         "searches": 100,
         "search_misses": 4,
@@ -188,20 +200,23 @@ def ready(namespace: str = "docs", graph_bytes: int = 1 << 20) -> IndexState:
 
 def test_misses_within_one_load_per_graph_part_pass() -> None:
     replicas = [replica("r1", search_misses=12), replica("r2", search_misses=0)]
-    check = p1h.check_cache(replicas, churn=2, states={DOCUMENT_INDEX: [ready()]})
+    check = p1h.check_cache(replicas, churn=2, states={DOCUMENT_INDEX: [ready()]}, hours=24)
     assert check.verdict == p1h.PASS
     assert any("r1:" in line and "at most 12 graph loads" in line for line in check.lines)
 
 
 def test_a_replica_that_loads_a_graph_again_fails() -> None:
     replicas = [replica("r1", search_misses=13), replica("r2")]
-    check = p1h.check_cache(replicas, churn=2, states={DOCUMENT_INDEX: [ready()]})
+    check = p1h.check_cache(replicas, churn=2, states={DOCUMENT_INDEX: [ready()]}, hours=24)
     assert check.verdict == p1h.FAIL
+    assert check.lines[-1] == "over: r1 (misses 13 > 12 loads)"
 
 
 def test_a_cache_too_small_build_fails() -> None:
     failed = state("big", build=vi.FAILED, detail={"reason": vi.CACHE_TOO_SMALL})
-    check = p1h.check_cache([replica()], churn=0, states={DOCUMENT_INDEX: [ready(), failed]})
+    check = p1h.check_cache(
+        [replica()], churn=0, states={DOCUMENT_INDEX: [ready(), failed]}, hours=24
+    )
     assert check.verdict == p1h.FAIL
     assert any("acme/big" in line for line in check.lines)
 
@@ -209,19 +224,27 @@ def test_a_cache_too_small_build_fails() -> None:
 def test_the_memory_build_reads_count_in_the_whole_check() -> None:
     states = {DOCUMENT_INDEX: [ready()], MEMORY_INDEX: [ready("mem")]}
     over = replica(search_misses=6, build_reads=50, build_misses=5)
-    assert p1h.check_cache([over], churn=0, states=states).verdict == p1h.FAIL
+    assert p1h.check_cache([over], churn=0, states=states, hours=24).verdict == p1h.FAIL
     within = replica(search_misses=6, build_reads=50, build_misses=4)
-    check = p1h.check_cache([within], churn=0, states=states)
+    check = p1h.check_cache([within], churn=0, states=states, hours=24)
     assert check.verdict == p1h.PASS
     assert any("memory build statements 50" in line for line in check.lines)
 
 
-def test_a_replica_whose_graphs_pass_the_cache_share_fails() -> None:
-    states = {DOCUMENT_INDEX: [ready()]}
-    full = replica("r1", cache_bytes=5 << 30, held_bytes=(5 << 30) * 81 // 100)
-    check = p1h.check_cache([full, replica("r2")], churn=0, states=states)
-    assert check.verdict == p1h.FAIL
-    assert any("80% of its cache" in line for line in check.lines)
+def test_the_bytes_a_cache_holds_are_recorded_not_judged() -> None:
+    # a loaded graph outweighs its bytes on disk: a full cache missing once a part passes
+    full = replica("r1", cache_bytes=50 << 20, held_bytes=51 << 20, graph_parts=1, search_misses=1)
+    check = p1h.check_cache([full], churn=0, states={DOCUMENT_INDEX: [ready()]}, hours=24)
+    assert check.verdict == p1h.PASS
+    assert any("cache 50.0 MiB, held 51.0 MiB" in line for line in check.lines)
+
+
+def test_a_replica_started_in_the_window_says_its_reads_count_from_its_start() -> None:
+    replicas = [replica("r1", up_s=7200), replica("r2")]
+    check = p1h.check_cache(replicas, churn=0, states={DOCUMENT_INDEX: [ready()]}, hours=24)
+    r1, r2 = (next(line for line in check.lines if line.startswith(f"{r}:")) for r in ("r1", "r2"))
+    assert "since its start 2.0 h ago, document searches" in r1
+    assert "since its start" not in r2
 
 
 @pytest.mark.parametrize(
@@ -234,7 +257,7 @@ def test_a_replica_whose_graphs_pass_the_cache_share_fails() -> None:
 def test_cache_with_no_ready_graph_or_no_read_is_not_measured(
     replicas: list[p1h.Replica], states: dict[Any, list[IndexState]]
 ) -> None:
-    assert p1h.check_cache(replicas, churn=0, states=states).verdict == p1h.UNMEASURED
+    assert p1h.check_cache(replicas, churn=0, states=states, hours=24).verdict == p1h.UNMEASURED
 
 
 # (d) the window after an erasure or a purge
@@ -297,6 +320,24 @@ def test_a_later_build_leaves_the_window_end_unknown(rebuilt: IndexState) -> Non
     assert w is not None and (w.answer, w.seconds) == (p1h.UNKNOWN, None)
 
 
+@pytest.mark.parametrize(("began_s", "answer"), [(899, p1h.READY_AGAIN), (901, p1h.UNKNOWN)])
+def test_an_erasure_is_answered_by_a_build_begun_within_two_passes_and_an_interval(
+    began_s: int, answer: str
+) -> None:
+    # the pass in flight at the reset read the states before it and ran to its deadline, and
+    # the next one reached the namespace only at its own
+    assert p1h.ANSWER_MS[vi.RESET_ERASURE] == 900_000
+    erased = state(
+        reset_s=2000, reset_reason=vi.RESET_ERASURE, started_s=2000 - began_s, ready_s=100
+    )
+    w = window(erased)
+    assert w is not None and w.answer == answer
+    if answer == p1h.UNKNOWN:
+        assert p1h._describe(w) == (
+            "erasure, its end unknown: the newest build began more than 900 s after it"
+        )
+
+
 def test_windows_and_rebuilds_are_recorded() -> None:
     big = state(
         "big",
@@ -309,7 +350,12 @@ def test_windows_and_rebuilds_are_recorded() -> None:
     small = state("small", detail={"rows": 700_000}, purge_s=30, started_s=4000, ready_s=3900)
     later = state("later", purge_s=7200, started_s=60, ready_s=10, detail={"rows": 600_000})
     check = p1h.check_window(
-        [big, small, later], NOW_MS, {"purge": 2.0, "erasure": 1.0}, 100.0, 50.0, hours=12
+        [big, small, later],
+        NOW_MS,
+        p1h.Rebuilds({"purge": 2.0, "erasure": 1.0}),
+        100.0,
+        50.0,
+        hours=12,
     )
     assert check.verdict == p1h.RECORDED
     text = "\n".join(check.lines)
@@ -323,7 +369,8 @@ def test_windows_and_rebuilds_are_recorded() -> None:
 
 
 def test_windows_without_the_rebuild_counts_are_not_measured() -> None:
-    check = p1h.check_window([state()], NOW_MS, "pass --prometheus", 0.0, 0.0, hours=24)
+    unread = p1h.Rebuilds(None, "pass --prometheus")
+    check = p1h.check_window([state()], NOW_MS, unread, 0.0, 0.0, hours=24)
     assert check.verdict == p1h.UNMEASURED
     assert any("not read (pass --prometheus)" in line for line in check.lines)
 
@@ -361,6 +408,20 @@ def state_row(namespace: str, **fields: Any) -> dict[str, Any]:
     return {**row, **fields}
 
 
+def read(
+    replica: str, build: int, statements: int, misses: int, cpu_s: float = 1.0, since_start: int = 1
+) -> dict[str, Any]:
+    """A row of READS."""
+    return {
+        "replica": replica,
+        "build": build,
+        "since_start": since_start,
+        "statements": statements,
+        "misses": misses,
+        "cpu_s": cpu_s,
+    }
+
+
 class FakeCH:
     """A raw client over a two-replica cell whose numbers pass every check. It records
     each statement with its parameters and settings."""
@@ -370,6 +431,8 @@ class FakeCH:
         self.calls: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
         self.merges = [{"replica": "r1", "rows": 600_000, "seconds": 30.0, "cpu_s": 450.0}]
         self.passes = [{"seconds": 20.0}, {"seconds": 40.0}]
+        self.reads = [read("r1", 0, 50, 3, 2.0), read("r1", 1, 1440, 2, 90.0), read("r2", 0, 40, 4)]
+        self.up_s = {"r1": 30 * 86_400, "r2": 30 * 86_400}
 
     def query(self, sql: str, parameters: Any = None, settings: Any = None) -> _Result:
         self.calls.append((sql, dict(parameters or {}), dict(settings or {})))
@@ -395,7 +458,10 @@ class FakeCH:
                 )
             ]
         if "system.metrics" in sql:
-            return [{"replica": "r1", "bytes": 1 << 30}, {"replica": "r2", "bytes": 1 << 29}]
+            return [
+                {"replica": "r1", "bytes": 1 << 30, "up_s": self.up_s["r1"]},
+                {"replica": "r2", "bytes": 1 << 29, "up_s": self.up_s["r2"]},
+            ]
         if "system.parts" in sql:
             return [{"replica": "r1", "parts": 6}, {"replica": "r2", "parts": 6}]
         if "AS churn" in sql:
@@ -407,11 +473,7 @@ class FakeCH:
         if "Exception" in sql:
             return []
         if "system.query_log" in sql:
-            return [
-                {"replica": "r1", "build": 0, "statements": 50, "misses": 3, "cpu_s": 2.0},
-                {"replica": "r1", "build": 1, "statements": 1440, "misses": 2, "cpu_s": 90.0},
-                {"replica": "r2", "build": 0, "statements": 40, "misses": 4, "cpu_s": 1.5},
-            ]
+            return self.reads
         raise AssertionError(f"unexpected statement: {sql}")
 
 
@@ -470,6 +532,40 @@ def test_freshness_leaves_out_the_orgs_the_build_refuses(
     monkeypatch.setattr(p1h, "refused_orgs", lambda: ["acme"])
     assert p1h.main([], ch=Stale()) == 2
     assert "ready 0; of orgs the build refuses, not judged 1" in capsys.readouterr().out
+
+
+def test_the_reads_before_a_replica_started_leave_its_misses_and_keep_their_cpu(
+    capsys: pytest.CaptureFixture[str], prometheus: list[str]
+) -> None:
+    fake = FakeCH()
+    # r2 started 2 h ago: its graphs loaded before the start loaded again after it
+    fake.up_s["r2"] = 7200
+    fake.reads.append(read("r2", 0, 30, 12, since_start=0))
+    fake.reads.append(read("r1", 1, 100, 0, cpu_s=10.0, since_start=0))
+    assert p1h.main(["--prometheus", "http://prom:9090"], ch=fake) == 0
+    out = capsys.readouterr().out
+    assert "held 512.0 MiB; since its start 2.0 h ago, document searches 40, misses 4;" in out
+    assert "build statements 100.0 CPU-s a day" in out
+
+
+def test_the_refused_orgs_that_cannot_be_read_leave_freshness_counted(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def unreadable() -> list[str] | None:
+        raise RuntimeError("this cell cannot read its org registry")
+
+    async def no_client(ch: Any) -> None:
+        return None
+
+    monkeypatch.setattr(p1h, "refused_orgs", REFUSED_ORGS)
+    monkeypatch.setattr(org_registry, "gates_locally", lambda: False)
+    monkeypatch.setattr(org_registry, "work_refused", unreadable)
+    monkeypatch.setattr("server.cli._ch.disconnect", no_client)
+    assert p1h.main([], ch=FakeCH()) == 2
+    out = capsys.readouterr().out
+    assert "note: the org registry could not be read: RuntimeError: this cell cannot" in out
+    assert "(a) ready indexes a build pass covers: NOT MEASURED" in out
+    assert "indexed namespaces 1, ready 1; the org registry could not be read" in out
 
 
 def test_every_system_table_is_read_on_every_replica() -> None:
