@@ -52,6 +52,7 @@ or scip-go skip cleanly.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -100,7 +101,7 @@ from server.core.paths import SCIP_HARNESS_DIR
 from server.settings import settings
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import AsyncIterator, Iterable
     from datetime import datetime
 
     from server.code.domain.index.repos import RepoConfig
@@ -465,7 +466,7 @@ async def _move_watermark(
     one wrote them); every Go row stamped before `stamp` has landed by then (`_target`)."""
     from server.code.app.index.scip_delta import mark_uncovered
 
-    await mark_uncovered(repo, cfg.org, cfg.namespace, PRODUCER, target)
+    await mark_uncovered(repo, cfg.org, cfg.namespace, PRODUCER, target, until=stamp)
     if set(owed) - set(kept):
         await _keep_owed(repo, cfg, kept, both := sorted({*kept, *owed}))
         kept = both
@@ -479,12 +480,12 @@ async def _target(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResult
     landed or can no longer land, so the rows the watermark's move reads current are all
     there to tie to the target (`_move_watermark`). '' with the entry skipped in
     `result` when the fence is held or `git_head` is not seeded."""
-    from server.code.app.index.scip_delta import settle_rows
+    from server.code.app.index.scip_delta import settle_go_rows
     from server.core.lease_writes import FenceUnavailableError
     from server.core.leases import LeaseUnavailable
 
     try:
-        await settle_rows(cfg.org, cfg.namespace, PRODUCER)
+        await settle_go_rows(cfg.org, cfg.namespace)
     except (FenceUnavailableError, LeaseUnavailable) as e:
         logger.warning("code_scip_go_delta: %s waits for its Go-rows fence: %s", cfg.namespace, e)
         result.skipped.append(f"{cfg.namespace}: {FENCE_HELD}")
@@ -503,19 +504,19 @@ async def _bare_clone(cfg: RepoConfig, result: CodeScipGoDeltaResult) -> bool:
     return not missing
 
 
-async def _window(
-    repo: CodeRepo, cfg: RepoConfig, owed: list[str], base: str, target: str
-) -> list[str]:
-    """The paths `base..target` changes, read in the bare clone. A base it does not hold
-    raises `BaseUnknown`, for a full run (`restart_full`), once `DELETED_SINCE` holds it
-    with the `owed` commits: the full run lists no deletion, and a worker whose clone holds
-    the base still retires the window's."""
+@contextlib.asynccontextmanager
+async def _owing(
+    repo: CodeRepo, cfg: RepoConfig, owed: list[str], base: str
+) -> AsyncIterator[None]:
+    """A `BaseUnknown` raised in the block (the bare clone or the checkout lacks `base`)
+    propagates, for a full run (`restart_full`), once `DELETED_SINCE` holds `base` with
+    the `owed` commits: the full run lists no deletion, and a worker whose clone holds the
+    base still retires the window's."""
     try:
-        return await _changed_paths(Path(cfg.git_dir), base, target)
+        yield
     except BaseUnknown:
-        await repo.set_state(
-            cfg.org, cfg.namespace, DELETED_SINCE, json.dumps(sorted({*owed, base}))
-        )
+        value = json.dumps(sorted({*owed, base} - {""}))
+        await repo.set_state(cfg.org, cfg.namespace, DELETED_SINCE, value)
         raise
 
 
@@ -603,7 +604,8 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
         for module, base in retry.items():
             runs.setdefault(base, []).append(module)
         if target != scip_commit:
-            changed = await _window(repo, cfg, owed, scip_commit, target)
+            async with _owing(repo, cfg, owed, scip_commit):
+                changed = await _changed_paths(Path(cfg.git_dir), scip_commit, target)
             touched = modules_for_window(changed, await _module_dirs(checkout))
             if window := [m for m in touched if m not in retry]:
                 runs.setdefault(scip_commit, []).extend(window)
@@ -612,9 +614,10 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
             await _move_watermark(repo, cfg, target, stamp, kept, owed)
             return not await _kept_when_nothing_built(repo, cfg)
 
-    broken, unreachable, held, still_failing, applied = await _build(
-        repo, cfg, checkout, runs, target, shape, result
-    )
+    async with _owing(repo, cfg, owed, scip_commit):  # the harness reads the checkout
+        broken, unreachable, held, still_failing, applied = await _build(
+            repo, cfg, checkout, runs, target, shape, result
+        )
     result.modules_skipped.extend(f"{cfg.namespace}: {line}" for line in broken + unreachable)
     # Before the watermark: a pass stopped in between runs the window again.
     if still_failing or retry:

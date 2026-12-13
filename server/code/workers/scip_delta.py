@@ -131,6 +131,8 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipDeltaResult
     # repository's .gitmodules names, so it goes through the egress proxy.
     await move_checkout(checkout, bare, target, cfg)
 
+    from server.code.app.index.scip_delta import apply_delta, move_watermark
+
     with tempfile.TemporaryDirectory(prefix="scip_delta_", dir=work_dir()) as tmp:
         delta_path = Path(tmp) / "delta.json"
         returncode, out, printed = await run_harness(
@@ -165,14 +167,12 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipDeltaResult
             # harness legitimately exits 0 with no delta when no C++ TU changed
             logger.info("code_scip_delta: %s no C++ changes in window", cfg.namespace)
             check_held()
-            await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target)
+            await move_watermark(repo, cfg.org, cfg.namespace, PRODUCER, target)
             return
-
-        from server.code.app.index.scip_delta import apply_delta
 
         stats = await apply_delta(repo, cfg.org, cfg.namespace, delta, tier=PRODUCER)
     check_held()
-    await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target)
+    await move_watermark(repo, cfg.org, cfg.namespace, PRODUCER, target)
     result.deltas_applied += 1
     logger.info(
         "code_scip_delta: %s %s..%s applied %s",

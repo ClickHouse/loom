@@ -230,6 +230,9 @@ def _keep(delta_path: Path, keep_delta: str) -> None:
 
 
 async def mark_done(repo: CodeRepo, org: str, ns: str, commit: str) -> None:
-    """A full index applied at `commit`: the watermark and the weekly clock."""
-    await repo.set_state(org, ns, WATERMARK, commit)
+    """A full index applied at `commit`: the watermark (`move_watermark`) and the weekly
+    clock."""
+    from server.code.app.index.scip_delta import move_watermark
+
+    await move_watermark(repo, org, ns, "clang", commit)
     await repo.set_state(org, ns, FULL_DONE_AT, str(int(time.time())))

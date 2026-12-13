@@ -116,6 +116,8 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipPyDeltaResu
         target,
         timeout_s=fetch_s,
     )
+    from server.code.app.index.scip_delta import apply_delta, move_watermark
+
     with tempfile.TemporaryDirectory(prefix="scip_py_delta_") as tmp:
         delta_path = Path(tmp) / "delta.json"
         await _run_harness(checkout, scip_commit or "--full", target, delta_path, cfg=cfg)
@@ -124,9 +126,8 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipPyDeltaResu
         except FileNotFoundError:
             # the harness exits 0 with no delta when no Python file changed
             logger.info("code_scip_py_delta: %s no Python changes in window", cfg.namespace)
-            await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target)
+            await move_watermark(repo, cfg.org, cfg.namespace, PRODUCER, target)
             return
-        from server.code.app.index.scip_delta import apply_delta
 
         if not scip_commit:
             # A full run sees the whole tree; a document with live
@@ -137,7 +138,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipPyDeltaResu
                 PRODUCER,
             )
         stats = await apply_delta(repo, cfg.org, cfg.namespace, delta, tier=PRODUCER)
-    await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target)
+    await move_watermark(repo, cfg.org, cfg.namespace, PRODUCER, target)
     result.deltas_applied += 1
     logger.info(
         "code_scip_py_delta: %s %s..%s applied %s",

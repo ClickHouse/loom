@@ -1,8 +1,9 @@
 """A window whose base commit the checkout no longer has (history rewritten)
 cannot be diffed. The harness exits BASE_UNKNOWN_EXIT, and the worker clears
 the tier's watermark so the next run indexes in full, instead of retrying
-the same window forever. The Go worker's own diff must not read a git
-failure as "no Go change" and advance the watermark past the window."""
+the same window forever. The Go worker's own diff, read in the bare clone, must
+not read a git failure as "no Go change" and advance the watermark past the
+window."""
 
 from __future__ import annotations
 
@@ -123,11 +124,10 @@ async def test_a_go_window_with_an_unknown_base_never_advances_the_watermark(
 
     repo.get_state.side_effect = get_state
     repo.get_state_entry.return_value = None  # no upload wrote the watermark
+    cfg = _Cfg(namespace="code-go", scip_producer="go", git_dir=str(co / ".git"))
 
     with pytest.raises(shared.BaseUnknown):
-        await go_w._run_repo(
-            repo, _Cfg(namespace="code-go", scip_producer="go"), go_w.CodeScipGoDeltaResult()
-        )
+        await go_w._run_repo(repo, cfg, go_w.CodeScipGoDeltaResult())
     writes = [c.args[2:4] for c in repo.set_state.await_args_list]
     assert (go_w.WATERMARK, head) not in writes
     # the full run that follows lists no deletion: the window's stay owed

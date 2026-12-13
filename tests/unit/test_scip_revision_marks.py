@@ -1,6 +1,6 @@
 """A compiler build vouches for the bytes of the commit it built. A fast-tier row of a
 file indexed at a commit the build's commit does not contain, holding other bytes than the
-file's there, reads stale against that build (`scip_delta.uncovered_rows`): a row a fast
+file's there, reads stale against that build (`scip_delta._untied`): a row a fast
 tier wrote from a later commit, on a host whose mirror is ahead or before a late batch of
 an older commit applied."""
 
@@ -64,6 +64,33 @@ def entry(monkeypatch: pytest.MonkeyPatch, history: dict[str, Any]) -> None:
     )
 
 
+class _Marks:
+    """The marks and fast-tier rows `end_tied_marks` reads, for one namespace."""
+
+    def __init__(self, marks: dict[str, str], rows: dict[str, tuple[str, str]]) -> None:
+        self.marks = marks  # path -> value, under the Go tier
+        self.rows = rows
+        self.writes: list[dict[str, str]] = []
+        self.reads: list[list[str]] = []
+
+    async def scip_revision_marks(self, org: str, ns: str, tier: str) -> dict[str, str]:
+        assert tier == "go"
+        return {
+            p: v.removeprefix("revision:")
+            for p, v in self.marks.items()
+            if v.startswith("revision:")
+        }
+
+    async def file_revisions(
+        self, org: str, ns: str, paths: list[str], *, held_by: str = ""
+    ) -> dict[str, tuple[str, str]]:
+        self.reads.append(paths)
+        return {p: self.rows[p] for p in paths if p in self.rows}
+
+    async def set_states(self, org: str, ns: str, rows: dict[str, str]) -> None:
+        self.writes.append(rows)
+
+
 @pytest.mark.asyncio
 async def test_the_commits_a_tip_does_not_contain_are_its_descendants_other_lines_and_unknowns(
     history: dict[str, Any],
@@ -100,7 +127,7 @@ async def test_a_row_reads_stale_against_a_build_only_past_its_commit_and_with_o
     commit = MISSING if indexed == "missing" else c.get(indexed, "")
     blob = blobs[(bytes_of, path)] if bytes_of else ""
     revisions = {path: (commit, blob)}
-    got = await scip_delta.uncovered_rows("o", "n", c["a"], revisions)
+    got = await scip_delta._untied(history["git_dir"], c["a"], revisions)
     assert got == ({path} if stale else set())
 
 
@@ -114,34 +141,17 @@ async def test_a_mirror_that_cannot_say_leaves_the_rows_to_their_age(
     cfg = None if cause == "no entry" else repo_config(org="o", namespace="n", git_dir=git_dir)
     monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda org, ns: cfg)
     build = MISSING if cause == "commit not held" else c["a"]
+    assert await scip_delta._mirror_for("o", "n", build) == ""
+    repo = _Marks({}, {"a.go": (c["b"], blobs[("b", "a.go")])})
+    assert await scip_delta.uncovered_of(repo, "o", "n", build, ["a.go"]) == set()  # type: ignore[arg-type]
+    assert repo.reads == []  # no row read that could mark nothing
+
+
+@pytest.mark.asyncio
+async def test_a_failed_mirror_read_ties_no_row(history: dict[str, Any]) -> None:
+    c, blobs = history["commits"], history["blobs"]
     revisions = {"a.go": (c["b"], blobs[("b", "a.go")])}
-    assert await scip_delta._untied("o", "n", build, revisions) is None
-    assert await scip_delta.uncovered_rows("o", "n", build, revisions) == set()
-
-
-class _Marks:
-    """The marks and fast-tier rows `end_tied_marks` reads, for one namespace."""
-
-    def __init__(self, marks: dict[str, str], rows: dict[str, tuple[str, str]]) -> None:
-        self.marks = marks  # path -> value, under the Go tier
-        self.rows = rows
-        self.writes: list[dict[str, str]] = []
-
-    async def scip_revision_marks(self, org: str, ns: str, tier: str) -> dict[str, str]:
-        assert tier == "go"
-        return {
-            p: v.removeprefix("revision:")
-            for p, v in self.marks.items()
-            if v.startswith("revision:")
-        }
-
-    async def file_revisions(
-        self, org: str, ns: str, paths: list[str]
-    ) -> dict[str, tuple[str, str]]:
-        return {p: self.rows[p] for p in paths if p in self.rows}
-
-    async def set_states(self, org: str, ns: str, rows: dict[str, str]) -> None:
-        self.writes.append(rows)
+    assert await scip_delta._untied(history["git_dir"] + "-gone", c["a"], revisions) is None
 
 
 @pytest.mark.asyncio

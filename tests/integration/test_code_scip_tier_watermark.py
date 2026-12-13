@@ -811,14 +811,16 @@ async def test_a_late_go_batch_of_an_older_commit_leaves_its_later_row_stale(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("before", [True, False], ids=["before-the-stamp", "after"])
 @pytest.mark.parametrize("tier", ["go", "typescript"])
 async def test_a_native_pass_on_a_lagging_mirror_leaves_a_later_row_stale(
-    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tier: str
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tier: str, before: bool
 ) -> None:
     """This host's mirror ends at `a`; a fast tier whose mirror is ahead wrote the file's
-    row at `b` before the native pass began. The window to `a` holds no change to the
-    file, so the pass applies nothing of it, and still reads its row against `a` as it
-    moves the watermark: it reads stale. A row of `a` reads current."""
+    row at `b`. The window to `a` holds no change to the file, so the pass applies nothing
+    of it. A row written before the pass's stamp reads current by its age, so the move
+    reads it against `a` and marks it; one written after reads stale by its age and gets
+    no mark, which would outlive the next build."""
     from server.code.workers import scip_ts_delta as ts_worker
 
     worker = go_worker if tier == "go" else ts_worker
@@ -831,7 +833,7 @@ async def test_a_native_pass_on_a_lagging_mirror_leaves_a_later_row_stale(
     await apply_delta(repo, org, ns, ScipDelta(commit=c["base"], files=[_go_file(path)]), tier=tier)
     await _tiers_ran(repo, org, ns, _ago(120), [worker.WATERMARK], monkeypatch, commit=c["base"])
     await repo.set_state(org, ns, "git_head", c["a"])
-    _fast_tier_writes(ch_client, org, ns, [path], _ago(30), c["b"], blobs["b"])
+    _fast_tier_writes(ch_client, org, ns, [path], _ago(30 if before else 5), c["b"], blobs["b"])
     monkeypatch.setattr(worker, "_resolve_paths", lambda cfg: (tmp_path, tmp_path, None))
     monkeypatch.setattr(worker, "git", AsyncMock())
     if tier == "go":
@@ -846,7 +848,8 @@ async def test_a_native_pass_on_a_lagging_mirror_leaves_a_later_row_stale(
         await worker._run_repo(repo, cfg, getattr(worker, _RESULTS[tier])())
     assert await repo.get_state(org, ns, worker.WATERMARK) == c["a"]
     assert await repo.scip_stale_paths(org, ns, [path]) == {path}
-    assert await repo.scip_stale_marks(org, ns, tier, value=f"revision:{c['a']}") == {path}
+    marked = await repo.scip_stale_marks(org, ns, tier, value=f"revision:{c['a']}")
+    assert marked == ({path} if before else set())
 
 
 @pytest.mark.asyncio

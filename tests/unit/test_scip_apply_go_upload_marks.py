@@ -102,6 +102,7 @@ class _Uploads:
         limit: int,
         after: str = "",
         since: datetime | None = None,
+        until: datetime | None = None,
         other_than: str = "",
     ) -> list[str]:
         """`late` holds the rows stamped at `since` or later, `written` the rows before.
@@ -120,9 +121,11 @@ class _Uploads:
         return sorted(p for p in written if p.lower().endswith(suffixes) and p > after)[:limit]
 
     async def file_revisions(
-        self, org: str, ns: str, paths: list[str], *, since: datetime | None = None
+        self, org: str, ns: str, paths: list[str], *, held_by: str = ""
     ) -> dict[str, tuple[str, str]]:
-        return {p: self.revisions[p] for p in paths if p in self.revisions}
+        """With `held_by`, only the rows no newer than that watermark (not `written`)."""
+        held = [p for p in paths if not held_by or p not in self.written]
+        return {p: self.revisions[p] for p in held if p in self.revisions}
 
     async def scip_revision_marks(self, org: str, ns: str, tier: str) -> dict[str, str]:
         prefix = f"scip_stale:{tier}:"
@@ -222,14 +225,18 @@ LATER = "d" * 40
 
 
 def _ties(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The mirror's answer (`uncovered_rows`): a row indexed at `LATER` holds bytes `C`
-    lacks, one at `C` the bytes it built."""
+    """The mirror's answer (`_untied`): a row indexed at `LATER` holds bytes `C` lacks, one
+    at `C` the bytes it built."""
 
-    async def uncovered(org: str, ns: str, commit: str, revisions: dict) -> set[str]:
+    async def mirror(org: str, ns: str, commit: str) -> str:
+        return "mirror.git"
+
+    async def untied(git_dir: str, commit: str, revisions: dict) -> set[str]:
         assert commit == C
         return {p for p, (indexed, _) in revisions.items() if indexed == LATER}
 
-    monkeypatch.setattr(scip_delta, "uncovered_rows", uncovered)
+    monkeypatch.setattr(scip_delta, "_mirror_for", mirror)
+    monkeypatch.setattr(scip_delta, "_untied", untied)
 
 
 @pytest.mark.asyncio

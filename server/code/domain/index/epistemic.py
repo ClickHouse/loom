@@ -33,9 +33,11 @@ in fact exact. Both are knowable from what the handler already holds:
                                          its seeds, whose calls may be; for an
                                          incoming answer, any file the
                                          namespace holds marked stale (a skipped
-                                         document, or a changed Go file the Go
-                                         watermark moved past without applying),
-                                         which may hold a caller no edge shows
+                                         document, a changed Go file the Go
+                                         watermark moved past without applying,
+                                         or one whose row a build did not
+                                         compile), which may hold a caller no
+                                         edge shows
                  truncated               the walk stopped short of the graph (a node
                                          cap, a hop read cut at its row limit, a
                                          page): the answer lists part of it

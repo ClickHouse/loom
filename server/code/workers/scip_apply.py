@@ -201,7 +201,7 @@ async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *,
                 await _mark_unlisted(repo, org, ns, delta, since=settled)
             else:
                 holds_to = naive_utc_now_seconds() - CLOCK_MARGIN
-                await mark_uncovered(repo, org, ns, tier, commit)
+                await mark_uncovered(repo, org, ns, tier, commit, until=holds_to)
             # Each producer moves its own tier's watermark: a shared key would let one
             # tier's batch at an older commit move another's back. It moves first, so a
             # batch that reads applied has moved it.

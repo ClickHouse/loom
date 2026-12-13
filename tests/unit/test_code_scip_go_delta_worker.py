@@ -1915,13 +1915,13 @@ async def test_a_current_tier_whose_retire_fails_keeps_the_owed_deletions(
 
 
 @pytest.mark.asyncio
-async def test_an_upload_s_window_a_shallow_checkout_cannot_read_stays_owed(
+async def test_an_upload_s_window_the_bare_clone_cannot_read_stays_owed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The checkout holds the target but not the upload's commit, so its full run cannot
-    list the window's deletions: the commit is kept in `DELETED_SINCE` before the
-    watermark moves past it, and a pass whose checkout holds it retires the window and
-    empties the key."""
+    """The bare clone holds the target but not the upload's commit (a shallow mirror), so
+    the pass cannot list the window's deletions: the commit is kept in `DELETED_SINCE`
+    before the watermark moves past it, and a pass whose clone holds it retires the
+    window and empties the key."""
     _host(monkeypatch, tmp_path)
     state = {"git_head": _T, w.WATERMARK: _B}
     repo = _stateful_repo(state, details={w.WATERMARK: "batch-1"})
@@ -1954,12 +1954,12 @@ async def test_an_upload_s_window_a_shallow_checkout_cannot_read_stays_owed(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("current", [True, False], ids=["current", "moves"])
-async def test_a_kept_window_the_checkout_cannot_read_stays_owed_and_a_read_one_ends(
+async def test_a_kept_window_the_bare_clone_cannot_read_stays_owed_and_a_read_one_ends(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, current: bool
 ) -> None:
-    """Of the commits `DELETED_SINCE` holds, the pass retires the windows its checkout can
-    read and keeps the others, whether the watermark is at the target already or moves
-    to it."""
+    """Of the commits `DELETED_SINCE` holds, the pass retires the windows its bare clone
+    can read and keeps the others, whether the watermark is at the target already or
+    moves to it."""
     older = "o" * 40
     _host(monkeypatch, tmp_path)
     state = {
@@ -2106,12 +2106,12 @@ async def test_a_pass_settles_the_go_rows_fence_and_ties_the_rows_before_the_wat
 
 
 @pytest.mark.asyncio
-async def test_a_deletion_window_is_read_in_the_bare_clone_not_the_shallow_checkout(
+async def test_a_deletion_window_is_read_in_the_bare_clone(
     tmp_path: Path,
 ) -> None:
-    """The checkout holds the target's history only; the bare clone holds every commit it
-    fetched. A window from a base the checkout lacks is read there, and one the clone
-    lacks too stays owed."""
+    """The bare clone holds every commit it fetched, so a window from a base the checkout
+    (which holds the target's history only) lacks is read there, from the entry's
+    `git_dir`; a window from one the clone lacks too stays owed."""
 
     def git(*args: str) -> str:
         out = subprocess.run(
@@ -2138,3 +2138,24 @@ async def test_a_deletion_window_is_read_in_the_bare_clone_not_the_shallow_check
         assert await w._retire_deleted(AsyncMock(), cfg, base, target) is True
         assert await w._retire_deleted(AsyncMock(), cfg, "e" * 40, target) is False
     assert [c.args[3].deleted_files for c in applied.await_args_list] == [["a/gone.go"]]
+
+
+@pytest.mark.asyncio
+async def test_a_window_base_the_checkout_lacks_stays_owed_for_the_full_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The bare clone reads the window, but the harness finds its base missing from the
+    checkout (`BaseUnknown`, for a full run): the base is kept in `DELETED_SINCE` first,
+    since the full run lists no deletion."""
+    _host(monkeypatch, tmp_path)
+    state = {"git_head": _T, w.WATERMARK: _B}
+    repo = _stateful_repo(state)
+    repo.paths_written_after.return_value = []
+    monkeypatch.setattr(w, "_unnamed_module_failure", AsyncMock(return_value=False))
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["a"]))
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=["a/x.go"]))
+    monkeypatch.setattr(w, "_run_harness", AsyncMock(side_effect=w.BaseUnknown("not in checkout")))
+    with pytest.raises(w.BaseUnknown):
+        await w._run_repo(repo, _Cfg(git_branch=""), w.CodeScipGoDeltaResult())
+    assert json.loads(state[w.DELETED_SINCE]) == [_B] and state[w.WATERMARK] == _B

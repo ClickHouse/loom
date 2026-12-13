@@ -215,12 +215,13 @@ def _no_revision_marks(request: pytest.FixtureRequest) -> Iterator[None]:
     commit (`scip_delta.uncovered_of`), and so does each watermark move for the rows it
     reads current (`mark_uncovered`), after ending the marks a row no longer earns
     (`end_tied_marks`), and a native Go build settles its Go-rows fence first
-    (`settle_rows`). The unit fakes hold no fast-tier revisions, no mirror and no lease
-    store, so none of them runs unless a test is marked `revision_marks` and answers them. No `monkeypatch`: requesting it would set it up ahead of the settings
+    (`settle_go_rows`). The unit fakes hold no fast-tier revisions, no mirror and no
+    lease store, so none of them runs unless a test is marked `revision_marks` and
+    answers them. No `monkeypatch`: requesting it would set it up ahead of the settings
     guard."""
     from server.code.app.index import scip_delta
 
-    names = ("uncovered_of", "mark_uncovered", "end_tied_marks", "settle_rows")
+    names = ("uncovered_of", "mark_uncovered", "end_tied_marks", "settle_go_rows")
     before = {name: getattr(scip_delta, name) for name in names}
     if not request.node.get_closest_marker("revision_marks"):
 

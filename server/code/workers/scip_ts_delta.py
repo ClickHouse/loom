@@ -113,11 +113,10 @@ def _resolve_paths(cfg: RepoConfig) -> tuple[Path, Path, str | None]:
 async def _move_watermark(repo: CodeRepo, cfg: RepoConfig, target: str, stamp: datetime) -> None:
     """Move the watermark to `target`, stamped `stamp`, after marking the files whose
     fast-tier row the move reads as current and that hold bytes the target lacks
-    (`mark_uncovered`): a fast tier whose mirror is ahead of this one wrote them."""
-    from server.code.app.index.scip_delta import mark_uncovered
+    (`move_watermark`): a fast tier whose mirror is ahead of this one wrote them."""
+    from server.code.app.index.scip_delta import move_watermark
 
-    await mark_uncovered(repo, cfg.org, cfg.namespace, PRODUCER, target)
-    await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target, updated_at=stamp)
+    await move_watermark(repo, cfg.org, cfg.namespace, PRODUCER, target, stamp=stamp)
 
 
 async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipTsDeltaResult) -> None:

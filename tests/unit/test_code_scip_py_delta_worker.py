@@ -10,7 +10,7 @@ import json
 import sys
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import ANY, AsyncMock, patch
 
 import pytest
 
@@ -143,7 +143,7 @@ async def test_first_run_is_full_and_the_delta_is_applied(monkeypatch, tmp_path:
     assert git_kwargs[0]["timeout_s"] == 7777.0
     assert git_kwargs[1]["timeout_s"] == 7777.0
     assert applied == ["b" * 40]
-    repo.set_state.assert_any_await("org", "code-py", "scip_commit_py", "b" * 40)
+    repo.set_state.assert_any_await("org", "code-py", "scip_commit_py", "b" * 40, updated_at=ANY)
 
 
 @pytest.mark.asyncio
@@ -169,7 +169,7 @@ async def test_no_python_change_in_window_advances_the_watermark(monkeypatch, tm
     with p1, p2:
         res = await w.run_pass()
     assert res.deltas_applied == 0 and not res.errors
-    repo.set_state.assert_any_await("org", "code-py", "scip_commit_py", "b" * 40)
+    repo.set_state.assert_any_await("org", "code-py", "scip_commit_py", "b" * 40, updated_at=ANY)
 
 
 @pytest.mark.asyncio
@@ -209,7 +209,7 @@ async def test_a_refused_delta_holds_the_tier_until_the_cap_is_raised(monkeypatc
     async def get_state(org, ns, key):
         return state.get(key, "")
 
-    async def set_state(org, ns, key, value, detail=""):
+    async def set_state(org, ns, key, value, detail="", *, updated_at=None):
         state[key] = value
 
     repo.get_state.side_effect = get_state
@@ -263,7 +263,7 @@ def _held_tier(monkeypatch, tmp_path: Path, state: dict[str, str]) -> tuple[Asyn
     async def get_state(org, ns, key):
         return state.get(key, "")
 
-    async def set_state(org, ns, key, value, detail=""):
+    async def set_state(org, ns, key, value, detail="", *, updated_at=None):
         state[key] = value
 
     repo.get_state.side_effect = get_state

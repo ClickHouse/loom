@@ -1719,17 +1719,19 @@ fetched the commit that changed the file. A later pass that finds the tier curre
 the stamp forward to its own start when every file row newer than the stamp was indexed at
 the commit the tier built, and those files read current again; a newer row of another
 commit, from a fast tier whose mirror is ahead of this one, keeps them stale until the tier
-builds again. The Python and C++ workers stamp the watermark when they write it, so on
+builds again. The Python and C++ workers, and `code_scip_apply` for an uploaded batch,
+stamp the watermark two seconds before their last read of the files to mark (below), so on
 those tiers a file the fast tier writes while a build runs can read current against that
-build; `code_scip_apply` stamps an uploaded batch's two seconds before its last read of
-the files to mark.
+build when its row was indexed at a commit the build contains.
 
 A row's age alone does not say which commit's bytes it holds. A delayed batch of an older
 commit can publish after the fast tier indexed a later one, and a native build on a
 mirror that lags another host's reads a branch head the fast tier has passed. So each
-build ties the rows to the commit it built: an apply checks the fast-tier row of each file
-it applied, and each watermark move, the uploaded batch's and the TypeScript and Go
-workers', the rows newer than the watermark it replaces, which the move reads current. A
+build ties the rows to the commit it built. An apply checks the fast-tier row of each file
+it applied, if the row is no newer than the tier's watermark, and each watermark move, an
+uploaded batch's or a native worker's of any tier, checks the rows newer than the watermark
+it replaces and no newer than the stamp it writes, which the move reads current; a row
+newer than that stamp reads stale by its age, and the next move checks it. A
 row indexed at a commit the build's commit does not contain (a later one, another line's,
 or one this host's mirror does not hold), with a blob other than the file's at the
 build's commit, is marked stale (`scip_stale:<tier>:<path>`, value `revision:` and that
@@ -1741,8 +1743,7 @@ Go-rows fence before it reads its target, and a batch before its reads (below), 
 Go row stamped before then is there to read. The check reads the entry's mirror on the
 host that runs the build or the apply. Where that host has no mirror, or one without the
 build's commit, the rows read by their age alone (`no mirror here holds` in the log at
-info). The Python and C++ workers make no such move check: their applies check the files
-they apply only.
+info, or a warning with git's error when the mirror cannot be read).
 
 On an entry that both the native Go worker and Go uploads feed, a batch moves
 `scip_commit_go` for the modules it holds, and a file of another module that the fast tier
