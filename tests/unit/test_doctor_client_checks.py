@@ -974,9 +974,11 @@ def test_codex_plugin_mcp_mount_is_checked_without_redundant_user_entry(tmp_path
     assert _detail(
         dc.codex_checks(tmp_path, "https://elsewhere.test"), "client:codex:mcp"
     ).endswith("Fix: configure [mcp_servers.loom] for https://elsewhere.test.")
-    # A disabled `loom` itself replaces the plugin's entry, so turning it on is the fix.
+    # A disabled `loom` itself replaces the plugin's entry, so turning it on is the fix,
+    # even listed after another disabled name for the same server.
     config.write_text(
         '[plugins."loom@loom"]\nenabled = true\n'
+        '[mcp_servers.loom-prod]\nurl = "https://elsewhere.test/mcp"\nenabled = false\n'
         '[mcp_servers.loom]\nurl = "https://elsewhere.test/mcp"\nenabled = false\n'
     )
     assert _detail(
@@ -1117,6 +1119,14 @@ def test_codex_registration_env_var_is_checked_and_probed(tmp_path: Path) -> Non
         "delete the `enabled` key."
     )
     assert "client:codex:mcp-token" not in _grades(off)
+    # With no plugin, any name turned off is the one to turn on.
+    (tmp_path / ".codex" / "config.toml").write_text(
+        '[mcp_servers.loom-prod]\nurl = "https://loom.test/mcp"\nenabled = false\n'
+    )
+    assert _detail(dc.codex_checks(tmp_path, "https://loom.test"), "client:codex:mcp").startswith(
+        "[mcp_servers.loom-prod] in ~/.codex/config.toml points at https://loom.test but is "
+        "marked `enabled = false`"
+    )
     # Another server's entry first: the one that reaches this server is read,
     # with its own bearer variable.
     (tmp_path / ".codex" / "config.toml").write_text(

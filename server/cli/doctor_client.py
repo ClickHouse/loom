@@ -806,7 +806,9 @@ def codex_checks(
         if isinstance(e, dict) and _same_server(str(e.get("url") or ""), base_url)
     ]
     name, entry = next(((n, e) for n, e in here if e.get("enabled") is not False), ("", None))
-    off = next((n for n, e in here if e.get("enabled") is False), "")
+    # A disabled `loom` first: it is the one that replaces the plugin's entry.
+    offs = [n for n, e in here if e.get("enabled") is False]
+    off = "loom" if "loom" in offs else next(iter(offs), "")
     if entry is not None:
         out.append(
             (
