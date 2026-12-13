@@ -1,21 +1,39 @@
 ---
 title: Draw a diagram of a change and paste it into a PR
-description: Ask code.diagram for the change diagram of a pull request or a diff, paste its Mermaid text into a PR comment, and read what it drew and what it left out.
+description: Copy a pull request's change diagram from the dashboard, or ask code.diagram for it or for a diff's, paste its Mermaid text into a PR comment, and read what it drew and what it left out.
 ---
 
 # Draw a diagram of a change and paste it into a PR
 
 `code.diagram` with `kind: "change"` draws the symbols a pull request or a diff touches,
 with their direct callers and callees, as one Mermaid flowchart that GitHub and most
-Markdown viewers render. This page covers how to ask for it, where to paste it, how to
-read it and how to narrow it.
+Markdown viewers render. This page covers copying it from the dashboard, asking for it
+from an agent or a script, where to paste it, how to read it and how to narrow it.
 
 The diagram is drawn from the code index of the repository's namespace
 ([add and index the repository](../features/code-index/repositories.md) first), and the
 token needs the `viewer` role on that namespace. It reads the index and, for a pull
 request, its diff and changed files on the namespace's mirror; it makes no model call.
 
-## Ask for the diagram
+## From the dashboard
+
+1. Open **Repositories**, the repository, and its **PR packs** tab.
+2. Expand the pull request. Its change diagram shows under the pack as Mermaid text, with
+   the number of nodes and edges it drew and the commit it was drawn at.
+3. Choose **Copy as Mermaid** and paste it in a pull request comment, where GitHub draws
+   it.
+
+A pull request with no pack, such as an open one, has no row: type its number in the
+**PR #** filter and choose **Draw the change diagram of PR #N**. A **may be incomplete**
+badge says in its tooltip why the diagram may miss nodes or edges, and **Lines the index
+could not place** lists the changed lines no symbol holds. The dashboard shows the
+Mermaid text; it does not draw it.
+
+The **Explore** tab copies a symbol's calls diagram the same way: open the symbol, then
+choose **Copy calls diagram** under one of its definitions. The source shows folded
+under **Calls diagram source**.
+
+## From an agent or a script
 
 Name a pull request with `pr_number`. One merged inside the indexed commit is drawn from
 its merge; an open one from its head, which the namespace's mirror must hold.

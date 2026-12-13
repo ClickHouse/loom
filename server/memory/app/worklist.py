@@ -49,6 +49,7 @@ from server.memory.api.models_stewardship import StewardshipItem
 from server.memory.app import definition_disputes, stewardship
 from server.memory.app.curator_citing import stale_citing
 from server.memory.app.provenance import acting_actor
+from server.memory.app.user_corrections_worklist import contradicted_by_users
 from server.memory.domain.definition_disputes import BOTH_STAND
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.stewardship import WAITING_STATES
@@ -236,13 +237,21 @@ LISTERS: dict[str, Lister] = {
     "report": open_reports,
     "review": _reviews,
     "skill_draft": waiting_drafts,
+    "user_contradicted": contradicted_by_users,
 }
 
 # The kinds whose lister answers every caller of a namespace the same: one read of such
 # a kind answers the calls of them all. The read of a kind not named here is shared by
 # the calls of one caller only, so a lister that reads its caller is left out.
 ANY_CALLER: frozenset[str] = frozenset(
-    {CURATOR_DRAFT_KIND, "definition_dispute", "report", "review", "skill_draft"}
+    {
+        CURATOR_DRAFT_KIND,
+        "definition_dispute",
+        "report",
+        "review",
+        "skill_draft",
+        "user_contradicted",
+    }
 )
 
 

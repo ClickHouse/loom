@@ -135,6 +135,11 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "memory.set_from_messages",
             "memory.stack",
             "memory.timeline",
+            # the agent asks the user and answers an offer; `loom memory user-corrections
+            # undecline` reopens one, and the Health page lists and dismisses corrections
+            "memory.user_corrections.accept",
+            "memory.user_corrections.decline",
+            "memory.user_corrections.undecline",
             "memory_schema.propose",
             "mentor.guide",
             "namespace.search_categories",
@@ -191,7 +196,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "memory.keys",
             # an SDK reads raw turns; an agent searches them through loom_search
             "memory.recall",
-            "memory.user_corrections.list",
             "observe.crystallize",
             "observe.record",
             "ops.capabilities",

@@ -88,11 +88,22 @@ export function scopedEndedAnswered(scopeKey, scopedEnded, { now = Date.now(), d
  *  session ("" when none); `bookmark: false` asks for no project's bookmark;
  *  `recallAhead` leaves the search to the prompt recall: with no query a
  *  startup pack lists pinned and recent memories, and matches no procedure.
- *  `endedSince` (ms, 0 for none) asks for the count of `scopedEndedSince`. */
+ *  `endedSince` (ms, 0 for none) asks for the count of `scopedEndedSince`.
+ *  `attentionSlot` asks for the user's out-of-date memories, which this hook
+ *  prints in slot 1 of the attention section, and lets the server take them
+ *  out of the pack's sections; false where the section has no room for them. */
 export function startPackBody(
   scope,
   payload,
-  { tokenBudget = 1200, runId = "", env = process.env, bookmark = true, recallAhead = false, endedSince = 0 } = {},
+  {
+    tokenBudget = 1200,
+    runId = "",
+    env = process.env,
+    bookmark = true,
+    recallAhead = false,
+    endedSince = 0,
+    attentionSlot = true,
+  } = {},
 ) {
   const sessionId = payload.session_id || "";
   const body = {
@@ -115,6 +126,7 @@ export function startPackBody(
     // the primer's exposure row joins the session's judged outcome.
     ...(sessionId ? { session_id: String(sessionId), run_id: sessionRunId(sessionId) } : {}),
     ...(endedSince ? { scoped_ended_since: new Date(endedSince).toISOString() } : {}),
+    attention_slot: attentionSlot,
   };
   if (wantsRuns(env)) {
     body.include_runs = true;

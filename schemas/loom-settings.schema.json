@@ -290,6 +290,20 @@
           "type": "number",
           "description": "Seconds boot waits for the first load of the tracker registry and the runtime overrides, and the first publish of the dashboard bundle, before it serves; readiness stays false until the first two load."
         },
+        "budget_spend_cache_seconds": {
+          "default": 60.0,
+          "maximum": 600,
+          "minimum": 0,
+          "type": "number",
+          "description": "Seconds a namespace's caps and spend, read in one statement, answer this process's cost checks before they are read again; also the longest a failed read backs off before the next. 0 reads on every check."
+        },
+        "budget_spend_stale_seconds": {
+          "default": 600.0,
+          "maximum": 3600,
+          "minimum": 0,
+          "type": "number",
+          "description": "Seconds the last read still answers a check that goes ahead uncapped when its read fails (a request's paid call) while the next reads fail; at least budget_spend_cache_seconds."
+        },
         "budget_violation_audit_burst": {
           "default": 5,
           "type": "integer",
@@ -515,6 +529,11 @@
           "default": 5.0,
           "type": "number",
           "description": "Seconds an idle pooled connection is kept. Must stay BELOW the Cloud load balancer's idle cutoff (8 s) so loom closes first: a peer-closed pooled TLS connection is never reaped under uvloop (`LOOM_UVICORN_LOOP=uvloop`)."
+        },
+        "ch_log_comment_seq_site": {
+          "default": false,
+          "type": "boolean",
+          "description": "Append `seq@<module.function>` to the `log_comment` of a sequentially consistent read: the code that asked for it, which entered its innermost sequential scope or set the setting on the statement. For CI's statement-shape test; off in production."
         },
         "ch_log_comment_statement_digest": {
           "default": false,

@@ -14,7 +14,7 @@ from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
-from server.memory.domain.event_refs import MAX_REFS
+from server.memory.domain.event_refs import CUE_CLASSES, MAX_REFS
 from server.memory.domain.trust import hash_is_set
 from server.memory.store.code_links import drop_rows_of_erased
 
@@ -155,6 +155,30 @@ async def code_namespaces_of(
         params={"org": org, "ns": ns, "lim": int(limit)},
     )
     return [str(r["code_namespace"]) for r in rows]
+
+
+async def has_cued_refs(
+    org: str, ns: str, code_namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> bool:
+    """Whether a memory of the namespace names a PR or issue of these code namespaces (a
+    trunk, or the `repo:` tag of a repository not indexed here) in wording a read
+    honours: one read on the sort key's (org, namespace) prefix that stops at the first
+    row. Read without FINAL, as `code_namespaces_of`: a ref tombstoned since may still
+    answer, which at worst shows the startup gap line one more week."""
+    if not code_namespaces:
+        return False
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT 1 AS found FROM {TABLE} WHERE org = {{org:String}} AND namespace = {{ns:String}} "
+        "AND code_namespace IN {cns:Array(String)} AND cue IN {cues:Array(String)} "
+        "AND tombstoned_at IS NULL LIMIT 1",
+        params={
+            "org": org,
+            "ns": ns,
+            "cns": sorted(set(code_namespaces)),
+            "cues": sorted(CUE_CLASSES),
+        },
+    )
+    return bool(rows)
 
 
 async def ref_repos(limit: int = 10_000, *, ch: _CHClient | None = None) -> list[tuple[str, str]]:

@@ -3,8 +3,6 @@
 // call them.
 import { post } from "../api";
 import type { Identity, RequestOpts } from "../api";
-import { ApiError } from "../lib/errors";
-import { isOpAbsent } from "../lib/opAbsent";
 
 type Scope = Pick<Identity, "org" | "namespace">;
 
@@ -266,12 +264,6 @@ export const CLOSED_STATES: readonly string[] = ["resolved", "dismissed"];
  *  correction. */
 export const PROBLEM_MAX = 2000;
 export const CORRECTION_MAX = 4000;
-
-/** A server that serves no reports answers a submit as any path it does not know. The
- *  report's own 404 carries the server's code: the target is gone, or the caller cannot
- *  read it. */
-export const reportsAbsent = (e: unknown) =>
-  isOpAbsent(e) && !(e instanceof ApiError && e.code === "RESOURCE_NOT_FOUND");
 
 /** A maintainer's action on a report that names no revision and no item. */
 export type ReportAction = "take" | "release" | "request_evidence" | "dismiss" | "reopen";

@@ -133,6 +133,8 @@ PG_EXEMPT: dict[str, str] = {
     "loom.audit_outbox": _REQUEST,
     "loom.scope_generations": "a counter per scope; no content",
     "loom.namespace_write_stamps": "a namespace's last write time; no content",
+    "loom.graph_inflight": "the graph projections in flight; ids and start times, no content",
+    "loom.graph_writes": "a graph-write counter per namespace; no content",
     "loom.erasure_ledger": "the erasures requested of an org; holds no content",
     "loom.authority_mover_scopes": "a pre-copy's progress per scope; holds no content",
 }

@@ -1976,6 +1976,46 @@ upgrades](rolling-upgrades.md#the-rules), rule 42).
 | A string holding a NUL character or a lone surrogate | 422 `VALIDATION_FAILED` before the commit: Postgres text and jsonb cannot store it (a knowledge document keeps such text in base64, and refuses it only in a source URI or a writer's id)                                                                                                                                                                                                                                                                                                                                  |
 | An erasure's idempotency fence                       | a request with an `Idempotency-Key` in that org answers 503 `IDEMPOTENT_IN_PROGRESS` while the fence's two statements run, and retries                                                                                                                                                                                                                                                                                                                                                                                     |
 
+## No impact between modes
+
+A Postgres-authority request sends ClickHouse no KeeperMap statement, no FINAL read
+and no sequential read that only the ClickHouse authority needs, beyond what a named
+item still has to move, and it never answers from ClickHouse's copy when Postgres fails.
+A ClickHouse-authority server opens no Postgres connection. Two tests hold this:
+
+- `tests/integration/test_write_statement_shapes.py` runs against each authority's CI
+  server and compares each op's statements with its file under
+  `tests/snapshots/mode_shapes/<authority>/`. Under the Postgres authority it then
+  flags, over every request it sent, the setup's included, each KeeperMap statement (by
+  table, or by a lease's name prefix), each FINAL read (by table) and each sequential
+  read (by the code that entered its sequential scope, which
+  `LOOM_CH_LOG_COMMENT_SEQ_SITE` writes into `log_comment`). A registry's refresh read
+  is not flagged, except the blacklist's version watermark: the test waits out its
+  check interval, so each write sends it. Nor is a scan a process caches, named by its
+  statement, so another FINAL read of its table is flagged. Each flag must match an
+  entry of `tests/mode_shapes.py` for the op of its request: `P_ALLOWED` names the
+  change that takes the statement off the path and the release it lands in, `P_KEPT` a
+  statement kept for good, with its reason. A flag no entry names fails, an entry no
+  request of its op matches fails, so the change that takes a statement off the path
+  deletes its entry, and an entry whose release the build has reached fails. An entry
+  for a read a process caches, or for a step only some writes reach, is not held to
+  every request: whichever request finds the cache cold sends it, whatever its op. It
+  fails when no request of the whole run matches it, unless it is for a step a race
+  between two writes decides. Under the ClickHouse authority `memory.set` must show its
+  insert fences, which shows the flags see a KeeperMap statement; CI's ClickHouse server
+  has no `LOOM_PG_DSN`, so a Postgres statement on one of these paths fails its request.
+- `tests/unit/test_pg_down_no_fallback.py` refuses every Postgres connection: each op it
+  sends answers 503 `POSTGRES_UNAVAILABLE` and writes ClickHouse nothing but a lease.
+  Every other memory and knowledge op is exempt with its reason.
+
+Code reads the mode one way: a decision calls `pg.enabled()` on the module, never a by-name
+import of it, and code that shows or compares the mode's name calls `pg.authority()`, which
+`enabled()` decides. A unit test that patches `pg.enabled` then reaches every mode branch.
+`tests/unit/test_mode_reads.py` fails on a read of `storage_authority` (an attribute or a
+`getattr`) outside `server/core/pg.py` and `server/settings/`, on a by-name import of
+`enabled` from `server.core.pg`, on `pg.authority()` compared or matched with a literal, and
+on either call in an `api/` or `domain/` package.
+
 ## Recorded authority
 
 At first boot a deployment records its authority, under the deployment-wide lease

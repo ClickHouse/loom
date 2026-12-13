@@ -130,6 +130,7 @@ def render_reader_block(
             stage,
             str(_get(h, "said_by") or ""),
             event,
+            contradicted_on=str(_get(h, "contradicted_by_user") or ""),
             scope=str(_get(h, "fact_scope_label") or ""),
         )
         labels.append(lbl)

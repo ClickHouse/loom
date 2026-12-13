@@ -4776,6 +4776,49 @@ full stop covers it.
      `tests/unit/test_erasure_term_aggregates.py` checks N's steps, and the mixed-version
      gate does not check this rule.
 
+245. **User-correction offers come from N only** (no migration): N-1 serves none of
+     `memory.user_corrections.dismiss`, `.accept`, `.decline` and `.undecline` (unknown op,
+     404), names `offers_only` on `memory.user_corrections.list` and `correction_weeks` on
+     `memory.health` in `ignored_args`, answers no `offers` and no `user_corrections` rate,
+     and marks no hit, line or file-context row as contradicted by the user. A plugin that
+     reaches N-1 therefore shows no offer and no trailer; it shows the counting notice and
+     declares captures only where `memory.user_corrections.list` answers with `counting`,
+     which a build without the op does not. N-1's worklist names `user_contradicted` in
+     `unknown_kinds`. The `accept` and `decline` rows N writes, and the `dismissed` flag a
+     dismissal or an undecline sets, use the columns and kinds of migration
+     `216_memory_user_corrections.sql`; N-1's reads filter on `kind` and `dismissed`, so it
+     counts neither, and a correction N dismissed stays out of N-1's totals. A memory an
+     accept wrote is an ordinary pinned row; a `me` row carries `scope:person` and
+     `person:` tags, which N-1 serves on every line (rule 224), so until the rollout ends
+     a teammate's session served by N-1 can be given another person's accepted
+     correction. N-1 reads the `X-Loom-Run-Id` header of the plugin's file-context
+     lookups as a ledger label, as it does for every request, never as a read filter.
+     `tests/unit/test_user_corrections_ops.py` and
+     `tests/unit/test_user_contradicted_mark.py` check N's side, and the mixed-version gate
+     does not check this rule ([user corrections](../features/memory/user-corrections.md)).
+246. **The entity graph's marks in Postgres** (`loom.graph_inflight` and
+     `loom.graph_writes`, Postgres migration `034_graph_marks.sql`): under the Postgres
+     authority, N records each graph projection in flight and each graph write in both
+     `loom.graph_projections`, the KeeperMap N-1 reads and writes alone, and the two
+     Postgres tables, and a walk reads both before it serves or keeps a remembered walk.
+     So each build waits on the other's projections and a write on either retires the
+     other's remembered walks. Each stamp is compared only with its own store's clock: a
+     KeeperMap write with the ClickHouse server's clock at the walk's first read, a
+     Postgres write with the Postgres clock, and a remembered walk is served only while
+     the Postgres write generation is the one it was read at. What must count as a write
+     at the walk (a write of this process not recorded yet, a projection still in flight
+     after the wait, or one waited out before) is a flag, never a stamp. A failure in
+     either store is non-fatal, as before: a begin that recorded nothing in one store
+     counts as a write in both before the `memory.set` answers. Under the ClickHouse
+     authority N writes and reads the KeeperMap alone, as N-1 does. Under the Postgres
+     authority N+1 reads and writes the two Postgres tables alone; `loom.graph_projections`
+     stays, because the ClickHouse authority reads and writes it. A rollback needs no
+     step: the KeeperMap stays written throughout N.
+     `tests/unit/test_traverse_reads_own_graph_writes.py` checks a write recorded in each
+     store alone and a projection in flight in each store alone, and
+     `tests/integration/test_graph_marks_postgres.py` checks two processes' layouts on
+     one Postgres; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -212,6 +212,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "plugin_hook",
         "dashboard",
     ),
+    "code.session_timeline": (
+        "sdk_method",
+        "dashboard",
+    ),
     "code.setting_facts": ("sdk_method",),
     "code.symbol": (
         "sdk_method",
@@ -1154,7 +1158,18 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "plugin_hook",
         "dashboard",
     ),
-    "memory.user_corrections.list": ("sdk_method",),
+    "memory.user_corrections.accept": ("sdk_method",),
+    "memory.user_corrections.decline": ("sdk_method",),
+    "memory.user_corrections.dismiss": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "memory.user_corrections.list": (
+        "sdk_method",
+        "plugin_hook",
+        "dashboard",
+    ),
+    "memory.user_corrections.undecline": ("sdk_method",),
     "memory.verify": (
         "sdk_method",
         "dashboard",

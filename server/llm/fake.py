@@ -248,22 +248,38 @@ def _extract_facts_from_user_prompt(
     return {"facts": facts}
 
 
-def _contradicted(user: str, said: str) -> int | None:
-    """The index of the first existing memory in the prompt that shares a word of five or
-    more letters with `said`; None when none does."""
+def _shown(user: str) -> list[tuple[int, str]]:
+    """The existing memories in the prompt: each index with its text, lower-cased."""
     shown = user.partition("user_turns (")[0].partition("existing_memories")[2]
     parts = _SHOWN_RE.split(shown)
+    return [
+        (int(idx), _FENCE_RE.sub(" ", body).lower())
+        for idx, body in zip(parts[1::2], parts[2::2], strict=True)
+    ]
+
+
+def _stated(user: str, said: str) -> int | None:
+    """The index of the first existing memory in the prompt that holds `said` whole;
+    None when none does."""
+    want = " ".join(said.lower().split())
+    return next((idx for idx, body in _shown(user) if want in " ".join(body.split())), None)
+
+
+def _contradicted(user: str, said: str, stated: int | None) -> int | None:
+    """The index of the first existing memory in the prompt, other than the one stating
+    `said`, that shares a word of five or more letters with it; None when none does."""
     words = set(_LONG_WORD_RE.findall(said.lower()))
-    for idx, body in zip(parts[1::2], parts[2::2], strict=True):
-        if words & set(_LONG_WORD_RE.findall(_FENCE_RE.sub(" ", body).lower())):
-            return int(idx)
+    for idx, body in _shown(user):
+        if idx != stated and words & set(_LONG_WORD_RE.findall(body)):
+            return idx
     return None
 
 
 def _user_corrections(user: str) -> list[dict[str, object]]:
     """One correction per user turn shown that starts "no", "wrong" or "that's wrong" and
-    says more than a bare refusal: its subject the first three words of the rest, and the
-    first existing memory it shares a long word with as the one it contradicts."""
+    says more than a bare refusal: its subject the first three words of the rest, the first
+    existing memory that holds the rest whole as the one stating it, and the first other
+    existing memory it shares a long word with as the one it contradicts."""
     out: list[dict[str, object]] = []
     for m in _USER_TURN_RE.finditer(user.partition("user_turns (")[2]):
         said = _CORRECTION_RE.match(m[2].strip())
@@ -273,14 +289,15 @@ def _user_corrections(user: str) -> list[dict[str, object]]:
         if _BARE_REFUSAL_RE.match(rest):
             continue
         words = re.findall(r"[a-z0-9]+", rest.lower())[:3]
+        stated = _stated(user, rest)
         out.append(
             {
                 "turn": int(m[1]),
                 "subject": "_".join(words),
                 "claim": None,
                 "instruction": rest,
-                "contradicts": _contradicted(user, rest),
-                "stated_by": None,
+                "contradicts": _contradicted(user, rest, stated),
+                "stated_by": stated,
             }
         )
     return out

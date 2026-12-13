@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "../../test/rtl";
+import { cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { post } from "../../api";
 import * as api from "../../api/maintenance";
@@ -18,7 +18,30 @@ const report = (days: number) => ({
   silent_share: 0.25,
   silent_after_days: days,
   staleness: { expiring_7d: 2 },
+  user_corrections: RATE,
 });
+
+// Two ISO weeks, oldest first as the op answers them; the older one examined no turn.
+const week = (n: number, turns: number, corrections: number) => ({
+  week: `2026-W0${n}`,
+  start: `2026-01-0${n}`,
+  turns,
+  sessions: turns ? 4 : 0,
+  corrections,
+  per_100_turns: turns ? Math.round((1000 * corrections) / turns) / 10 : null,
+  per_session: turns ? corrections / 4 : null,
+});
+const RATE = { counting: true, weeks: [week(1, 0, 0), week(2, 80, 6)] };
+
+const EVENT = {
+  event_id: "0123456789abcdef0123456789abcdef",
+  observed_at: "2026-01-08T10:00:00",
+  subject: "package_manager",
+  claim: "install with npm",
+  instruction: "use pnpm, not npm",
+  memory_key: "package_manager",
+  dismissed: false,
+};
 
 // The memory report is read through the real getMemoryHealth, so a test sees the request
 // body; the answer echoes the window as the op does.
@@ -40,6 +63,8 @@ vi.mock("../../api/maintenance", async (importOriginal) => {
       conflict_threshold: 0.8,
       duplicate_threshold: 0.95,
     })),
+    listUserCorrections: vi.fn(async () => ({ counting: true, shown: "own", events: [EVENT] })),
+    dismissUserCorrection: vi.fn(async () => ({ dismissed: 1, reason: "" })),
     getExtractionBatches: vi.fn(async () => ({
       pending: 1,
       failed: 0,
@@ -79,7 +104,11 @@ async function pickWindow(days: number) {
 }
 
 beforeEach(() => {
-  useStore.setState({ identity: { org: "acme", namespace: "team", agent: "loom-ui" } });
+  useStore.setState({
+    identity: { org: "acme", namespace: "team", agent: "loom-ui" },
+    whoami: { authenticated: true, subject: "alice", org: "acme", roles: [] },
+    myNamespaces: [{ namespace: "team", role: "writer", status: "active" } as never],
+  });
   vi.mocked(post).mockImplementation(async (_path, body) =>
     report((body as { silent_after_days: number }).silent_after_days),
   );
@@ -174,13 +203,15 @@ describe("NamespaceHealthPanel", () => {
     expect(screen.getByText("12%")).toBeInTheDocument();
     expect(screen.getByText("4 coding sessions")).toBeInTheDocument();
     cleanup();
-    // No counted session, no share to divide, or a server that does not count them.
+    // No counted session, no share to divide, or a server that does not count them. Every
+    // week of the rate examined turns, so the share is the one "no data".
+    const counted = { counting: true, weeks: [week(2, 80, 6)] };
     for (const store_writes of [
       null,
       { sessions: 1, loom: null, native: null, harness: null, native_share: null },
       undefined,
     ]) {
-      vi.mocked(post).mockResolvedValueOnce({ ...report(30), store_writes });
+      vi.mocked(post).mockResolvedValueOnce({ ...report(30), store_writes, user_corrections: counted });
       render(<NamespaceHealthPanel />);
       expect(await screen.findByText("no data")).toBeInTheDocument();
       cleanup();
@@ -230,10 +261,58 @@ describe("NamespaceHealthPanel", () => {
     ]);
   });
 
+  it("shows the weekly user-correction rate newest week first, no data for a week with no turn", async () => {
+    render(<NamespaceHealthPanel />);
+    const table = await screen.findByRole("table", { name: "User corrections by ISO week (last 2)" });
+    expect(
+      screen.getByText("Per 100 user turns and per captured session, by ISO week; totals only."),
+    ).toBeInTheDocument();
+    const rows = within(table).getAllByRole("row").slice(1);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent("2026-W02");
+    expect(rows[1]).toHaveTextContent("2026-W01");
+    expect(rows[0]).toHaveTextContent("7.5");
+    expect(rows[0]).toHaveTextContent("1.5");
+    expect(within(rows[1]).getAllByText("no data")).toHaveLength(2);
+  });
+
+  it("shows no data in place of the rate when the series was not read", async () => {
+    vi.mocked(post).mockImplementation(async (_path, body) => ({
+      ...report((body as { silent_after_days: number }).silent_after_days),
+      user_corrections: null,
+    }));
+    render(<NamespaceHealthPanel />);
+    const card = (await screen.findByText("User corrections")).closest("section");
+    expect(card).not.toBeNull();
+    expect(screen.queryByRole("table", { name: /User corrections by ISO week/ })).toBeNull();
+    expect(within(card as HTMLElement).getByText("no data")).toBeInTheDocument();
+  });
+
+  it("lists the caller's corrections, and Dismiss dismisses one and reads the list again", async () => {
+    render(<NamespaceHealthPanel />);
+    const table = await screen.findByRole("table", { name: "Your corrections" });
+    expect(within(table).getByText("use pnpm, not npm")).toBeInTheDocument();
+    await userEvent.click(within(table).getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(api.dismissUserCorrection).toHaveBeenCalledWith(expect.anything(), EVENT.event_id));
+    await waitFor(() => expect(api.listUserCorrections).toHaveBeenCalledTimes(2));
+  });
+
+  it("shows a viewer why Dismiss is unavailable", async () => {
+    useStore.setState({ myNamespaces: [{ namespace: "team", role: "viewer", status: "active" } as never] });
+    render(<NamespaceHealthPanel />);
+    const table = await screen.findByRole("table", { name: "Your corrections" });
+    const dismiss = within(table).getByRole("button", { name: "Dismiss" });
+    expect(dismiss).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(dismiss);
+    expect(api.dismissUserCorrection).not.toHaveBeenCalled();
+  });
+
   it("is axe-clean, and the window select has a name", async () => {
     const { container } = render(<NamespaceHealthPanel />);
     await screen.findByText("25%");
     await screen.findByRole("table", { name: "Recent extractions" });
+    await screen.findByRole("table", { name: "Your corrections" });
+    await screen.findByRole("table", { name: "User corrections by ISO week (last 2)" });
     expect(screen.getByLabelText("Window")).toHaveTextContent("30 days");
     expect(unlabeledControls(container)).toEqual([]);
     expect(await axeViolations(container)).toEqual([]);

@@ -536,10 +536,12 @@ async def _cross_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _agent_use(ch: RecordingCH, c: dict[str, Any]) -> None:
     """code.agent_use's reads: the scope's activity, org-wide or within its namespaces,
-    then every report statement over one scope; and code.agent_sessions' list, page 1
-    and a later page."""
+    then every report statement over one scope; code.agent_sessions' list, page 1 and a
+    later page; and code.session_timeline's reads of one session, its namespaces
+    org-wide or among the readable ones."""
     from server.code.domain.agent_use import ReportQuery, Window
     from server.code.domain.clients import REPORT_CLIENTS
+    from server.code.domain.session_timeline import SessionQuery
 
     repo = _repo(ch)
     window = Window(since=datetime(2026, 1, 1, tzinfo=UTC), until=datetime(2026, 1, 29, tzinfo=UTC))
@@ -571,6 +573,27 @@ async def _agent_use(ch: RecordingCH, c: dict[str, Any]) -> None:
         own=["alice"],
         after=after,
         limit=51,
+    )
+    await repo.session_namespaces(ORG, "sess-1", window, readable=named)
+    session = SessionQuery(
+        org=ORG,
+        session_id="sess-1",
+        window=window,
+        namespaces=(NS, f"{NS}-26-1"),
+        admin_ns=(NS,),
+        own=("alice",),
+        client="claude-code" if c["scope"] == "named" else "",
+    )
+    await repo.session_events(session)
+    await repo.session_traces(session)
+    await repo.unattributed_calls(
+        ORG,
+        first=window.since,
+        last=window.until,
+        namespaces=[NS],
+        actors=["alice"],
+        admin_ns=[NS],
+        own=["alice"],
     )
 
 

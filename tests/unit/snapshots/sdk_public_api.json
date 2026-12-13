@@ -523,6 +523,10 @@
               "body",
               "options"
             ],
+            "session_timeline": [
+              "body",
+              "options"
+            ],
             "setting_facts": [
               "body",
               "options"
@@ -1715,7 +1719,23 @@
               "body",
               "options"
             ],
+            "user_corrections_accept": [
+              "body",
+              "options"
+            ],
+            "user_corrections_decline": [
+              "body",
+              "options"
+            ],
+            "user_corrections_dismiss": [
+              "body",
+              "options"
+            ],
             "user_corrections_list": [
+              "body",
+              "options"
+            ],
+            "user_corrections_undecline": [
               "body",
               "options"
             ],
