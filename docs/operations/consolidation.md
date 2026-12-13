@@ -108,7 +108,7 @@ vector search once the worker's walk over every memory reaches them, one slice o
    a live server and no live process of a build without the recheck columns sharing the
    ClickHouse: until then such a memory's commit answers 503 and the run stops part way;
    run it again once the servers have rolled
-   ([rolling upgrades](../architecture/rolling-upgrades.md), rule 249).
+   ([rolling upgrades](../architecture/rolling-upgrades.md), rule 251).
 
 6. Hand out the receipt's `set_up_again` list (the source org's service accounts, bots
    and connected accounts, whichever namespaces the bundle selects), and register the
@@ -450,7 +450,7 @@ authority holds counts, its publication to ClickHouse owed or not. These rows li
 long as the audit log keeps rows (`LOOM_RETENTION_AUDIT_LOG_DAYS`).
 
 An erasure that runs on the target while an import is unfinished removes what the target
-holds then, and a purge leaves no row for a later run to find: as after a
+holds then, and leaves no row for a later run to find: as after a
 [restore](backup-and-recovery.md#undoing-changes-inside-a-namespace), run the same
 erasure again once the import finishes.
 

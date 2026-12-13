@@ -561,7 +561,7 @@ async def test_erasure_by_older_build_found_by_reverify(
         await _run_steps(_user_steps("shared.tombstone"), me["org"], user, saga_ch)
         steps, scope_value, left = USER_STEPS, user, 2
     else:
-        await steps_memory.tombstone_shared_by_namespace(me["org"], [me["namespace"]], ch=saga_ch)
+        await steps_memory.delete_shared_by_namespace(me["org"], [me["namespace"]], ch=saga_ch)
         scope = {"namespaces": [me["namespace"]], "purge": False, "external": False}
         steps, scope_value, left = NAMESPACE_STEPS, json.dumps(scope), 3
     recorded = (now - _h(1)).replace(tzinfo=None, microsecond=0)

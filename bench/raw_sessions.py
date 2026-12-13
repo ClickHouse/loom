@@ -126,7 +126,6 @@ from bench.bench_namespaces import (
     erase_on_exit,
     erasure_bodies,
     forget_bench_namespace,
-    gc_command,
     register_bench_namespace,
     remember_bench_namespace,
 )
@@ -1134,7 +1133,6 @@ class Run:
     cap_lowered_on_resume: bool = False
     guard: asyncio.Task[None] | None = None  # the observed-model guard every loop waits on
     probe_namespace: str = ""
-    erased: list[str] = field(default_factory=list)  # namespaces whose erasure was accepted
     transcripts_written: Counter[str] = field(default_factory=Counter)
     other_ingest_done: asyncio.Event = field(default_factory=asyncio.Event)
     pending_ingest: set[str] = field(default_factory=set)  # non-tail items not yet ingested
@@ -1211,17 +1209,10 @@ class Run:
         )
         return r.json()
 
-    async def erase_post(self, path: str, body: dict[str, Any]) -> Any:
-        """`post_path` for an erasure.request; an accepted one's namespace joins `erased`,
-        which the run's last line names for the purge."""
-        reply = await self.post_path(path, body)
-        self.erased.append(str(body["scope_value"]))  # ERASURE_SCOPE: one name a request
-        return reply
-
     async def erase(self, namespaces: list[str]) -> int:
         """Erase `namespaces`, one erasure each; the number accepted (refusals are logged)."""
         return await erase_bench_namespaces(
-            self.erase_post, org=self.org, namespaces=namespaces, scope=ERASURE_SCOPE
+            self.post_path, org=self.org, namespaces=namespaces, scope=ERASURE_SCOPE
         )
 
 
@@ -1279,7 +1270,7 @@ async def erasure_check(run: Run) -> list[str]:
     ns = run.probe_namespace
     body = erasure_bodies(run.org, [ns], scope=ERASURE_SCOPE)[0]
     try:
-        await run.erase_post("/v1/erasure.request", body)
+        await run.post_path("/v1/erasure.request", body)
     except httpx.HTTPStatusError as e:
         status = e.response.status_code
         if status == 403:
@@ -4818,24 +4809,10 @@ async def run_stage(
         )
         run.shipped_anthropic = shipped
         run.tools = {arm: arm_tools(arm) for arm in run.arms if arm in ISOLATED_OPS}
-        try:
-            async with erase_on_exit(
-                run.erase_post, org=run.org, keep=args.keep_namespaces, scope=ERASURE_SCOPE
-            ):
-                return await _run_paid(run, opened, args, seeded, commit)
-        finally:
-            if run.erased:
-                print(purge_line(run.org, run.erased), flush=True)
-
-
-def purge_line(org: str, namespaces: Sequence[str]) -> str:
-    """The command that purges what the run erased: a one-namespace erasure tombstones the
-    rows, and neither the idle collector nor a prefix scan reaches a tombstoned namespace."""
-    names = list(namespaces)
-    return (
-        f"purge: this run erased {plural(len(names), 'namespace')}, whose rows stay tombstoned "
-        f"until purged by name: {gc_command(org, names, shown=len(names))}"
-    )
+        async with erase_on_exit(
+            run.post_path, org=run.org, keep=args.keep_namespaces, scope=ERASURE_SCOPE
+        ):
+            return await _run_paid(run, opened, args, seeded, commit)
 
 
 def planned_items(

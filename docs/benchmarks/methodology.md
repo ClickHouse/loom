@@ -594,20 +594,18 @@ Harnesses that seed data create throwaway namespaces (`lme-…`, `locomo-…`, `
 - registers each before its first write with `traffic_class = "bench"`, `kind = "bench"`
   and `capture_generation_io = True` (default);
 - runs the work inside `erase_on_exit`, which erases the minted names, at most 50 per
-  purging `erasure.request`, when the run ends, fails or is interrupted, so no request
-  waits on more than 50 namespaces. The body sets `external: false`, so no external
-  backend is touched;
+  `erasure.request`, when the run ends, fails or is interrupted, so no request waits on
+  more than 50 namespaces. The body sets `external: false`, so no external backend is
+  touched;
 - with `--keep-namespaces`, keeps them for a later re-score (`--namespaces-json`) and
   registers them `kind = "memory"` so the idle collector leaves them.
 
 Erasure needs an org-admin token. `bench/raw_sessions.py` instead erases each namespace
-with an erasure of its own (scope `namespace`), which admin on that namespace may request
-and which tombstones the rows instead of purging them. On a refusal the harness logs the
-`loom namespaces-gc` command. The `namespace_gc` worker purges idle `kind = bench` namespaces after
-`LOOM_NAMESPACE_GC_IDLE_HOURS`, and minted names start with a prefix in
-`LOOM_NAMESPACE_BENCH_PREFIXES`, so aborted runs are found too. The worker reads live rows
-only, so it does not reach the namespaces `bench/raw_sessions.py` tombstones: that run
-prints the `loom namespaces-gc` command that purges them by name.
+with an erasure of its own (scope `namespace`), which admin on that namespace may request.
+On a refusal the harness logs the `loom namespaces-gc` command. The `namespace_gc` worker
+purges idle `kind = bench` namespaces after `LOOM_NAMESPACE_GC_IDLE_HOURS`, and minted
+names start with a prefix in `LOOM_NAMESPACE_BENCH_PREFIXES`, so aborted runs are found
+too.
 
 ### HTTP policy
 

@@ -7588,7 +7588,7 @@ fn erasure_request() {
     );
     assert_eq!(
         encoded["purge"],
-        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        serde_json::from_str::<serde_json::Value>("true").unwrap(),
         "erasure.request:purge"
     );
     assert_eq!(
@@ -7600,6 +7600,11 @@ fn erasure_request() {
         encoded["steps_completed"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "erasure.request:steps_completed"
+    );
+    assert_eq!(
+        encoded["ignored_args"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "erasure.request:ignored_args"
     );
 }
 #[test]

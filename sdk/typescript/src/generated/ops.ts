@@ -4210,6 +4210,7 @@ export interface ErasureRequestOutput {
   purge?: boolean;
   failure_reason?: string;
   steps_completed?: string[];
+  ignored_args?: string[];
 }
 
 export interface ErasureStatusInput {
