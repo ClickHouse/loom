@@ -777,7 +777,8 @@ class OverloadedError(LoomServerError):
     (`retry_after_s` 30); a `conversation.delete` while the caller has three session deletes
     unfinished (`retry_after_s` 60); a commit of a memory row with a recheck time under the
     Postgres authority while a live process lacks the recheck columns, or when no live
-    process was read (ClickHouse did not answer, or no server runs) (`retry_after_s` 30).
+    process was read because ClickHouse did not answer or no server runs (`retry_after_s`
+    30).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 

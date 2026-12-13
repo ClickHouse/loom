@@ -104,6 +104,12 @@ vector search once the worker's walk over every memory reaches them, one slice o
    loom instance import --bundle ./acme-bundle --map map.yaml --apply --expect-plan 5e25ef6da948b233
    ```
 
+   Under the Postgres authority, a bundle that holds memories with a recheck time needs
+   a live server of the importing build and no process of an older build sharing the
+   ClickHouse: until then such a memory's commit answers 503 and the run stops part way;
+   run it again once the servers have rolled
+   ([rolling upgrades](../architecture/rolling-upgrades.md), rule 230).
+
 6. Hand out the receipt's `set_up_again` list (the source org's service accounts, bots
    and connected accounts, whichever namespaces the bundle selects), and register the
    repositories and knowledge sources the manifest's `left_behind` names. A source

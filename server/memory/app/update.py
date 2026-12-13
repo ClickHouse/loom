@@ -340,7 +340,7 @@ async def handle_memory_update(input: MemoryUpdateInput) -> MemoryUpdateOutput:
     with _value_carried(input.value is not None):
         try:
             out = await _update_live_row(input, existing, ch, op="memory.update")
-        except (ContendedBeforeCommitError, pg_publish.RecheckRolloutRefused) as e:
+        except (ContendedBeforeCommitError, pg_publish.RecheckRefusedFirstWrite) as e:
             # No version is in and nothing above this point writes (the handler has only
             # read the key's rows), so the same call can be sent again.
             e.extra["retryable"] = True
@@ -1140,6 +1140,9 @@ async def _commit_revision(
         raise ContendedBeforeCommitError(
             "the memory or its policy changed during this write"
         ) from None
+    except pg_publish.RecheckRolloutRefused as e:
+        # The revision's own commit: nothing reached either store before it.
+        raise pg_publish.RecheckRefusedFirstWrite(e.message, retry_after_s=30) from None
     for r in emb_rows:
         pg_admission.remember(identity_key(memory_row), int(r["version"]), list(r["embedding"]))
     return committed

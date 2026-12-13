@@ -97,8 +97,13 @@ def _request_id() -> str:
 
 class RecheckRolloutRefused(OverloadedError):
     """503 — a commit of a row with a recheck time, refused before it wrote anything, while
-    a live process may drop the time (`refuse_recheck_before_rollout`). An op that wrote
-    nothing before its commit can mark it retryable."""
+    a live process may drop the time (`refuse_recheck_before_rollout`). The call that
+    raised it may have committed something earlier."""
+
+
+class RecheckRefusedFirstWrite(RecheckRolloutRefused):
+    """`RecheckRolloutRefused` of a call's first write, raised again by a caller that knows
+    nothing of the call is in, so an op that is not idempotent can mark it retryable."""
 
 
 # Set once this process read every live process keeping recheck times; one below that
