@@ -118,8 +118,7 @@ class _Found:
     level: Level = "identified"
     reason: str | None = _IDENTIFIED_PASSAGES
     todays: list[str] = dataclasses.field(default_factory=lambda: list(_TODAYS_PASSAGES))
-    # Answers whose text is an earlier ingestion's while their title, description and tags
-    # are today's.
+    # Answers whose text is an earlier ingestion's while what `todays` names is today's.
     todays_count: int = 0
     # Documents served although a restore without a recorded delete followed the time.
     unrecorded: int = 0
