@@ -1704,9 +1704,9 @@ class MemoryVerifyInput(BaseModel):
 
 
 class MemoryVerifyOutput(BaseModel):
-    # False when the row does not exist or the caller cannot write its namespace; by
-    # memory_id, also when the caller can write more than one live namespace holding it
-    # (a restored namespace keeps the ids; pass namespace + memory_key there).
+    # False when the row does not exist, has expired or the caller cannot write its
+    # namespace; by memory_id, also when the caller can write more than one live
+    # namespace holding it (a restored namespace keeps the ids; pass namespace + key).
     found: bool
     # False only when revoking a row with no attestation: every attestation writes a
     # version, a repeat by the same actor too.

@@ -496,6 +496,8 @@ with who verified each and when
 ([the worklist](../namespaces-and-sharing.md#the-worklist)).
 
 - An edit does not clear an attestation; it makes it `stale` until someone re-verifies.
+- A row whose `expires_at` has passed answers `found=false`, as `memory.get` reads its
+  key: it takes no attestation and no revoke.
 - `revoke=true` clears it; revoking a row with no attestation writes nothing
   (`changed=false`). Every attestation writes a version dated now, a repeat by the same
   actor on an unchanged row too, so a "still true" after a PR merges keeps a memory that
