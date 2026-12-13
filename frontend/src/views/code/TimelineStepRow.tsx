@@ -41,7 +41,7 @@ export interface TimelineStepRowProps {
   start: string;
   /** The step's repository as "repo @ branch", or null for its repo and namespace. */
   branch: string | null;
-  /** The session touched more than one namespace: each row names its repository. */
+  /** The page's steps and lane calls are on more than one namespace: each row names its repository. */
   manyRepos: boolean;
   open: boolean;
   onToggle: (index: number) => void;

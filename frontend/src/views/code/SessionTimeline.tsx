@@ -69,10 +69,11 @@ function windowHours(hours: string | null): number {
   return h > 0 ? Math.min(h, TIMELINE_MAX_HOURS) : TIMELINE_DEFAULT_HOURS;
 }
 
-/** A window of hours in words: "30 days", "48 hours". */
+/** A window of hours in words: "36 hours", "2 days"; past 48 hours whole days, rounded down so
+ *  that nothing recorded "in the last 39 days" stays true of a window of 937 hours. */
 function windowWords(hours: number): string {
-  if (hours % 24 !== 0) return `${fmtInt(hours)} hour${hours === 1 ? "" : "s"}`;
-  const days = hours / 24;
+  if (hours <= 48 && hours % 24 !== 0) return `${fmtInt(hours)} hour${hours === 1 ? "" : "s"}`;
+  const days = Math.floor(hours / 24);
   return `${fmtInt(days)} day${days === 1 ? "" : "s"}`;
 }
 
@@ -85,7 +86,12 @@ interface Shown {
 }
 
 /** The rows open in one list, by their place in it. */
-function useOpenRows(): [ReadonlySet<number>, (i: number) => void, (i: number) => void, () => void] {
+function useOpenRows(): {
+  open: ReadonlySet<number>;
+  toggle: (i: number) => void;
+  show: (i: number) => void;
+  clear: () => void;
+} {
   const [open, setOpen] = useState<ReadonlySet<number>>(new Set());
   const toggle = useCallback((i: number) => {
     setOpen((prev) => {
@@ -96,7 +102,7 @@ function useOpenRows(): [ReadonlySet<number>, (i: number) => void, (i: number) =
   }, []);
   const show = useCallback((i: number) => setOpen((prev) => (prev.has(i) ? prev : new Set(prev).add(i))), []);
   const clear = useCallback(() => setOpen(new Set()), []);
-  return [open, toggle, show, clear];
+  return { open, toggle, show, clear };
 }
 
 export function SessionTimelinePage({
@@ -120,9 +126,9 @@ export function SessionTimelinePage({
   const [loadingMore, setLoadingMore] = useState(false);
   const [moreError, setMoreError] = useState<unknown>(null);
   const [picking, setPicking] = useState(false);
-  const [laneFold, setLaneFold] = useState<boolean | null>(null);
-  const [opened, toggleStep, openStep, closeSteps] = useOpenRows();
-  const [laneOpened, toggleLaneStep, , closeLaneSteps] = useOpenRows();
+  const [laneOpen, setLaneOpen] = useState(false);
+  const { open: opened, toggle: toggleStep, show: openStep, clear: closeSteps } = useOpenRows();
+  const { open: laneOpened, toggle: toggleLaneStep, clear: closeLaneSteps } = useOpenRows();
   const key = `${session}\n${compare ?? ""}\n${hours}`;
   const keyRef = useRef(key);
   keyRef.current = key;
@@ -230,7 +236,11 @@ export function SessionTimelinePage({
     [openStep],
   );
   const branches = useMemo(() => new Map((repos ?? []).map((r) => [r.namespace, r.branch])), [repos]);
-  const manyRepos = useMemo(() => new Set(steps.map((s) => s.namespace)).size > 1, [steps]);
+  // A lane call can be on a repository no step is on, and its row then names it as the steps' do.
+  const manyRepos = useMemo(
+    () => new Set([...steps, ...(shown?.data.unattributed ?? [])].map((s) => s.namespace)).size > 1,
+    [steps, shown],
+  );
 
   const back = readBackLabel();
   const backLink = (
@@ -302,11 +312,10 @@ export function SessionTimelinePage({
 
   const reread = () => setReads((n) => n + 1);
   const lane = data?.unattributed ?? [];
-  const laneOpen = laneFold ?? steps.length === 0;
   const comparing = current && !!data?.compare;
   const who = data?.own ? "Your account" : data?.actor || "This person";
-  // Each step's time counts from the session's first; a lane alone counts from its own first call.
-  const start = data?.first_ts ?? lane[0]?.ts ?? "";
+  // Each step's time, and each lane call's, counts from the session's first step.
+  const start = data?.first_ts ?? "";
   return (
     <PageContainer>
       {backLink}
@@ -333,7 +342,7 @@ export function SessionTimelinePage({
       )}
       {data ? (
         <div className="space-y-5" aria-busy={loading || undefined}>
-          {steps.length === 0 && lane.length === 0 ? (
+          {steps.length === 0 ? (
             <EmptyTimeline reason={data.empty_reason} hours={hours} onLookBack={() => setHours(TIMELINE_MAX_HOURS)} />
           ) : (
             <>
@@ -368,37 +377,31 @@ export function SessionTimelinePage({
               )}
               <section>
                 <SectionHeading level={2} label="Steps" />
-                {steps.length === 0 ? (
-                  <p className="text-sm text-text-muted">
-                    No step of this session is recorded; the calls below carried no session id.
-                  </p>
-                ) : (
-                  <div
-                    id="session-steps"
-                    ref={(el) => {
-                      stepsList.current = el;
-                      stepsNav(el);
-                    }}
-                    className="space-y-2"
-                  >
-                    {steps.map((s, i) => (
-                      <TimelineStepRow
-                        // Pages only append, so a step keeps its place.
-                        key={i}
-                        step={s}
-                        index={i}
-                        start={start}
-                        branch={branches.get(s.namespace) ?? null}
-                        manyRepos={manyRepos}
-                        open={opened.has(i)}
-                        onToggle={toggleStep}
-                        followAt={stepFollowAt(s, answerAt, steps, start)}
-                        onFollow={follow}
-                        comparing={comparing}
-                      />
-                    ))}
-                  </div>
-                )}
+                <div
+                  id="session-steps"
+                  ref={(el) => {
+                    stepsList.current = el;
+                    stepsNav(el);
+                  }}
+                  className="space-y-2"
+                >
+                  {steps.map((s, i) => (
+                    <TimelineStepRow
+                      // Pages only append, so a step keeps its place.
+                      key={i}
+                      step={s}
+                      index={i}
+                      start={start}
+                      branch={branches.get(s.namespace) ?? null}
+                      manyRepos={manyRepos}
+                      open={opened.has(i)}
+                      onToggle={toggleStep}
+                      followAt={stepFollowAt(s, answerAt, steps, start)}
+                      onFollow={follow}
+                      comparing={comparing}
+                    />
+                  ))}
+                </div>
                 {/* Outside the rows' one tab stop: the button is a stop of its own. */}
                 {more && (
                   <div className="mt-3 flex flex-wrap items-center gap-3">
@@ -423,7 +426,7 @@ export function SessionTimelinePage({
                     label="Session unknown"
                     count={lane.length}
                     hint={`${who} made these code tool calls in this session's time window; they carried no session id, from a client whose connection does not say which session it belongs to. They may belong to this session or to another one running at the same time.`}
-                    fold={{ open: laneOpen, onToggle: () => setLaneFold(!laneOpen), controls: "session-unknown" }}
+                    fold={{ open: laneOpen, onToggle: () => setLaneOpen(!laneOpen), controls: "session-unknown" }}
                   />
                   <div id="session-unknown" ref={laneNav} hidden={!laneOpen} className="space-y-2">
                     {laneOpen &&

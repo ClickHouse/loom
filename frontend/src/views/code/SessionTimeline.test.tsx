@@ -274,13 +274,17 @@ describe("a session's timeline", () => {
     );
   });
 
-  it("opens the lane when the session has no step of its own", async () => {
-    vi.mocked(codeSessionTimeline).mockResolvedValue(timeline([], { unattributed: [lane], empty_reason: "" }));
+  it("names the repository on each row when a lane call is on another repository than the steps", async () => {
+    const user = userEvent.setup();
+    vi.mocked(codeSessionTimeline).mockResolvedValue(
+      timeline(STEPS, { unattributed: [{ ...lane, namespace: "code-app-dev" }], own: true }),
+    );
     show();
-    expect(
-      await screen.findByText("No step of this session is recorded; the calls below carried no session id."),
-    ).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Session unknown" })).toHaveAttribute("aria-expanded", "true");
+    await screen.findByText("4 steps", { exact: false });
+    await user.click(screen.getByRole("button", { name: "Session unknown" }));
+    const laneList = must(document.getElementById("session-unknown"), "the lane");
+    expect(within(rows(laneList)[0]).getByText("acme/app @ dev")).toBeInTheDocument();
+    expect(within(rows(steps())[0]).getByText("acme/app @ main")).toBeInTheDocument();
   });
 
   it("marks what only this session touched, lists both sides, and drops the compare in place", async () => {
@@ -545,6 +549,12 @@ describe("Compare with…", () => {
     await waitFor(() =>
       expect(askedTimeline().at(-1)).toMatchObject({ compare_with: "sess-lee-0010", since_hours: 937 }),
     );
+    // 937 hours read as whole days, rounded down.
+    expect(
+      await screen.findByText(
+        "No step of sess-lee-001 is recorded in the repositories you can read in the last 39 days, so nothing is compared.",
+      ),
+    ).toBeInTheDocument();
   });
 
   it("refuses a pasted id the timeline would refuse, and compares with a good one", async () => {

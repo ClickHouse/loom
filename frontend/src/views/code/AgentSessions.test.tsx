@@ -211,6 +211,46 @@ describe("the session list", () => {
     expect(screen.queryByRole("button", { name: "Compare" })).toBeNull();
   });
 
+  it("keeps the rows and the checked ones through a Refresh until its answer lands", async () => {
+    const user = userEvent.setup();
+    let answer: (v: CodeAgentSessions) => void = () => {};
+    vi.mocked(codeAgentSessions).mockResolvedValueOnce(sessionsPage([mine, dana, lee], { next_cursor: "c2" }));
+    const { rerender, props } = show();
+    await screen.findByText("3 sessions, more below");
+    await user.click(checkbox(/^Select the session of you/));
+    await user.click(checkbox(/^Select the session of dana/));
+    vi.mocked(codeAgentSessions).mockReturnValueOnce(new Promise((res) => (answer = res)));
+    rerender(<AgentSessions {...props} refresh={1} />);
+    await waitFor(() => expect(asked()).toHaveLength(2));
+    expect(asked()[1]).toEqual(asked()[0]);
+    expect(checkbox(/^Select the session of you/)).toBeChecked();
+    expect(checkbox(/^Select the session of dana/)).toBeChecked();
+    expect(screen.getByRole("button", { name: "Compare" })).not.toHaveAttribute("aria-disabled");
+    expect(must(document.querySelector("section"), "the list")).toHaveAttribute("aria-busy", "true");
+    // The cursor on screen is the read before's.
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+    await act(async () => answer(sessionsPage([dana, lee])));
+    // The checked row the answer no longer lists leaves the selection; the other stays checked.
+    expect(screen.getAllByRole("checkbox")).toHaveLength(2);
+    expect(screen.queryByRole("checkbox", { name: /^Select the session of you/ })).toBeNull();
+    expect(checkbox(/^Select the session of dana/)).toBeChecked();
+    expect(screen.getByRole("button", { name: "Compare" })).toHaveAttribute("aria-disabled", "true");
+    expect(must(document.querySelector("section"), "the list")).not.toHaveAttribute("aria-busy");
+  });
+
+  it("keeps the rows when a Refresh answers that the server does not list sessions", async () => {
+    const { rerender, props } = show();
+    await screen.findByText("3 sessions");
+    vi.mocked(codeAgentSessions).mockRejectedValueOnce(
+      new ApiError({ status: 404, code: "NOT_FOUND", message: "Not Found" }),
+    );
+    rerender(<AgentSessions {...props} refresh={1} />);
+    expect(await screen.findByText(/^Showing the last read; couldn't refresh the sessions: /)).toBeInTheDocument();
+    expect(screen.getByText("3 sessions")).toBeInTheDocument();
+    expect(screen.queryByText("This server does not list sessions yet.")).toBeNull();
+    expect(must(document.querySelector("section"), "the list")).not.toHaveAttribute("aria-busy");
+  });
+
   it("drops a Load more page of the read before a Refresh", async () => {
     const user = userEvent.setup();
     let page: (v: CodeAgentSessions) => void = () => {};

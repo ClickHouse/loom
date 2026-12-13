@@ -2,8 +2,10 @@
  * AgentSessions — the Agent use tab's sessions: the coding-agent sessions on the repository
  * the caller may see (everyone's where it maintains the repository, its own elsewhere), read
  * with the tab's filters and again at its Refresh, latest first, a page at a time. A row opens
- * the session's timeline; two checked rows open the first compared with the second. The server
- * decides who sees which session; the list draws what it answers.
+ * the session's timeline; two checked rows open the first compared with the second. A filter
+ * change drops the rows and their selection; a Refresh keeps them on screen until its answer
+ * lands, and keeps them when it fails. The server decides who sees which session; the list
+ * draws what it answers.
  */
 import { memo, useCallback, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
@@ -34,6 +36,9 @@ const SELECT_TWO = "Select two sessions to compare.";
 
 /** The pages read for one set of filters, appended in order. */
 interface Read extends CodeAgentSessions {
+  /** The filters the rows are of. */
+  filters: string;
+  /** The read the rows answer: the filters and the Refresh. */
   key: string;
 }
 
@@ -65,17 +70,19 @@ export function AgentSessions({
   const [reads, setReads] = useState(0);
   const [loadingMore, setLoadingMore] = useState(false);
   const [moreError, setMoreError] = useState<unknown>(null);
+  const filters = `${branch}\n${days}\n${client}`;
   // A Refresh is a read of its own: a Load more page of the read before it is dropped.
-  const key = `${branch}\n${days}\n${client}\n${refresh}`;
+  const key = `${filters}\n${refresh}`;
   const keyRef = useRef(key);
   keyRef.current = key;
   const list = useRef<HTMLDivElement | null>(null);
   const rowNav = useRowNav();
 
-  // A change of filter or a Refresh drops the rows read before, and with them the selection.
+  // A change of filter drops the rows read before, and with them the selection; a Refresh
+  // keeps them, busy, until its answer lands.
   useAbortableEffect(
     (signal, live) => {
-      setRead(null);
+      setRead((r) => (r?.filters === filters ? r : null));
       setError(null);
       setMoreError(null);
       setLoadingMore(false);
@@ -84,7 +91,7 @@ export function AgentSessions({
         { signal },
       ).then(
         (answer) => {
-          if (live()) setRead({ ...answer, key });
+          if (live()) setRead({ ...answer, filters, key });
         },
         (e: unknown) => {
           if (live()) setError(e);
@@ -97,7 +104,10 @@ export function AgentSessions({
   const rows = read?.sessions ?? [];
   const keys = rows.map((r) => r.session_id);
   const selection = useRowSelection(keys);
-  const more = !!read?.next_cursor;
+  // Whether the rows answer the read under way. While a Refresh reads, or after it failed, they
+  // are of the read before: their cursor is that read's, so they offer no Load more.
+  const current = read?.key === key;
+  const more = current && !!read?.next_cursor;
   const markShown = useLastPageFocus({
     loading: loadingMore,
     more,
@@ -109,10 +119,10 @@ export function AgentSessions({
     fallback: () => null,
   });
 
-  // Load more extends the current filters' rows only: a page that answers after a filter
-  // changed is dropped.
+  // Load more extends the rows of the read under way only: a page that answers after a filter
+  // change or a Refresh is dropped.
   const loadMore = async () => {
-    if (!read?.next_cursor) return;
+    if (!current || !read?.next_cursor) return;
     const at = read.key;
     markShown(keys);
     setLoadingMore(true);
@@ -162,7 +172,8 @@ export function AgentSessions({
   };
 
   const heading = <SectionHeading level={2} label="Sessions" />;
-  if (isOpAbsent(error))
+  // A replica a release behind answers a Refresh with the same 404: rows on screen stay.
+  if (!read && isOpAbsent(error))
     return (
       <section>
         {heading}
@@ -170,8 +181,10 @@ export function AgentSessions({
       </section>
     );
   const n = rows.length;
+  const reread = () => setReads((r) => r + 1);
+  const refreshing = read !== null && !current && error === null;
   return (
-    <section>
+    <section aria-busy={refreshing || undefined}>
       {heading}
       {read && (
         <p className="mb-2 text-xs text-text-muted">
@@ -180,18 +193,26 @@ export function AgentSessions({
             : "You see your own sessions. The counts above include everyone's; this repository's maintainers see every session."}
         </p>
       )}
-      {isReportTooBig(error) ? (
-        <TooMuchActivity days={days} onDays={onDays} onRetry={() => setReads((r) => r + 1)} />
-      ) : error !== null ? (
-        <ListState kind="error" things="sessions" error={error} onRetry={() => setReads((r) => r + 1)} />
-      ) : read === null ? (
-        <LoadingSkeleton label="Loading sessions">
-          <div className="space-y-2">
-            {[0, 1, 2].map((i) => (
-              <RowSkeleton key={i} />
-            ))}
-          </div>
-        </LoadingSkeleton>
+      {/* No Try again here: the tab's Refresh, beside the filters, reads the list again. */}
+      {read && error !== null && (
+        <p role="status" className="mb-2 text-xs text-text-muted">
+          {`Showing the last read; couldn't refresh the sessions: ${errorLine(error, { read: true })}`}
+        </p>
+      )}
+      {read === null ? (
+        isReportTooBig(error) ? (
+          <TooMuchActivity days={days} onDays={onDays} onRetry={reread} />
+        ) : error !== null ? (
+          <ListState kind="error" things="sessions" error={error} onRetry={reread} />
+        ) : (
+          <LoadingSkeleton label="Loading sessions">
+            <div className="space-y-2">
+              {[0, 1, 2].map((i) => (
+                <RowSkeleton key={i} />
+              ))}
+            </div>
+          </LoadingSkeleton>
+        )
       ) : n === 0 ? (
         <p className="py-2 text-sm text-text-muted">
           {read.empty_reason === "no_own_sessions"
