@@ -24,6 +24,7 @@ Add a new language where it moves no stamp:
 | `server/code/domain/extract/lang_detect.py`                    | no            | `LANG_BY_EXTENSION` (and the shell rules): which files are this language.                                   |
 | `server/code/app/index/ingest_parse.py`                        | no            | A `_parse_<lang>` wrapper in `_PARSERS`; include resolution in `ingest_resolve.py` if the lane has imports. |
 | `server/code/domain/extract/lane_units.py`                     | no            | Shared helpers for the `LANE_UNIT_LANGS` lanes: `span_chunks` and the `bind_sites` reference binder.        |
+| `server/code/domain/extract/lane_tree.py`                      | no            | `LaneWalk`, the iterative tree walk a grammar lane outside the stamp subclasses (C#, Kotlin, Swift).        |
 | `server/code/domain/extract/treesitter.py`                     | **yes**       | `lang_for_path` for the stamped core languages only. Adding an extension here re-chunks every namespace.    |
 | `chunker.py`, `edges_treesitter.py`, the other `STAGE_MODULES` | **yes**       | Shared chunking and edge extraction. Change them only when the extraction itself changes for everyone.      |
 
@@ -35,7 +36,7 @@ Every module under `server/code/domain/extract/` is either in a stage of `STAGE_
 
 | Shape             | Examples                                                                                                                                                       | You provide                                                                                                                                                                 |
 | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Grammar lane      | `lang_typescript.py`, `lang_rust.py`, `lang_go.py`, `lang_java.py`, `lang_ruby.py`                                                                             | A tree-sitter grammar dependency in `pyproject.toml`; symbols and sites from the tree; chunks and edges from the shared chunker and edge walker, or `lane_units` (below).   |
+| Grammar lane      | `lang_typescript.py`, `lang_rust.py`, `lang_go.py`, `lang_java.py`, `lang_ruby.py`, `lang_csharp.py`, `lang_kotlin.py`, `lang_swift.py`                        | A tree-sitter grammar dependency in `pyproject.toml`; symbols and sites from the tree; chunks and edges from the shared chunker and edge walker, or `lane_units` (below).   |
 | Tree-less lane    | `lang_proto.py`, `lang_thrift.py`, `lang_gotemplate.py`, `lang_hcl.py`, `lang_k8s.py`, `lang_jsonnet.py`, `lang_lua.py`, `lang_graphql.py` (`LANE_UNIT_LANGS`) | A hand-written scanner; `ParsedFile.tree` stays `None`; chunks from `lane_units.span_chunks`, edges from `reference_sites` + `SITE_RULES` bound by `lane_units.bind_sites`. |
 | Include-only lane | `tla`, `flatbuffers`, `cmake`, `doc` (`_LANE_INCLUDE_LANGS`)                                                                                                   | Symbols and includes resolved by the simple lane resolver.                                                                                                                  |
 | Embedded language | SQL inside Go, Java and Ruby (`go_sql_units`, `java_sql_units`, `ruby_sql_units`), shell islands in Dockerfiles and Makefiles                                  | Units joined into the host file's parse (`_join_island_symbols`), usually behind a kill switch setting.                                                                     |
@@ -43,16 +44,18 @@ Every module under `server/code/domain/extract/` is either in a stage of `STAGE_
 
 A grammar lane's grammar is **not** in `STAMPED_GRAMMARS`, so upgrading it moves no stamp. The lane owns re-deriving its rows.
 
-The shared chunker and edge walker are in the stamp and know only the stamped languages and the ones already in their tables. A new grammar lane keeps its tree but takes its chunks from `lane_units.span_chunks` and its call and inherits edges from `reference_sites` bound by `lane_units.bind_sites`, as a tree-less lane does. `lang_ruby.py` is the model: add the language to `LANE_UNIT_LANGS` and give the module `CHUNK_OPTIONS`, `SITE_RULES`, `reference_sites` (each site with the index of the symbol its tree reads it in), and `wanted_paths` and `resolve_imports` when it has imports.
+The shared chunker and edge walker are in the stamp and know only the stamped languages and the ones already in their tables. A new grammar lane keeps its tree but takes its chunks from `lane_units.span_chunks` and its call and inherits edges from `reference_sites` bound by `lane_units.bind_lane_sites`, as a tree-less lane does. `lang_csharp.py` is the model: add the language and its module to `ingest_parse._LANE_MODULES` (which makes `LANE_UNIT_LANGS`) and give the module `CHUNK_OPTIONS`, `SITE_RULES`, `reference_sites` (each site with the index of the symbol its tree reads it in), `TOP_LEVEL_UNIT` when code outside every definition calls (C# top-level statements bind from the file, as Python's module code does), and `wanted_paths` and `resolve_imports` when its imports name files. A rule's `SiteRule.prefer_kinds` makes a class win over the members named after it, such as its constructors, in the file and across the repository.
 
 ## 2. Write the parser
 
 `parse_<lang>(path: str, source: bytes) -> ParsedFile` returns the language tag, the symbols (`treesitter.Symbol`: qualified name, kind, span, signature), the includes and what the edge stage needs. Follow the nearest existing lane:
 
-- **Qualified names** follow the language's module path (Rust: the crate path from the file path; `mod.rs` / `lib.rs` name their directory). A symbol id hashes the qualified name and normalized signature, so an unstable name churns rows on every re-index.
-- **Includes** resolve against the paths the namespace holds (`wanted_paths`, then `resolve_imports` / `resolve_uses` in the lane, called from `ingest_resolve.py`). External packages resolve to nothing, not to a guess.
+- **Qualified names** follow the language's module path (Rust: the crate path from the file path; `mod.rs` / `lib.rs` name their directory). A symbol id hashes the qualified name and normalized signature, so an unstable name churns rows on every re-index. A lane whose language has no module path scopes its names by the file: `lane_units.dotted_scope(path)` (`src/Billing/Invoice.cs` → `src.Billing.Invoice`, a root file `root.Program`), then `::` between the enclosing types and the member. The scope must be dotted: the name gate classes a definition without a `.` in its scope as native, and a script-language caller never binds to it.
+- **The walk.** A grammar lane outside the stamp subclasses `lane_tree.LaneWalk` with a `visit(node, frame)` that declares symbols (`declare`) and records sites (`site`). The walk is iterative, in source order, and descends into ERROR nodes, so a broken statement loses only itself. `reference_sites` runs the same walk again over the parse's tree, so each site's owner index lines up with `pf.symbols`; a branch that declares a symbol must run in both. Parameters and locals go in `frame.locals`, and a bare call of one is not a site; a function declared inside a body starts with a copy of the locals declared before it, which it captures.
+- **Includes** resolve against the paths the namespace holds (`wanted_paths`, then `resolve_imports` / `resolve_uses` in the lane, called from `ingest_resolve.py`). A grammar lane's walk appends its specifiers to `LaneWalk.includes`, and `parse_<lang>` sets `pf.includes` from it (`lang_kotlin.py`). External packages resolve to nothing, not to a guess.
 - **Call edges** bind same-file-unique names first, then repository-unique ones at lower confidence, and nothing when a name is ambiguous (`lane_units.bind_sites` does this for the `LANE_UNIT_LANGS` lanes).
 - **Container kinds** (a class, an impl block) belong in the lane. Registering one in the chunker's per-language table changes `chunker.py` and moves the stamp.
+- **Chunks.** `CHUNK_OPTIONS["unit_kinds"]` makes each bodied symbol of those kinds a chunk of its own (a method, not the class around it), and `leaf_kinds` adds each type that holds none (an enum, a record, an interface), so a file of data types is not one leftover window.
 
 Register the lane:
 
@@ -72,6 +75,8 @@ _PARSERS = {
 ```
 
 and add the extension to `LANG_BY_EXTENSION` (`".rs": "rust"`). The wrapper imports the lane lazily, so an optional grammar stays optional. A new tree-sitter grammar also goes in `bounded_parse._LOADERS`, which every parse runs through first.
+
+Joining `_PARSERS` puts the language in `ingest_parse.FAST_TIER_LANGS`, so `code.coverage` reports it at the `fast` tier. An extension the index read as text leaves `lang_text.TEXT_SOURCE_LANGUAGES` (`tests/unit/test_lang_text.py` checks that no parser claims one of its extensions) and has an entry in `lang_text.LANE_EXTENSIONS` with the lane id and display name (add it when it has none), so `code.coverage` names its old text rows and `--languages` re-reads them.
 
 ## 3. Test the lane
 
@@ -100,6 +105,8 @@ loom code backfill --org <org> --namespace <code-namespace> --paths-file rust-pa
 ```
 
 `--paths-file` re-ingests only those repo-relative paths at the branch tip and leaves the watermark alone. Run it where the server's `.env` and the repository mirrors are, such as the workers container ([code index operations](../operations/code-index-operations.md)).
+
+A lane listed in `lang_text.LANE_EXTENSIONS` needs no path list: `loom code backfill --languages <lane> --embed` re-reads every file of its extensions under the entry's `path_prefixes` at the tip, embeds the new chunks and runs the edge second pass over them, and until it runs `code.coverage` names the language "(not re-read yet)" with that command as its `next_step`.
 
 > **Warning:** if a change must touch a stamped module (a `chunker.py` fix, a `treesitter.py` extension), say so in the PR. Every deployment that takes it re-derives the moved stages for every file of the affected families in every namespace. A `chunker.py` change moves only `chunk`; an `edges_treesitter.py` change moves `edge`, `chunk` and `guard`; a parser change moves every stage.
 

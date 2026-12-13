@@ -21,12 +21,14 @@ from server.core.hashing import hash_text
 from server.memory.api.models_bulk import (
     FORGOTTEN,
     REFUSED,
+    REJECTED_BEFORE,
     MemoryBulkSetInput,
     _BulkSetEntry,
     _RefusedFact,
     refused_facts,
 )
 from server.memory.api.models_crud import MemoryDeleteInput
+from server.memory.app import capture_review
 from server.memory.app.assistant_learnings import file_assistant_rules
 from server.memory.app.pipeline_state import PipelineStep, StepCallable, WorkflowState
 from server.memory.domain import memory_stage
@@ -1290,8 +1292,10 @@ async def _adopt(
     """Adopt each stored undecided memory a user's decision decided (`_adopt_one`).
     `pairs` holds one fact per row (`_route_decides` settled the others at the verifier
     step). Returns every fact it did not adopt, which the caller writes as a new fact
-    instead: a user's decision is never skipped."""
-    if not pairs or await _review_rule_holds(state):
+    instead: a user's decision is never skipped. A capture held for its writer's review
+    (`proposed`) adopts nothing, so each decision is written as a waiting fact: an
+    adoption would serve the decision as a new version of the stored row."""
+    if not pairs or state.propose or await _review_rule_holds(state):
         return [f for f, _ in pairs]  # no adoption: each decision is written as a new fact
     mine = await _writer_actors(state)
     unadopted: list[dict[str, Any]] = []
@@ -1310,12 +1314,12 @@ async def _adopt(
 def _stand_in_start(
     fact: dict[str, Any], state: WorkflowState, end: datetime | None
 ) -> datetime | None:
-    """The start of a fact the extractor gave none: the call's `valid_at`, else (with an
-    observation date) the fact's `temporal_anchor` when it is not in the future, since a
-    plan holds from when it was stated, else the observation date. The first of them
-    before the end the text gave: all fall on or after it for a fact that ended before
-    it was said. A foresight end, set later, is not tested: "until tonight" ends at
-    midnight of the day it was said."""
+    """The start of a fact the extractor gave none, or one on a later day than its end:
+    the call's `valid_at`, else (with an observation date) the fact's `temporal_anchor`
+    when it is not in the future, since a plan holds from when it was stated, else the
+    observation date. The first of them before the end the text gave: all fall on or
+    after it for a fact that ended before it was said. A foresight end, set later, is
+    not tested: "until tonight" ends at midnight of the day it was said."""
     fallbacks = [state.valid_at]
     obs_dt = parse_iso_dt(state.observation_date)
     if obs_dt is not None:
@@ -1348,6 +1352,11 @@ async def _step_bulk_write(
     state.premise_facts = len(premise_facts)
     if premise_facts:
         state.extracted_facts = [*state.extracted_facts, *premise_facts]
+    if state.propose or state.expire_before is not None:
+        # Once per extraction, before the write and its admission passes, also for a
+        # batch that extracted nothing. A served batch adds no waiting row.
+        n_new = len(state.extracted_facts) if state.propose else 0
+        await capture_review.expire(state.org, state.namespace, state.expire_before, n_new=n_new)
     if not state.extracted_facts and not forget_requests_from_messages(state.messages):
         return state
 
@@ -1424,9 +1433,15 @@ async def _step_bulk_write(
         if verdict in ("UNCERTAIN", "CORRECT"):
             trace = f"{trace}|verdict={verdict.lower()}"
         fact_valid_to = parse_iso_dt(fact.get("valid_to"))
-        fact_valid_at = parse_iso_dt(fact.get("valid_at")) or _stand_in_start(
-            fact, state, fact_valid_to
-        )
+        # A stated start on a later day than the fact's end (the day it was said, for a
+        # fact that ended before) gives way to a stand-in before that end, or none, as for
+        # a fact that ended before it was said. A start on the end's day stays: the row
+        # then holds at no time either, but without it would hold at every date before
+        # its end. `valid_to` is a date, so the day decides, not the time a start gives.
+        stated = parse_iso_dt(fact.get("valid_at"))
+        if stated and fact_valid_to and stated.date() > fact_valid_to.date():
+            stated = None
+        fact_valid_at = stated or _stand_in_start(fact, state, fact_valid_to)
         # Ownership: a fact about someone other than the user
         # carries `about:other`, so the profile fold leaves it out and the
         # reader sees whose preference it is.
@@ -1519,10 +1534,29 @@ async def _write_entries(
         "session_id": state.session_id,
     }
     entries, forgotten = await drop_deleted_values(get_client(), scope, entries)
+    replaces: dict[str, list[str]] = {}
+    if state.propose and entries:
+        # Once an extraction, never once a bulk_set pass: a held capture over a key that
+        # holds a fact waits beside it, under a sibling key, naming the rows it replaces.
+        entries, replaces = await capture_review.rekey_held(state, entries)
     if entries:
         bulk_input = MemoryBulkSetInput(**scope, run_id=state.run_id, entries=entries)
+        bulk_input._propose = state.propose
+        bulk_input._replaces = replaces
         _record_bulk_out(state, await handle_memory_bulk_set(bulk_input, entity_types=entity_types))
+        _note_rejected_before(state)
     state.refused = [f.model_dump() for f in forgotten] + state.refused
+
+
+def _note_rejected_before(state: WorkflowState) -> None:
+    """Each fact the write refused because its writer dropped the text in review before,
+    in the drop ledger: once an extraction, never once a bulk_set pass."""
+    from server.memory.app.drops import record_drop
+
+    for refused in state.refused:
+        if refused["verdict"] == REJECTED_BEFORE:
+            key = refused["memory_key"]
+            record_drop(state.org, state.namespace, "capture_review", REJECTED_BEFORE, item=key)
 
 
 def _record_bulk_out(state: WorkflowState, bulk_out: Any) -> None:

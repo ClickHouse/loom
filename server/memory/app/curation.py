@@ -12,6 +12,7 @@ import asyncio
 import logging
 import re
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -201,8 +202,9 @@ def _day(v: Any) -> str:
 
 
 async def handle_memory_outline(input: MemoryOutlineInput) -> MemoryOutlineOutput:
-    """A namespace's table of contents from structure alone: a cheap post-write survey.
-    Five indexed reads, no model call."""
+    """A namespace's table of contents from structure alone, with no model call. Its hubs
+    are ranked from `loom.entity_degree` and tested against the rows that name them
+    (`graph_entities.hubs`)."""
     from server.core.ch import get_client as _get_client
 
     ch = _get_client()
@@ -251,11 +253,11 @@ async def handle_memory_outline(input: MemoryOutlineInput) -> MemoryOutlineOutpu
             )
     hubs: list[_OutlineHub] = []
     if int(input.hubs_limit) > 0:
-        deg = await ch.query_all(
-            "SELECT entity, max(degree) AS degree FROM loom.entity_degree "
-            "WHERE org = {o:String} AND namespace = {n:String} "
-            "GROUP BY entity ORDER BY degree DESC, entity LIMIT {lim:UInt32}",
-            {**base, "lim": int(input.hubs_limit)},
+        from server.memory.app import graph_entities
+
+        # The degree ranks; a hub is listed only while a live row names it in a pair.
+        deg = await graph_entities.hubs(
+            ch, org=input.org, namespace=input.namespace, limit=int(input.hubs_limit)
         )
         hubs = [_OutlineHub(entity=str(r["entity"]), degree=int(r.get("degree") or 0)) for r in deg]
     communities: list[_OutlineCommunity] = []
@@ -344,18 +346,16 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
         "  GROUP BY evidence_id HAVING tomb_latest IS NULL)",
         base,
     )
+    from server.memory.app import graph_support
+    from server.memory.store import graph_reads
+
+    # A memory is listed only while a live row under its key names the shared entity,
+    # once the relink pass has gone past the namespace.
     related = await ch.query_all(
-        "SELECT memory_key, groupUniqArray(4)(ent) AS shared FROM ("
-        "  SELECT other.memory_key AS memory_key, other.entity_a AS ent "
-        "  FROM loom.entity_edge_memories AS other "
-        "  WHERE other.org = {o:String} AND other.namespace = {n:String} "
-        "    AND other.memory_key != {k:String} "
-        "    AND other.entity_a IN (SELECT entity_a FROM loom.entity_edge_memories "
-        "      WHERE org = {o:String} AND namespace = {n:String} AND memory_key = {k:String} "
-        "      UNION ALL SELECT entity_b FROM loom.entity_edge_memories "
-        "      WHERE org = {o:String} AND namespace = {n:String} AND memory_key = {k:String})"
-        ") GROUP BY memory_key ORDER BY length(shared) DESC, memory_key LIMIT {lim:UInt32}",
-        {**base, "lim": lim},
+        graph_reads.sharing_memories_sql(
+            supported=await graph_support.applies(input.org, input.namespace)
+        ),
+        {"org": input.org, "ns": input.namespace, "k": input.memory_key, "lim": lim},
     )
     return MemoryBacklinksOutput(
         memory_key=input.memory_key,
@@ -516,13 +516,34 @@ async def _audit_high_history(
     )
 
 
+async def _lost_versions(
+    input: MemoryHistoryInput, rows: Sequence[HistoryVersion]
+) -> list[tuple[str, int]]:
+    """The (memory_id, version) of each of `rows`, read from ClickHouse's history, that
+    the Postgres authority's journal does not hold: a commit a failover lost, which the
+    history lists no more than a read of the key serves it. No version is lost on the
+    ClickHouse authority."""
+    from server.core import pg
+    from server.memory.store import pg_memory
+
+    if not rows or not pg.enabled():
+        return []
+    held = await pg_memory.held_revisions(
+        input.org,
+        input.namespace,
+        input.memory_key,
+        [(r.memory_id, r.agent, r.user_id, r.session_id, r.version) for r in rows],
+    )
+    return [(r.memory_id, r.version) for r in rows if (r.memory_id, r.version) not in held]
+
+
 async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutput:
     """Version history of one memory_key, newest-first, including
     tombstoned/redacted rows — the audit trail. Read from the append-only mirror
     loom.memory_versions; the RMT rows in loom.memory are not a history — a merge keeps only
     the head. Under Postgres it waits until ClickHouse holds the namespace's committed rows,
-    a write that answered at its commit among them, and reads sequentially when the barrier
-    says so.
+    a write that answered at its commit among them, reads sequentially when the barrier
+    says so, and lists only the versions the authority's journal holds (`_lost_versions`).
 
     `since` and `until` keep the revisions recorded in that period, and `cursor`
     continues below the last revision the page before covered. Every page passes the
@@ -551,17 +572,26 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
     )
     sequential = await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
     reach = input.limit
+    lost: list[tuple[str, int]] = []
     while True:
         with sequential_reads() if sequential else nullcontext():
             rows = await memory_repo.list_history(
                 identity,
                 input.memory_key,
-                limit=reach + 1,
+                # A read after lost versions were found takes as many more rows: a run
+                # of them longer than the page is passed in a few reads, not one per page.
+                limit=min(reach + 1 + len(lost), _HISTORY_READ_MAX + 1),
                 scope=request_scope(),
                 after_ns=after_ns,
                 through_ns=through_ns,
                 below=below,
+                without=lost,
             )
+        if found := await _lost_versions(input, rows):
+            # Read again without them: the versions on either side of a lost one are
+            # then compared with each other, and the page is filled from what is left.
+            lost += found
+            continue
         more, rows = len(rows) > reach, rows[:reach]
         guard = await history_guard(input.org, input.namespace, input.memory_key, rows, started_s)
         listed = [r for r in rows if not guard.hides(r)]

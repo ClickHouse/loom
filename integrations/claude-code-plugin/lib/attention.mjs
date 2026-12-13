@@ -54,12 +54,16 @@ export const durableStateDir = (env = process.env) => path.join(env.HOME || os.h
  *  trailer: the slot's instruction, printed once after the slot's last
  *    printed item; the first trailer given for a slot wins. */
 
-/** @typedef {{priority: 1|2|3|4, key: string, text: string,
- *             once?: boolean, version?: number, state?: object}} Notice
+/** @typedef {{priority: 1|2|3|4, key: string, text: string, always?: boolean,
+ *             once?: boolean, version?: number, machine?: boolean,
+ *             state?: object}} Notice
+ *  always: due at every start, with no marker.
  *  once: shown once per (scope, key) on this machine. With `version`, the
  *    marker keeps the highest version shown and the notice shows again only
  *    for a greater one. Without `once`: shown again after NOTICE_INTERVAL_MS,
- *    or sooner when its `state` changed. */
+ *    or sooner when its `state` changed.
+ *  machine: with `once`, one marker for the machine instead of one per
+ *    scope, for a notice about the plugin rather than a namespace. */
 
 /**
  * The section and the notice of one session start.
@@ -200,7 +204,8 @@ function weeklyMarkerPath(key, { scopeKey, durable }) {
 }
 
 function noticeMarkerPath(notice, { scopeKey, tmp, durable }) {
-  return tmpStatePath("attention-notice", `${scopeKey}|${notice.key}`, { tmp: notice.once ? durable : tmp });
+  const key = notice.once && notice.machine ? notice.key : `${scopeKey}|${notice.key}`;
+  return tmpStatePath("attention-notice", key, { tmp: notice.once ? durable : tmp });
 }
 
 /** writeJsonFile into a directory that may not exist yet, created 0700. */
@@ -223,6 +228,7 @@ function shownThisWeek(item, where) {
 }
 
 function noticeDue(notice, where) {
+  if (notice.always) return true;
   const marker = readJsonFile(noticeMarkerPath(notice, where), null);
   if (!marker) return true;
   // A once notice shows again only for a version above the one it showed.
@@ -234,6 +240,7 @@ function noticeDue(notice, where) {
 }
 
 function markNoticeShown(notice, where) {
+  if (notice.always) return;
   const file = noticeMarkerPath(notice, where);
   if (notice.once) writeDurableJson(file, { at: where.now, version: notice.version }, where.durable);
   // The throttle keeps the shape the review notice kept: its state and when it was shown.

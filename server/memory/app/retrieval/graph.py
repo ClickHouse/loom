@@ -8,8 +8,10 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from server.memory.app import graph_support
 from server.memory.domain.graph_paths import extend_paths
 from server.memory.domain.graph_quality import canonical_entity_text
+from server.memory.store.graph_reads import HUB_DEGREE, expansion_hop_sql, triple_match_sql
 from server.observability import degradations
 
 log = logging.getLogger("server.memory.app.retrieval")
@@ -29,67 +31,6 @@ def _edge_validity(exclude_expired: bool, query_date: str | None) -> str:
     return " AND invalid_at IS NULL" + _not_expired
 
 
-def _one_hop_sql(not_expired: str) -> str:
-    """One expansion hop: entity_edges (co-occurrence) + operator_edges (authored), both
-    directions."""
-    return f"""
-    SELECT neighbor, sum(w) AS weight,
-           argMax(seed, w) AS via_seed
-    FROM (
-        SELECT entity_b AS neighbor, co_occur AS w,
-               entity_a AS seed
-        FROM loom.entity_edges
-        WHERE org = {{org:String}}
-          AND namespace IN {{ns_scope:Array(String)}}
-          AND entity_a IN {{seeds:Array(String)}}
-          AND co_occur >= {{min_co:UInt32}}
-          -- NULL bounds = always valid; query_date set = AS-OF.
-          AND (
-            {{qd:String}} = '' OR (
-              (valid_from IS NULL OR valid_from <= parseDateTimeBestEffortOrNull({{qd:String}}))
-              AND (valid_to IS NULL OR valid_to >= parseDateTimeBestEffortOrNull({{qd:String}}))
-            )
-          ){not_expired}
-        UNION ALL
-        SELECT entity_a AS neighbor, co_occur AS w,
-               entity_b AS seed
-        FROM loom.entity_edges
-        WHERE org = {{org:String}}
-          AND namespace IN {{ns_scope:Array(String)}}
-          AND entity_b IN {{seeds:Array(String)}}
-          AND co_occur >= {{min_co:UInt32}}
-          AND (
-            {{qd:String}} = '' OR (
-              (valid_from IS NULL OR valid_from <= parseDateTimeBestEffortOrNull({{qd:String}}))
-              AND (valid_to IS NULL OR valid_to >= parseDateTimeBestEffortOrNull({{qd:String}}))
-            )
-          ){not_expired}
-        UNION ALL
-        SELECT to_key AS neighbor,
-               toUInt32(greatest(weight, 1.0)) AS w,
-               from_key AS seed
-        FROM loom.operator_edges FINAL
-        WHERE org = {{org:String}}
-          AND namespace IN {{ns_scope:Array(String)}}
-          AND from_key IN {{seeds:Array(String)}}
-          AND tombstoned_at IS NULL
-        UNION ALL
-        SELECT from_key AS neighbor,
-               toUInt32(greatest(weight, 1.0)) AS w,
-               to_key AS seed
-        FROM loom.operator_edges FINAL
-        WHERE org = {{org:String}}
-          AND namespace IN {{ns_scope:Array(String)}}
-          AND to_key IN {{seeds:Array(String)}}
-          AND tombstoned_at IS NULL
-    )
-    WHERE neighbor NOT IN {{exclude:Array(String)}}
-    GROUP BY neighbor
-    ORDER BY weight DESC
-    LIMIT {{lim:UInt32}}
-    """
-
-
 async def fetch_graph_neighbors(
     ch: Any,
     *,
@@ -99,7 +40,7 @@ async def fetch_graph_neighbors(
     min_co_occur: int = 1,
     max_neighbors: int = 50,
     hops: int = 1,
-    hub_skip_degree: int = 500,
+    hub_skip_degree: int = HUB_DEGREE,
     accessible_namespaces: list[str] | None = None,
     query_date: str | None = None,
     exclude_expired: bool = True,
@@ -132,6 +73,11 @@ async def fetch_graph_neighbors(
     full interval history; a no-op when `query_date` is set (the AS-OF
     filter already bounds validity).
 
+    In each namespace the relink pass has gone past, a co-occurrence pair is
+    followed only while a live row names both ends in its current value
+    (`store.graph_reads.expansion_hop_sql`), so a deleted memory's entities
+    are no neighbours.
+
     Returns [] on any error (graph mode degrades to cosine-only ranking).
     """
     if not seed_entities:
@@ -149,6 +95,11 @@ async def fetch_graph_neighbors(
     _not_expired = _edge_validity(exclude_expired, query_date)
 
     try:
+        # The namespaces whose pairs are tested against the rows that name them.
+        tested = [ns for ns in ns_scope if await graph_support.applies(org, ns)]
+        hop_sql = expansion_hop_sql(
+            _not_expired, supported=bool(tested), past=bool((query_date or "").strip())
+        )
         # Hub pruning: drop seeds whose degree exceeds the threshold.
         if hub_skip_degree > 0:
             degree_rows = await ch.query_all(
@@ -183,7 +134,7 @@ async def fetch_graph_neighbors(
             # directions. operator weight (Float32) cast to UInt32 so 1.0 == 1
             # co-occurrence vote on entity_edges.co_occur scale.
             rows = await ch.query_all(
-                _one_hop_sql(_not_expired),
+                hop_sql,
                 params={
                     "org": org,
                     "ns_scope": ns_scope,
@@ -192,6 +143,7 @@ async def fetch_graph_neighbors(
                     "min_co": int(min_co_occur),
                     "lim": int(max_neighbors),
                     "qd": query_date or "",
+                    **({"tested": tested} if tested else {}),
                 },
             )
             out: list[tuple[str, str, float]] = []
@@ -257,6 +209,10 @@ async def fetch_triple_matched_memories(
     match count desc (stronger triples first). Closed intervals are
     excluded from default current reads so stale facts do not receive
     the typed-triple rank boost.
+
+    Once the relink pass has gone past the namespace a key is returned
+    only for a relation a live row under it states in its current value
+    (`store.graph_reads.triple_match_sql`).
     """
     if not query_triples:
         return []
@@ -264,44 +220,20 @@ async def fetch_triple_matched_memories(
         verb_sets = [[v] for (_, v, _) in query_triples]
 
     params: dict[str, Any] = {"org": org, "ns": namespace}
-    validity_predicate = "AND (t.valid_to IS NULL OR t.valid_to >= now())"
-    selects: list[str] = []
+    filters: list[list[str]] = []
     for i, ((s, _v, o), vset) in enumerate(zip(query_triples, verb_sets, strict=True)):
-        where = [
-            "tm.org = {org:String}",
-            "tm.namespace = {ns:String}",
-            f"tm.relation IN {{rels{i}:Array(String)}}",
-        ]
+        where = [f"relation IN {{rels{i}:Array(String)}}"]
         params[f"rels{i}"] = list(vset)
         if s and s != "?":
-            where.append(f"tm.subject = {{sub{i}:String}}")
+            where.append(f"subject = {{sub{i}:String}}")
             params[f"sub{i}"] = s
         if o and o != "?":
-            where.append(f"tm.object = {{obj{i}:String}}")
+            where.append(f"object = {{obj{i}:String}}")
             params[f"obj{i}"] = o
-        selects.append(
-            "SELECT tm.memory_key "
-            "FROM loom.entity_triple_memories AS tm "
-            "INNER JOIN loom.entity_triples AS t "
-            "ON t.org = tm.org "
-            "AND t.namespace = tm.namespace "
-            "AND t.subject = tm.subject "
-            "AND t.relation = tm.relation "
-            "AND t.object = tm.object "
-            "WHERE " + " AND ".join(where) + " " + validity_predicate
-        )
-    # Aggregate match count across triples. No line comment may be spliced
-    # into this string: a `-- ...` inside a one-line statement swallows the
-    # closing parenthesis and ClickHouse answers "Unmatched parentheses" —
-    # fail-open, so graph mode would never see a triple-matched memory.
-    sql = " UNION ALL ".join(selects)
-    sql = (
-        "SELECT memory_key, count() AS matches FROM ("
-        + sql
-        + ") GROUP BY memory_key ORDER BY matches DESC, memory_key "
-        + f"LIMIT {int(max_keys)}"
-    )
+        filters.append(where)
     try:
+        supported = await graph_support.applies(org, namespace)
+        sql = triple_match_sql(filters, max_keys=max_keys, supported=supported)
         rows = await ch.query_all(sql, params=params)
         return [str(r["memory_key"]) for r in rows]
     except Exception as e:  # noqa: BLE001 — the triple leg is additive; fail open

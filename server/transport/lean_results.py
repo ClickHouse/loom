@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable
+from datetime import datetime
 from functools import lru_cache
 from typing import Any, get_args
 
@@ -83,8 +84,9 @@ DIAGNOSTIC_KEYS: frozenset[str] = frozenset(
 # Flags kept only when set: a row served short says so (`body_truncated`), which nothing
 # else says for a row whose `next` is empty (a shared row whose copy no read returned or
 # that the same search at the largest body budget does not serve whole, and under
-# search.query any shared row); every other hit leaves it off.
-KEEP_WHEN_SET: frozenset[str] = frozenset({"body_truncated"})
+# search.query any shared row); every other hit leaves it off. A conversation section
+# whose words ranking scored only the newest months says so (`lexical_truncated`).
+KEEP_WHEN_SET: frozenset[str] = frozenset({"body_truncated", "lexical_truncated"})
 
 # Keys whose empty value still carries meaning to a reader (a list that is
 # empty says "none"), so they survive the empty-value drop.
@@ -454,9 +456,9 @@ def lean_knowledge_hits(section: Any, bodies: Any, home_ns: str = "") -> None:
 
 def lean_conversation_hits(section: Any, bodies: Any, home_ns: str = "") -> None:
     """Trim loom_search's conversation hits in place: the
-    per-turn `msg_id` (the `thread_id` opens the thread; 13% of the section's
-    tokens), `ts` to the minute, the home namespace. `bodies="full"` /
-    `"unit"` keep the msg_id."""
+    per-turn `msg_id` (the `ref` reads around the turn and the `thread_id` opens the
+    thread; 13% of the section's tokens), the `source` and `match` the ranking used,
+    `ts` to the minute, the home namespace. `bodies="full"` / `"unit"` keep the msg_id."""
     if not isinstance(section, dict):
         return
     keep_ids = str(bodies or "excerpt") in ("full", "unit")
@@ -465,9 +467,11 @@ def lean_conversation_hits(section: Any, bodies: Any, home_ns: str = "") -> None
             continue
         if not keep_ids:
             h.pop("msg_id", None)
+        h.pop("source", None)
+        h.pop("match", None)
         ts = h.get("ts")
-        if isinstance(ts, str) and len(ts) > 16:
-            h["ts"] = ts[:16]
+        if isinstance(ts, datetime):  # the payload's timestamps are unconverted
+            h["ts"] = ts.strftime("%Y-%m-%d %H:%M")
         if home_ns and str(h.get("namespace") or "") == home_ns:
             h.pop("namespace", None)
 

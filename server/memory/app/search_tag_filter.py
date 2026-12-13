@@ -46,24 +46,44 @@ def tagged_row_hit(hit: Any) -> bool:
     return source in _TAGGED_ROW_SOURCES and bool(key) and not key.startswith("chunk:")
 
 
-async def read_row_tags(
-    org: str, namespaces: list[str], keys: list[str]
-) -> dict[tuple[str, str], list[str]]:
-    """One keyed statement: the live tags of `keys` across `namespaces`."""
+# The live rows' tags under each (namespace, memory_key), by the writer's identity
+# (agent, user_id, session_id): one key is often live under several writers.
+RowTags = dict[tuple[str, str], dict[tuple[str, str, str], tuple[str, ...]]]
+
+
+async def read_row_tags(org: str, namespaces: list[str], keys: list[str]) -> RowTags:
+    """One keyed statement: the tags of each live row of `keys` across `namespaces`."""
     rows = await get_client().query_all(
         """
-        SELECT namespace, memory_key, any(tags) AS tags
+        SELECT namespace, agent, user_id, session_id, memory_key, any(tags) AS tags
         FROM loom.memory_embeddings FINAL
         WHERE org = {org:String} AND namespace IN {nss:Array(String)}
           AND memory_key IN {keys:Array(String)} AND tombstoned_at IS NULL
-        GROUP BY namespace, memory_key
+        GROUP BY namespace, agent, user_id, session_id, memory_key
         """,
         {"org": org, "nss": sorted(set(namespaces)), "keys": sorted(set(keys))},
     )
-    return {
-        (str(r["namespace"]), str(r["memory_key"])): [str(t) for t in (r.get("tags") or []) if t]
-        for r in rows
-    }
+    found: RowTags = {}
+    for r in rows:
+        writers = found.setdefault((str(r["namespace"]), str(r["memory_key"])), {})
+        writer = (str(r["agent"]), str(r["user_id"]), str(r["session_id"]))
+        writers[writer] = tuple(str(t) for t in (r.get("tags") or []) if t)
+    return found
+
+
+def tags_of_hit(hit: Any, found: RowTags, namespace: str) -> tuple[str, ...] | None:
+    """The tags of the row `hit` serves, from a `read_row_tags` answer: its writer's row
+    when the hit names its writer (`_row_identity`), else the tags every live row of its
+    key holds. None when the read found no such row, or the key's rows hold different
+    tags: another writer's tags would decide the row's scope."""
+    writers = found.get((str(getattr(hit, "namespace", "") or namespace), str(hit.memory_key)))
+    if not writers:
+        return None
+    identity = getattr(hit, "_row_identity", None)
+    if identity is not None:
+        return writers.get(tuple(identity))
+    held = {frozenset(tags) for tags in writers.values()}
+    return next(iter(writers.values())) if len(held) == 1 else None
 
 
 async def enforce_hard_tag_filter(
@@ -75,7 +95,8 @@ async def enforce_hard_tag_filter(
     nothing on a healthy path; it is here so a leg added later without the
     clause is caught and disclosed (`retrieval_work.tag_filter_dropped`)
     rather than served. Rows whose leg stamped `_row_tags` are checked in
-    process; the rest are point-read in one statement. Fail-open on that
+    process; the rest are point-read in one statement, and a row it cannot
+    tell from another writer's (`tags_of_hit`) is dropped. Fail-open on that
     read (`tag_filter_unverified` counts the rows it could not check).
     A request with no hard filter returns the list untouched and adds no key."""
     hard_tags = request_hard_tags(input)
@@ -83,7 +104,7 @@ async def enforce_hard_tag_filter(
         return hits
     wanted = set(hard_tags)
     unknown = [h for h in hits if tagged_row_hit(h) and getattr(h, "_row_tags", None) is None]
-    by_key: dict[tuple[str, str], list[str]] = {}
+    by_key: RowTags = {}
     unverified = 0
     if unknown:
         nss = sorted(
@@ -110,10 +131,11 @@ async def enforce_hard_tag_filter(
             if unverified:
                 kept.append(h)
                 continue
-            ns = str(getattr(h, "namespace", "") or input.namespace)
-            row_tags = tuple(by_key.get((ns, str(h.memory_key)), ()))
-            stamp_row_tags(h, row_tags)
-        if wanted.intersection(row_tags):
+            # stamped only when known: the scope check reads the stamp too
+            row_tags = tags_of_hit(h, by_key, input.namespace)
+            if row_tags is not None:
+                stamp_row_tags(h, row_tags)
+        if row_tags is not None and wanted.intersection(row_tags):
             kept.append(h)
         else:
             dropped += 1

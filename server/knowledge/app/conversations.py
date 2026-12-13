@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from server.auth.fanout import namespaces_to_search
+from server.core import ch_params
 from server.core.cursors import decode_cursor as _decode_cursor
 from server.core.cursors import encode_cursor as _encode_cursor
 from server.core.datetimes import naive_utc_now, to_naive_utc
@@ -62,9 +63,10 @@ from server.knowledge.api.models_conversations import (
     _ConversationEntry,
     _ConversationHit,
     _SavedMessageHit,
+    _SessionTurn,
 )
 from server.knowledge.app import session_search
-from server.knowledge.app.session_reach import session_reach
+from server.knowledge.app.session_reach import session_reach, token_creators
 from server.knowledge.app.session_search import SessionQuery
 from server.knowledge.domain.conversations import (
     EMBEDDED_EXCERPT_CHARS,
@@ -72,10 +74,19 @@ from server.knowledge.domain.conversations import (
     THREAD_EXCERPT_CHARS,
     metadata_object,
 )
+from server.knowledge.domain.session_refs import (
+    SessionRef,
+    by_label,
+    first_holder,
+    format_ref,
+    parse_ref,
+)
+from server.knowledge.store import session_lexical
 from server.memory.app.provenance import session_owner
 from server.memory.domain.sensitivity import (
     listed_text,
     reads_high,
+    without_high,
 )
 from server.observability.budget_shape import note_budget_shape
 from server.observability.genai import staged
@@ -84,6 +95,7 @@ from server.operations.read_projection import project_rows
 from server.settings.budgets import llm_max_tokens
 
 if TYPE_CHECKING:
+    from server.knowledge.domain.session_reach import Reach
     from server.knowledge.domain.session_refs import SessionHit
     from server.knowledge.store.conversations import (
         ConversationEmbeddingRow,
@@ -1076,7 +1088,7 @@ async def handle_conversation_delete(
 async def handle_conversation_get(
     input: ConversationGetInput,
 ) -> ConversationGetOutput:
-    """Fetch one thread's metadata + optional message slice.
+    """Fetch one thread's metadata + optional message slice, or the turns around a ref.
 
     The `msg_count` read is unconditional (cheap) so callers can decide
     whether to flip `include_messages` based on size.
@@ -1089,8 +1101,99 @@ async def handle_conversation_get(
     """
     from server.core.ch import sequential_reads
 
+    if input.ref is not None:
+        # The model checked the ref, so it parses.
+        return await _read_around_ref(input, parse_ref(input.ref))
+    if input.thread_id is None:  # the model refuses a call with neither
+        raise ValidationError("pass ref or thread_id")
     with sequential_reads():
-        return await _conversation_get_reads(input)
+        return await _conversation_get_reads(input, input.thread_id)
+
+
+async def _read_around_ref(input: ConversationGetInput, ref: SessionRef) -> ConversationGetOutput:
+    """The live turns `input.window` either side of the ref's turn, numbered as search
+    numbers them. The session is read in the first namespace that holds it, the addressed
+    one and then the caller's others in fan-out order (where a search hit can come from),
+    under the caller's reach in that namespace. A missing session, a turn outside the
+    reach and a held-back turn answer alike, so a turn the caller may not read looks
+    missing."""
+    from server.core.ch import sequential_reads
+    from server.knowledge.store import conversations as conversation_repo
+
+    org, sid = input.org, ref.session_id
+    missing = ConversationGetOutput(found=False, thread_id=sid)
+    namespaces = (await namespaces_to_search(org, input.namespace, "all_mine")).read
+    first, last = max(1, ref.turn - input.window), ref.turn + input.window
+    # As on a thread read: a read right after the caller's own append sees the turn.
+    with sequential_reads():
+        held = first_holder(await session_lexical.session_source(org, namespaces, sid), namespaces)
+        if held is None:
+            return missing
+        namespace, source = held
+        reach = await session_reach(org, [namespace])
+        readable = reach.by_ns[namespace]
+        writers = None if readable.everyone else reach.mine
+        thread: Mapping[str, Any] | None = None
+        if source == "conversation":
+            rows, thread = await asyncio.gather(
+                session_lexical.conversation_window(
+                    org, namespace, sid, first, last, writers=writers
+                ),
+                conversation_repo.fetch_thread(org, namespace, None, sid),
+            )
+        else:
+            rows = await session_lexical.evidence_window(
+                org, namespace, sid, first, last, writers=writers
+            )
+    # Turns can be long: the sensitivity check runs off the event loop.
+    rows = await asyncio.to_thread(without_high, rows, lambda r: str(r["turn_text"]))
+    if not any(int(r["n"]) == ref.turn for r in rows):
+        return missing
+    turns = await _session_turns(org, sid, rows, reach.mine, own=readable.own, cut=input.max_chars)
+    thread = thread or {}
+    return ConversationGetOutput(
+        found=True,
+        thread_id=sid,
+        namespace=namespace,
+        source=source,
+        title=thread.get("title", "") or "",
+        created_at=thread.get("created_at"),
+        updated_at=thread.get("updated_at"),
+        msg_count=int(rows[0]["total"]),
+        turns=turns,
+    )
+
+
+async def _session_turns(
+    org: str,
+    session_id: str,
+    rows: list[dict[str, Any]],
+    mine: tuple[str, ...],
+    *,
+    own: bool,
+    cut: int,
+) -> list[_SessionTurn]:
+    """The window rows as the answer lists them: each with its ref, who wrote it as a
+    search hit labels it, and its text cut to `cut` characters."""
+    writers = [_turn_writer(r["writers"], mine) for r in rows]
+    creators = await token_creators(org, {w for w in writers if w not in mine})
+    return [
+        _SessionTurn(
+            ref=format_ref(session_id, int(r["n"])),
+            said=r["said"],
+            ts=r["ts"],
+            by=by_label(writer, mine, own=own, creators=creators),
+            content=str(r["turn_text"])[:cut],
+            truncated=len(str(r["turn_text"])) > cut,
+        )
+        for r, writer in zip(rows, writers, strict=True)
+    ]
+
+
+def _turn_writer(writers: list[str], mine: tuple[str, ...]) -> str:
+    """The writer a turn is labelled with when several logged it: the caller when they are
+    one of them, else the first by name."""
+    return next((w for w in writers if w in mine), min(writers, default=""))
 
 
 def _thread_reader(agent: str) -> str | None:
@@ -1100,7 +1203,9 @@ def _thread_reader(agent: str) -> str | None:
     return None if agent in ("*", SENTINEL) else agent
 
 
-async def _conversation_get_reads(input: ConversationGetInput) -> ConversationGetOutput:
+async def _conversation_get_reads(
+    input: ConversationGetInput, thread_id: str
+) -> ConversationGetOutput:
     from server.knowledge.store import conversations as conversation_repo
 
     agent = _thread_reader(input.agent)
@@ -1109,14 +1214,14 @@ async def _conversation_get_reads(input: ConversationGetInput) -> ConversationGe
         input.org,
         input.namespace,
         agent,
-        input.thread_id,
+        thread_id,
     )
 
     msg_count = await conversation_repo.count_thread_msgs(
         input.org,
         input.namespace,
         agent,
-        input.thread_id,
+        thread_id,
         reach=reach,
     )
 
@@ -1129,7 +1234,7 @@ async def _conversation_get_reads(input: ConversationGetInput) -> ConversationGe
     # turns, so where the caller reads only their own sessions a thread with
     # none of their turns is missing: its title may summarise another member's.
     if msg_count == 0 and (thread is None or not reach.by_ns[input.namespace].everyone):
-        return ConversationGetOutput(found=False, thread_id=input.thread_id)
+        return ConversationGetOutput(found=False, thread_id=thread_id)
     thread_row: Mapping[str, Any] = thread if thread is not None else {}
 
     messages: list[_ConversationEntry] = []
@@ -1145,7 +1250,7 @@ async def _conversation_get_reads(input: ConversationGetInput) -> ConversationGe
             input.org,
             input.namespace,
             agent,
-            input.thread_id,
+            thread_id,
             limit=input.offset + input.limit + peek,
             order=input.order,
             reach=reach,
@@ -1173,7 +1278,7 @@ async def _conversation_get_reads(input: ConversationGetInput) -> ConversationGe
 
     return ConversationGetOutput(
         found=True,
-        thread_id=input.thread_id,
+        thread_id=thread_id,
         title=thread_row.get("title", "") or "",
         metadata=metadata_object(thread_row.get("metadata")),
         run_id=thread_row.get("run_id", "-") or "-",
@@ -1242,23 +1347,59 @@ def _conversation_read_scope() -> ReadFilters:
 async def readable_threads(
     org: str, namespace: str, thread_ids: list[str], scope: ReadFilters
 ) -> set[str]:
-    """Those of `thread_ids` whose conversation a caller of `scope` can read in the
-    namespace: a thread with a live message. None under a scope bounded below the
-    namespace, which `conversation.get` refuses. It answers a reader outside the
-    conversation ops that names threads, and refuses nothing: a thread it leaves out
-    reads as one that does not exist."""
+    """Those of `thread_ids` whose conversation a caller of `scope` can open in the
+    namespace: a thread with a live message in the caller's session reach, as
+    `conversation.get` opens one. None under a scope bounded below the namespace. It
+    answers a reader outside the conversation ops that names threads: a thread it leaves
+    out reads as one that does not exist. A namespace directory that cannot be read raises
+    `BackendUnavailableError`, as every reach read does."""
     from server.knowledge.store import conversations as conversation_repo
 
     if scope.narrowed:
         return set()
-    return await conversation_repo.live_threads(org, namespace, thread_ids)
+    reach = await session_reach(org, [namespace])
+    found: set[str] = set()
+    for part in ch_params.chunks(thread_ids):
+        found |= await conversation_repo.live_threads(org, namespace, part, reach=reach)
+    return found
+
+
+async def readable_turns(
+    org: str, namespace: str, turns: dict[str, set[str]], scope: ReadFilters, reach: Reach
+) -> dict[str, set[str]]:
+    """Of `turns` ({thread_id: msg_ids}), each thread a caller of `scope` can open in the
+    namespace, as `conversation.get` opens one: a thread with a live message in the
+    caller's session `reach` (`session_reach`, which the caller reads beside its own
+    reads). Each maps to those of its msg_ids that are live and in reach. {} under a scope
+    bounded below the namespace, and for no turns."""
+    from server.knowledge.store import conversations as conversation_repo
+
+    if scope.narrowed or not turns:
+        return {}
+    # Cut by (thread, turn), "" for a thread asked with no turn: one thread can carry
+    # every turn, so a cut by thread alone may not fit.
+    pairs = [(t, m) for t, ids in turns.items() for m in ids or ("",)]
+    live: dict[str, set[str]] = {}
+    for part in ch_params.chunks_multi(
+        pairs, widths=lambda pair: [ch_params.rendered_width(v) for v in pair]
+    ):
+        found = await conversation_repo.live_turns(
+            org,
+            namespace,
+            list(dict.fromkeys(t for t, _ in part)),
+            list(dict.fromkeys(m for _, m in part if m)),
+            reach=reach,
+        )
+        for thread, msgs in found.items():
+            live.setdefault(thread, set()).update(msgs & turns[thread])
+    return live
 
 
 async def handle_conversation_search(
     input: ConversationSearchInput,
 ) -> ConversationSearchOutput:
-    """Recorded turns by words, phrase or meaning (`session_search`). The identity sentinel
-    "-" the SDKs stamp on run_id and user_id filters nothing here."""
+    """Past-session turns by words, phrase or meaning (`session_search`). The identity
+    sentinel "-" the SDKs stamp on run_id and user_id filters nothing here."""
     scope = _conversation_read_scope()
     namespaces, skipped = await namespaces_to_search(
         input.org, input.namespace, input.namespace_scope
@@ -1284,12 +1425,14 @@ async def handle_conversation_search(
             top_k=input.top_k,
             lexical_weight=input.lexical_weight,
             scope=scope,
+            repo=input.repo,
         )
     )
     return ConversationSearchOutput(
         hits=[_wire_hit(h, home=input.namespace) for h in page.hits],
         namespaces_skipped=skipped,
         lexical_truncated=page.lexical_truncated,
+        empty_note=page.empty_note,
     )
 
 
@@ -1334,6 +1477,7 @@ async def handle_conversation_search_saved_messages(
             top_k=input.top_k,
             lexical_weight=input.lexical_weight,
             scope=_conversation_read_scope(),
+            sources=("conversation",),
             saved_only=True,
         )
     )

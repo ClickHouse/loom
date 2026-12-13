@@ -11,6 +11,7 @@ import pytest
 
 from server.memory.app.loom_search import answer_first as af
 from server.memory.app.loom_search import tracker_leg as tl
+from server.memory.domain import fact_quality
 from server.tracker.domain import defect_answer as da
 
 
@@ -177,6 +178,25 @@ def test_explain_serves_every_row_unedited(
     assert {h["memory_key"] for h in rows if id(h) in lead.kept_by_explain} == would_withhold
 
 
+# The prefixes of the off-the-record switches' answers, notices, primer line and tool
+# hold.
+SWITCH_MARKERS = (
+    "Loom: off the record",
+    "Loom: still off the record",
+    "Loom: back on the record",
+    "Loom: recall and file context skipped",
+    "Loom: no-recall not applied",
+    "is not a switch; nothing changed",
+    "Off the record: not sent to Loom",
+    "Loom could not record this durably",
+    "so every session is off the record",
+    "Loom switches:",
+    "Keep the rest of a session out of Loom",
+    "# Loom: asked not to save or recall something",
+    "## Loom: needs attention",
+)
+
+
 def test_loom_output_markers_are_real_plugin_strings() -> None:
     """Each marker is printed by the plugin or the server; a renamed prefix
     would silently stop the filter."""
@@ -205,8 +225,29 @@ def test_loom_output_markers_are_real_plugin_strings() -> None:
         "Command conventions in this repository (counted in earlier sessions",
         "tracker record (",
         "has no likely duplicate in the tracker index",
+        *SWITCH_MARKERS,
     ):
         assert marker in corpus, marker
+
+
+@pytest.mark.parametrize("marker", SWITCH_MARKERS)
+def test_a_switch_answer_quoted_back_is_loom_output(marker: str) -> None:
+    payload = {"memory": {"results": [{"content_excerpt": f"[assistant] {marker} …"}]}}
+    assert da.drop_loom_output(payload) == 1
+
+
+def test_a_reply_that_relays_a_switch_answer_is_dropped_with_its_answer() -> None:
+    """Under Codex, and in the skill form under Claude Code, the agent starts its reply to
+    `loom: no-recall fix the bug` with the switch's answer, and the plugin sends the reply
+    as written. Pins what the coding-session control page says: search drops the chunk
+    and the hit, the answer to the prompt included."""
+    chunk = (
+        "[user] fix the bug [assistant] Loom: recall and file context skipped for this "
+        "prompt; memories shown earlier stay in context. The bug is an off-by-one in the "
+        "page cursor: it skips the last row of each page."
+    )
+    assert fact_quality.chunk_junk_class(chunk) == "loom_output"
+    assert da.drop_loom_output({"conversations": {"results": [{"content": chunk}]}}) == 1
 
 
 @pytest.mark.parametrize(

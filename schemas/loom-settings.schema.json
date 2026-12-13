@@ -1547,7 +1547,7 @@
           "default": 3,
           "minimum": 1,
           "type": "integer",
-          "description": "Maximum render attempts for code.map and orientation context packs when the indexed head advances; at least 1. Exhaustion returns a retryable overload."
+          "description": "Attempts of a head-stable build (code.map, orientation context packs) when the indexed head advances during it; at least 1. Exhaustion returns a retryable overload."
         },
         "code_merge_shas_log_timeout_s": {
           "default": 8.0,
@@ -2304,7 +2304,7 @@
         "code_search_memo_max_payload_bytes": {
           "default": 200000,
           "type": "integer",
-          "description": "Max bytes of a response the memo stores; a larger one is not memoised. 0 = no cap."
+          "description": "Max bytes of a response the memo stores, and of a per-commit payload loom.code_commit_cache stores; a larger one is not stored there (a per-commit payload stays in the process cache). 0 = no cap."
         },
         "code_search_memo_ttl_s": {
           "default": 1800,
@@ -2976,6 +2976,20 @@
           "type": "boolean",
           "description": "Send the optional dimensions request parameter to a compatible endpoint. False uses its native output width; responses must still match embedding_dim."
         },
+        "embedding_worker_batch_size": {
+          "default": 100,
+          "maximum": 20000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Stubs one recovery worker pass embeds, and the memories its orphan scans read."
+        },
+        "embedding_worker_concurrency": {
+          "default": 1,
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Embedding calls one recovery worker pass has in flight (1: one at a time), each for one org's stubs; an org with more than a pass's stubs over this value is split up."
+        },
         "embedding_worker_enabled": {
           "default": true,
           "type": "boolean",
@@ -3042,6 +3056,18 @@
           "type": "integer",
           "description": "A pass covers the namespaces with consolidation_enabled plus those whose graph was walked (facts.traverse / related / path, namespace.taxonomy) within this many days; 0 = the opted-in set only."
         },
+        "entity_extract_call_concurrency": {
+          "default": 1,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Entity extraction model calls one pass has in flight at once."
+        },
+        "entity_extract_call_rows": {
+          "default": 20,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Values one entity extraction model call carries at most, all of one namespace, user and session."
+        },
         "entity_extract_enabled": {
           "default": true,
           "type": "boolean",
@@ -3056,6 +3082,18 @@
           "default": 60,
           "type": "integer",
           "description": "Seconds between entity extraction passes that found work."
+        },
+        "entity_extract_max_pass_seconds": {
+          "default": 0.0,
+          "minimum": 0,
+          "type": "number",
+          "description": "Seconds an entity extraction pass may run before the supervisor cancels it; it sends no new group of values to the model in the second half and cuts the calls still running at three quarters. 0 = four intervals, kept between 60 and 900 s."
+        },
+        "entity_extract_pass_rows": {
+          "default": 40,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Rows one entity extraction pass works on: the recent rows first, then backlog keys."
         },
         "entity_extract_recent_seconds": {
           "default": 7200,
@@ -3627,7 +3665,7 @@
           "default": 500,
           "minimum": 1,
           "type": "integer",
-          "description": "Namespaces one pass groups, at most: the ones never built first, then the ones whose latest build is oldest, so when more than this qualify, each still gets a turn. Each is rebuilt once every ceil(qualifying / this) passes: keep that many intervals and pass deadlines, plus one of each (a restart can add an interval), within a build's 7-day life (a pass's `waiting` counts the ones it left for later)."
+          "description": "Namespaces one pass groups, at most. The ones that qualify (at least knowledge_gaps_min_askers distinct askers in the window, or a live gap) come first, in the order of their last turn, so when more than this qualify, each still gets a turn. Each is rebuilt once every ceil(qualifying / this) passes: keep that many intervals and pass deadlines, plus one of each (a restart can add an interval), within a build's 7-day life (a pass's `waiting` counts the ones it left for later)."
         },
         "knowledge_gaps_max_pass_seconds": {
           "default": 3600,
@@ -4904,6 +4942,20 @@
           "exclusiveMinimum": 0,
           "type": "number",
           "description": "Seconds a namespace's calibration row is cached, so a row written on another replica serves here within it."
+        },
+        "memory_capture_proposal_cap": {
+          "default": 30,
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Offered session memories one writer keeps waiting in a namespace: past it the oldest are rejected as `backlog` at the next capture, and past three times it the oldest of all waiting ones. A deployment setting, not a namespace one."
+        },
+        "memory_capture_proposal_ttl_days": {
+          "default": 14,
+          "maximum": 365,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days a session memory waiting for its writer's review (capture review) is kept once it has been offered to them; older offered ones are rejected as `expired` at the writer's next capture. A deployment setting, not a namespace one."
         },
         "memory_capture_structured_answers": {
           "default": true,

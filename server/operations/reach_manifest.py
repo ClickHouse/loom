@@ -155,6 +155,18 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "code.repo_group.delete": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "code.repo_group.list": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "code.repo_group.set": (
+        "sdk_method",
+        "dashboard",
+    ),
     "code.repos": (
         "sdk_method",
         "plugin_hook",
@@ -741,7 +753,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "knowledge.source.worker_resources": ("sdk_method",),
+    "knowledge.source.worker_resources": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.source.worker_unlink": ("sdk_method",),
     "knowledge.suites.add_draft": ("sdk_method",),
     "knowledge.suites.dismiss_drafts": (
@@ -807,6 +822,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "memory.append_batch": ("sdk_method",),
     "memory.apply": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "memory.apply_everywhere": (
         "sdk_method",
         "dashboard",
     ),
@@ -953,8 +972,14 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "memory.instructions_plan": ("sdk_method",),
-    "memory.instructions_sync": ("sdk_method",),
+    "memory.instructions_plan": (
+        "sdk_method",
+        "plugin_hook",
+    ),
+    "memory.instructions_sync": (
+        "sdk_method",
+        "plugin_hook",
+    ),
     "memory.keys": ("sdk_method",),
     "memory.lineage": (
         "sdk_method",
@@ -1350,6 +1375,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "run.grade": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "run.list": (

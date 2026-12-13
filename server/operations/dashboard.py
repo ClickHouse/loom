@@ -129,7 +129,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "memory.link",
             "memory.outcome_run",
             "memory.outline",
-            "memory.recall",
             "memory.record.write",
             "memory.set_from_messages",
             "memory.stack",
@@ -183,6 +182,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "memory.export_evidence",
             "memory.import_evidence",
             "memory.keys",
+            # an SDK reads raw turns; an agent searches them through loom_search
+            "memory.recall",
             "observe.crystallize",
             "observe.record",
             "ops.capabilities",
@@ -309,9 +310,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ),
         "knowledge.source.worker_profiles": (
             "Experimental source worker setup; the dashboard has no worker approval view yet"
-        ),
-        "knowledge.source.worker_resources": (
-            "Experimental source worker setup; the dashboard has no resource picker yet"
         ),
         "knowledge.source.worker_unlink": (
             "Experimental source worker setup; the dashboard has no team source view yet"

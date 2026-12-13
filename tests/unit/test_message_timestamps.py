@@ -192,6 +192,53 @@ def test_evidence_rows_observe_the_message_time(monkeypatch) -> None:
     assert captured[1].observed_at is None  # → write time
 
 
+def test_msg_id_reaches_the_evidence_metadata_and_not_the_prompt(monkeypatch) -> None:
+    """A turn's msg_id names it in the session's recorded conversation: the evidence row
+    keeps it beside the operation and index, and the extractor's prompt is unchanged."""
+    import server.memory.app.extract.evidence as ev
+    from server.memory.app.extract.prompts import _build_extraction_user_prompt
+
+    m = _Message(role="user", content="hi", timestamp="2024-10-01T08:10:00", msg_id="u-1")
+    with_id = _message_dict(m)
+    assert with_id == {
+        "role": "user",
+        "content": "hi",
+        "timestamp": "2024-10-01T08:10",
+        "msg_id": "u-1",
+    }
+    plain = [{k: v for k, v in with_id.items() if k != "msg_id"}]
+    reply = [{"role": "assistant", "content": "Noted.", "msg_id": "a-2"}]
+    assert _build_extraction_user_prompt(
+        [with_id, *reply], "2024-10-01", None, last_messages=reply
+    ) == _build_extraction_user_prompt(
+        [*plain, {"role": "assistant", "content": "Noted."}],
+        "2024-10-01",
+        None,
+        last_messages=[{"role": "assistant", "content": "Noted."}],
+    )
+
+    captured: list[Any] = []
+
+    async def _write(items):
+        captured.extend(items)
+        return [SimpleNamespace(evidence_id="e") for _ in items]
+
+    monkeypatch.setattr("server.memory.app.evidence.write_evidence_rows", _write)
+    inp = MemorySetFromMessagesInput(
+        org="o",
+        namespace="n",
+        agent="a",
+        session_id="s1",
+        messages=[{"role": "user", "content": "x"}],
+    )
+    asyncio.run(ev._write_source_evidence(inp, [with_id, *plain]))
+    assert [c.metadata for c in captured] == [
+        {"operation": "memory.set_from_messages", "index": 0, "msg_id": "u-1"},
+        {"operation": "memory.set_from_messages", "index": 1},
+    ]
+    assert captured[0].session_id == "s1"
+
+
 def test_chunk_lines_carry_the_turn_clock(monkeypatch) -> None:
     """Verbatim chunks have no valid_at column; a timestamped turn keeps its
     clock inside the text so a chunk-only answer can still say the minute."""

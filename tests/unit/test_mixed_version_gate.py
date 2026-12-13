@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from scripts.gates import mixed_version
@@ -1184,3 +1186,101 @@ def test_a_review_stored_without_a_revision_is_read_as_each_build_knows_the_colu
     assert [s.split(" ", 1)[0] for s in statements] == ["INSERT", "SELECT", "SELECT"]
     assert statements[0].startswith("INSERT INTO loom.stewardship_events")
     assert "target_revision" not in statements[0] and "'review'" in statements[0]
+
+
+_CAPTURED = {"written": [{"memory_key": "gate_deploys_on_tuesdays", "version": 1}]}
+
+
+def _capture_scenario(
+    tmp_path, models_line: str, old: dict | None, listed: bool
+) -> tuple[mixed_version.Scenario, list[tuple[str, str, dict]]]:
+    """A scenario whose N-1 tree's `models_bulk.py` holds `models_line`, whose N-1 answers a
+    capture with `old` and whose N lists the captured key when `listed`; and its calls."""
+    models = tmp_path / "server" / "memory" / "api" / "models_bulk.py"
+    models.parent.mkdir(parents=True)
+    models.write_text(models_line)
+    calls: list[tuple[str, str, dict]] = []
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": None}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+
+    def call(build: str, op: str, body: dict) -> dict:
+        calls.append((build, op, body))
+        if op == "memory.set_from_messages":
+            return dict(old or {})
+        return {"entries": [{"memory_key": "gate_deploys_on_tuesdays"}] if listed else []}
+
+    scenario.call = call  # type: ignore[method-assign]
+    return scenario, calls
+
+
+@pytest.mark.parametrize(
+    ("old", "listed", "base_knows", "failures"),
+    [
+        pytest.param({**_CAPTURED, "ignored_args": ["proposed"]}, True, False, 0, id="older"),
+        pytest.param(_CAPTURED, True, False, 1, id="silent"),
+        pytest.param(
+            {**_CAPTURED, "ignored_args": ["proposed"], "proposed": ["gate_deploys_on_tuesdays"]},
+            False,
+            False,
+            2,
+            id="held",
+        ),
+        pytest.param({"written": [], "ignored_args": ["proposed"]}, False, False, 1, id="nothing"),
+        pytest.param(None, False, True, 0, id="base-knows-the-field"),
+    ],
+)
+def test_a_held_capture_is_served_by_a_base_build_without_the_field(
+    tmp_path, old: dict | None, listed: bool, base_knows: bool, failures: int
+) -> None:
+    """Fails when a base build that drops `proposed` silently, holds the capture or writes
+    nothing passes the gate, or when a base build that knows the field is asked."""
+    line = "    proposed: bool = False\n" if base_knows else "    proposed: list[str]\n"
+    scenario, calls = _capture_scenario(tmp_path, line, old, listed)
+    scenario.held_capture_across()
+    assert len(scenario.failures) == failures
+    if base_knows:
+        assert calls == []
+        return
+    assert [(build, op) for build, op, _ in calls] == [
+        ("N-1", "memory.set_from_messages"),
+        ("N", "memory.list"),
+    ]
+    sent, read = calls[0][2], calls[1][2]
+    assert sent["proposed"] is True and sent["session_id"] == read["session_id"] != "-"
+
+
+_OFFER_IGNORED = {"ignored_args": ["expire_offered_before"]}
+
+
+@pytest.mark.parametrize(
+    ("old", "listed", "base_knows", "failures"),
+    [
+        pytest.param({**_CAPTURED, **_OFFER_IGNORED}, True, False, 0, id="older"),
+        pytest.param(_CAPTURED, True, False, 1, id="silent"),
+        pytest.param({"written": [], **_OFFER_IGNORED}, False, False, 1, id="nothing"),
+        pytest.param({**_CAPTURED, **_OFFER_IGNORED}, False, False, 1, id="not-served"),
+        pytest.param(None, False, True, 0, id="base-knows-the-field"),
+    ],
+)
+def test_an_offer_time_is_ignored_by_a_base_build_without_the_field(
+    tmp_path, old: dict | None, listed: bool, base_knows: bool, failures: int
+) -> None:
+    """Fails when a base build that drops `expire_offered_before` silently, writes nothing
+    or leaves its facts unserved passes the gate, or when a base build that knows the field
+    is asked."""
+    line = "    expire_offered_before: datetime | None = None\n" if base_knows else "    x: int\n"
+    scenario, calls = _capture_scenario(tmp_path, line, old, listed)
+    scenario.capture_offer_across()
+    assert len(scenario.failures) == failures
+    if base_knows:
+        assert calls == []
+        return
+    assert [(build, op) for build, op, _ in calls] == [
+        ("N-1", "memory.set_from_messages"),
+        ("N", "memory.list"),
+    ]
+    sent, read = calls[0][2], calls[1][2]
+    assert sent["expire_offered_before"] and "proposed" not in sent
+    assert sent["session_id"] == read["session_id"] != "-"

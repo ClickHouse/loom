@@ -679,6 +679,11 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Use after memory.get_by_id when you need to amend a specific "
         "version of a memory without racing concurrent writers."
     ),
+    "memory.apply_everywhere": (
+        "Make a memory that applies only to one session, branch or person apply "
+        "everywhere, as a new version; undo=true restores the scope it removed. Use when "
+        "the user asks for a scoped note to hold everywhere."
+    ),
     "memory.bulk_set": (
         "Write many memories in one call (batch of memory.set). Use only "
         "for genuine bulk imports (ingesting a snapshot, migrating from "
@@ -976,7 +981,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "ends. Give the terminal status (completed / failed / cancelled), a "
         "one-paragraph final_response, your confidence, and in memories_used "
         "the memory_keys you ACTUALLY relied on (a subset of what you "
-        "recalled; leave out hits you ignored). Each used memory is credited; "
+        "recalled; leave out hits you ignored), and in used_versions the version of "
+        "each, in the same order, as memory.ask answered it in memory_key_versions "
+        "(decimal text; 0 for unknown). Each used memory is credited; "
         "on a completed run they also count as positive evidence. A PROCEDURE "
         "key in memories_used also records a run in that procedure's ledger "
         "(ok = the run's outcome), so following a procedure and reporting it "
@@ -1372,8 +1379,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "once, and keep your own notes in working_memory instead."
     ),
     "conversation.get": (
-        "Fetch a full conversation transcript by id. Use when the user "
-        "asks about a specific past conversation."
+        "Fetch a past conversation by thread_id, or the turns around a search hit's "
+        "`ref` (`window` turns each side)."
     ),
     "conversation.import": (
         "Import one historical chat turn with its original timestamp and `imported` provenance."
@@ -1434,7 +1441,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "where that bot's reads find it for every user; rejecting keeps the "
         "candidate as rejected. A curator's draft is promoted only by a human admin "
         "who passes approved_sha256, the content_sha256 learnings.list served, and "
-        "becomes a namespace fact; once decided it takes no other decision."
+        "becomes a namespace fact; with decision=rewrite and value that admin stores "
+        "their own text as the fact, with the draft's citation, and the draft is "
+        "closed. Once decided it takes no other decision."
     ),
     # ---- Conflicts (contradicting memories) ----
     "conflicts.list": (
@@ -1444,8 +1453,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "conflicts.resolve": (
         "Settle a conflict for one `memory_id`: `revise` keeps it and "
-        "tombstones its peers, `contract` tombstones it and reactivates "
-        "the peers, `allow` keeps all as distinct facts. Only memories "
+        "tombstones the peers flagged against it, `contract` tombstones it "
+        "and reactivates them, `allow` keeps it and them as distinct facts. Only memories "
         "`conflicts.list` shows are decided or changed. A locked memory "
         "is never tombstoned (423). Needs the namespace's admin; an agent "
         "of a workload trust also settles its own namespace. Where a user "
@@ -1497,7 +1506,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "audit.list": (
         "Query the audit log (tamper-evident per-row hashes). Use when "
         'the user asks "what happened in namespace X recently" or for '
-        "forensic investigation of changes."
+        "forensic investigation of changes. `actor` keeps the rows of up to "
+        "20 exact actors: a subject, or `human:<subject>` or "
+        "`process:<subject>` on a memory write's row."
     ),
     # ---- Code intelligence (per-merge-fresh shared index of the repo) ----
     "code.verify": (
@@ -2482,7 +2493,8 @@ ATOMIC_TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "run.complete": (
         "WHAT: Close the run: status, final_response, and memories_used — the keys "
-        "your answer relied on. This is the credit signal that trains loom's ranking.\n"
+        "your answer relied on (used_versions: their versions). This is the credit signal "
+        "that trains loom's ranking.\n"
         "WHEN: Once, when the task ends, success or failure."
     ),
 }

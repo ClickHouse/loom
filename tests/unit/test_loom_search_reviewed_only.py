@@ -20,19 +20,23 @@ from server.knowledge.app import repo_docs
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
 from server.memory.app.loom_search import handler
+from server.memory.app.search_tag_filter import stamp_row_tags
 from server.settings import settings
 
 SKIPPED = {"results": [], "skipped": "reviewed_only"}
 
 
 def _hit(key: str) -> _MemorySearchHit:
-    return _MemorySearchHit(
-        memory_key=key,
-        memory_type="semantic",
-        content_excerpt=f"text of {key}",
-        distance=0.1,
-        similarity=0.9,
-        rank_score=0.9,
+    return stamp_row_tags(
+        _MemorySearchHit(
+            memory_key=key,
+            memory_type="semantic",
+            content_excerpt=f"text of {key}",
+            distance=0.1,
+            similarity=0.9,
+            rank_score=0.9,
+        ),
+        (),
     )
 
 

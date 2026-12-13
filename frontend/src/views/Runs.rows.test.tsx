@@ -157,6 +157,30 @@ describe("Runs rows", () => {
     expect(await screen.findByRole("heading", { level: 2, name: "s-1" })).toBeInTheDocument();
   });
 
+  // A coding plugin withholds the goal of a session while it is off the record and marks the
+  // run; it relied on and wrote nothing, and is drawn as neither hollow nor folded.
+  it("off-the-record run shows the badge and withheld goal", async () => {
+    const off = run("r-off", "(off the record)", "s-1", {
+      memories_used: [],
+      metadata: { off_record: true, off_record_spans: 1 },
+    });
+    listRunsPage.mockResolvedValue({ runs: [off], total: 1, paged: true });
+    render(<Runs />);
+    const goal = await screen.findByRole("button", { name: "Goal withheld: off the record" });
+    expect(goal).not.toHaveClass("text-text-muted");
+    const row = goal.closest("tr") as HTMLElement;
+    expect(within(row).getByText("Off the record")).toBeInTheDocument();
+    expect(within(row).getByText("r-off")).toBeInTheDocument();
+    expect(within(row).queryByText("no memory activity")).toBeNull();
+    cleanup();
+
+    phoneWidth();
+    render(<Runs />);
+    const open = await screen.findByRole("button", { name: "Goal withheld: off the record" });
+    expect(open).toHaveClass("text-text");
+    expect(within(open.closest(".list-row") as HTMLElement).getByText("Off the record")).toBeInTheDocument();
+  });
+
   it("put each session under its own heading when grouped", async () => {
     listRunsPage.mockResolvedValue({
       runs: [run("r-1", "first", "s-1"), run("r-2", "second", "s-2"), run("r-3", "third", "s-1")],

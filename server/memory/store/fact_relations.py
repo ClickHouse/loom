@@ -171,18 +171,32 @@ def list_statements(
     return page(WINDOW), page(0 if named else SCAN)
 
 
+def _role_sql(passing: str = "") -> str:
+    """A neighbour's `role`, aggregated over the `side` of each of its relations: that
+    side, or `both` when they are on both sides of the entity. `passing` names a column
+    that marks the relations to count; a neighbour with none of them has the role ''."""
+    if passing:
+        least, most = f"minIf(side, {passing})", f"maxIf(side, {passing})"
+    else:
+        least, most = "min(side)", "max(side)"
+    return f"if({least} = {most}, {least}, 'both')"
+
+
 def related_sql(*, supported: bool = False, past: bool = False) -> str:
     """The neighbours of the entity spelled `{ent:Array(String)}` over any relation,
-    one row a (neighbour, role) with the summed `co_occur`, strongest first, at most
-    `{lim:UInt32}`: `object` where the entity is the subject, `subject` where it is the
-    object. `supported`: over the relations a row stands behind only, tested before the
-    sum, so a neighbour only a deleted row related is not returned; equal sums are then
-    in name order, as `related_window_sql` ranks them."""
+    one row a neighbour, strongest first and equal sums in name order, at most
+    `{lim:UInt32}`. `co_occur` is the sum over both sides of the entity's relations,
+    summed before the cut. `role` is the neighbour's side: `object` where the entity
+    is the subject, `subject` where it is the object, `both` for a neighbour on both
+    sides. `supported`: over the relations a row stands behind only, tested before the
+    sum, so a neighbour only a deleted row related is not returned.
+
+    The halves name a relation's side `side` and its sum `weight`, so the output's
+    `role` and `co_occur` name the aggregates alone and no column under them."""
     interval = interval_sql(past=past)
-    order = "co_occur DESC"
     if not supported:
         halves = f"""
-            SELECT object AS neighbor, 'object' AS role, sum(co_occur) AS co_occur
+            SELECT object AS neighbor, 'object' AS side, sum(co_occur) AS weight
             FROM loom.entity_triples
             WHERE org = {{org:String}}
               AND namespace = {{ns:String}}
@@ -190,7 +204,7 @@ def related_sql(*, supported: bool = False, past: bool = False) -> str:
               AND {interval}
             GROUP BY object
             UNION ALL
-            SELECT subject AS neighbor, 'subject' AS role, sum(co_occur) AS co_occur
+            SELECT subject AS neighbor, 'subject' AS side, sum(co_occur) AS weight
             FROM loom.entity_triples
             WHERE org = {{org:String}}
               AND namespace = {{ns:String}}
@@ -199,7 +213,6 @@ def related_sql(*, supported: bool = False, past: bool = False) -> str:
             GROUP BY subject"""
         reached = ""
     else:
-        order += ", neighbor, role"
         extra, names = _tested(past=past)
         followed = followed_sql(past=past, fact=RELATIONS)
         # One row a relation the entity is an end of; `weight` is not `co_occur`, which
@@ -218,29 +231,31 @@ def related_sql(*, supported: bool = False, past: bool = False) -> str:
             past=past,
         )
         halves = f"""
-            SELECT object AS neighbor, 'object' AS role, weight AS co_occur
+            SELECT object AS neighbor, 'object' AS side, weight
             FROM reached
             WHERE subject IN {{ent:Array(String)}} AND {followed}
             UNION ALL
-            SELECT subject AS neighbor, 'subject' AS role, weight AS co_occur
+            SELECT subject AS neighbor, 'subject' AS side, weight
             FROM reached
             WHERE object IN {{ent:Array(String)}} AND {followed}"""
     return f"""{reached}
-        SELECT neighbor, role, sum(co_occur) AS co_occur
+        SELECT neighbor, {_role_sql()} AS role, sum(weight) AS co_occur
         FROM ({halves}
         )
         WHERE neighbor NOT IN {{ent:Array(String)}}
-        GROUP BY neighbor, role
-        ORDER BY {order}
+        GROUP BY neighbor
+        ORDER BY co_occur DESC, neighbor
         LIMIT {{lim:UInt32}}
     """
 
 
 def related_window_sql(*, past: bool = False) -> str:
     """`related_sql` under the support test, over the relations the read can keep. The
-    (neighbour, role) rows are ranked by the summed `co_occur` of every relation in the
-    interval, and only the relations of the first `lim * WINDOW` are tested, so the
-    links and rows read do not grow with the entity's relations.
+    neighbours are ranked by the summed `co_occur` of every relation in the interval,
+    both sides of the entity together, and only the relations of the first
+    `lim * WINDOW` neighbours are tested, so the links and rows read do not grow with
+    the entity's relations. A neighbour's `co_occur` and `role` are those of its
+    relations that pass.
 
     A neighbour past the window has at most the sum it is ranked by. So a neighbour of
     the window keeps its place before all of them when every relation of it is
@@ -248,12 +263,12 @@ def related_window_sql(*, past: bool = False) -> str:
     (`bound`). The rows are `short` when neighbours lie past the window and fewer than
     `lim` of the window keep their place: one past it could then be among the first
     `lim`. A short read returns its first neighbour, supported or not, to carry the
-    mark."""
+    mark; with no relation that passes its `role` is ''."""
     ent = "{ent:Array(String)}"
     extra, names = _tested(past=past)
     window = f"{{lim:UInt32}} * {WINDOW}"
-    ranked = ["neighbor", "role", "total", "rn", "bound", "more"]
-    columns = [*_TRIPLE, "weight", *names, *ranked]
+    ranked = ["neighbor", "total", "rn", "bound", "more"]
+    columns = [*_TRIPLE, "weight", *names, "side", *ranked]
     reached = f"""
         SELECT {", ".join(columns)}
         FROM (
@@ -261,13 +276,13 @@ def related_window_sql(*, past: bool = False) -> str:
                    max(rn) OVER () > {window} AS more,
                    maxIf(total, rn = {window} + 1) OVER () AS bound
             FROM (
-                SELECT *, dense_rank() OVER (ORDER BY total DESC, neighbor, role) AS rn
+                SELECT *, dense_rank() OVER (ORDER BY total DESC, neighbor) AS rn
                 FROM (
-                    SELECT *, sum(weight) OVER (PARTITION BY neighbor, role) AS total
+                    SELECT *, sum(weight) OVER (PARTITION BY neighbor) AS total
                     FROM (
                         SELECT subject, relation, object, sum(co_occur) AS weight{extra},
                                if(subject IN {ent}, object, subject) AS neighbor,
-                               if(subject IN {ent}, 'object', 'subject') AS role
+                               if(subject IN {ent}, 'object', 'subject') AS side
                         FROM loom.entity_triples
                         WHERE org = {{org:String}}
                           AND namespace = {{ns:String}}
@@ -288,22 +303,23 @@ def related_window_sql(*, past: bool = False) -> str:
                        AS placed,
                    more AND placed < {{lim:UInt32}} AS short
             FROM (
-                SELECT {", ".join(ranked)},
+                SELECT {", ".join(ranked)}, {_role_sql("ok")} AS role,
                        sumIf(weight, ok) AS co_occur, countIf(ok) AS held
                 FROM (SELECT *, {followed_sql(past=past, fact=RELATIONS)} AS ok FROM reached)
                 GROUP BY {", ".join(ranked)}
             )
         )
         WHERE held > 0 OR (short AND rn = 1)
-        ORDER BY co_occur DESC, neighbor, role
+        ORDER BY co_occur DESC, neighbor
         LIMIT {{lim:UInt32}}
     """
 
 
 def related_statements(*, past: bool) -> tuple[str, str]:
     """(the first read, the read made when the first is short) of a `facts.related`
-    under the support test: the first tests the relations of the strongest `WINDOW`
-    pages of neighbours, the second every relation of the entity, and is exact."""
+    under the support test, each one row a neighbour: the first tests the relations of
+    the strongest `WINDOW` pages of neighbours, the second every relation of the
+    entity, and is exact."""
     return related_window_sql(past=past), related_sql(supported=True, past=past)
 
 

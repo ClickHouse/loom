@@ -22,6 +22,8 @@ server/code/app/answers_cache.py::reuse_allowed::1                              
 server/code/app/ask.py::handle_code_ask::2                                             telemetry
 server/code/app/ask.py::handle_code_ask::3                                             telemetry
 server/code/app/bisect.py::_time_window::1                                             logged_only_nonanswer
+server/code/app/commit_cache.py::CommitCache._read::1                                  cache_fallback
+server/code/app/commit_cache.py::CommitCache._write::1                                 write
 server/code/app/common.py::_trace_as_of::1                                             telemetry
 server/code/app/common.py::answer_args::1                                              telemetry
 server/code/app/common.py::as_of_columns::1                                            telemetry
@@ -310,6 +312,7 @@ server/memory/app/curator_opinions.py::run_step::1                              
 server/memory/app/curator_opinions.py::run_step::timeout::1                            logged_only_nonanswer  # the curator pass's model step: the proposal gets no opinion, and the pass row's `model` says how the calls ended
 server/memory/app/curator_questions.py::_holds::1                                      fail_closed            # the curator pass's question walk: a rule that cannot be read is not met, and the pass row's code for the question says so
 server/memory/app/curator_questions.py::_mirrored::1                                   fail_closed            # the curator pass's question walk: a registration that cannot be read counts as a mirrored source, so the pass counts marked askers alone
+server/memory/app/curator_questions.py::_reports::1                                    logged_only_nonanswer  # the curator pass's question walk: a report read that fails gives no report question, the pass keeps its gap questions and notes a failed leg
 server/memory/app/curator_questions.py::eligibility::1                                 fail_closed            # the curator pass's question walk: a rule that cannot be read is not met, and the pass row's code for the question says so
 server/memory/app/curator_requests.py::_unmet::1                                       fail_closed            # the refusal's wording: a mode that cannot be read refuses with the gate, as an unmet one does
 server/memory/app/decision.py::_write_decision::1                                      write
@@ -389,6 +392,7 @@ server/memory/app/namespace_types.py::get_type_config::1                        
 server/memory/app/observe.py::_coerce_str::1                                           full_answer_fallback
 server/memory/app/ops.py::_open_conflict_for_edge::1                                   write
 server/memory/app/ops.py::_open_conflict_for_edge::2                                   write
+server/memory/app/ops.py::_page_vectors.vectors::1                                     noted_by_caller  # returns None for a refused text: handle_memory_reindex counts it in left_out
 server/memory/app/ops.py::handle_memory_link::1                                        write
 server/memory/app/ops.py::handle_memory_outcome::1                                     write
 server/memory/app/ops.py::handle_memory_outcome::2                                     write

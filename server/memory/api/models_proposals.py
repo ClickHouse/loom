@@ -22,6 +22,7 @@ session memories it wrote. An automatic policy may reject, but cannot accept.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
@@ -65,6 +66,13 @@ class MemoryProposalsInput(BaseModel):
     # (namespace.get `own`), every capture in it for the single user or a person with
     # ADMIN on it; otherwise the captures the caller wrote. Default false.
     mine: bool = False
+    # With mine: when the caller was last offered a review, in an earlier session. With
+    # count_only, `expiring_3d` counts the waiting session memories last written before it
+    # that the expiry rule drops within 3 days; on a page, each such proposal has
+    # `expiring`. UTC; a later instant counts as now. None (the default): none is expiring.
+    offered_before: datetime | None = None
+    # With count_only and mine: also count `corrected_7d` (one more read). Default false.
+    corrected: bool = False
 
 
 class ProposalAdviceReason(BaseModel):
@@ -154,6 +162,26 @@ class ProposalSource(BaseModel):
     state: SourceState = ""
 
 
+# The replaced memories a proposal names (`MemoryProposal.replaces`).
+REPLACES_SHOWN = 5
+
+
+class ReplacedMemory(BaseModel):
+    memory_id: str
+    # The stored content hash; "" for a high row.
+    content_sha256: str = ""
+    # The first 400 characters of the value; "" for a high row.
+    value_preview: str = ""
+    # Pinned, locked or a definition: a keep cannot supersede it, so it is flagged beside
+    # the kept memory; revise it with the kept text instead (memory.update_by_id).
+    by_edit: bool = False
+    # The tags to send when revising it with the kept or the user's text
+    # (memory.update_by_id `tags`): its own tags and the session memory's roles joined
+    # with the user's, without decision:proposed. [] for a high row, which is never
+    # revised.
+    kept_tags: list[str] = Field(default_factory=list)
+
+
 class MemoryProposal(BaseModel):
     memory_key: str
     memory_id: str
@@ -189,6 +217,10 @@ class MemoryProposal(BaseModel):
     # Self-reported usage (run.complete / memory.outcome counters).
     used_count: int = 0
     harm_count: int = 0
+    # How often its text was said: 1, plus each time a session said it again (an exact
+    # repeat folded into it, from the usage totals' evidence count). 0 when the counts
+    # were not read.
+    seen_count: int = 0
     # What the policy thresholds say: `accept` = enough passes for a person to review,
     # `reject` = at the fail limit, "" = neither.
     ready: Literal["", "accept", "reject"] = ""
@@ -233,6 +265,21 @@ class MemoryProposal(BaseModel):
     # With mine: the tags a keep of it stores, and an edit of it should send (its tags
     # without decision:proposed, its roles joined with the user's).
     kept_tags: list[str] = Field(default_factory=list)
+    # On a session memory, in a namespace that is the caller's own: the live memories its
+    # writer wrote under the key it was captured over (or a sibling of it) that keeping
+    # it replaces: each superseded and restorable, except a `by_edit` one, which the keep
+    # flags and only an edit replaces. One retired since stands for the memory that
+    # replaced it. At most `REPLACES_SHOWN`; `replaces_total` counts them all.
+    replaces: list[ReplacedMemory] = Field(default_factory=list, max_length=REPLACES_SHOWN)
+    replaces_total: int = 0
+    # How many memories accepting it flags as conflicting beside it. On a session memory
+    # in a namespace that is the caller's own: the live or waiting memories it does not
+    # replace (another writer's, another key's, or a `by_edit` one). On any other
+    # proposal: those of its `conflict_with` still live or waiting.
+    flagged_total: int = 0
+    # With mine and offered_before: last written before it, and dropped by the expiry rule
+    # within 3 days.
+    expiring: bool = False
 
 
 class MemoryProposalsOutput(BaseModel):
@@ -246,6 +293,16 @@ class MemoryProposalsOutput(BaseModel):
     next_cursor: str = ""
     # The namespace's proposal policy: `mode` (manual / auto) and thresholds.
     policy: ProposalPolicy = Field(default_factory=ProposalPolicy)
+    # With count_only and mine: the waiting session memories `mine` counts that were last
+    # written before offered_before and are dropped by the expiry rule within 3 days. 0
+    # otherwise.
+    expiring_3d: int = 0
+    # With count_only, mine and corrected: the session memories `mine` covers that were
+    # deleted in this namespace in the last 7 days. 0 otherwise.
+    corrected_7d: int = 0
+    # With mine: the deployment's memory_capture_proposal_ttl_days, the days an offered
+    # session memory waits before it is dropped. 0 otherwise.
+    capture_ttl_days: int = 0
 
 
 class MemoryProposalDecideInput(BaseModel):

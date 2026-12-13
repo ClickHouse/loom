@@ -167,6 +167,9 @@ def _health_provider_fields(
         "providers_degraded": fake_embedding or fake_llm or provider_status["degraded"],
         "fake_embedding": fake_embedding,
         "fake_llm": fake_llm,
+        # The deferred extraction worker writes the turns a client sends with `defer`, the
+        # only past-session turns a namespace keeps with recording off.
+        "extraction_queue_enabled": settings.extraction_queue_enabled,
         "providers": provider_status["providers"],
         "problems": [p.as_dict() for p in problems],
     }
