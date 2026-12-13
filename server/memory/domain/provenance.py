@@ -235,6 +235,7 @@ PIPELINE_ACTORS: Final = frozenset(
         "process:copy-rule-runs",
         "process:embedding-rebuild",
         "process:erasure",
+        "process:knowledge-chunk-terms",
         "process:knowledge-vector-index",
         "process:knowledge-write",
         "process:loom",
