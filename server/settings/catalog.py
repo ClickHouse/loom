@@ -852,6 +852,10 @@ class ClickHouseSettings(BaseModel):
     # shape alone. Off by default: readers that split log_comment on spaces
     # gain tokens.
     ch_log_comment_statement_digest: bool = False
+    # Append `seq@<module.function>` to the `log_comment` of a sequentially consistent
+    # read: the code that asked for it, which entered its innermost sequential scope or
+    # set the setting on the statement. For CI's statement-shape test; off in production.
+    ch_log_comment_seq_site: bool = False
     # A file path: append one JSON line (`digest`, `sql`) per executed statement, to
     # collect the shapes an acceptance run executes for the analyzer corpus. '' = off;
     # never set it in production.
@@ -1061,8 +1065,9 @@ class CodeSettings(BaseModel):
     # retirement (code.repo.remove), which only deletes.
     code_intel_enabled: bool = True
 
-    # Attempts of a head-stable build (code.map, orientation context packs) when the
-    # indexed head advances during it; at least 1. Exhaustion returns a retryable overload.
+    # Attempts of a head-stable build (code.map, orientation context packs, code.read scope
+    # bundles) when the indexed head advances during it; at least 1. Exhaustion returns a
+    # retryable overload.
     code_map_render_attempts: int = Field(default=3, ge=1)
 
     # code.test_gate run recipes (LOOM_CODE_TEST_GATE_RUN_TEMPLATES): JSON list of
@@ -2661,7 +2666,7 @@ class KnowledgeSettings(BaseModel):
         int, LIVE, AfterValidator(_retired_purge_window)
     ] = Field(default=604_800, ge=0)
     # Seconds knowledge_retired_purge waits, instead of its 3600, after a pass that
-    # stopped at its 16 delete statements a table or at its time budget (1 to 3600).
+    # stopped at its 16 lists of versions or at its time budget (1 to 3600).
     knowledge_retired_purge_behind_interval_seconds: int = Field(default=300, ge=1, le=3600)
     # Seconds knowledge_chunk_terms waits, instead of its 60, after a pass that stopped
     # at its budget with postings left to write (1 to 60).
@@ -4431,8 +4436,9 @@ class MemorySearchSettings(BaseModel):
     # A query of at most this many words embeds each all-lowercase word of 4+
     # letters in the identifier spelling the caller's rows in the addressed
     # namespace use most ("datalakecatalog" -> "DataLakeCatalog"; never
-    # "what" -> "What"). A bounded read of each word's rows through two text
-    # indexes, beside the embed, reused for a minute; fail-open. 0 = off.
+    # "what" -> "What"). One read beside the embed, reused for a minute: of the
+    # spelling roll-up by key for a whole-namespace caller, of the caller's own rows
+    # for a narrowed one; fail-open. 0 = off.
     memory_search_query_spelling_max_words: Annotated[int, LIVE] = Field(default=6, ge=0)
     # Body length (chars) for bodies="excerpt" (the MCP search default); a decision or
     # constraint row keeps its stored excerpt.
@@ -4572,8 +4578,8 @@ class MemorySearchSettings(BaseModel):
 
     # ---- timeouts, budgets and caches ----
     # Seconds the query-spelling lookup may take; it overlaps the embed on a cache miss.
-    # Its reads are bounded in rows and time whatever the namespace's size, and its
-    # identifier read stops at three eighths of this bound.
+    # A whole-namespace lookup reads the spelling roll-up by key; a narrowed one reads
+    # the caller's own rows.
     memory_search_spelling_lookup_timeout_s: Annotated[float, LIVE] = Field(default=0.4, gt=0)
 
 
@@ -6107,6 +6113,14 @@ class RuntimeSettings(BaseModel):
     default_daily_user_cost_cap_usd: Annotated[float, LIVE] = Field(default=0.0, ge=0)
     # Fraction of a cap that warns its namespace's configured inbox on the next check.
     cost_budget_alert_share: Annotated[float, LIVE] = Field(default=0.8, gt=0, le=1)
+    # Seconds a namespace's caps and spend, read in one statement, answer this process's
+    # cost checks before they are read again; also the longest a failed read backs off
+    # before the next. 0 reads on every check.
+    budget_spend_cache_seconds: Annotated[float, LIVE] = Field(default=60.0, ge=0, le=600)
+    # Seconds the last read still answers a check that goes ahead uncapped when its read
+    # fails (a request's paid call) while the next reads fail; at least
+    # budget_spend_cache_seconds.
+    budget_spend_stale_seconds: Annotated[float, LIVE] = Field(default=600.0, ge=0, le=3600)
     # True: reads call no LLM (ask synthesis: 409), skip the spelling-fix and set-expansion
     # embeddings, and rerank only as named, since a reranker is a model call.
     reads_llm_free: bool = False
@@ -7043,6 +7057,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "blacklist.remove": 80,
     "blacklist.sweep": 5000,
     "calibration.get": 60,
+    # The scope's activity read, then one grouped read of the sessions on 4 threads, cut at
+    # what is left of this budget (422 SCOPE_TOO_LARGE).
+    "code.agent_sessions": 2000,
     # The scope's activity read, then 7 to 9 report statements at once on 4 threads each,
     # cut at what is left of this budget (422 SCOPE_TOO_LARGE); a cache hit is ~ms.
     "code.agent_use": 3000,
@@ -7090,7 +7107,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # fold of the provider keys between them. 300 uncached calls on a 16-member group at
     # the reads' row bounds (3,000 routes and 3,000 IDL definitions a member, 5,000
     # consumer counts a statement) measured p99 1,142 ms, about 600 ms of it the key fold,
-    # and each statement's p99 at most 82 ms, reading at most 96,256 rows.
+    # and each statement's p99 at most 82 ms, reading at most 96,256 rows. A change
+    # diagram is the "change" shape below.
     "code.diagram": 2500,
     # <=200 locations -> <=10 batched symbol-table reads
     "code.enclosing": 800,
@@ -7152,6 +7170,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # max x ~1.6. The base covers the exact symbol route and every answer before the
     # legs; `hybrid` runs the legs without a model call, `hybrid_hyde` with one.
     "code.search": 400,
+    # The session's namespaces, its events and calls side by side, then its unattributed
+    # calls; a compare reads the other session's three as well. A later page is cut from
+    # the 30 s cache.
+    "code.session_timeline": 2000,
     # two regex greps over src/, one whole-file read (cached 10 min),
     # one excerpt read, one grep count — gathered
     "code.setting_facts": 1200,
@@ -7676,6 +7698,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "memory.update": 170,
     "memory.update_by_id": 130,
     "memory.user_corrections.list": 300,
+    "memory.user_corrections.dismiss": 200,
+    "memory.user_corrections.accept": 400,
+    "memory.user_corrections.decline": 200,
+    "memory.user_corrections.undecline": 200,
     "memory.verify": 80,
     "memory_schema.approve": 120,
     "memory_schema.list": 120,
@@ -7946,6 +7972,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
 # Budgets for the request shapes an op prices separately: a handler that notes a
 # shape (`server.observability.budget_shape`) is held to that shape's budget.
 OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
+    # "change": a change diagram, which reads a merged PR's diff, drift and lines since the
+    # merge on the mirror, or an open PR's overlay, then the touched rows, two one-hop walks
+    # and the coverage reads. Three cold-process runs each on an index of 11,557 files: a
+    # merged PR's miss 1.3-2.1 s; an open PR's miss with a cold overlay 3.6-3.9 s (83
+    # files) and 10.6-10.7 s (33 files, among them generated SDK files of up to 3 MB, whose
+    # parse `code_pr_overlay_parse_window_s` bounds at 10 s); the same miss on a warm
+    # overlay under 1 s; a hit under 0.6 s.
+    "code.diagram": {"change": 12000},
     # "named_batch": up to eight `names` read side by side, names that reach the same
     # definition the same way reading it once; four runs of 40 batches of a merged pull
     # request's changed `path:line` lines, with `include_lessons=false`, measured p50
@@ -7978,6 +8012,15 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     },
     # "group": as code.callers' above.
     "code.impact": {"group": 2000},
+    # "prefix_bundle": a scope bundle the request built on a miss in the per-commit cache:
+    # the files, their outlines (one read per 200 files), up to ten caller counts four at a
+    # time and one `git cat-file` of up to 8 MB. A 2,000-file directory of a 25,000-file
+    # namespace (500,000 declarations, 2.5 million call edges) without a mirror measured
+    # p50 1,080 ms, p99 1,149 ms; reading 8 MB of blobs adds up to 220 ms and the exact
+    # pass over them about 140 ms, so about 1,500 ms in all, and the rest covers a remote
+    # store's round trips. A `count_only` read, one aggregate over the scope's file rows
+    # (p99 113 ms), takes the base budget.
+    "code.read": {"prefix_bundle": 2000},
     "code.search": {
         "group": 3500,
         "hybrid": 1500,

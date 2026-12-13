@@ -25,7 +25,7 @@ from server.memory.domain.stewardship import MAX_ITEMS
 from server.settings import settings
 from server.settings.catalog import OP_BUDGETS_P99_MS
 from server.tasks.domain.reminders import REMINDER_KIND
-from tests.integration._resources import past_rate_limit_sync, unique_org
+from tests.integration._resources import letters_id, past_rate_limit_sync, unique_org
 from tests.integration.test_namespace_reminder import ERIN, Pass, _Api, _reminded
 from tests.integration.test_namespace_reminder import api as api  # an org's admin calls
 from tests.integration.test_namespace_reminder import own_passes as own_passes  # the pass
@@ -106,13 +106,10 @@ class _Team:
         return dict(item)
 
 
-_LETTERS = str.maketrans("0123456789", "ghijklmnop")
-
-
 def _wording() -> str:
     """About 1 KiB of random letters in words: no two values read as duplicates, and
     none holds a digit run the sensitivity check could take for a card or an id."""
-    return " ".join(uuid.uuid4().hex.translate(_LETTERS) for _ in range(31))
+    return " ".join(letters_id() for _ in range(31))
 
 
 def _rows(ch_client: Any, org: str) -> list[tuple[Any, ...]]:

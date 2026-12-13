@@ -580,6 +580,7 @@ Report a namespace's documents, read-only.
 | `computed_at` | `datetime` | When the report started (UTC). |
 | `documents` | `DocumentTotals` | Live and deleted documents by format and source scheme, and retired versions. |
 | `chunks` | `ChunkTotals` | Live chunks by embedding model, and how many knowledge.search reads (under the Postgres authority it serves the current version's alone, a document written before heads excepted). |
+| `postings` | `PostingsState \| None` | The state of the namespace's postings and the counts behind it; null when the read failed or was not made (`skipped` says which). |
 | `decisions` | `DecisionTotals` | Decision rows citing a document of the namespace, by stage. |
 | `listed` | `list[InspectDocument]` | The newest live documents, at most `sample_limit`, newest first. |
 | `listed_complete` | `bool` | True when `listed` holds every live document and the count was read, and, under the Postgres authority, every document commit of the namespace was published and the listed rows were checked against it. |
@@ -1051,6 +1052,8 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `stale_dropped` | `int` | Under the Postgres authority: the candidates left out because their document's current version does not serve them (an older version still being retired, a deleted document, a write not committed); 0 otherwise. |
 | `vector_methods` | `list[str]` | The methods that ranked the vector leg: `brute_force` (exact), `hnsw` (a namespace's vector index, approximate) or both; empty when no vector leg ran. |
 | `vector_index_skipped` | `list[VectorIndexSkip]` | Each searched namespace whose method is `hnsw` that this search ranked by brute force, as `{namespace, reason}` with the reason `building`, `merging`, `filtered`, `page_size`, `requested`, `unverified` or `failed`; empty when there is none. |
+| `lexical_methods` | `list[str]` | What ranked the lexical leg: `postings` (a namespace's stored term counts), `text` (its chunks' text) or both, when the search read namespaces in both states; empty when no lexical leg ranked (`semantic` mode, `order: "recent"`). |
+| `tie_shortlisted_legs` | `list[str]` | The legs (`lexical`) whose chunks of one score at the end of the page outnumbered the rows the ranking read, so the vector read's short list chose which of them the page holds; empty when there is none. |
 | `next_cursor` | `str \| None` | With `order: "recent"`: the `cursor` that reads the next page, or null when no document follows this page. |
 | `live` | `KnowledgeLiveResults \| None` | What the request's `live_sources` returned and one outcome per source; absent when the request named none. |
 | `coverage` | `Coverage \| None` | What an answer for a past record time covers and what it may leave out; only on an answer to a request that sent `known_as_of`. |

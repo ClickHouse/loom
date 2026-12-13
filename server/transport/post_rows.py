@@ -3,9 +3,10 @@
 A budget violation when the call ran over its budget (a sampled drill-down per
 namespace), the op's audit row when it declares one, and the idempotency replay row
 when the call carried a key. They are independent, so they go out in one
-concurrent round instead of three awaited writes in a row. Both transports
-write them through `post_handler_rows`. Each row is best-effort: a failure
-is logged and never fails the call. Past the call's write deadline none is
+concurrent round instead of three awaited writes in a row, and the call does not
+wait for the audit row to land (`audit.emit_unawaited`). Both transports write
+them through `post_handler_rows`. Each row is best-effort: a failure is logged
+and never fails the call. Past the call's write deadline none is
 started (`server.core.write_deadline`): the budget row goes to a queue its
 own task sends, which no insert check would catch.
 """

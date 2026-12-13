@@ -333,10 +333,12 @@ ones from this task to the person and asks whether any should apply everywhere, 
 branch merged at or after it was written ([scoped
 memories](memory-architecture.md#scoped-memories)). Once a week the session-start hook
 asks the startup `context.pack` for the caller's ended session and branch memories of
-the repository (`scoped_ended_since`: when the pack last answered that count, else a week
-ago; `lib/session-start.mjs::scopedEndedSince`). It records each answer, printed or not
-(`scopedEndedAnswered`), so it asks again a week later; an answer without the count (an
-older server, or a count the server could not read) is asked again at the next start.
+the repository (`scoped_ended_since`: when that count's line last printed, or the pack
+last answered none, else a week ago; `lib/session-start.mjs::scopedEndedSince`). The
+attention section marks a count once its line prints, and `scopedEndedAnswered` marks an
+answer of none, so either is asked again a week later. A count left in `Also waiting:`
+behind another line of its slot, and an answer without the count (an older server, or a
+count the server could not read), are asked again at the next start.
 When any ended, it prints one attention line naming the keys that fit
 (`lib/attention.mjs::endedScopeAttention`): `2 session or branch notes ended since 5 Dec
 ("deploy_url", "skip_e2e"); offer to apply one everywhere with loom_op
@@ -360,6 +362,28 @@ whose prompt and input are the same for every capture. The recorder writes the t
 the corrections that pass `validate` when the call answered with its list. A switch line
 (`loom: …`) is never examined. An event is read by its author and the namespace's admins
 (`memory.user_corrections.list`).
+
+**The plugin's side.** The plugin declares a capture only after a session start showed the
+person, once per server, org and namespace, that Loom counts corrections there, and only
+while its own switch is on (`LOOM_USER_CORRECTIONS`, the plugin option `user_corrections`,
+`user_corrections` in `~/.loom/config.json`; `lib/user-corrections.mjs`,
+`captureDeclaration`). The keys it sends are the ones the session recalled, read from the
+recalled stash before the session end removes it. Its file-context lookups send the
+session's run in `X-Loom-Run-Id`, so the rows they print are among the run's receipt keys.
+
+**Offers and the mark.** The session start asks for the person's open offers
+(`memory.user_corrections.list` with `offers_only`) and gives them to the agent in the
+needs-attention section's last slot, which prints one line a start: an offer's line is
+followed by one naming accept and decline, and the rest are counted in "Also waiting" with
+no such line. The agent asks the person and answers with `memory.user_corrections.accept`
+or `.decline` (`server/memory/app/user_corrections_ops.py`). An offer's line shows again only
+when its count of sessions rose and a week passed (`onRise` in `lib/attention.mjs`), or at
+the next start after an undecline reopened it: its `reopened_at` is part of the item's key. A
+memory a correction contradicts carries `(contradicted by the user on <date>; confirm
+first)` on search hits, recalled lines and file-context rows for its author, or for
+everyone once two authors made one, until it is revised or the corrections are dismissed
+(`server/memory/app/search/user_contradicted.py`); the plugin's prompt recall strips the
+label from a line's lead as it strips the other labels.
 
 ## Restatements of a replaced value
 

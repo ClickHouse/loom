@@ -146,7 +146,9 @@ client may use (`sessionId`, `transcriptPath`, `toolName`, `toolInput`,
 wrong type is dropped. The code hook (`loom-code-shunt`) is the exception: it
 reads each client's own field names through that client's adapter
 (`lib/adapters/<client>.mjs`; for Claude Code and Codex, `tool_name`,
-`tool_input`, `session_id` and `cwd`) and maps no other spellings onto them.
+`tool_input`, `session_id` and `cwd`; for Cursor, `conversation_id` too; for
+Copilot CLI, `sessionId`, `toolName` and `toolArgs`) and maps no other
+spellings onto them.
 
 ## Off the record
 
@@ -698,7 +700,10 @@ in.
   all, header included; items that do not fit, and an item whose line is
   empty, are counted in one `Also waiting: …` line. When that line does not
   fit either, it takes the last item line's place, never one of the first
-  slot's, and then leaves out its groups from the last slot back. It counts
+  slot's, and then leaves out its groups from the last slot back. The last
+  slot (operator gaps, user-correction offers, native memory, ended notes, the
+  capture review gap) prints one line, its first item's; the others are counted and keep no
+  marker, so a later start prints them. It counts
   inside `LOOM_CONTEXT_TOKEN_BUDGET`: a primer over the budget loses whole
   trailing lines of the pack text, inside the recalled-data block, and
   nothing else. A primer already over it without
@@ -714,8 +719,17 @@ in.
   in the namespace. Each is
   printed at most once a week per server, org and namespace, and the
   conflicts line sooner when the count rose; a count back at zero starts
-  over. The notice, the first due by priority: a start that could keep no
-  record of a session continuing an off-the-record one, at every such start;
+  over. Then the person's open user-correction offers (one
+  `memory.user_corrections.list` with `offers_only`, at most 1.5 s, with user
+  corrections counted: **loom-session-start, user corrections**, below), each a
+  line that asks the agent to ask the person whether to pin it, followed by one
+  line naming `memory.user_corrections.accept` and `.decline`; an offer's line
+  is printed when the offer first appears, again only when its count of
+  sessions rose and its last print is a week old, and at the next start after
+  `memory.user_corrections.undecline` reopened it (its `reopened_at` makes it a
+  new item); one counted in "Also waiting" brings no such line. The notice, the first due by priority: a start
+  that could keep no record of a session continuing an off-the-record one, at
+  every such start;
   a shared namespace that
   records everyone's sessions (`namespace.get` answers recording on and
   `own: false`), with how a member deletes their own, once on this machine
@@ -725,15 +739,22 @@ in.
   as itself in a namespace its creator owns (`own: false`,
   `own_with_personal_token: true`), and once more, naming `record_sessions`,
   when that option is turned on; with `record_sessions` on in a shared
-  namespace, once, that its admin sets its recording; then the review notice
-  for conflicted rows, at most once a day unless the count changed; once
+  namespace, once, that its admin sets its recording; once per server, org and
+  namespace where the list answers `counting: true`, that Loom counts user
+  corrections there, who sees them and how to stop it; then the first due
+  offer worded for the person (it can be one counted in "Also waiting"), with
+  its sessions and the Memories page's link; then the review notice for conflicted rows, at most
+  once a day unless the count changed; once
   on this machine whatever the server or namespace, the `loom:` switches; last,
   the native memory notice (below). A server
   that answers no `own` shows none of the first three. Under Claude Code's plugin
   the notice is the hook's `systemMessage` and the primer its
   `additionalContext`; without a notice the hook prints plain text. Under
   Codex or a hand-wired client the notice is the section's first line,
-  `Tell the user once: …`, inside its limits. The once and weekly markers
+  `Tell the user once: …`, inside its limits; there a notice of the last
+  priority (conflicts, the switches, native memory) that would leave no room
+  for the first slot's first item and its trailer is not shown and not
+  marked, so a later start shows it. The once and weekly markers
   live under `~/.loom/state/` (directory mode 0700), so a reboot or the daily
   sweep of tmp state files does not show them again; the daily throttle's
   marker is a tmp state file. `namespace.get` is read whenever the memory
@@ -770,6 +791,13 @@ in.
   recording on in an own namespace, the primer tells the agent how to stop
   it when the user asks: on the recording line, or, where the toolset lists
   no conversation tool (the default `coding` one), on a line of its own.
+- **loom-session-start, user corrections.** With user corrections counted
+  (`LOOM_USER_CORRECTIONS`, else the plugin option `user_corrections`, else
+  `user_corrections` in `~/.loom/config.json`, default on) the session start
+  asks for the person's open offers and shows the counting notice
+  (**needs attention**, above); off, it asks nothing and the session capture
+  declares nothing. A server without the op (404), an error or a slow answer
+  shows no line and no notice.
 - **loom-file-context.** After a local read of a file in the checkout and
   before Edit/Write, asks memory.for_file what Loom knows about the file (its
   files[] facet, the person's namespace and the repository's team-rules
@@ -778,7 +806,8 @@ in.
   whose tags carry an id only this install can compute, and after the block,
   in the plugin's words, how to remove a wrong team rule and read rows left
   out (each only when the server's text ends with that footer). Every
-  request carries `include_taken_up: true`, so the server adds the file rules
+  request carries the session's run in `X-Loom-Run-Id`, so the rows it prints
+  are filed under the run's read receipts, and `include_taken_up: true`, so the server adds the file rules
   of the memory namespaces the person took up, which the request does not
   name: each prints inside the block on one line that names its namespace
   and author, `- Team rule (namespace "team-pay", by lee, 3 days ago) …`,
@@ -951,13 +980,22 @@ in.
   reason, tool, path, lines, the answer's op and trace, and what it follows)
   in the session's spool in $TMPDIR (lib/code-events.mjs). A detached
   loom-code-events-flush posts a spool to code.hook_events at 20 lines, a
-  minute after its last post, at Stop and SessionEnd, and once it has been
-  idle ten minutes. A line leaves the spool only once the server stored or
+  minute after its last post, at Stop and SessionEnd unless the session is
+  off the record, and once it has been idle ten minutes. A line leaves the spool only once the server stored or
   refused it: after a 404 the spool waits an hour, a chunk that got no
   answer, a 408, 429 or 5xx is posted again unchanged, and a line older than
-  seven days is dropped. Under Codex, whose MCP calls carry no session, a
-  call of the loom_code_symbol or loom_code_callers tool an answer named is
-  recorded as followed (tool_follow). An issue search records no event.
+  seven days is dropped. Under Codex, Cursor and Copilot CLI, whose MCP calls
+  carry no session, a call of the loom_code_symbol or loom_code_callers tool
+  an answer named is recorded as followed (tool_follow). An issue search
+  records no event, and only Claude Code and Codex answer one. The code hook
+  bundle runs in Cursor (Grok Build) and Copilot CLI as `PreToolUse <client>`,
+  and as `SessionEnd <client>`, which flushes the session's spool; no Loom
+  command installs those entries yet. A Cursor Read, a Cursor Shell command
+  that names no cwd, a Copilot view, grep or rg, and a Copilot bash command
+  that names a shellId are never refused: one the rules would refuse is
+  recorded as observed, refusal_unverified. Such a Shell or bash command runs
+  in a shell an earlier cd may have moved, which the payload does not name.
+  A read of a directory or of a missing path is not judged.
   LOOM_CODE_SHUNT=off, local_first and `git config loom.codeShunt off` (one
   repository) stand it down; the calls then run and are recorded as shunt_off.
 - **loom-mentor-hint.** On a loom tool result, lifts the store's one `hint`
@@ -2781,8 +2819,15 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   the checkout, one git ignores, one of another repository inside it. The
   edit-tool calls are read from a Claude Code transcript; a Codex session's
   list is sent without that check. A server before 1.4.0 ignores the field.
-  The
-  hook removes the session's recalled-key stash, whatever it sent
+  Once a session start showed the person that Loom counts user corrections in
+  the namespace, and while they are counted (**loom-session-start, user
+  corrections**), each window declares `count_user_corrections: true` and sends
+  the keys of the recalled-key stash as `served_keys` (at most 200, first
+  recalled first), so the server can record the turns where the person corrects
+  the agent and name the memory a correction contradicts. A server that does
+  not know the fields names them in `ignored_args`. The
+  hook removes the session's recalled-key stash after the last window is
+  handed off, whatever it sent
   (loom-capture removes its code-trace stash). The turn journal stays, because
   the other SessionEnd hooks run alongside it and read it too;
   loom-session-start removes this user's tmp state files untouched for 24

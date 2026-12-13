@@ -23,6 +23,7 @@ import {
   recordId,
   relativeForLookup,
   releaseLookup,
+  runLabelHeaders,
   seenKey,
   targetPath,
   withHeld,
@@ -407,6 +408,30 @@ test("sends the flag: every lookup asks for the rules of the namespaces the call
   assert.deepEqual(
     bodies.map((b) => b.extra_namespaces),
     [undefined, ["code-x"]],
+  );
+});
+
+test("the lookup carries the session's run as the ledger label beside the repository header", async () => {
+  const sent = [];
+  const post = async (_op, _body, opts) => {
+    sent.push(opts);
+    return { total: 0, rendered: "" };
+  };
+  const scope = { org: "o", namespace: "me", tags: ["project:x"], repo: { id: "abc" } };
+  const bound = { token: "t", headers: runLabelHeaders("s1", () => "run-s1") };
+  await lookupFileContext({ scope, rel: "src/pay.py", tokenBudget: 300, entry: null, repoIds: [], post, bound });
+  assert.equal(sent[0].headers["x-loom-run-id"], "run-s1");
+  assert.equal(sent[0].headers["X-Loom-Repo"], "repo:abc");
+  assert.equal(sent[0].token, "t");
+  assert.deepEqual(
+    runLabelHeaders("", () => "run-x"),
+    {},
+    "no session, no label",
+  );
+  assert.deepEqual(
+    runLabelHeaders("s1", () => ""),
+    {},
+    "no run, no label",
   );
 });
 

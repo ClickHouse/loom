@@ -32,9 +32,11 @@ describe("code client", () => {
     post.mockResolvedValue({});
     await codeDiagram(id, { kind: "calls", symbol_id: "s" });
     await codeDiagram(id, { kind: "calls", name: "f" });
+    await codeDiagram(id, { kind: "change", pr_number: 12 });
     expect(post.mock.calls.map(([op, body]) => [op, body])).toEqual([
       ["/v1/code.diagram", { ...id, kind: "calls", symbol_id: "s" }],
       ["/v1/code.diagram", { ...id, kind: "calls", name: "f" }],
+      ["/v1/code.diagram", { ...id, kind: "change", pr_number: 12 }],
     ]);
   });
 });

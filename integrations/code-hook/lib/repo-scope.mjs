@@ -490,6 +490,12 @@ function hitEntry(ts, match, st, originAt) {
     searchable: hit.searchable !== false,
     coverage: typeof hit.embedding_coverage === "number" ? hit.embedding_coverage : 1,
     primaryNamespace: primaryNamespaceOf(hit),
+    // Whether memories naming the repository's PRs and issues are checked for
+    // being out of date (`code.index_status`'s `event_coverage`), for the
+    // client status check; null from a server that answers none.
+    eventCoverage: st?.event_coverage
+      ? { state: String(st.event_coverage.state || ""), line: String(st.event_coverage.line || "") }
+      : null,
     // What the primer reads of the status answer, kept for a process that
     // takes this entry from the cache; null when the server did not answer it.
     status: st

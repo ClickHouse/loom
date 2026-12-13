@@ -3,8 +3,8 @@ the postings of chunks that are gone.
 
 `loom.chunk_terms_mv` writes a chunk's postings inside its insert. It cannot write the
 postings of a chunk stored before it, say that a namespace's postings are complete, or
-remove the postings of chunks a path deleted without naming the table (the
-retired-version purge, a retention that drops chunks, a build that predates the table).
+remove the postings of chunks a path deleted without naming the table (a retention
+that drops chunks, a build that predates the table).
 One pass takes every namespace that holds a chunk of the serving model the view would
 write, those with no `terms` row first, then those still filling, then the complete
 ones, the largest first in each, and does for each what its row asks

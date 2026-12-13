@@ -511,6 +511,14 @@ class KnowledgeSearchOutput(BaseModel):
     # force, as `{namespace, reason}` with the reason `building`, `merging`, `filtered`,
     # `page_size`, `requested`, `unverified` or `failed`; empty when there is none.
     vector_index_skipped: list[VectorIndexSkip] = Field(default_factory=list)
+    # What ranked the lexical leg: `postings` (a namespace's stored term counts), `text`
+    # (its chunks' text) or both, when the search read namespaces in both states; empty
+    # when no lexical leg ranked (`semantic` mode, `order: "recent"`).
+    lexical_methods: list[str] = Field(default_factory=list)
+    # The legs (`lexical`) whose chunks of one score at the end of the page outnumbered
+    # the rows the ranking read, so the vector read's short list chose which of them the
+    # page holds; empty when there is none.
+    tie_shortlisted_legs: list[str] = Field(default_factory=list)
     # With `order: "recent"`: the `cursor` that reads the next page, or null when no
     # document follows this page. A page can hold fewer than `top_k` hits and still
     # have one. Absent in relevance order, which is not paged.

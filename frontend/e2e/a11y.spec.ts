@@ -535,6 +535,18 @@ test.describe("open overlays", () => {
     expect(await violations(page)).toEqual([]);
   });
 
+  test("a repository's Agent use tab", async ({ page }) => {
+    const repos = codeReposFixture().map((r) =>
+      r.branch === "25.7" ? r : { ...r, my_status: "member" as const, my_role: "viewer" as const },
+    );
+    await installApi(page, { codeRepos: repos });
+    await page.goto("/repositories?repo=code-clickhouse&tab=agent-use");
+    await expect(page.getByRole("tab", { name: "Agent use" })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("table", { name: "By client" })).toBeVisible();
+    await expect(page.getByText("Reads and searches checked", { exact: true }).first()).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+  });
+
   test("the task sheet at 1000 px", async ({ page }) => {
     await page.setViewportSize({ width: 1000, height: 900 });
     await open(page, "/tasks");

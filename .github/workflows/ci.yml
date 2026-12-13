@@ -927,6 +927,9 @@ jobs:
       LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS: "1"
       # Extraction policies and the model-call switch likewise; the tests wait it out.
       LOOM_MODEL_CALLS_POLICY_REFRESH_SECONDS: "2"
+      # A namespace's caps and spend reach every web process at its next read; the tests
+      # wait it out.
+      LOOM_BUDGET_SPEND_CACHE_SECONDS: "2"
       LOOM_BASE_URL: http://localhost:7777
       LOOM_EMBEDDING_MODEL: fake-ngram-1024
       LOOM_LLM_PROVIDER: fake
@@ -1285,6 +1288,7 @@ jobs:
       LOOM_JWT_SECRET: ci-only-jwt-secret
       LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS: "1"
       LOOM_MODEL_CALLS_POLICY_REFRESH_SECONDS: "2"
+      LOOM_BUDGET_SPEND_CACHE_SECONDS: "2"
       LOOM_BASE_URL: http://localhost:7777
       LOOM_EMBEDDING_MODEL: fake-ngram-1024
       LOOM_LLM_PROVIDER: fake
@@ -1442,6 +1446,8 @@ jobs:
       LOOM_LATENCY_BUDGET_MULTIPLIER: "10"
       LOOM_BACKGROUND_WORKERS: "off"
       LOOM_INSTANCE_LABEL: "ci:integration-postgres"
+      # A sequential read names the code that asked for it, for the statement-shape test.
+      LOOM_CH_LOG_COMMENT_SEQ_SITE: "true"
       # The deployment's default code namespace, which the leakage gates' code-scope
       # cases resolve bare code.* calls to.
       LOOM_CODE_ORG: ci
@@ -1613,6 +1619,7 @@ jobs:
           tests/integration/test_memory_expiry.py
           tests/integration/test_memory_promote.py
           tests/integration/test_memory_search.py
+          tests/integration/test_write_statement_shapes.py
           tests/integration/test_query_vector_once.py
           tests/integration/test_served_status_fixture.py
           tests/integration/test_memory_apply.py
@@ -1630,6 +1637,7 @@ jobs:
           tests/integration/test_history_rejection_reason.py
           tests/integration/test_redact_clears_rejection_reason.py
           tests/integration/test_graph_walk_support.py
+          tests/integration/test_graph_marks_postgres.py
           tests/integration/test_erasure.py
           tests/integration/test_erasure_mirror_mark.py
           tests/integration/test_sql_surface_live_ch.py

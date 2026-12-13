@@ -14,9 +14,11 @@ instead. A bare refusal ("no", "skip that", "not now") says nothing about what i
 and is not one; neither is a new instruction the agent could not have known, or the
 person changing an instruction of their own that the agent followed.
 An event is private to the person who said it and the namespace's admins. It names the
-memory the session was served that the correction contradicts, when there is one. This
-page covers what is recorded, which memories the corrections call sees to name the
-contradicted one, the switches, and who reads an event.
+memory the session was served that the correction contradicts, when there is one. A
+correction its author repeats in a second session is offered to them once, to pin as a
+memory, and a memory the user said is wrong is marked where it is served. This page covers
+what is recorded, which memories the corrections call sees to name the contradicted one,
+the switches, who reads an event, offers, the mark and the weekly rate.
 
 A user correction is not a memory. The capture still extracts the instruction as a fact
 when it holds beyond the session; the event records that the agent had to be corrected.
@@ -122,6 +124,13 @@ and set it again ([rolling upgrades](../../architecture/rolling-upgrades.md)).
 An SDK caller of `memory.set_from_messages` that does not send `count_user_corrections`
 writes no event.
 
+A coding plugin declares a capture only after it showed the person, at a session start,
+the notice that Loom counts user corrections in the namespace, and only while its own
+switch is on: `LOOM_USER_CORRECTIONS`, else the plugin option `user_corrections` ("Count
+user corrections"), else `user_corrections` in `~/.loom/config.json`, default on. With the
+switch off the plugin neither declares a capture nor shows offers. A declared capture also
+sends the memory keys the session recalled (`served_keys`, at most 200).
+
 ## Who reads an event
 
 `memory.user_corrections.list` answers the namespace's totals over the last `weeks` ISO
@@ -144,6 +153,147 @@ namespace records conversations. The blacklist blanks the claim, the instruction
 excerpt of an event that matches a pattern, and so does a value its writer deleted; the event
 still counts.
 
+## Offers
+
+A correction its author gave in two or more sessions is an offer, to that author only. The
+corrections of an offer come from captures of one repository and share the memory that
+already states the instruction, else the memory they contradict, else their subject. An
+offer is open while:
+
+- two or more distinct sessions of the author corrected it, none of them dismissed;
+- the author has not accepted it;
+- the author's newest correction of it is newer than their last decline.
+
+`memory.user_corrections.list` with `offers_only` answers the caller's open offers (at most
+20, the newest correction first): the offer id (`uc_` and 16 hex), the newest correction's
+subject, what was wrong and what to do instead, the stated memory when there is one, the
+count of sessions, the newest five sessions with their date and their run's goal, and
+`reopened_at`, when the caller last reopened it with an undecline. It reads no totals:
+`corrections` and `turns` are 0. Nobody else sees an author's offers, and a token narrowed
+below the namespace sees none.
+
+The author answers an offer through their agent:
+
+| Op                                  | Effect                                                                                 |
+| ----------------------------------- | -------------------------------------------------------------------------------------- |
+| `memory.user_corrections.accept`    | pins it for the caller (`apply_to: "me"`, the default) or for the namespace (`"team"`) |
+| `memory.user_corrections.decline`   | quiet until the author corrects it again                                               |
+| `memory.user_corrections.undecline` | reopens a declined offer, named by its subject or its id                               |
+
+An accept writes through `memory.set` or `memory.pin`, under the namespace's review rules,
+so a namespace that reviews proposals answers `proposed`: the memory serves nothing until
+an admin accepts it under Review queue → Proposals.
+
+| Offer                                   | `apply_to: "me"`                                                       | `apply_to: "team"`                       |
+| --------------------------------------- | ---------------------------------------------------------------------- | ---------------------------------------- |
+| No stated memory the caller can read    | writes `user_correction_<group>_<16 hex>` with the instruction, pinned | writes `user_correction_<group>`, pinned |
+| States a memory that applies everywhere | writes the caller's own row with the stated memory's words             | pins the stated memory; no second row    |
+| States the caller's own person memory   | pins that memory                                                       | writes `user_correction_<group>`, pinned |
+| States a session or branch memory       | writes the caller's own row with the stated memory's words             | writes `user_correction_<group>`, pinned |
+
+A stated memory the caller cannot read, that is live under several identities, or that is
+another person's own memory counts as no stated memory: its words are never copied. A `me`
+row is tagged `scope:person` with the caller's person tag, so the automatic surfaces serve
+it only to the caller ([memories kept for one
+person](search-and-ask.md#memories-kept-for-one-session-branch-or-person)), and its key
+ends in that tag's 16 hex: two authors who accept the same correction for themselves keep
+two rows. The team row's value
+is the instruction followed by the dates of its sessions. A team key that already holds
+other text (another author's row, a proposal, a memory written by hand), or this text in a
+memory that serves nothing (rejected or superseded), is never written over: the accept
+answers `team_key_held` and names the key. A write that another memory of the same scope
+absorbs, merged into its key or stored as its duplicate, pins that memory instead, as for a
+stated memory; when the caller may not pin it, the accept answers `merged` or `duplicate`
+and records no accept. A team accept retried after its row was written answers from that
+row, so a row stored as a duplicate pins the memory it repeats. An accept replayed after it
+succeeded answers `already_accepted` with the key. A refused write answers the refusal's
+code and records no accept, so the offer stays open.
+
+An id the caller has no open offer for answers `not_found`. Accept, decline, undecline and
+dismiss are audited with ids, and a subject only as its SHA-256.
+
+## Marked memories
+
+A memory a user said is wrong carries a label where it is served:
+
+```text
+(contradicted by the user on 2026-11-18; confirm first)
+```
+
+The label marks search hits of the request's namespace (`contradicted_by_user` holds the
+date), the `context.pack` lines built from search hits (not its pinned or listed lines),
+`memory.ask` lines and the rows of `memory.for_file`. It is shown to the author of a
+correction that contradicts the memory, and to everyone once two or more authors did. A memory is marked while the revision it holds now is the one a correction
+contradicted and the correction was not dismissed: any revision of the memory clears the
+mark. A row written before content hashes were stored is matched by the time of its
+revision. A token narrowed below the namespace sees no mark. When several labels apply,
+an out-of-date label wins over the mark, and the mark over a scope label.
+
+Each replica reads the namespace's contradicted memories (at most 2,000 rows, one per
+memory, revision and author) at most once a minute, one read at a time. A search waits for
+it no longer than its own timeout and `memory.for_file` no more than 20 ms past its rows; a
+read that ends later fills the cache for the next request. A dismissal clears that
+replica's cache at once.
+
+The namespace's worklist lists each memory that two or more people contradicted at the
+revision it holds as the kind `user_contradicted` (Contradicted by the user), newest
+correction first ([the worklist](../namespaces-and-sharing.md#memories-contradicted-by-users-in-the-worklist)).
+Fixing the memory, or dismissing the corrections, removes the entry.
+
+## Dismissing a correction
+
+`memory.user_corrections.dismiss` takes an `event_id` or a `memory_key`. With an event it
+dismisses that correction; with a key, every correction of that memory a session was served.
+A caller dismisses their own corrections, and a namespace admin anyone's; any other id
+answers `not_found`. A dismissed correction no longer marks its memory, counts toward an
+offer or counts in the rate, and a replayed capture does not bring it back.
+
+## The weekly rate
+
+`memory.health` answers `user_corrections`: for each of the last `correction_weeks` ISO
+weeks (default 12, at most 12), oldest first, the corrections not dismissed, the user turns
+captures examined, the sessions, and two rates: corrections per 100 user turns and per
+session. A week with no examined turn has no rate (`null`), never 0. The whole series is
+`null` until every live replica runs the migration that adds the table, when the read fails
+(the answer's `partial` names `user_corrections_unread`), and with `events_only`. The
+dashboard's Health page shows the series as a table, newest week first, with the counts
+beside each rate.
+
+## In the coding plugins
+
+At a session start the plugin asks for the person's open offers (1.5 s at most; nothing on
+an error or from a server without the op). An offer is a line for the agent, one a start;
+the others are counted in `Also waiting` and printed at a later start:
+
+```text
+Ask the user whether to pin uc_0123456789abcdef (corrected in 2 sessions); accept only on yes, decline on no: use pnpm, not npm
+```
+
+and after it one line names the ops: accept on yes, decline on no, and
+`apply_to: "team"` only after asking. An offer is shown when it first appears, again only
+when its count of sessions rose and a week passed since it was last shown, and at the next
+start after an undecline reopened it. The person sees a notice naming the instruction, its
+sessions and a link to the Memories page. The
+first session start in a namespace that counts corrections shows the notice that Loom
+counts them, who sees them, and how to stop it on that machine.
+
+The plugin's file-context lookups send the session's run in `X-Loom-Run-Id`, so the
+memories they serve are filed under the session's run ([read
+receipts](../../architecture/read-receipts.md)) and a declared capture can name them.
+
+## From the command line
+
+```bash
+loom memory user-corrections list --namespace <ns>                 # your corrections and the totals
+loom memory user-corrections list --namespace <ns> --all --weeks 4 # every author's, for an admin
+loom memory user-corrections dismiss <event_id|memory_key> --namespace <ns>
+loom memory user-corrections undecline <subject|offer_id> --namespace <ns>
+```
+
+`list` takes `--dismissed` to include dismissed corrections and `--json` for the raw answer.
+`dismiss` exits 1 with `no user correction <id> of yours in <namespace>` when nothing was
+dismissed, and `undecline` with `no declined offer for <subject> in <namespace>`.
+
 ## Erasure
 
 Every row reaches the table through the refusal fence, which holds the erasure lease, so no
@@ -153,11 +303,16 @@ rows filed under the capture's `user_id`. See [retention and erasure](retention-
 
 ## Operations
 
-| Op                             | What it does                                                          |
-| ------------------------------ | --------------------------------------------------------------------- |
-| `memory.set_from_messages`     | `count_user_corrections` and `served_keys` declare a counting capture |
-| `memory.user_corrections.list` | the namespace's totals and the events the caller may read             |
-| `namespace.register`           | `user_corrections` turns counting off or on for a namespace           |
+| Op                                  | What it does                                                            |
+| ----------------------------------- | ----------------------------------------------------------------------- |
+| `memory.set_from_messages`          | `count_user_corrections` and `served_keys` declare a counting capture   |
+| `memory.user_corrections.list`      | the namespace's totals, the events the caller may read, or their offers |
+| `memory.user_corrections.dismiss`   | dismisses a correction, or every served correction of a memory          |
+| `memory.user_corrections.accept`    | pins an open offer for the caller or the namespace                      |
+| `memory.user_corrections.decline`   | declines an open offer until it is corrected again                      |
+| `memory.user_corrections.undecline` | reopens a declined offer                                                |
+| `memory.health`                     | `user_corrections`: the weekly rate                                     |
+| `namespace.register`                | `user_corrections` turns counting off or on for a namespace             |
 
 Fields: [operations reference](../../reference/operations/memory.md#memoryuser_correctionslist).
 

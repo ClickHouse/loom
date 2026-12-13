@@ -33,11 +33,11 @@ import {
   reviewing,
   stopLine,
   stopReviewLine,
-  tokenId,
   updateEntry,
   x2Due,
   x2Line,
 } from "../lib/capture-review.mjs";
+import { tokenId } from "../lib/loom-client.mjs";
 import { readJsonFile, sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 
 const NOW = Date.UTC(2026, 11, 1, 12);

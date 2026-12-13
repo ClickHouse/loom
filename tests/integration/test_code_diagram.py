@@ -1,8 +1,10 @@
-"""code.diagram over HTTP on an ingested repository: both kinds parse, a second
-identical call is served from the per-commit cache, and a compiler tier landing at the
-same commit draws the diagram again. A repository group's service diagram draws the
-contract between its members, is served again from the process cache until a member
-ingests, and is refused to a caller who cannot read every member."""
+"""code.diagram over HTTP on an ingested repository: every kind parses, a second
+identical call is served from the per-commit cache, a compiler tier landing at the same
+commit draws the diagram again, and a change drawn from a caller's diff stays out of the
+shared cache, kept for that caller alone in the web process that drew it. A repository
+group's service diagram draws the contract between its members, is served again from the
+process cache until a member ingests, and is refused to a caller who cannot read every
+member."""
 
 from __future__ import annotations
 
@@ -98,8 +100,67 @@ async def test_both_kinds_parse_and_a_repeat_is_served_from_the_commit_cache(
             assert (await _diagram(http, module_body))["cached"]
 
 
-async def _diagram(http: httpx.AsyncClient, body: dict[str, Any]) -> dict[str, Any]:
-    response = await http.post("/v1/code.diagram", json=body)
+_DIFF = (
+    "diff --git a/pkg/api/handlers.py b/pkg/api/handlers.py\n"
+    "--- a/pkg/api/handlers.py\n+++ b/pkg/api/handlers.py\n"
+    "@@ -5,1 +5,1 @@\n-    return query(x) + query(x)\n+    return query(x)\n"
+)
+
+
+async def test_a_diffs_change_diagram_is_kept_for_its_caller_alone(
+    control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
+) -> None:
+    org, namespace = unique_org("diagram-change"), "code-diagram"
+    embedder = FakeNGramEmbedder(dim=settings.embedding_dim)
+    with query_tag("integration.code_diagram"):
+        await get_client().connect()
+        repo = CodeRepo()
+        for path, source in _FILES.items():
+            await ingest_file(
+                repo,
+                org,
+                namespace,
+                path=path,
+                source=source.encode(),
+                commit_sha=SHA,
+                embedding_model=embedder.model_name,
+                embedder=embedder,
+            )
+        await repo.set_state(org, namespace, "git_head", SHA)
+        body = {"org": org, "namespace": namespace, "kind": "change", "diff": _DIFF}
+        tokens = {
+            subject: mint_test_token(
+                org=org, namespaces=[namespace], roles=["viewer"], subject=subject
+            )
+            for subject in ("alice", "bob")
+        }
+        # one keep-alive connection: the private cache is per web process, and a server
+        # with several would serve a new connection's call from any of them
+        async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as http:
+            first, again, other = [
+                await _diagram(http, body, tokens[subject]) for subject in ("alice", "alice", "bob")
+            ]
+        assert check_flowchart(first["mermaid"]) == []
+        touched = [n for n in first["node_index"] if n["touched"]]
+        assert [(n["path"], n["line"]) for n in touched] == [("pkg/api/handlers.py", 4)]
+        assert first["summary"].startswith("Change diagram of the diff: 1 touched symbol, ")
+        assert "==>" in first["mermaid"], "the rewritten call to query is drawn thick"
+        assert first["unplaced"] == [], "the line the diff adds is in `run`, drawn touched"
+        assert not first["cached"] and again["cached"] and not other["cached"]
+        assert again["mermaid"] == first["mermaid"] == other["mermaid"]
+        rows = ch_client.query(
+            "SELECT count() FROM loom.code_commit_cache "
+            "WHERE org = {org:String} AND namespace = {ns:String}",
+            parameters={"org": org, "ns": namespace},
+        )
+        assert rows.result_rows[0][0] == 0, "no caller's diff in the shared cache"
+
+
+async def _diagram(
+    http: httpx.AsyncClient, body: dict[str, Any], token: str | None = None
+) -> dict[str, Any]:
+    headers = {"Authorization": f"Bearer {token}"} if token else None
+    response = await http.post("/v1/code.diagram", json=body, headers=headers)
     assert response.status_code == 200, response.text
     return response.json()
 

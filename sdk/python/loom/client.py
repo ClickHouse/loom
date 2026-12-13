@@ -162,6 +162,15 @@ class CodeOps:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
+    async def agent_sessions(
+        self, body: _ops.CodeAgentSessionsBody | None = None, /, **options: Any
+    ) -> _ops.CodeAgentSessionsOutput:
+        """`code.agent_sessions`."""
+        return cast(
+            "_ops.CodeAgentSessionsOutput",
+            await self._agent.call("code.agent_sessions", body, **options),
+        )
+
     async def agent_use(
         self, body: _ops.CodeAgentUseBody | None = None, /, **options: Any
     ) -> _ops.CodeAgentUseOutput:
@@ -591,6 +600,15 @@ class CodeOps:
     ) -> _ops.CodeSearchOutput:
         """`code.search`."""
         return cast("_ops.CodeSearchOutput", await self._agent.call("code.search", body, **options))
+
+    async def session_timeline(
+        self, body: _ops.CodeSessionTimelineBody | None = None, /, **options: Any
+    ) -> _ops.CodeSessionTimelineOutput:
+        """`code.session_timeline`."""
+        return cast(
+            "_ops.CodeSessionTimelineOutput",
+            await self._agent.call("code.session_timeline", body, **options),
+        )
 
     async def setting_facts(
         self, body: _ops.CodeSettingFactsBody | None = None, /, **options: Any
@@ -3115,6 +3133,33 @@ class MemoryOps:
             await self._agent.call("memory.update_by_id", body, **options),
         )
 
+    async def user_corrections_accept(
+        self, body: _ops.MemoryUserCorrectionsAcceptBody | None = None, /, **options: Any
+    ) -> _ops.MemoryUserCorrectionsAcceptOutput:
+        """`memory.user_corrections.accept`."""
+        return cast(
+            "_ops.MemoryUserCorrectionsAcceptOutput",
+            await self._agent.call("memory.user_corrections.accept", body, **options),
+        )
+
+    async def user_corrections_decline(
+        self, body: _ops.MemoryUserCorrectionsDeclineBody | None = None, /, **options: Any
+    ) -> _ops.MemoryUserCorrectionsDeclineOutput:
+        """`memory.user_corrections.decline`."""
+        return cast(
+            "_ops.MemoryUserCorrectionsDeclineOutput",
+            await self._agent.call("memory.user_corrections.decline", body, **options),
+        )
+
+    async def user_corrections_dismiss(
+        self, body: _ops.MemoryUserCorrectionsDismissBody | None = None, /, **options: Any
+    ) -> _ops.MemoryUserCorrectionsDismissOutput:
+        """`memory.user_corrections.dismiss`."""
+        return cast(
+            "_ops.MemoryUserCorrectionsDismissOutput",
+            await self._agent.call("memory.user_corrections.dismiss", body, **options),
+        )
+
     async def user_corrections_list(
         self, body: _ops.MemoryUserCorrectionsListBody | None = None, /, **options: Any
     ) -> _ops.MemoryUserCorrectionsListOutput:
@@ -3122,6 +3167,15 @@ class MemoryOps:
         return cast(
             "_ops.MemoryUserCorrectionsListOutput",
             await self._agent.call("memory.user_corrections.list", body, **options),
+        )
+
+    async def user_corrections_undecline(
+        self, body: _ops.MemoryUserCorrectionsUndeclineBody | None = None, /, **options: Any
+    ) -> _ops.MemoryUserCorrectionsUndeclineOutput:
+        """`memory.user_corrections.undecline`."""
+        return cast(
+            "_ops.MemoryUserCorrectionsUndeclineOutput",
+            await self._agent.call("memory.user_corrections.undecline", body, **options),
         )
 
     async def verify(

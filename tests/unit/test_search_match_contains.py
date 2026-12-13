@@ -17,6 +17,7 @@ import pytest
 from pydantic import ValidationError
 
 from server.core import errors
+from server.core.cursor_envelope import filters_digest
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.app import knowledge_search as ks
@@ -30,7 +31,6 @@ from server.knowledge.app.search import (
     lexical_search,
     recent_page,
 )
-from server.knowledge.domain import search_cursor
 from server.knowledge.domain.search_match import MATCH_ALL_MAX_TOKENS, inner_tokens
 from server.knowledge.store import lexical, source_candidates
 from server.settings import settings
@@ -488,4 +488,4 @@ def test_a_cursor_holds_for_the_match_it_was_made_with() -> None:
     before = {"tokens": knowledge_bm25.tokenize(asked.query)} | {
         name: getattr(asked, name) for name in names
     }
-    assert plain == search_cursor.filters_digest(before)
+    assert plain == filters_digest(before)

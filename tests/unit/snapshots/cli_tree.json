@@ -22323,7 +22323,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Skip memory excerpts",
+       "help": "Skip memory excerpts (their BM25 statistics and spelling counts)",
        "metavar": null
       },
       {
@@ -22354,6 +22354,160 @@
        "type": null,
        "required": false,
        "help": "Fill the session statistics of every namespace written before them, one namespace and month at a time; resumes where a killed run stopped",
+       "metavar": null
+      }
+     ]
+    },
+    "lexical-postings-status": {
+     "prog": "loom lexical-postings-status",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {
+      "func": "server.cli.ops:_cmd_lexical_postings_status"
+     },
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help",
+        "org",
+        "namespace"
+       ]
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--org"
+       ],
+       "dest": "org",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": true,
+       "help": "Org whose namespaces are listed",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--namespace"
+       ],
+       "dest": "namespace",
+       "action": "_StoreAction",
+       "default": "",
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Only this namespace",
+       "metavar": null
+      }
+     ]
+    },
+    "lexical-postings-reset": {
+     "prog": "loom lexical-postings-reset",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {
+      "func": "server.cli.ops:_cmd_lexical_postings_reset"
+     },
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help",
+        "org",
+        "namespace"
+       ]
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--org"
+       ],
+       "dest": "org",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": true,
+       "help": "Org that owns the namespace",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--namespace"
+       ],
+       "dest": "namespace",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": true,
+       "help": "Namespace whose postings are written again",
        "metavar": null
       }
      ]
@@ -24155,6 +24309,30 @@
      ],
      "mutually_exclusive": [],
      "arguments": []
+    },
+    "agent-use": {
+     "prog": "loom agent-use",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
     }
    },
    "aliases_of": {
@@ -24222,6 +24400,8 @@
     "rechunk": "loom rechunk",
     "export-actions": "loom export-actions",
     "lexical-stats-rebuild": "loom lexical-stats-rebuild",
+    "lexical-postings-status": "loom lexical-postings-status",
+    "lexical-postings-reset": "loom lexical-postings-reset",
     "version": "loom version",
     "install": "loom install",
     "demo": "loom demo",
@@ -24247,7 +24427,8 @@
     "namespace": "loom namespace",
     "instructions": "loom instructions",
     "repo-group": "loom repo-group",
-    "docs": "loom docs"
+    "docs": "loom docs",
+    "agent-use": "loom agent-use"
    },
    "choices_help": [
     {
@@ -24567,8 +24748,18 @@
     },
     {
      "dest": "lexical-stats-rebuild",
-     "help": "Recompute BM25 document frequency for a namespace from its live rows (the term-frequency views only see inserts; supersession and tombstones leave stale vocabulary behind), or fill the session statistics of every namespace with --backfill.",
+     "help": "Recompute BM25 document frequency and the spelling counts for a namespace from its live rows (the views that fold them only see inserts; supersession and tombstones leave stale vocabulary behind), or fill the session statistics of every namespace with --backfill.",
      "metavar": "lexical-stats-rebuild"
+    },
+    {
+     "dest": "lexical-postings-status",
+     "help": "Print the state of the postings (each chunk's stored term counts) of every namespace of an org, the largest first: none, filling or complete, the chunks with postings, the last check and a reset still to be answered. Read-only.",
+     "metavar": "lexical-postings-status"
+    },
+    {
+     "dest": "lexical-postings-reset",
+     "help": "Ask the postings worker to delete one namespace's postings and write them again from its chunks, after a suspected fault. The command deletes nothing itself and touches no chunk. Search answers throughout with the same results: searches of the namespace rank from chunk text, at a higher cost, until the worker has refilled it. It does not rebuild document frequencies: that is lexical-stats-rebuild.",
+     "metavar": "lexical-postings-reset"
     },
     {
      "dest": "version",
@@ -24677,7 +24868,7 @@
     },
     {
      "dest": "memory",
-     "help": "Preview one change over a set of memories and apply a plan file; preview the merges of an agent's near-duplicates and merge the clusters named by hash; make a memory kept for one session, branch or person apply everywhere (`loom memory --help`).",
+     "help": "Preview one change over a set of memories and apply a plan file; preview the merges of an agent's near-duplicates and merge the clusters named by hash; make a memory kept for one session, branch or person apply everywhere; list, dismiss and undecline user corrections (`loom memory --help`).",
      "metavar": "memory"
     },
     {
@@ -24699,6 +24890,11 @@
      "dest": "docs",
      "help": "Loom's documents from a terminal with the stored session (`loom docs --help`; `loom knowledge` runs on the server host).",
      "metavar": "docs"
+    },
+    {
+     "dest": "agent-use",
+     "help": "Print how coding agents used the code index, one row per repository (`loom agent-use --help`).",
+     "metavar": "agent-use"
     }
    ]
   }

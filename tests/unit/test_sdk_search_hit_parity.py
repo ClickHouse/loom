@@ -42,7 +42,7 @@ def test_hit_fields_match_the_server_hit() -> None:
     assert {f.name for f in fields(MemorySearchHit)} == set(_MemorySearchHit.model_fields)
 
 
-def test_hit_keeps_source_role_and_decision_stage() -> None:
+def test_hit_keeps_source_role_decision_stage_and_user_contradiction() -> None:
     base = {
         "memory_key": "k",
         "memory_type": "semantic",
@@ -50,10 +50,16 @@ def test_hit_keeps_source_role_and_decision_stage() -> None:
         "distance": 0.1,
         "similarity": 0.9,
     }
-    hit = _parse_search_hit(base | {"said_by": "mixed", "stage": "undecided"})
-    assert (hit.said_by, hit.stage) == ("mixed", "undecided")
+    hit = _parse_search_hit(
+        base | {"said_by": "mixed", "stage": "undecided", "contradicted_by_user": "2026-11-18"}
+    )
+    assert (hit.said_by, hit.stage, hit.contradicted_by_user) == (
+        "mixed",
+        "undecided",
+        "2026-11-18",
+    )
     bare = _parse_search_hit(base)
-    assert (bare.said_by, bare.stage) == ("", "")
+    assert (bare.said_by, bare.stage, bare.contradicted_by_user) == ("", "", "")
 
 
 def test_hit_keeps_scope_and_out_of_date_event() -> None:

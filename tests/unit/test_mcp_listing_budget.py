@@ -604,12 +604,12 @@ def test_roster_sizes_derive_from_the_registry():
 
 # The most the coding and compact listings may reach: 600 and 200 tokens over 9,800
 # and 3,700. The working ceilings below rise toward these as tools land, never past
-# them; the reply size hint's 24 coding tokens and the 18 of code.callers' pointer to
-# code.diagram count inside the 600.
+# them; the reply size hint's 24 coding tokens, the 18 of code.callers' pointer to
+# code.diagram and the 16 of code.impact's count inside the 600.
 CODING_CEILING_END = 10_400
 COMPACT_CEILING_END = 3_900
-CODING_CEILING = 10_035
-COMPACT_CEILING = 3_700
+CODING_CEILING = 10_134
+COMPACT_CEILING = 3_737
 
 
 def test_the_working_ceilings_stay_within_the_end_state():
@@ -650,6 +650,9 @@ def test_listing_budget_chars_over_four():
     # coding text that says which mode takes it (51 tokens).
     # `repo_group` on code.callers and code.impact, with the clause in each text on the
     # `cross_repo` block it adds (66 tokens).
+    # `loom_code_read`'s scope bundle (`prefix`, `token_budget`, `count_only` and the
+    # paragraph that names them) costs 83 tokens here and 37 in the compact listing,
+    # which keeps the first paragraph only.
     assert _tok({"tools": _listing("coding", False)}) <= CODING_CEILING
     assert _tok({"tools": _listing("atomic", False)}) <= 5_137
     # every listed tool on every listing: a text's length depends on the listing,
@@ -855,9 +858,9 @@ def test_a_plugin_connection_in_one_mode_lists_that_plane_alone():
     duplicate check, which no hook runs there; code mode lists its code tools alone,
     bound to a repository or not. Each tool is exactly as the listing of both planes
     describes it, and the duplicate check as the compact `coding` listing does, except
-    `loom_code_callers` in code mode: with no `loom_op` there, its text leaves out the
-    pointer at code.diagram. Any other mode, and a mode on another profile, changes
-    nothing."""
+    `loom_code_callers` and `loom_code_impact` in code mode: with no `loom_op` there,
+    their texts leave out the pointer at code.diagram. Any other mode, and a mode on
+    another profile, changes nothing."""
     from server.transport.mcp import _capabilities, _listing_params
     from server.transport.mcp_schemas import plugin_profile
 
@@ -868,10 +871,15 @@ def test_a_plugin_connection_in_one_mode_lists_that_plane_alone():
     code_names = {name for name in both if TOOL_TO_OP.get(name, "").startswith("code.")}
     assert len(both) == 19 and len(code_names) == 13
     described = {t["name"]: t for t in _listing("coding", False, "compact")} | both
-    pointer = "; code.diagram (via loom_op) kind=calls draws them as a Mermaid diagram"
-    callers = both["loom_code_callers"]
-    assert pointer in callers["description"]
-    unpointed = {**callers, "description": callers["description"].replace(pointer, "")}
+    pointers = {
+        "loom_code_callers": "; code.diagram (via loom_op) kind=calls draws them as a Mermaid diagram",
+        "loom_code_impact": "; code.diagram (via loom_op) kind=change draws diffs in Mermaid",
+    }
+    unpointed = {}
+    for name, pointer in pointers.items():
+        text = both[name]["description"]
+        assert pointer in text, name
+        unpointed[name] = {**both[name], "description": text.replace(pointer, "")}
     listed = {}
     for mode in ("memory", "code"):
         profile = selectors(toolset="coding", schema_profile="plugin", mode=mode)["schema_profile"]
@@ -884,8 +892,8 @@ def test_a_plugin_connection_in_one_mode_lists_that_plane_alone():
             reset_code_scope(scope)
         listed[mode] = {t["name"]: t for t in unbound}
         for name, tool in listed[mode].items():
-            if (mode, name) == ("code", "loom_code_callers"):
-                assert tool == unpointed
+            if mode == "code" and name in unpointed:
+                assert tool == unpointed[name], name
             else:
                 assert tool == described[name], name
     assert set(listed["code"]) == code_names
@@ -975,7 +983,9 @@ def test_tracker_toolset_lists_the_tracker_record_bisect_pr_check_and_impact_wit
     # The write tool's recheck fields (38 tokens) ride the coding half.
     # `repo_group` on code.callers and code.impact, with the clause in each text on the
     # `cross_repo` block it adds (66 tokens).
-    assert _tok({"tools": union}) <= 12_106
+    # code.impact's pointer at code.diagram kind=change (15 tokens).
+    # `loom_code_read`'s scope bundle costs the union the 83 tokens it costs coding.
+    assert _tok({"tools": union}) <= 12_201
     assert "tracker.answer" not in _MCP_CORE_OPS
     assert _tok({"tools": _listing("tracker", False)}) <= 9_000
 

@@ -539,6 +539,9 @@ class MemorySearchHit:
     # The source roles in the content and whether the row records a decision.
     said_by: str = field(default="", kw_only=True)
     stage: str = field(default="", kw_only=True)
+    # The day (YYYY-MM-DD) of the newest user correction that says this revision is wrong,
+    # shown to its author, or to everyone once two or more authors made one; "" for none.
+    contradicted_by_user: str = field(default="", kw_only=True)
     # Where the row applies: `session`, `branch` or `person` for a row kept for one of
     # them, else `everywhere`; the branch of a branch row; the label a printed line
     # carries, such as `(this session only)`; and True once the session idled or the
@@ -805,6 +808,7 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         about_other=bool(r.get("about_other") or False),
         said_by=str(r.get("said_by") or ""),
         stage=str(r.get("stage") or ""),
+        contradicted_by_user=str(r.get("contradicted_by_user") or ""),
         fact_scope=str(r.get("fact_scope") or "everywhere"),
         fact_branch=str(r.get("fact_branch") or ""),
         fact_scope_label=str(r.get("fact_scope_label") or ""),

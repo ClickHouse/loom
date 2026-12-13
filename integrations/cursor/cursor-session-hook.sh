@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Cursor hook: hand one agent conversation's transcript to
-# `loom ingest-transcript`. README.md next to this file holds the contract:
-# the events it reads, the transcript shape, identity and what is captured.
+# `loom ingest-transcript`. integrations/cursor/README.md in the Loom
+# repository holds the contract: the events it reads, the transcript shape,
+# identity and what is captured.
 #
 # Hook mode (no argument): the hook JSON arrives on stdin. Every outcome
 # exits 0 and prints `{}` on stdout, because stdout is the hook's JSON reply

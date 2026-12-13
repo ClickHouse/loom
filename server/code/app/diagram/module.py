@@ -14,10 +14,10 @@ from server.code.domain.diagram import (
     DiagramGraph,
     ModuleDir,
     ModuleEdge,
-    base_dir,
     fold_module_edges,
     module_graph,
 )
+from server.code.domain.dir_scope import base_dir
 from server.code.store.index import CodeRepo
 from server.core.errors import NotFoundError
 

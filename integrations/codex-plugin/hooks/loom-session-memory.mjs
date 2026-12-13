@@ -62,8 +62,9 @@ import {
   resolveToken,
   runHookMain,
   scheduleExit,
+  tokenId,
 } from "../lib/loom-client.mjs";
-import { captureFields, entryKey, readEntry, tokenId } from "../lib/capture-review.mjs";
+import { captureFields, entryKey, readEntry } from "../lib/capture-review.mjs";
 import { commandsPost, endCommands } from "../lib/command-cost.mjs";
 import { endFlags, flagsPost } from "../lib/command-flags.mjs";
 import { dispatchFlush } from "../lib/flush-job.mjs";
@@ -80,7 +81,8 @@ import { costPost, endCost } from "../lib/test-cost.mjs";
 import { sessionStart } from "../lib/test-gate.mjs";
 import { testReportOn } from "../lib/test-report.mjs";
 import { editedFiles } from "../lib/working-memory.mjs";
-import { recalledStashPath } from "../lib/run-hook.mjs";
+import { readRecalledStash, recalledStashPath } from "../lib/run-hook.mjs";
+import { captureDeclaration } from "../lib/user-corrections.mjs";
 import { keptObjs, keptTurns, noteLineSpans, offView, personRow } from "../lib/session-switches.mjs";
 import { completeLines, fileSize, parseLines, readRange, readTail } from "../lib/transcript.mjs";
 import { readCursor, readJsonFile, removeFile, sessionStatePath, writeCursor } from "../lib/tmp-state.mjs";
@@ -165,17 +167,14 @@ async function main() {
   const sid = payload.session_id || "";
   const ends = event === "SessionEnd";
   const view = offView(payload);
-  // This hook removes the capture hook's recalled stash and its own cursor when
-  // the session ends. The turn journal stays: the other
-  // SessionEnd hooks run alongside this one and read it too; SessionStart sweeps
-  // stale journals.
+  // This hook removes the capture hook's recalled stash, once its last window
+  // read the keys the session was served, and its own cursor when the session
+  // ends. The turn journal stays: the other SessionEnd hooks run alongside this
+  // one and read it too; SessionStart sweeps stale journals.
   const cursorFile = sessionStatePath("memory", sid, { ext: ".offset" });
   const from = readCursor(cursorFile);
   const handedOffAt = writtenAt(cursorFile);
-  if (ends) {
-    removeFile(recalledStashPath(sid));
-    removeFile(cursorFile);
-  }
+  if (ends) removeFile(cursorFile);
   const stores = !view.off && planeEnabled("memory") && envSwitch("LOOM_SESSION_MEMORY", true) && resolveToken();
   // Read for a session that stores, and removed for every session.
   const repoRows = ends && stores && testReportOn() && !view.everOff;
@@ -185,8 +184,9 @@ async function main() {
   if (ends) endCost(sid);
   if (ends) endFlags(sid);
   if (ends) endCommands(sid);
+  const window = stores ? await handOff(event, payload, from, handedOffAt, view) : null;
+  if (ends) removeFile(recalledStashPath(sid));
   if (stores) {
-    const window = await handOff(event, payload, from, handedOffAt, view);
     if (ends) {
       const posts = [window && window.post, cost, flags, commands].filter(Boolean);
       // Spawn failure: nothing is lost that the next session cannot say again.
@@ -219,7 +219,16 @@ async function handOff(event, payload, from, handedOffAt, view) {
   const { before, objs } = window.session();
   const echoes = sessionToolEchoes(objs);
   const scope = resolveScope(payload.cwd);
-  const opts = { echoes, before, review: reviewFields(scope, payload.session_id) };
+  // Whether the server counts the user's corrections in this window, and the
+  // keys the session was served, which those corrections may name.
+  const declaration = captureDeclaration({ scopeKey: `${resolveServerUrl()}|${scope.org}|${scope.namespace}` });
+  const opts = {
+    echoes,
+    before,
+    review: reviewFields(scope, payload.session_id),
+    declaration,
+    servedKeys: readRecalledStash(payload.session_id),
+  };
   const body = sessionMemoryBody(scope, payload, window.turns, opts);
   if (!body) return;
   if (event === "SessionEnd" && !view.everOff) await addChange(body, payload, transcript, objs);

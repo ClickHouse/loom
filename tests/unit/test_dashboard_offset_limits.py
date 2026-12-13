@@ -1,7 +1,10 @@
 """The dashboard keeps within each op's input bounds: its pagers offer no page that starts
-past the largest `offset` an op serves, its Runs search is cut to the longest `q`, and its
-quote check refuses a quote outside the lengths a citation takes. Each constant in
-frontend/src/api must equal the model's bound, or the request is a 422."""
+past the largest `offset` an op serves, its Runs search is cut to the longest `q`, its quote
+check refuses a quote outside the lengths a citation takes, its Agent use windows are days
+code.agent_use reports, and its session list, timeline pages, timeline window and session
+ids are what code.agent_sessions and code.session_timeline take. Each constant in
+frontend/src/api, and the session id pattern in frontend/src/lib/sessionId.ts, must equal
+the server's bound, or the request is a 422."""
 
 from __future__ import annotations
 
@@ -10,6 +13,12 @@ from pathlib import Path
 
 import pytest
 
+from server.code.api.models_agent_use import (
+    CodeAgentSessionsInput,
+    CodeAgentUseInput,
+    CodeSessionTimelineInput,
+)
+from server.code.domain.clients import ID_RE
 from server.knowledge.api.models_citations import MAX_QUOTE_CHARS, MIN_QUOTE_CHARS
 from server.knowledge.api.models_conversations import ConversationThreadsInput
 from server.tasks.api.models_run import RunListInput
@@ -17,11 +26,11 @@ from server.tasks.api.models_run import RunListInput
 FRONTEND_API = Path(__file__).resolve().parents[2] / "frontend/src/api"
 
 
-def _offset_le(model: type) -> int:
-    for meta in model.model_fields["offset"].metadata:
-        if hasattr(meta, "le"):
-            return int(meta.le)
-    raise AssertionError(f"{model.__name__}.offset has no upper bound")
+def _bound(model: type, field: str, bound: str) -> int:
+    for meta in model.model_fields[field].metadata:
+        if hasattr(meta, bound):
+            return int(getattr(meta, bound))
+    raise AssertionError(f"{model.__name__}.{field} has no {bound} bound")
 
 
 def _constant(file: str, name: str) -> int:
@@ -39,18 +48,49 @@ def _constant(file: str, name: str) -> int:
     ],
 )
 def test_the_pager_limit_is_the_ops_offset_bound(model: type, file: str, name: str) -> None:
-    assert _constant(file, name) == _offset_le(model)
+    assert _constant(file, name) == _bound(model, "offset", "le")
 
 
 def test_the_runs_search_limit_is_run_list_q_max_length() -> None:
-    bound = next(
-        int(m.max_length)
-        for m in RunListInput.model_fields["q"].metadata
-        if hasattr(m, "max_length")
-    )
-    assert _constant("runs.ts", "RUN_LIST_MAX_Q") == bound
+    assert _constant("runs.ts", "RUN_LIST_MAX_Q") == _bound(RunListInput, "q", "max_length")
 
 
 def test_the_quote_bounds_are_the_citation_checks() -> None:
     assert _constant("knowledge.ts", "QUOTE_MIN") == MIN_QUOTE_CHARS
     assert _constant("knowledge.ts", "QUOTE_MAX") == MAX_QUOTE_CHARS
+
+
+def test_the_agent_use_windows_are_since_days_bounds() -> None:
+    src = (FRONTEND_API / "agentUse.ts").read_text()
+    m = re.search(r"export const AGENT_USE_WINDOWS = \[([0-9, ]+)\] as const;", src)
+    assert m, "AGENT_USE_WINDOWS not found in frontend/src/api/agentUse.ts"
+    windows = [int(w) for w in m.group(1).split(",")]
+    ge, le = (_bound(CodeAgentUseInput, "since_days", b) for b in ("ge", "le"))
+    assert all(ge <= w <= le for w in windows)
+    assert max(windows) == le
+    default = CodeAgentUseInput.model_fields["since_days"].default
+    assert _constant("agentUse.ts", "AGENT_USE_DEFAULT_DAYS") == default
+
+
+@pytest.mark.parametrize(
+    ("model", "name"),
+    [(CodeAgentSessionsInput, "AGENT_SESSIONS_PAGE"), (CodeSessionTimelineInput, "TIMELINE_PAGE")],
+)
+def test_a_page_of_sessions_or_steps_is_within_the_ops_limit(model: type, name: str) -> None:
+    ge, le = (_bound(model, "limit", b) for b in ("ge", "le"))
+    assert ge <= _constant("agentUse.ts", name) <= le
+
+
+def test_the_timeline_window_is_since_hours_bounds() -> None:
+    assert _constant("agentUse.ts", "TIMELINE_MAX_HOURS") == _bound(
+        CodeSessionTimelineInput, "since_hours", "le"
+    )
+    default = CodeSessionTimelineInput.model_fields["since_hours"].default
+    assert _constant("agentUse.ts", "TIMELINE_DEFAULT_HOURS") == default
+
+
+def test_a_session_id_the_dashboard_sends_is_one_the_timeline_takes() -> None:
+    src = (FRONTEND_API.parent / "lib/sessionId.ts").read_text()
+    m = re.search(r"const SESSION_ID_PATTERN = /(.+)/;", src)
+    assert m, "SESSION_ID_PATTERN not found in frontend/src/lib/sessionId.ts"
+    assert m.group(1) == ID_RE

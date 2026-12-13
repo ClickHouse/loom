@@ -131,6 +131,9 @@ export const PAGE_OP_MIN_ROLE = {
   // below admin.
   "memory.health": "viewer",
   "memory.sweep_expired": "admin",
+  // Health's User corrections list reads the caller's own on open; a writer dismisses one.
+  "memory.user_corrections.list": "viewer",
+  "memory.user_corrections.dismiss": "writer",
   // Settings → Structure.
   "memory_schema.list": "viewer",
   "memory_schema.register": "admin",

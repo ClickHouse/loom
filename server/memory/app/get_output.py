@@ -11,7 +11,7 @@ from server.core.datetimes import naive_utc_now
 from server.core.hashing import served_content_sha256
 from server.core.past_time import Coverage
 from server.identity.app.request_scope import request_narrowed
-from server.memory.api.models_crud import MemoryGetOutput
+from server.memory.api.models_crud import MemoryGetOutput, MemorySetInput
 from server.memory.app.serve_line import person_label
 from server.memory.domain import fact_scope, memory_stage, recheck
 from server.memory.domain import lock as _lock
@@ -196,4 +196,21 @@ def past_output(answer: KeyAnswer, coverage: Coverage | None) -> MemoryGetOutput
         sensitivity=answer.sensitivity,
         coverage=coverage,
         **fields,
+    )
+
+
+def set_input_from_row(row: MemoryRow, **changes: Any) -> MemorySetInput:
+    """A `memory.set` of `row` as it stands (its identity, key, value, type and tags), with
+    `changes` over it: what a write that changes one thing of a stored row sends."""
+    return MemorySetInput(
+        org=row.org,
+        namespace=row.namespace,
+        agent=row.agent,
+        user_id=row.user_id,
+        session_id=row.session_id,
+        memory_key=row.memory_key,
+        memory_type=row.memory_type,
+        value=row.value,
+        tags=list(row.tags),
+        **changes,
     )

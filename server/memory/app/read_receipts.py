@@ -241,8 +241,8 @@ def _replicas_can_erase() -> bool:
             _unrecorded,
         )
     else:
-        # The process's own heartbeat reads the list, and waits for a pool slot as a
-        # read does: a read load can close the gate while the store answers.
+        # The process's own heartbeat reads the list, on a connection slot of its own:
+        # the gate closes here when no beat read it inside the live window.
         log.warning(
             "read receipts not written: no recent read of the replica list "
             "(answers not recorded since the process started: %d)",

@@ -46,6 +46,7 @@ from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.app import run_feedback
 from server.memory.app.code_links import queue_lease
 from server.memory.domain.vector_index import MEMORY_INDEX
+from server.observability import budget
 from server.workers.registry import DEADLINE_CAP_SECONDS
 
 log = logging.getLogger(__name__)
@@ -205,6 +206,14 @@ async def _step_delete_usage_events_by_ns(org: str, namespace: _NS) -> int:
     saga, _ = current_saga()
     async with run_feedback.retractions_held(org, namespaces_of(namespace), saga=saga):
         return await ledger_steps.delete_usage_events_by_namespace(org, namespace)
+
+
+async def _step_scrub_events_by_user(org: str, user_id: str) -> int:
+    """The user's ledger rows and spend rollup rows, then this process's cached spend of
+    the org, which may hold the user's figure (`budget.forget_org`)."""
+    scrubbed = await memory_steps.scrub_events_by_user(org, user_id)
+    budget.forget_org(org)
+    return scrubbed
 
 
 async def _step_scrub_usage_labels_by_user(org: str, user_id: str) -> int:
@@ -678,7 +687,7 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("shared.tombstone", memory_steps.tombstone_shared_by_user),
     # The history a read at a past record time serves a shared copy from.
     ("shared_versions.delete", memory_steps.delete_shared_versions_by_user),
-    ("agent_events.scrub", memory_steps.scrub_events_by_user),
+    ("agent_events.scrub", _step_scrub_events_by_user),
     ("memory_usage_events.scrub", _step_scrub_usage_labels_by_user),
     ("derived_facts.delete", memory_steps.delete_derived_facts_by_user),
     ("memory_reinforcement.delete", memory_steps.delete_memory_reinforcement_by_user),
@@ -702,6 +711,8 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("session_outcomes.delete", memory_steps.delete_session_outcomes_by_user),
     # Last of the steps that find rows by the user's memory keys: a purge deletes
     # the memory rows here, not in `memory.tombstone`, so those steps can read them.
+    # It also rebuilds the spelling counts of the user's namespaces, after the last
+    # search row built from the user's rows is retired.
     ("memory.retire", graph_steps.retire_memory_by_user),
     # The knowledge the user wrote, in any namespace of the org; chunks first, as for a
     # namespace.

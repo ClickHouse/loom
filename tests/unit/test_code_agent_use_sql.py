@@ -439,7 +439,11 @@ def test_an_mcp_answer_is_credited_to_its_first_follow_up(ch: _Recorded) -> None
 
 @needs_clickhouse
 def test_sessions_are_distinct_across_events_and_calls(ch: _Recorded) -> None:
-    ch.load("code_hook_events", [event(T0), event(T0, session_id="s2", namespace="ns-b")])
+    # A row of no session ('-'), an event's or a call's, is no session.
+    ch.load(
+        "code_hook_events",
+        [event(T0), event(T0, session_id="s2", namespace="ns-b"), event(T0, session_id="-")],
+    )
     ch.load(
         "code_search_trace",
         [

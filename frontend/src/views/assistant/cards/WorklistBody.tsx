@@ -175,6 +175,8 @@ const KINDS: Record<string, KindSpec> = {
     fact: (e) => (e.revision === null ? null : `revision ${e.revision}`),
   },
   stale_verification: { label: "Stale verifications", opens: "drawer" },
+  // A memory two or more people said is wrong in sessions that were served it.
+  user_contradicted: { label: "Contradicted by the user", opens: "drawer" },
 };
 
 const specOf = (kind: string): KindSpec | null => (Object.hasOwn(KINDS, kind) ? KINDS[kind] : null);

@@ -899,7 +899,9 @@ with `proposed`).
 The `review` kind is the items under
 [stewardship](../architecture/stewardship.md) whose review waits for a person
 ([below](#reviews-in-the-worklist)), the `definition_dispute` kind the names whose
-definitions disagree ([below](#disputed-definitions-in-the-worklist)), the `report`
+definitions disagree ([below](#disputed-definitions-in-the-worklist)), the
+`user_contradicted` kind the memories people said are wrong
+([below](#memories-contradicted-by-users-in-the-worklist)), the `report`
 kind the open [problem reports](../architecture/knowledge-reports.md)
 ([below](#reports-in-the-worklist)), the `curator_draft` kind the answers the curator
 drafted that wait for an admin ([below](#drafted-answers-in-the-worklist)), the
@@ -907,9 +909,9 @@ drafted that wait for an admin ([below](#drafted-answers-in-the-worklist)), the
 ([below](#skill-drafts-in-the-worklist)), and the `correction` kind the
 [corrections](../architecture/corrections.md) that stopped or whose change plan waits
 for review ([below](#corrections-in-the-worklist)). The order of kinds is fixed and
-every answer keeps it: conflicts, disputed definitions, changed evidence, reports, stale
-verifications, rows due for a recheck, reviews, proposals, drafted answers, skill drafts,
-then corrections, so
+every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
+changed evidence, reports, stale verifications, rows due for a recheck, reviews,
+proposals, drafted answers, skill drafts, then corrections, so
 what is served wrong comes first, then what waits unserved. The
 conflict and proposal totals are the two counts of the Review queue badge. A kind carries
 its whole count (`total`), `truncated` when it holds more than `limit` lists (10 per kind
@@ -1072,6 +1074,24 @@ deleted or expires. An edit to either definition of a pair recorded as both appl
 lists the name again. A name held only by a definition labelled `high` is never compared,
 so it is never listed.
 
+#### Memories contradicted by users in the worklist
+
+The `user_contradicted` kind lists each memory that two or more people said is wrong in
+coding sessions that were served it ([user corrections](memory/user-corrections.md)),
+while its live row still holds the revision they contradicted and none of their
+corrections was dismissed. The newest correction comes first.
+
+Each one is an entry: `target_kind` is `memory`, `target_key` and `label` the memory's
+key, `ref` its id, `agent` its agent, `state` `open`, `revision` null and
+`waiting_since` the first of the corrections. An entry carries no text of the memory or of
+the corrections, and no author.
+
+`total` is the memories listed. The kind is `capped`, and its total a floor, when the read
+reached its 2,000 rows (one per memory, revision and author). A memory leaves the kind
+when a writer revises it (`settle_op: memory.update_by_id`, `settle_role: writer`), when
+it is deleted, or when an admin dismisses the corrections with
+`memory.user_corrections.dismiss`.
+
 #### Changed evidence in the worklist
 
 The `evidence_changed` kind lists the served facts of the namespace whose source document
@@ -1219,12 +1239,9 @@ operation declares, which the owning agent's token does not carry. A writer
 settles a stale verification with
 [`memory.verify`](memory/history-and-provenance.md#attestation-memoryverify): verifying
 again stands behind the content as it is, `revoke=true` withdraws the verification, and
-either way the row leaves the kind. One row stays listed after it is verified again: a
-row whose stored content hash is unset while the verified hash still matches its value
-answers `changed=false` to the actor who verified it; a revoke, or another actor's
-verification, settles it. A conflicted row with a stale verification is one item under
-each of the two kinds. A proposal is never listed as a stale verification, and neither
-is a row whose verification was revoked.
+either way the row leaves the kind. A conflicted row with a stale verification is one
+item under each of the two kinds. A proposal is never listed as a stale verification,
+and neither is a row whose verification was revoked.
 
 Inside a kind of memory rows the order is `served_count`, most first, then the oldest
 write.

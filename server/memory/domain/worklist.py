@@ -69,6 +69,18 @@ KINDS: tuple[Kind, ...] = (
         row=False,
     ),
     Kind(
+        kind="user_contradicted",
+        reason=(
+            "Two or more people said in coding sessions that were served this memory that "
+            "it is wrong, and it still holds the text they saw. A writer revises it, which "
+            "clears the mark; if it still holds, an admin dismisses the corrections with "
+            "memory.user_corrections.dismiss."
+        ),
+        settle_op="memory.update_by_id",
+        settle_role="writer",
+        row=False,
+    ),
+    Kind(
         kind=EVIDENCE_CHANGED,
         reason=(
             "The fact cites a document whose title or text has changed since it was "
