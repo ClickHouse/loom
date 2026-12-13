@@ -1230,15 +1230,18 @@ A rule becomes a standing rule when someone decides it, in any of these ways:
 - A later capture [adopts](#a-users-decision-adopts-a-stored-idea) a user's decision of a
   stored idea.
 - They pin or edit it on the dashboard
-  ([undecided memories](../dashboard.md#undecided-memories)). In a namespace a team
-  shares, a pin puts the row in front of every member who took the namespace up
+  ([undecided memories](../dashboard.md#undecided-memories)). A pin or an edit decides
+  the row. In a namespace a team shares, a pin puts the row in front of every member who
+  took the namespace up
   ([a namespace a team shares](../namespaces-and-sharing.md#a-namespace-a-team-shares)).
-- `memory.apply_everywhere` lifts a session or branch limit.
-- Where `review_policy` is `independent`, shared memory from a writer who is not a person
-  waits until an admin who is not the proposer accepts the proposal in the
-  [Review queue](../dashboard.md#the-review-queue)
-  ([the review rule](./writing.md#the-review-rule),
-  [proposals](./writing.md#proposals)).
+
+`memory.apply_everywhere` lifts a session or branch limit. The row's stage stays as it was.
+
+Where `review_policy` is `independent`, shared memory from a writer who is not a person
+waits until an admin who is not the proposer accepts the proposal in the
+[Review queue](../dashboard.md#the-review-queue)
+([the review rule](./writing.md#the-review-rule),
+[proposals](./writing.md#proposals)). Acceptance leaves a session or branch limit in place.
 
 A decision for the task alone does not
 [adopt](#a-users-decision-adopts-a-stored-idea) a stored idea.
