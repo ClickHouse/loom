@@ -4806,8 +4806,10 @@ full stop covers it.
      cleared commit under `scip_commit_go_deleted_since` (no migration), and the pass
      that retires the Go files deleted since then empties it as it moves the watermark,
      or after the retire when it finds the watermark at its target already, so a pass
-     that stops before that retires them again. N-1 neither writes nor reads the key, so
-     a full run N-1 makes from the cleared watermark leaves them until N's next pass.
+     that stops before that retires them again. A window whose base N's checkout does
+     not hold stays in the key, an upload's commit added before the watermark moves. N-1
+     neither writes nor reads the key, so a full run N-1 makes from the cleared watermark
+     leaves them until N's next pass.
      N's harness builds a module whose own `go.mod` or `go.sum` a window changed and
      applies every file of it; N-1's skips the module when no Go file changed, so its
      files keep the edges of the module's last build, as they do on N-1 alone. A

@@ -1915,15 +1915,97 @@ async def test_a_current_tier_whose_retire_fails_keeps_the_owed_deletions(
 
 
 @pytest.mark.asyncio
-async def test_a_batch_commit_the_checkout_lacks_leaves_its_deletions(
+async def test_an_upload_s_window_a_shallow_checkout_cannot_read_stays_owed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """As a full run after a cleared watermark leaves them: the full run still runs."""
+    """The checkout holds the target but not the upload's commit, so its full run cannot
+    list the window's deletions: the commit is kept in `DELETED_SINCE` before the
+    watermark moves past it, and a pass whose checkout holds it retires the window and
+    empties the key."""
+    _host(monkeypatch, tmp_path)
+    state = {"git_head": _T, w.WATERMARK: _B}
+    repo = _stateful_repo(state, details={w.WATERMARK: "batch-1"})
+    repo.paths_written_after.return_value = []
+    holds_base = False
+
+    async def changed(co, base, head, *, deleted_only: bool = False) -> list[str]:
+        assert (base, head, deleted_only) == (_B, _T, True)
+        if not holds_base:
+            raise w.BaseUnknown("shallow")
+        return ["a/gone.go"]
+
     applied = AsyncMock()
-    monkeypatch.setattr(w, "_changed_paths", AsyncMock(side_effect=w.BaseUnknown("gone")))
+    monkeypatch.setattr(w, "_unnamed_module_failure", AsyncMock(return_value=False))
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", AsyncMock(return_value=Unmasked(b"done a\n")))
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["a"]))
+    monkeypatch.setattr(w, "_changed_paths", changed)
     monkeypatch.setattr("server.code.app.index.scip_delta.apply_delta", applied)
-    await w._retire_deleted(AsyncMock(), _Cfg(), tmp_path, _B, _T)
-    applied.assert_not_awaited()
+    await w._run_repo(repo, _Cfg(git_branch=""), w.CodeScipGoDeltaResult())
+    assert state[w.WATERMARK] == _T and json.loads(state[w.DELETED_SINCE]) == [_B]
+    assert repo.writes.index(w.DELETED_SINCE) < repo.writes.index(w.WATERMARK)
+    applied.assert_not_awaited()  # the full run applies its documents through the harness
+    holds_base, repo.details[w.WATERMARK] = True, ""
+    state["git_head"] = _T  # the tier is current: the owed window is all that is left
+    await w._run_repo(repo, _Cfg(git_branch=""), w.CodeScipGoDeltaResult())
+    assert [c.args[3].deleted_files for c in applied.await_args_list] == [["a/gone.go"]]
+    assert state[w.DELETED_SINCE] == "" and state[w.WATERMARK] == _T
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("current", [True, False], ids=["current", "moves"])
+async def test_a_kept_window_the_checkout_cannot_read_stays_owed_and_a_read_one_ends(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, current: bool
+) -> None:
+    """Of the commits `DELETED_SINCE` holds, the pass retires the windows its checkout can
+    read and keeps the others, whether the watermark is at the target already or moves
+    to it."""
+    older = "o" * 40
+    _host(monkeypatch, tmp_path)
+    state = {
+        "git_head": _T,
+        w.WATERMARK: _T if current else _B,
+        w.DELETED_SINCE: json.dumps(sorted([_B, older])),
+    }
+    repo = _stateful_repo(state)
+    repo.paths_written_after.return_value = []
+
+    async def changed(co, base, head, *, deleted_only: bool = False) -> list[str]:
+        if not deleted_only:
+            return ["a/x.go"]
+        if base == older:
+            raise w.BaseUnknown("shallow")
+        return ["a/gone.go"]
+
+    applied = AsyncMock()
+    monkeypatch.setattr(w, "_unnamed_module_failure", AsyncMock(return_value=False))
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "restamp_current", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", AsyncMock(return_value=Unmasked(b"done a\n")))
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["a"]))
+    monkeypatch.setattr(w, "_changed_paths", changed)
+    monkeypatch.setattr("server.code.app.index.scip_delta.apply_delta", applied)
+    await w._run_repo(repo, _Cfg(git_branch=""), w.CodeScipGoDeltaResult())
+    gone = [c.args[3].deleted_files for c in applied.await_args_list if c.args[3].deleted_files]
+    assert gone == [["a/gone.go"]]
+    assert state[w.WATERMARK] == _T and json.loads(state[w.DELETED_SINCE]) == [older]
+
+
+@pytest.mark.asyncio
+async def test_a_current_tier_whose_kept_windows_all_stay_owed_writes_no_key(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """No window read, nothing retired: the key stays as it is, unwritten."""
+    _host(monkeypatch, tmp_path)
+    state = {"git_head": _T, w.WATERMARK: _T, w.DELETED_SINCE: json.dumps([_B])}
+    repo = _stateful_repo(state)
+    repo.paths_written_after.return_value = []
+    monkeypatch.setattr(w, "_unnamed_module_failure", AsyncMock(return_value=False))
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "restamp_current", AsyncMock())
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(side_effect=w.BaseUnknown("shallow")))
+    await w._run_repo(repo, _Cfg(git_branch=""), w.CodeScipGoDeltaResult())
+    assert json.loads(state[w.DELETED_SINCE]) == [_B] and w.DELETED_SINCE not in repo.writes
 
 
 @pytest.mark.asyncio

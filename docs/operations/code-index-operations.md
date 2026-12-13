@@ -1680,7 +1680,9 @@ cleared commit is kept first (`scip_commit_go_deleted_since`), since a full Go r
 no deletion: the full run, in that pass or a later one, retires the Go files the branch
 deleted since that commit. So does a pass that finds `scip_commit_go` at the branch head
 already, set there since by an upload's batch or a build one release behind, before it
-reads the tier current. A delta refused from a retried module's base holds that
+reads the tier current. A window whose base the checkout does not hold (a shallow
+mirror) stays in the key, an upload's commit included before the watermark moves past
+it, and each pass tries it again until a checkout that holds the base retires it. A delta refused from a retried module's base holds that
 module's run only: the window's modules still run and the watermark moves on. Each
 refused run is held at its target; a pass with several holds runs the rest. A held
 module is still owed, and the unreachable modules of its pass stay owed with it, running
