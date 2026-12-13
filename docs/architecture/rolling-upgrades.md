@@ -4762,28 +4762,28 @@ full stop covers it.
      `recheck_at`, `recheck_after_seconds` and `clear_recheck` on `memory.set`,
      `memory.pin`, `memory.update` and `memory.update_by_id`; `recheck_due` on the reads,
      `recheck_due_keys` on `memory.ask`, `freshness.recheck` in the use guidance and the
-     worklist kind `recheck_due`).
-     N-1 has none of the three fields: a write it serves names them in `ignored_args` and
-     sets no recheck time. Under the ClickHouse authority its version of a row N gave one
-     keeps both columns (rule 2) and moves neither, so a restatement, a new value or a
-     `memory.verify` N-1 serves confirms nothing, and a due row stays due until N
-     confirms it. Under the Postgres authority a head is stored as the build that writes
-     it builds it, so N-1's next version of a row would drop both columns, and an N-1
-     delivery worker cannot publish a head that holds them: while a live process of any
-     deployment sharing the ClickHouse runs a build without this migration, N refuses a
-     commit of a row with a recheck time with a 503 and a 30-second retry, whichever
-     write it is (a set, an update, a restore, an import, a copy, a worker's version),
-     and commits one that only clears a time, a delete and a redaction. N reads the live
-     processes before such a commit (`instances.read_live` over every deployment, so a
-     CLI or the workers child reads them as a replica does) and refuses it when the read
-     fails or finds none; once a process has seen every one keep the columns it checks no
-     more. On a rollout no head holds a time while N-1 serves, so N-1 drops none, and its
-     delivery workers never meet a head with the two columns. N-1 stores and reuses a
-     `memory.ask` precedent over a row that carries a recheck time, which N does neither;
-     with precedents on, N's fast path, which reads no window, can serve such a precedent
-     without `recheck_due_keys` for up to `LOOM_MEMORY_ASK_PRECEDENTS_FAST_MAX_AGE_HOURS`
-     after N-1 last reused it. N-1's reads carry no `recheck_due` and its guidance never
-     reads the time; its worklist has no `recheck_due` kind and answers the name in
+     worklist kind `recheck_due`). N-1 has none of the three fields: a write it serves
+     names them in `ignored_args` and sets no recheck time. Under the ClickHouse
+     authority its version of a row N gave one keeps both columns (rule 2) and moves
+     neither, so a restatement, a new value or a `memory.verify` N-1 serves confirms
+     nothing, and a due row stays due until N confirms it. Under the Postgres authority a
+     head is stored as the build that writes it builds it, so N-1's next version of a row
+     would drop both columns, and an N-1 delivery worker cannot publish a head that holds
+     them: while a live process of any deployment sharing the ClickHouse runs a build
+     without this migration, N refuses a commit of a row with a recheck time with a 503
+     and a 30-second retry, whichever write it is (a set, an update, a restore, an
+     import, a copy, a worker's version), and commits one that only clears a time, a
+     delete and a redaction. N reads the live processes before such a commit
+     (`instances.read_live` over every deployment, so a CLI or the workers child reads
+     them as a replica does) and refuses it when the read fails or finds none; once a
+     process has seen every one keep the columns it checks no more. On a rollout no head
+     holds a time while N-1 serves, so N-1 drops none, and its delivery workers never
+     meet a head with the two columns. N-1 stores and reuses a `memory.ask` precedent
+     over a row that carries a recheck time, which N does neither; with precedents on,
+     N's fast path, which reads no window, can serve such a precedent without
+     `recheck_due_keys` for up to `LOOM_MEMORY_ASK_PRECEDENTS_FAST_MAX_AGE_HOURS` after
+     N-1 last reused it. N-1's reads carry no `recheck_due` and its guidance never reads
+     the time; its worklist has no `recheck_due` kind and answers the name in
      `unknown_kinds`. A `memory.get` or `memory.bulk_get` whose `fields` names
      `recheck_at`, `recheck_after_seconds` or `recheck_due` answers 422 on N-1, which
      knows no such field. A due row's guidance is derived per read and adds no value to a
