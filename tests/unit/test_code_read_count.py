@@ -17,7 +17,7 @@ from server.code.domain.units import CHARS_PER_TOKEN, rate_table
 from server.core.errors import ValidationError
 from server.observability import degradations
 from server.settings import settings
-from tests.unit.test_code_read_bundle import HEAD, Env, World, install, py_file
+from tests.unit.code_bundle_fakes import HEAD, Env, World, install, py_file
 
 NAMES = [
     "a.py",

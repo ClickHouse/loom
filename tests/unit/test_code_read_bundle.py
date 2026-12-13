@@ -8,7 +8,7 @@ import json
 import math
 import random
 import re
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -21,7 +21,7 @@ from pydantic import ValidationError as ModelValidationError
 from server.code.api.models_diagram import CodeDiagramInput
 from server.code.api.models_navigation import OUTLINE_DEFAULT_KINDS
 from server.code.api.models_read import CodeReadInput, CodeReadOutput, CountBlock
-from server.code.app import commit_cache, read, read_bundle, result_lessons
+from server.code.app import read_bundle, result_lessons
 from server.code.app.diagram.handler import normalized_args
 from server.code.app.index import gitrepo
 from server.code.domain import bundle
@@ -29,250 +29,20 @@ from server.code.domain.bundle import Budget, FilePlan, Scope, Unit
 from server.code.domain.extract.lang_reference import REFERENCE_LANG
 from server.code.domain.git_blob import blob_sha
 from server.code.domain.units import estimate_json_tokens, reply_chars
+from server.code.store.index.edges import CALLER_COUNT_IDS_MAX
+from server.core import ch_params
 from server.core.errors import (
     BackendUnavailableError,
     LoomServerError,
     NotFoundError,
     ValidationError,
 )
-from server.observability import degradations, invocation
+from server.observability import degradations
 from server.observability.budget_shape import current_budget_shape
 from server.settings import settings
+from tests.unit.code_bundle_fakes import GIT_DIR, HEAD, Env, FakeRepo, World, install, py_file
 
-HEAD = "c" * 40
-GIT_DIR = "/srv/mirror.git"
-
-
-# ---- a fake index
-
-
-@dataclass
-class World:
-    """The indexed rows of one namespace, the blobs its mirror holds, and call sites."""
-
-    files: dict[str, dict[str, Any]] = field(default_factory=dict)
-    symbols: list[dict[str, Any]] = field(default_factory=list)
-    calls: dict[str, int] = field(default_factory=dict)  # symbol id -> call sites
-    blobs: dict[str, bytes] = field(default_factory=dict)
-    mirror: bool = True
-    fan_in_error: Exception | None = None  # what every caller read raises
-    updated_at: str = "1"
-    file_reads: int = 0
-    indexed: list[tuple[str, ...]] = field(default_factory=list)  # each read's `indexed`
-    outline_rows: int = 0  # declaration rows read
-    blob_reads: list[list[str]] = field(default_factory=list)
-
-    def add(
-        self,
-        path: str,
-        text: str | bytes,
-        *,
-        units: list[tuple[str, int, int]] = (),  # type: ignore[assignment]
-        fan_in: dict[str, int] | None = None,
-        lang: str = "python",
-        chunks: int = 1,
-        declarations: int | None = None,  # the row's symbol_count; default, its units
-        stored: bool = True,
-    ) -> str:
-        raw = text.encode() if isinstance(text, str) else text
-        blob = blob_sha(raw)
-        self.files[path] = {
-            "path": path,
-            "lang": lang,
-            "size_bytes": len(raw),
-            "loc": raw.count(b"\n") + (not raw.endswith(b"\n")),
-            "chunk_count": chunks,
-            "symbol_count": len(units) if declarations is None else declarations,
-            "blob_sha": blob,
-        }
-        if stored:
-            self.blobs[blob] = raw
-        for name, start, end in units:
-            sid = f"py:{path}:{name}"
-            self.symbols.append(
-                {
-                    "symbol_id": sid,
-                    "qualified_name": name,
-                    "name": name.rsplit(".", 1)[-1],
-                    "signature": "(x)",
-                    "path": path,
-                    "start_line": start,
-                    "end_line": end,
-                    "tier": "parser",
-                    "kind": "function",
-                }
-            )
-            self.calls[sid] = (fan_in or {}).get(name, 0)
-        return blob
-
-
-def py_file(
-    names: list[str], *, body: int = 3, width: int = 20, fill: str = "v"
-) -> tuple[str, list]:
-    lines: list[str] = []
-    units = []
-    for n in names:
-        start = len(lines) + 1
-        lines.append(f"def {n}(x):")
-        lines.extend(f"    y = '{fill * width}'  # {i}" for i in range(body))
-        lines.append("    return y")
-        units.append((n, start, len(lines)))
-    return "\n".join(lines) + "\n", units
-
-
-class FakeRepo:
-    def __init__(self, world: World) -> None:
-        self.w = world
-
-    def _state(self) -> dict[str, dict[str, Any]]:
-        return {"git_head": {"value": HEAD, "detail": "", "updated_at": self.w.updated_at}}
-
-    async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
-        return self._state()
-
-    async def get_state(self, org: str, ns: str, key: str) -> str:
-        return HEAD if key == "git_head" else ""
-
-    def _live(self, prefix: str) -> list[dict[str, Any]]:
-        return sorted(
-            (f for p, f in self.w.files.items() if p.startswith(prefix)),
-            key=lambda f: (f["lang"] == REFERENCE_LANG, f["path"]),
-        )
-
-    async def files_under_prefix(self, org, ns, *, prefix, indexed, limit):
-        self.w.file_reads += 1
-        self.w.indexed.append(indexed)
-        rows = self._live(prefix)
-        totals = {
-            "scope_files": sum(f["lang"] != REFERENCE_LANG for f in rows),
-            "expected_output_files": sum(f["lang"] == REFERENCE_LANG for f in rows),
-        }
-        keys = ("path", "size_bytes", "loc", "chunk_count", "symbol_count", "blob_sha")
-        files = [{k: f[k] for k in keys} for f in rows[:limit] if f["lang"] != REFERENCE_LANG]
-        return files, totals
-
-    async def outline_rows_for_paths(self, org, ns, paths, *, kinds, max_rows):
-        # As the store: in path and source order, the path of the last row a full cap
-        # returns named as capped.
-        wanted = set(paths)
-        rows = [
-            dict(s)
-            for s in sorted(self.w.symbols, key=lambda s: (s["path"], s["start_line"]))
-            if s["path"] in wanted and s["kind"] in kinds
-        ][:max_rows]
-        self.w.outline_rows += len(rows)
-        out: dict[str, list[dict[str, Any]]] = {}
-        for s in rows:
-            out.setdefault(s["path"], []).append(s)
-        return out, rows[-1]["path"] if len(rows) == max_rows else ""
-
-    async def caller_counts(self, org, ns, definitions):
-        if self.w.fan_in_error is not None:
-            raise self.w.fan_in_error
-        out: dict[str, dict[str, int]] = {}
-        for sid, key in definitions.items():
-            row = out.setdefault(key, {"call_sites": 0, "registration": 0})
-            row["call_sites"] += self.w.calls.get(sid, 0)
-        return out
-
-    async def prefix_token_counts(
-        self, org, ns, *, prefix, base, indexed, max_file_bytes, limit=200
-    ):
-        self.w.indexed.append(indexed)
-        sums: dict[str, list[int]] = {}
-        sources = [f for f in self._live(prefix) if f["lang"] != REFERENCE_LANG]
-        # As the statement: no blob id, past the cap, a notebook (any case), or declared
-        # without its text.
-        unreadable = [
-            f
-            for f in sources
-            if not f["blob_sha"]
-            or f["size_bytes"] > max_file_bytes
-            or f["path"].lower().endswith(".ipynb")
-            or bundle.declared_only(f["chunk_count"], f["symbol_count"], f["size_bytes"])
-        ]
-        for f in sources:
-            row = sums.setdefault(bundle.child_of(base, f["path"]), [0, 0])
-            row[0] += 1
-            row[1] += bundle.file_cost_estimate(f["path"], f["size_bytes"])
-        children = sorted(
-            ({"dir": d, "files": n, "tokens": t} for d, (n, t) in sums.items()),
-            key=lambda c: (-c["tokens"], c["dir"]),
-        )
-        totals = {
-            "scope_files": sum(c["files"] for c in children),
-            "scope_tokens": sum(c["tokens"] for c in children),
-            "widest_path": max((bundle.escaped_len(f["path"]) for f in sources), default=0),
-            "unreadable_files": len(unreadable),
-            "children_total": len(children),
-        }
-        return children[:limit], totals
-
-
-class Store:
-    def __init__(self) -> None:
-        self.rows: dict[tuple[str, str, str, str], str] = {}
-
-    async def commit_cache_row(self, org, ns, key, *, commit):
-        return self.rows.get((org, ns, key, commit))
-
-    async def insert_commit_cache_row(self, org, ns, key, *, commit, kind, payload):
-        self.rows[(org, ns, key, commit)] = payload
-
-
-@dataclass
-class Env:
-    world: World
-    store: Store
-    traces: list[dict[str, Any]]
-
-    def call(self, *, mcp: bool = False, **args: Any) -> CodeReadOutput:
-        return asyncio.run(self.acall(mcp=mcp, **args))
-
-    async def acall(self, *, mcp: bool = False, **args: Any) -> CodeReadOutput:
-        with invocation.bind({"transport": "mcp"} if mcp else {}):
-            return await read.handle_code_read(CodeReadInput(org="org", namespace="ns", **args))
-
-
-def install(monkeypatch: pytest.MonkeyPatch, world: World) -> Env:
-    store, traces = Store(), []
-
-    async def as_of(*_a: Any) -> dict[str, Any]:
-        return {"commit": HEAD, "branch": "main", "status": "fresh"}
-
-    async def present(_cfg: Any) -> str:
-        return GIT_DIR if world.mirror else ""
-
-    async def history(_cfg: Any, **_k: Any) -> tuple[str, str]:
-        return "", "no mirror of this repository on this server"
-
-    async def blobs(git_dir, oids, *, max_bytes_each, max_total):
-        # As `gitrepo.read_blobs`: the first blob past a cap ends the read.
-        assert git_dir == GIT_DIR
-        world.blob_reads.append(list(oids))
-        out: dict[str, bytes | None] = dict.fromkeys(oids)
-        spent = 0
-        for o in oids:
-            if (raw := world.blobs.get(o)) is None:
-                continue
-            if len(raw) > max_bytes_each or spent + len(raw) > max_total:
-                break
-            out[o], spent = raw, spent + len(raw)
-        return out
-
-    monkeypatch.setattr(read, "require_code_intel", lambda: None)
-    monkeypatch.setattr(read, "resolve_code_identity", lambda org, ns: (org, ns))
-    monkeypatch.setattr(read_bundle, "CodeRepo", lambda: FakeRepo(world))
-    monkeypatch.setattr(read_bundle, "repo_for_namespace", lambda *_: None)
-    monkeypatch.setattr(read_bundle, "index_as_of", as_of)
-    monkeypatch.setattr(read_bundle, "present_dir", present)
-    monkeypatch.setattr(read_bundle, "history_dir", history)
-    monkeypatch.setattr(read_bundle, "schedule_code_trace", lambda **row: traces.append(row))
-    monkeypatch.setattr(gitrepo, "read_blobs", blobs)
-    monkeypatch.setattr(commit_cache, "CodeRepo", lambda: store)
-    read_bundle._BUNDLE_L1.clear()
-    read_bundle._COUNT_L1.clear()
-    return Env(world, store, traces)
+# ---- fixtures over the fake index, and reply checks
 
 
 @pytest.fixture
@@ -470,6 +240,47 @@ def test_over_budget_every_kept_file_has_its_outline_and_bodies_go_by_fan_in(env
     assert "outline with" in summary and "bodies by fan-in" in summary
 
 
+def test_fan_in_batches_of_long_paths_fit_their_parameters(env: Env) -> None:
+    # 400 units under 199-character paths: their definitions render past one form field
+    # while the ids stay under CALLER_COUNT_IDS_MAX, so the reads split by bytes.
+    for i in range(40):
+        names = [f"f{i}_{j}" for j in range(10)]
+        text, units = py_file(names)
+        env.world.add(f"{'deep/' * 32}m{i:02}.py", text, units=units, fan_in={names[0]: i + 1})
+    out = env.call(prefix="deep/", token_budget=8_000)
+    assert out.bundle is not None
+    reads = env.world.caller_reads
+    assert len(reads) > 1 and sum(map(len, reads)) == 400
+    for definitions in reads:
+        ids = list(definitions)
+        assert len(ids) <= CALLER_COUNT_IDS_MAX
+        assert ch_params.fits(ids) and ch_params.fits([definitions[s] for s in ids])
+    fan_in = [
+        int(line.rsplit("fan-in ", 1)[1].rstrip(")"))
+        for f in out.bundle.files
+        for line in f.text.split("\n")
+        if line.startswith("--- body ")
+    ]
+    assert fan_in and max(fan_in) == 40  # counted, and the most-called body carried
+
+
+def test_fan_in_batches_keep_a_units_ids_together_within_both_bounds() -> None:
+    def unit(path: str, line: int, ids: int) -> Unit:
+        return Unit(path, line, line + 1, "f", tuple(f"{path}#{line}#{k}" for k in range(ids)))
+
+    long = [unit(f"{'d/' * 150}m.py", n, 3) for n in range(1, 301)]
+    short = [unit("a.py", n, 1) for n in range(1, 802)]
+    for units in (long, short):
+        batches = read_bundle._caller_count_batches(units)
+        assert len(batches) > 1
+        assert [k for b in batches for k in b] == [i for u in units for i in u.ids]
+        for b in batches:
+            assert len(b) <= CALLER_COUNT_IDS_MAX
+            assert ch_params.fits(list(b)) and ch_params.fits(list(b.values()))
+        where = {i: n for n, b in enumerate(batches) for i in b}
+        assert all(len({where[i] for i in u.ids}) == 1 for u in units)
+
+
 def test_over_budget_a_file_declared_without_its_text_takes_no_body(env: Env) -> None:
     over_budget_world(env.world)
     _declared_only(env.world, "pkg/gen/types_pb2.py", 1_000)
@@ -533,11 +344,12 @@ def test_over_budget_an_empty_init_beside_code_is_whole(env: Env) -> None:
     assert "--- body" not in files["pkg/big.py"].text and out.bundle.left_out_count == 0
 
 
-def test_left_out_rows_give_path_tokens_and_reason(env: Env) -> None:
+@pytest.mark.parametrize("prefix", ["lib/", "lib"])
+def test_left_out_rows_give_path_tokens_and_reason(env: Env, prefix: str) -> None:
     for i in range(40):
         text, units = py_file([f"f{i}"], body=60, width=60)
         env.world.add(f"lib/sub{i % 3}/m{i:02}.py", text, units=units)
-    out = env.call(prefix="lib/", token_budget=1_500)
+    out = env.call(prefix=prefix, token_budget=1_500)
     assert out.bundle is not None
     assert_within(out, bundle.budget_for(1_500, mcp=False))
     shown = out.bundle.left_out
@@ -564,6 +376,27 @@ def test_left_out_rows_give_path_tokens_and_reason(env: Env) -> None:
     assert most == "lib/sub2/"
     assert f'prefix="{most}" (count_only=true sizes them)' in summary
     assert f"{out.bundle.left_out_count:,} left out" in summary
+
+
+@pytest.mark.parametrize(
+    ("prefix", "path", "child"),
+    [
+        ("lib/", "lib/sub/m.py", "lib/sub/"),
+        ("lib/", "lib/m.py", ""),
+        ("lib", "lib/sub/deeper/m.py", "lib/sub/"),
+        ("lib", "lib/m.py", ""),
+        ("lib", "lib_x/sub/m.py", "lib_x/"),
+        ("lib", "lib_x.py", ""),
+        ("src/li", "src/lib/a/m.py", "src/lib/"),
+        ("src/li", "src/li/a/m.py", "src/li/a/"),
+        ("", "a/m.py", "a/"),
+        ("", "m.py", ""),
+    ],
+)
+def test_the_child_a_summary_names_is_narrower_than_the_scope(
+    prefix: str, path: str, child: str
+) -> None:
+    assert bundle.named_child(prefix, path) == child
 
 
 def test_the_next_call_names_only_a_file_the_range_read_serves(env: Env) -> None:

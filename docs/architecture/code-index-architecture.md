@@ -1012,8 +1012,10 @@ so one spelling names the same scope in both ops.
 - **Reads.** The live files under the prefix in path order (`code_files FINAL`, at most
   2,001 rows; a larger scope answers with its counts), the declarations of the files in
   one statement per 200 paths, the live call sites of up to 4,000 units in batches of at
-  most 800 ids (`caller_counts`, four at a time), and the source of the files the plan
-  carries in one `git cat-file --batch` (`gitrepo.read_blobs`), at most 8 MB a request.
+  most 800 ids whose ids and definitions (`path:line`) each render within one form field
+  (`ch_params.FIELD_BYTES`), a unit's ids in one batch (`caller_counts`, four at a time),
+  and the source of the files the plan carries in one `git cat-file --batch`
+  (`gitrepo.read_blobs`), at most 8 MB a request.
   The declarations stop at two rows (one per tier) for every outline line the effective
   budget could carry, at 11 characters a line and 4 characters a token: 46,544 rows at
   64,000 tokens. The read grows with the budget, not with the scope, and the summary
@@ -1068,7 +1070,8 @@ so one spelling names the same scope in both ops.
   the next call only a file the range read serves: one with chunks (the range read's
   gate) whose blob was read when the plan asked for it, and none without a mirror. The
   child directory it names has the most tokens left out for the budget; files left out
-  as unreadable do not count.
+  as unreadable do not count. It is always narrower than the scope: for a prefix without
+  its `/`, such as `lib`, a file under `lib/` counts toward its child of `lib/`.
 - **Exact pass.** Once the sources are read, every line's JSON-escaped length (as
   `json.dumps` writes it, ASCII-escaped) is measured once. Escaping is per character, so
   a block's length is a sum of its lines' and no block is serialized while fitting. A

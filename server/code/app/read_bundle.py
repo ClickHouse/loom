@@ -24,7 +24,7 @@ from server.code.app.index.mirrors import history_dir, present_dir
 from server.code.app.spans import code_span, set_code_span_attributes
 from server.code.app.stable_head import at_stable_head
 from server.code.domain import bundle, dir_scope
-from server.code.domain.bundle import TRANSPORT_ALLOWANCE, Budget, FilePlan, largest_budget
+from server.code.domain.bundle import TRANSPORT_ALLOWANCE, Budget, FilePlan, Unit, largest_budget
 from server.code.domain.extract.py_notebooks import is_notebook_path
 from server.code.domain.index.graph_stamp import graph_stamp
 from server.code.domain.index.repos import RepoConfig, repo_for_namespace
@@ -34,6 +34,7 @@ from server.code.store.index import CodeRepo
 from server.code.store.index.edges import CALLER_COUNT_IDS_MAX
 from server.code.store.index.symbol_rank import collapse_outline_rows
 from server.code.store.index.symbols import FUNCTION_KINDS
+from server.core import ch_params
 from server.core.errors import LoomServerError, NotFoundError, ValidationError
 from server.core.ttl_cache import TtlCache
 from server.observability import degradations, invocation
@@ -499,11 +500,6 @@ class _Reads:
         failed read leaves its units at 0, noted, so the bundle is served but not kept."""
         units = [u for f in files for u in f.units]
         chosen = round_robin_by_file(units, lambda u: u.path)[: bundle.FAN_IN_UNITS_MAX]
-        batches: list[dict[str, str]] = [{}]
-        for u in chosen:
-            if len(batches[-1]) + len(u.ids) > CALLER_COUNT_IDS_MAX:
-                batches.append({})
-            batches[-1].update(dict.fromkeys(u.ids, u.key))
         gate = asyncio.Semaphore(4)
         sites: dict[str, int] = {}
 
@@ -517,7 +513,7 @@ class _Reads:
             sites.update({key: c["call_sites"] for key, c in counts.items()})
 
         with code_span("bundle.fan_in"):
-            await asyncio.gather(*(read(d) for d in batches if d))
+            await asyncio.gather(*(read(d) for d in _caller_count_batches(chosen)))
         bundle.with_fan_in(files, sites)
         return (len(chosen), len(units)) if len(chosen) < len(units) else (0, 0)
 
@@ -558,6 +554,32 @@ class _Reads:
                 f.text = raw.decode("utf-8")
             except UnicodeDecodeError:
                 continue
+
+
+def _caller_count_batches(units: list[Unit]) -> list[dict[str, str]]:
+    """`caller_counts` arguments for `units` (edge target id -> `Unit.key`), in order: at
+    most CALLER_COUNT_IDS_MAX ids each, and each of the statement's two list parameters,
+    the ids and the definition of each, within `ch_params.FIELD_BYTES` as rendered (a long
+    path makes the second the wider). A unit's ids share one batch, so a site both tiers
+    record counts once."""
+    batches: list[dict[str, str]] = []
+    ids_bytes = defs_bytes = 0
+    for u in units:
+        if not u.ids:
+            continue
+        add_ids = sum(map(ch_params.rendered_width, u.ids))
+        add_defs = ch_params.rendered_width(u.key) * len(u.ids)
+        if (
+            not batches
+            or len(batches[-1]) + len(u.ids) > CALLER_COUNT_IDS_MAX
+            or ids_bytes + add_ids > ch_params.FIELD_BYTES
+            or defs_bytes + add_defs > ch_params.FIELD_BYTES
+        ):
+            batches.append({})
+            ids_bytes = defs_bytes = 2  # the brackets
+        batches[-1].update(dict.fromkeys(u.ids, u.key))
+        ids_bytes, defs_bytes = ids_bytes + add_ids, defs_bytes + add_defs
+    return batches
 
 
 def _outline_files(files: list[FilePlan], raw: dict[str, list[dict[str, Any]]]) -> None:

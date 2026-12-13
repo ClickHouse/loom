@@ -91,6 +91,17 @@ def child_of(base: str, path: str) -> str:
     return f"{base}{seg}/" if slash else base
 
 
+def named_child(prefix: str, path: str) -> str:
+    """The child directory a summary names for `path`, left out of the scope `prefix`,
+    always narrower than that scope; '' for a file directly in the directory the prefix
+    names. A prefix without its `/` names its own directory too (`lib` reads `lib/**` and
+    `lib_x/**`), so a path under `lib/` takes its child of `lib/`, not `lib/` itself."""
+    own = f"{prefix}/"
+    base = own if prefix and path.startswith(own) else base_dir(prefix)
+    child = child_of(base, path)
+    return "" if child == base else child
+
+
 def declared_only(chunk_count: int, symbol_count: int, size_bytes: int) -> bool:
     """A file the index declares without its text (the generated rule,
     `ingest._declared_not_searched`): no chunks, yet declarations, in a file large enough
@@ -799,10 +810,9 @@ class _Reply:
         named += [p for p in left.paths if left.files[p].ranged]
         first = "" if scope.no_mirror else min(named, default="")
         child_tokens: dict[str, int] = {}
-        base = base_dir(scope.prefix)
         for path in left.paths:
             row = left.rows[path][0]
-            if row["reason"] == "budget" and (c := child_of(base, path)) != base:
+            if row["reason"] == "budget" and (c := named_child(scope.prefix, path)):
                 child_tokens[c] = child_tokens.get(c, 0) + row["tokens"]
         said = summary(
             scope,
