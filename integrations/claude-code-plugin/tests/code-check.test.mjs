@@ -5,19 +5,23 @@
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { codeCheck, codeCheckLines } from "../lib/code-check.mjs";
+import { saveInstall } from "../lib/plugin-options.mjs";
 import { cachePathFor } from "../lib/repo-scope.mjs";
 import { tmpStatePath, writeJsonFile, writePrivateFile } from "../lib/tmp-state.mjs";
 import { placeCache, seedCache } from "./seeded-cache.mjs";
 import { hostEnv, withEnv } from "./host-env.mjs";
 
 const CHECK = fileURLToPath(new URL("../bin/loom-code-check.mjs", import.meta.url));
+// What keys the state a Claude Code SessionStart saves for the agent's shell (lib/plugin-options.mjs).
+const PLUGIN_ROOT = fileURLToPath(new URL("../", import.meta.url));
 const TOKEN = `a.${Buffer.from(JSON.stringify({ sub: "dev", creator: "lead", org: "o", jti: "j1" })).toString("base64url")}.c`;
 // A commit no checkout here holds: one the server indexed after the clone.
 const SERVER_ONLY = "0123456789abcdef0123456789abcdef01234567";
@@ -114,7 +118,11 @@ test("local mode: the checkout holds the indexed commit, and its changed files r
     assert.equal(r.indexedCommit, sha);
     assert.deepEqual(r.base, { mode: "local", commit: sha, ref: "", reason: "" });
     // The commit, both names of the rename and the untracked files; never the ignored one.
-    assert.deepEqual(r.localFiles, { count: 5, sample: [".gitignore", "a.py", "b.py", "bb.py", "new.py"] });
+    assert.deepEqual(r.localFiles, {
+      count: 5,
+      sample: [".gitignore", "a.py", "b.py", "bb.py", "new.py"],
+      worktree: true,
+    });
     assert.deepEqual(r.principal, { subject: "dev", delegatedBy: "lead", source: "env" });
     assert.deepEqual(seen, [], "the cached entry and git answer it all");
     const l = lines(r);
@@ -143,7 +151,7 @@ test("server mode: behind the index, the server lists what changed from the merg
   await session(t, { roots: { [dir]: { asOf: SERVER_ONLY } }, answers }, async ({ seen }) => {
     const r = await codeCheck({ cwd: dir });
     assert.deepEqual(r.base, { mode: "server", commit: sha, ref: "refs/remotes/origin/main", reason: "" });
-    assert.deepEqual(r.localFiles, { count: 2, sample: ["b.py", "c.py"] });
+    assert.deepEqual(r.localFiles, { count: 2, sample: ["b.py", "c.py"], worktree: true });
     assert.deepEqual(
       seen.map((s) => [s.url, s.body.base_commit, s.body.as_of]),
       [["/v1/code.changed_paths", sha, SERVER_ONLY]],
@@ -166,7 +174,7 @@ test("unknown and capped modes warn that nothing is answered, with the push or p
       const r = await codeCheck({ cwd: dir });
       assert.equal(r.base.mode, mode);
       assert.equal(r.base.reason, reason);
-      assert.deepEqual(r.localFiles, { count: 0, sample: [] });
+      assert.deepEqual(r.localFiles, { count: 0, sample: [], worktree: false });
       const l = lines(r);
       assert.equal(l.base[0], "WARN");
       assert.match(l.base[1], new RegExp(`^${mode}: every read and search here runs locally \\(${code}\\): `));
@@ -174,6 +182,36 @@ test("unknown and capped modes warn that nothing is answered, with the push or p
       assert.equal(l["local-files"], undefined, "the base line says every file runs locally");
     });
   }
+});
+
+test("a working tree git status did not list is said, never taken for a clean one", async (t) => {
+  // An edited file, and an index git cannot read: `git status` fails, and
+  // answers nothing as one past its time bound does; the commits still diff.
+  const unlisted = (dir) => {
+    fs.writeFileSync(path.join(dir, "b.py"), "edited\n");
+    fs.writeFileSync(path.join(dir, ".git", "index"), "garbage");
+  };
+  const ahead = repository(t);
+  git(ahead.dir, "checkout", "-q", "-b", "feature");
+  fs.writeFileSync(path.join(ahead.dir, "a.py"), "mine\n");
+  git(ahead.dir, "commit", "-qam", "mine");
+  unlisted(ahead.dir);
+  await session(t, { roots: { [ahead.dir]: { asOf: ahead.sha } } }, async () => {
+    const r = await codeCheck({ cwd: ahead.dir });
+    assert.equal(r.base.mode, "local");
+    assert.deepEqual(r.localFiles, { count: 1, sample: ["a.py"], worktree: false });
+    assert.deepEqual(lines(r)["local-files"], [
+      "PASS",
+      "git status did not answer in time, so edited and untracked files are not counted; " +
+        "1 committed file(s) differ from the indexed commit and run locally: a.py",
+    ]);
+  });
+  const at = repository(t);
+  unlisted(at.dir);
+  await session(t, { roots: { [at.dir]: { asOf: at.sha } } }, async () => {
+    const detail = lines(await codeCheck({ cwd: at.dir }))["local-files"][1];
+    assert.match(detail, /not counted; no committed file differs from the indexed commit$/);
+  });
 });
 
 test("a lookup of its own leaves the repository cache the hooks share as they wrote it", async (t) => {
@@ -201,7 +239,6 @@ test("each off switch passes, named, where the base would warn", async (t) => {
   const cases = [
     [{ LOOM_CODE_SHUNT: "off" }, "off by LOOM_CODE_SHUNT"],
     [{ LOOM_CODE_LOCAL_FIRST: "on" }, "off by local_first"],
-    [{ LOOM_MODE: "memory" }, "off: this install runs in memory mode"],
   ];
   for (const [env, words] of cases) {
     await session(t, { roots: { [dir]: { asOf: SERVER_ONLY } }, answers, env }, async () => {
@@ -210,6 +247,35 @@ test("each off switch passes, named, where the base would warn", async (t) => {
       assert.ok(l.base[1].startsWith(`${words}; unknown: `), l.base[1]);
     });
   }
+  // The `local_first` option reaches hooks alone: the one their SessionStart saved stands in.
+  await session(t, { roots: { [dir]: { asOf: SERVER_ONLY } }, answers }, async ({ tmp, url }) => {
+    const option = { CLAUDE_PLUGIN_ROOT: PLUGIN_ROOT, CLAUDE_PLUGIN_OPTION_SERVER_URL: `${url}/mcp?toolset=coding` };
+    saveInstall({ ...option, CLAUDE_PLUGIN_OPTION_LOCAL_FIRST: "true" }, { tmp });
+    const r = await codeCheck({ cwd: dir });
+    assert.equal(r.off.localFirst, true);
+    assert.ok(lines(r).base[1].startsWith("off by local_first; unknown: "), lines(r).base[1]);
+  });
+  // Where no index matched, the checkout line names the switch and passes.
+  const unanswered = { roots: { [dir]: { indexed: false, unresolved: true } }, env: { LOOM_CODE_SHUNT: "off" } };
+  await session(t, unanswered, async () => {
+    const l = lines(await codeCheck({ cwd: dir }));
+    assert.equal(l.checkout[0], "PASS");
+    assert.ok(l.checkout[1].startsWith(`off by LOOM_CODE_SHUNT; ${dir}: the repository lookup got no answer`));
+  });
+  // Memory mode runs no code hook: nothing is asked, and one line says so.
+  await session(
+    t,
+    { roots: { [dir]: { asOf: SERVER_ONLY } }, answers, env: { LOOM_MODE: "memory" } },
+    async ({ seen }) => {
+      const r = await codeCheck({ cwd: dir });
+      assert.equal(r.off.mode, true);
+      assert.equal(r.repository, null);
+      assert.deepEqual(codeCheckLines(r), [
+        { name: "checkout", grade: "PASS", detail: "off: this install runs in memory mode" },
+      ]);
+      assert.deepEqual(seen, []);
+    },
+  );
   git(dir, "config", "loom.codeShunt", "off");
   await session(t, { roots: { [dir]: { asOf: SERVER_ONLY } }, answers }, async () => {
     const r = await codeCheck({ cwd: dir });
@@ -276,6 +342,43 @@ test("reporting counts what waits to be posted, and warns when the server cannot
       "PASS",
       "off by LOOM_SHUNT_REPORT: the hook records nothing; nothing waits to be posted",
     ]);
+  });
+});
+
+test("run from a terminal, the plugin's check takes the server and mode its hooks' SessionStart saved", async (t) => {
+  const { dir, sha } = repository(t);
+  const answers = {
+    "/v1/code.repos": { repos: [{ org: "o", namespace: "code-y", repo: "x/y", branch: "main", readable: true }] },
+    "/v1/code.index_status": { git_head: sha },
+  };
+  // The terminal names no server, so without the saved one the check asks localhost.
+  const env = { LOOM_BASE_URL: undefined, CLAUDE_CODE_MCP_SERVER_URL: undefined };
+  await session(t, { answers, env }, async ({ seen, tmp, url }) => {
+    const saved = tmpStatePath("install", PLUGIN_ROOT, { tmp });
+    const run = async () =>
+      JSON.parse(
+        (await promisify(execFile)(process.execPath, [CHECK, "--json", "--cwd", dir], { timeout: 10_000 })).stdout,
+      );
+    writeJsonFile(saved, { url, mode: "code", plugin: true });
+    let out = await run();
+    assert.deepEqual(
+      seen.slice(0, 2).map((s) => s.url),
+      ["/v1/code.repos", "/v1/code.index_status"],
+    );
+    assert.equal(out.repository.namespace, "code-y");
+    assert.equal(out.checks[0].grade, "PASS");
+    seen.length = 0;
+    writeJsonFile(saved, { url, mode: "memory", plugin: true });
+    out = await run();
+    assert.deepEqual(out.checks, [
+      { name: "checkout", grade: "PASS", detail: "off: this install runs in memory mode" },
+    ]);
+    assert.deepEqual(seen, []);
+    writeJsonFile(saved, { invalid: true, plugin: true });
+    out = await run();
+    assert.equal(out.checks.length, 1);
+    assert.equal(out.checks[0].grade, "WARN");
+    assert.match(out.checks[0].detail, /^the check did not run: Loom: configure server_url as the full MCP URL/);
   });
 });
 

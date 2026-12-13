@@ -58,9 +58,8 @@ import { outOfDateCheck } from "../lib/out-of-date.mjs";
 import { readJsonFile } from "../lib/tmp-state.mjs";
 import { serverVersionMessage } from "../lib/server-version.mjs";
 
-// A flusher job, a hook payload handed to hooks/loom-record.mjs (lib/flush-job.mjs),
-// or the code hook's events handed to their flusher (lib/code-events.mjs).
-const JOB_RE = /^loom-(?:flush|record-[A-Za-z]+|code-events-job)-\d{13}-\d+\.json$/;
+// A flusher job, or a hook payload handed to hooks/loom-record.mjs (lib/flush-job.mjs).
+const JOB_RE = /^loom-(?:flush|record-[A-Za-z]+)-\d{13}-\d+\.json$/;
 const WRITER_ROLES = new Set(["writer", "admin", "jwt", "org_admin", "platform_admin"]);
 
 function staleFlushCount(directory, now) {

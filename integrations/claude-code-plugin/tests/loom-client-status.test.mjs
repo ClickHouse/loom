@@ -87,8 +87,9 @@ test("status distinguishes an expired token, rejected bearer and viewer grant", 
 test("status reports stranded capture jobs without reading their contents", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-status-flush-"));
   try {
-    // A flusher job, a hook payload the recording launcher handed off, and the
-    // code hook's events handed to their flusher.
+    // A flusher job and a hook payload the recording launcher handed off count.
+    // A job of the code hook's events names only claims, which the idle sweep
+    // posts; the `code hook: reporting` line counts what waits.
     for (const name of [
       "loom-flush-1790320000000-123.json",
       "loom-record-Stop-1790320000000-123.json",
@@ -102,7 +103,7 @@ test("status reports stranded capture jobs without reading their contents", asyn
     const result = await clientStatus({ serverUrl, token: token(), scope, now, fetchImpl, tempDirectory: dir });
     const flush = result.checks.find((c) => c.name === "flush");
     assert.equal(flush.grade, "WARN");
-    assert.match(flush.detail, /^3 capture job\(s\) /);
+    assert.match(flush.detail, /^2 capture job\(s\) /);
     assert.equal(JSON.stringify(result).includes("sensitive content"), false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -115,11 +116,14 @@ test("the code hook's lines follow pointers, each named `code hook: <line>`", as
     const { fetchImpl } = responses();
     // The hook's own token lookup finds none here, so no principal line.
     const none = { LOOM_API_KEY: undefined, LOOM_API_KEY_FILE: undefined, CLAUDE_PLUGIN_OPTION_TOKEN: undefined };
+    // `prompt_pack` off: a pointers line that sends no request.
+    const pointers = { setting: "off", root: dir, serverUrl };
     const result = await withEnv(none, () =>
-      clientStatus({ serverUrl, token: token(), scope, now, fetchImpl, codeHook: { cwd: dir } }),
+      clientStatus({ serverUrl, token: token(), scope, now, fetchImpl, pointers, codeHook: { cwd: dir } }),
     );
-    assert.deepEqual(result.checks.map((c) => c.name).slice(-3), [
+    assert.deepEqual(result.checks.map((c) => c.name).slice(-4), [
       "flush",
+      "pointers",
       "code hook: checkout",
       "code hook: reporting",
     ]);

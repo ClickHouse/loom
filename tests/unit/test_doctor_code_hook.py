@@ -164,13 +164,13 @@ def test_an_mcp_entry_install_wrote_without_its_hook_warns_and_no_entry_says_not
     lines = _checks(home)
     assert lines["client:code-hook:copilot"] == (
         "WARN",
-        "not installed; GitHub Copilot CLI agents are not steered to the index. "
-        "Fix: `loom install --client copilot`.",
+        "not installed; GitHub Copilot CLI agents are not steered to the index "
+        "(loom install --client copilot).",
     )
     assert lines["client:code-hook:cursor"] == (
         "WARN",
-        f"not installed: {ALLOW_UNVERIFIED}, so `loom install` adds none yet; Cursor (Grok "
-        "Build) agents are not steered to the index.",
+        "not installed; Cursor (Grok Build) agents are not steered to the index "
+        f"({ALLOW_UNVERIFIED}).",
     )
     assert "client:code-hook:gemini" not in lines, "an entry without the header is not ours"
 
@@ -284,12 +284,15 @@ def test_the_real_check_answers_the_doctor(
 # ---- stranded jobs and Codex output limits ----------------------------------------
 
 
-def test_a_stranded_code_events_job_counts_as_a_stranded_capture(tmp_path: Path) -> None:
+def test_a_code_events_job_is_no_stranded_capture(tmp_path: Path) -> None:
+    """A code hook events job names only claims, which the idle sweep posts once they are
+    ten minutes old; the job file itself stays up to seven days. The `reporting` line
+    counts the events that wait."""
     for name in ("loom-code-events-job-1799999000000-1.json", "loom-flush-1799999000000-2.json"):
         (tmp_path / name).write_text("{}")
     name, grade, detail = dc.flush_check(tmp_path, now=1_800_000_000.0)
     assert (name, grade) == ("client:flush", "WARN")
-    assert detail.startswith("2 capture job(s)") and "loom-code-events-job-*.json" in detail
+    assert detail.startswith("1 capture job(s)") and "code-events" not in detail
 
 
 def test_a_codex_entry_without_output_limits_warns(tmp_path: Path) -> None:

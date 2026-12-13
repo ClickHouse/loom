@@ -56,7 +56,7 @@ from server.cli.install_hooks import (
     supported_node,
     wrote_mcp_entry,
 )
-from server.code.domain.clients import ALLOW_UNVERIFIED, HOOK_CLIENTS, HOOK_INSTALL_CLIENTS
+from server.code.domain.clients import HOOK_CLIENTS, HOOK_INSTALL_CLIENTS
 from server.code.domain.units import LARGE_REPLY_TOOLS
 from server.identity.app.token_clients import CODEX_OUTPUT_TOKEN_LIMIT
 
@@ -67,7 +67,7 @@ PostJson = Callable[[str, str, dict[str, Any], str, float], tuple[int, dict[str,
 
 STALE_FLUSH_S = 600
 EXPIRING_SOON_S = 7 * 86400
-_FLUSH_RE = re.compile(r"^loom-(?:flush|record-[A-Za-z]+|code-events-job)-(\d{13})-\d+\.json$")
+_FLUSH_RE = re.compile(r"^loom-(?:flush|record-[A-Za-z]+)-(\d{13})-\d+\.json$")
 
 
 # ---- what the hooks would resolve ------------------------------------------------
@@ -1644,9 +1644,8 @@ def _codex_node_check(env: dict[str, str], install: Path) -> Check:
 
 def flush_check(tmp: Path, now: float) -> Check:
     """Captures the hooks handed to a detached process that never finished:
-    `loom-flush-<ms>-<pid>.json` (the flusher's), `loom-record-<Event>-<ms>-<pid>.json`
-    (the recording launcher's) and `loom-code-events-job-<ms>-<pid>.json` (the code hook
-    events flusher's) files older than STALE_FLUSH_S."""
+    `loom-flush-<ms>-<pid>.json` (the flusher's) and `loom-record-<Event>-<ms>-<pid>.json`
+    (the recording launcher's) files older than STALE_FLUSH_S."""
     name = "client:flush"
     stale = 0
     total = 0
@@ -1667,8 +1666,7 @@ def flush_check(tmp: Path, now: float) -> Check:
             WARN,
             f"{stale} capture job(s) in {tmp} older than {STALE_FLUSH_S // 60} min never reached "
             "the server (the hooks fail open). Fix: the auth and namespace checks above; "
-            "then delete loom-flush-*.json, loom-record-*.json and loom-code-events-job-*.json "
-            "(the code hook's next idle sweep posts the events such a job named).",
+            "then delete loom-flush-*.json and loom-record-*.json.",
         )
     return (
         name,
@@ -1728,19 +1726,17 @@ def _hook_client_line(state: HookState, shipped: str) -> Check | None:
     MCP entry `loom install` wrote."""
     client = state.client
     name = f"{_CODE_HOOK}:{client}"
-    label = HOOK_CLIENTS[client].label
+    hook = HOOK_CLIENTS[client]
+    label = hook.label
     fix = f"Fix: `loom install --client {client}`"
     if not state.present:
         if not wrote_mcp_entry(client):
             return None
-        if not HOOK_CLIENTS[client].allow_verified:
-            return (
-                name,
-                WARN,
-                f"not installed: {ALLOW_UNVERIFIED}, so `loom install` adds none yet; "
-                f"{label} agents are not steered to the index.",
-            )
-        return (name, WARN, f"not installed; {label} agents are not steered to the index. {fix}.")
+        return (
+            name,
+            WARN,
+            f"not installed; {label} agents are not steered to the index ({hook.install_hint}).",
+        )
     if state.problems:
         return (name, FAIL, f"{'; '.join(state.problems)}, so {label} runs no code hook. {fix}.")
     runs = f"in {label}'s process"

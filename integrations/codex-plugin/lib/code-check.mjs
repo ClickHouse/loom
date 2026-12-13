@@ -6,12 +6,15 @@
 // files that run locally, the principal the hook writes as and the events
 // still to post. It resolves the repository as the hook does, but leaves the
 // repository cache the hooks share as they wrote it: this process may lack an
-// option of theirs (`code_repo`) that changes which repository matches.
+// option of theirs (`code_repo`) that changes which repository matches. The
+// `local_first` option reaches hooks alone: the one the last SessionStart
+// saved stands in for it (lib/plugin-options.mjs).
 
 import { CHANGED_PATHS_CAP, LOCAL_DIFF_CAP } from "./code-contract.mjs";
 import { spoolBacklog } from "./code-events.mjs";
 import { gitBefore, localChanges, repositoryOff } from "./code-policy.mjs";
 import { localFirstOn } from "./code-shunt.mjs";
+import { installLocalFirst } from "./plugin-options.mjs";
 import {
   decodeTokenClaims,
   envSwitch,
@@ -49,9 +52,12 @@ const STUCK_S = 60 * 60;
  * `reason` is localChanges' cause). `localFiles` counts the files that run
  * locally in modes local and server: changed in a commit since the base or
  * in the working tree, ignored files left out; `sample` names the first
- * SAMPLE_FILES. `principal` is read from the token, unverified, for display.
- * `off` names each switch that stands the hook down; `reporting` whether it
- * records (LOOM_SHUNT_REPORT) and what waits to be posted. Never throws.
+ * SAMPLE_FILES; `worktree` is false when `git status` did not answer in time,
+ * so only the committed changes are counted. `principal` is read from the
+ * token, unverified, for display. `off` names each switch that stands the
+ * hook down; in memory mode (`off.mode`) nothing is looked up. `reporting`
+ * says whether it records (LOOM_SHUNT_REPORT) and what waits to be posted.
+ * Never throws.
  */
 export async function codeCheck({ cwd = process.cwd(), timeoutMs = 6000 } = {}) {
   const deadline = Date.now() + timeoutMs;
@@ -65,7 +71,7 @@ export async function codeCheck({ cwd = process.cwd(), timeoutMs = 6000 } = {}) 
     lookup: { reason: "", repo: "", namespace: "" },
     indexedCommit: "",
     base: { mode: "unknown", commit: "", ref: "", reason: "" },
-    localFiles: { count: 0, sample: [] },
+    localFiles: { count: 0, sample: [], worktree: false },
     principal: {
       subject: String(sub || ""),
       delegatedBy: creator && creator !== sub ? String(creator) : "",
@@ -74,7 +80,10 @@ export async function codeCheck({ cwd = process.cwd(), timeoutMs = 6000 } = {}) 
     off: {
       mode: !planeEnabled("code"),
       env: !envSwitch("LOOM_CODE_SHUNT", true),
-      localFirst: localFirstOn(),
+      localFirst: localFirstOn({
+        ...process.env,
+        CLAUDE_PLUGIN_OPTION_LOCAL_FIRST: process.env.CLAUDE_PLUGIN_OPTION_LOCAL_FIRST || installLocalFirst(),
+      }),
       repository: Boolean(root) && repositoryOff(root, deadline),
     },
     reporting: {
@@ -84,7 +93,8 @@ export async function codeCheck({ cwd = process.cwd(), timeoutMs = 6000 } = {}) 
       oldServer: backlog.oldServer,
     },
   };
-  if (!root) return out;
+  // Memory mode runs no code hook, so there is nothing to look up.
+  if (!root || out.off.mode) return out;
   const missed = (reason, refused = {}) => ({
     ...out,
     lookup: { reason, repo: String(refused.repo || ""), namespace: String(refused.namespace || "") },
@@ -98,7 +108,8 @@ export async function codeCheck({ cwd = process.cwd(), timeoutMs = 6000 } = {}) 
   const asOf = SHA_RE.test(entry.asOf || "") ? entry.asOf : "";
   const state = await localChanges(root, entry, { deadline });
   const counted = state.mode === "local" || state.mode === "server";
-  const local = counted ? [...new Set([...state.committed, ...worktreePaths(root, deadline)])].sort() : [];
+  const worktree = counted ? worktreePaths(root, deadline) : null;
+  const local = counted ? [...new Set([...state.committed, ...(worktree || [])])].sort() : [];
   return {
     ...out,
     repository: {
@@ -111,7 +122,7 @@ export async function codeCheck({ cwd = process.cwd(), timeoutMs = 6000 } = {}) 
     },
     indexedCommit: asOf,
     base: { mode: state.mode, commit: state.mode === "local" ? asOf : state.base, ref: state.ref, reason: state.cause },
-    localFiles: { count: local.length, sample: local.slice(0, SAMPLE_FILES) },
+    localFiles: { count: local.length, sample: local.slice(0, SAMPLE_FILES), worktree: worktree != null },
   };
 }
 
@@ -126,10 +137,12 @@ async function checkoutEntry(root, token, deadline) {
 
 /** The paths `git status` lists as differing from HEAD, untracked ones
  *  included (an untracked directory as one entry) and ignored ones not; both
- *  names of a rename. [] when git did not answer by `deadline`. */
+ *  names of a rename. null when git failed or did not answer by `deadline`. */
 function worktreePaths(root, deadline) {
   const args = ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=normal"];
-  const parts = (gitBefore(deadline, args, root, true) || "").split("\0");
+  const out = gitBefore(deadline, args, root, true);
+  if (out == null) return null;
+  const parts = out.split("\0");
   const paths = [];
   for (let i = 0; i < parts.length; i++) {
     const entry = parts[i];
@@ -143,9 +156,9 @@ function worktreePaths(root, deadline) {
 
 const short = (sha) => String(sha || "").slice(0, 12);
 
-/** The switch that stands the hook down, in words; "" when none does. */
+/** The switch that stands the hook down in a checkout, in words; "" when
+ *  none does. Memory mode is the install's (codeCheckLines). */
 function offWords(off) {
-  if (off.mode) return "off: this install runs in memory mode";
   if (off.env) return "off by LOOM_CODE_SHUNT";
   if (off.localFirst) return "off by local_first";
   if (off.repository) return "off for this repository: git config loom.codeShunt";
@@ -198,11 +211,10 @@ function lookupWords(lookup) {
   }
 }
 
-/** The base line: [grade, detail]. A switch that stands the hook down is the
- *  person's choice and passes, named. */
-function baseLine(r) {
+/** The base line: [grade, detail]. A switch that stands the hook down
+ *  (`off`, offWords) is the person's choice and passes, named. */
+function baseLine(r, off) {
   const { mode, commit, ref, reason } = r.base;
-  const off = offWords(r.off);
   let grade = "PASS";
   let detail;
   if (mode === "local") {
@@ -219,22 +231,41 @@ function baseLine(r) {
   return off ? ["PASS", `${off}; ${detail}`] : [grade, detail];
 }
 
+/** The local-files line: the files that differ from the indexed commit and
+ *  run locally, the committed ones alone when `git status` did not answer. */
+function localFilesWords({ count, sample, worktree }) {
+  const named = `${sample.slice(0, LINE_FILES).join(", ")}${count > LINE_FILES ? ` and ${count - LINE_FILES} more` : ""}`;
+  if (!worktree) {
+    const committed = count
+      ? `${count} committed file(s) differ from the indexed commit and run locally: ${named}`
+      : "no committed file differs from the indexed commit";
+    return `git status did not answer in time, so edited and untracked files are not counted; ${committed}`;
+  }
+  return count
+    ? `${count} file(s) differ from the indexed commit and run locally: ${named}`
+    : "no file differs from the indexed commit: the index may answer any of them";
+}
+
 /**
  * The result of codeCheck as status lines, [{name, grade, detail}], named
  * checkout, base, local-files, principal and reporting; base and local-files
  * only where the hook has a repository to answer from, principal only where
- * a token was found. WARN where the person
- * can change something that keeps the hook from answering or recording, with
- * the fix; PASS otherwise, an off switch included, named.
+ * a token was found. In memory mode one checkout line says the hook is off.
+ * WARN where the person can change something that keeps the hook from
+ * answering or recording, with the fix; PASS otherwise, an off switch
+ * included, named.
  */
 export function codeCheckLines(r) {
+  if (r.off.mode) return [{ name: "checkout", grade: "PASS", detail: "off: this install runs in memory mode" }];
   const lines = [];
   const add = (name, grade, detail) => lines.push({ name, grade, detail });
+  const off = offWords(r.off);
   if (!r.checkout) {
     add("checkout", "PASS", "not inside a git checkout: the hook judges nothing here");
   } else if (!r.repository) {
     const [grade, words] = lookupWords(r.lookup);
-    add("checkout", grade, `${r.checkout.root}: ${words}`);
+    // A switch that stands the hook down is the person's choice: the line names it.
+    add("checkout", off ? "PASS" : grade, `${off ? `${off}; ` : ""}${r.checkout.root}: ${words}`);
   } else {
     const { org, namespace, repo, branch, matchedVia } = r.repository;
     const at = r.indexedCommit ? `indexed at ${short(r.indexedCommit)}` : "no indexed commit yet";
@@ -243,20 +274,9 @@ export function codeCheckLines(r) {
       "PASS",
       `${r.checkout.root}: ${repo} branch ${branch} in ${org}/${namespace}, matched through ${viaWords(matchedVia)}; ${at}`,
     );
-    const [grade, detail] = baseLine(r);
+    const [grade, detail] = baseLine(r, off);
     add("base", grade, detail);
-    if (r.base.mode === "local" || r.base.mode === "server") {
-      const { count, sample } = r.localFiles;
-      const named = sample.slice(0, LINE_FILES).join(", ");
-      const more = count > LINE_FILES ? ` and ${count - LINE_FILES} more` : "";
-      add(
-        "local-files",
-        "PASS",
-        count
-          ? `${count} file(s) differ from the indexed commit and run locally: ${named}${more}`
-          : "no file differs from the indexed commit: the index may answer any of them",
-      );
-    }
+    if (r.base.mode === "local" || r.base.mode === "server") add("local-files", "PASS", localFilesWords(r.localFiles));
   }
   // With no token at all the checkout line says so, and the token line has the fix.
   const { subject, delegatedBy, source } = r.principal;

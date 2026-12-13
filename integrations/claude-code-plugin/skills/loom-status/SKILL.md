@@ -61,8 +61,8 @@ Code; in Codex, the newest `~/.codex/plugins/cache/loom/loom/*/` directory.
    shows the `loom` server connected. A missing entry is the cause even when
    every check above passed.
 4. **WARN only.** `flush`: stranded captures. `instructions`: the block
-   is missing, outdated or not needed here. `code hook: …`: `unknown` or
-   `capped` needs a push or pull; an off switch it names is no fault.
+   is missing, outdated or not needed here. `code hook: …`: the line's fix
+   (`base`: most often push or pull); a named off switch is no fault.
 
 ## Report
 

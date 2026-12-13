@@ -42,8 +42,9 @@ on the machine unless the user agrees to the one fix it names.
    means nothing was saved under those words in the namespaces searched.
 5. **Code answers.** Where the user has the `loom` CLI, running
    `loom doctor --client` in the checkout says whether the client's reads
-   and searches there are answered from Loom's code index or run locally,
-   and the fix: for `unknown` or `capped`, push or pull.
+   and searches there are answered from Loom's code index or run locally.
+   For `unknown` or `capped`, give the fix the line names (most often push
+   or pull).
 
 ## Report
 
