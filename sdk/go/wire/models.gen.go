@@ -10931,6 +10931,9 @@ type MemoryProposal struct {
 	SameTextKeys   *[]string                       `json:"same_text_keys,omitempty"`
 	SameTextTotal  *int64                          `json:"same_text_total,omitempty"`
 	KeptTags       *[]string                       `json:"kept_tags,omitempty"`
+	Replaces       *[]ReplacedMemory               `json:"replaces,omitempty"`
+	ReplacesTotal  *int64                          `json:"replaces_total,omitempty"`
+	FlaggedTotal   *int64                          `json:"flagged_total,omitempty"`
 	Expiring       *bool                           `json:"expiring,omitempty"`
 }
 
@@ -14774,6 +14777,15 @@ type RelatedGrepEvidence struct {
 	DefinitionsNote    *string                       `json:"definitions_note,omitempty"`
 	Truncated          *bool                         `json:"truncated,omitempty"`
 	Dependencies       *[]GrepDependency             `json:"dependencies,omitempty"`
+}
+
+// ReplacedMemory is a model used by Loom operations.
+type ReplacedMemory struct {
+	MemoryID      string    `json:"memory_id"`
+	ContentSHA256 *string   `json:"content_sha256,omitempty"`
+	ValuePreview  *string   `json:"value_preview,omitempty"`
+	ByEdit        *bool     `json:"by_edit,omitempty"`
+	KeptTags      *[]string `json:"kept_tags,omitempty"`
 }
 
 // RepoGroup is a model used by Loom operations.

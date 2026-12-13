@@ -141,8 +141,12 @@ async def test_the_extraction_marks_its_write_and_counts_each_dropped_text(
     async def keep_all(_ch: Any, _scope: Any, entries: list[Any]) -> tuple[list[Any], list[Any]]:
         return entries, []
 
+    async def no_facts(*_a: Any, **_k: Any) -> dict[str, list[str]]:
+        return {}
+
     dropped: list[tuple[str, str, str]] = []
     monkeypatch.setattr("server.core.ch.get_client", lambda: None)
+    monkeypatch.setattr("server.memory.store.fact_ids_by_keys", no_facts)
     monkeypatch.setattr(bulk_set, "handle_memory_bulk_set", bulk)
     monkeypatch.setattr(pipeline, "drop_deleted_values", keep_all)
     monkeypatch.setattr(

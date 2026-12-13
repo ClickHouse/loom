@@ -21691,6 +21691,9 @@ class MemoryProposal(TypedDict, total=False):
     same_text_keys: NotRequired[list[str]]
     same_text_total: NotRequired[int]
     kept_tags: NotRequired[list[str]]
+    replaces: NotRequired[list["ReplacedMemory"]]
+    replaces_total: NotRequired[int]
+    flagged_total: NotRequired[int]
     expiring: NotRequired[bool]
 
 
@@ -21716,6 +21719,14 @@ class ProposalSource(TypedDict, total=False):
     kind: NotRequired[str]
     refs: NotRequired[list[str]]
     state: NotRequired[Literal["readable", "unavailable", "none", "not_recorded", ""]]
+
+
+class ReplacedMemory(TypedDict, total=False):
+    memory_id: Required[str]
+    content_sha256: NotRequired[str]
+    value_preview: NotRequired[str]
+    by_edit: NotRequired[bool]
+    kept_tags: NotRequired[list[str]]
 
 
 class ProposalPolicy(TypedDict, total=False):

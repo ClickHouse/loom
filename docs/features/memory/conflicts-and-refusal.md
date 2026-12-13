@@ -515,14 +515,19 @@ When Loom retires memories on its own, each path that retired rows records them 
 - a templated substitution under `newest_wins` (`newest_wins_contradiction`);
 - `newest_wins` inside one bulk batch, or behind a repaired single-valued triple
   (`newest_wins_contradiction`);
-- a value update (`value_update`).
+- a value update (`value_update`);
+- a keep in review of a session memory in the writer's own namespace, which retires the
+  writer's older rows at its key that the Review page showed it replaces
+  (`kept_in_review`).
 
 A write that retires rows through several paths leaves one record per path, and a path
 that retires more than 200 rows splits them across several records. A record names each
 retired memory, the row it retired behind and the reason; it holds ids, keys and
 identity, never value text. On every path listed, a locked or pinned row, or one
 already retired since it was read, is left as it is, and so is a row whose source stands
-above the source of the row that would retire it.
+above the source of the row that would retire it. A keep in review is the one exception
+to the last rule: it is the writer's decision on rows it was shown, so their standing is
+not read.
 
 #### Standing
 

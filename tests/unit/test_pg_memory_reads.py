@@ -440,6 +440,20 @@ async def test_live_key_heads_keep_one_status_in_the_statement(fake: _PG) -> Non
     assert args == ("o", "n", ["k"]) and "status" not in sql
 
 
+async def test_live_sibling_heads_bind_the_suffix_and_each_base_once(fake: _PG) -> None:
+    """The held-key read's sibling leg: the suffix and the sorted base keys bound, the
+    heads of every identity read without their rows, and a base Postgres cannot store
+    never sent."""
+    await pg_memory.live_sibling_heads("o", "n", ["b2", "b1", NUL, "b1"], r"_r[0-9a-f]{6}$")
+    sql, args = fake.only()
+    assert args == ("o", "n", r"_r[0-9a-f]{6}$", ["b1", "b2"])
+    assert "memory_key ~ $3 AND regexp_replace(memory_key, $3, '') = ANY($4::text[])" in sql
+    assert "user_id" not in sql and "c.row" not in sql
+    fake.calls.clear()
+    assert await pg_memory.live_sibling_heads("o", "n", [NUL], "x") == []
+    assert fake.calls == []
+
+
 async def test_newest_live_ids_bind_each_pair_once_and_never_an_unstorable_one(fake: _PG) -> None:
     """One statement over the exact pairs, inside the scope; that it picks the newest live
     head through the live-head index is proven against a real Postgres."""

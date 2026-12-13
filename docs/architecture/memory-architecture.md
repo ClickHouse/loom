@@ -103,6 +103,18 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    leaves the row out. A writer decides no other row, and in a namespace that is not
    its own it decides nothing; an own read that fails is not own
    ([who decides a proposal](security.md#who-decides-a-proposal)).
+   A session memory over a key that already holds a live fact, at the key or at a
+   sibling key of it, waits beside it under its own sibling key
+   (`<key>_r<six hex of its value hash>`). The siblings count because a kept one
+   leaves the key it was captured over holding nothing, and the extractor names that
+   key again when a later session changes the same rule. The listing names every row of
+   the writer at that key (sibling keys included) that a keep would replace
+   (`replaces`, `replaces_total`), and counts the other peers it would flag
+   (`flagged_total`). A keep in the own namespace supersedes those rows behind the kept
+   one; a peer of another writer or another key is flagged, and the kept row lands
+   `conflicted`. A pinned, locked or definition row is listed with `by_edit`: the keep
+   flags it, and only an edit of it replaces it. Keys that share their first 56
+   characters count as one key here, so a writer's two such keys replace each other.
    Automatic grading can reject or mark a proposal ready, but never accepts one.
    The storage commit admits its rows through one function
    (`server/memory/domain/admission.py::admit`), in a fixed order: the pending-content
@@ -710,7 +722,12 @@ and the conflict resolver. Each but the last retires through a `RetirementTracke
 it leaves a locked or pinned one; the resolver asks before it retires, and the batch
 path before it stamps the earlier row. A write that names its row (`memory.update`,
 `memory.delete`, `conflicts.resolve`, `memory.dedup_resolve`, `memory.consolidate`,
-`memory.restore`) never asks.
+`memory.restore`) never asks, and neither does a keep in review of a session memory in
+the writer's own namespace (`apply_refines(by_decision=True)`, recorded as
+`kept_in_review`): the listing showed the caller every row the keep retires that its
+read scope covers, so its decision names them. A token narrowed below the namespace
+also retires the rows of the capture's writer outside that scope, which it was not
+shown. A pin, a lock or a definition still refuses it.
 
 - **The order** is the trust rank term's (`memory/domain/standing.py`, from
   `probation.TRUST_CLASS_SQL`): `asserted` and `observed`, then `extracted` and `derived`,
@@ -2842,8 +2859,8 @@ writes no outbox rows ([rule 22](rolling-upgrades.md#the-rules)).
   is kept, so an unattested `external` row stays out of `memory.ask` synthesis. Its
   audit row names `process:code_rename`.
 - No automatic path retires a row behind one of lower standing: the pair is flagged for
-  review ([standing](#standing-of-a-retiring-row)). A write that names its row is not
-  held to it.
+  review ([standing](#standing-of-a-retiring-row)). A write that names its row, and a
+  writer's keep in review of the rows it was shown it replaces, are not held to it.
 - A `high`-sensitivity row and a non-searchable type have no embedding row.
 - Every vector leg filters `embedding_dim > 0`.
 - Merge, duplicate and pinned rejection are decided before the insert; only the LLM

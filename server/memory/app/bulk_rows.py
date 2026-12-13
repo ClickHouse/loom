@@ -249,6 +249,9 @@ class _BulkWriteState:
     # once a pass, are refused (`rejected_before`).
     capture: bool = False
     rejected_shas: set[str] = field(default_factory=set)
+    # A capture's sibling key -> the held rows its proposal replaces
+    # (`MemoryBulkSetInput._replaces`), stored in the proposal's `conflict_with`.
+    replaced: dict[str, list[str]] = field(default_factory=dict)
 
 
 # Columns a bulk version row sets from the live row under its key before the rest of

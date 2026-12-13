@@ -53,7 +53,8 @@ class _Team:
 
     async def send(self, token: str, op: str, /, **body: Any) -> httpx.Response:
         """The op's answer; a call the namespace's rate limit refuses waits and is sent
-        again: the report ops share the bucket of the namespace's document writes."""
+        again: submit, update and evidence share the bucket of the namespace's document
+        writes, and the list and the read share the one of its other knowledge reads."""
         scope = {"org": self.org, "namespace": self.ns}
         headers = {"Authorization": f"Bearer {token}"}
         for _ in range(60):
@@ -66,16 +67,18 @@ class _Team:
     async def paced(self, *, clear: bool = False) -> None:
         """Raise, or with `clear` restore, the caps of this team's own org and namespace
         with the operator's override, as the leakage suite's seed does: a burst of calls
-        is then the test's own pace. Every other namespace pays what it paid."""
+        is then the test's own pace. Both classes the report ops draw on are raised: the
+        writes' and the reads'. Every other namespace pays what it paid."""
         operator = self.mint(org="*", roles=["platform_admin"], subject="reports-operator")
         cap = {"clear": True} if clear else {"capacity": 2000, "rate": 400}
-        for scope in ({"namespace": self.ns}, {"org": self.org}):
-            got = await self.http.post(
-                "/v1/admin/ratelimit.set",
-                json={**scope, "op_class": "knowledge.add", **cap},
-                headers={"Authorization": f"Bearer {operator}"},
-            )
-            assert got.status_code == 200, got.text[:300]
+        for op_class in ("knowledge.add", "knowledge.read"):
+            for scope in ({"namespace": self.ns}, {"org": self.org}):
+                got = await self.http.post(
+                    "/v1/admin/ratelimit.set",
+                    json={**scope, "op_class": op_class, **cap},
+                    headers={"Authorization": f"Bearer {operator}"},
+                )
+                assert got.status_code == 200, got.text[:300]
         await overrides_adopted()
 
     async def call(self, token: str, op: str, /, **body: Any) -> dict[str, Any]:
