@@ -1,8 +1,8 @@
 """The doctor names a double Loom registration and a checkout
 whose code index no credential on the machine can read.
 
-The case pinned: Claude Code carries the plugin's mount AND a user-scope `loom`
-entry (every Loom tool listed twice per session), and neither the plugin's
+The case pinned: Claude Code carries the plugin's mount AND a user-scope entry
+for the same server (every Loom tool listed twice per session), and neither the plugin's
 self-signup token nor the user-scope bearer can read the restricted code
 namespace, so every loom_code_* call is refused on both connections.
 """
