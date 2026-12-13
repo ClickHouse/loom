@@ -172,14 +172,14 @@ older plugins name no client: they are counted apart, as `client_unknown_events`
 only in a report that counts the `unknown` client.
 
 **Cost.** The statements run at once, each on at most 4 threads, inside what is left of
-the op's latency budget, 3 seconds unless an operator changes it (`report_reads`). A
-statement past it answers 422 `SCOPE_TOO_LARGE` (`ScopeTooLargeError`) that names how to
-narrow the report, never a partial one. It is a 4xx, not a retryable 503, because the
-same scope runs out of time again: a client that resent it would run every statement
-again before the caller saw the advice. The reads that count hook events use `FINAL`,
-so a batch stored twice counts once, with the settings that keep the skip indexes and
-PREWHERE under it. A report is cached for 60 seconds per caller, scope and minute,
-unless a read degraded.
+the op's latency budget, 3 seconds unless an operator changes it (`report_reads`), and
+one that fails stops the others before its error is answered. A statement past the budget
+answers 422 `SCOPE_TOO_LARGE` (`ScopeTooLargeError`) that names how to narrow the report,
+never a partial one. It is a 4xx, not a retryable 503, because the same scope runs out of
+time again: a client that resent it would run every statement again before the caller saw
+the advice. The reads that count hook events use `FINAL`, so a batch stored twice counts
+once, with the settings that keep the skip indexes and PREWHERE under it. A report is
+cached for 60 seconds per caller, scope and minute, unless a read degraded.
 
 ## Visibility
 

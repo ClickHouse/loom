@@ -327,7 +327,7 @@ export interface CodeAgentUseOutput {
   first_event: string | null;
   /** One per repository, client and week with any activity. */
   rows: AgentUseRow[];
-  /** One per client: its rows summed. */
+  /** One per client: its rows' counts summed, and its sessions counted once across repositories and weeks. */
   totals: AgentUseRow[];
   /** Up to 20 answered paths agents re-ran or worked around most. */
   top_paths: TopPath[];

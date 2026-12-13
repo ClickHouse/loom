@@ -30,7 +30,7 @@ How coding agents used the code index, per repository, client and week.
 | `since` | `date` | The first day the report covers, UTC. |
 | `first_event` | `date \| None` | The day of the scope's first hook event in the window; null with none. |
 | `rows` | `list[AgentUseRow]` | One per repository, client and week with any activity. |
-| `totals` | `list[AgentUseRow]` | One per client: its rows summed. |
+| `totals` | `list[AgentUseRow]` | One per client: its rows' counts summed, and its sessions counted once across repositories and weeks. |
 | `top_paths` | `list[TopPath]` | Up to 20 answered paths agents re-ran or worked around most. |
 | `sessions_visible` | `Literal['all', 'own']` | Whose sessions the scope shows the caller: everyone's to a maintainer of every repository in it, else the caller's own. |
 | `empty_reason` | `str` | Why rows is empty; '' when it is not. |

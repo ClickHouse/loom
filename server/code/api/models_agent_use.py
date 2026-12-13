@@ -84,7 +84,12 @@ class CodeAgentUseOutput(BaseModel):
     rows: list[AgentUseRow] = Field(
         description="One per repository, client and week with any activity."
     )
-    totals: list[AgentUseRow] = Field(description="One per client: its rows summed.")
+    totals: list[AgentUseRow] = Field(
+        description=(
+            "One per client: its rows' counts summed, and its sessions counted once across "
+            "repositories and weeks."
+        )
+    )
     top_paths: list[TopPath] = Field(
         description="Up to 20 answered paths agents re-ran or worked around most."
     )

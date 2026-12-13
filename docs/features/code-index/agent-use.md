@@ -86,7 +86,7 @@ await agent.client.code.agent_use({"namespace": "", "repo_group": "core"})
 await agent.client.code.agent_use({"namespace": ""})
 ```
 
-Each row counts one repository, client and week, and `totals` sums each client's rows:
+Each row counts one repository, client and week. `totals` sums each client's rows, and counts each of its sessions once across repositories and weeks:
 
 | Field                                                   | Counts                                                                                                                  |
 | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |

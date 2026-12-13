@@ -12,7 +12,7 @@ import asyncio
 import hashlib
 import math
 import time
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Coroutine, Iterable
 from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -199,24 +199,27 @@ async def _zero() -> int:
 async def _read(q: report.ReportQuery, own: list[str] | None) -> _Read:
     """Every statement of the report at once; the older plugins' decisions only when the
     report counts their `unknown` client, and the caller's own rows only when `own` names
-    spellings to look for."""
+    spellings to look for. A failed statement stops the others before its own error is
+    raised, the one `report_reads` reads."""
     repo = CodeRepo()
-    lists, counts = await asyncio.gather(
-        asyncio.gather(
-            repo.funnel_rows(q),
-            repo.answer_outcome_rows(q),
-            repo.top_answer_paths(q),
-            repo.direct_call_rows(q),
-            repo.mcp_follow_rows(q),
-            repo.session_counts(q),
-        ),
-        asyncio.gather(
-            repo.legacy_shunt_count(q) if "unknown" in q.clients else _zero(),
-            repo.has_rows_before(q),
-            repo.has_own_rows(q, own) if own else _zero(),
-        ),
+    statements: tuple[Coroutine[Any, Any, Any], ...] = (  # in `_Read`'s field order
+        repo.funnel_rows(q),
+        repo.answer_outcome_rows(q),
+        repo.top_answer_paths(q),
+        repo.direct_call_rows(q),
+        repo.mcp_follow_rows(q),
+        repo.session_counts(q),
+        repo.legacy_shunt_count(q) if "unknown" in q.clients else _zero(),
+        repo.has_rows_before(q),
+        repo.has_own_rows(q, own) if own else _zero(),
     )
-    return _Read(*lists, *counts)
+    try:
+        async with asyncio.TaskGroup() as group:
+            tasks = [group.create_task(s) for s in statements]
+    except ExceptionGroup as e:
+        first = e.exceptions[0]
+        raise first from first.__cause__  # its own cause, not the group
+    return _Read(*(t.result() for t in tasks))
 
 
 _EMPTY_READ = _Read([], [], [], [], [], [], 0, 0, 0)

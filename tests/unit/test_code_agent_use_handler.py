@@ -198,6 +198,65 @@ def test_unread_own_spellings_give_aggregates_only_and_a_degradation(
     assert len(app._REPORT_CACHE._items) == 0  # a degraded answer is not kept
 
 
+@pytest.mark.parametrize(
+    ("cap", "value", "kw"),
+    [
+        # The stub's three funnel rows reach the statement's LIMIT; no other list does.
+        ("server.code.app.agent_use.ROW_CAP", 3, {}),
+        # namespace="api" has two active namespaces, one more than a repository keeps.
+        ("server.code.domain.agent_use.MAX_SCOPE_NAMESPACES", 1, {"namespace": "api"}),
+    ],
+    ids=["statement_rows", "repository_namespaces"],
+)
+def test_a_capped_read_is_noted_and_not_kept(
+    repo: _Repo, monkeypatch: pytest.MonkeyPatch, cap: str, value: int, kw: dict[str, str]
+) -> None:
+    reach_of(monkeypatch, admin={"api", "api-rel", "web"})
+    monkeypatch.setattr(cap, value)
+
+    async def run() -> list[str]:
+        degradations.begin()
+        request_work.begin()
+        await app.handle_code_agent_use(CodeAgentUseInput(org=ORG, **kw))
+        return degradations.current()
+
+    assert "code_index: agent_use_rows_capped" in asyncio.run(run())
+    assert len(app._REPORT_CACHE._items) == 0
+
+
+def test_a_failed_statement_stops_the_others_and_is_raised_unchanged(
+    repo: _Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reach_of(monkeypatch, admin={"api", "api-rel", "web"})
+    failed = Exception("Code: 241. DB::Exception: Memory limit exceeded")
+    stopped: list[str] = []
+
+    async def fails(q: au.ReportQuery) -> list[au.FunnelRow]:
+        raise failed
+
+    async def waits(q: au.ReportQuery) -> list[au.SessionCount]:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            stopped.append("sessions")
+            raise
+        return []
+
+    monkeypatch.setattr(repo, "funnel_rows", fails)
+    monkeypatch.setattr(repo, "session_counts", waits)
+
+    async def run() -> BaseException:
+        degradations.begin()
+        request_work.begin()
+        with pytest.raises(Exception) as raised:
+            await app.handle_code_agent_use(CodeAgentUseInput(org=ORG))
+        # Stopped before the error left the handler, not when the loop closes.
+        assert stopped == ["sessions"]
+        return raised.value
+
+    assert asyncio.run(run()) is failed
+
+
 def test_a_cache_hit_reads_no_table_and_the_key_follows_reach(
     repo: _Repo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
