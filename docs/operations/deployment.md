@@ -733,8 +733,9 @@ oldest release Loom runs on.
 each against its pass line. Run its document half (`--documents`) on a cell before it takes
 its first org, once a test load has built document indexes of the size the cell will hold
 (`hnsw` set on namespaces of at least `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` chunks, each
-build `ready`) and run document searches over them: (c) judges the misses of those searches,
-so on a cell with no ready document index or no search in the window it reads nothing and
+build `ready`) and run document searches over them that reach every replica: (c) judges the
+misses of those searches on each replica that holds graph parts, so on a cell with no ready
+document index, or with such a replica that has no read since its start or in the window,
 the run exits 2, which says only that the cell cannot be measured yet. Run the whole check
 on a cell whose memory index is on, after a day of traffic, before setting
 `LOOM_MEMORY_VECTOR_INDEX_MAX_NAMESPACES_PER_ORG` above 0 on other cells. Like the recall
@@ -760,11 +761,11 @@ misses once on each part whose graph it loads, so (c) bounds its misses by the g
 it holds plus the parts with a graph that the window's part events name; one whose cache
 drops graphs misses again on every read. A start empties a replica's cache, so (c) counts
 each replica's reads from its start, and says so for one that started within the window; a
-replica that holds graph parts and has no read since its start leaves (c) not measured. The
-bytes each cache holds are printed, not judged: a loaded graph weighs more than its bytes on
-disk, and an outdated part's graph stays held until ClickHouse removes the part. The build's
-`cache_too_small` check counts the bytes on disk, so it can call ready a graph the cache
-cannot hold: (c) then fails on its misses, and the cell needs a larger
+replica that holds graph parts and has no read since its start or in the window leaves (c)
+not measured. The bytes each cache holds are printed, not judged: a loaded graph weighs more
+than its bytes on disk, and an outdated part's graph stays held until ClickHouse removes the
+part. The build's `cache_too_small` check counts the bytes on disk, so it can call ready a
+graph the cache cannot hold: (c) then fails on its misses, and the cell needs a larger
 `vector_similarity_index_cache_size`. Under the Postgres authority, each failed index insert
 in (b) left a delivery owed to the delivery worker. In (d), the build that answers an
 erasure begins within 900 s of it (two passes to the worker's deadline and an interval), and

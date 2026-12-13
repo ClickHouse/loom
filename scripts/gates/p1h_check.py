@@ -391,10 +391,10 @@ def check_cache(
     its start: a replica that holds its graphs misses once on each part whose graph it
     loads, so its misses stay within the graph parts it holds now plus `churn`, the parts
     with a graph the window's part events name (CHURN); one that drops graphs misses again
-    on each read. A replica that holds graph parts and has no read since its start leaves
-    the check not measured. The bytes a cache holds are recorded, not judged: a loaded graph
-    weighs more than its bytes on disk, and the graph of an outdated part stays held until
-    ClickHouse removes the part."""
+    on each read. A replica that holds graph parts and has no read since its start or in the
+    window leaves the check not measured. The bytes a cache holds are recorded, not judged:
+    a loaded graph weighs more than its bytes on disk, and the graph of an outdated part
+    stays held until ClickHouse removes the part."""
     lines = []
     ready = 0
     for spec, rows in states.items():
@@ -410,9 +410,8 @@ def check_cache(
     for r in replicas:
         loads = r.graph_parts + churn
         misses = r.search_misses + r.build_misses
-        since = ""
-        if r.up_s is not None and r.up_s < hours * 3600:
-            since = f"since its start {r.up_s / 3600:,.1f} h ago, "
+        started = r.up_s is not None and r.up_s < hours * 3600
+        since = f"since its start {(r.up_s or 0) / 3600:,.1f} h ago, " if started else ""
         build = f"; memory build statements {r.build_reads:,}, misses {r.build_misses:,}"
         lines.append(
             f"{r.name}: cache {mib(r.cache_bytes)}, held {mib(r.held_bytes)}; {since}document "
@@ -421,8 +420,8 @@ def check_cache(
         )
         if misses > loads:
             over.append(f"{r.name} (misses {misses:,} > {loads:,} loads)")
-        if r.graph_parts and not r.searches + r.build_reads:
-            unread.append(f"{r.name} (no read {'since its start' if since else 'in the window'})")
+        if r.graph_parts and r.searches + r.build_reads == 0:
+            unread.append(f"{r.name} (no read {'since its start' if started else 'in the window'})")
     too_small = [
         (spec, s)
         for spec, rows in states.items()

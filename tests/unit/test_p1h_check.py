@@ -267,7 +267,7 @@ def test_a_replica_with_graphs_and_no_read_leaves_cache_not_measured(
     ("replicas", "states"),
     [
         ([replica()], {DOCUMENT_INDEX: []}),
-        ([replica(searches=0, search_misses=0)], {DOCUMENT_INDEX: [ready()]}),
+        ([replica(graph_parts=0, searches=0, search_misses=0)], {DOCUMENT_INDEX: [ready()]}),
     ],
 )
 def test_cache_with_no_ready_graph_or_no_read_is_not_measured(
