@@ -10,7 +10,9 @@ import hashlib
 import logging
 import math
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from typing import Any
 from urllib.parse import quote
 
 from server.code.api.models_ingest import (
@@ -65,28 +67,50 @@ async def _take_lease(org: str, ns: str) -> leases.Lease | None:
 
 
 async def _settle_links(org: str, ns: str, by: float) -> None:
-    """Follow the namespace's memory links to the head the pass indexed, until loop time
-    `by`, so their state is current when the refresh answers, not a link worker interval
-    later. Never raises: links another pass is checking, a recheck that fails and one
-    cut at `by` are left to the link worker's next pass."""
+    """Follow the namespace's memory links and document anchors to the head the pass
+    indexed, together, until loop time `by`, so their state is current when the refresh
+    answers, not a worker interval later. Never raises."""
+    await asyncio.gather(_settle_memory(org, ns, by), _settle_documents(org, ns, by))
+
+
+async def _settle_memory(org: str, ns: str, by: float) -> None:
+    """The memory link recheck until `by`: links another pass is checking, a recheck that
+    fails and one cut at `by` are left to the link worker's next pass."""
     from server.memory.app import code_link_recheck
+
+    await _settled(
+        "memory links", org, ns, by, lambda: code_link_recheck.recheck_repository(org, ns)
+    )
+
+
+async def _settle_documents(org: str, ns: str, by: float) -> None:
+    """The document anchor follow until `by`, left to the anchor worker as the memory leg
+    leaves its links."""
+    from server.knowledge.app import anchor_pass
+
+    await _settled("document anchors", org, ns, by, lambda: anchor_pass.follow_repository(org, ns))
+
+
+async def _settled(
+    what: str, org: str, ns: str, by: float, follow: Callable[[], Awaitable[Any]]
+) -> None:
     from server.workers.status import log_pass_errors
 
     cut = asyncio.timeout_at(by)
     try:
         async with cut:
-            result = await code_link_recheck.recheck_repository(org, ns)
+            result = await follow()
     except leases.LeaseBusy:
-        logger.info("code.refresh(%s/%s): another pass is checking the memory links", org, ns)
+        logger.info("code.refresh(%s/%s): another pass is checking the %s", org, ns, what)
     except Exception:
         # the index is refreshed either way: the refresh answers for that alone
         if cut.expired():
-            logger.warning("code.refresh(%s/%s): the memory link recheck was cut short", org, ns)
+            logger.warning("code.refresh(%s/%s): the %s check was cut short", org, ns, what)
         else:
-            logger.exception("code.refresh(%s/%s): the memory link recheck failed", org, ns)
+            logger.exception("code.refresh(%s/%s): the %s check failed", org, ns, what)
     else:
         if result is not None:
-            log_pass_errors(logger, f"code.refresh({org}/{ns}) memory links", result.errors)
+            log_pass_errors(logger, f"code.refresh({org}/{ns}) {what}", result.errors)
 
 
 async def handle_code_refresh(input: CodeRefreshInput) -> CodeRefreshOutput:

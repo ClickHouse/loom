@@ -674,6 +674,7 @@ def _get_output(
         found=True,
         source_uri=source_uri,
         title=row.title,
+        description=row.description,
         content=content,
         line_count=line_count,
         properties=None if mirrored else dict(read_frontmatter(row.content).properties),

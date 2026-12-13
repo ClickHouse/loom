@@ -496,7 +496,8 @@ def test_a_loom_at_loom_install_is_told_to_reinstall(tmp_path: Path, ids: list[s
     assert _detail(checks, "client:claude-code:plugin").endswith(
         "Fix: `claude plugin marketplace update loom && claude plugin uninstall loom@loom "
         "&& claude plugin install clickhouse-loom@loom "
-        '--config "server_url=https://loom.test/mcp?toolset=coding&schema_profile=plugin"`.'
+        '--config "server_url=https://loom.test/mcp?toolset=coding&schema_profile=plugin"`, '
+        "with a `--config` for each other option that was set, `token=…` too if one was set."
     )
     # A disabled loom@loom does not load. With nothing else installed the
     # doctor says so; clickhouse-loom@loom beside it still counts.
@@ -834,8 +835,8 @@ def test_codex_wiring_is_read_from_config_toml_and_the_plugin_cache(tmp_path: Pa
     checks = dc.codex_checks(tmp_path, "https://loom.test")
     g = _grades(checks)
     assert g["client:codex:mcp"] == "PASS"
-    assert g["client:codex:plugin"] == "WARN" and "codex plugin add loom@loom" in _detail(
-        checks, "client:codex:plugin"
+    assert g["client:codex:plugin"] == "WARN" and _detail(checks, "client:codex:plugin").endswith(
+        "Fix: `codex plugin marketplace add ClickHouse/loom && codex plugin add loom@loom`."
     )
     (tmp_path / ".codex" / "config.toml").write_text(
         '[plugins."loom@loom"]\nenabled = true\n'
@@ -846,10 +847,45 @@ def test_codex_wiring_is_read_from_config_toml_and_the_plugin_cache(tmp_path: Pa
     assert _grades(dc.codex_checks(tmp_path, "https://loom.test"))["client:codex:plugin"] == "WARN"
     (tmp_path / ".codex" / "plugins" / "cache" / "loom" / "loom" / "0.9.38").mkdir(parents=True)
     assert _grades(dc.codex_checks(tmp_path, "https://loom.test"))["client:codex:plugin"] == "PASS"
-    (tmp_path / ".codex" / "config.toml").write_text("")
-    assert "enable `loom@loom`" in _detail(
+    config = tmp_path / ".codex" / "config.toml"
+    config.write_text("")
+    # The plugin from ClickHouse/loom uses http://localhost:7777, so only there is it a fix.
+    assert _detail(dc.codex_checks(tmp_path, "http://localhost:7777"), "client:codex:mcp").endswith(
+        "Fix: `codex plugin marketplace add ClickHouse/loom && codex plugin add loom@loom`, or "
+        "configure [mcp_servers.loom] for http://localhost:7777."
+    )
+    assert _detail(dc.codex_checks(tmp_path, "https://loom.test"), "client:codex:mcp").endswith(
+        "Fix: configure [mcp_servers.loom] for https://loom.test."
+    )
+    # A `loom` marketplace already added may be a deployment's own, with its URL.
+    config.write_text('[marketplaces.loom]\nsource = "example/loom"\n')
+    assert _detail(dc.codex_checks(tmp_path, "https://loom.test"), "client:codex:mcp").endswith(
+        "Fix: `codex plugin add loom@loom`, or configure [mcp_servers.loom] for https://loom.test."
+    )
+    # A local clone as the source: its plugin's URL is unknown, so the add is offered.
+    config.write_text('[marketplaces.loom]\nsource_type = "local"\nsource = "/src/loom"\n')
+    assert "Fix: `codex plugin add loom@loom`, or" in _detail(
         dc.codex_checks(tmp_path, "https://loom.test"), "client:codex:mcp"
     )
+    # A name that only contains ClickHouse/loom is another marketplace.
+    config.write_text(
+        '[marketplaces.loom]\nsource = "https://github.com/ClickHouse/loom-deploy.git"\n'
+    )
+    assert "Fix: `codex plugin add loom@loom`, or" in _detail(
+        dc.codex_checks(tmp_path, "https://loom.test"), "client:codex:mcp"
+    )
+    # ClickHouse/loom's, as given or as Codex records it, brings http://localhost:7777.
+    for source in ("ClickHouse/loom", "https://github.com/ClickHouse/loom.git"):
+        config.write_text(f'[marketplaces.loom]\nsource_type = "git"\nsource = "{source}"\n')
+        assert _detail(dc.codex_checks(tmp_path, "https://loom.test"), "client:codex:mcp").endswith(
+            "Fix: configure [mcp_servers.loom] for https://loom.test."
+        ), source
+        assert _detail(
+            dc.codex_checks(tmp_path, "http://localhost:7777"), "client:codex:mcp"
+        ).endswith(
+            "Fix: `codex plugin add loom@loom`, or configure [mcp_servers.loom] for "
+            "http://localhost:7777."
+        ), source
 
 
 def test_codex_plugin_mcp_mount_is_checked_without_redundant_user_entry(tmp_path: Path) -> None:
@@ -889,9 +925,33 @@ def test_codex_plugin_mcp_mount_is_checked_without_redundant_user_entry(tmp_path
     assert "plugin" in _detail(checks, "client:codex:mcp")
 
     config.write_text('[plugins."loom@loom"]\nenabled = false\n')
-    disabled = _grades(dc.codex_checks(tmp_path, "https://loom.test"))
-    assert disabled["client:codex:mcp"] == "WARN"
-    assert disabled["client:codex:plugin"] == "WARN"
+    checks = dc.codex_checks(tmp_path, "https://loom.test")
+    assert _grades(checks)["client:codex:mcp"] == "WARN"
+    assert _grades(checks)["client:codex:plugin"] == "WARN"
+    # The add brings ClickHouse/loom's plugin, at http://localhost:7777, whatever the
+    # cache holds, so it is no fix for loom.test.
+    assert _detail(checks, "client:codex:mcp").endswith(
+        "Fix: configure [mcp_servers.loom] for https://loom.test."
+    )
+    # A cached copy outlives `codex plugin marketplace remove`: the step stays.
+    assert _detail(checks, "client:codex:plugin").endswith(
+        "Fix: `codex plugin marketplace add ClickHouse/loom && codex plugin add loom@loom`."
+    )
+    # A config tomllib cannot read is one warning: Codex reads TOML 1.1 too, so the
+    # file may still work, and nothing else here can be judged.
+    config.write_text('[mcp_servers.loom]\nurl = "https://loom.test/mcp"\n[marketplaces.loom\n')
+    broken = dc.codex_checks(tmp_path, "https://loom.test")
+    assert _grades(broken) == {"client:codex:config": "WARN"}
+    assert "checks are skipped" in _detail(broken, "client:codex:config")
+    # With the marketplace added, the plugin add alone turns the plugin on.
+    for header in ("[marketplaces.loom]", '  [marketplaces."loom"]'):
+        config.write_text(
+            f'{header}\nsource = "ClickHouse/loom"\n[plugins."loom@loom"]\nenabled = false\n'
+        )
+        checks = dc.codex_checks(tmp_path, "https://loom.test")
+        assert _detail(checks, "client:codex:plugin").endswith(
+            "Fix: `codex plugin add loom@loom`."
+        ), header
 
     # Codex replaces the bundled entry whole when the user configures loom.
     config.write_text(
@@ -899,6 +959,56 @@ def test_codex_plugin_mcp_mount_is_checked_without_redundant_user_entry(tmp_path
         '[mcp_servers.loom]\nurl = "https://other.test/mcp"\n'
     )
     assert _grades(dc.codex_checks(tmp_path, "https://loom.test"))["client:codex:mcp"] == "WARN"
+    # The plugin serves loom.test, so a manual entry turned off beside it is harmless.
+    config.write_text(
+        '[plugins."loom@loom"]\nenabled = true\n'
+        '[mcp_servers.loom-prod]\nurl = "https://loom.test/mcp"\nenabled = false\n'
+    )
+    assert _grades(dc.codex_checks(tmp_path, "https://loom.test"))["client:codex:mcp"] == "PASS"
+    # Where the plugin is elsewhere, turning that entry on would run it beside the
+    # plugin's: the fix is the `loom` override, which replaces the plugin's entry.
+    config.write_text(
+        '[plugins."loom@loom"]\nenabled = true\n'
+        '[mcp_servers.loom-prod]\nurl = "https://elsewhere.test/mcp"\nenabled = false\n'
+    )
+    assert _detail(
+        dc.codex_checks(tmp_path, "https://elsewhere.test"), "client:codex:mcp"
+    ).endswith("Fix: configure [mcp_servers.loom] for https://elsewhere.test.")
+    # A disabled `loom` itself replaces the plugin's entry, so turning it on is the fix,
+    # even listed after another disabled name for the same server.
+    config.write_text(
+        '[plugins."loom@loom"]\nenabled = true\n'
+        '[mcp_servers.loom-prod]\nurl = "https://elsewhere.test/mcp"\nenabled = false\n'
+        '[mcp_servers.loom]\nurl = "https://elsewhere.test/mcp"\nenabled = false\n'
+    )
+    detail = _detail(dc.codex_checks(tmp_path, "https://elsewhere.test"), "client:codex:mcp")
+    assert detail.startswith(
+        "[mcp_servers.loom] in ~/.codex/config.toml points at https://elsewhere.test"
+    )
+    assert detail.endswith("Fix: set `enabled = true` or delete the `enabled` key.")
+    config.write_text(
+        '[plugins."loom@loom"]\nenabled = true\n'
+        '[mcp_servers.loom]\nurl = "https://other.test/mcp"\n'
+    )
+    # The entry points elsewhere, so the entry is the fix.
+    assert _detail(dc.codex_checks(tmp_path, "https://loom.test"), "client:codex:mcp").endswith(
+        "Fix: configure [mcp_servers.loom] for https://loom.test."
+    )
+    # At http://localhost:7777 the add would reach, so each case below loses it to
+    # one guard alone. An override with the plugin off: Codex replaces its entry.
+    config.write_text(
+        '[plugins."loom@loom"]\nenabled = false\n'
+        '[mcp_servers.loom]\nurl = "https://other.test/mcp"\n'
+    )
+    local = "http://localhost:7777"
+    assert _detail(dc.codex_checks(tmp_path, local), "client:codex:mcp").endswith(
+        f"Fix: configure [mcp_servers.loom] for {local}."
+    )
+    # The plugin is there and on (its copy points at loom.test), so its URL is wrong.
+    config.write_text('[plugins."loom@loom"]\nenabled = true\n')
+    assert _detail(dc.codex_checks(tmp_path, local), "client:codex:mcp").endswith(
+        f"Fix: configure [mcp_servers.loom] for {local}."
+    )
 
 
 def test_claude_code_registration_token_is_probed(tmp_path: Path) -> None:
@@ -998,6 +1108,38 @@ def test_codex_registration_env_var_is_checked_and_probed(tmp_path: Path) -> Non
     )
     none = dc.codex_checks(tmp_path, "https://loom.test", env={}, post_json=accepted, now=NOW)
     assert "client:codex:mcp-token" not in _grades(none)
+    # An entry marked `enabled = false` is one Codex does not start.
+    (tmp_path / ".codex" / "config.toml").write_text(
+        '[mcp_servers.loom]\nurl = "https://loom.test/mcp"\nenabled = false\n'
+        'bearer_token_env_var = "LOOM_API_KEY"\n'
+    )
+    off = dc.codex_checks(tmp_path, "https://loom.test", env={}, post_json=accepted, now=NOW)
+    assert _grades(off)["client:codex:mcp"] == "WARN"
+    assert _detail(off, "client:codex:mcp").endswith(
+        "[mcp_servers.loom] in ~/.codex/config.toml points at https://loom.test but is "
+        "marked `enabled = false`, so Codex does not start it. Fix: set `enabled = true` or "
+        "delete the `enabled` key."
+    )
+    assert "client:codex:mcp-token" not in _grades(off)
+    # With no plugin, any name turned off is the one to turn on.
+    (tmp_path / ".codex" / "config.toml").write_text(
+        '[mcp_servers.loom-prod]\nurl = "https://loom.test/mcp"\nenabled = false\n'
+    )
+    assert _detail(dc.codex_checks(tmp_path, "https://loom.test"), "client:codex:mcp").startswith(
+        "[mcp_servers.loom-prod] in ~/.codex/config.toml points at https://loom.test but is "
+        "marked `enabled = false`"
+    )
+    # Another server's entry first: the one that reaches this server is read,
+    # with its own bearer variable.
+    (tmp_path / ".codex" / "config.toml").write_text(
+        '[mcp_servers.github]\nurl = "https://api.github.test/mcp"\n'
+        'bearer_token_env_var = "GITHUB_PAT"\n'
+        '[mcp_servers.loom]\nurl = "https://loom.test/mcp"\nbearer_token_env_var = "LOOM_API_KEY"\n'
+    )
+    both = dc.codex_checks(tmp_path, "https://loom.test", env={}, post_json=accepted, now=NOW)
+    assert _grades(both)["client:codex:mcp"] == "PASS"
+    assert _detail(both, "client:codex:mcp").startswith("[mcp_servers.loom] ")
+    assert "$LOOM_API_KEY" in _detail(both, "client:codex:mcp-token")
 
 
 def test_stranded_flush_jobs_are_a_warning_with_the_cause(tmp_path: Path) -> None:

@@ -83,8 +83,8 @@ export async function liveConflict(
 /** The conflict of a write over the document the `listed` row showed, when the document
  *  live now is another: its text was written at another time (a write of the text renews
  *  `ingested_at`), or its title or tags were edited. The person's form or choice came from
- *  a document they never saw. Null when they match; an edit of the description alone goes
- *  unseen, as the read of the live document does not serve it. */
+ *  a document they never saw. Null when they match; the description is not compared, so
+ *  an edit of it alone goes unseen. */
 export function changedSinceListed(listed: ListedDocument, live: LiveRevision): WriteConflict | null {
   // As times: one time may be written with or without its zone.
   const sameText = parseChTime(listed.ingested_at)?.getTime() === parseChTime(live.ingested_at)?.getTime();

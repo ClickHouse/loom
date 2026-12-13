@@ -2,12 +2,14 @@
 live ClickHouse: its pages equal the text statement's on real text, the ranking reads
 the ranges of the query's terms and no column of loom.chunks, the key read and the row
 read stay at the keys, the retired versions cost their own rows, and ten searches a
-second beside writes, a delete, an erasure and a merge return no row they should not.
+second beside writes, a delete, an erasure and a merge return no row they should not,
+through the handler `knowledge.search` runs.
 
 A defect these fail on: a posting that scores another number than the chunk's text, a
 ranking that scans a namespace's postings or its chunks, a key read that is not one, a
 retired set read by address, and a search that returns a retired, erased or foreign
-chunk while the postings and the chunks change under it.
+chunk, two versions of one address or no passage of a document being replaced, while
+the postings and the chunks change under it.
 
 Each test writes an org of its own. Skips without LOOM_CH_HOST; the soak also needs
 LOOM_BASE_URL."""
@@ -378,6 +380,41 @@ async def test_the_retired_set_costs_its_own_rows(
     assert ranked_by == [("postings", 1)] * 3
 
 
+async def _served(org: str, query: str, mode: str, top_k: int) -> list[Any]:
+    """The hits `knowledge.search` serves a reader of the namespace, one per chunk: the
+    handler the op runs, called in this process, since ten calls a second are past the
+    op's rate limit."""
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.knowledge.api.models_knowledge import KnowledgeSearchInput
+    from server.knowledge.app.knowledge_search import handle_knowledge_search
+    from server.operations.base import Role
+
+    # Bound in the calling task's own context, which ends with it.
+    set_current_auth(
+        AuthInfo(
+            subject="soak-reader@example.com",
+            org=org,
+            namespaces=(NS,),
+            roles=(Role.VIEWER,),
+            is_service_account=False,
+        )
+    )
+    out = await handle_knowledge_search(
+        KnowledgeSearchInput(
+            org=org,
+            namespace=NS,
+            namespace_scope="this",
+            query=query,
+            search_mode=mode,
+            top_k=top_k,
+            # Two versions of a one-chunk document are two hits, not one folded section.
+            collapse_sections=False,
+        )
+    )
+    return list(out.results)
+
+
 async def _send(c: httpx.AsyncClient, op: str, **body: Any) -> dict[str, Any]:
     """The op's answer, past the namespace's rate limit."""
     got = await past_rate_limit(lambda: c.post(f"/v1/{op}", json=body))
@@ -410,13 +447,22 @@ async def test_ten_searches_a_second_beside_writes_and_deletes(
     control_plane_url: str,
     ranked_by: list[tuple[str, int]],
 ) -> None:
-    """Sixty seconds of ten searches a second over a namespace of `CHUNKS` chunks,
-    while documents are added and replaced through `knowledge.bulk_add`, one is
-    deleted, a user is erased and the postings are merged. Fails when a search raises,
-    when a page holds a replaced version, the deleted document after its delete was
-    answered, the erased user's chunk after the erasure ended, or a chunk of the
-    neighbouring namespace or org; and when, once the writes stop, a live chunk that
-    holds the searched word is not found."""
+    """Sixty seconds of ten lexical searches a second, and one semantic and one hybrid
+    search a second beside them, over a namespace of `CHUNKS` chunks, while documents
+    are added and replaced through `knowledge.bulk_add`, one is deleted, a user is
+    erased and the postings are merged. Each search is the one `knowledge.search` serves
+    (`_served`). Fails when a search raises, when a page holds a replaced version, two
+    versions of one address, the deleted document after its delete was answered, the
+    erased user's chunk after the erasure ended, or a chunk of the neighbouring
+    namespace or org; when a page holds no passage of the replaced document and its
+    search ran beside no write of it; and when, once the writes stop, a live chunk that
+    holds the searched word is not found.
+
+    A lexical page whose ranking ran before a replacement's postings and whose row read
+    ran after its retirement holds no passage of the document: the test counts those
+    pages and prints the count, before any assertion, so a failing run reports it too."""
+    from server.embedding import get_embedder
+
     org, other_org, run = unique_org("postings-soak"), unique_org("postings-soak-other"), 0
     scope = {"org": org, "namespace": NS}
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as c:
@@ -428,6 +474,8 @@ async def test_ten_searches_a_second_beside_writes_and_deletes(
         )
         model = str(first["embedding_model"])
         assert int(first["embedding_dim"]) == DIM
+        # The searches run in this process: they read the chunks of the server's model.
+        assert get_embedder().model_name == model, "this process embeds with another model"
         set_query_tag("test.lexical_postings.soak.seed")
         await _seed_words(ch, org, model, n=CHUNKS, first=1)
         # A user's chunks, a neighbouring namespace and another org, each with the word.
@@ -448,19 +496,38 @@ async def test_ten_searches_a_second_beside_writes_and_deletes(
         live_round: dict[str, int] = {"kb://soak/0": 0}
         errors: list[BaseException] = []
         wrong: list[str] = []
-        searches = 0
+        searches = {"lexical": 0, "semantic": 0, "hybrid": 0}
+        # Pages that held two versions of the replaced document, and pages with none.
+        both = dict.fromkeys(searches, 0)
+        none = dict.fromkeys(searches, 0)
+        # When each write of the replaced document was sent and answered: the send that
+        # was answered, not one the rate limit refused, which wrote nothing.
+        replaced: list[list[float]] = []
 
-        async def search(started: float) -> None:
-            nonlocal searches
+        async def replace(entries: list[dict[str, str]]) -> None:
+            async def send() -> httpx.Response:
+                replaced.append([time.monotonic(), float("inf")])
+                got = await c.post(
+                    "/v1/knowledge.bulk_add", json={**scope, "entries": entries, "replace": True}
+                )
+                if got.status_code == 429:
+                    replaced.pop()
+                else:
+                    replaced[-1][1] = time.monotonic()
+                return got
+
+            got = await past_rate_limit(send)
+            assert got.status_code == 200, got.text
+
+        async def search(started: float, mode: str) -> None:
             floor = live_round["kb://soak/0"]
             try:
-                q = await _query(ch, org, model, ["zebra", "wd7"], vector=_vector(0.2), top_k=40)
-                page = await lexical_leg.rank(q, ch=ch)
+                hits = await _served(org, "zebra wd7", mode, top_k=40)
             except BaseException as e:  # noqa: BLE001 — every failure of a search is a finding
                 errors.append(e)
                 return
-            searches += 1
-            for hit in page.hits:
+            searches[mode] += 1
+            for hit in hits:
                 if hit.namespace != NS or hit.source_uri in ("kb://n", "kb://o"):
                     wrong.append(f"foreign chunk {hit.namespace} {hit.source_uri}")
                 if hit.source_uri in gone and gone[hit.source_uri] < started:
@@ -468,11 +535,17 @@ async def test_ten_searches_a_second_beside_writes_and_deletes(
                 if hit.source_uri == "kb://soak/0" and int(hit.content.rsplit(" ", 1)[1]) < floor:
                     wrong.append(f"round {hit.content} served after round {floor} was answered")
             versions: dict[str, set[int]] = {}
-            for hit in page.hits:
-                versions.setdefault(hit.source_uri, set()).add(hit.doc_version)
+            for hit in hits:
+                versions.setdefault(hit.source_uri, set()).add(hit._doc_version)
             wrong.extend(
-                f"two versions of {uri}" for uri, held in versions.items() if len(held) > 1
+                f"two versions of {uri} ({mode})" for uri, held in versions.items() if len(held) > 1
             )
+            both[mode] += len(versions.get("kb://soak/0", ())) > 1
+            if "kb://soak/0" not in versions:
+                none[mode] += 1
+                ended = time.monotonic()
+                if not any(sent <= ended and answered >= started for sent, answered in replaced):
+                    wrong.append(f"no passage of kb://soak/0 beside no write of it ({mode})")
 
         async def writes() -> None:
             nonlocal run
@@ -481,7 +554,7 @@ async def test_ten_searches_a_second_beside_writes_and_deletes(
                     {"source_uri": "kb://soak/0", "title": "Soak", "content": f"zebra round {run}"},
                     {"source_uri": f"kb://soak/{run}", "title": "Soak", "content": "zebra added"},
                 ]
-                await _send(c, "knowledge.bulk_add", **scope, entries=entries, replace=True)
+                await replace(entries)
                 live_round["kb://soak/0"] = run
                 live_round[f"kb://soak/{run}"] = run
                 if run == 4:
@@ -499,20 +572,23 @@ async def test_ten_searches_a_second_beside_writes_and_deletes(
         began = time.monotonic()
         running: list[asyncio.Task[None]] = []
         for tick in range(600):
-            running.append(asyncio.create_task(search(time.monotonic())))
+            # Every tick a lexical search; every second a semantic and a hybrid one.
+            for mode in ("lexical", "semantic", "hybrid") if tick % 10 == 0 else ("lexical",):
+                running.append(asyncio.create_task(search(time.monotonic(), mode)))
             await asyncio.sleep(max(0.0, began + (tick + 1) * 0.1 - time.monotonic()))
         await asyncio.gather(*running)
         await writer
 
+        print(f"\npages with two versions of the replaced document: {both}; with none: {none}")
         assert not errors, errors[:3]
         assert not wrong, sorted(set(wrong))[:10]
-        assert searches == 600
+        assert searches == {"lexical": 600, "semantic": 60, "hybrid": 60}
+        assert both == dict.fromkeys(searches, 0), both
         # Once the writes stop: every live chunk that holds the word, each once, at its
         # newest version.
         _forget()
-        q = await _query(ch, org, model, ["zebra"], vector=_vector(0.2), top_k=60)
-        page = await lexical_leg.rank(q, ch=ch)
-        assert sorted(h.source_uri for h in page.hits) == sorted(live_round)
-        newest = next(h for h in page.hits if h.source_uri == "kb://soak/0")
+        hits = await _served(org, "zebra", "lexical", top_k=60)
+        assert sorted(h.source_uri for h in hits) == sorted(live_round)
+        newest = next(h for h in hits if h.source_uri == "kb://soak/0")
         assert newest.content == "zebra round 12"
         assert set(ranked_by) == {("postings", 1)}

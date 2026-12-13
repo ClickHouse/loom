@@ -15295,6 +15295,7 @@ class KnowledgeGetOutput(TypedDict, total=False):
     found: Required[bool]
     source_uri: Required[str]
     title: NotRequired[Optional[str]]
+    description: NotRequired[Optional[str]]
     content: NotRequired[Optional[str]]
     line_count: NotRequired[Optional[int]]
     tags: NotRequired[Optional[list[str]]]

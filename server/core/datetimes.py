@@ -99,8 +99,12 @@ def naive_utc_now() -> datetime:
 def naive_utc_now_ms() -> datetime:
     """`naive_utc_now()` truncated to whole milliseconds, what a DateTime64(3) column
     keeps, so a write answers the time a read of its row returns."""
-    now = naive_utc_now()
-    return now.replace(microsecond=now.microsecond // 1000 * 1000)
+    return to_whole_ms(naive_utc_now())
+
+
+def to_whole_ms(dt: datetime) -> datetime:
+    """`dt` truncated to whole milliseconds, as a DateTime64(3) column holds it."""
+    return dt.replace(microsecond=dt.microsecond // 1000 * 1000)
 
 
 def naive_utc_now_seconds() -> datetime:

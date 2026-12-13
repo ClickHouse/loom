@@ -431,7 +431,7 @@ async def test_a_deeper_page_replaces_the_page_fetched_before_it(
     once = await _answer(["n"], top_k=2)
     assert once.tie_shortlisted_legs == ["lexical"]
 
-    async def twice(org: str, fetch: Any, k: int) -> tuple[list[ChunkHit], int]:
+    async def twice(org: str, fetch: Any, k: int, **_: Any) -> tuple[list[ChunkHit], int]:
         await fetch(k)
         return await fetch(2 * k), 0
 

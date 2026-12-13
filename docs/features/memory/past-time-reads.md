@@ -368,9 +368,14 @@ figures of these two tables are single requests on a machine that ran other work
 
 The other statements of a request read the page's own keys: their versions without
 text, the text of the one version each entry serves, the bounds and heads, and the
-erasure ledger with the refusal check. The refusal check reads the refusal scopes of
-every user of the page in the statement that reads the erasure ledger, and sends one
-more statement for the page when any of those users holds a deletion. The figures come
+erasure ledger with the refusal check. With ClickHouse alone, the refusal check reads
+the refusal scopes of every user of the page in the statement that reads the erasure
+ledger, and sends one more statement for the page when any of those users holds a
+deletion, two more when a scope holds a deleted text longer than eight tokens. Under the
+Postgres memory authority the ledger is read alone; the check then sends one statement
+for the sizes of the scopes of every user of the page and, when a scope holds a
+deletion, one statement for each 2,000 pairs of user and fingerprint, with at most one
+round for anchors and one for passages, all on one pooled connection. The figures come
 from `system.query_log`:
 
 ```sql
@@ -658,12 +663,13 @@ ingestion by its number and is not combined with a time
 
 - **Levels.** A document not written since the time asked is answered whole
   (`as_recorded: "exact"`). One written since is `identified`: the passages recorded
-  then, with today's title, tags and metadata, since the full text and the row of an
-  earlier ingestion are not stored. A mirrored copy keeps no history: it answers
-  `found: false` with the kind at `none`.
-- **What is today's.** `todays` names `access` on every answer; `title` and `tags` on
-  passages of an earlier ingestion; `ranking` and `vectors` on a search, which ranks
-  with the model, the statistics and the reranker in use now.
+  then, with today's title, description, tags and metadata, since the full text and the
+  row of an earlier ingestion are not stored. A mirrored copy keeps no history: it
+  answers `found: false` with the kind at `none`.
+- **What is today's.** `todays` names `access` on every answer; `title`, `description`
+  and `tags` on a `knowledge.get` of passages of an earlier ingestion of a document live
+  now; `title`, `tags`, `ranking` and `vectors` on a search, which ranks with the model,
+  the statistics and the reranker in use now.
 - **Gaps.** `todays` counts the answers whose text is an earlier ingestion's.
   `before_retained_history`: the time is before the namespace's oldest stored
   ingestion. `retention_window`: the time is older than the chunk retention window,
