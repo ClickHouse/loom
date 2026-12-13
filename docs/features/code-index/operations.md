@@ -820,9 +820,9 @@ before it answers, and escapes every label.
   contracts between them: a dotted edge from a repository to each one whose HTTP routes
   it calls, whose protobuf, Thrift or GraphQL types it uses, or whose published package
   it imports, labelled `HTTP`, `IDL` or `package` with the call sites summed over the
-  routes, types or packages it reaches. The request's namespace must be a member and is
-  highlighted. A repository node carries no path or line, `as_of` lists each member's
-  indexed commit, and `tier` is `contract`. The diagram is always a lower bound
+  routes, types or packages it reaches. A `namespace` you set must be a member, and its
+  node is highlighted. A repository node carries no path or line, `as_of` lists each
+  member's indexed commit, and `tier` is `contract`. The diagram is always a lower bound
   (`contract_match`, `deployment_unknown`): a gateway, a rewrite, a dynamic URL or a
   client the index does not extract hides an edge. A group with a member you cannot read
   is refused as for the other group reads

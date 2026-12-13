@@ -37,9 +37,9 @@ from server.code.domain.index.epistemic import (
 )
 from server.code.domain.mermaid import MEdge, check_flowchart
 from server.code.domain.repo_groups import GroupRecord, refusal_text
+from server.code.domain.scope import apply_code_scope, set_code_scope
 from server.code.store import repo_groups as group_store
 from server.core.errors import AuthInsufficientError, NotFoundError, ValidationError
-from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 from server.observability.budget_shape import current_budget_shape
 from server.settings import settings
@@ -220,7 +220,7 @@ class _Repo:
 @pytest.fixture
 def env(monkeypatch):
     """The org's groups, a gate per member (`code-asked` request-only, `code-secret`
-    hidden), a fake index, the contract-edge read and a fresh service cache."""
+    hidden), a fake index and the contract-edge read; conftest empties the caches."""
     repo = _Repo()
     gates: dict[str, bool | None] = {API: True, WEB: True, BILLING: True}
     gates |= {"code-asked": False, "code-secret": None}
@@ -249,24 +249,37 @@ def env(monkeypatch):
     monkeypatch.setattr(groups, "scope_refusal", scope_refusal)
     monkeypatch.setattr(service, "contract_edges", contract_edges)
     monkeypatch.setattr(h, "CodeRepo", lambda: repo)
-    monkeypatch.setattr(h, "SERVICE_CACHE", TtlCache(300, name="code.diagram_service", maxsize=8))
     monkeypatch.setattr(h, "DIAGRAM_CACHE", None)  # a service diagram never reaches it
     monkeypatch.setattr(h, "schedule_code_trace", lambda **k: traces.append(k))
-    groups._ORG_GROUPS.clear()
     return {"repo": repo, "gates": gates, "reads": reads, "traces": traces, "built": built}
 
 
 def _call(**body: Any) -> tuple[CodeDiagramOutput, list[str], str]:
     """The reply, the request's degradation notes and its budget shape."""
     body = {"namespace": API, "kind": "service", "repo_group": "platform", **body}
-    inp = CodeDiagramInput(org=ORG, **body)
+    return _run(CodeDiagramInput(org=ORG, **body))
+
+
+def _run(inp: CodeDiagramInput, scope: str = "") -> tuple[CodeDiagramOutput, list[str], str]:
+    """`_call` of a validated input, under the MCP connection's code scope naming
+    `scope` of ORG when it is set."""
 
     async def main() -> tuple[CodeDiagramOutput, list[str], str]:
+        if scope:
+            set_code_scope(f"{ORG}/{scope}")
         degradations.begin()
         out = await h.handle_code_diagram(inp)
         return out, degradations.current(), current_budget_shape()
 
     return contextvars.copy_context().run(asyncio.run, main())
+
+
+def _over_mcp(scope: str, **arguments: Any) -> CodeDiagramInput:
+    """A service diagram as `tools/call` validates it: the connection's code scope
+    fills an absent namespace before validation."""
+    arguments = {"org": ORG, "kind": "service", "repo_group": "platform", **arguments}
+    apply_code_scope("code.diagram", arguments, (ORG, scope))
+    return CodeDiagramInput.model_validate(arguments)
 
 
 @pytest.mark.parametrize(
@@ -303,15 +316,41 @@ def test_an_unknown_group_and_a_namespace_outside_it_are_refused_before_any_read
     with pytest.raises(ValidationError) as caught:
         _call(namespace="code-other")
     assert str(caught.value) == (
-        "code.diagram: namespace 'code-other' is not a member of repository group 'platform'; "
-        "pass namespace set to a member"
+        "code.diagram: namespace 'code-other' is not an indexed member of repository group "
+        "'platform'; pass one of its members as namespace"
     )
     assert env["repo"].calls == [] and env["reads"] == []
 
 
+def test_the_default_a_transport_filled_is_neither_refused_nor_highlighted(env):
+    # Over HTTP the transport fills an absent namespace with the deployment's default code
+    # namespace only after validation (`gates.with_target`); that one is outside the group.
+    bare = CodeDiagramInput(org=ORG, kind="service", repo_group="platform")
+    out, degraded, _ = _run(bare.model_copy(update={"namespace": "code-docs"}))
+    assert out.nodes == 3 and not any(n.touched for n in out.node_index) and degraded == []
+    assert env["traces"][0]["ns"] == "code-docs"
+    # another default highlights nothing either, so it is served the same entry
+    assert _run(bare.model_copy(update={"namespace": "code-ops"}))[0].cached
+    assert len(env["reads"]) == 1
+
+
+def test_the_connections_code_scope_is_highlighted_only_when_it_is_a_member(env):
+    # A checkout outside the group fills `namespace` on every call and is passed over;
+    # named in the arguments it is passed over the same way, since the request cannot
+    # tell it from the namespace the scope filled.
+    for named in ({}, {"namespace": "code-docs"}):
+        out, _, _ = _run(_over_mcp("code-docs", **named), scope="code-docs")
+        assert out.nodes == 3 and not any(n.touched for n in out.node_index)
+    # Any other namespace the arguments name is still checked.
+    with pytest.raises(ValidationError, match="'code-other' is not an indexed member"):
+        _run(_over_mcp("code-docs", namespace="code-other"), scope="code-docs")
+    out, _, _ = _run(_over_mcp(WEB), scope=WEB)
+    assert [n.label for n in out.node_index if n.touched] == [WEB]
+
+
 def test_the_reply_draws_every_member_from_one_edge_read(env):
     out, degraded, shape = _call()
-    assert env["reads"] == [{"org": ORG, "members": list(MEMBERS), "limit": service.EDGE_ROWS}]
+    assert env["reads"] == [{"org": ORG, "members": list(MEMBERS), "limit": service.EDGE_ROWS + 1}]
     assert out.summary == (
         "Service diagram of platform: 3 repositories, 5 contract edges (a lower bound)."
     )
@@ -410,8 +449,16 @@ def test_a_degraded_build_is_served_with_its_notes_and_not_stored(env):
     assert not _call()[0].cached
 
 
-def test_an_edge_read_at_its_row_bound_is_noted_and_not_stored(env, monkeypatch):
-    monkeypatch.setattr(service, "EDGE_ROWS", len(FIVE))
+def test_an_edge_read_past_its_row_bound_is_noted_and_not_stored(env, monkeypatch):
+    # FIVE holds one row more than the bound, the one row the read takes to know it cut some
+    monkeypatch.setattr(service, "EDGE_ROWS", len(FIVE) - 1)
     out, degraded, _ = _call()
     assert out.edges == 5 and degraded == ["code_index: contract_edges_capped"]
     assert not _call()[0].cached
+
+
+def test_an_edge_read_that_fills_its_row_bound_exactly_is_stored(env, monkeypatch):
+    monkeypatch.setattr(service, "EDGE_ROWS", len(FIVE))
+    out, degraded, _ = _call()
+    assert out.edges == 5 and degraded == []
+    assert _call()[0].cached

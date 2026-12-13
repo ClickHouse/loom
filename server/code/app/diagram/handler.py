@@ -19,6 +19,7 @@ from typing import Any
 from pydantic import ValidationError as PydanticValidationError
 
 from server.code.api.models_diagram import CodeDiagramInput, CodeDiagramOutput, DiagramNode
+from server.code.app import groups
 from server.code.app.common import (
     answer_args,
     new_trace_run_id,
@@ -114,20 +115,27 @@ async def _service(
     input: CodeDiagramInput, org: str, ns: str, args: dict[str, Any], *, started: float
 ) -> CodeDiagramOutput:
     """The service diagram of `args["repo_group"]`: the group authorized on every call,
-    before its cache is read, and the reply kept only when nothing degraded the build
-    and no member's graph stamp moved during it."""
+    before its cache is read, the member `groups.lead_of` picks highlighted, and the
+    reply kept only when nothing degraded the build and no member's graph stamp moved
+    during it."""
     note_budget_shape("service")
     group = str(args["repo_group"])
-    members = await service.group_members(org, group, ns)
+    members = await groups.authorize(org, group, op="code.diagram")
+    lead = groups.lead_of(org, group, members, input.named_namespace, op="code.diagram")
     repo = CodeRepo()
     stamps = await service.member_stamps(repo, org, members)
-    key = (org, group, ns, tuple(sorted(stamps.items())), input.max_nodes, input.max_edges)
+    key = (org, group, lead, tuple(sorted(stamps.items())), input.max_nodes, input.max_edges)
     hit = SERVICE_CACHE.get(key)
     if hit is not None and (out := _validated(hit)) is not None:
         return _served(input, org, ns, args, out, cached=True, started=started)
     with degradations.unit():
         graph = await service.build_service(
-            org, members, group=group, lead=ns, max_nodes=input.max_nodes, max_edges=input.max_edges
+            org,
+            members,
+            group=group,
+            lead=lead,
+            max_nodes=input.max_nodes,
+            max_edges=input.max_edges,
         )
         keepable = degradations.keepable()
     as_of = service.members_as_of(stamps)

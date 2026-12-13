@@ -655,14 +655,14 @@ One Mermaid flowchart drawn from index rows.
 | `name` | `str` | `''` | calls: the symbol as a name, path:symbol or path:line, as code.symbol takes it. |
 | `symbol_id` | `str` | `''` | calls: an index symbol id; wins over `name`. |
 | `direction` | `Literal['callers', 'callees', 'both']` | `'both'` | calls: which side of the symbol to walk (default both). |
-| `repo_group` | `str` | `''` | service: the repository group to draw (code.repo_group.list names them); the namespace must be one of its members, and is highlighted. |
+| `repo_group` | `str` | `''` | service: the repository group to draw (code.repo_group.list names them); a namespace the request names must be one of its members, and is highlighted. |
 | `max_nodes` | `int` | `60` | The most nodes drawn (default 60); the rest fold into one 'N more not shown' node. |
 | `max_edges` | `int` | `120` | The most edges drawn (default 120). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `summary` | `str` | One line: what was drawn, what was cut and, when something was, how to narrow. |
-| `as_of` | `str` | The indexed commit the diagram was drawn at; for service, every member's, as `<namespace>@<first 12 hex>` sorted by namespace and joined by ", ". |
+| `as_of` | `str` | The indexed commit the diagram was drawn at; for service, every member's, as `<namespace>@<first 12 hex>`, or `<namespace>@unindexed` for a member with no indexed commit, sorted by namespace and joined by ", ". |
 | `tier` | `str` | scip when every edge is compiler-resolved, treesitter when none is, mixed, contract for service, or '' without edges. |
 | `epistemic` | `str` | exact or lower_bound: whether the diagram may miss nodes or edges. |
 | `causes` | `list[str]` | Why it may: calls_only, module_edges_skipped and module_edges_capped (module), contract_match and deployment_unknown (service), truncated, treesitter_only_files and the other coverage causes of code.callers. |

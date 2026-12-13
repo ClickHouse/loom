@@ -1,8 +1,7 @@
 """What code.diagram draws before it is Mermaid text: each kind's graph from index rows
 (a repository group's contract edges for `service`), the caps that fold what does not fit
 into one "N more not shown" node, and the one-line summary of what was cut and how to
-narrow. Pure: the handler reads the rows and renders
-the text with `server/code/domain/mermaid.py`.
+narrow. Pure: the handler reads the rows and renders the text with `server/code/domain/mermaid.py`.
 
 Nodes and edges are kept in keep order, the order each kind's caps rank them in, so the
 reply-size fit (`trim`) drops the weakest from the end.
@@ -665,7 +664,7 @@ def service_graph(
     max_edges: int,
 ) -> DiagramGraph:
     """The service diagram of repository group `group`: one node per member, `lead` (the
-    request's namespace, '' for none) touched, and one dotted edge per (consumer,
+    member the request named, '' for none) touched, and one dotted edge per (consumer,
     provider, contract kind), from the consumer to the provider, labelled with the kind
     and its sites summed over the contract's keys. Members rank by `lead` first, then by
     the sites on their edges, then by name; past `max_nodes` the rest fold into the

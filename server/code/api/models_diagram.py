@@ -6,10 +6,10 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from server.code.api.models_common import _CodeIdentity
+from server.code.api.models_common import _NamedNamespace
 
 
-class CodeDiagramInput(_CodeIdentity):
+class CodeDiagramInput(_NamedNamespace):
     """One Mermaid flowchart drawn from index rows."""
 
     kind: Literal["module", "calls", "service"] = Field(
@@ -45,7 +45,7 @@ class CodeDiagramInput(_CodeIdentity):
         "",
         max_length=63,
         description="service: the repository group to draw (code.repo_group.list names them); "
-        "the namespace must be one of its members, and is highlighted.",
+        "a namespace the request names must be one of its members, and is highlighted.",
     )
     max_nodes: int = Field(
         60,
@@ -68,7 +68,7 @@ class DiagramNode(BaseModel):
     # A symbol's first line; 0 for a directory or a repository.
     line: int = 0
     symbol_id: str = ""
-    # The symbol the diagram is of, or the request's namespace in a service diagram.
+    # The symbol the diagram is of, or the member the request named in a service diagram.
     touched: bool = False
 
 
@@ -76,7 +76,8 @@ class CodeDiagramOutput(BaseModel):
     # One line: what was drawn, what was cut and, when something was, how to narrow.
     summary: str
     # The indexed commit the diagram was drawn at; for service, every member's, as
-    # `<namespace>@<first 12 hex>` sorted by namespace and joined by ", ".
+    # `<namespace>@<first 12 hex>`, or `<namespace>@unindexed` for a member with no
+    # indexed commit, sorted by namespace and joined by ", ".
     as_of: str
     # scip when every edge is compiler-resolved, treesitter when none is, mixed, contract
     # for service, or '' without edges.

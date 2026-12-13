@@ -1018,7 +1018,7 @@ export interface CodeDiagramInput {
   symbol_id?: string;
   /** calls: which side of the symbol to walk (default both). */
   direction?: "callers" | "callees" | "both";
-  /** service: the repository group to draw (code.repo_group.list names them); the namespace must be one of its members, and is highlighted. */
+  /** service: the repository group to draw (code.repo_group.list names them); a namespace the request names must be one of its members, and is highlighted. */
   repo_group?: string;
   /** The most nodes drawn (default 60); the rest fold into one 'N more not shown' node. */
   max_nodes?: number;
