@@ -23,6 +23,7 @@ from server.code.app import anchor_follow, anchor_reads
 from server.code.domain import anchor_rows
 from server.code.domain.anchor import NO_BASELINE, Definition, Shape
 from server.code.domain.declaration import edit_pattern, fingerprint_version
+from server.erasure.store import steps_memory
 from server.memory.app import (
     code_link_pass,
     code_link_policy,
@@ -7510,14 +7511,24 @@ async def test_a_file_link_is_not_dropped_beside_a_move_the_current_check_discar
     assert written == []
 
 
+def test_the_memory_subject_keeps_its_cursor_namespace_and_checked_mark() -> None:
+    # build N-1 follows the same links under these names, and erasure scrubs the cursors
+    # under its own copy of the namespace
+    assert MEMORY_LINKS.cursor_namespace == steps_memory._LINK_CURSOR_NS == "memory_code_links"
+    assert MEMORY_LINKS.checked_mark == "memory_links_checked"
+
+
 class _Covering:
     """The link table as ClickHouse keeps it: each row says whether a pass covered it, and
-    a recheck writes a live link at the head, covered, leaving a lost one at its commit."""
+    a recheck writes a live link at the head, covered, leaving a lost one at its commit. A
+    pass is the repository's recheck at the head it was last checked at, its other steps
+    stubbed, so only the catch-up runs and pages by memory's batch setting."""
 
     def __init__(self, monkeypatch, page: int = 100) -> None:
         self.table: list[dict[str, Any]] = []
         self.cursors: dict[str, str] = {}
         self.rechecked: list[list[str]] = []
+        self.head = "h1"
 
         async def uncovered(org, cns, head, *, after, limit):
             rows = sorted(
@@ -7554,6 +7565,12 @@ class _Covering:
         async def set_unparsed(subject, org, cns, paths):
             return None
 
+        async def at_head(org, cns):
+            return self.head
+
+        async def nothing(*a, **k):
+            return None
+
         monkeypatch.setattr(settings, "memory_code_links_batch", page)
         monkeypatch.setattr(code_links.store, "uncovered", uncovered)
         monkeypatch.setattr(anchor_follow, "recheck_rows", recheck_rows)
@@ -7561,6 +7578,15 @@ class _Covering:
         monkeypatch.setattr(anchor_follow, "_set_unparsed", set_unparsed)
         monkeypatch.setattr(code_links.code, "link_cursor", get)
         monkeypatch.setattr(code_links.code, "set_link_cursor", put)
+        monkeypatch.setattr(code_links.code, "indexed_head", at_head)
+        monkeypatch.setattr(code_links.code, "checked_head", at_head)
+        for module, name in (
+            (code_link_recheck, "_recheck_pending"),
+            (code_link_rehash, "refingerprint"),
+            (anchor_follow, "retry_unparsed"),
+            (code_link_policy, "apply_policies"),
+        ):
+            monkeypatch.setattr(module, name, nothing)
 
     def add(
         self, memory_id: str, checked_commit: str, state: str = "fresh", covered: int = 0
@@ -7577,14 +7603,9 @@ class _Covering:
         )
 
     async def pass_at(self, head: str = "h1") -> None:
-        await anchor_follow.catch_up(
-            MEMORY_LINKS,
-            "o",
-            "code-a",
-            head,
-            None,  # type: ignore[arg-type]
-            code_link_pass.PassResult(),  # type: ignore[arg-type]
-            batch=int(settings.memory_code_links_batch),
+        self.head = head
+        await code_link_recheck._recheck_repository(
+            "o", "code-a", code_link_pass.Budget(judgements=0), code_link_pass.PassResult()
         )
 
 
