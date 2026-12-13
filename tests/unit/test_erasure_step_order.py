@@ -390,17 +390,16 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     (
         "memory.retire",
         (
-            # the user's late rows stamped, the summaries', the user's and the shared
-            # copies' search rows deleted and the spelling counts rebuilt, the answers that
-            # quoted either, what a summary written since fed, then the rows
+            # the user's late rows stamped, the summaries' and the user's search rows
+            # deleted, the answers that quoted either, the shared copies with their search
+            # rows and what a summary written since fed, the spelling counts rebuilt after
+            # the last search row's delete, then the rows
             (U, "loom.memory"),
             (L, "loom.memory_embeddings"),
             (U, "loom.memory"),
             (D, "loom.memory_code_links"),
             (D, "loom.memory_event_refs"),
             (L, "loom.memory_embeddings"),
-            (L, "loom.memory_embeddings"),
-            *_SPELLINGS_REBUILD,
             (D, "loom.llm_response_cache"),
             (D, "loom.memory_ask_precedents"),
             (L, "loom.code_answers"),
@@ -424,6 +423,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.entity_edge_memories"),
             (D, "loom.memory_versions"),
             (D, "loom.memory_versions"),
+            *_SPELLINGS_REBUILD,
             (L, "loom.memory"),
             (L, "loom.memory"),
         ),

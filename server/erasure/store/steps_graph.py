@@ -529,18 +529,6 @@ async def tombstone_consolidated_dependents_by_user(
     return total
 
 
-async def _retire_search_rows(
-    org: str, user_id: str, *, ch: _CHClient
-) -> tuple[int, list[dict[str, Any]]]:
-    """The search rows written since the first steps: the summaries (`_retire_summaries`),
-    the user's own and the shared copies promoted since. Returns the count and the
-    summaries' slices."""
-    total, slices = await _retire_summaries(org, user_id, ch=ch)
-    total += await delete_embeddings_by_user(org, user_id, ch=ch)
-    total += await delete_shared_embeddings_by_user(org, user_id, ch=ch)
-    return total, slices
-
-
 _SUMMARY_DERIVED_STEPS = (
     delete_shared_by_user,
     delete_shared_versions_by_user,
@@ -554,23 +542,25 @@ _SUMMARY_DERIVED_STEPS = (
 async def retire_memory_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
     """After every step that finds rows by the user's memory keys. A summary written since
     the steps that delete what summaries fed goes with what it fed, before the rows that
-    name it go: after this step nothing, not even the census, finds them. Once the search
-    rows of the user and those built from the user's rows are deleted, it rebuilds the
+    name it go: after this step nothing, not even the census, finds them. After its last
+    delete of a search row (the user's, a summary's or a shared copy's), it rebuilds the
     spelling counts of the user's namespaces: the user saga's one rebuild, which a rerun of
     the step runs again."""
     ch = ch or _default_client()
-    # Read before any delete: when the census reopens this step for a search row written
-    # since, that row may be all that names its namespace.
+    # Read before any delete: when the census reopens this step for a search row or a copy
+    # written since, that row may be all that names its namespace.
     namespaces = await user_namespaces(org, user_id, ch=ch)
     await tombstone_scoped("loom.memory", org=org, scope_where=UID, params={"uid": user_id}, ch=ch)
-    total, slices = await _retire_search_rows(org, user_id, ch=ch)
+    total, slices = await _retire_summaries(org, user_id, ch=ch)
+    total += await delete_embeddings_by_user(org, user_id, ch=ch)
+    # the answers before the history goes, as in the saga
+    total += await _delete_quoting_answers(org, user_id, ch=ch)
+    # `delete_shared_by_user` deletes the copies' search rows with the copies
+    for step in _SUMMARY_DERIVED_STEPS:
+        total += await step(org, user_id, ch=ch)
     # the spelling counts of those namespaces and of any the user's memory rows, deleted
     # last, still name; it waits for a running refresh pass, then for each namespace's claim
     total += await rebuild_spellings_by_user(org, user_id, deleted_from=namespaces, ch=ch)
-    # the answers before the history goes, as in the saga
-    total += await _delete_quoting_answers(org, user_id, ch=ch)
-    for step in _SUMMARY_DERIVED_STEPS:
-        total += await step(org, user_id, ch=ch)
     return total + await delete_memory_by_user(org, user_id, slices=slices, ch=ch)
 
 

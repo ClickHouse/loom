@@ -11,9 +11,10 @@ latest version, and never another user's or session's.
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -63,7 +64,8 @@ async def ach() -> Any:
 def ns(ch_client: Any) -> Any:
     name = f"test-spelling-{time.time_ns()}-{uuid.uuid4().hex[:6]}"
     yield name
-    for table in ("loom.memory", "loom.memory_embeddings", TABLE):
+    tables = ("loom.memory", "loom.memory_embeddings", "loom.shared", "loom.shared_versions")
+    for table in (*tables, TABLE):
         ch_client.command(
             f"DELETE FROM {table} WHERE org = {{org:String}} AND namespace = {{ns:String}}",
             parameters={"org": ORG, "ns": name},
@@ -162,6 +164,35 @@ def _memory_row(ch: Any, ns: str, user: str, key: str) -> None:
         "loom.memory",
         [[ORG, ns, "a", user, "s", key, "fact", "a note", 1, []]],
         column_names=[*_MEMORY_IDENTITY, "memory_type", "value", "version", "tags"],
+    )
+
+
+def _copy(ch: Any, ns: str, user: str, key: str, text: str) -> None:
+    """A shared copy of `user`'s memory `a1` and its search row, under the shared agent and
+    no user, as a promote writes them."""
+    row = {
+        "org": ORG,
+        "namespace": ns,
+        "memory_key": key,
+        "value": json.dumps(text),
+        "memory_type": "semantic",
+        "confidence": 1.0,
+        "promoted_from": [f"{ORG}/{ns}/a/{user}/s/a1"],
+        "promotion_event": str(uuid.uuid4()),
+        "promoted_by": "explicit",
+        "reversible_until": datetime.now(UTC).replace(tzinfo=None) + timedelta(days=7),
+        "version": time.time_ns(),
+    }
+    ch.insert("loom.shared", [list(row.values())], column_names=list(row))
+    _insert(ch, ns, [(key, text, "-", "-", 1)], agent="_shared", scope="shared")
+
+
+def _drop_link_queue(ch: Any, ns: str) -> None:
+    """What `code_links.delete` removes: the link queue rows the memory inserts wrote."""
+    ch.command(
+        "DELETE FROM loom.memory_code_link_queue"
+        " WHERE org = {org:String} AND namespace = {ns:String}",
+        parameters={"org": ORG, "ns": ns},
     )
 
 
@@ -395,12 +426,7 @@ async def test_a_search_row_written_during_memory_retire_reruns_it_alone(ch_clie
     _insert(ch_client, ns, [("a2", "a Zyxwvutq note", user, "s", 2)])
     await _rebuild(ach, ns)
     assert await _rollup(ach, ns, tokens) == {"PREWHERE": 1, "Zyxwvutq": 1}
-    # what `code_links.delete` removed: the link queue row the memory row's insert wrote
-    ch_client.command(
-        "DELETE FROM loom.memory_code_link_queue"
-        " WHERE org = {org:String} AND namespace = {ns:String}",
-        parameters={"org": ORG, "ns": ns},
-    )
+    _drop_link_queue(ch_client, ns)
     residue = await _residue(ach, user)
     assert residue["loom.memory_embeddings"] == 1 and residue[TABLE] > 0
     assert census.steps_to_reopen(residue, "user_id") == {"memory.retire"}
@@ -408,6 +434,48 @@ async def test_a_search_row_written_during_memory_retire_reruns_it_alone(ch_clie
     assert await _rollup(ach, ns, tokens) == {"PREWHERE": 1}
     residue = await _residue(ach, user)
     assert (residue["loom.memory_embeddings"], residue[TABLE]) == (0, 0)
+
+
+@pytest.mark.parametrize("before_the_rebuild", [False, True], ids=["after", "during"])
+async def test_a_shared_copy_promoted_since_reruns_memory_retire_alone(
+    ch_client, ach, ns, monkeypatch, before_the_rebuild
+):
+    # A copy of alice's memory promoted once `memory.retire` ran, or while it ran, after it
+    # deleted the copies: the copy and its search row stay, and its search row, under the
+    # shared agent and no user, is folded. The census reruns `memory.retire` alone, which
+    # reads the namespace from the copy before it deletes it, then rebuilds the counts.
+    user = f"alice-{uuid.uuid4().hex[:6]}"
+    _memory_row(ch_client, ns, user, "a1")
+    _insert(ch_client, ns, [("a1", "the PREWHERE clause", user, "s", 1)])
+    _insert(ch_client, ns, [("b1", "the PREWHERE clause", "bob", "s", 1)])
+    await _rebuild(ach, ns)
+    with erasure_mutations.step_scope("memory_embeddings.tombstone"):
+        await graph_steps.delete_search_rows_by_user(ORG, user, ch=ach)
+    rebuild = graph_steps.rebuild_spellings_by_user
+
+    async def promote_then_rebuild(*args: Any, **kw: Any) -> int:
+        _copy(ch_client, ns, user, "copy", "a Zyxwvutq note")
+        return await rebuild(*args, **kw)
+
+    if before_the_rebuild:
+        with monkeypatch.context() as m:
+            m.setattr(graph_steps, "rebuild_spellings_by_user", promote_then_rebuild)
+            await _retire(ach, user)
+    else:
+        await _retire(ach, user)
+        _copy(ch_client, ns, user, "copy", "a Zyxwvutq note")
+        await _rebuild(ach, ns)  # as a refresh pass folds it
+    tokens = ["prewhere", "zyxwvutq"]
+    assert await _rollup(ach, ns, tokens) == {"PREWHERE": 1, "Zyxwvutq": 1}
+    _drop_link_queue(ch_client, ns)
+    copies = ("loom.shared", "loom.shared_versions", "loom.memory_embeddings")
+    residue = await _residue(ach, user)
+    assert {t: residue[t] for t in copies} == dict.fromkeys(copies, 1)
+    assert census.steps_to_reopen(residue, "user_id") == {"memory.retire"}
+    await _retire(ach, user)
+    assert await _rollup(ach, ns, tokens) == {"PREWHERE": 1}
+    residue = await _residue(ach, user)
+    assert {t: residue[t] for t in (*copies, TABLE)} == dict.fromkeys((*copies, TABLE), 0)
 
 
 async def test_memory_retire_rebuilds_the_counts_after_deleting_a_summary_written_since(

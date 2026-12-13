@@ -885,17 +885,22 @@ async def delete_term_aggregates_by_namespace(
     return total
 
 
-# Every namespace that holds a row of the user, deleted ones included: a summary or a
-# shared copy built from the user's memories is a search row of another identity in
-# the namespace of those memories.
+# Every namespace that holds a row of the user, deleted ones included, or a shared copy
+# promoted from one. A summary or a copy built from the user's memories is a search row
+# of another identity in the namespace of those memories; once the user's rows are
+# deleted, a copy promoted since may be all that names that namespace. A copy of a
+# summary needs no read of its own: the census finds one through the user's rows, which
+# name its namespace.
 _USER_NAMESPACES = (
     f"SELECT DISTINCT namespace FROM loom.memory WHERE {ORG_UID} "
-    f"UNION DISTINCT SELECT DISTINCT namespace FROM loom.memory_embeddings WHERE {ORG_UID}"
+    f"UNION DISTINCT SELECT DISTINCT namespace FROM loom.memory_embeddings WHERE {ORG_UID} "
+    "UNION DISTINCT SELECT DISTINCT namespace FROM loom.shared "
+    f"WHERE org = {{org:String}} AND {PROMOTED_FROM_USER}"
 )
 
 
 async def user_namespaces(org: str, user_id: str, *, ch: _CHClient) -> set[str]:
-    """Every namespace that holds a row of the user (`_USER_NAMESPACES`)."""
+    """Each namespace that holds a row of the user or a copy of one (`_USER_NAMESPACES`)."""
     # A row the census counted may have been written on another replica.
     with sequential_reads():
         rows = await ch.query_all(_USER_NAMESPACES, params={"org": org, "uid": user_id})
@@ -906,13 +911,13 @@ async def rebuild_spellings_by_user(
     org: str,
     user_id: str,
     *,
-    deleted_from: Collection[str] = (),
+    deleted_from: Collection[str],
     ch: _CHClient | None = None,
 ) -> int:
     """Rebuild the spelling counts from the live rows of every namespace that holds a row of
-    the user, and of `deleted_from`, those that held one before the caller deleted the
-    user's search rows, so no spelling only the user wrote stays counted. Runs after the
-    steps that delete the user's search rows and those built from them, once a refresh pass
+    the user or a copy of one, and of `deleted_from`, those that held one before the caller
+    deleted them, so no spelling only the user wrote stays counted. Runs after the steps
+    that delete the user's search rows and those built from them, once a refresh pass
     that was running when they were deleted has committed: a pass that starts later reads
     none of them. The delete and the fold, one range of a namespace's keys a statement, run
     under each namespace's claim, which every rebuild holds, so no other rebuild's fold that

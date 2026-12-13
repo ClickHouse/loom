@@ -2470,28 +2470,30 @@ treat those summaries as the user's rows, and the census counts them the same wa
   that quoted it: it runs the chunk, vector, graph-link and history steps again before it
   deletes the rows that name the summary.
 - `memory.retire` deletes the search rows written since `memory_embeddings.tombstone`, the
-  user's included, and then, while the user's rows still name the namespaces, rebuilds the
-  spelling counts. The spelling roll-up (`loom.memory_spelling_freq`) keeps no user, so it
-  folds each namespace that held a row of the user again from its live rows: no spelling
-  only the user wrote stays counted. Every run of the step rebuilds, so a rerun after a
-  failed rebuild does too. It first waits for a running pass of
-  `memory_spelling_freq_refresh`: a pass reads no `FINAL`, so one that was running when the
-  erasure's delete landed may have read the deleted rows, and one that starts later reads
-  none of them. `term_aggregates.delete` waits the same way. The rebuild deletes and folds
-  under each namespace's claim, which every rebuild holds (the `loom lexical-stats-rebuild`
-  command too), so no other rebuild's fold that read the user's rows lands after the delete;
-  `term_aggregates.delete` waits until no rebuild holds the claim of its namespaces. A
-  rebuild folds a namespace one range of its sort key a statement, cut at keys sampled from
-  the namespace so that each range holds about 200,000 rows, each statement reading only its
-  range's granules under a 60 s deadline. ClickHouse runs a statement cut off on its client
-  on to that deadline, so a rebuild that fails, is cancelled or loses its lease leaves its
-  claims to expire instead of releasing them, and a claim's TTL outlasts the deadline. A
-  step that finds a claim held past its wait fails as one that finds a credit-retraction
-  claim held does (`step_claims.StepClaimBusy`, judged by its holder). The census counts the
-  roll-up rows of a namespace that still holds a live search row of the user. In the user
-  scope `memory.retire` owns that row as well as those counts, so a write that lands during
-  the saga runs that step again alone, which reads the namespaces before it deletes the row:
-  once the user's memory rows are gone, the row may be all that names its namespace.
+  user's included, and the shared copies promoted since with theirs. Then, while the user's
+  rows still name the namespaces, it rebuilds the spelling counts. The spelling roll-up
+  (`loom.memory_spelling_freq`) keeps no user, so it folds each namespace that held a row of
+  the user again from its live rows: no spelling only the user wrote stays counted. Every
+  run of the step rebuilds, so a rerun after a failed rebuild does too. It first waits for a
+  running pass of `memory_spelling_freq_refresh`: a pass reads no `FINAL`, so one that was
+  running when the erasure's delete landed may have read the deleted rows, and one that
+  starts later reads none of them. `term_aggregates.delete` waits the same way. The rebuild
+  deletes and folds under each namespace's claim, which every rebuild holds (the
+  `loom lexical-stats-rebuild` command too), so no other rebuild's fold that read the user's
+  rows lands after the delete; `term_aggregates.delete` waits until no rebuild holds the
+  claim of its namespaces. A rebuild folds a namespace one range of its sort key a
+  statement, cut at keys sampled from the namespace so that each range holds about 200,000
+  rows, each statement reading only its range's granules under a 60 s deadline. ClickHouse
+  runs a statement cut off on its client on to that deadline, so a rebuild that fails, is
+  cancelled or loses its lease leaves its claims to expire instead of releasing them, and a
+  claim's TTL outlasts the deadline. A step that finds a claim held past its wait fails as
+  one that finds a credit-retraction claim held does (`step_claims.StepClaimBusy`, judged by
+  its holder). The census counts the roll-up rows of a namespace that still holds a live
+  search row of the user. In the user scope `memory.retire` owns that row and those counts,
+  and a shared copy with its history and search row, so these reopen only `memory.retire`;
+  the other rows of a write reopen their own steps. A rerun reads the namespaces of the
+  user's rows and copies before it deletes them: once the user's memory rows are gone, such
+  a row may be all that names its namespace.
 
 A `src:` tag names a key, not its writer: where two users of a namespace hold the same
 key, erasing one also takes a summary built from the other's row, with its history,

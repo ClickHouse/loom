@@ -147,25 +147,29 @@ _CENSUS: tuple[Substrate, ...] = (
     # one written since `consolidated.tombstone`.
     Substrate("loom.memory", f"({UID} OR {USER_SUMMARIES})", "memory.tombstone", "memory.retire"),
     # In the user scope, the shared copies promoted from the user's memories or from a
-    # summary of them, which hold the full value.
-    Substrate("loom.shared", USER_PROMOTED, "shared.tombstone", "shared.tombstone"),
+    # summary of them, which hold the full value. `memory.retire` owns them there, with
+    # their history and search rows: on a rerun for a copy promoted since, it reads the
+    # copy's namespace before deleting it, then rebuilds that namespace's spelling counts.
+    Substrate("loom.shared", USER_PROMOTED, "shared.tombstone", "memory.retire"),
     # Every version of a shared copy, which a read at a past record time serves from. In
     # the user scope the count is of the rows the step deletes: the copies promoted from
     # the user's own memories and those promoted from a summary of them. The summaries
     # are read at census time from loom.memory's tombstoned rows, their history deleted:
     # a summary rebuilt without the user, which only the deleted history named, is not
     # counted, and once `memory.retire` has deleted them that half reads 0, as
-    # `USER_CHUNKS` does.
+    # `USER_CHUNKS` does. `shared_versions.delete` deletes them early; `memory.retire` owns
+    # them in the user scope, with the copies.
     Substrate(
         "loom.shared_versions",
         USER_PROMOTED,
         "shared_versions.delete",
-        "shared_versions.delete",
+        "memory.retire",
     ),
     # In the user scope, the user's search rows, those of the summaries built from the
     # user's memories and those of the shared copies. `memory_embeddings.tombstone` deletes
-    # them early; `memory.retire` owns them, as it reads the namespaces one written since
-    # names before it deletes it, and rebuilds their spelling counts.
+    # them early; `memory.retire` owns them: on a rerun for a row written since, it reads
+    # that row's namespace before deleting it, then rebuilds the namespace's spelling
+    # counts.
     Substrate(
         "loom.memory_embeddings",
         f"({UID} OR {USER_SUMMARIES} OR {USER_SHARED_COPY_ROWS})",

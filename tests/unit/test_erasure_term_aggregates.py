@@ -204,7 +204,7 @@ def test_a_user_erasure_rebuilds_the_spelling_counts_of_the_users_namespaces(
         search_rows={"a": 10, "b": 450_000},
     )
     _claims(monkeypatch, ch)
-    assert asyncio.run(rebuild_spellings_by_user("o", "alice", ch=ch)) == 40
+    assert asyncio.run(rebuild_spellings_by_user("o", "alice", deleted_from=(), ch=ch)) == 40
     wait, take_a, take_b, delete, *folds, release_b, release_a = ch.executed
     assert wait[0] == _WAIT
     # After the wait, one delete over every namespace, under every namespace's claim,
@@ -236,7 +236,7 @@ def test_a_user_with_no_rows_rebuilds_nothing() -> None:
     from server.erasure.store.steps_memory import rebuild_spellings_by_user
 
     ch = _FakeCH({"loom.memory_spelling_freq": 40})
-    assert asyncio.run(rebuild_spellings_by_user("o", "alice", ch=ch)) == 0
+    assert asyncio.run(rebuild_spellings_by_user("o", "alice", deleted_from=(), ch=ch)) == 0
     assert ch.executed == []
 
 
@@ -260,6 +260,20 @@ def test_a_live_search_row_of_the_user_reruns_memory_retire_alone() -> None:
     assert census.steps_to_reopen(residue, "namespace") == {
         "memory_embeddings.tombstone",
         "term_aggregates.delete",
+    }
+
+
+def test_a_shared_copy_of_the_user_reruns_memory_retire_alone() -> None:
+    # `shared.tombstone` would delete the copy and its search row first, and with them what
+    # names the copy's namespace for the rebuild
+    from server.erasure.store import census
+
+    residue = {"loom.shared": 1, "loom.shared_versions": 1, "loom.memory_embeddings": 1}
+    assert census.steps_to_reopen(residue, "user_id") == {"memory.retire"}
+    assert census.steps_to_reopen(residue, "namespace") == {
+        "shared.tombstone",
+        "shared_versions.delete",
+        "memory_embeddings.tombstone",
     }
 
 
@@ -354,7 +368,7 @@ async def test_a_user_rebuild_that_finds_a_claim_held_fails_judged_by_its_holder
     ch = _LockedCH()
     ch.seed("spelling.rebuild/o/b", holder)
     with mutations.saga_scope("e1"), pytest.raises(steps_memory.SpellingClaimBusy) as busy:
-        await steps_memory.rebuild_spellings_by_user("o", "alice", ch=ch)
+        await steps_memory.rebuild_spellings_by_user("o", "alice", deleted_from=(), ch=ch)
     # nothing deleted, and the claim taken first let go
     assert ch.keys.keys() == {"spelling.rebuild/o/b"}
     _judged(busy.value, by_erasure, same_saga)
@@ -372,7 +386,9 @@ async def test_a_rebuild_cut_off_mid_fold_leaves_its_claims_to_expire(
     monkeypatch.setattr(steps_memory, "count_then_mutate", _three)
     ch = _LockedCH()
     with mutations.saga_scope("e1"):
-        rebuild = asyncio.create_task(steps_memory.rebuild_spellings_by_user("o", "u", ch=ch))
+        rebuild = asyncio.create_task(
+            steps_memory.rebuild_spellings_by_user("o", "u", deleted_from=(), ch=ch)
+        )
     await ch.folding.wait()
     rebuild.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -390,10 +406,10 @@ def test_memory_retire_rebuilds_the_spellings_after_the_search_rows_written_sinc
 ) -> None:
     # A summary written since `consolidated.tombstone`, a row of the user or a copy written
     # since `memory_embeddings.tombstone`, loses its search row first. Every run rebuilds,
-    # so a rerun after a failed rebuild, which finds nothing left to delete, still does, and
-    # before the user's rows, which name the namespaces, are deleted. The namespaces are
-    # read first too: on a rerun for a search row written since, that row may be all that
-    # names its namespace.
+    # so a rerun after a failed rebuild, which finds nothing left to delete, still does,
+    # after the copies' delete and before the user's rows, which name the namespaces, are
+    # deleted. The namespaces are read first too: on a rerun for a search row or a copy
+    # written since, that row may be all that names its namespace.
     from server.erasure.store import steps_graph
 
     calls: list[str] = []
@@ -416,7 +432,6 @@ def test_memory_retire_rebuilds_the_spellings_after_the_search_rows_written_sinc
     monkeypatch.setattr(steps_graph, "rebuild_spellings_by_user", rebuild)
     for name in (
         "delete_embeddings_by_user",
-        "delete_shared_embeddings_by_user",
         "tombstone_scoped",
         "delete_llm_response_cache_by_user",
         "delete_ask_precedents_by_user",
@@ -424,10 +439,11 @@ def test_memory_retire_rebuilds_the_spellings_after_the_search_rows_written_sinc
         "delete_memory_by_user",
     ):
         monkeypatch.setattr(steps_graph, name, step(name))
-    monkeypatch.setattr(steps_graph, "_SUMMARY_DERIVED_STEPS", ())
+    derived = (step("delete_shared_by_user"), step("delete_memory_versions_by_user"))
+    monkeypatch.setattr(steps_graph, "_SUMMARY_DERIVED_STEPS", derived)
     asyncio.run(steps_graph.retire_memory_by_user("o", "alice", ch=object()))
     at = calls.index("rebuild_spellings_by_user")
     assert calls[0] == "user_namespaces" and rebuilt == {"deleted_from": {"a"}}
     assert calls.index("summaries") < calls.index("delete_embeddings_by_user") < at
-    assert calls.index("summaries") < calls.index("delete_shared_embeddings_by_user") < at
-    assert calls.index("tombstone_scoped") < at < calls.index("delete_memory_by_user")
+    assert calls.index("delete_shared_by_user") < at
+    assert calls.index("delete_memory_versions_by_user") < at < calls.index("delete_memory_by_user")

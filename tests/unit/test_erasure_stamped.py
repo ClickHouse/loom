@@ -126,4 +126,4 @@ def test_the_owner_steps_are_the_steps_an_older_build_ran_as_a_stamp() -> None:
     assert {"memory.tombstone", "entity_canonical_map.tombstone"} <= stamped.owner_steps(
         "namespace"
     )
-    assert {"memory.retire", "shared.tombstone"} <= stamped.owner_steps("user_id")
+    assert {"memory.retire", "working_memory.tombstone"} <= stamped.owner_steps("user_id")
