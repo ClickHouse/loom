@@ -6,7 +6,8 @@
 // keeps the section within 3 item lines and 150 tokens, folds what does not
 // fit into one "Also waiting" line, and picks at most one notice. Under
 // Claude Code's plugin the notice is the hook's systemMessage; any other host
-// reads only text, so there it is the section's first line.
+// reads only text, so there it is the section's first line. `dueNotice` tells
+// a hook which notice is due before it builds the items.
 //
 // Pure apart from its marker files. Once and versioned notice markers, and the
 // weekly markers of items, live under ~/.loom/state/: the session-start sweep
@@ -69,7 +70,8 @@ export const durableStateDir = (env = process.env) => path.join(env.HOME || os.h
  * The section and the notice of one session start.
  * `systemMessage`: true where the host shows the person a hook's
  * systemMessage (Claude Code's plugin); otherwise the notice becomes the
- * section's first line, "Tell the user once: <text>".
+ * section's first line, "Tell the user once: <text>", and a priority-4
+ * notice gives way when it would crowd out slot 1 (`keptNotice`).
  * Returns {section, notice, printed, noticeKey}: `section` is "" with no
  * line; `notice` is the text for the systemMessage ("" without one or when
  * the section holds it); `printed` the keys of the items printed as their own
@@ -90,10 +92,13 @@ export function compose({
     .filter((item) => !shownThisWeek(item, where))
     .map(withLineCapped)
     .sort((a, b) => a.slot - b.slot);
-  const notice = pickNotice([...notices, ...personNotices(due)], where);
+  const trailers = trailersOf(due);
+  const chosen = dueNotice([...notices, ...personNotices(due)], where);
+  const notice = keptNotice(chosen, { items: due, trailers, systemMessage });
+  // Marked only once the section keeps it: a notice that gave way is due again next start.
   if (notice) markNoticeShown(notice, where);
-  const noticeLine = notice && !systemMessage ? `Tell the user once: ${notice.text}` : "";
-  const { lines, printed } = layout(due, noticeLine);
+  const noticeLine = notice && !systemMessage ? noticeLineOf(notice) : "";
+  const { lines, printed } = layout(due, noticeLine, trailers);
   for (const item of printed) {
     if (item.weekly) markWeekly(item.key, { scopeKey, count: countOf(item), now, durable });
   }
@@ -103,6 +108,21 @@ export function compose({
     printed: printed.map((item) => item.key),
     noticeKey: notice ? notice.key : "",
   };
+}
+
+/** The notice `compose` chooses from `notices` at this start: the due one with
+ *  the lowest priority number, the first given winning a tie; null for none.
+ *  Writes no marker, so a hook can ask before it builds the section. `compose`
+ *  also offers the first item's `person` text at priority 3, and may still
+ *  leave out a priority-4 notice that would crowd slot 1 (`keptNotice`). */
+export function dueNotice(
+  notices,
+  { scopeKey = "", now = Date.now(), tmp = os.tmpdir(), durable = durableStateDir() } = {},
+) {
+  const where = { scopeKey, now, tmp, durable };
+  const byPriority = notices.filter((notice) => notice && notice.text).sort((a, b) => a.priority - b.priority);
+  // Markers are read in priority order, only until one is due.
+  return byPriority.find((notice) => noticeDue(notice, where)) || null;
 }
 
 /** An X3 line for a feature the server cannot serve, naming who fixes it. */
@@ -301,11 +321,19 @@ function personNotices(items) {
   return item ? [{ priority: 3, key: item.key, text: item.person }] : [];
 }
 
-/** The due notice with the lowest priority number; the first given wins a tie.
- *  Markers are read in priority order, only until one is due. */
-function pickNotice(candidates, where) {
-  const byPriority = candidates.filter((notice) => notice && notice.text).sort((a, b) => a.priority - b.priority);
-  return byPriority.find((notice) => noticeDue(notice, where)) || null;
+const noticeLineOf = (notice) => `Tell the user once: ${notice.text}`;
+
+/** The chosen notice, or null when it gives way to slot 1. Where the notice
+ *  is the section's first line (no systemMessage), a priority-4 notice gives
+ *  way when it leaves no room for the first slot-1 item line and that slot's
+ *  trailer: slot 1 is what the agent must hear first. The notice line and
+ *  one item line are always within MAX_LINES, so only the tokens can stop
+ *  them. */
+function keptNotice(notice, { items, trailers, systemMessage }) {
+  if (!notice || systemMessage || notice.priority !== 4) return notice;
+  const firstOfSlotOne = items.find((item) => item.slot === 1 && item.line);
+  if (!firstOfSlotOne) return notice;
+  return fits(render([noticeLineOf(notice)], [firstOfSlotOne], [], trailers)) ? notice : null;
 }
 
 // --- the lines ------------------------------------------------------------------
@@ -327,18 +355,26 @@ function withLineCapped(item) {
 
 const fits = (lines) => tokensOf([HEADER, ...lines].join("\n")) <= MAX_TOKENS;
 
-/** Item lines in order while there is a line and token budget for them, each
- *  with its slot's trailer after the slot's last printed item; the rest,
- *  items with no line among them, counted in one "Also waiting" line. */
-function layout(items, noticeLine) {
-  const first = noticeLine ? [noticeLine] : [];
+/** Each slot's trailer: the first one an item of the slot gives. */
+function trailersOf(items) {
   const trailers = new Map();
   for (const item of items) {
     if (item.trailer && !trailers.has(item.slot)) trailers.set(item.slot, item.trailer);
   }
+  return trailers;
+}
+
+/** Item lines in order while there is a line and token budget for them, each
+ *  with its slot's trailer after the slot's last printed item, and one line
+ *  at most from slot 6; the rest, items with no line among them, counted in
+ *  one "Also waiting" line. */
+function layout(items, noticeLine, trailers) {
+  const first = noticeLine ? [noticeLine] : [];
   const printed = [];
   for (const item of items) {
     if (!item.line) continue; // only counted in "Also waiting"; takes no line
+    // One operator gap a section: slot 6 prints only the first item that came.
+    if (item.slot === 6 && printed.some((shown) => shown.slot === 6)) continue;
     if (first.length + printed.length >= MAX_LINES) break;
     if (!fits(render(first, [...printed, item], [], trailers))) break;
     printed.push(item);

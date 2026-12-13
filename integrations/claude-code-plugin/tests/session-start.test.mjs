@@ -2203,7 +2203,7 @@ test("SessionStart syncs the default branch's markers before the pack, and an N-
   assert.equal(same(after), same(primer));
 });
 
-test("native item follows operator gaps; its notice yields to conflicts", async (t) => {
+test("native item waits behind an operator gap; its notice yields to conflicts", async (t) => {
   const loom = await fakeLoom({
     answers: { "conflicts.list": () => ({ total: 2 }), health: () => ({ extraction_queue_enabled: false }) },
   });
@@ -2220,16 +2220,18 @@ test("native item follows operator gaps; its notice yields to conflicts", async 
   const lines = first.hookSpecificOutput.additionalContext.split(`${HEADER}\n`)[1].trimEnd().split("\n");
   assert.match(lines[0], /^2 memories in code-x conflict;/);
   assert.match(lines[1], /^unavailable: session search over extracted turns/);
-  assert.equal(
-    lines[2],
-    "1 Claude Code auto memory note for this project sits beside Loom; if asked where memories go, explain, but never change that setting.",
-  );
+  // Slot 6 prints one line: the native item, a slot-6 item behind the gap, is counted.
+  assert.equal(lines[2], "Also waiting: 1 Claude Code auto memory note.");
   const second = JSON.parse(await start());
   assert.match(
     second.systemMessage,
     /^Loom: Claude Code auto memory keeps 1 note for this project beside Loom\. To switch it off, set "autoMemoryEnabled": false in /,
   );
-  assert.doesNotMatch(second.hookSpecificOutput?.additionalContext ?? "", /needs attention/, "each line weekly");
+  // The conflicts and gap lines are weekly; the native line was not printed, so it is now.
+  assert.equal(
+    second.hookSpecificOutput.additionalContext.split(`${HEADER}\n`)[1].trimEnd(),
+    "1 Claude Code auto memory note for this project sits beside Loom; if asked where memories go, explain, but never change that setting.",
+  );
   assert.doesNotMatch(await start(), /auto memory/, "the notice shows once");
   assert.deepEqual(fs.readdirSync(memory), ["build_flags.md"], "the hook writes nothing there");
 });

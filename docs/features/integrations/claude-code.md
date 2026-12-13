@@ -1368,7 +1368,9 @@ Where the memory plane runs, the SessionStart primer ends with at most one
 `## Loom: needs attention` section, and a session start shows you at most one notice.
 The section holds at most three lines of at most 40 tokens each (a trailing link apart)
 and 150 tokens in all; what does not fit is counted in one `Also waiting:` line, as
-far as that line fits. It counts inside `LOOM_CONTEXT_TOKEN_BUDGET`: a primer that
+far as that line fits. Of the operator gap, auto memory, ended note and capture review
+gap lines, only the first due prints; the others are counted in `Also waiting:` and print
+at a later start. It counts inside `LOOM_CONTEXT_TOKEN_BUDGET`: a primer that
 would go over loses whole lines from the end of the memory primer, and nothing else is
 cut. A primer already over the budget without the section, as when `context.pack`
 serves the other namespaces' section on top of it, loses only the section's size.
@@ -1437,7 +1439,9 @@ when you ask: on its recording line, or on a line of its own where the toolset l
 conversation tool, as the default `coding` one does.
 
 Claude Code shows the notice above the session. Under Codex or a hand-wired client it is
-the section's first line, `Tell the user once: …`, for the agent to pass on. The once and
+the section's first line, `Tell the user once: …`, for the agent to pass on; there the
+conflicted rows, switches or native memory notice waits for a later start when it would
+leave no room for the section's first-slot line. The once and
 weekly markers are files under `~/.loom/state/` (directory mode 0700), so a reboot or a
 cleared temp directory does not show them again; remove one there to see its line or
 notice again. `LOOM_INJECT_CONTEXT=false` turns the section and the notice off with the
