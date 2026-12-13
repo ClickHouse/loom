@@ -56,8 +56,9 @@ git diff HEAD | jq -Rs '{namespace:"code-myrepo",kind:"change",diff:.}' |
 A `diff` is at most 200,000 characters, and a longer one is refused, so pass the diff of
 fewer files.
 
-In a terminal or a CI job, `loom call` sends the request with the stored session or
-`LOOM_API_KEY`, and `jq` keeps only the Mermaid text:
+In a terminal or a CI job, `loom call` (`python -m loom call` where only the Python SDK
+is installed) sends the request with the stored session or `LOOM_API_KEY`, and `jq` keeps
+only the Mermaid text:
 
 ```bash
 loom call code.diagram kind=change pr_number:=1234 --namespace code-myrepo | jq -r .mermaid

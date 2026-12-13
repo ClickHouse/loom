@@ -75,15 +75,20 @@ file serves as `http_route` facets named `<METHOD> <path>`, which `code.tests_fo
   actions.
 - Symfony route attributes and annotations under their class prefix.
 
+Both have the fast tier only.
+
 ## Kotlin and Swift
 
 Kotlin gets calls, inheritance and `import` includes; an import of a Java class is an
 include edge to its `.java` file. Swift gets calls and inheritance from superclasses,
 protocols and extensions, with no import edges: an `import` names a module. A Swift
-extension is a symbol of its own whose members read as the extended type's.
+extension is a symbol of its own whose members read as the extended type's. Both have
+the fast tier only.
 
-C#, PHP, Kotlin and Swift have the fast tier only. Their files indexed before the server's
-build parsed them stay text until an operator re-reads them with
+## Files indexed before the C#, PHP, Kotlin and Swift lanes
+
+Files of these four languages indexed before the server's build parsed them stay text
+until an operator re-reads them with
 `loom code backfill --org <org> --namespace <ns> --languages csharp --embed` (or `php`,
 `kotlin`, `swift`); `code.coverage` lists each such language as "(not re-read yet)" with
 that command ([language support](../features/code-index/overview.md#language-support)).

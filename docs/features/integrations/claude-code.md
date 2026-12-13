@@ -3032,9 +3032,9 @@ without the op (404) gets nothing for an hour, a chunk that got no answer, a 408
 issue search records no event. `LOOM_SHUNT_GREP=off` and `LOOM_SHUNT_BASH=off` exempt
 the Grep tool and the Bash tool respectively.
 
-The repository's **Agent use** tab on the dashboard's **Repositories** page and
-`loom agent-use` show these events: what the index answered, what ran locally and why,
-and what the agent did after an answer, with each session's timeline on the tab
+The repository's **Agent use** tab on the dashboard's **Repositories** page shows these
+events: what the index answered, what ran locally and why, what the agent did after an
+answer, and each session's timeline. `loom agent-use` prints their counts per repository
 ([agent use and session timelines](../code-index/agent-use.md)).
 
 `claude --bare` skips hooks, so none of this runs there; the

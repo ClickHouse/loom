@@ -70,7 +70,7 @@ Gemini CLI starts the bundle's entry before `read_file`, `grep_search` and `run_
 
 <!-- client-table:end -->
 
-"Calls refused" are the tools whose calls the hook can answer from the index in place of the local call. "Calls observed only" are recorded and never refused. "MCP calls attributed" says what the server learns of a code op the agent calls over MCP: the client and the session, or the client alone, whose calls then have no session. Cursor (Grok Build) and GitHub Copilot CLI are named only by an MCP entry that sends `X-Loom-Client: cursor` or `X-Loom-Client: copilot`, which no Loom command writes for them; without it their calls count as "Other MCP client". "Versions checked" are the client versions whose hook input and output the hook was checked against: recorded sessions of Gemini CLI and OpenCode, and the hook references of Cursor (Grok Build) and GitHub Copilot CLI, in which the hook has not run.
+"Calls refused" are the tools whose calls the hook can answer from the index in place of the local call. "Calls observed only" are recorded and never refused. "MCP calls attributed" says what the server learns of a code op the agent calls over MCP: the client and the session, or the client alone, whose calls then have no session. A client whose cell names `X-Loom-Client` is named only by an MCP entry that sends that header with its id (`cursor`, `copilot`, `gemini`, `opencode`), which no Loom command writes; without it its calls count as "Other MCP client". "Versions checked" are the client versions whose hook input and output the hook was checked against: recorded sessions of Gemini CLI and OpenCode, and the hook references of Cursor (Grok Build) and GitHub Copilot CLI, in which the hook has not run.
 
 ## The adoption report
 

@@ -250,7 +250,8 @@ line about memories waiting for review, which costs the run one more model reque
   checkout is on another branch than the note names.
 - In an indexed checkout, the code shunt's decisions show under the client `codex` on the
   repository's **Agent use** tab on the dashboard's **Repositories** page and in
-  `loom agent-use` ([agent use and session timelines](../code-index/agent-use.md)).
+  `loom agent-use --client codex`
+  ([agent use and session timelines](../code-index/agent-use.md)).
 - Nothing arrives: run the `loom-status` skill. It checks the Node runtime and runs
   `bin/loom-client-status.mjs` from the plugin, with no Loom checkout or Python needed.
   `loom doctor --client` (operator CLI) adds the wiring checks.
