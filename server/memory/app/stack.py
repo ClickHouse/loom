@@ -390,8 +390,13 @@ async def _stack_procedures(input: MemoryStackInput, fill: _StackFill) -> None:
         log.warning("memory.stack: procedure.match fan-out failed (non-fatal): %s", e)
 
 
-def _render(fill: _StackFill, hits: list[Any]) -> MemoryStackOutput:
+def _render(
+    fill: _StackFill, hits: list[Any], source_states: dict[tuple[str, str], str] | None = None
+) -> MemoryStackOutput:
+    """`source_states` says whether the source of a hit that is a worker's copy is
+    syncing, by the `(namespace, source_uri)` that stores the hit's document."""
     fill = replace(fill, entries=list(fill.entries), section_counts=dict(fill.section_counts))
+    states = source_states or {}
     for hit in hits:
         value = str(getattr(hit, "content", "") or "")
         if not value:
@@ -399,14 +404,17 @@ def _render(fill: _StackFill, hits: list[Any]) -> MemoryStackOutput:
         cost = _est_tokens(value)
         if not fill.fits(cost):
             break
+        address = str(getattr(hit, "source_uri", "") or "")
+        stored = getattr(hit, "stored_at", None) or (str(getattr(hit, "namespace", "")), address)
         entry = _StackEntry(
             section="knowledge",
-            memory_key=str(getattr(hit, "source_uri", "") or ""),
+            memory_key=address,
             memory_type="knowledge",
             value=value,
             tokens=cost,
-            # No sync state is read for the stack: a worker's copy reads `unknown`.
-            use_guidance=document_guidance(str(getattr(hit, "source_class", "") or "")),
+            use_guidance=document_guidance(
+                str(getattr(hit, "source_class", "") or ""), states.get(stored, "")
+            ),
         )
         # The stack's hits come from its own search, which notes nothing: the entry is
         # where a hit is known to be shown, so its receipt and its revision start here.
@@ -444,7 +452,12 @@ class CheckedStack:
 
     @property
     def output(self) -> MemoryStackOutput:
-        output = _render(self._prefix, self._knowledge.hits if self._knowledge else [])
+        knowledge = self._knowledge
+        output = _render(
+            self._prefix,
+            knowledge.hits if knowledge is not None else [],
+            knowledge.source_states if knowledge is not None else None,
+        )
         self._knowledge_used = output != _render(self._prefix, [])
         return output
 

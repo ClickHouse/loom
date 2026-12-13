@@ -97,6 +97,8 @@ class _SearchRenderer:
     ordinary_edge: PageEdge = _READ_TO_THE_END
     # What ranked the search's vector legs, as the passes behind every render recorded it.
     vector: vector_index_read.Report = dataclasses.field(default_factory=vector_index_read.Report)
+    # `SearchRequest.source_states`.
+    source_states: bool = False
 
     async def render(
         self,
@@ -137,6 +139,11 @@ class _SearchRenderer:
             await _narrow_spans(self.embedder, self.query_vec, top, proofs=proofs)
         if self.document_fields:
             await hit_documents.fill(self.input.org, top)
+        elif self.source_states:
+            states = await hit_documents.source_states(self.input.org, top)
+            for hit in top:
+                stored = hit._stored_at or (hit.namespace, hit.source_uri)
+                hit._source_state = states.get(stored, "")
         if proofs is not None:
             await proofs.check()
         for hit in top:
@@ -257,6 +264,9 @@ class SearchRequest:
     document_fields: bool = True
     # The position the request's `cursor` names; None for a first page.
     after: Position | None = None
+    # With `document_fields` off, whether the page still reads its worker copies' source
+    # state: for a caller that serves its hits' use guidance and none of their fields.
+    source_states: bool = False
 
 
 async def handle_knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
@@ -498,6 +508,7 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
         request.document_fields,
         dropped.ordinary,
         vector,
+        source_states=request.source_states,
     )
     lost = False
     try:

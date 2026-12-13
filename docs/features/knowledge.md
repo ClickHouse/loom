@@ -2656,7 +2656,8 @@ further read ([the value per kind of document](memory/history-and-provenance.md#
 `not_syncing` means the source waits for a person, its last turn failed, or nothing
 verified the copy for more than a day; the hit's `next_step` is `recheck_source`. Before
 relying on such a copy, open the hit's `source_link` or pass `document_id` to the host's
-own read tool.
+own read tool. A knowledge item of `context.pack` and a knowledge entry of `memory.stack`
+carry the same value, read with the copies' documents and their sources' sync state.
 
 `loom_search` prints a knowledge hit as
 `- [<source_uri>] <title> (<source_link>, <date>) <passage>`, the date as the source's

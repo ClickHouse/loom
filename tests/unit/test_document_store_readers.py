@@ -225,6 +225,7 @@ APPLIES = frozenset(
         "knowledge.app.document_state.head_states",
         "knowledge.app.download_routes._download",
         "knowledge.app.hit_documents.fill",
+        "knowledge.app.hit_documents.source_states",
         "knowledge.app.inspect._Inspect.extraction",
         "knowledge.app.inspect._Inspect.findings",
         "knowledge.app.inspect._Inspect.hides",
