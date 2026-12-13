@@ -32,6 +32,7 @@ BILLING = Repository("0123456789", "acme/billing", "acme-billing")
 PRIVATE = Repository("abcdef0123", "acme/private", "acme-private")
 HEAD = "c" * 40
 PRIVATE_HEAD = "d" * 40
+PRIVATE_NEXT = "e" * 40
 T0 = datetime(2026, 1, 5, 12, 0, tzinfo=UTC)
 
 
@@ -510,6 +511,44 @@ async def test_a_writer_who_reads_some_scope_repositories_keeps_the_rows_of_the_
     unknown = _doc(edited, namespace="docs", tags=unknown_tags)
     mistyped = await _plan(unknown, reads=_reads(BILLING.code_namespace))
     assert mistyped.outcome.warnings == [_unknown_tag("0a1b2c3d4e")]
+
+
+@pytest.mark.parametrize(
+    ("now_in", "state", "changed_since"),
+    [("neither", "missing", PRIVATE_NEXT), ("both", "unresolved", "")],
+)
+async def test_a_followed_symbol_gone_from_its_repository_takes_that_repositorys_commit(
+    world: _World, now_in: str, state: str, changed_since: str
+) -> None:
+    """A symbol followed in the second scope repository, whose section changes while no
+    repository holds it or both do, keeps its place there and that repository's head,
+    never the first repository's nor none."""
+    world.indexed.add(PRIVATE.code_namespace)
+    world.heads[PRIVATE.repo_id] = PRIVATE_HEAD
+    seal = Definition("src/vault.py", "seal", "seal", start_line=1, end_line=4)
+    world.defs.append(seal)
+    world.files.add("src/vault.py")
+    world.only["src/vault.py"] = PRIVATE.code_namespace
+    both = _reads(BILLING.code_namespace, PRIVATE.code_namespace)
+    tags = [f"repo:{BILLING.repo_id}", f"repo:{PRIVATE.repo_id}"]
+    text = "# Guide\n\n## Vault\n\n<!-- loom:covers src/vault.py#seal -->\n\nSeal.\n"
+    first = _doc(text, namespace="docs", tags=tags)
+    world.store(await _plan(first, reads=both))
+    if now_in == "neither":
+        world.defs.remove(seal)
+    else:
+        del world.only["src/vault.py"]
+    world.heads[PRIVATE.repo_id] = PRIVATE_NEXT
+    later = _doc(text.replace("Seal.", "Seal twice."), namespace="docs", tags=tags, version=2)
+    plan = await _plan(later, reads=both, prior=first, at=T0 + timedelta(minutes=1))
+    (row,) = plan.anchors
+    assert (row["repo_id"], row["code_namespace"], row["qualified_name"]) == (
+        PRIVATE.repo_id,
+        PRIVATE.code_namespace,
+        "seal",
+    )
+    assert (row["state"], row["changed_since"]) == (state, changed_since)
+    assert (row["checked_commit"], row["anchored_commit"]) == (PRIVATE_NEXT, PRIVATE_HEAD)
 
 
 async def test_every_row_a_write_plans_carries_the_writers_actor(world: _World) -> None:

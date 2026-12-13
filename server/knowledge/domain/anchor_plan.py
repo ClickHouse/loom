@@ -250,11 +250,13 @@ class _Merge:
 
     def lost(self, r: AnchorRowIn, p: AnchorRow) -> None:
         """A followed anchor the changed section still declares, now with no definition:
-        it keeps its place and follow state, and says what is wrong."""
+        it keeps its place and follow state, and says what is wrong. Its commit is its own
+        repository's: `r` may sit in another one, or in none."""
+        commit = self.inp.anchor_commit.get(p["code_namespace"], p["checked_commit"])
         fields: dict[str, Any] = {
             "section_path": r["section_path"],
             "section_sha256": r["section_sha256"],
-            "checked_commit": self.commit(r),
+            "checked_commit": commit,
             "reason": r["reason"],
             "checked_at": self.at,
             "actor": self.actor,
@@ -262,7 +264,7 @@ class _Merge:
         if p["muted_at"] is None:
             ambiguous = r["reason"] == "ambiguous"
             fields["state"] = "unresolved" if ambiguous else "missing"
-            fields["changed_since"] = "" if ambiguous else self.commit(r)
+            fields["changed_since"] = "" if ambiguous else commit
         row = anchor_row(p, version=version_after(p["version"], self.at), **fields)
         self.rows.append(row)
         self.final.append(row)

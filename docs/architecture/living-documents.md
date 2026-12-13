@@ -123,7 +123,9 @@ hash did not change keeps its row untouched, whoever writes, unless resolution n
 decides something else about it; a renamed heading versions only the row's section
 path. A changed section's rows are anchored again at the head, a definition that moved
 tombstones its old place, and a removed declaration or section tombstones its rows with
-the cause. Every new version lands past the one read, tombstones included, and carries
+the cause. A followed symbol the changed section still cites whose definition is gone,
+or now ambiguous, keeps its place and its follow state and is checked at its own
+repository's commit: `missing`, or `unresolved` when ambiguous. Every new version lands past the one read, tombstones included, and carries
 the actor of the write or delete that wrote it.
 
 A metadata-only write in an unchanged scope plans nothing: when the record is current

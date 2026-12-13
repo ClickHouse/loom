@@ -7,6 +7,8 @@ from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import pytest
+
 from server.knowledge.domain.anchor_grammar import anchor_key
 from server.knowledge.domain.anchor_plan import (
     AnchorPlan,
@@ -23,6 +25,10 @@ URI = "doc://guide.md"
 CNS = "acme-billing"
 HEAD = "c" * 40
 NEXT = "d" * 40
+OTHER_ID = "abcdef0123"
+OTHER_CNS = "acme-private"
+OTHER_HEAD = "e" * 40
+OTHER_NEXT = "f" * 40
 T0 = datetime(2026, 1, 5, 12, 0, tzinfo=UTC)
 T1 = T0 + timedelta(minutes=5)
 IDENTITY = {
@@ -219,7 +225,7 @@ def test_a_definition_that_moved_tombstones_its_old_place() -> None:
 def test_a_followed_symbol_whose_definition_is_gone_keeps_its_place_and_says_so() -> None:
     sections, w, first = _first_write()
     edited = _sections(TEXT.replace("Call `charge`.", "Call `charge` again."), sections)
-    inp = _input(edited, [w], first.rows, previous=sections)
+    inp = _input(edited, [w], first.rows, previous=sections, anchor_commit={CNS: NEXT})
     gone = _resolved(
         w, edited, state="unresolved", reason="not_found", qualified_name="*", head=NEXT
     )
@@ -227,6 +233,46 @@ def test_a_followed_symbol_whose_definition_is_gone_keeps_its_place_and_says_so(
     assert (row["path"], row["qualified_name"]) == ("src/billing.py", "charge")
     assert (row["state"], row["reason"], row["changed_since"]) == ("missing", "not_found", NEXT)
     assert (row["checked_commit"], row["anchored_commit"]) == (NEXT, HEAD)
+
+
+@pytest.mark.parametrize(
+    ("now", "state", "changed_since"),
+    [
+        ({"reason": "not_found", "head": NEXT}, "missing", OTHER_NEXT),
+        (
+            {"reason": "ambiguous", "repo_id": "", "code_namespace": "", "head": ""},
+            "unresolved",
+            "",
+        ),
+    ],
+    ids=["in_neither", "in_both"],
+)
+def test_a_lost_definition_takes_the_commit_of_its_own_repository(
+    now: dict[str, str], state: str, changed_since: str
+) -> None:
+    """Followed in the second scope repository, the name is now in neither (resolution
+    places it in the first) or in both (in none): the row stays in the second one and
+    takes its commit."""
+    sections = _sections()
+    w = _wanted(_key(sections, "Billing"))
+    scope = ("0123456789", OTHER_ID)
+    there = {"repo_id": OTHER_ID, "code_namespace": OTHER_CNS, "head": OTHER_HEAD}
+    first = plan(_input(sections, [w], scope=scope), [_resolved(w, sections, **there)], at=T0)
+    edited = _sections(TEXT.replace("Call `charge`.", "Call `charge` again."), sections)
+    inp = _input(
+        edited,
+        [w],
+        first.rows,
+        previous=sections,
+        scope=scope,
+        previous_scope=scope,
+        anchor_commit={CNS: NEXT, OTHER_CNS: OTHER_NEXT},
+    )
+    gone = _resolved(w, edited, state="unresolved", qualified_name="*", **now)
+    (row,) = plan(inp, [gone], at=T1).rows
+    assert (row["repo_id"], row["code_namespace"]) == (OTHER_ID, OTHER_CNS)
+    assert (row["state"], row["changed_since"]) == (state, changed_since)
+    assert (row["checked_commit"], row["anchored_commit"]) == (OTHER_NEXT, OTHER_HEAD)
 
 
 def test_a_renamed_heading_versions_only_the_section_path() -> None:
