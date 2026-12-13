@@ -289,12 +289,13 @@ and `conflict_with` written. No value. The Review queue reads these rows once pe
 (`frontend/src/views/admin/restates.ts`): a row whose one open conflict is the
 restatement, at the hash and `conflict_with` the flag wrote, is decided against the
 successor with `allow` or `contract`; a row with another open conflict keeps the usual
-decisions and shows the restatement as a note, as does a row whose `conflict_with` the
-reader's scope cut (`conflict_with_hidden`), since a later flag may be the id cut. The
-queue compares `conflict_with`, not the version: a later flag or unlink of the row
-writes at its read version + 1, which an epoch-nanosecond version read as a JSON number
-does not show. `memory.health` reports
-`conflicted` (`conflicts_ops.conflicted_count`): the count the session primer's
+decisions and shows the restatement as a note. A row whose `conflict_with` the reader's
+scope cut (`conflict_with_hidden`) shows the note too, and when no listed row names it
+back, no side B and no decision: a later flag may be the id cut, which a resolve writes,
+so a token that reads the whole namespace decides it. The queue compares
+`conflict_with`, not the version: a later flag or unlink of the row writes at its read
+version + 1, which an epoch-nanosecond version read as a JSON number does not show.
+`memory.health` reports `conflicted` (`conflicts_ops.conflicted_count`): the count the session primer's
 conflicts line and the Review queue badge read, cached per read scope for
 `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`.
 
@@ -335,7 +336,12 @@ rows' texts take one more embed request after the insert.
 **Failure.** The probe never raises: a failed read leaves the rows unflagged and the
 write's answer as it was, and the response's `degraded` names `restates_unflagged`. A
 mark that fails after the response leaves its rows unflagged, logs a warning and records
-them as a `restates.mark` drop (`failed`) in `loom.memory_drops`. A
+them as a `restates.mark` drop (`failed`) in `loom.memory_drops`. The mark writes only
+while the successor holds the hash the write gave it. Between the response and the
+mark's read, which comes after the restaters' key locks (taken one after another, up to
+one lock wait when one is busy), a later write of the successor's key leaves the
+restaters unflagged: that write's probe judges the value it replaced, which they do not
+restate. The mark logs them and records them as a drop (`successor_moved`). A
 `memory.health` whose count cannot be read answers without `conflicted` and names
 `conflicted_unread`.
 

@@ -588,6 +588,9 @@ export function ReviewQueue() {
 // ─── Conflicts panel ───────────────────────────────────────────────────
 
 const CONFLICT_PAGE = 50;
+// Why a restater whose `conflict_with` the read scope cut offers no decision.
+const CUT_PEER_REASON =
+  "It names a memory outside your read scope, which a decision may change. Decide it with a token that reads the whole namespace.";
 const EMPTY_CONFLICT_BACKLOG: ConflictBacklog = {
   pending_judgement: { plugin_captured: 0, caller_written: 0, unknown: 0 },
   resolver_judged: { plugin_captured: 0, caller_written: 0, unknown: 0 },
@@ -1065,7 +1068,9 @@ function ConflictsPanel({
   // conflict keeps the generic decisions, with the restatement as a note, and side B is
   // that other conflict, which the resolve writes: a loaded peer that names the row back,
   // else the first it names that is not the replacing row. `conflict_with` also keeps
-  // the settled and retired peers, often first.
+  // the settled and retired peers, often first. A note row whose `conflict_with` the read
+  // scope cut, with no loaded peer naming it back, shows no side B: the open conflict may
+  // be the cut peer, which a decision would write unseen, so none is offered here.
   const restate = restateOf(current, restates, rows);
   const note = restate ? null : restateNoteOf(current, restates);
   const open = note
@@ -1073,16 +1078,17 @@ function ConflictsPanel({
         rows.some((p) => p.memory_id === id && p.conflict_with.includes(current.memory_id)),
       )
     : undefined;
+  const cut = note !== null && !open && current.conflict_with_hidden === true;
   const peerId =
     restate?.successorId ??
     open ??
-    current.conflict_with?.find((id) => id !== note?.successorId) ??
-    current.conflict_with?.[0];
+    (cut ? undefined : (current.conflict_with?.find((id) => id !== note?.successorId) ?? current.conflict_with?.[0]));
+  const decideReason = resolveReason ?? (cut ? CUT_PEER_REASON : null);
   // The server's count is cached for a minute; it is never less than the rows on hand.
   const held = total === null ? null : Math.max(total, rows.length);
 
   const decide = async (decision: ResolveDecision) => {
-    if (resolveReason) return;
+    if (decideReason) return;
     const myVisit = visit.current;
     const myQueue = queueKey;
     setBusy(true);
@@ -1258,8 +1264,8 @@ function ConflictsPanel({
         )}
         {note && (
           <p className="m-0 mb-3 text-sm">
-            This memory also restates the replaced value of <strong>{note.successorKey}</strong>. Deciding it here
-            clears that flag too.
+            This memory also restates the replaced value of <strong>{note.successorKey}</strong>.{" "}
+            {cut ? "It names a memory outside your read scope." : "Deciding it here clears that flag too."}
           </p>
         )}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4">
@@ -1272,7 +1278,13 @@ function ConflictsPanel({
             createdAt={current.created_at}
             sensitive={current.sensitivity === "high"}
           />
-          <PeerSide rows={rows} peerId={peerId} label={restate ? "B · the value that replaced it" : undefined} />
+          <PeerSide
+            rows={rows}
+            peerId={peerId}
+            label={
+              restate ? "B · the value that replaced it" : cut ? "B · a memory outside your read scope" : undefined
+            }
+          />
         </div>
         <TextAreaField
           label="Reason for the decision"
@@ -1305,12 +1317,12 @@ function ConflictsPanel({
             // No revise: with no peer flagged against A it would only clear the flag, which
             // allow does and also keeps the pair from being flagged again.
             <>
-              <Unavailable reason={resolveReason}>
+              <Unavailable reason={decideReason}>
                 <Button type="secondary" htmlType="button" onClick={() => decide("allow")} disabled={busy}>
                   Both still hold
                 </Button>
               </Unavailable>
-              <Unavailable reason={resolveReason}>
+              <Unavailable reason={decideReason}>
                 <Button
                   type="primary"
                   htmlType="button"
@@ -1324,12 +1336,12 @@ function ConflictsPanel({
             </>
           ) : (
             <>
-              <Unavailable reason={resolveReason}>
+              <Unavailable reason={decideReason}>
                 <Button type="secondary" htmlType="button" onClick={() => decide("allow")} disabled={busy}>
                   Allow both
                 </Button>
               </Unavailable>
-              <Unavailable reason={resolveReason}>
+              <Unavailable reason={decideReason}>
                 <Button
                   type="secondary"
                   htmlType="button"
@@ -1340,7 +1352,7 @@ function ConflictsPanel({
                   Drop A
                 </Button>
               </Unavailable>
-              <Unavailable reason={resolveReason}>
+              <Unavailable reason={decideReason}>
                 <Button
                   type="primary"
                   htmlType="button"
@@ -2395,9 +2407,11 @@ function Side({
         {sensitive ? (
           <span className="text-text-muted">{SENSITIVE_READ_BY_KEY}</span>
         ) : value == null ? (
-          <span className="text-text-muted">
-            Peer: <span className="font-mono">{peerId?.slice(0, 12)}…</span>
-          </span>
+          peerId && (
+            <span className="text-text-muted">
+              Peer: <span className="font-mono">{peerId.slice(0, 12)}…</span>
+            </span>
+          )
         ) : (
           truncate(formatValue(value), 200)
         )}

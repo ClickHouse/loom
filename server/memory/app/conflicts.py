@@ -1148,6 +1148,8 @@ class MarkedRestaters(NamedTuple):
     flagged: dict[str, FlaggedRestater]
     # Restaters flagged against the successor before: not written again.
     already: list[str]
+    # The successor no longer held the judged hash when the mark read it: nothing written.
+    successor_moved: bool
 
 
 async def mark_restaters(
@@ -1163,18 +1165,23 @@ async def mark_restaters(
     successor, and the successor is never written, so a resolve of the restater decides it
     alone (`conflicts_ops._sides`). A restater that is retired, pinned, holds another value
     by now, or is already flagged against the successor is left as it is; nothing is
-    written once the successor no longer holds `successor_sha`. The caller holds each
-    restater's key write lock (`restates`), so the restater is read and written with no
-    other locking writer between, and lands at its read version + 1."""
+    written once the successor no longer holds `successor_sha` (`successor_moved`). The
+    caller holds each restater's key write lock (`restates`), so the restater is read and
+    written with no other locking writer between, and lands at its read version + 1."""
     import server.memory.store as memory_repo
 
     flagged: dict[str, FlaggedRestater] = {}
     already: dict[str, None] = {}
+    held = False  # the successor's guard: `skip` sees the successor only once it held
 
     def skip(row: Any) -> bool:
+        nonlocal held
+        mid = str(row.memory_id)
+        if mid == successor_id:
+            held = True
+            return True  # read with the restaters to learn whether its guard held
         if row.status not in ("active", "conflicted") or row.pinned:
             return True
-        mid = str(row.memory_id)
         if memory_repo.stored_value_text(row) != peer_values.get(mid):
             return True  # revised since it was judged
         if row.status == "conflicted" and successor_id in map(str, row.conflict_with):
@@ -1195,7 +1202,7 @@ async def mark_restaters(
 
     written = await memory_repo.write_versions_by_ids(
         org,
-        list(peer_values),
+        [*peer_values, successor_id],
         change,
         namespace=namespace,
         skip=skip,
@@ -1203,7 +1210,7 @@ async def mark_restaters(
         judged=True,
         guard_sha256={successor_id: successor_sha},
     )
-    return MarkedRestaters(flagged if written else {}, list(already))
+    return MarkedRestaters(flagged if written else {}, list(already), not held)
 
 
 async def peer_rows(

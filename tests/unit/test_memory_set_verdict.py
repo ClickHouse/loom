@@ -556,11 +556,11 @@ def _revise(monkeypatch: pytest.MonkeyPatch, **cfg: Any) -> tuple[_CountingEmbed
         monkeypatch.setattr(cf, "prefetch_write_config", prefetch)
     probes: list[Any] = []
 
-    async def flag(probe: Any, **_: Any) -> list[str]:
+    async def read(probe: Any, *_: Any) -> list[dict[str, Any]]:
         probes.append(probe)
         return []
 
-    monkeypatch.setattr(restates, "flag_restaters", flag)
+    monkeypatch.setattr(restates, "_read_restaters", read)
     return embedder, probes
 
 

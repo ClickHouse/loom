@@ -41,6 +41,11 @@ R_KEY, R_VALUE = (
     ("Every Friday at 17:00 staging deploys run from the release branch"),
 )
 U_KEY, U_VALUE = "release_notes_owner", "Release notes are drafted by the docs team before each tag"
+# A second restatement of O: like R, within THRESHOLD of O and not of S.
+R2_KEY, R2_VALUE = (
+    "staging_cadence",
+    "At 17:00 every Friday, staging deploys run from the release branch",
+)
 S_VALUE = "Staging deploys now go out on Tuesday mornings, cut from main"
 # Between the fake embedder's cosine of R to S (0.42) and of R to O (0.82): R conflicts
 # with O and not with S. The precondition asserts fail loudly if the embedder moves.
@@ -249,14 +254,19 @@ async def test_a_restater_the_postgres_authority_erased_is_not_flagged(
     control_plane_url: str, mint_test_token: Any, pg_conn: Any
 ) -> None:
     """ClickHouse still holds an erased row until the erasure's ClickHouse steps run; the
-    evidence row inserted here is that window. The probe leaves the row out before its
-    mark, which the authority would refuse (`restates_unflagged`): the row is not written,
-    nothing is recorded and the write answers no degradation."""
+    evidence row inserted here is that window. The probe leaves the erased R out, so its
+    mark flags R2, which restates O too, and leaves R as it was. Kept in, R would have the
+    authority refuse the whole mark after the response (a `restates.mark` drop), and R2
+    would stay unflagged."""
     ns = f"restates-{uuid.uuid4().hex[:6]}"
     async with _agent(control_plane_url, mint_test_token, ns) as a:
         await a.namespaces.register(owner_email="itest@loom", conflict_threshold=THRESHOLD)
         o_id, r_id, _ = await _settled_restater(a, ns, session=None)
-        before = await _stored(ns, r_id)
+        r2_id = await _write(a, R2_KEY, R2_VALUE, session=None)
+        assert (await a.conflicts.resolve(r2_id, "allow", reason="both hold"))["resolved"]
+        await _indexed(a, R2_KEY, R2_VALUE)
+        before = await _stored(ns, r_id, r2_id)
+        assert {before[i]["status"] for i in (r_id, r2_id)} == {"active"}
         await pg_conn.execute(
             "INSERT INTO loom.erased_memories (org, namespace, memory_id) VALUES ($1, $2, $3)",
             ORG,
@@ -265,9 +275,10 @@ async def test_a_restater_the_postgres_authority_erased_is_not_flagged(
         )
         out = await _post(a, "memory.update_by_id", memory_id=o_id, value=S_VALUE)
         assert out["updated"] is True and not out.get("degraded")
-        assert await _stored(ns, r_id) == before
-        assert await _restate_rows(a) == []
-        assert await _conflicts(a) == {}
+        (audit,) = await _marked(a)
+        assert [i["memory_id"] for i in audit["flagged"]] == [r2_id]
+        assert await _stored(ns, r_id) == {r_id: before[r_id]}
+        assert list(await _conflicts(a)) == [r2_id]
 
 
 async def test_conflicts_count_and_health_include_the_restater(

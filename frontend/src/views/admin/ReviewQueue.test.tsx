@@ -2009,6 +2009,37 @@ describe("ReviewQueue", () => {
       expect(getMemoryById).not.toHaveBeenCalledWith(ORG, SUCCESSOR, expect.anything());
     });
 
+    it.each([
+      ["names only the replacing row", [SUCCESSOR]],
+      ["names a peer in scope too", [OTHER, SUCCESSOR]],
+    ])("a restater whose conflict_with the read scope cut %s: no side B and no decision", async (_, served) => {
+      // A peer outside the scope is cut from conflict_with; it may be a later flag, which
+      // a decision would write unseen.
+      vi.mocked(listConflicts).mockResolvedValue({
+        rows: [{ ...restater(served), conflict_with_hidden: true }],
+        next_before_version: null,
+      });
+      vi.mocked(useRestates).mockReturnValue(flagged(false, served));
+      vi.mocked(resolveConflict).mockClear();
+      seed("ns-a", "admin");
+      const user = userEvent.setup();
+      render(<ReviewQueue />);
+      const line = await screen.findByText(/This memory also restates the replaced value of/, {}, WAIT);
+      expect(line).toHaveTextContent("It names a memory outside your read scope.");
+      const peer = screen.getByText("B · a memory outside your read scope").parentElement as HTMLElement;
+      expect(peer.textContent).not.toContain("Peer:");
+      const why =
+        "It names a memory outside your read scope, which a decision may change. Decide it with a token that reads the whole namespace.";
+      for (const name of [/Allow both/, /Drop A/, /Keep A/]) {
+        const button = screen.getByRole("button", { name });
+        expect(button).toHaveAttribute("aria-disabled", "true");
+        expect(button).toHaveAccessibleDescription(why);
+        await user.click(button);
+      }
+      expect(resolveConflict).not.toHaveBeenCalled();
+      expect(getMemoryById).not.toHaveBeenCalled();
+    });
+
     it("a note row shows as side B the peer flagged against it, not a settled one it names first", async () => {
       // R named the row it superseded (RETIRED) and SUCCESSOR when flagged; a later write W
       // flagged it two-sided since. The resolve writes W alone, so side B is W.

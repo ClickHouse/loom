@@ -489,9 +489,11 @@ still hold** (`allow`) returns the row to `active` and allows the pair at the tw
 replaced the value. A restater that also awaits another decision keeps the usual three
 decisions against that peer, with the restatement as a note: deciding the row clears
 both flags. A restater whose `conflict_with` the reader's scope cut
-(`conflict_with_hidden`) gets that view too, since the peer cut may be another open
-conflict. The queue reads the namespace's `memory.restates_flagged` audit rows once per
-visit; without them, every row shows the usual view.
+(`conflict_with_hidden`), and that no listed row names back, shows the note with no
+peer and no decision: the peer cut may be another open conflict, which a decision would
+change unseen, so it is decided with a token that reads the whole namespace. The queue
+reads the namespace's `memory.restates_flagged` audit rows once per visit; without them,
+every row shows the usual view.
 
 **Show resolver suggestions** on the Conflicts tab reads the resolver's recent judgements and
 lists the flagged pairs it judged an update of one entity and attribute whose rows still hold

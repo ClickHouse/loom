@@ -347,10 +347,11 @@ async def _mark(table: _Table, *ids: str, sha: str | None = None) -> cf.MarkedRe
 
 
 async def test_mark_restaters_is_one_sided_and_guards_the_successor(table: _Table) -> None:
-    assert await _mark(table, R, sha="sha-moved") == cf.MarkedRestaters({}, [])
+    assert await _mark(table, R, sha="sha-moved") == cf.MarkedRestaters({}, [], True)
     assert table.written == []  # the successor no longer holds the judged value
     marked = await _mark(table, R)
-    assert list(marked.flagged) == [R] and [str(v["memory_id"]) for v in table.written] == [R]
+    assert list(marked.flagged) == [R] and not marked.successor_moved
+    assert [str(v["memory_id"]) for v in table.written] == [R]
     assert (table.rows[R].status, table.rows[R].conflict_with) == ("conflicted", [S])
     assert (table.rows[S].status, table.rows[S].conflict_with) == ("active", [])
 
@@ -368,12 +369,12 @@ async def test_mark_restaters_leaves_a_restater_that_moved(
     marked = await cf.mark_restaters(
         org="acme", namespace="ops", successor_id=S, successor_sha="sha-1", peer_values=values
     )
-    assert marked == cf.MarkedRestaters({}, []) and table.written == []
+    assert marked == cf.MarkedRestaters({}, [], False) and table.written == []
 
 
 async def test_an_already_flagged_restater_is_listed_not_rewritten(table: _Table) -> None:
     table.change(R, status="conflicted", conflict_with=[S])
-    assert await _mark(table, R) == cf.MarkedRestaters({}, [R])
+    assert await _mark(table, R) == cf.MarkedRestaters({}, [R], False)
     assert table.written == []
 
 
@@ -417,6 +418,26 @@ async def test_the_write_answers_while_its_mark_waits_for_a_restaters_key_lock(
     assert await marking == [R]
     assert (table.rows[R].status, table.rows[R].conflict_with) == ("conflicted", [S])
     assert table.rows[R].version == 5 and table.drops == []
+
+
+async def test_a_successor_revised_while_the_mark_waits_leaves_its_restaters_recorded(
+    table: _Table, caplog: pytest.LogCaptureFixture
+) -> None:
+    """S's key is written again while the mark waits for R's key lock: the mark writes
+    nothing, and R, which S's next probe never judges, is logged and recorded as a drop."""
+    with caplog.at_level(logging.WARNING, logger=restates.__name__):
+        async with _lock(table.rows[R]):
+            marking = await restates.flag_restaters(_probe(table))
+            assert marking is not None
+            await asyncio.sleep(0.05)
+            assert not marking.done()  # waiting for R's lock
+            later = _stored("Staging deploys go out on Wednesdays")
+            table.change(S, value_text=later, content_sha256="sha-later")
+        assert await marking == []
+    assert table.written == [] and table.audit == []
+    assert (table.rows[R].status, table.rows[R].conflict_with) == ("active", [])
+    assert "1 of 1 restaters left unflagged, the successor no longer holds" in caplog.text
+    assert table.drops == [("restates.mark", "successor_moved", "staging_deploy_day", 1)]
 
 
 async def test_busy_restater_locks_cost_the_mark_one_wait_in_all(

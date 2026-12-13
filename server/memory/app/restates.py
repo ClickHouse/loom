@@ -12,7 +12,8 @@ The probe's reads run before the write answers; the mark, which waits for each
 restater's key write lock and writes about fifteen statements, runs after it
 (`after_write.schedule`): nothing the write answers depends on it. A read that fails
 leaves the restaters unflagged and the answer names `restates_unflagged`; a restater
-the mark leaves unflagged is logged and recorded as a `restates.mark` drop.
+the mark cannot flag (its key lock busy, the successor moved on, a failed write) is logged
+and recorded as a `restates.mark` drop.
 
 Probed: `memory.set` and `memory.update_by_id` / `memory.update` over a live value of
 their own identity, and a batch's revisions and the rows of other sessions it retires
@@ -246,26 +247,39 @@ async def _mark_all(marks: _Marks) -> list[str]:
 
 async def _mark_locked(probe: RestateProbe, rows: list[dict[str, Any]]) -> list[str]:
     """Flag `rows` under their key write locks and record them: the ids flagged against
-    the successor, now or before. A row whose lock is not taken is left out (`_key_locks`).
+    the successor, now or before. A row whose lock is not taken is left out (`_key_locks`);
+    every row is when the successor has moved from the new value by then, as a later write
+    of its key moves it, whose own probe judges the new value and not the replaced one.
     Never raises; it runs after the response, so the rows it leaves unflagged are logged
     and recorded as drops."""
     try:
         async with _key_locks(probe, rows) as locked:
-            flagged = await _mark(probe, locked) if locked else []
+            marked = await _mark(probe, locked) if locked else None
     except Exception as e:  # noqa: BLE001 — the replacement stands; restaters stay unflagged
         log.warning("restates: %s %s: %s", probe.op, probe.successor_key, error_summary(e))
         _dropped(probe, "failed", len(rows))
         return []
     if len(locked) < len(rows):
-        log.warning(
-            "restates: %s %s: %d of %d restaters left unflagged, their key locks not taken",
-            probe.op,
-            probe.successor_key,
-            len(rows) - len(locked),
-            len(rows),
-        )
-        _dropped(probe, "lock_busy", len(rows) - len(locked))
-    return flagged
+        why = "their key locks not taken"
+        _unflagged(probe, "lock_busy", len(rows) - len(locked), len(rows), why)
+    if marked is None:
+        return []
+    if marked.successor_moved:
+        why = "the successor no longer holds the new value"
+        _unflagged(probe, "successor_moved", len(locked), len(rows), why)
+    return [*marked.flagged, *marked.already]
+
+
+def _unflagged(probe: RestateProbe, reason: str, n: int, of: int, why: str) -> None:
+    log.warning(
+        "restates: %s %s: %d of %d restaters left unflagged, %s",
+        probe.op,
+        probe.successor_key,
+        n,
+        of,
+        why,
+    )
+    _dropped(probe, reason, n)
 
 
 def _dropped(probe: RestateProbe, reason: str, n: int) -> None:
@@ -354,7 +368,7 @@ async def _restaters(
     return conflicts.without_exempt(kept, allowlisted, probe.new_value)
 
 
-async def _mark(probe: RestateProbe, kept: list[dict[str, Any]]) -> list[str]:
+async def _mark(probe: RestateProbe, kept: list[dict[str, Any]]) -> conflicts.MarkedRestaters:
     """Flag `kept` against the successor and record the rows this mark wrote."""
     marked = await conflicts.mark_restaters(
         org=probe.org,
@@ -391,7 +405,7 @@ async def _mark(probe: RestateProbe, kept: list[dict[str, Any]]) -> list[str]:
             request_id=request_id_var.get() or "",
         )
         conflicts_ops.forget_review_counts(probe.org, probe.namespace)
-    return [*marked.flagged, *marked.already]
+    return marked
 
 
 def _identity(row: Mapping[str, Any]) -> dict[str, str]:

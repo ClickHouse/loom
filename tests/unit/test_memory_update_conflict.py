@@ -809,11 +809,11 @@ def probes(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, set[str]]]:
 
     seen: list[tuple[Any, set[str]]] = []
 
-    async def flag(probe: Any, *, verdict_peer_ids: Any = (), **_: Any) -> list[str]:
+    async def read(probe: Any, verdict_peer_ids: Any) -> list[dict[str, Any]]:
         seen.append((probe, set(verdict_peer_ids)))
         return []
 
-    monkeypatch.setattr(restates, "flag_restaters", flag)
+    monkeypatch.setattr(restates, "_read_restaters", read)
     return seen
 
 
@@ -865,7 +865,7 @@ async def test_the_probe_runs_beside_same_key_supersession(wired, monkeypatch) -
 
     events: list[str] = []
 
-    async def flag(*_: Any, **__: Any) -> list[str]:
+    async def read(*_: Any) -> list[dict[str, Any]]:
         events.append("probe>")
         await asyncio.sleep(0)
         events.append("probe<")
@@ -878,7 +878,7 @@ async def test_the_probe_runs_beside_same_key_supersession(wired, monkeypatch) -
         return 0
 
     wired(ConflictResult(verdict="clear", peers=[]), row=_row(status="active"))
-    monkeypatch.setattr(restates, "flag_restaters", flag)
+    monkeypatch.setattr(restates, "_read_restaters", read)
     monkeypatch.setattr(ks, "supersede_same_key_rows", supersede)
     await update_mod.handle_memory_update(_input())
     assert sorted(events[:2]) == ["probe>", "supersede>"]  # both started before either ended
