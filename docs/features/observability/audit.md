@@ -315,13 +315,14 @@ All settings are in the [configuration reference](../../reference/configuration.
 - **Fail-open writes.** A failed audit insert loses the row and never fails the operation,
   except a `memory.restore` that undoes a retirement and a `namespace.restore`, which depend
   on their record, and a session erasure's `erasure.started` and `erasure.completed` rows,
-  which outlive the saga's ledger rows: the request fails, or the saga fails and runs again. A row is inserted as its work runs: an
-  op's row is in ClickHouse's async insert queue before its response, a detached erasure's
-  is inserted as each step runs. A crash loses only the rows of work still in flight (on
-  Loom Lite, also an op's row not yet written; with `LOOM_RESTRICTED_AUDIT_INLINE=false`,
-  also a restricted-access row written after its answer), and a ClickHouse server that
-  crashes loses the op rows still in its queue. Under the Postgres authority a memory
-  write's audit row is durable in Postgres before the write answers ([audit](../../architecture/storage-authority.md#audit)).
+  which outlive the saga's ledger rows: the request fails, or the saga fails and runs
+  again. A row is inserted as its work runs: an op's row is in ClickHouse's async insert
+  queue before its response, a detached erasure's is inserted as each step runs. A crash
+  loses only the rows of work still in flight (on Loom Lite, also an op's row not yet
+  written; with `LOOM_RESTRICTED_AUDIT_INLINE=false`, also a restricted-access row written
+  after its answer), and a ClickHouse server that crashes loses the op rows still in its
+  queue. Under the Postgres authority a memory write's audit row is durable in Postgres
+  before the write answers ([audit](../../architecture/storage-authority.md#audit)).
 - **A fail-open write that raised is counted.** Each process counts the rows of its
   fail-open writes whose insert raised since it started, in total and by event type:
   `GET /v1/health?include=events` reports them under `events.audit` (`dropped`,

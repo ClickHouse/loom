@@ -1694,15 +1694,23 @@ def test_the_export_refuses_a_session_erasure_no_receipt_follows(
     assert "send `erasure.request` for each session again until it completes" in err
     assert not out.exists()
     (read,) = ch.statements("event_type = 'erasure.started'")
-    assert read.kind == "raw_stream"
+    assert read.kind == "raw_stream" and read.params["since"] == datetime(1970, 1, 1)
+
+    state = ["suspended"]
 
     async def states() -> dict[str, str]:
-        return {"o": "deleted"}
+        return {"o": state[0]}
 
     monkeypatch.setattr(org_registry, "gates_locally", lambda: True)
     monkeypatch.setattr(org_registry, "local_states", states)
-    deleted = _store(started=[row("e-s", "o")])
-    assert asyncio.run(restore_carry.export(deleted, out, orgs={"o"})) == 0
+    # A suspended org's request is refused: the line says so.
+    assert asyncio.run(restore_carry.export(_store(started=[row("e-s", "o")]), out)) == 2
+    err = capsys.readouterr().err
+    assert f"e-s (o suspended {scope}, started " in err and "resume a suspended org" in err
+    for state[0] in ("deleting", "deleted"):
+        deleted = _store(started=[row("e-s", "o")])
+        assert asyncio.run(restore_carry.export(deleted, out, orgs={"o"})) == 0
+        out.unlink()
 
 
 def test_a_point_older_than_the_audit_logs_session_erasures_is_refused_unless_asked(
@@ -1714,10 +1722,16 @@ def test_a_point_older_than_the_audit_logs_session_erasures_is_refused_unless_as
 
     monkeypatch.setattr(settings, "retention_audit_log_days", 30)
     out = tmp_path / "later.jsonl"
-    assert asyncio.run(restore_carry.export(_store(), out)) == 0
+    store = _store()
+    assert asyncio.run(restore_carry.export(store, out)) == 0
     header = json.loads(out.read_text().splitlines()[0])
     exported = datetime.fromisoformat(header["exported_at"])
     assert exported - datetime.fromisoformat(header["sessions_from"]) == timedelta(days=30)
+    # Open session starts are read from a session saga's 7 days before that: one may have
+    # deleted since, and an older one's receipt may have left before it.
+    (started,) = store.statements("event_type = 'erasure.started'")
+    since = started.params["since"].replace(tzinfo=UTC)
+    assert exported - since == timedelta(days=37)
     copy = _Copy(monkeypatch, _copy())
     old = NOW - timedelta(days=40)
     assert _run(out, apply=False, ch=copy.ch, point=old) == 2
@@ -1865,11 +1879,28 @@ def test_a_carried_session_erasure_runs_again(
     """A session's erasure records no refusal: no scope of the record waits on it. Its
     rerun's ledger rows, which leave 7 days after their request, are written at the
     apply's time, for a later apply to read."""
+    from server.observability import audit
+
     copy = _Copy(monkeypatch, _copy())
+    down = [True]
+
+    async def started(**kwargs: Any) -> str:
+        if down[0]:
+            raise RuntimeError("audit log unavailable")
+        copy.issued.append((kwargs["event_type"], kwargs["subject"]))
+        return ""
+
+    monkeypatch.setattr(audit, "emit_strict", started)
     old = {"requested_at": _iso(NOW - timedelta(days=20))}
-    path = _record(tmp_path, _erasure(AFTER) | _SESSION | old)
+    entry = _erasure(AFTER) | _SESSION | old
+    path = _record(tmp_path, entry)
+    # Its start before any step, as a request writes it: none written, no step runs.
+    assert _run(path, apply=True, ch=copy.ch) == 1
+    assert copy.issued == []
+    down[0] = False
     assert _run(path, apply=True, ch=copy.ch) == 0
-    ((name, saga),) = copy.issued
+    (_, start), (name, saga) = copy.issued
+    assert start["erasure_id"] == entry["id"] and start["scope_type"] == "session"
     assert name == "erasure" and saga["requested_at"] >= NOW.replace(tzinfo=None)
     assert saga["row"]["requested_at"] == saga["requested_at"]
 
@@ -2438,13 +2469,19 @@ def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows(
             value='{"session_id":"s7","namespace":"n"}',
         ),
     ]
-    rows = clickhouse_local.run(setup, restore_carry._SESSIONS_OPEN)
+    setup.append(audit("erasure.started", "e-11", "2025-12-01 00:00:00", "s8"))
+    since = {"since": datetime(2025, 12, 2)}  # e-11 is older: its receipt may have left
+    rows = clickhouse_local.run(setup, restore_carry._SESSIONS_OPEN, since)
     got = [(r["id"], r["org"], r["scope_value"], r["started_at"][:19]) for r in rows]
     assert got == [
         ("e-2", "o", scope("s2"), "2026-01-01 00:01:00"),
         ("e-3", "o", scope("s3"), "2026-01-01 00:02:00"),
         ("e-6", "o", scope("s5"), "2026-01-01 00:04:00"),
     ]
+    older = clickhouse_local.run(
+        setup, restore_carry._SESSIONS_OPEN, {"since": datetime(1970, 1, 1)}
+    )
+    assert [r["id"] for r in older][0] == "e-11"
 
 
 @pytest.mark.skipif(

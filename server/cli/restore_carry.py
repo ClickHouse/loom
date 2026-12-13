@@ -262,7 +262,9 @@ _SESSION_ERASURES = (
 # The session erasures an `erasure.started` row names that no `erasure.completed` row of
 # the session follows: a saga that never completed, or a receipt that was lost. A session
 # is its parsed namespace and id, however its scope was spelled; one with no completion
-# row reads as completed at 1970 (`join_use_nulls = 0`).
+# row reads as completed at 1970 (`join_use_nulls = 0`). Starts from `since` on: the
+# audit log's TTL drops a part at a time, so a receipt past it can go before its start.
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _SESSION_OF = (
     "JSONExtractString(JSONExtractString(subject, 'scope_value'), 'namespace') AS ns, "
     "JSONExtractString(JSONExtractString(subject, 'scope_value'), 'session_id') AS sid"
@@ -272,7 +274,7 @@ _SESSIONS_OPEN = (
     "FROM (SELECT JSONExtractString(subject, 'erasure_id') AS id, org, "
     f"any(JSONExtractString(subject, 'scope_value')) AS scope_value, {_SESSION_OF}, "
     "min(ts) AS started_at FROM loom.audit_log WHERE event_type = 'erasure.started' "
-    "AND JSONExtractString(subject, 'scope_type') = 'session' "
+    "AND JSONExtractString(subject, 'scope_type') = 'session' AND ts >= {since:DateTime64(3)} "
     "GROUP BY id, org, ns, sid) AS s "
     f"LEFT JOIN (SELECT org, {_SESSION_OF}, max(ts) AS done_at FROM loom.audit_log "
     "WHERE event_type = 'erasure.completed' "
@@ -617,12 +619,13 @@ async def _session_erasures(
 
 
 async def _open_sessions(
-    ch: Any, held: list[dict[str, Any]], kept: Callable[[str], bool]
+    ch: Any, held: list[dict[str, Any]], kept: Callable[[str], bool], since: datetime
 ) -> list[dict[str, Any]]:
     """The session erasures the ledger read leaves out that may have deleted turns with no
     receipt to carry: a session saga writes its `erasure.started` row before any step
     (`begin_erasure`), and one whose receipt failed until the recovery worker abandoned
-    it, or that the ledger dropped unfinished, has no `erasure.completed` row."""
+    it, or that the ledger dropped unfinished, has no `erasure.completed` row. Each names
+    its org's `state` when the org is not active."""
     from server.cli.instance_export import stream_rows
     from server.core import org_names, org_registry
 
@@ -630,13 +633,20 @@ async def _open_sessions(
     # A deleted org's sessions go with its deletion, which an operator runs again after a
     # restore from before it, and no request may name the org to close one.
     states = await org_registry.local_states() if org_registry.gates_locally() else {}
+    params = {"since": to_naive_utc(since)}
     return [
-        r
-        async for r in stream_rows(ch, _SESSIONS_OPEN, {})
+        {**r, "state": states.get(str(r["org"]))}
+        async for r in stream_rows(ch, _SESSIONS_OPEN, params)
         if str(r["id"]) not in read
         and kept(str(r["org"]))
         and states.get(str(r["org"])) not in org_names.RETIRED
     ]
+
+
+def _open_session(r: dict[str, Any]) -> str:
+    """An open session start as the export's refusal names it, its org's state with it."""
+    org = f"{r['org']} {r['state']}" if r["state"] else r["org"]
+    return f"{r['id']} ({org} {r['scope_value']}, started {_when(r['started_at'])})"
 
 
 def _created(out: Path) -> TextIO:
@@ -651,6 +661,7 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
     from server.cli.instance_export import stream_rows
     from server.core.ch import sequential_reads
     from server.core.shielded import in_thread
+    from server.erasure.domain.ledger_sql import SESSION_ROW_DAYS
     from server.erasure.store.ledger import LIVE_LEDGER, LIVE_LEDGER_DAYS
     from server.settings import settings
 
@@ -679,22 +690,22 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
                 file=sys.stderr,
             )
             return 2
-        if open_ := await _open_sessions(ch, erasures, kept):
-            listed = ", ".join(
-                f"{r['id']} ({r['org']} {r['scope_value']}, started {_when(r['started_at'])})"
-                for r in open_
-            )
+        now = datetime.now(UTC)
+        audited = int(settings.retention_audit_log_days)  # 0 keeps the audit log for good
+        # A session saga runs until the ledger's TTL drops its rows, 7 days after its
+        # request: a start that much before the audit log's bound may have deleted since.
+        since = now - timedelta(days=audited + SESSION_ROW_DAYS + 1) if audited else _EPOCH
+        if open_ := await _open_sessions(ch, erasures, kept, since):
+            listed = ", ".join(_open_session(r) for r in open_)
             print(
                 "loom restore-carry: refused: session erasures have no erasure.completed "
                 f"audit row, and the ledger no longer holds them: {listed}. Start the "
-                "deployment, send `erasure.request` for each session again until it "
-                "completes, then stop the deployment and export again",
+                "deployment, resume a suspended org, send `erasure.request` for each "
+                "session again until it completes, then stop the deployment and export again",
                 file=sys.stderr,
             )
             return 2
-        now = datetime.now(UTC)
         erasures += await _session_erasures(ch, erasures, kept)
-        audited = int(settings.retention_audit_log_days)  # 0 keeps the audit log for good
         header = {
             "format": FORMAT,
             "version": VERSION,
@@ -1656,6 +1667,7 @@ async def _rerun(e: dict[str, Any], done: set[str], actor: str) -> Any:
     """The saga of erasure `e` run past the steps `done` and those `_not_restored`, its
     ledger rows written as `actor`."""
     from server.erasure.app.saga import (
+        audit_started,
         input_from_ledger_row,
         request_row_template,
         run_saga,
@@ -1677,6 +1689,10 @@ async def _rerun(e: dict[str, Any], done: set[str], actor: str) -> Any:
         attempts=1,
         mirror_marked=bool(e["mirror_marked"]),
     )
+    if input_obj.scope_type == "session":
+        # The copy's audit log holds no start of it: one before any step, as a request
+        # writes it, so an export of the copy refuses on the rerun until it completes.
+        await audit_started(input_obj, row, str(e["id"]), strict=True)
     async with saga_session():
         return await run_saga(
             input=input_obj,

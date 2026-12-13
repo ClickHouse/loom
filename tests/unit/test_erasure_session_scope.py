@@ -502,7 +502,7 @@ async def test_a_session_saga_writes_its_receipt_before_its_completed_row(
 
 
 @pytest.mark.parametrize("scope_type", ["session", "user_id"])
-async def test_a_session_saga_writes_its_started_row_before_its_ledger_row(
+async def test_a_session_saga_writes_its_started_row_before_its_in_progress_row(
     monkeypatch: pytest.MonkeyPatch, scope_type: str
 ) -> None:
     """A session saga's `erasure.started` row outlives its ledger rows, and
@@ -544,6 +544,40 @@ async def test_a_session_saga_writes_its_started_row_before_its_ledger_row(
     down[0] = False
     await saga.begin_erasure(request)
     assert written == ["erasure.started strict", "in_progress"]
+
+
+async def test_a_session_request_whose_start_row_fails_closes_its_postgres_ledger_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority its ledger row is recorded first: a start row not
+    written fails the request before the checkpoint, and the row goes, as after a failed
+    checkpoint, so a reconcile after a ClickHouse restore does not run it."""
+    from server.core import pg
+    from server.erasure.store import pg_ledger
+
+    saga_runner(monkeypatch)
+    calls: list[str] = []
+
+    async def record(row: Any) -> None:
+        calls.append("record")
+
+    async def forget(org: str, erasure_id: str) -> None:
+        calls.append("forget")
+
+    async def checkpoint(**kw: Any) -> None:
+        calls.append("checkpoint")
+
+    async def started(event_type: str, **kw: Any) -> str:
+        raise BackendUnavailableError("audit log unavailable")
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_ledger, "record", record)
+    monkeypatch.setattr(pg_ledger, "forget", forget)
+    monkeypatch.setattr(saga, "checkpoint", checkpoint)
+    monkeypatch.setattr(saga.audit, "emit_strict", started)
+    with pytest.raises(BackendUnavailableError):
+        await saga.begin_erasure(_request(_scope(), purge=True))
+    assert calls == ["record", "forget"]
 
 
 async def test_failed_step_resumes(monkeypatch: pytest.MonkeyPatch) -> None:

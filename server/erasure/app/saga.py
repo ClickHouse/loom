@@ -283,7 +283,7 @@ async def begin_erasure(
             # the ledger drops the saga's rows 7 days after its request, and
             # `loom restore-carry export` refuses a session this row names that no
             # `erasure.completed` row of the session follows.
-            await _audit_started(input, row, erasure_id, strict=True)
+            await audit_started(input, row, erasure_id, strict=True)
         await checkpoint(
             row=row,
             status="in_progress",
@@ -300,11 +300,11 @@ async def begin_erasure(
         raise
 
     if not session:
-        await _audit_started(input, row, erasure_id)
+        await audit_started(input, row, erasure_id)
     return input, row, erasure_id, now
 
 
-async def _audit_started(
+async def audit_started(
     input: ErasureRequestInput, row: RequestRow, erasure_id: str, *, strict: bool = False
 ) -> None:
     """The `erasure.started` audit row; `strict` raises when it is not written."""
