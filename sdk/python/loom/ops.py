@@ -14923,7 +14923,7 @@ class ChunkModelCount(TypedDict, total=False):
 
 
 class PostingsState(TypedDict, total=False):
-    "The namespace's postings: each chunk's stored term counts, and how far the worker"
+    "The state of a namespace's postings, each chunk's stored term counts."
 
     state: NotRequired[Literal["none", "filling", "complete"]]
     chunk_rows: NotRequired[int]

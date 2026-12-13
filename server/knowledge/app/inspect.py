@@ -5,11 +5,12 @@ authority serves the current one alone, a document written before heads excepted
 
 Every number comes from what is stored: the document rows (one per document, its
 current version, with the coverage its extraction reported), the live chunks and the
-retired ingestions, the knowledge.ingest job rows, the decision rows whose citation
-names a document section, and namespace.audit's findings on memory rows shaped like
-documents, called in process and cited by code and count. Nothing parses a document,
-nothing calls an extractor, and nothing is written but what `knowledge.get`'s read
-repairs under the Postgres authority (below).
+retired ingestions, the postings' chunk rows and the state rows the postings worker and
+a reset write, the knowledge.ingest job rows, the decision rows whose citation names a
+document section, and namespace.audit's findings on memory rows shaped like documents,
+called in process and cited by code and count. Nothing parses a document, nothing calls
+an extractor, and nothing is written but what `knowledge.get`'s read repairs under the
+Postgres authority (below).
 
 Documents are the namespace's under any read scope, as every `knowledge.*` read serves
 them, and so are the job rows, which knowledge.ingest_status serves to any of the
@@ -236,9 +237,9 @@ _TEXT_RANKING_CONTRACT = RuleContract(
     "the worker's next check.",
 )
 _TEXT_RANKING_DETAIL = (
-    "Lexical search ranks this namespace from chunk text: each search reads the text of "
-    "every rankable chunk. The namespace holds more than 100,000 of them, and its "
-    "postings, the stored term counts of each chunk, are not complete."
+    "The postings of this namespace, the stored term counts of each chunk, are not "
+    "complete, and it holds more than 100,000 rankable chunks. Lexical search ranks from "
+    "chunk text in every state: each search reads the text of every rankable chunk."
 )
 _TEXT_RANKING_REMEDY = (
     "Wait for the worker that fills the postings: it writes the ones that are missing and "

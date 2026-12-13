@@ -3166,13 +3166,15 @@ default 20) bounds the listed documents and every finding's samples.
   chunks that hold postings, of the versions not retired), `rankable_chunks` (the live
   chunks with a vector under the server's model), `checked_at` with
   `filled_by_last_check` and `orphans_found_by_last_check` (what the worker's last
-  check wrote, and the versions it found with postings and no chunk), and
-  `reset_requested_at` while a requested reset waits for its delete. A namespace with
-  no chunk reads `none` with zero counts. Above 100,000 rankable chunks, a state other
-  than `complete` adds the finding `lexical_ranks_from_text` (`system_state`, `info`)
-  to `findings`, its count the rankable chunks: each lexical search of the namespace
-  reads the text of every one. It is listed only when it matches. The block is null,
-  and the check skipped, when its read failed or the server has no embedding model.
+  check wrote, and the versions it found with postings and no chunk; null and zero
+  before the first check, and while a sweep under way or a reset has replaced the
+  record of the last one), and `reset_requested_at` while a requested reset waits for
+  its delete. A namespace with no chunk reads `none` with zero counts. Above 100,000
+  rankable chunks, a state other than `complete` adds the finding
+  `lexical_ranks_from_text` (`system_state`, `info`) to `findings`, its count the
+  rankable chunks: each lexical search of the namespace reads the text of every one.
+  It is listed only when it matches. The block is null, and the check skipped, when
+  its read failed or the server has no embedding model.
 - **`listed`**: the newest live documents, each with its version, its `revision`, the
   `ingestion_id` of the `knowledge.ingest` job that published it (empty for a text
   write), its retired versions, its live chunks (searchable, unembedded, under another

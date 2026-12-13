@@ -315,17 +315,18 @@ async def _postings_pass(
     later_s: int = 0,
 ) -> str:
     """What one pass of the postings worker does for the namespace `later_s` seconds
-    from now. A pass that holds for an unfinished mutation of the postings table (a
-    delete another test sent) is taken again until the deadline."""
+    from now. A pass that holds is taken again until the deadline: it holds for an
+    unfinished mutation of the postings table (a delete another test sent), which may
+    end before a second read of the mutations would see it."""
     client = _Later(ch, later_s)
     deadline = asyncio.get_running_loop().time() + _HELD_SECONDS
     while True:
         state = await terms_store.state(org, namespace, model=model, ch=client)
         run = terms_worker.Pass(model=model, below_age_ms=NO_OLDER_BUILD)
         did = await terms_worker.advance(state, run, ch=client)
-        if did != "held" or not await terms_store.unfinished_mutations(ch=client):
+        if did != "held":
             return did
-        assert asyncio.get_running_loop().time() < deadline, "the postings table kept mutating"
+        assert asyncio.get_running_loop().time() < deadline, "the postings worker kept holding"
         await asyncio.sleep(0.25)
 
 
@@ -433,9 +434,11 @@ async def test_the_postings_block_follows_a_reset_and_a_refill(
         # The worker marks the namespace filling, and deletes and refills a minute later.
         assert await _postings_pass(ch, org, ns, model) == "reset"
         marked = (await report())["postings"]
+        # The reset's row holds no check's counts, so the section reports no check.
         assert marked == {
             **pending,
             "state": "filling",
+            "checked_at": None,
             "filled_by_last_check": 0,
             "orphans_found_by_last_check": 0,
         }

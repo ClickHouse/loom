@@ -124,7 +124,7 @@ async def test_a_large_namespace_that_ranks_from_text_gets_the_finding_and_a_sma
         assert (hit.count, hit.population, hit.share) == (large, large, 1.0)
         assert (hit.samples, hit.samples_complete, hit.sample_limit) == ([], False, 5)
         assert (hit.rule_version, hit.ingested, hit.ingested_samples) == (1, 0, [])
-        assert "ranks this namespace from chunk text" in hit.detail
+        assert "ranks from chunk text in every state" in hit.detail
         text = hit.detail + hit.remedy + hit.exceptions + hit.uncertainty
         assert not [r for r in hit.refs if not r.isalpha() and r in text]
         assert "loom lexical-postings-reset --org <org> --namespace <namespace>" in hit.refs
@@ -229,6 +229,8 @@ async def test_the_statement_counts_what_search_ranks_and_follows_a_reset(tmp_pa
     [marked] = await _postings(ch)
     assert (marked["state"], marked["chunk_rows"]) == ("filling", 3)
     assert marked["reset_requested_at"] == asked["reset_requested_at"]
+    # The reset's row holds no check's counts, so the block reports no check.
+    assert marked["checked_at"] is None
     assert await _step(ch, later_s=terms.RESET_HOLD_SECONDS) == "filled"
     [refilled] = await _postings(ch)
     assert (refilled["state"], refilled["chunk_rows"], refilled["rankable_chunks"]) == (
@@ -282,4 +284,4 @@ async def test_the_statement_reads_one_org_and_lists_the_largest_namespace_first
     [one] = await _postings(ch, "small")
     assert (one["namespace"], one["chunk_rows"], one["rankable_chunks"]) == ("small", 1, 1)
     assert await _postings(ch, "absent") == []
-    assert await store.postings("nobody", model="m", ch=ch) == []  # type: ignore[arg-type]
+    assert await store.postings("nobody", None, model="m", ch=ch) == []  # type: ignore[arg-type]

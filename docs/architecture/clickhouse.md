@@ -1871,7 +1871,9 @@ of an org, the `terms` row's state (`none` with no row), the time and the two co
 its last check, the time of a reset the worker has not deleted for yet, and two counts:
 the chunks that hold a chunk row, of the versions not retired, and the chunks search
 ranks, which are the live chunks with a vector under the serving model outside an
-access list's namespace. It reads the key columns of the chunk rows and the filter
+access list's namespace. The check's time is answered only from a row that holds the
+check's counts: the row of a sweep under way or of a reset keeps the time and not the
+counts, and reads as no check. It reads the key columns of the chunk rows and the filter
 columns of `chunks`, and no text. `knowledge.inspect` returns it as `postings` and
 reports `lexical_ranks_from_text` when the state is not `complete` and the namespace
 holds more than 100,000 rankable chunks; `loom lexical-postings-status --org <org>`

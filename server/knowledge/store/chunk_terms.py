@@ -436,14 +436,16 @@ _ORG_NAMESPACES = (
 # row of either slot, the largest first. `rankable_chunks` are the live chunks of the
 # model that carry a vector, and `chunk_rows` the chunks whose chunk row is stored, of
 # versions that are not retired, each counted once: a row a second fill wrote is one
-# after a merge. Neither count reads chunk text. The times and counts of the last check
-# are read from the `terms` row's `detail` as the worker wrote them. `<of>` narrows every
-# read to one namespace, `<live>` is the liveness predicate of that scope and `<with>`
-# names the namespaces it reads.
+# after a merge. Neither count reads chunk text. The time and counts of the last check
+# are read from the `terms` row's `detail` as the worker wrote them, and the time only
+# from a row that holds the counts: the row of a sweep under way or of a reset keeps the
+# time and not the counts. `<of>` narrows every read to one namespace, `<live>` is the
+# liveness predicate of that scope and `<with>` names the namespaces it reads.
 _POSTINGS = (
     f"SELECT namespace, if(terms IN ('{FILLING}', '{COMPLETE}'), terms, '{UNCHECKED}') AS state, "
-    "chunk_rows, rankable_chunks, parseDateTime64BestEffortOrNull("
-    f"JSONExtractString(terms_detail, '{CHECKED_AT}'), 3, 'UTC') AS checked_at, "
+    "chunk_rows, rankable_chunks, if(JSONHas(terms_detail, 'checked'), "
+    f"parseDateTime64BestEffortOrNull(JSONExtractString(terms_detail, '{CHECKED_AT}'), 3, 'UTC'), "
+    "NULL) AS checked_at, "
     "JSONExtractUInt(terms_detail, 'checked', 'missing') AS filled_by_last_check, "
     "JSONExtractUInt(terms_detail, 'checked', 'suspects') AS orphans_found_by_last_check, "
     f"if({_RESET_PENDING}, fromUnixTimestamp64Milli(reset, 'UTC'), NULL) AS reset_requested_at "
@@ -477,7 +479,7 @@ WRITE_TERMS_RESET = write_layered_sql("loom.chunk_vector_state", TERMS_RESET)
 
 
 async def postings(
-    org: str, namespace: str | None = None, *, model: str, ch: _CHClient | None = None
+    org: str, namespace: str | None, *, model: str, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """What a report says of the postings of one namespace, or of every namespace of
     the org for None, the largest first: its state (`filling`, `complete`, or `none`

@@ -22370,13 +22370,13 @@
        ],
        "dest": "namespace",
        "action": "_StoreAction",
-       "default": "",
+       "default": null,
        "const": null,
        "choices": null,
        "nargs": null,
        "type": null,
-       "required": false,
-       "help": "Namespace whose postings are written again (required)",
+       "required": true,
+       "help": "Namespace whose postings are written again",
        "metavar": null
       }
      ]
@@ -24571,7 +24571,7 @@
     },
     {
      "dest": "lexical-postings-reset",
-     "help": "Ask the postings worker to delete one namespace's postings and write them again from its chunks, after a suspected fault. The command deletes nothing itself and touches no chunk; lexical search ranks from chunk text meanwhile. It does not rebuild document frequencies: that is lexical-stats-rebuild.",
+     "help": "Ask the postings worker to delete one namespace's postings and write them again from its chunks, after a suspected fault. The command deletes nothing itself and touches no chunk, and search answers throughout. It does not rebuild document frequencies: that is lexical-stats-rebuild.",
      "metavar": "lexical-postings-reset"
     },
     {

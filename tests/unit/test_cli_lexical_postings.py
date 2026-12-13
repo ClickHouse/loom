@@ -146,10 +146,13 @@ def test_reset_without_a_namespace_is_refused(
     monkeypatch.setattr(ops, "run_connected", forbidden)
     parser = argparse.ArgumentParser(prog="loom")
     ops._add_lexical_postings_parsers(parser.add_subparsers(dest="cmd", required=True))
-    args = parser.parse_args(["lexical-postings-reset", "--org", "o"])
-    assert args.func is ops._cmd_lexical_postings_reset
-    assert args.func(args) == 2
+    # The parser requires the namespace: the command's body never runs.
+    with pytest.raises(SystemExit) as refused:
+        parser.parse_args(["lexical-postings-reset", "--org", "o"])
+    assert refused.value.code == 2
     assert "--namespace" in capsys.readouterr().err
+    args = parser.parse_args(["lexical-postings-reset", "--org", "o", "--namespace", "n"])
+    assert args.func is ops._cmd_lexical_postings_reset
     # The org is required by the parser, for both commands.
     for command in ("lexical-postings-reset", "lexical-postings-status"):
         with pytest.raises(SystemExit):
@@ -171,7 +174,7 @@ def test_status_prints_a_line_a_namespace_and_writes_nothing(
     assert ops._cmd_lexical_postings_status(_args("lexical-postings-status")) == 0
     [line] = capsys.readouterr().out.splitlines()
     assert line.startswith(
-        "o/n  none  3 of 3 chunk(s) with postings  not checked  reset requested "
+        "o/n  none  3 of 3 chunk(s) with postings  no finished check on record  reset requested "
     )
     assert [d["org_free"].kind for d in declared] == ["read"] and _written(ch) == []
     assert [sql for sql, _ in ch.sent] == [store.ORG_POSTINGS]

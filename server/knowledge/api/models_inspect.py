@@ -137,8 +137,9 @@ PostingsStateName = Literal["none", "filling", "complete"]
 
 
 class PostingsState(BaseModel):
-    """The namespace's postings: each chunk's stored term counts, and how far the worker
-    that completes and checks them is."""
+    """The state of a namespace's postings, each chunk's stored term counts.
+
+    The worker that completes and checks them records it."""
 
     state: PostingsStateName = "none"
     # Chunks whose postings are stored, of versions that are not retired.
@@ -147,7 +148,8 @@ class PostingsState(BaseModel):
     # lexical search ranks.
     rankable_chunks: int = 0
     # When the last check of the namespace's chunks against its postings ended; null
-    # before the first.
+    # before the first, and while a sweep under way or a reset has replaced the row
+    # that held its counts.
     checked_at: datetime | None = None
     # Chunks whose postings that check had to write.
     filled_by_last_check: int = 0
