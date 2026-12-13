@@ -138,6 +138,14 @@ accounts, each with its own assignments. A subject is offered 2,000 sources at m
   An upload with more than 32 tags, a tag over 64 characters or a tag that starts with
   `source:`, `source-id:` or `source-kind:` is refused: the document is counted
   `failed`, and the turn goes on.
+- A new revision of a document whose title, text and tags did not change costs one
+  fetch and one document row. Loom embeds nothing, writes no chunk and retires no
+  version: the copy takes the upload's revision and link, keeps the date its text last
+  changed, and the turn counts the document `unchanged`. An edit to spacing, line
+  breaks or compatibility characters alone is a change of text: the copy is stored
+  again whole, with the text as the source has it. The next turn finds the revision on
+  the copy and does not fetch the document. A deploy that changes every revision of a
+  site and no text therefore costs one row a page.
 - A document on the source's exclusion list is not stored and costs no fetch. Each
   claimed turn names the listed documents, and the worker drops them from the listing:
   one is not read, not uploaded, in none of the turn's counts and takes none of
@@ -192,6 +200,12 @@ service:
 | `blocked`         | `tool_not_allowed`                                                        | A `table` profile does not name the source's namespace or item, or its user is not read-only.         | See [what ends a table turn](#what-ends-a-table-turn-and-what-is-counted).                  |
 | `failed`          | `rate_limited`, `upstream_unavailable`, `timeout`, `protocol`, `internal` | Loom, the upstream or the reader failed.                                                              | None: the turn is retried by itself, each wait twice the last up to six hours.              |
 | `revoked`         |                                                                           | The reader reported that access was withdrawn; Loom retired the source's copies.                      | Assign the source again.                                                                    |
+
+A document whose text a [required regression suite](../features/regression-suites.md#a-document)
+holds is counted `failed` by the worker, and its turn goes on. The source's status
+lists it in `sync.checks_held` with its address and the hash to record results for, and
+counts it in `sync.checks_held_total`
+([turns](../features/knowledge.md#a-source-assigned-to-a-worker-subject)).
 
 A source that shows no status and no `sync.last_synced_at` was never claimed. The
 worker is not running, its token does not hold the writer role on the namespace or is
@@ -420,6 +434,10 @@ does not hold.
 
 A turn that failed retires no copy. It is retried from the committed checkpoint, after
 six hours at the default full-listing interval.
+
+A page whose text a required regression suite holds is counted `failed` and the turn
+goes on; the source's status lists the page with its hash
+([read the status](#read-the-status)).
 
 ## A table of documents in a team's own ClickHouse
 

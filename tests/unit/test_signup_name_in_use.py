@@ -284,9 +284,12 @@ def test_the_lookup_leaves_out_only_the_tables_it_names() -> None:
         "loom.memory_code_link_queue",  # a week-long queue, not ordered by org
         "loom.llm_response_cache",  # a week-long cache, not ordered by org
         "loom.memory_code_links",  # beside loom.memory rows
+        "loom.memory_event_refs",  # beside loom.memory rows
         "loom.blob_uploads",  # beside loom.document_blobs rows
         "loom.memory_usage_events",  # a request's use of a memory, beside loom.memory rows
         "loom.code_answers",  # its own predicate: an answer cache quoting loom.memory rows
+        "loom.document_anchors",  # beside loom.documents rows, ordered by code namespace
+        "loom.document_mark_events",  # beside loom.documents rows, ordered by repository
     }
     assert {"loom.memory", "loom.documents", "loom.chunks", "loom.code_chunks"} <= read
 
@@ -303,6 +306,9 @@ def test_every_table_the_lookup_reads_is_ordered_by_org_and_namespace() -> None:
         "loom.task_events": "org, inbox",
         "loom.task_inboxes": "org, inbox",
         "loom.qa_sources": "org, name",
+        # a row per repository, namespace and memory, and a watermark per repository and
+        # namespace
+        "loom.memory_instruction_refs": "org, repo_id",
     }
     projected = {
         "loom.sso_links": "org, namespace",
@@ -392,8 +398,9 @@ def test_a_row_a_request_wrote_about_itself_counts_unless_the_caller_skips_them(
     table: str,
 ) -> None:
     """A lookup that ran over its latency budget writes a `loom.events` row under the name
-    it asked about, registered or not; the other four tables are written the same way."""
-    traced = _local_ch(f"INSERT INTO {table} (org, namespace) VALUES ('dev', 'team')")
+    it asked about, registered or not; the other tables are written the same way. The row
+    is a recent one, inside every table's TTL."""
+    traced = _local_ch(f"INSERT INTO {table} (org, namespace, ts) VALUES ('dev', 'team', now())")
     assert _directory_in_use(traced)
     assert not _directory_in_use(traced, skip_request_traces=True)
 

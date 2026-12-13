@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MyNamespaceEntry } from "../../api";
@@ -723,6 +723,47 @@ describe("DefinitionsPanel: what a differing definition applies to", () => {
       within(card("definition/active-user-finance")).getByText("Applies to: team Finance · product Cloud"),
     ).toBeInTheDocument();
     expect(within(card("definition/churn")).getByText("Applies to: not declared")).toBeInTheDocument();
+    expect(within(section()).queryByText(/^Reason: /)).toBeNull();
+  });
+
+  it("shows the period a definition applies in, with the reason under it", async () => {
+    const ended = { ...BARE, applies_to: { effective_to: "2024-12-31", note: "Replaced by the 90-day window." } };
+    const since = { ...OTHER, applies_to: { team: "Sales", effective_from: "2025-01-01", effective_to: "2025-12-31" } };
+    await showDiffering([{ ...OPEN, claims: [ended, since], state: "alternatives" }]);
+    expect(within(card("definition/churn")).getByText("Applies to: to 2024-12-31")).toBeInTheDocument();
+    expect(within(card("definition/churn")).getByText("Reason: Replaced by the 90-day window.")).toBeInTheDocument();
+    expect(
+      within(card("definition/churn-sales")).getByText("Applies to: team Sales · from 2025-01-01 · to 2025-12-31"),
+    ).toBeInTheDocument();
+    expect(within(card("definition/churn-sales")).queryByText(/^Reason: /)).toBeNull();
+    // A reason alone declares no scope.
+    cleanup();
+    await showDiffering([{ ...OPEN, claims: [{ ...BARE, applies_to: { note: "Why." } }, OTHER] }]);
+    expect(within(card("definition/churn")).getByText("Applies to: not declared")).toBeInTheDocument();
+    expect(within(card("definition/churn")).getByText("Reason: Why.")).toBeInTheDocument();
+  });
+
+  it("shows Scope not valid", async () => {
+    // As the server answers a scope it does not accept: flagged, with nothing declared.
+    const broken = { ...BARE, applies_to: {}, applies_to_invalid: true };
+    await showDiffering([{ ...OPEN, claims: [broken, OTHER] }]);
+    expect(within(card("definition/churn")).getByText("Scope not valid")).toBeInTheDocument();
+    expect(within(card("definition/churn")).queryByText(/^Applies to: /)).toBeNull();
+    expect(within(card("definition/churn-sales")).getByText("Applies to: team Sales")).toBeInTheDocument();
+    // The dialog opens empty and says that a save replaces what is stored.
+    const dialog = await openDialog("definition/churn");
+    expect(
+      within(dialog).getByText(
+        "The scope stored on this definition is not valid and is not shown. Saving replaces it.",
+      ),
+    ).toBeInTheDocument();
+    const fields = ["Team", "Product", "From", "To", "Reason"].map((label) => within(dialog).getByLabelText(label));
+    expect(fields.map((f) => (f as HTMLInputElement).value)).toEqual(["", "", "", "", ""]);
+    expect(await axeViolations(dialog)).toEqual([]);
+    // A claim the server accepts shows no such notice.
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(within(await openDialog("definition/churn-sales")).queryByText(/is not valid/)).toBeNull();
   });
 
   it("draws the names that need review first, each with its badge", async () => {
@@ -777,11 +818,99 @@ describe("DefinitionsPanel: what a differing definition applies to", () => {
     expect(vi.mocked(declareAppliesTo).mock.calls[0]).toEqual([
       expect.objectContaining({ org: "acme", namespace: "team" }),
       OTHER,
-      { team: "Field sales", product: "Cloud" },
+      { team: "Field sales", product: "Cloud", effective_from: "", effective_to: "", note: "" },
     ]);
     expect(await within(section()).findByText("Applies to: team Field sales")).toBeInTheDocument();
     expect(listDefinitionDisputes).toHaveBeenCalledTimes(2);
     expect(listDefinitions).toHaveBeenCalledTimes(2);
+  });
+
+  it("saves a period and a reason, and keeps team and product", async () => {
+    vi.mocked(declareAppliesTo).mockResolvedValue(undefined);
+    const dated = {
+      ...OTHER,
+      applies_to: { team: "Sales", product: "Cloud", effective_from: "2024-01-01", note: "Sales counts renewals." },
+    };
+    await showDiffering([{ ...OPEN, claims: [BARE, dated] }]);
+    const dialog = await openDialog("definition/churn-sales");
+    expect(
+      within(dialog).getByText(/or both give periods that share no day\. Leave a field empty/),
+    ).toBeInTheDocument();
+    const from = within(dialog).getByLabelText("From");
+    const to = within(dialog).getByLabelText("To");
+    const reason = within(dialog).getByLabelText("Reason");
+    // The fields start on what the definition declares.
+    expect([from, to, reason].map((f) => (f as HTMLInputElement).value)).toEqual([
+      "2024-01-01",
+      "",
+      "Sales counts renewals.",
+    ]);
+    expect(from).toHaveAttribute("type", "date");
+    expect(to).toHaveAttribute("type", "date");
+    fireEvent.change(to, { target: { value: "2024-12-31" } });
+    await userEvent.clear(reason);
+    await userEvent.type(reason, "  Replaced by the 90-day window. ");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(declareAppliesTo).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(declareAppliesTo).mock.calls[0]).toEqual([
+      expect.objectContaining({ org: "acme", namespace: "team" }),
+      dated,
+      {
+        team: "Sales",
+        product: "Cloud",
+        effective_from: "2024-01-01",
+        effective_to: "2024-12-31",
+        note: "Replaced by the 90-day window.",
+      },
+    ]);
+  });
+
+  it("refuses an end before its start", async () => {
+    await showDiffering([OPEN]);
+    const dialog = await openDialog("definition/churn");
+    const from = within(dialog).getByLabelText("From");
+    const to = within(dialog).getByLabelText("To");
+    fireEvent.change(from, { target: { value: "2025-01-02" } });
+    fireEvent.change(to, { target: { value: "2025-01-01" } });
+    expect(to).toHaveAccessibleDescription("The end date is before the start date.");
+    expect(from).toHaveAttribute("aria-invalid", "true");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(declareAppliesTo).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    // One day is a period: the same day on both ends is saved.
+    vi.mocked(declareAppliesTo).mockResolvedValue(undefined);
+    fireEvent.change(to, { target: { value: "2025-01-02" } });
+    expect(to).not.toHaveAttribute("aria-invalid");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(declareAppliesTo).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(declareAppliesTo).mock.calls[0][2]).toEqual({
+      team: "",
+      product: "",
+      effective_from: "2025-01-02",
+      effective_to: "2025-01-02",
+      note: "",
+    });
+  });
+
+  it("refuses a reason longer than the server reads", async () => {
+    await showDiffering([OPEN]);
+    const dialog = await openDialog("definition/churn");
+    const reason = within(dialog).getByLabelText("Reason");
+    await userEvent.click(reason);
+    await userEvent.paste("r".repeat(501));
+    expect(reason).toHaveAccessibleDescription("Use at most 500 characters.");
+    expect(reason).toHaveAttribute("aria-invalid", "true");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(declareAppliesTo).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    // One character fewer is saved.
+    vi.mocked(declareAppliesTo).mockResolvedValue(undefined);
+    await userEvent.type(reason, "{Backspace}");
+    expect(reason).not.toHaveAttribute("aria-invalid");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(declareAppliesTo).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(declareAppliesTo).mock.calls[0][2]).toMatchObject({ note: "r".repeat(500) });
   });
 
   it("says before Save that a governed definition stops being governed, and nothing for one that is not shared", async () => {
@@ -877,7 +1006,13 @@ describe("DefinitionsPanel: what a differing definition applies to", () => {
     expect(team).not.toHaveAttribute("aria-invalid");
     await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(declareAppliesTo).toHaveBeenCalledTimes(1));
-    expect(vi.mocked(declareAppliesTo).mock.calls[0][2]).toEqual({ team: "T".repeat(64), product: "" });
+    expect(vi.mocked(declareAppliesTo).mock.calls[0][2]).toEqual({
+      team: "T".repeat(64),
+      product: "",
+      effective_from: "",
+      effective_to: "",
+      note: "",
+    });
   });
 
   it("keeps the control in view for a reader below writer, unavailable with the reason", async () => {
@@ -894,6 +1029,12 @@ describe("DefinitionsPanel: what a differing definition applies to", () => {
   it("has no axe violation with the dialog open", async () => {
     await showDiffering([SCOPED, OPEN], answer([entry("definition/active-user", "Active user")]));
     const dialog = await openDialog("definition/active-user");
+    expect(await axeViolations(dialog)).toEqual([]);
+    // With a period refused and a reason too long, each error named on its field.
+    fireEvent.change(within(dialog).getByLabelText("From"), { target: { value: "2025-01-02" } });
+    fireEvent.change(within(dialog).getByLabelText("To"), { target: { value: "2025-01-01" } });
+    await userEvent.click(within(dialog).getByLabelText("Reason"));
+    await userEvent.paste("r".repeat(501));
     expect(await axeViolations(dialog)).toEqual([]);
   });
 });

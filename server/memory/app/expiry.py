@@ -368,13 +368,18 @@ async def _over_unmoved_heads(
 
     def committed() -> None:
         # A demoted row is live again and holds its pairs; an anonymized one holds another value.
-        graph_write_marks.note_rows(version_rows)
+        graph_write_marks.mark_rows(version_rows)
         if on_commit is not None:
             on_commit(version_rows, mirrors)
 
+    async def settled() -> None:
+        # Once the rows are in ClickHouse, which under Postgres is after their
+        # publication: the settle of a row that holds again reads the holders there.
+        graph_write_marks.settle_rows(version_rows)
+
     try:
         await memory_repo.insert_versions_over_heads(
-            version_rows, reads, ch=ch, exact=True, on_commit=committed
+            version_rows, reads, ch=ch, exact=True, on_commit=committed, landed=settled
         )
         return version_rows, mirrors
     except pg_memory.AdmissionContendedError:
@@ -391,7 +396,12 @@ async def _over_unmoved_heads(
         return [], []
     try:
         await memory_repo.insert_versions_over_heads(
-            version_rows, [row for _, row, _ in mirrors], ch=ch, exact=True, on_commit=committed
+            version_rows,
+            [row for _, row, _ in mirrors],
+            ch=ch,
+            exact=True,
+            on_commit=committed,
+            landed=settled,
         )
     except pg_memory.AdmissionContendedError:
         _leave(res, mirrors)

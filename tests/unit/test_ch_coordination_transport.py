@@ -277,6 +277,8 @@ async def test_ordinary_connect_keeps_its_pool_settings_and_startup_probes(
         "insert_deduplicate": 0,
         "enable_filesystem_cache": 1,
         "session_timezone": "UTC",
+        "input_format_try_infer_dates": 0,
+        "input_format_try_infer_datetimes": 0,
     }
     assert client.client.server_tz is ch.UTC
     cache_probe.assert_awaited_once_with(client.client)

@@ -13,11 +13,13 @@ from server.core.naming import reserved_name_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX, REPLAY_PENDING_REASON
 from server.erasure.domain.ledger_sql import (
+    LIVE_SESSION_ROWS,
     UNFINISHED_REACHING,
     UNFINISHED_SINCE,
     unfinished_reaching_params,
 )
 from server.erasure.domain.receipts import receipt_version
+from server.erasure.domain.scopes import census_scope_type
 from server.erasure.store.rows import (
     CheckpointRow,
     LedgerRow,
@@ -26,12 +28,15 @@ from server.erasure.store.rows import (
 )
 
 # The ledger rows a read may act on: the table's TTL drops a saga's rows part by part 90
-# days after `requested_at`, which every checkpoint of the saga repeats, so near the end an
-# older checkpoint can outlive the terminal row and read as the saga's state. The fences
-# (`unfinished_since`, `unfinished_reaching`) do not apply it: a stale unfinished row keeps
-# fencing, which fails closed. `open_namespace_erasures` does, as the recovery worker's
-# `still_open` does: a saga that will never resume again must not refuse source adds.
-LIVE_LEDGER = "requested_at > now() - INTERVAL 89 DAY"
+# days after `requested_at` (a session saga's after 7), which every checkpoint of the saga
+# repeats, so near the end an older checkpoint can outlive the terminal row and read as the
+# saga's state. The fences (`unfinished_since`, `unfinished_reaching`) do not apply it: a
+# stale unfinished row keeps fencing, which fails closed. `open_namespace_erasures` does, as
+# the recovery worker's `still_open` does: a saga that will never resume again must not
+# refuse source adds. Its session bound keeps the recovery worker from resuming a straggler
+# `in_progress` checkpoint of a completed session saga, which would purge turns written to
+# the session after the delete.
+LIVE_LEDGER = "requested_at > now() - INTERVAL 89 DAY AND " + LIVE_SESSION_ROWS
 
 # A saga that will still run: queued, in progress, or failed and awaiting the recovery
 # worker (not abandoned, not waiting for a replay). Takes `abandoned` and `pending`.
@@ -304,9 +309,10 @@ async def unfinished_since(
 ) -> list[dict[str, Any]]:
     """The org's erasures that had not finished by `since_s` (ClickHouse clock, seconds):
     in progress, failed, or completed after `since_s - margin_s`, at most `limit` of
-    them. Each row has `erasure_id`, `scope_type`, `scope_value` and `state`. Read with
-    sequential consistency: a fence on it must see an erasure another replica just
-    registered."""
+    them; never a session saga, which deletes only raw turns that neither caller (the
+    answer cache, originals) reads. Each row has `erasure_id`, `scope_type`, `scope_value`
+    and `state`. Read with sequential consistency: a fence on it must see an erasure
+    another replica just registered."""
     ch = ch or _default_client()
     limit_clause = f"LIMIT {int(limit)}" if limit is not None else ""
     with sequential_reads():
@@ -314,7 +320,7 @@ async def unfinished_since(
             f"""
             SELECT toString(id) AS erasure_id, scope_type, scope_value, toString(status) AS state
             FROM loom.erasure_requests FINAL
-            WHERE org = {{org:String}} AND {UNFINISHED_SINCE}
+            WHERE org = {{org:String}} AND {UNFINISHED_SINCE} AND scope_type != 'session'
             {limit_clause}
             """,
             params={"org": org, "since": int(since_s), "margin": int(margin_s)},
@@ -334,13 +340,13 @@ async def unfinished_reaching(
     """The erasures unfinished since `since_s` that may reach a row of `namespace`: its own,
     the user scopes of `user_id` (of every user when None), and every other scope, which
     the caller parses (namespace lists). `skip_abandoned` leaves out a saga the recovery
-    worker gave up on; resumed, it is `in_progress` again. Each row has `scope_type`,
-    `scope_value` and `purge`."""
+    worker gave up on; resumed, it is `in_progress` again. Each row has `scope_type` and
+    `scope_value`."""
     ch = ch or _default_client()
     with sequential_reads():
         return await ch.query_all(
             f"""
-            SELECT scope_type, scope_value, purge
+            SELECT scope_type, scope_value
             FROM loom.erasure_requests FINAL
             WHERE {UNFINISHED_REACHING}
             """,
@@ -365,6 +371,39 @@ async def open_namespace_erasures(org: str, *, ch: _CHClient | None = None) -> l
                 "org": org,
                 "abandoned": ABANDONED_REASON_PREFIX,
                 "pending": REPLAY_PENDING_REASON,
+            },
+        )
+
+
+async def open_session_sagas(
+    org: str, namespace: str, session_id: str, *, requester: str, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The org's session sagas that will still run (queued, in progress, or failed and not
+    abandoned) of this session or of `requester`, at most 4: enough to see one of the
+    session and 3 of the requester's. Each row has `erasure_id`, `requester`, `state`,
+    `namespace` and `session_id`. A session row older than 6 days is a straggler the TTL
+    left (`LIVE_LEDGER`). Read with sequential consistency: the dedup must see a saga
+    another replica just registered."""
+    ch = ch or _default_client()
+    with sequential_reads():
+        return await ch.query_all(
+            "SELECT toString(id) AS erasure_id, requester, toString(status) AS state, "
+            "JSONExtractString(scope_value, 'namespace') AS namespace, "
+            "JSONExtractString(scope_value, 'session_id') AS session_id "
+            "FROM loom.erasure_requests FINAL "
+            "WHERE org = {org:String} AND scope_type = 'session' AND " + LIVE_LEDGER + " "
+            "AND status IN ('queued', 'in_progress', 'failed') "
+            "AND NOT startsWith(failure_reason, {abandoned:String}) "
+            "AND (requester = {req:String} "
+            "OR (JSONExtractString(scope_value, 'namespace') = {ns:String} "
+            "AND JSONExtractString(scope_value, 'session_id') = {sid:String})) "
+            "LIMIT 4",
+            params={
+                "org": org,
+                "ns": namespace,
+                "sid": session_id,
+                "req": requester,
+                "abandoned": ABANDONED_REASON_PREFIX,
             },
         )
 
@@ -447,7 +486,8 @@ async def trusted_row(
         "argMax(completed_at, version) AS completed_at, "
         "argMax(failure_reason, version) AS failure_reason, "
         "argMax(steps_completed, version) AS steps_completed, "
-        "argMax(residue, version) AS residue, any(scope_type) AS scope_type, "
+        # Not aliased `scope_type`: LIVE_LEDGER's WHERE reads the column of that name.
+        "argMax(residue, version) AS residue, any(scope_type) AS saga_scope, "
         "max(mirror_marked) AS mirror_marked "
         "FROM loom.erasure_requests WHERE id = {id:UUID} AND org = {org:String} "
         "AND (last_checkpoint_at < {before:DateTime} OR actor = {actor:String}) AND "
@@ -466,7 +506,7 @@ async def trusted_row(
     status = str(row["status"])
     if status == "failed" and str(row["failure_reason"]).startswith(ABANDONED_REASON_PREFIX):
         status = "abandoned"
-    scope = "user_id" if row["scope_type"] == "user_id" else "namespace"
+    scope = census_scope_type(str(row["saga_scope"]))
     done = set(row["steps_completed"]) - steps_to_reopen(row["residue"], scope)
     return {
         "status": status,

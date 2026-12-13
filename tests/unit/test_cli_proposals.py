@@ -13,9 +13,18 @@ server lists none for, and when the advice, one of its reasons, a contradicted r
 state of the suite's checks is missing from `list` or `show`, misplaced, derived by the
 command or printed with a control character unescaped, and when the counts of a
 proposal's citations, a cited document or the server's note is missing, misplaced, or
-printed for a proposal whose answer carries no check. They fail too when a listing that
-goes on does not name its cursor, when `--all` stops before the queue ends or reads a page
-twice, and when an answer that ignored the cursor is printed or exits 0.
+printed for a proposal whose answer carries no check. They fail when `show` names as
+contradicted a row a keep replaces or one the server did not flag, leaves out what a
+keep replaces or the proposal's label, or prints the server's legend other than once
+above labelled proposals. They fail too when a listing that goes on does not name its
+cursor, when `--all` stops before the queue ends or reads a page twice, and when an
+answer that ignored the cursor is printed or exits 0.
+
+`review-policy` prints a namespace's review rule with who it covers, and with a value
+the `namespace.register` row that sets it. Its tests fail when a run without `--apply`
+writes, when the row lacks the stored owner or tags, when a stored word is printed as
+another, when a refusal exits 0 or loses the server's words, and when the help does not
+say who is covered.
 """
 
 from __future__ import annotations
@@ -33,6 +42,7 @@ from loom import cli, cli_proposals
 from pydantic import ValidationError
 
 from server.cli.login import SDK_COMMANDS
+from server.identity.api.models import NamespaceGetOutput, NamespaceRegisterInput
 from server.memory.api.models_crud import MemoryGetByIdInput, MemoryGetByIdOutput
 from server.memory.api.models_proposals import (
     CitedDocument,
@@ -45,6 +55,7 @@ from server.memory.api.models_proposals import (
     ProposalAdviceReason,
     ProposalChecks,
     ProposalCitationCheck,
+    ReplacedMemory,
 )
 from tests.unit.clock_fake import ManualClock
 from tests.unit.test_cli_curator import _wired
@@ -77,7 +88,8 @@ class _Server:
     decision the input model refuses is answered 422 with the model's errors. A listing
     that leaves proposals answers a cursor, `after-<n>`, and reads on from it. After
     `current` listings a replica a release behind answers: it does not know `cursor`, so
-    it names a cursor sent in `ignored_args`, lists its first page and answers none."""
+    it names a cursor sent in `ignored_args`, lists its first page and answers none.
+    Every listing answers `legend`."""
 
     def __init__(
         self,
@@ -86,8 +98,10 @@ class _Server:
         undecided: dict[str, tuple[str, str]] | None = None,
         refusal: dict[str, Any] | None = None,
         current: int | None = None,
+        legend: str = "",
     ) -> None:
         self.current = current
+        self.legend = legend
         self.pending = pending or []
         self.rows = rows or {}
         self.undecided = undecided or {}
@@ -115,6 +129,7 @@ class _Server:
                 proposals=[MemoryProposal(**p) for p in listed[: asked.limit]],
                 total=len(listed),
                 next_cursor=f"after-{read}" if len(listed) > asked.limit and not behind else "",
+                legend=self.legend,
             )
             ignored = {"ignored_args": ["cursor"]} if behind and "cursor" in body else {}
             return httpx.Response(200, json=answer.model_dump(mode="json") | ignored)
@@ -864,6 +879,7 @@ def test_show_prints_each_reason_the_contradicted_ids_and_the_checks(
             ready="accept",
             advice_reasons=_reasons(*titles),
             conflict_with=["mem-7f3a", "mem-91c4"],
+            flagged_total=2,
             checks=_checks("failed", passed=4, failed=2, unavailable=1, required=True),
         )
     ]
@@ -894,9 +910,9 @@ def test_show_cuts_the_contradicted_ids_at_five_and_prints_the_count(
 ) -> None:
     ids = [f"mem-{n}" for n in range(7)]
     pending = [
-        _proposal("deploy_window", conflict_with=ids),
-        _proposal("standup_time", conflict_with=["mem-only"]),
-        _proposal("pager_rota", conflict_with=ids[:5]),
+        _proposal("deploy_window", conflict_with=ids, flagged_total=7),
+        _proposal("standup_time", conflict_with=["mem-only"], flagged_total=1),
+        _proposal("pager_rota", conflict_with=ids[:5], flagged_total=5),
     ]
     rows = {f"id-of-{p['memory_key']}": _read(p["memory_key"]) for p in pending}
     _wired(monkeypatch, tmp_path, _Server(pending=pending, rows=rows))
@@ -914,6 +930,172 @@ def test_show_cuts_the_contradicted_ids_at_five_and_prints_the_count(
     # Five ids are all printed, with nothing after them.
     _, out, _ = _run(capsys, "show", "pager_rota")
     assert _head(out)[5] == "  contradicts     5 rows: mem-0, mem-1, mem-2, mem-3, mem-4"
+
+
+# Two rows a keep replaces, a third only an edit replaces, and another writer's row.
+_OLD, _SECRET, _PINNED, _THEIRS = "mem-old", "mem-secret", "mem-pinned", "mem-theirs"
+_LEGEND = (
+    "undecided: put forward, never decided; said=assistant: said by the assistant, "
+    "adopted by no user turn; lines marked undecided are not rules: ask the user before "
+    "acting on one."
+)
+
+
+def _capture(key: str, **more: Any) -> dict[str, Any]:
+    """A session memory, in a namespace that is the caller's own, whose keep replaces
+    `_OLD` and `_SECRET`, leaves `_PINNED` beside it, and flags `_PINNED` and `_THEIRS`;
+    `replaces_total` counts two more rows the listing does not name."""
+    replaced = [
+        ReplacedMemory(memory_id=_OLD, content_sha256=LISTED, value_preview="Deploys on Monday"),
+        ReplacedMemory(memory_id=_SECRET),
+        ReplacedMemory(
+            memory_id=_PINNED,
+            content_sha256=LISTED,
+            value_preview="Freeze\non Friday",
+            by_edit=True,
+        ),
+    ]
+    fields = {
+        "conflict_with": [_OLD, _SECRET, _PINNED, _THEIRS],
+        "replaces": [r.model_dump() for r in replaced],
+        "replaces_total": 5,
+        "flagged_total": 2,
+        **more,
+    }
+    return _proposal(key, **fields)
+
+
+def test_show_names_what_a_keep_replaces_apart_from_what_it_contradicts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `show` leaves out a row a keep replaces, prints the text of a row whose
+    text is not served, says a row a keep leaves beside it is replaced, drops the count
+    of the rows it does not name, or names a row a keep replaces as contradicted."""
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
+    rows = {"id-of-deploy_day": _read("deploy_day")}
+    _wired(monkeypatch, tmp_path, _Server(pending=[_capture("deploy_day")], rows=rows))
+    code, out, err = _run(capsys, "show", "deploy_day")
+    assert (code, err) == (0, "")
+    assert _head(out)[4:] == [
+        "  advice          -",
+        "  keeping         5 rows under its base key",
+        f'    replaces {_OLD} "Deploys on Monday"',
+        f"    replaces {_SECRET} a sensitive memory",
+        f'    leaves {_PINNED} "Freeze\\non Friday" beside it, flagged: pinned, locked or a '
+        "definition",
+        "    and 2 more",
+        # The rows a keep supersedes are not contradicted: the flagged ones are.
+        f"  contradicts     2 rows: {_PINNED}, {_THEIRS}",
+        f"    read one with: loom call memory.get_by_id memory_id={_PINNED}",
+        "  checks          -",
+        f"  content_sha256  {READ}",
+    ]
+
+
+def test_a_keep_that_flags_nothing_prints_no_contradiction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `show` prints a contradiction for a session memory whose keep only
+    replaces its writer's rows, counts other than the server's `flagged_total`, or names
+    ids that are not the flagged rows: a peer retired since, a replaced row `replaces`
+    does not name, or the retired version of a row a keep leaves beside it."""
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
+    only_mine = _capture(
+        "deploy_day",
+        conflict_with=[_OLD],
+        replaces=[ReplacedMemory(memory_id=_OLD, value_preview="Deploys on Monday").model_dump()],
+        replaces_total=1,
+        flagged_total=0,
+    )
+    shown = _head(cli_proposals.render_show(only_mine, _read("deploy_day")))
+    assert shown[4:] == [
+        "  advice          -",
+        "  keeping         1 row under its base key",
+        f'    replaces {_OLD} "Deploys on Monday"',
+        "  checks          -",
+        f"  content_sha256  {READ}",
+    ]
+    # A peer retired since is not flagged, and the answer does not say which recorded id
+    # is the flagged one: the line counts the flagged row and names no id.
+    retired = _proposal("standup", conflict_with=["mem-retired", _THEIRS], flagged_total=1)
+    shown = _head(cli_proposals.render_show(retired, _read("standup")))
+    assert shown[5:] == [
+        "  contradicts     1 row",
+        "  checks          -",
+        f"  content_sha256  {READ}",
+    ]
+    # A keep that replaces six rows names five: the sixth is not printed as contradicted.
+    old = [f"mem-old-{n}" for n in range(6)]
+    named = [ReplacedMemory(memory_id=i, value_preview="Deploys on Monday") for i in old[:5]]
+    six = _capture(
+        "deploy_day",
+        conflict_with=[*old, _THEIRS],
+        replaces=[r.model_dump() for r in named],
+        replaces_total=6,
+        flagged_total=1,
+    )
+    shown = _head(cli_proposals.render_show(six, _read("deploy_day")))
+    assert shown[-3:] == [
+        "  contradicts     1 row",
+        "  checks          -",
+        f"  content_sha256  {READ}",
+    ]
+    assert "mem-old-5" not in "\n".join(shown)
+    # A pinned row the keep leaves beside it, recorded under the id of a version since
+    # replaced: the recorded id is not the flagged one, so neither is named.
+    chained = _capture(
+        "deploy_day",
+        conflict_with=["mem-pinned-before"],
+        replaces=[ReplacedMemory(memory_id=_PINNED, by_edit=True).model_dump()],
+        replaces_total=1,
+        flagged_total=1,
+    )
+    shown = _head(cli_proposals.render_show(chained, _read("deploy_day")))
+    assert shown[-3] == "  contradicts     1 row"
+
+
+def test_an_answer_without_flagged_total_counts_the_contradicted_ids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a row from a server a release behind, which sends neither `replaces`
+    nor `flagged_total`, loses its contradiction line or its count."""
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
+    older = _proposal("standup", conflict_with=["mem-1", "mem-2"])
+    for field in ("replaces", "replaces_total", "flagged_total", "label"):
+        del older[field]
+    shown = _head(cli_proposals.render_show(older, _read("standup")))
+    assert shown[4:7] == [
+        "  advice          -",
+        "  contradicts     2 rows: mem-1, mem-2",
+        "    read one with: loom call memory.get_by_id memory_id=mem-1",
+    ]
+
+
+def test_show_prints_the_label_and_the_legend_once_above_the_proposals(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `show` drops a proposal's label or prints it out of place, prints the
+    server's legend more than once, below a proposal, or for proposals that carry no
+    label."""
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
+    pending = [
+        _proposal("deploy_day", label="(undecided, said=assistant)", memory_id="id-1"),
+        _proposal("deploy_day", label="(undecided)", memory_id="id-2"),
+        _proposal("standup", memory_id="id-3"),
+    ]
+    rows = {f"id-{n}": _read(p["memory_key"]) for n, p in enumerate(pending, start=1)}
+    _wired(monkeypatch, tmp_path, _Server(pending=pending, rows=rows, legend=_LEGEND))
+    code, out, err = _run(capsys, "show", "deploy_day")
+    assert (code, err) == (0, "")
+    legend, first, _, second, _ = out.split("\n\n")
+    assert legend == _LEGEND
+    assert first.split("\n")[3] == "  label           (undecided, said=assistant)"
+    assert second.split("\n")[3] == "  label           (undecided)"
+    assert out.count(_LEGEND) == 1
+    # A proposal with no label prints neither a label line nor the legend.
+    _, out, _ = _run(capsys, "show", "standup")
+    assert "label" not in out and _LEGEND not in out
+    assert _head(out)[3] == _GRADED_NONE
 
 
 def test_a_row_with_no_checks_prints_a_dash(
@@ -994,6 +1176,7 @@ def test_a_title_with_a_control_character_is_printed_escaped(
             "deploy_window",
             advice_reasons=_reasons("Meets the\nthresholds\x1b[2J", ""),
             conflict_with=["mem-1\n  checks  forged", "mem-2\x07"],
+            flagged_total=2,
             checks=_checks("missing", suite="refunds\r"),
         )
     ]
@@ -1079,6 +1262,7 @@ def test_show_prints_each_cited_document_and_the_note(
             advice="accept",
             advice_reasons=_reasons("Meets the evidence thresholds"),
             conflict_with=["mem-7f3a"],
+            flagged_total=1,
             citation_check=_citations(),
         )
     ]
@@ -1257,3 +1441,237 @@ def test_a_role_below_admin_reads_the_servers_refusal(
     assert err.startswith("loom proposals: ") and "needs admin" in err
     assert "private-admin-bearer" not in err
     assert len(server.calls) == 1
+
+
+# What `namespace.get` answers for the registered namespace `team`: `review-policy` sends
+# the owner and the tags back, and leaves every other setting to the stored row.
+STORED_ROW: dict[str, Any] = {
+    "found": True,
+    "namespace": "team",
+    "owner_email": "owner@example.com",
+    "description": "what the team knows",
+    "tags": ["billing", "auto-registered"],
+    "visibility": "public",
+    "daily_cost_cap_usd": 5.0,
+}
+# The row `review-policy independent` sends for it.
+TURN_ON = {
+    "org": "acme",
+    "namespace": "team",
+    "owner_email": "owner@example.com",
+    "tags": ["billing", "auto-registered"],
+    "review_policy": "independent",
+}
+COVERS = (
+    "Shared-memory writes by service accounts (tokens made for agents, scripts and CI) and by "
+    "Loom's own pipelines wait for a person. An agent signed in as a person writes as that "
+    "person and is not covered."
+)
+
+
+class _Registry:
+    """A deployment's `namespace.get` and `namespace.register` for one namespace. It serves
+    `row` through the read's output model, reads each register through the operation's
+    input model and keeps it, and answers `refusal` in place of registering."""
+
+    def __init__(self, row: dict[str, Any], refusal: httpx.Response | None = None) -> None:
+        self.row = row
+        self.refusal = refusal
+        self.calls: list[str] = []
+        self.registered: list[dict[str, Any]] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        op = request.url.path.removeprefix("/v1/")
+        self.calls.append(op)
+        if op == "namespace.get":
+            served = NamespaceGetOutput(**self.row).model_dump(mode="json", exclude_unset=True)
+            return httpx.Response(200, json=served)
+        assert op == "namespace.register", op
+        body = json.loads(request.content)
+        NamespaceRegisterInput.model_validate(body)
+        self.registered.append(body)
+        if self.refusal is not None:
+            return self.refusal
+        return httpx.Response(200, json={"registered": True, "namespace": self.row["namespace"]})
+
+
+def _policy(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, str, str]:
+    return _run(capsys, "review-policy", *args)
+
+
+@pytest.mark.parametrize("flags", [(), ("--dry-run",)])
+def test_review_policy_is_a_dry_run_without_apply(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    flags: tuple[str, ...],
+) -> None:
+    """Fails when `namespace.register` is called without `--apply`, when the printed row
+    lacks the stored owner or tags, and when `--apply` sends another row than the one
+    printed or a setting the command does not name."""
+    wire = _wired(monkeypatch, tmp_path, _Registry(STORED_ROW))
+    code, out, err = _policy(capsys, "independent", *flags)
+    assert (code, err) == (0, "")
+    assert out.split("\n") == [
+        "would send namespace.register",
+        "  org            acme",
+        "  namespace      team",
+        "  owner_email    owner@example.com",
+        '  tags           ["billing", "auto-registered"]',
+        "  review_policy  independent",
+        HINT,
+        "",
+    ]
+    # `--json` leaves the row alone on stdout: the hint is on stderr.
+    code, out, err = _policy(capsys, "independent", "--json", *flags)
+    assert (code, err) == (0, HINT + "\n")
+    assert json.loads(out) == TURN_ON
+    # The row was read each time and nothing was written.
+    assert wire.calls == ["namespace.get", "namespace.get"]
+    # With `--apply` the printed row is the one sent, and no other setting goes with it.
+    code, out, err = _policy(capsys, "independent", "--apply")
+    assert (code, out, err) == (0, "review policy: independent\n", "")
+    assert wire.calls[2:] == ["namespace.get", "namespace.register"]
+    (sent,) = wire.registered
+    assert {name: sent[name] for name in TURN_ON} == TURN_ON
+    assert not {"description", "visibility", "daily_cost_cap_usd", "kind", "active"} & set(sent)
+
+
+@pytest.mark.parametrize(
+    ("stored", "line"),
+    [
+        ({"review_policy": "off"}, "review policy: off"),
+        ({"review_policy": "independent"}, "review policy: independent"),
+        # A word a newer server stored is printed as it is stored, and reads as on.
+        ({"review_policy": "two_person"}, "review policy: two_person (reads as on)"),
+        # A server that predates the field serves none.
+        ({}, "review policy: off"),
+    ],
+)
+def test_review_policy_prints_the_stored_rule_with_no_value(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    stored: dict[str, Any],
+    line: str,
+) -> None:
+    """Fails when the stored rule is printed under another word, when a word the command
+    does not set is printed as `independent` or without saying it reads as on, when the
+    line that says who is covered is missing, and when a read writes."""
+    wire = _wired(monkeypatch, tmp_path, _Registry(STORED_ROW | stored))
+    code, out, err = _policy(capsys)
+    assert (code, err) == (0, "")
+    assert out.split("\n") == [line, COVERS, ""]
+    assert wire.calls == ["namespace.get"]
+    # `--json` prints the read's answer.
+    code, out, err = _policy(capsys, "--json")
+    assert (code, err) == (0, "")
+    assert json.loads(out)["owner_email"] == "owner@example.com"
+    assert json.loads(out).get("review_policy") == stored.get("review_policy")
+    assert wire.registered == []
+
+
+def test_review_policy_of_a_namespace_with_no_row_exits_1(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a namespace with no row is read as `off`, or is sent a row."""
+    wire = _wired(monkeypatch, tmp_path, _Registry({"found": False, "namespace": "team"}))
+    for args in ((), ("independent", "--apply")):
+        code, out, err = _policy(capsys, *args)
+        assert (code, out) == (1, "")
+        assert err == "loom proposals: namespace team is not registered\n"
+    assert wire.calls == ["namespace.get", "namespace.get"]
+    # A word outside the two the operation takes is refused before any call.
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["proposals", "review-policy", "--namespace", "team", "two_person", "--apply"])
+    assert refused.value.code == 2
+    assert len(wire.calls) == 2
+
+
+@pytest.mark.parametrize(
+    ("status", "detail", "said"),
+    [
+        (
+            403,
+            {
+                "code": "AUTH_INSUFFICIENT",
+                "message": "Only a person can change a namespace's review policy.",
+            },
+            [
+                "loom proposals: [AUTH_INSUFFICIENT] Only a person can change a namespace's "
+                "review policy."
+            ],
+        ),
+        (
+            422,
+            {
+                "code": "VALIDATION_FAILED",
+                "message": "Sign in to change a namespace's review policy.",
+                "reason": "signed_out",
+            },
+            [
+                "loom proposals: [VALIDATION_FAILED] Sign in to change a namespace's review "
+                "policy.",
+                "  reason: signed_out",
+            ],
+        ),
+        (
+            503,
+            {
+                "code": "OVERLOADED",
+                "message": "not every replica enforces the review policy; retry after the rollout",
+                "retry_after_s": 30,
+            },
+            [
+                "loom proposals: [OVERLOADED] not every replica enforces the review policy; "
+                "retry after the rollout"
+            ],
+        ),
+    ],
+)
+def test_review_policy_prints_the_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    status: int,
+    detail: dict[str, Any],
+    said: list[str],
+) -> None:
+    """Fails when a refused change exits 0, prints the rule as set, or loses the server's
+    code or words, and when the 503 of a rollout is sent again: the wait it names is 30
+    seconds, and the command is run again once the rollout is done."""
+    refusal = httpx.Response(status, headers={"Retry-After": "30"}, json={"detail": detail})
+    wire = _wired(monkeypatch, tmp_path, _Registry(STORED_ROW, refusal))
+    code, out, err = _policy(capsys, "independent", "--apply")
+    assert (code, out) == (1, "")
+    assert err.split("\n") == [*said, ""]
+    assert "private-admin-bearer" not in err
+    assert wire.calls == ["namespace.get", "namespace.register"]
+
+
+def test_review_policy_help_says_who_is_covered(capsys: pytest.CaptureFixture[str]) -> None:
+    """Fails when `loom proposals review-policy --help` or the module's docstring lacks the
+    sentence that says which writers the rule covers, or an example of reading the rule
+    and of turning it on, and when the dashboard's control says another sentence."""
+    with pytest.raises(SystemExit) as shown:
+        cli.main(["proposals", "review-policy", "--help"])
+    assert shown.value.code == 0
+    said = " ".join(capsys.readouterr().out.split())
+    documented = " ".join((cli_proposals.__doc__ or "").split())
+    for text in (said, documented):
+        assert COVERS in text
+        # The read example, then the turn-on: the first is a prefix of the second, so
+        # only the pair shows that both are there.
+        assert (
+            "loom proposals review-policy --namespace team "
+            "loom proposals review-policy --namespace team independent --apply"
+        ) in text
+    assert cli_proposals.REVIEW_COVERS == COVERS
+    assert (cli_proposals.NAMESPACE_GET_OP, cli_proposals.REGISTER_OP) == (
+        "namespace.get",
+        "namespace.register",
+    )
+    control = (
+        Path(__file__).resolve().parents[2] / "frontend/src/flows/NamespacePolicyControls.tsx"
+    ).read_text(encoding="utf-8")
+    assert COVERS in control

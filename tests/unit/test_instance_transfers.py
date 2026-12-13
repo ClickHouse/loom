@@ -62,6 +62,7 @@ from server.identity.store import instance_transfers as store
 from server.observability.event_args import bounded_error
 from server.operations.base import Role
 from server.settings import settings
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.principals import acting_as, principal
 
 ADMIN = principal(
@@ -82,6 +83,7 @@ class _Store:
         self.held: set[str] = set()  # the leases another process holds
         self.pruned: dict[str, int] = {}  # each transfer's last older-version delete bound
         self.mapped: set[str] = set()  # transfers with an older version holding a map
+        self.retired: set[str] = set()  # the orgs deleted here
 
     async def write(self, row: dict[str, Any]) -> None:
         assert set(row) == set(store.COLUMNS)
@@ -190,6 +192,12 @@ def ledger(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[_Store]:
     ):
         monkeypatch.setattr(store, name, getattr(fake, name))
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    from server.erasure.store import org_deletions
+
+    async def retired_orgs(orgs: list[str]) -> list[str]:
+        return [o for o in orgs if o in fake.retired]
+
+    monkeypatch.setattr(org_deletions, "retired_orgs", retired_orgs)
 
     class _Lease:
         def __init__(self, name: str) -> None:
@@ -479,6 +487,17 @@ async def test_an_upload_is_checked_and_named_by_its_manifests_orgs(
     unnamed = await _upload(data, 700, sha256=False)
     await _pass()
     assert ledger.rows[unnamed]["sha256"] == ready.sha256 == hashlib.sha256(data).hexdigest()
+
+
+async def test_an_upload_naming_a_deleted_org_fails_and_keeps_nothing(
+    ledger: _Store, tmp_path: Path
+) -> None:
+    ledger.retired = {"b"}
+    tid = await _upload(_tar(tmp_path, ["a", "b"]), 4096)
+    await _pass()
+    row = ledger.rows[tid]
+    assert (row["status"], ledger.parts, ledger.orgs) == ("failed", {}, set())
+    assert "orgs it names were deleted here (b)" in row["error"]
 
 
 async def test_an_upload_whose_bytes_are_not_its_sha256_fails_and_keeps_nothing(
@@ -1116,7 +1135,9 @@ async def test_the_erasure_read_takes_its_orgs_in_parts_that_each_fit_a_field() 
         async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
             self.parts.append(params["orgs"])
             # A later part's ids sort before an earlier one's.
-            return [{"id": f"e{9 - len(self.parts)}-{i}"} for i in range(6)]
+            return [
+                {"id": f"e{9 - len(self.parts)}-{i}", "scope_type": "user_id"} for i in range(6)
+            ]
 
     ch = _Ch()
     orgs = [f"org-{i:05d}-" + "x" * 40 for i in range(3000)]  # about 150 KB
@@ -1125,6 +1146,25 @@ async def test_the_erasure_read_takes_its_orgs_in_parts_that_each_fit_a_field() 
     assert all(len(format_bind_value(part).encode()) <= FIELD_BYTES for part in ch.parts)
     every = sorted(f"e{9 - n}-{i}" for n in range(1, len(ch.parts) + 1) for i in range(6))
     assert ids == every[:10] and ids[0] == f"e{9 - len(ch.parts)}-0"
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse not installed")
+async def test_session_delete_refuses_running_bundle(tmp_path: Path) -> None:
+    """A session delete fails a running transfer as any erasure does, named by its
+    namespace and time; an unfinished one only for the 6 days its row is read."""
+    ch = KeptCH(tmp_path, ddl("erasure_requests"))
+    for status, hours in (("completed", 0), ("in_progress", 6 * 24 + 1)):
+        await ch.execute(
+            "INSERT INTO loom.erasure_requests"
+            " (id, org, scope_type, scope_value, requester, status, requested_at)"
+            " VALUES (generateUUIDv4(), 'acme', 'session',"
+            ' \'{"namespace": "team", "session_id": "s1"}\', \'r\', {s:String},'
+            " toStartOfMinute(now()) - toIntervalHour({h:UInt32}))",
+            {"s": status, "h": hours},
+        )
+    since = naive_utc_now() - timedelta(minutes=1)
+    [label] = await store.erased_since(["acme"], since, unfinished=True, ch=ch)  # type: ignore[arg-type]
+    assert label.startswith("a session delete in team at ") and label.endswith(" UTC")
 
 
 async def test_an_import_waits_out_an_erasure_just_requested_in_an_org_it_names(

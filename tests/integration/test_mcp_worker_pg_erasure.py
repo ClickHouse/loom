@@ -1,10 +1,11 @@
 """Check which erasure removes the source worker's Postgres rows (approvals, accounts,
 enrollment challenges and reader links): a namespace erasure every row of the namespace,
-an owner's deletion the owner's rows in every namespace, and a user erasure none, since
-the rows name a sign-in subject and never an end user.
+an owner's deletion the owner's rows in every namespace, an org's deletion every row of
+the org, and a user erasure none, since the rows name a sign-in subject and never an end
+user.
 
-An account row names a token in its worker's secret mount. Both erasures ask the worker
-to delete it before they delete the row, and fail, to run again, while a worker has not
+An account row names a token in its worker's secret mount. Each of these erasures asks
+the worker to delete it before it deletes the row, and runs again while a worker has not
 confirmed. The worker is scripted at the channel's transport; where the records matter
 its revoke route is the companion's own, over a scripted mount."""
 
@@ -323,18 +324,37 @@ class _Fleet:
         versions of a token record in the worker's mount."""
         connections = await _seed(self.org, namespace, subjects, worker_id=self.world.worker_id)
         for subject, connection in connections.items():
-            self.worker.stored[str(connection)] = {
-                "org": self.org,
-                "requester": subject,
-                "worker_id": str(self.world.worker_id),
-                "profile_digest": _PROFILE,
-                "nonce": str(uuid4()),
-                "connection_id": str(connection),
-                "generation": 1,
-            }
+            self._stored(subject, connection)
         await self.worker._store_finished()
         assert self.tokens() >= set(connections.values())
         return connections
+
+    def _stored(self, subject: str, connection: UUID) -> None:
+        self.worker.stored[str(connection)] = {
+            "org": self.org,
+            "requester": subject,
+            "worker_id": str(self.world.worker_id),
+            "profile_digest": _PROFILE,
+            "nonce": str(uuid4()),
+            "connection_id": str(connection),
+            "generation": 1,
+        }
+
+    async def linking(self, namespace: str, subject: str) -> UUID:
+        """A link in flight: the row a finish writes before it sends the worker the code,
+        and the records the worker stored for the connection."""
+        from server.knowledge.store import pg_mcp_worker_enrollment as accounts
+
+        account = accounts.AccountKey(
+            self.org, namespace, subject, self.world.worker_id, _PROFILE, uuid4()
+        )
+        origin = accounts.WriteOrigin("pg-erasure", "-", "pg-erasure", "asserted")
+        async with accounts.owner_transaction(account) as conn:
+            assert await accounts.open_link(conn, account, origin, seconds=120)
+        self._stored(subject, account.connection_id)
+        await self.worker._store_finished()
+        assert account.connection_id in self.tokens()
+        return account.connection_id
 
     def tokens(self) -> set[UUID]:
         """The connections whose token record the mount still holds."""
@@ -625,6 +645,50 @@ async def test_namespace_erasure_revokes_each_account_before_it_deletes_the_rows
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("erasure", ["owner", "namespace", "org"])
+async def test_an_erasure_asks_the_worker_about_a_link_in_flight_and_deletes_its_row(
+    fleet: _Fleet, erasure: str
+) -> None:
+    """The row a finish wrote before it sent the code is an account row to an owner's
+    erasure, a namespace erasure and an org's deletion: the worker is asked to delete the
+    connection's token, and the row goes once the worker confirmed."""
+    from server.core.errors import OverloadedError
+    from server.knowledge.app import mcp_worker_credentials
+
+    async def erase() -> None:
+        if erasure == "owner":
+            await fleet.erase_owner("erased")
+        elif erasure == "namespace":
+            assert await _revoke_step(fleet.org, "team") == 1
+        else:
+            revoked = await mcp_worker_credentials.revoke_for_org(
+                fleet.org, wait_s=mcp_worker_credentials.REVOKE_WAIT_S
+            )
+            assert revoked == 1
+
+    connection = await fleet.linking("team", "erased")
+    fleet.worker.silent = {connection}
+    with pytest.raises(OverloadedError, match=_INCOMPLETE):
+        await erase()
+    # Unconfirmed: the row, still a link in flight, names the token.
+    assert fleet.worker.asked == [connection]
+    assert await fleet.accounts() == {connection} and fleet.tokens() == {connection}
+    in_flight = await fleet.conn.fetchval(
+        "SELECT link_until IS NOT NULL AND NOT active FROM loom.mcp_worker_accounts"
+        " WHERE org = $1 AND connection_id = $2",
+        fleet.org,
+        connection,
+    )
+    assert in_flight is True
+    fleet.worker.silent = set()
+    await erase()
+    assert fleet.worker.asked == [connection, connection]
+    assert await fleet.accounts() == set() and fleet.tokens() == set()
+    record = fleet.worker.binding(connection)
+    assert record is not None and record["state"] == "revoked"
+
+
+@pytest.mark.asyncio
 async def test_a_retried_namespace_erasure_still_finds_the_accounts(fleet: _Fleet) -> None:
     from server.core.errors import OverloadedError
 
@@ -763,6 +827,44 @@ async def test_the_step_is_a_no_op_under_the_clickhouse_authority(
 
 
 @pytest.mark.asyncio
+async def test_an_orgs_deletion_deletes_each_token_before_its_batches(fleet: _Fleet) -> None:
+    """The org_delete job's Postgres step: each account of the org is asked about and a
+    confirmed one's row goes at once; while one is unconfirmed the org keeps its step and
+    no batch runs. An account no worker can be asked about goes with its batch."""
+    from server.core import pg
+    from server.erasure.app import org_delete
+    from server.erasure.store import org_deletions, org_scope
+
+    team = await fleet.seed("team", ("alice", "bob"))
+    await fleet.seed("elsewhere", ("carol",))
+    unreached = await _seed(fleet.org, "team", ("dave",), worker_id=uuid4())
+    fleet.worker.silent = {team["bob"]}
+    record = await org_deletions.start(fleet.org, 0.0)
+    record.step = org_deletions.PG_BATCHES
+
+    async def run_pass() -> None:
+        await org_delete._pg_batches(org_delete._Pass([record], 60, await org_deletions.clock()))
+
+    try:
+        await run_pass()  # it deleted two rows: no round
+        assert (record.step, record.rounds, record.cursor) == ("pg", 0, None)
+        assert await fleet.accounts() == {team["bob"], unreached["dave"]}
+        assert fleet.tokens() == {team["bob"]}
+        readers = await org_scope.pg_counts(fleet.org)
+        assert readers["pg:loom.mcp_worker_source_readers"] == 4
+        await run_pass()  # it deleted none: a round
+        assert (record.step, record.rounds) == ("pg", 1)
+        assert await fleet.accounts() == {team["bob"], unreached["dave"]}
+        fleet.worker.silent = set()
+        await run_pass()
+        assert (record.step, record.rounds) == ("erase", 1)
+        assert await fleet.accounts() == set() and fleet.tokens() == set()
+        assert await org_scope.pg_counts(fleet.org) == {}
+    finally:
+        await pg.execute("DELETE FROM loom.org_deletions WHERE org = $1", fleet.org)
+
+
+@pytest.mark.asyncio
 async def test_a_namespace_of_two_thousand_accounts_completes_over_retries(
     fleet: _Fleet, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -789,7 +891,7 @@ async def test_a_namespace_of_two_thousand_accounts_completes_over_retries(
     left = {str(row["connection_id"]) for row in rows}
     worker.stored = {connection: {} for connection in left}
     worker.service_seconds = 0.001
-    monkeypatch.setattr(saga_steps, "_WORKER_REVOKE_WAIT_S", 0.5)
+    monkeypatch.setattr(saga_steps, "REVOKE_WAIT_S", 0.5)
     confirmed: set[str] = set()
     seen = runs = 0
     done = False

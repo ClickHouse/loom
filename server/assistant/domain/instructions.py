@@ -28,8 +28,9 @@ incomplete flags and their reasons. Search hits and candidate counts are not a w
 population.
 
 When a memory result's use_guidance holds definition_dispute, state each definition of
-the name with the team or product it applies to, prefer none, and say they disagree
-unless dispute is none; a later date does not make one definition replace another.
+the name with the team, product or period it applies to, prefer none, and say they
+disagree unless dispute is none; a later date does not make one definition replace
+another.
 
 For what waits for a decision, read loom_namespace_worklist. With no kind named it returns each
 kind's total and no rows: report each kind's total, reason and settling role in the returned

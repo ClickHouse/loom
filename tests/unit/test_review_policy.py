@@ -667,6 +667,24 @@ def test_the_write_tool_description_names_the_rule() -> None:
         assert texts["memory.set"].count(sentence) == 1
 
 
+def test_the_guide_tool_description_names_the_rule() -> None:
+    """Fails when the guide tool stops saying that a service account's save is refused
+    where the namespace requires review, or the conflict tool that a person settles a
+    conflict between shared rows: the agent would retry a call that cannot land."""
+    from server.transport.mcp_descriptions import TOOL_DESCRIPTIONS
+
+    guide = (
+        " Where the namespace requires independent review, a person saves the guide: a "
+        "service account's save is refused."
+    )
+    assert TOOL_DESCRIPTIONS["namespace.guide_set"].count(guide) == 1
+    settle = (
+        " Where the namespace requires independent review, a person settles a conflict "
+        "between shared rows."
+    )
+    assert TOOL_DESCRIPTIONS["conflicts.resolve"].count(settle) == 1
+
+
 def test_the_refusal_over_a_fact_names_a_registered_op() -> None:
     """Fails when the refusal sends a writer to an op that is not registered."""
     from server.operations.registry import ALL_OPERATIONS
@@ -824,11 +842,17 @@ def test_the_import_names_a_reason_for_every_refused_verdict() -> None:
     first entry a bulk write refuses with it."""
     from typing import get_args
 
-    from server.memory.api.models_bulk import REFUSED, REVIEW_REQUIRED, _BulkSetResult
+    from server.memory.api.models_bulk import (
+        REFUSED,
+        REJECTED_BEFORE,
+        REVIEW_REQUIRED,
+        _BulkSetResult,
+    )
     from server.memory.app import memory_import
     from server.memory.domain.memory_import import Reason
 
-    assert set(memory_import._CHECK_OF) == set(REFUSED)
+    # rejected_before refuses only a session capture held for review, which no import is.
+    assert set(memory_import._CHECK_OF) == set(REFUSED) - {REJECTED_BEFORE}
     assert set(memory_import._CHECK_OF.values()) <= set(get_args(Reason))
     skipped = _BulkSetResult(memory_key="k", version=0, conflict_verdict=REVIEW_REQUIRED)
     assert memory_import._entry_outcome("k", skipped, None) == ("refused", "review_required", "")

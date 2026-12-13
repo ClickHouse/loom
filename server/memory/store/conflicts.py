@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and, scope_where
+from server.memory.domain.capture_review import CAPTURE_SQL
 from server.memory.domain.delete_marks import carried_trace
 from server.memory.store.rows import CAPTURE_ORIGIN_SQL
 
@@ -43,7 +44,12 @@ async def list_conflicted(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Operator-surface listing: every conflicted row in the namespace,
-    newest first. `before_version` cursor for pagination."""
+    newest first. `before_version` cursor for pagination.
+
+    Every located row is returned, so the caller's cursor is that of the located page.
+    `value` is None for a high row, whose value is not fetched, and for a row whose
+    located version the fetch did not return (merged away under a newer version of its
+    key, or erased, between the two statements); a stored empty value is `''`."""
     ch = ch or _default_client()
     where = [
         "org = {org:String}",
@@ -81,12 +87,17 @@ async def list_conflicted(
     if not located:
         return []
     if scope.narrowed:
-        # A peer outside the scope is not named, not even by its id.
+        # A peer outside the scope is not named, not even by its id; that one was left out
+        # is said, so a reader does not take the list for the row's whole conflict.
         visible = await ids_in_scope(
             ch, org, namespace, [str(p) for r in located for p in r["conflict_with"]], scope
         )
         located = [
-            {**r, "conflict_with": [p for p in r["conflict_with"] if str(p) in visible]}
+            {
+                **r,
+                "conflict_with": [p for p in r["conflict_with"] if str(p) in visible],
+                "conflict_with_hidden": any(str(p) not in visible for p in r["conflict_with"]),
+            }
             for r in located
         ]
     # A high row is listed for review, but its value is read by key only.
@@ -138,18 +149,24 @@ async def count_review(
     namespace: str,
     *,
     scope: ReadFilters,
+    visible_to: str | None = None,
     ch: _CHClient | None = None,
 ) -> tuple[int, int]:
     """The Review queue badge's numbers, live conflicted rows and pending proposals in
     the namespace, from one read under FINAL like the listings so a resolved pair or a
     decided proposal is not counted from a stale version — but without the value column,
-    which reads 33 MB per tick on a namespace of large values."""
+    which reads 33 MB per tick on a namespace of large values. `visible_to` leaves out
+    the captures another actor wrote, as `proposals._pending` does; None counts them."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ns": namespace}
+    proposed = "status = 'proposed'"
+    if visible_to is not None:
+        proposed += f" AND (NOT {CAPTURE_SQL} OR actor = {{viewer:String}})"
+        params["viewer"] = visible_to
     rows = await ch.query_all(
         f"""
         SELECT countIf(status = 'conflicted') AS conflicted,
-               countIf(status = 'proposed') AS proposed
+               countIf({proposed}) AS proposed
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND status IN ('conflicted', 'proposed')

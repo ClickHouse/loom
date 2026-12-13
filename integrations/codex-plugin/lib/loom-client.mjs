@@ -33,9 +33,17 @@ import { fileURLToPath } from "node:url";
 // than that, and a shorter grace would kill a fire-and-forget post before it
 // left a slow link.
 import { DEFAULT_BOUND_MS, boundMs, rttCachePath } from "./hook-bounds.mjs";
+import { hookClient } from "./hook-client.mjs";
+import { readStdinText } from "./hook-stdin.mjs";
 import { claudeEndpoint, claudeEndpointOrNull, EndpointError, parseEndpoint } from "./mcp-endpoint.mjs";
-import { entrypointHeaders, hookNameHeaders, promptHeaders } from "./prompt-context.mjs";
+import { clientOf, entrypointHeaders, hookNameHeaders, promptHeaders } from "./prompt-context.mjs";
+import { normalizeToolName } from "./shell-command.mjs";
 import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
+// The send gate is imported, never looked up, so no request can leave before it exists.
+import { armSendGate, sendBlocked } from "./off-record-gate.mjs";
+import { lineHeaders, lineOf } from "./line-of-work.mjs";
+import { lineageOf } from "./session-lineage.mjs";
+import { noteHookRan, noteToolRan } from "./hook-trust.mjs";
 
 let _rttCache;
 /** The cached round trip to the hooks' server; null without one, also for an
@@ -195,6 +203,16 @@ export function promptRecallMode(env = process.env) {
   return ON_WORDS.has(v) ? "on" : "off";
 }
 
+/** Whether the person asked for full session transcripts (`record_sessions`):
+ *  LOOM_RECORD_SESSIONS, which `loom install --record-sessions` writes into
+ *  Claude Code's settings, else the plugin option, else `record_sessions` in
+ *  ~/.loom/config.json (Codex has no plugin options); off when none is set.
+ *  It turns recording on once, in an own namespace nobody set it in. */
+export function recordSessions(env = process.env, config = loomConfig()) {
+  const fromFile = config.record_sessions === true;
+  return envSwitch("LOOM_RECORD_SESSIONS", envSwitch("CLAUDE_PLUGIN_OPTION_RECORD_SESSIONS", fromFile, env), env);
+}
+
 /** A recall setting that names no mode, "" when it names one or nothing is
  *  set. `prompt_recall` is free text at install: such a value turns the recall
  *  off, and the status check prints it, so only its first characters: text
@@ -239,7 +257,8 @@ export function gateHoldsStop(env = process.env) {
 // ~/.loom/config.json may hold { url, token, namespace, org }. Claude's
 // configured MCP endpoint selects its destination; the file can supply its
 // token and scope. Other clients use the file's URL beneath environment
-// overrides. Read once per short-lived hook process; missing files do not throw.
+// overrides. A hook's process reads it once and a host's at every call
+// (loomConfig); missing files do not throw.
 /** ~/.loom/config.json, or LOOM_CONFIG_FILE. */
 export function loomConfigPath(env = process.env) {
   return env.LOOM_CONFIG_FILE || join(homedir(), ".loom", "config.json");
@@ -277,10 +296,24 @@ export function writeConfigMerged(path, patch) {
   return next;
 }
 
-// Read once per process (hooks are short-lived).
+// Set by markHostProcess: this is a host's process, not a hook's.
+let _hostProcess = false;
+
+/** Mark this process as that of a host running the hook in it (OpenCode),
+ *  whose process.execPath starts the host, not Node, and which lives as long
+ *  as the host: from now on loomConfig reads the file at every call, and an
+ *  agent token is renewed in this process, never by a child of it. */
+export function markHostProcess() {
+  _hostProcess = true;
+}
+
+// A hook's process is short-lived and reads the file once. A host's process
+// (markHostProcess) reads it at every call, so a token, URL or scope saved
+// while the host runs (`loom login`, `loom install`) serves its next request.
 let _loomConfigCache;
 export function loomConfig() {
-  if (_loomConfigCache === undefined) _loomConfigCache = readConfigFile(loomConfigPath());
+  if (_hostProcess) return readConfigFile(loomConfigPath());
+  _loomConfigCache ??= readConfigFile(loomConfigPath());
   return _loomConfigCache;
 }
 
@@ -326,8 +359,8 @@ export function resolveToken() {
 // --- an agent with no Loom token of its own ------------------------------------
 // LOOM_CLIENT_ID names a workload trust (`loom bot create --agent-claim`), and
 // LOOM_WORKLOAD_TOKEN or LOOM_WORKLOAD_TOKEN_FILE holds the OIDC token the
-// agent's control plane issued it. bin/loom-agent-token.mjs exchanges that for
-// a Loom token (RFC 8693; it never outlives the workload token) and saves it
+// agent's control plane issued it. exchangeAgentToken exchanges that for a
+// Loom token (RFC 8693; it never outlives the workload token) and saves it
 // here, so nothing long-lived sits on the agent's machine.
 
 export function agentMode(env = process.env) {
@@ -377,24 +410,85 @@ function renewDue(saved) {
   return Math.min(AGENT_RENEW_S, Number(saved.ttl) / 2 || AGENT_RENEW_S);
 }
 
-/** In agent mode, the saved token, renewed first when it is due. */
-export function agentToken({ env = process.env, renew = renewAgentToken, now = Date.now() / 1000 } = {}) {
+// The exchange a host's process has running, so that one runs at a time.
+let _exchanging = null;
+
+/** Note on the saved token that a renewal for this proof failed at `now`:
+ *  none is tried again for AGENT_RETRY_S. The mark names the proof that
+ *  failed, never the saved token's. */
+function markRetry(path, env, now) {
+  try {
+    const saved = readConfigFile(path);
+    writePrivateFile(path, JSON.stringify({ ...saved, retry_proof: proofHash(env), retry_at: now + AGENT_RETRY_S }));
+  } catch {
+    // nowhere to note it: the next call tries again
+  }
+}
+
+/** In agent mode, the saved token, renewed first when it is due. In a host's
+ *  process (markHostProcess) the renewal runs in the background, one at a
+ *  time (`exchange`), and the saved token serves meanwhile while it is
+ *  usable. */
+export function agentToken({
+  env = process.env,
+  renew = renewAgentToken,
+  exchange = exchangeAgentToken,
+  now = Date.now() / 1000,
+} = {}) {
   if (!agentMode(env)) return "";
   const path = agentTokenPath(env);
   let saved = readConfigFile(path);
   if (usable(saved, env, now, renewDue(saved))) return String(saved.token);
-  // The retry mark names the proof that failed, never the saved token's.
   if (!(Number(saved.retry_at) > now && saved.retry_proof === proofHash(env))) {
-    renew(env);
-    saved = readConfigFile(path);
-    if (usable(saved, env, now, renewDue(saved))) return String(saved.token);
-    try {
-      writePrivateFile(path, JSON.stringify({ ...saved, retry_proof: proofHash(env), retry_at: now + AGENT_RETRY_S }));
-    } catch {
-      // nowhere to note it: the next call tries again
+    if (_hostProcess) {
+      _exchanging ??= exchange({ env })
+        .catch(() => false)
+        .then((ok) => ok || markRetry(path, env, now))
+        .finally(() => (_exchanging = null));
+    } else {
+      renew(env);
+      saved = readConfigFile(path);
+      if (usable(saved, env, now, renewDue(saved))) return String(saved.token);
+      markRetry(path, env, now);
     }
   }
   return usable(saved, env, now, AGENT_LAST_S) ? String(saved.token) : "";
+}
+
+const TOKEN_EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange";
+
+/** Exchange the agent's workload token for a Loom token and save it 0600
+ *  where agentToken reads it. Resolves true when it did; writes nothing
+ *  else. */
+export async function exchangeAgentToken({ env = process.env, fetchImpl = httpFetch, now = Date.now() / 1000 } = {}) {
+  const workload = workloadToken(env);
+  if (!workload) return false;
+  const server = resolveServerUrl();
+  // httpFetch follows no redirect: one would carry the workload's proof elsewhere.
+  const r = await fetchImpl(`${server}/oauth/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: TOKEN_EXCHANGE,
+      client_id: env.LOOM_CLIENT_ID,
+      subject_token: workload,
+      subject_token_type: "urn:ietf:params:oauth:token-type:jwt",
+    }).toString(),
+    signal: AbortSignal.timeout(2500),
+  });
+  const body = r.ok ? await r.json() : {};
+  if (!body.access_token) return false;
+  const ttl = Number(body.expires_in || 0);
+  const saved = {
+    server,
+    client_id: env.LOOM_CLIENT_ID,
+    proof: proofHash(env, workload), // the proof sent, not the file as it is now
+    token: body.access_token,
+    exp: now + ttl,
+    ttl,
+  };
+  writePrivateFile(agentTokenPath(env), JSON.stringify(saved));
+  return true;
 }
 
 function renewAgentToken(env) {
@@ -509,6 +603,14 @@ export function decodeTokenClaims(token) {
   }
 }
 
+/** The token's `jti`, the id Loom revokes it by: what a cache or a spool names
+ *  a token by, so nothing derived from its secret is hashed or kept. "" for a
+ *  token without one, such as an outside issuer's. */
+export function tokenId(token) {
+  const { jti } = decodeTokenClaims(token);
+  return typeof jti === "string" ? jti : "";
+}
+
 /**
  * Project-scoping resolver. The git-toplevel basename becomes the project
  * name; sibling repos stay isolated. Precedence:
@@ -557,6 +659,13 @@ export function repoIdentity(remoteUrl) {
 /** A payload's `cwd` when it is a non-empty string, else this process's. */
 function dirOf(cwd) {
   return typeof cwd === "string" && cwd.trim() ? cwd : process.cwd();
+}
+
+/** The directory the session opened (the payload's `cwd`), else `fallback`:
+ *  hooks start in whatever directory the host chose. */
+export function checkoutDir(payload, fallback = process.cwd()) {
+  const cwd = payload && typeof payload.cwd === "string" ? payload.cwd.trim() : "";
+  return cwd || fallback;
 }
 
 /** One bounded git call's stdout, trimmed unless `raw` (a diff or porcelain
@@ -659,13 +768,15 @@ const rootKey = (root) => (isAbsolute(String(root)) ? realPath(root) : String(ro
 /** The state file of `kind` for what one server answered one token about the
  *  checkout at `root`: named, as every state file is, by a short hash of its
  *  key (`tmpStatePath`), here the checkout's root, the server's URL and the
- *  token. Which repositories a lookup lists depends on all three, so two
- *  sessions in one checkout that talk to different servers, or as different
- *  principals, never read each other's answer.
+ *  token's `tokenId` (the token itself for one without a jti). Which
+ *  repositories a lookup lists depends on all three, so two sessions in one
+ *  checkout that talk to different servers, or as different principals, never
+ *  read each other's answer.
  *  `asked` is {serverUrl, token}; unset, this process's own. */
 export function askedStatePath(kind, root, tmp = tmpdir(), asked = {}) {
   const server = normalizeUrl(asked.serverUrl ?? resolveServerUrl());
-  return tmpStatePath(kind, `${rootKey(root)}\n${server}\n${asked.token ?? resolveToken()}`, { tmp });
+  const token = asked.token ?? resolveToken();
+  return tmpStatePath(kind, `${rootKey(root)}\n${server}\n${tokenId(token) || token}`, { tmp });
 }
 
 /** The repository cache the hooks of one checkout share for one server and
@@ -775,33 +886,7 @@ function scopeFor(cwd) {
   return { org, namespace: baseNs, agent, project, repo, relDir, tags };
 }
 
-// --- which coding agent is running the hook ----------------------------------
-// The Claude Code and Codex plugins ship these scripts byte for byte; each
-// plugin's hooks.json names its client as the hook's third argument
-// (`node loom-capture.mjs PostToolUse codex`). The name becomes the default
-// agent, the run-id prefix, the `source:` tag and the consumer label, so the
-// server can tell the two apart without either plugin carrying its own copy
-// of the scripts. LOOM_CLIENT is the env-var form for
-// hand-wired clients; an unnamed client is Claude Code. Only a hook names its
-// client there, after its event: a script run from the agent's shell takes the
-// user's arguments (`loom-brief.mjs get <key>`), never a client.
-const _CLIENT_RE = /^[a-z][a-z0-9-]{1,31}$/;
-const _HOOK_EVENT_RE = /^[A-Z][A-Za-z]+$/;
 const _RUN_PREFIX = { "claude-code": "cc", codex: "cx" };
-
-export function hookClient(argv = process.argv, env = process.env) {
-  const fromArgv = _HOOK_EVENT_RE.test(String(argv[2] || ""))
-    ? String(argv[3] || "")
-        .trim()
-        .toLowerCase()
-    : "";
-  if (_CLIENT_RE.test(fromArgv)) return fromArgv;
-  const fromEnv = String(env.LOOM_CLIENT || "")
-    .trim()
-    .toLowerCase();
-  if (_CLIENT_RE.test(fromEnv)) return fromEnv;
-  return "claude-code";
-}
 
 /** The run-id prefix for a client: `cc-<session>` for Claude Code,
  *  `cx-<session>` for Codex, `cc-` for anything else. */
@@ -809,34 +894,27 @@ export function runPrefixFor(client) {
   return _RUN_PREFIX[String(client || "")] || "cc";
 }
 
-// --- tool-name and tool-input shapes across clients --------------------------
-// Claude Code names its tools Read / Grep / Bash / Edit / Write and gives a
-// string `command`. Codex runs everything through a shell tool whose input
-// may be an argv array (`["bash", "-lc", "cat x"]`) and edits files through
-// `apply_patch`, whose input is the patch text. These helpers give the
-// heuristics one shape to reason about.
-const _SHELL_TOOLS = new Set(["shell", "exec_command", "local_shell", "container.exec", "shell_command"]);
+// The clients whose instruction files the server knows how to read.
+const _INSTRUCTION_CLIENTS = new Set(["claude-code", "codex"]);
 
-/** A client's shell tool name folded onto "Bash"; other names pass through. */
-export function normalizeToolName(name) {
-  const n = String(name || "").trim();
-  return _SHELL_TOOLS.has(n) ? "Bash" : n;
+/** The headers that tell the server which repository and coding agent a
+ *  request comes from, so it leaves out the memories that repository's
+ *  instruction files already carry for that agent: `X-Loom-Repo: repo:<id>`
+ *  for a scope with a repository, and `X-Loom-Client` beside it for
+ *  `claude-code` or `codex`. {} without a repository. A caller passes the
+ *  scope it resolved: one process can resolve several directories, so the
+ *  headers are never kept anywhere between requests. A server that does not
+ *  read them ignores them. */
+export function repoHeader(scope, client = hookClient()) {
+  if (!scope?.repo) return {};
+  const headers = { "X-Loom-Repo": `repo:${scope.repo.id}` };
+  if (_INSTRUCTION_CLIENTS.has(client)) headers["X-Loom-Client"] = client;
+  return headers;
 }
 
-/** The shell command text of a tool input: a string as is; an argv array
- *  joined, with a leading `sh -c` / `bash -lc` wrapper stripped so the
- *  heuristics see the command the agent meant. "" when there is none. */
-export function commandText(toolInput) {
-  const ti = toolInput && typeof toolInput === "object" ? toolInput : {};
-  const c = ti.command !== undefined ? ti.command : ti.cmd;
-  if (typeof c === "string") return c;
-  if (!Array.isArray(c)) return "";
-  const parts = c.map((x) => String(x));
-  if (parts.length >= 3 && /^(ba|z|da|)sh$/.test(basename(parts[0])) && /^-l?c$/.test(parts[1])) {
-    return parts.slice(2).join(" ");
-  }
-  return parts.join(" ");
-}
+// --- tool-input shapes across clients -----------------------------------------
+// Codex edits files through `apply_patch`, whose input is the patch text; the
+// shell tool's name and command are read by lib/shell-command.mjs.
 
 /** File paths named by an apply_patch envelope (`*** Update File: path`,
  *  `*** Add File:`, `*** Delete File:`), in order, bounded. */
@@ -960,9 +1038,58 @@ export function truncate(text, max = 2000) {
 }
 
 const _hookEntryHeaders = entrypointHeaders(process.argv[1], fileURLToPath(new URL("../hooks/", import.meta.url)));
-let _hookPromptHeaders = { ..._hookEntryHeaders };
+// The hook call this process's requests serve, as attributeHook set it: its
+// payload, which names the line of work, and the headers that name the call.
+const NO_CALL = Object.freeze({ payload: null, headers: _hookEntryHeaders });
+let _hookCall = NO_CALL;
 // The script a shared hook process is running (runHooksTogether), so each names itself.
 const _hookScript = new AsyncLocalStorage();
+// Set in asHookScript: the requests serve no hook call.
+const _noCall = new AsyncLocalStorage();
+const hookCall = () => (_noCall.getStore() ? NO_CALL : _hookCall);
+// The line of work of each payload, read on the first request that needs it:
+// a hook that sends nothing runs no git.
+const _hookLines = new Map();
+const _lineHeaders = new WeakMap();
+// A host's process judges calls of many sessions and directories for as long
+// as it runs: past this many lines the memo starts again.
+export const HOOK_LINES_MAX = 256;
+
+/** The line of work of `payload`'s session and checkout (lib/line-of-work.mjs),
+ *  computed once per session and directory in a process: `PreToolUse` runs on
+ *  every tool call. A null line without a payload. */
+export function hookLine(payload = hookCall().payload) {
+  if (!payload) return null;
+  const key = `${String(payload.session_id ?? "")}\0${dirOf(payload.cwd)}`;
+  if (!_hookLines.has(key)) {
+    if (_hookLines.size >= HOOK_LINES_MAX) _hookLines.clear();
+    _hookLines.set(key, lineOf(payload, { git, resolveScope, lineageOf }));
+  }
+  return _hookLines.get(key);
+}
+
+/** The line headers a hook's requests carry: repository, branch and lineage,
+ *  and the client beside a repository, as `repoHeader` names it; computed once
+ *  per line. The client is the one promptHeaders names (clientOf): the code
+ *  hook's call's, else the hook's own, since a hook run inside its host's
+ *  process has no arguments of its own. {} outside a hook, and on any error: a
+ *  request is never held back by its line. */
+function hookLineHeaders() {
+  try {
+    const { payload } = hookCall();
+    const line = hookLine(payload);
+    if (!line) return {};
+    if (!_lineHeaders.has(line)) {
+      const headers = lineHeaders(line, (value) => redactSecrets(value));
+      const client = clientOf(payload);
+      if (headers["X-Loom-Repo"] && _INSTRUCTION_CLIENTS.has(client)) headers["X-Loom-Client"] = client;
+      _lineHeaders.set(line, headers);
+    }
+    return { ..._lineHeaders.get(line) };
+  } catch {
+    return {};
+  }
+}
 
 // --- transport ----------------------------------------------------------------
 // Every request the plugin makes goes through requestJson: one bound, one
@@ -1020,14 +1147,20 @@ export async function requestJson(
   url,
   { method = "POST", body, token = "", timeoutMs = requestTimeoutMs(), headers = {}, fetchImpl = httpFetch } = {},
 ) {
+  // A session off the record sends only its ledger mark (lib/off-record-gate.mjs).
+  const blocked = sendBlocked(url, body);
+  if (blocked) return blocked;
+  // Only past the gate: a blocked request spawns no git for its line.
+  const line = hookLineHeaders();
   try {
     const res = await fetchImpl(url, {
       method,
       headers: {
         ...(body === undefined ? {} : { "content-type": "application/json" }),
         ...(token ? { authorization: `Bearer ${token}` } : {}),
-        ..._hookPromptHeaders,
+        ...hookCall().headers,
         ...hookNameHeaders(_hookScript.getStore()),
+        ...line,
         ...headers,
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -1084,12 +1217,13 @@ export async function postBounded(opName, body, opts = {}) {
   return res.status >= 200 && res.status < 300 && res.body && typeof res.body === "object" ? res.body : null;
 }
 
-/** postBounded's answer with its status: 0 for no token, a timeout or a network error. */
-export async function postBoundedResult(opName, body, { token, serverUrl, timeoutMs } = {}) {
+/** postBounded's answer with its status: 0 for no token, a timeout or a network error.
+ *  `headers` are added to this one request (repoHeader). */
+export async function postBoundedResult(opName, body, { token, serverUrl, timeoutMs, headers } = {}) {
   const bearer = token || resolveToken();
   if (!bearer) return { status: 0, body: null };
   const bound = Number(timeoutMs) > 0 ? Number(timeoutMs) : requestTimeoutMs();
-  return requestJson(opUrl(opName, serverUrl), { body, token: bearer, timeoutMs: bound });
+  return requestJson(opUrl(opName, serverUrl), { body, token: bearer, timeoutMs: bound, headers });
 }
 
 // --- diagnostics ------------------------------------------------------------
@@ -1179,7 +1313,7 @@ export function redactSecrets(text, token = resolveToken()) {
 
 // Room past a cut for the longest bounded pattern (a JWT is under 10 KB), so
 // a secret that straddles the cut is still matched whole.
-const REDACT_MARGIN = 16 * 1024;
+export const REDACT_MARGIN = 16 * 1024;
 
 /** `redactSecrets` over the head of `text` its caller keeps (`max` chars, plus
  *  a margin): a multi-megabyte tool output is not scanned only to be cut. */
@@ -1342,7 +1476,8 @@ export async function runHooksTogether(raw, urls, payload, waits) {
   // Past any one hook's own bound: a settle of at most five seconds, then two requests.
   const exitMs = 2 * requestTimeoutMs() + 10000;
   scheduleExit(0, exitMs);
-  _hookPromptHeaders = { ..._hookEntryHeaders };
+  _hookCall = NO_CALL;
+  _hookLines.clear();
   shared = { raw, payload, mains: [], scopes: new Map(), tops: new Map() };
   for (const [i, url] of urls.entries()) {
     shared.script = basename(url);
@@ -1404,6 +1539,8 @@ export function runHookMain(main) {
     shared.mains.push({ main, script: shared.script, waitMs: shared.waitMs });
     return;
   }
+  // Codex runs a plugin hook only once it is trusted: the status check reads these marks.
+  noteHookRan(basename(process.argv[1] || ""), process.argv[2] || "", hookClient());
   Promise.resolve()
     .then(main)
     .then((answer) => {
@@ -1473,43 +1610,6 @@ export function normalizePayload(raw) {
   return out;
 }
 
-const MAX_STDIN_CHARS = 32 * 1024 * 1024;
-
-/** Stdin read to its end: "" when it is empty, cannot be read or holds more
- *  than MAX_STDIN_CHARS (an oversized payload is dropped, not parsed). Gives
- *  up waiting after a second with what arrived, so a host that never closes
- *  stdin cannot hold a hook open. */
-export function readStdinText() {
-  return new Promise((resolve) => {
-    let raw = "";
-    let settled = false;
-    let timer;
-    const done = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      process.stdin.pause();
-      resolve(raw);
-    };
-    try {
-      process.stdin.setEncoding("utf8");
-      process.stdin.on("data", (c) => {
-        raw += c;
-        if (raw.length > MAX_STDIN_CHARS) {
-          raw = "";
-          done();
-          process.stdin.destroy();
-        }
-      });
-      process.stdin.on("end", done);
-      process.stdin.on("error", done);
-    } catch {
-      done();
-    }
-    timer = setTimeout(done, 1000);
-  });
-}
-
 /** The host's hook payload in `raw` (JSON text), normalized: a plain object,
  *  {} for empty text, malformed JSON and any non-object value. */
 export function parsePayload(raw) {
@@ -1520,22 +1620,42 @@ export function parsePayload(raw) {
   }
 }
 
-function attributeHookPayload(payload) {
+/** Set the attribution headers (conversation, prompt, tool call, hook event)
+ *  that this process's requests carry from here on, outside asHookScript,
+ *  from a hook payload's `session_id`, `prompt_id` or `turn_id`,
+ *  `tool_use_id` and `hook_event_name`, and the line of work of its `cwd`. A
+ *  value that would be redacted is not sent. */
+export function attributeHook(payload) {
   const candidate = { ..._hookEntryHeaders, ...promptHeaders(payload) };
-  _hookPromptHeaders = Object.fromEntries(
-    Object.entries(candidate).filter(([, value]) => redactSecrets(value) === value),
-  );
+  _hookCall = {
+    payload,
+    headers: Object.fromEntries(Object.entries(candidate).filter(([, value]) => redactSecrets(value) === value)),
+  };
+  armSendGate(payload);
+  // The status check compares Codex's tool hold with the Loom tool calls that ran.
+  noteToolRan(process.argv[2] || "", payload.tool_name, hookClient());
   return payload;
+}
+
+/** Run `fn` as hook script `script` (its path) serving no hook call: its
+ *  requests name the script (hookNameHeaders) and carry no conversation,
+ *  prompt, tool call, hook event or line of work, as a process started as
+ *  the script sends them. For a host that does a script's work in its own
+ *  process while the hook judges calls there (lib/code-events.mjs
+ *  startInlineFlush). */
+export function asHookScript(script, fn) {
+  return _noCall.run(true, () => _hookScript.run(script, fn));
 }
 
 /** Read the host's hook payload (JSON on stdin), normalized. Resolves to a
  *  plain object: {} on EOF, on malformed JSON, on any non-object value and
- *  on a payload over MAX_STDIN_CHARS. Scripts that share a process share one
+ *  on a payload readStdinText drops. Scripts that share a process share one
  *  parse: each gets an object of its own whose values are the others' too,
  *  and none changes them. Also sets the attribution headers (conversation,
- *  prompt, tool call, hook event) that this process's requests carry. */
+ *  prompt, tool call, hook event) that this process's requests carry, and
+ *  arms the send gate of a session off the record. */
 export function readStdinJson() {
-  if (!shared) return readStdinText().then(parsePayload).then(attributeHookPayload);
+  if (!shared) return readStdinText().then(parsePayload).then(attributeHook);
   shared.payload ??= parsePayload(shared.raw);
-  return Promise.resolve({ ...attributeHookPayload(shared.payload) });
+  return Promise.resolve({ ...attributeHook(shared.payload) });
 }

@@ -4,11 +4,32 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { Tabs } from "@clickhouse/click-ui/Tabs";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import { addKnowledge, cancelIngestion, type CollectionEntry, type Identity, type IngestCancelResult } from "../api";
+import {
+  addKnowledge,
+  cancelIngestion,
+  type CollectionEntry,
+  type Identity,
+  type IngestCancelResult,
+  type LiveRevision,
+  type RevisionGuard,
+} from "../api";
+import { type SuiteHold, SuiteHoldNotice, suiteHold } from "../components/SuiteHoldNotice";
 import { toast, toastError } from "../components/Toast";
+import { WriteConflictNotice } from "../components/WriteConflictNotice";
 import { displayLink } from "../lib/displayLink";
 import { humanizeError, toastCommitted } from "../lib/errorWords";
 import { isPublicationPending } from "../lib/errors";
+import {
+  CREATE_ONLY,
+  type WriteConflict,
+  conflictOf,
+  liveConflict,
+  liveFreeAddress,
+  overRevision,
+  useOpenedRevision,
+} from "../lib/guardedWrite";
+import { useStore } from "../lib/state";
+import { useOpReason } from "../lib/useOpReason";
 import { DropZone } from "../components/ui/DropZone";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { TabTrigger } from "../components/ui/TabTrigger";
@@ -56,6 +77,13 @@ interface Props {
    *  Omit for the standard add-new flow. */
   replaceMode?: {
     sourceUri: string;
+    /** When the text of the list row the fields below come from was written (its
+     *  `ingested_at`): a document whose text was written since, or whose title or tags are
+     *  not the row's, is not replaced. */
+    listedAt: string;
+    /** The revision the opener loaded, which the write is guarded by; unset, the dialog
+     *  reads it as it opens. */
+    live?: LiveRevision;
     title?: string;
     description?: string;
     tags?: string[];
@@ -64,6 +92,9 @@ interface Props {
     sourceLink?: string | null;
     sourceModifiedAt?: string | null;
   };
+  /** A Replace's conflict Reload: the page shows the document as it is now (`live` false:
+   *  none is live). */
+  onReload?: (live: boolean) => void;
 }
 
 /** Whether this browser offers a folder to the file input. */
@@ -99,6 +130,7 @@ export function AddDocumentDialog({
   initialDrop,
   onAdded,
   replaceMode,
+  onReload,
 }: Props) {
   const placeName = place || identity.namespace;
   const [mode, setMode] = useState<"file" | "paste">("file");
@@ -137,6 +169,29 @@ export function AddDocumentDialog({
   const [busy, setBusy] = useState<IngestPhase | "save" | null>(null);
   const [step, setStep] = useState("");
   const [error, setError] = useState<string | null>(null);
+  // The pasted text a required regression suite refused. Typing leaves its notice; each
+  // Add starts without it, and it is drawn on the Paste tab when no error line is.
+  const [hold, setHold] = useState<SuiteHold | null>(null);
+  // The write its revision guard refused: nothing was stored, and the form keeps what was typed.
+  const [conflict, setConflict] = useState<WriteConflict | null>(null);
+  // The address the person last sent, every address an Add found taken, and the first one
+  // after them at which no document is live, which "Add as" offers.
+  const typedUri = useRef("");
+  const takenUris = useRef(new Set<string>());
+  const [nextFree, setNextFree] = useState("");
+  const opened = useOpenedRevision(
+    identity,
+    replaceMode
+      ? {
+          source_uri: replaceMode.sourceUri,
+          ingested_at: replaceMode.listedAt,
+          title: replaceMode.title ?? "",
+          tags: replaceMode.tags ?? [],
+        }
+      : null,
+    replaceMode?.live,
+  );
+  const shownConflict = conflict ?? opened.conflict;
   const fileRef = useRef<HTMLInputElement | null>(null);
   const folderRef = useRef<HTMLInputElement | null>(null);
   const following = useRef<AbortController | null>(null);
@@ -213,6 +268,10 @@ export function AddDocumentDialog({
     setSourceLink("");
     setAllowPartial(false);
     setError(null);
+    setHold(null);
+    setConflict(null);
+    takenUris.current.clear();
+    setNextFree("");
     setBusy(null);
     setStep("");
     setJobId(null);
@@ -308,6 +367,7 @@ export function AddDocumentDialog({
     sourceUri.trim() !== "" &&
     busy === null &&
     reading === null &&
+    (!replaceMode || opened.revision !== null) &&
     (mode === "file" ? !!file && !verdict?.refusal : content.trim() !== "");
 
   // Added: the list reads again and the dialog closes, whichever line said so.
@@ -320,23 +380,43 @@ export function AddDocumentDialog({
     toast(msg, level);
     closeAdded();
   };
+  // A write its revision guard refused: the notice says what is live. An Add's address counts
+  // as taken, and "Add as" offers the next one at which no document is live.
+  const showConflict = async (c: WriteConflict, signal?: AbortSignal) => {
+    takenUris.current.add(c.sourceUri);
+    // A failed read offers no address; the conflict is still said.
+    const free = replaceMode
+      ? ""
+      : await liveFreeAddress(identity, typedUri.current, takenUris.current, signal).catch(() => "");
+    if (signal?.aborted) return; // closed meanwhile: the dialog was reset
+    setNextFree(free);
+    setStep("");
+    setConflict(c);
+    setBusy(null);
+  };
 
-  const submitFile = async () => {
+  const submitFile = async (uri: string, guard: RevisionGuard) => {
     if (!file) return;
+    const adds = guard.expected_revision === 0;
     const ctrl = new AbortController();
     following.current = ctrl;
     setBusy("upload");
     try {
+      // The job meets its guard only once it publishes, after the extraction: a taken address
+      // or a revision written since is said before the file is sent.
+      const before = await liveConflict(identity, uri, guard, ctrl.signal);
+      if (before) return showConflict(before, ctrl.signal);
       const status = await ingestFile(
         identity,
         file,
         {
-          source_uri: sourceUri.trim(),
+          source_uri: uri,
           title: title.trim(),
           description: description.trim(),
           tags: tags(),
           allow_partial: allowPartial,
           ...sourceFields(),
+          ...guard,
         },
         (line, phase) => {
           setStep(line);
@@ -345,13 +425,17 @@ export function AddDocumentDialog({
         { signal: ctrl.signal, onQueued: setJobId },
       );
       if (status.state === "ready" || status.state === "partial") {
-        const what = `${replaceMode ? "Replaced" : "Added"} ${sourceUri.trim()}: revision ${status.revision}`;
+        const what = `${adds ? "Added" : "Replaced"} ${uri}: revision ${status.revision}`;
         if (status.state === "ready") finish(what);
         else {
           const lost = status.coverage?.lost?.length ? ` (lost: ${status.coverage.lost.join(", ")})` : "";
           finish(`${what}, partial: part of the file could not be read${lost}`, "info");
         }
         return;
+      }
+      if (status.error_code === "revision_conflict") {
+        const late = await liveConflict(identity, uri, guard, ctrl.signal, status.error_message);
+        if (late) return showConflict(late, ctrl.signal);
       }
       // The reason once, in the alert: the status line would repeat it.
       setStep("");
@@ -360,7 +444,7 @@ export function AddDocumentDialog({
       if (ctrl.signal.aborted) return; // closed while following: the job goes on
       if (e instanceof FollowLost) {
         // Queued, but no longer heard of: say it goes on rather than offer to send it again.
-        toast(goesOn(sourceUri.trim(), !!replaceMode), "info");
+        toast(goesOn(uri, !adds), "info");
         reset();
         onOpenChange(false);
         return;
@@ -370,22 +454,25 @@ export function AddDocumentDialog({
     setBusy(null);
   };
 
-  const submitText = async () => {
+  const submitText = async (uri: string, guard: RevisionGuard) => {
     setBusy("save");
     try {
       const r = await addKnowledge(identity, {
-        source_uri: sourceUri.trim(),
+        source_uri: uri,
         title: title.trim(),
         description: description.trim(),
         content,
         tags: tags(),
         ...sourceFields(),
+        ...guard,
       });
+      const conflicted = conflictOf(uri, r);
+      if (conflicted) return showConflict(conflicted);
       // Heads-up when this text duplicates an existing doc under a different source_uri.
-      if (r.duplicate_of_uri && r.duplicate_of_uri !== sourceUri.trim()) {
+      if (r.duplicate_of_uri && r.duplicate_of_uri !== uri) {
         toast(`Same content already in your library as "${r.duplicate_of_uri}" — keeping both`, "info");
       }
-      finish(replaceMode ? `Replaced ${replaceMode.sourceUri}` : "Document added");
+      finish(guard.expected_revision === 0 ? `Added ${uri}` : `Replaced ${uri}`);
     } catch (e) {
       // Saved, with only lists and search behind: closed as after a success, not sent again.
       if (isPublicationPending(e)) {
@@ -393,21 +480,44 @@ export function AddDocumentDialog({
         closeAdded();
         return;
       }
-      setError(humanizeError(e));
+      // A suite's hold is drawn above the buttons in place of the error line, and the form
+      // keeps what was typed: the same text is added once results exist for its hash.
+      const refused = suiteHold(e);
+      setHold(refused);
+      if (!refused) setError(humanizeError(e));
       setBusy(null);
     }
   };
 
+  // Each write starts without the last one's hold and conflict, so a second refusal is a new alert.
+  const send = (uri: string, guard: RevisionGuard) => {
+    setHold(null);
+    setConflict(null);
+    setError(null);
+    return mode === "file" ? submitFile(uri, guard) : submitText(uri, guard);
+  };
   const onSubmit = async () => {
     if (!canSubmit) return;
     // The server's rule for a link it stores, checked before anything is sent.
     if (sourceLink.trim() && !displayLink(sourceLink.trim())) {
+      setHold(null);
       setError("Source link: an https link with a host and no user name, such as https://wiki.example.com/page.");
       return;
     }
-    setError(null);
-    await (mode === "file" ? submitFile() : submitText());
+    typedUri.current = sourceUri.trim();
+    // A Replace writes over the revision opened; an Add only where no document is live.
+    await send(typedUri.current, replaceMode ? overRevision(opened.revision ?? 0) : CREATE_ONLY);
   };
+  // An Add's ways past a taken address: over the document live there, at the revision the
+  // conflict named, or at the next free address.
+  const replaceLive = ({ sourceUri: uri, current }: WriteConflict) =>
+    current ? () => void send(uri, overRevision(current.revision)) : undefined;
+  const addAs = (uri: string) => {
+    setSourceUri(uri);
+    void send(uri, CREATE_ONLY);
+  };
+  // The read of the revision a Replace is guarded by failed: nothing can be sent.
+  const errorLine = error ?? (opened.error ? humanizeError(opened.error, { read: true }) : null);
 
   // Closing during the upload cancels it (nothing is queued yet); the ingest call, a text
   // save and a Stop hold the dialog; once the job is followed it goes on without the dialog.
@@ -633,7 +743,23 @@ export function AddDocumentDialog({
               placeholder="https://wiki.example.com/page"
             />
             <IngestProgress step={step} />
-            {error && <Alert role="alert" state="danger" text={error} />}
+            {errorLine && <Alert role="alert" state="danger" text={errorLine} />}
+            {shownConflict && (
+              <WriteConflictNotice
+                act={replaceMode ? "replace" : "add"}
+                conflict={shownConflict}
+                atOpen={!conflict}
+                unsaved={mode === "paste" ? content : undefined}
+                onReload={replaceMode && onReload ? () => onReload(!!shownConflict.current) : undefined}
+                onReplace={replaceMode ? undefined : replaceLive(shownConflict)}
+                addAs={nextFree ? { uri: nextFree, add: () => addAs(nextFree) } : undefined}
+              />
+            )}
+            {/* The hold is the pasted text's: a file's job words its own in the line above, and
+                an error line is drawn alone. */}
+            {hold && !error && mode === "paste" && (
+              <PastedTextHold hold={hold} namespace={identity.namespace} retry={replaceMode ? "save" : "add"} />
+            )}
           </div>
           <ModalFooter>
             <Button type="secondary" htmlType="button" disabled={held} onClick={() => close(false)}>
@@ -658,6 +784,16 @@ export function AddDocumentDialog({
       )}
     </Modal>
   );
+}
+
+/** A suite's hold on the pasted text. Who is told to record results and offered the suite's
+ *  page: an administrator of the place the document goes to, when the pages show that
+ *  place. Mounted with the hold, so a dialog that meets none reads no role. */
+function PastedTextHold({ hold, namespace, retry }: { hold: SuiteHold; namespace: string; retry: "save" | "add" }) {
+  const pageNamespace = useStore((s) => s.identity?.namespace);
+  const reason = useOpReason("knowledge.suites.get", namespace);
+  const elsewhere = !!pageNamespace && namespace !== pageNamespace;
+  return <SuiteHoldNotice hold={hold} admin={!elsewhere && reason === null} retry={retry} />;
 }
 
 /** What a Stop came to: a running job only stops before it publishes, and one that ended

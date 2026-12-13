@@ -46,7 +46,7 @@ Any new write path sets the server-stamped `actor` and `source_class` (`server.m
 
 ## 3. Classify the table for erasure
 
-Erasure is a saga (`server/erasure/app/saga.py`). Its last step is a residue census over every table the read paths touch; any live row in scope fails the saga closed. `tests/unit/test_every_table_is_classified.py` fails for any `CREATE TABLE` in `schema.sql` that is not in exactly one of three lists in `server/erasure/store/census.py`:
+Erasure is a saga (`server/erasure/app/saga.py`). Its last step is a residue census over every table the read paths touch; any row in scope, a tombstoned one too, fails the saga closed. `tests/unit/test_every_table_is_classified.py` fails for any `CREATE TABLE` in `schema.sql` that is not in exactly one of three lists in `server/erasure/store/census.py`:
 
 | List                | Put the table here when                                                                                                               | You also add                                                                                                                          |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
@@ -76,7 +76,7 @@ Test the step's statement shape with a stub client, as `tests/unit/test_erasure_
 
 An `ALTER TABLE loom.<t> UPDATE|DELETE` is a ClickHouse mutation: it rewrites parts asynchronously and is not transactional. `tests/unit/test_clickhouse_mutation_inventory.py` counts every visible one under `server/` against `_EXPECTED_MUTATIONS`. A new one fails until you add it there with a comment saying why.
 
-Prefer a new version row on a `ReplacingMergeTree`, a tombstone column, or a lightweight `DELETE FROM`. Never use a mutation as a claim or lock a request waits on; the task inbox claims through a `KeeperMap` lease table instead.
+Prefer a new version row on a `ReplacingMergeTree`, a tombstone column, or a lightweight `DELETE FROM`. A table that carries a projection takes no lightweight delete: the same test fails on a `DELETE FROM` that names one, in the statement or through a constant of its module, because ClickHouse 26.4 keeps the masked rows in the projection ([rows that hold facts](../architecture/memory-architecture.md#rows-that-hold-facts)); delete from it with `ALTER TABLE … DELETE`. Never use a mutation as a claim or lock a request waits on; the task inbox claims through a `KeeperMap` lease table instead.
 
 ## Checklist
 

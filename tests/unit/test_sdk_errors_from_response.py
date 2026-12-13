@@ -155,6 +155,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "POLICY_FORBIDDEN": AuthInsufficient,
     "ASSISTANT_SELF_CALL": AuthInsufficient,
     "EMBED_TIMEOUT": BackendUnavailable,  # a 503 with no SDK class: mapped by status
+    "REQUEST_DEADLINE": BackendUnavailable,  # a 504 with no SDK class: mapped by status
     "GRANT_BUSY": BackendUnavailable,
     "NO_SIGNING_KEY": BackendUnavailable,  # a 503 with no SDK class: mapped by status
     "GATEWAY_REQUIRED": BackendUnavailable,  # a 503 with no SDK class, never retried
@@ -188,6 +189,10 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "QUOTA_EXCEEDED": PreconditionFailed,
     "REPO_QUOTA": PreconditionFailed,
     "DIRECTORY_RECONCILING": PreconditionFailed,  # its Retry-After says when to ask again
+    "ORG_NAME_RETIRED": PreconditionFailed,  # a deleted org's name is never reused
+    "ORG_NOT_SUSPENDED": PreconditionFailed,
+    "ORG_DELETE_GRACE": PreconditionFailed,  # its deletable_at says when to delete it
+    "ORG_REGISTRY_REQUIRED": PreconditionFailed,
     "ORG_REGISTRY_UNAVAILABLE": BackendUnavailable,  # no directory here: never retried
     "TENANCY_REFUSED": BackendUnavailable,  # a 503 with no SDK class, never retried
     "MODEL_CALL_UNATTRIBUTED": BackendUnavailable,  # a 500 with no SDK class: mapped by status

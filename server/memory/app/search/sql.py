@@ -99,10 +99,11 @@ def _anchor_pool_where(input: Any, params: dict[str, Any]) -> list[str]:
     )
 
 
-def anchor_pool_sql(where_sql: str) -> str:
+def anchor_pool_sql(where_sql: str, limit: int) -> str:
     """The entity / temporal anchor pool's statement: tags selected, plus the row's identity
     and scope so the post-fusion belt can judge the row in process. `where_sql` is
-    `_anchor_pool_where` plus the anchor terms.
+    `_anchor_pool_where` plus the anchor terms; `limit` is the pool's size, the value the
+    caller binds to `{limit}`, which sets the shortlist a codes-first read rescores.
 
     Exact, one sort takes the pool: by distance, then in row order, so rows that hold one
     value, which tie on distance, are taken in row order, and the sort keeps no more rows
@@ -111,7 +112,7 @@ def anchor_pool_sql(where_sql: str) -> str:
     distance alone and the outer one puts the rows it took in row order where they tie. It
     returns the rows its codes kept: of rows that hold one value any number can be missing,
     wherever they rank, as on every codes-first read."""
-    codes_sql = vector_search_settings(table="loom.memory_embeddings")
+    codes_sql = vector_search_settings(limit=limit, table="loom.memory_embeddings")
     if not codes_sql:
         return f"""
                 SELECT e.memory_key AS memory_key,

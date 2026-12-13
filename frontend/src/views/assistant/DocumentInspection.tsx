@@ -8,6 +8,7 @@ import type {
   IngestFinding,
   InspectDocument,
   KnowledgeInspection,
+  PostingsState,
   SourceJobs,
 } from "../../api";
 import { SectionHeading } from "../../components/ui";
@@ -33,13 +34,14 @@ const MEMORY_CHECK_LABEL: Record<string, string> = {
   episodic_blobs: "Episodic blobs",
 };
 
-// server/knowledge/app/inspect.py _CHECKS and _INGEST_CHECKS. A code the page does not know
-// yet (a newer server) is shown by its code.
+// server/knowledge/app/inspect.py _CHECKS, TEXT_RANKING and _INGEST_CHECKS. A code the page
+// does not know yet (a newer server) is shown by its code.
 const FINDING_LABEL: Record<string, string> = {
   documents_without_chunks: "Documents with no chunk",
   unembedded_chunks: "Chunks with no vector",
   chunks_under_other_model: "Chunks under another embedding model",
   mixed_live_versions: "Two live versions",
+  lexical_ranks_from_text: "Lexical search ranks from chunk text",
   ingest_backlog: "Backlog",
   extractor_unavailable: "Extractor unavailable",
   ingest_missing_access: "Missing access",
@@ -47,6 +49,11 @@ const FINDING_LABEL: Record<string, string> = {
   ingest_failed_on_server: "Failed on the server's side",
   extraction_incomplete: "Extraction incomplete",
 };
+
+// What a check counts when it is not its section's noun. The ranking check counts chunks and
+// samples no document, so nothing of it is "not listed".
+const TEXT_RANKING = "lexical_ranks_from_text";
+const FINDING_NOUN: Record<string, string> = { extraction_incomplete: "document", [TEXT_RANKING]: "chunk" };
 
 // The kinds the findings contract names: the deployment's state, a file that breaks the
 // extractor's contract, a pattern in what was written or kept. One group each, so a
@@ -261,12 +268,53 @@ function ChunkSection({ result }: { result: KnowledgeInspection }) {
           )}
         </>
       )}
+      {/* Read apart from the chunk counts, under the same embedding model. */}
+      {c.embedder_model !== "" && <LexicalIndexLine postings={result.postings} />}
       <FindingGroups
         findings={result.findings}
         noun="document"
         notRun={checksSkipped(result, CHUNK_CHECKS) ? ["The chunk checks did not run."] : []}
       />
     </section>
+  );
+}
+
+/** How far the namespace's postings are, on one line: the state the worker that fills them
+ *  recorded, with its last check or the share of the chunks search ranks that hold postings.
+ *  Nothing for an answer without the block; a failed read (null) is said. */
+function LexicalIndexLine({ postings: p }: { postings: PostingsState | null | undefined }) {
+  if (p === undefined) return null;
+  const chunks = p ? plural(p.rankable_chunks, "chunk") : "";
+  return (
+    <p className="text-text tabular" data-testid="docs-lexical-index">
+      Lexical index:{" "}
+      {p === null ? (
+        "not read"
+      ) : p.reset_requested_at ? (
+        // The counts are of postings the reset deletes.
+        <>
+          reset requested <ListTime time={p.reset_requested_at} />, its postings are deleted and written again
+        </>
+      ) : p.state === "complete" ? (
+        <>
+          complete
+          {p.checked_at && (
+            <>
+              , checked <ListTime time={p.checked_at} />
+            </>
+          )}
+        </>
+      ) : p.state === "filling" ? (
+        // Postings of chunks search no longer ranks stay counted: never past the whole.
+        `filling, ${
+          p.rankable_chunks
+            ? `${percent(p.chunk_rows, Math.min(1, p.chunk_rows / p.rankable_chunks))} of ${chunks}`
+            : chunks
+        }`
+      ) : (
+        `not started, ${chunks}`
+      )}
+    </p>
   );
 }
 
@@ -382,7 +430,7 @@ function FindingGroups({
             {hits.length > 0 && (
               <ul className="space-y-2" aria-label={label}>
                 {hits.map((f) => (
-                  <FindingCard key={f.code} finding={f} noun={f.code === "extraction_incomplete" ? "document" : noun} />
+                  <FindingCard key={f.code} finding={f} noun={FINDING_NOUN[f.code] ?? noun} />
                 ))}
               </ul>
             )}
@@ -451,7 +499,9 @@ function FindingCard({ finding: f, noun }: { finding: DocumentFinding | IngestFi
           Also ingested from a file: <span className="font-mono break-all">{ingestedOnly.join(", ")}</span>
         </p>
       )}
-      {!f.samples_complete && more > 0 && <p className="text-xs text-text-muted">and {fmtInt(more)} more not listed</p>}
+      {!f.samples_complete && more > 0 && f.code !== TEXT_RANKING && (
+        <p className="text-xs text-text-muted">and {fmtInt(more)} more not listed</p>
+      )}
       <p className="text-xs text-text">What to do: {f.remedy}</p>
       <ExactNames refs={f.refs} />
       {f.uncertainty && <p className="text-xs text-text-muted">{f.uncertainty}</p>}

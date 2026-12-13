@@ -36,7 +36,7 @@ import importlib
 import json
 import re
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -436,11 +436,21 @@ def _setting_default(name: str | None) -> str:
     return str(getattr(_loaded_defaults(), name))
 
 
-def _module_summary(module: str) -> str:
+def _module_summary(module: str, pass_attr: str | None = None) -> str:
+    """The first sentence of the worker module's docstring, or of its `pass_attr`
+    function's (a second row that runs a module another row runs)."""
     path = ROOT / (module.replace(".", "/") + ".py")
     if not path.exists():
         return ""
-    return first_sentence(ast.get_docstring(ast.parse(path.read_text(encoding="utf-8"))))
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    if pass_attr is not None:
+        node = next(
+            n
+            for n in tree.body
+            if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef) and n.name == pass_attr
+        )
+        return first_sentence(ast.get_docstring(node))
+    return first_sentence(ast.get_docstring(tree))
 
 
 def render_workers() -> str:
@@ -450,7 +460,9 @@ def render_workers() -> str:
         "| Worker | What it does | Switched on by | Default | Cadence setting | Default (s) |",
         "| --- | --- | --- | --- | --- | --- |",
     ]
+    shared = {m for m, n in Counter(w.module for w in registry._WORKERS).items() if n > 1}
     for w in sorted(registry._WORKERS, key=lambda w: w.name):
+        own_pass = w.pass_attr if w.module in shared and w.pass_attr != "run_pass" else None
         enabled = f"`LOOM_{w.enabled.upper()}`" if w.enabled else "always on"
         if w.also_requires:
             enabled += f" + `LOOM_{w.also_requires.upper()}`"
@@ -464,7 +476,7 @@ def render_workers() -> str:
             cadence = "fixed"
             cadence_default = str(w.interval)
         out.append(
-            f"| `{w.name}` | {_cell(_module_summary(w.module))} | {enabled} | "
+            f"| `{w.name}` | {_cell(_module_summary(w.module, own_pass))} | {enabled} | "
             f"{default} | {cadence} | {cadence_default} |"
         )
     return "\n".join(out) + "\n"
@@ -481,7 +493,9 @@ def _flags(node: dict) -> str:
         opts = a.get("option_strings") or []
         if a.get("action") in ("_HelpAction", "_SubParsersAction", "_VersionAction"):
             continue
-        names.append(f"`{opts[-1]}`" if opts else f"`<{a.get('metavar') or a['dest']}>`")
+        # The last spelling, the long one; a BooleanOptionalAction switch by its `--x`.
+        flag = (opts[0] if a.get("action") == "BooleanOptionalAction" else opts[-1]) if opts else ""
+        names.append(f"`{flag}`" if flag else f"`<{a.get('metavar') or a['dest']}>`")
     return ", ".join(names)
 
 
@@ -596,7 +610,10 @@ def _error_class_text(code: str, status: int) -> str:
     answer = "yes" if retryable else "no"
     # server.core.errors.handler_failure_detail: a handler's 5xx on an op that is not idempotent.
     if retryable and status >= 500:
-        answer = "yes for an idempotent op, no for another op once it ran"
+        answer = (
+            "yes for an idempotent op, no for another op once it ran unless the error says"
+            " the call stored nothing"
+        )
     if code in UNVERIFIED_CODES:
         # Where MCP answers the same either way is said once, in the envelope section.
         answer += (

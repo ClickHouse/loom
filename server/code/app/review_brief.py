@@ -12,6 +12,7 @@ open PR (`open: true`) is by definition outside it and is briefed against it."""
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import time
@@ -66,7 +67,9 @@ class _Served(NamedTuple):
 
 async def call_code_op(op: str, body: dict[str, Any]) -> dict[str, Any]:
     """The brief builder's op seam: a code.* op handler invoked in-process as the consumer
-    `review_brief` (its trace rows are attributable and filterable)."""
+    `review_brief` (its trace rows are attributable and filterable). code.impact runs no
+    check for the repository groups not searched: its cause asks for a call with
+    `repo_group`, which no reader of a stored brief can make."""
     from server.code.app.blame import handle_code_blame_range
     from server.code.app.coverage import handle_code_coverage_claim, handle_code_test_home
     from server.code.app.settings import handle_code_setting_facts
@@ -75,7 +78,10 @@ async def call_code_op(op: str, body: dict[str, Any]) -> dict[str, Any]:
     from server.code.app.symbol_history import handle_code_symbol_history
 
     table: dict[str, tuple[Any, Any]] = {
-        "code.impact": (CodeImpactInput, handle_code_impact),
+        "code.impact": (
+            CodeImpactInput,
+            functools.partial(handle_code_impact, check_unsearched=False),
+        ),
         "code.coverage_claim": (CodeCoverageClaimInput, handle_code_coverage_claim),
         "code.test_home": (CodeTestHomeInput, handle_code_test_home),
         "code.test_gate": (CodeTestGateInput, handle_code_test_gate),
@@ -835,6 +841,18 @@ async def _build_on_miss(
         degradations.partial("code.review_brief", "brief_missing", e)
         return _Served(None, "missing")
     return _Served(payload, source)
+
+
+async def merged_pr_facts(
+    repo: CodeRepo, org: str, ns: str, cfg: Any, *, pr_number: int
+) -> dict[str, Any] | None:
+    """The facts of PR `pr_number` merged inside the indexed head, read as `_build_on_miss`
+    reads them: the PR ledger's row when it names the merge commit, else the mirror's
+    (`_mirror_facts`); None when neither holds it."""
+    facts = await repo.pr_merge_facts(org, ns, pr_number=pr_number, merge_sha="")
+    if facts and sha_text(facts.get("merge_sha")):
+        return facts
+    return await _mirror_facts(repo, org, ns, cfg, pr_number=pr_number, merge_sha="")
 
 
 async def _mirror_facts(

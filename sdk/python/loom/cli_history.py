@@ -109,10 +109,10 @@ agent's, user's and session's keys the token may read; `--agent`, `--user-id` an
 
 `loom history versions` lists the revisions of one key, newest first, with
 `memory.history`: one line a revision (its version, when it was recorded, who wrote it,
-its status, and the record-time period it stood for). `--since` and `--until` keep the
-revisions recorded in that period. `--diff A B` reads the two versions with
-`memory.get`, prints who wrote each and when, and a unified diff of the two texts, or
-says which side is redacted or withheld.
+its status, the record-time period it stood for and, for a rejected revision, the
+reason given). `--since` and `--until` keep the revisions recorded in that period.
+`--diff A B` reads the two versions with `memory.get`, prints who wrote each and when,
+and a unified diff of the two texts, or says which side is redacted or withheld.
 
 `loom history coverage` says what a read of the namespace at another time can answer
 for, with `namespace.history_coverage`, and reads no content: one line a kind of
@@ -126,24 +126,25 @@ it by kind, then the sentence of the start and the sentence of the end.
 `loom history amend` corrects what a key says about a past period, with
 `memory.amend`: `--value`, or the text of `--value-file`, is recorded as what the key
 held from `--from` up to, not including, `--to`. The key's current text is kept, and its
-stated start moves to `--to` when the period overlaps it. It prints the versions of the
-correction and of the current text's new copy and, when the start moved, the new start.
+start moves to `--to` when the period ends after that start or the text has no known
+start. It prints the versions of the correction and of the current text's new copy and,
+when the start moved, the new start.
 The key is resolved across the namespace unless `--agent`, `--user-id` or
 `--session-id` narrows it. `--if-match` amends only while the current text carries that
 content hash. It is a write: it prints no coverage sentence. Exit 1 when no live row
 carries the key.
 
 `loom history run RUN_ID` lists what a run was served, with `run.reliance`: one line an
-item (its kind, its key, its state, the versions it was served at, when it was last
-served, and with `--content` how the history names the revision and what happened to
-the item since) and the coverage sentence last. A revision every read of which carried
-a time field is marked `past-time read`. `--request-id ID` lists what one request
-served instead of a run. `--content` prints under each revision the text the run was
-served, where its history retains it, and under the item what it says now when that
-differs; a revision that is not retained, removed or withheld says so and prints no
-text. `--key` keeps the items with that key and may be repeated. `--served-key KEY`
-lists the runs that were served one item instead, with `run.list`: a memory key, or
-with `--kind` a document's source URI or a skill's name.
+item (its kind, its key, its state, the version its report named, the versions it was
+served at, when it was last served, and with `--content` how the history names the
+revision and what happened to the item since) and the coverage sentence last. A revision
+every read of which carried a time field is marked `past-time read`. `--request-id ID`
+lists what one request served instead of a run. `--content` prints under each revision
+the text the run was served, where its history retains it, and under the item what it
+says now when that differs; a revision that is not retained, removed or withheld says so
+and prints no text. `--key` keeps the items with that key and may be repeated.
+`--served-key KEY` lists the runs that were served one item instead, with `run.list`: a
+memory key, or with `--kind` a document's source URI or a skill's name.
 
 Exit 0 when the server answered for the time asked, whatever the verdict. Exit 1 when
 the server refuses the call, its answer carries no coverage, or it names a bound in
@@ -1167,13 +1168,22 @@ def versions_request(args: argparse.Namespace) -> dict[str, Any]:
 
 def render_version(row: Mapping[str, Any]) -> str:
     """One revision on one line: its version, when it was recorded, who wrote it, its
-    status, and the record-time period it stood for."""
+    status, the record-time period it stood for and, where the server answers one, why
+    it was rejected."""
     held = row.get("held_for") or {}
     period = f"held {_line(held.get('start') or '')} to {_line(held.get('end') or 'now')}"
     status = "deleted" if row.get("tombstoned_at") else row.get("status") or ""
     parts = (row.get("version_text") or row.get("version"), row.get("written_at") or "")
+    reason = row.get("rejection_reason")
     return "  ".join(
-        (*(_line(p) for p in parts), _line(row.get("actor") or "-"), _line(status), period)
+        (
+            *(_line(p) for p in parts),
+            _line(row.get("actor") or "-"),
+            _line(status),
+            period,
+            # Named: a delete of a rejected key copies the reason onto its own line.
+            *([f"rejection reason: {_line(reason)}"] if reason else []),
+        )
     )
 
 
@@ -1500,6 +1510,8 @@ def render_run(answer: Mapping[str, Any], *, content: bool) -> str:
             for r in revisions
         )
         head = f"{item['kind']}  {item['key']}  {item['state']}"
+        if item.get("reported_version"):
+            head += f"  reported version {item['reported_version']}"
         if versions:
             head += f"  versions {versions}"
         if item.get("last_served_at"):

@@ -270,17 +270,27 @@ export interface NamespaceInfo {
   tags: string[];
   active: boolean;
   conversation_logging_enabled?: boolean;
+  /** Whether the namespace is the caller's own, where a writer sets its Record
+   *  conversations switch. A server that does not answer it sends no field. */
+  own?: boolean;
   /** null/undefined = inherit the server default; false = this namespace declined
    *  to have its prompt/completion text captured. */
   capture_generation_io?: boolean | null;
   /** true and false force the extraction coverage sweep on and off; null/undefined leaves
    *  it to each ingest's density. */
   coverage_sweep?: boolean | null;
+  /** false: session captures here record no user correction; true or null/undefined: they
+   *  do while the server's setting is on. */
+  user_corrections?: boolean | null;
   /** The defaults (manual, 2 passed, 0 failed, never rejects) when none is stored. */
   proposal_policy?: ProposalPolicy;
   /** Whether the curator's scheduled pass reads the namespace: `off` when never set, else
    *  the stored word, which can be a mode a newer server stored. */
   curator_mode?: string | null;
+  /** Whether new shared memory from a writer who is not a person waits for one: `off` when
+   *  never set, else the stored word, which reads as on and can be one a newer server
+   *  stored. A server that does not serve the rule sends no field. */
+  review_policy?: string | null;
   daily_cost_cap_usd?: number;
   daily_user_cost_cap_usd?: number;
   budget_alert_inbox?: string;
@@ -350,10 +360,14 @@ export interface NamespaceRegisterFields {
   capture_generation_io?: boolean | null;
   /** Omit to keep the stored choice; null returns it to each ingest's density. */
   coverage_sweep?: boolean | null;
+  /** Omit to keep the stored switch. */
+  user_corrections?: boolean;
   /** Omit to keep the stored policy; it is written whole. */
   proposal_policy?: ProposalPolicy;
   /** Omit to keep the stored mode. */
   curator_mode?: CuratorMode;
+  /** Omit to keep the stored rule. */
+  review_policy?: "off" | "independent";
 }
 
 type RegisterResult = { registered: boolean; namespace: string; updated_at: string; visibility?: string };
@@ -403,11 +417,17 @@ export async function registerNamespace(
   if (opts.coverage_sweep !== undefined) {
     body["coverage_sweep"] = opts.coverage_sweep;
   }
+  if (opts.user_corrections !== undefined) {
+    body["user_corrections"] = opts.user_corrections;
+  }
   if (opts.proposal_policy !== undefined) {
     body["proposal_policy"] = opts.proposal_policy;
   }
   if (opts.curator_mode !== undefined) {
     body["curator_mode"] = opts.curator_mode;
+  }
+  if (opts.review_policy !== undefined) {
+    body["review_policy"] = opts.review_policy;
   }
   return post("/v1/namespace.register", body);
 }
@@ -609,17 +629,16 @@ export interface ErasureRequestResult {
   failure_reason: string;
 }
 
-/** POST /v1/erasure.request: runs the delete saga and answers when it ends, or
- *  `in_progress` when another run of it is still at work. `purge` hard-deletes instead
- *  of tombstoning, with no restore window. */
+/** POST /v1/erasure.request: runs the delete saga, which deletes every row of the scope
+ *  with no restore window, and answers when it ends, or `in_progress` when another run
+ *  of it is still at work. */
 export async function requestErasure(
   org: string,
   scope: ErasureScope,
   requester: string,
-  purge: boolean,
   signal?: AbortSignal,
 ): Promise<ErasureRequestResult> {
-  return post("/v1/erasure.request", { org, ...scope, requester, purge }, signal);
+  return post("/v1/erasure.request", { org, ...scope, requester }, signal);
 }
 
 /** Mirrors `server/erasure/api/erasure.py::ErasureStatusOutput` (the parts shown). */
@@ -1081,6 +1100,8 @@ export interface MemoryHistoryEntry {
   pinned?: boolean;
   // State a version can change with the value unchanged.
   status?: string;
+  /** The stored reason of a rejected version; null where none is stored or its text is not served. */
+  rejection_reason?: string | null;
   conflict_with?: string[];
   tags?: string[];
   verified_at?: string | null;

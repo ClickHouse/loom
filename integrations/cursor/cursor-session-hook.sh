@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Cursor hook: hand one agent conversation's transcript to
-# `loom ingest-transcript`. README.md next to this file holds the contract:
-# the events it reads, the transcript shape, identity and what is captured.
+# `loom ingest-transcript`. integrations/cursor/README.md in the Loom
+# repository holds the contract: the events it reads, the transcript shape,
+# identity and what is captured.
 #
 # Hook mode (no argument): the hook JSON arrives on stdin. Every outcome
 # exits 0 and prints `{}` on stdout, because stdout is the hook's JSON reply
@@ -45,8 +46,11 @@ if [[ -z "${LOOM_NAMESPACE:-}" ]]; then
   log "LOOM_NAMESPACE is not set; nothing sent"
   finish 2
 fi
-if [[ -z "${LOOM_API_KEY:-}" && ! -s "$HOME/.loom/token" ]]; then
-  log "no token: set LOOM_API_KEY or save one to ~/.loom/token; nothing sent"
+# The CLI also reads the token from its config file, where `loom install` writes it.
+config="${LOOM_CONFIG_FILE:-$HOME/.loom/config.json}"
+if [[ -z "${LOOM_API_KEY:-}" && ! -s "$HOME/.loom/token" ]] \
+  && ! grep -q '"token"' "$config" 2>/dev/null; then
+  log "no token: set LOOM_API_KEY, or save one to ~/.loom/token or ~/.loom/config.json; nothing sent"
   finish 2
 fi
 LOOM_BIN="${LOOM_BIN:-loom}"

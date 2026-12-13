@@ -12,6 +12,7 @@ schema checks listed and run over a running server
 from __future__ import annotations
 
 import argparse
+import shlex
 import sys
 import time
 from typing import TYPE_CHECKING, Any
@@ -27,7 +28,9 @@ if TYPE_CHECKING:
 
 def register_knowledge_cli(sub: Any) -> None:
     p = sub.add_parser(
-        "knowledge", help="Knowledge documents, their sources and their schema checks."
+        "knowledge",
+        help="Knowledge documents, their sources and their schema checks (`loom docs` "
+        "reaches a server from any terminal with your stored session).",
     )
     ksub = p.add_subparsers(dest="subcommand", required=True)
     p_sync = ksub.add_parser(
@@ -93,13 +96,19 @@ def _cmd_sync(args: argparse.Namespace) -> int:
                 full=bool(args.full),
             )
         limit = "document" if result.cut_reason == CUT_DOCUMENTS else "time"
+        # Files a required regression suite holds: counted only when there are any.
+        held = f"{result.checks_held} held by a required suite, " if result.checks_held else ""
         print(
             f"{args.namespace}: {result.synced} of {result.sources} source(s) synced, "
             f"{result.changed} written, {result.removed + result.retired} retired, "
-            f"{result.unconverted} unconverted, {result.skipped} skipped, "
+            f"{result.unconverted} unconverted, {result.skipped} skipped, {held}"
             f"{result.extracted} mined for decisions"
             + (f"; stopped at the per-pass {limit} limit, run again to go on" if result.cut else "")
         )
+        if held:
+            # The source list names each held file with the hash results are recorded under.
+            listing = f"loom knowledge source list --namespace {shlex.quote(args.namespace)}"
+            print(f"held files: {listing}")
         for line in result.errors:
             print(f"error: {line}", file=sys.stderr)
         await _record(args.namespace, started, result)

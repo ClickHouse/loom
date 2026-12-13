@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from server.auth import authz
 from server.auth.authz import unwielded_note
+from server.core import pg
 from server.core.ch import set_query_tag
 from server.core.errors import AuthInsufficientError
 from server.core.logging_config import log_value
@@ -171,6 +172,20 @@ async def admin_schema_status() -> SchemaStatusOutput:
     )
 
 
+async def _add_anchor_repositories(merged: dict[str, dict[str, Any]]) -> None:
+    """`repositories` under the document anchor worker's entry: each trunk's last pass,
+    failing first, then by lag. Absent when it cannot be read."""
+    from server.knowledge.app import anchor_pass
+
+    entry = merged.get("code_doc_anchors")
+    if entry is None:
+        return
+    try:
+        entry["repositories"] = await anchor_pass.repository_rows()
+    except Exception as e:  # noqa: BLE001 — the status answers without the repositories
+        log.warning("workers.status: anchor repositories not read (%s)", type(e).__name__)
+
+
 async def _add_public_counts(
     merged: dict[str, dict[str, Any]], store_rows: list[dict[str, Any]]
 ) -> None:
@@ -230,7 +245,7 @@ async def admin_workers_status() -> WorkersStatusOutput:
         if mode == "cell":
             detail = f"Runs only {RUNS_UNDER_TEXT[mode]}; this process is not on a cell."
         elif mode:
-            here = RUNS_UNDER_TEXT[settings.storage_authority]
+            here = RUNS_UNDER_TEXT[pg.authority()]
             detail = f"Runs only {RUNS_UNDER_TEXT[mode]}; this deployment runs {here}."
         base: dict[str, object] = {
             "enabled": enabled,
@@ -243,6 +258,7 @@ async def admin_workers_status() -> WorkersStatusOutput:
         out[name] = {**base, **snapshot.get(name, {})}
     merged = status_store.merge_status(out, store_rows)
     await _add_public_counts(merged, store_rows)
+    await _add_anchor_repositories(merged)
     return WorkersStatusOutput.model_validate(
         {
             "workers": merged,
@@ -372,8 +388,8 @@ async def admin_events_tail(
 async def admin_budget_violations(
     input: BudgetViolationsInput, auth: Annotated[Any, Depends(require_admin)] = None
 ) -> BudgetViolationsOutput:
-    """Aggregate recent `budget.violated` events (loom.events)
-    for ops alerting."""
+    """Aggregate recent `budget.violated` events (loom.events): a sampled
+    per-namespace drill-down of the requests over their latency budget."""
     since_seconds = input.since_seconds
     orgs = await _orgs_to_read(
         auth,
@@ -722,12 +738,23 @@ async def admin_tenant_quota_set(
     Body shapes:
       {org, unit, limit}        — install: the org is held to `limit` in `unit`
       {org, unit, clear: true}  — remove: the deployment's default applies again
+
+    Setting a memories or documents limit needs the Postgres memory authority; a clear and
+    a code_repos limit are taken in both modes.
     """
-    from server.core import org_quota
+    from server.core import org_quota, pg
     from server.core import runtime_overrides as ro
+    from server.core.errors import PreconditionFailedError
 
     set_query_tag("admin.tenant_quota_set")
     await admit_org(info, input.org, "set a quota for")
+    # A clear is taken in both modes: it removes a row an earlier build stored, which a
+    # later move to the Postgres authority would otherwise adopt.
+    if input.limit is not None and input.unit in org_quota.COUNTED_UNITS and not pg.enabled():
+        raise PreconditionFailedError(
+            f"a {input.unit} limit needs the Postgres memory authority: a ClickHouse-only "
+            "deployment holds no org to one; nothing was changed"
+        )
     key = (input.org, input.unit)
     # The stored row, not this process's view: another process may have changed it.
     stored = (await ro.load()).get(ro.TENANT_QUOTA, {}).get(key)

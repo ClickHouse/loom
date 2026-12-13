@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from server.core.ch_writes import async_insert_settings
@@ -74,3 +75,108 @@ async def insert(rows: list[dict[str, Any]], *, ch: _CHClient | None = None) -> 
     await (ch or _default_client()).insert(
         TABLE, rows, settings=async_insert_settings(background=True)
     )
+
+
+# The most items one request match names: the hits of a report's search reference.
+MATCH_ITEMS = 20  # not a setting: the bound the report's wire field states
+
+
+async def request_items(
+    org: str,
+    namespace: str,
+    request_id: str,
+    actor: str,
+    items: Sequence[tuple[str, str]],
+    *,
+    ch: _CHClient | None = None,
+) -> set[tuple[str, str]]:
+    """The `(kind, item_key)` pairs among the first `MATCH_ITEMS` of `items` that a read
+    of the last day served in the namespace under `request_id` to `actor`. Each pair is
+    one prefix of the sort key cut to a day. The version is not compared: a receipt
+    holds the version of the row the answer's text came from, which can differ from the
+    one on the wire. No item, no statement."""
+    from server.core.repo_base import _default_client
+
+    pairs = list(dict.fromkeys((str(kind), str(key)) for kind, key in items))[:MATCH_ITEMS]
+    if not pairs:
+        return set()
+    rows = await (ch or _default_client()).query_all(
+        """
+        SELECT kind, item_key
+        FROM loom.read_receipts
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND (kind, item_key) IN {items:Array(Tuple(String, String))}
+          AND ts >= now() - INTERVAL 1 DAY
+          AND request_id = {rid:String} AND actor = {actor:String}
+        LIMIT 1 BY kind, item_key
+        LIMIT {n:UInt32}
+        """,
+        params={
+            "org": org,
+            "ns": namespace,
+            "items": pairs,
+            "rid": request_id,
+            "actor": actor,
+            "n": MATCH_ITEMS,
+        },
+    )
+    return {(str(r["kind"]), str(r["item_key"])) for r in rows}
+
+
+async def keys_served_to_run(
+    org: str, namespace: str, run_id: str, since: datetime, n: int, *, ch: _CHClient | None = None
+) -> list[str]:
+    """The memory keys reads labelled with `run_id` served in the namespace since `since`,
+    newest first, at most `n`: what a session's start pack, prompt recalls and file
+    context showed it. By `run_id` alone (`run_id_bloom_idx`): an `OR session_id` would
+    read the namespace's receipts of the whole month."""
+    from server.core.repo_base import _default_client
+
+    rows = await (ch or _default_client()).query_all(
+        """
+        SELECT item_key, max(ts) AS last_ts
+        FROM loom.read_receipts
+        WHERE org = {org:String} AND namespace = {ns:String} AND kind = 'memory'
+          AND run_id = {run:String} AND ts >= {since:DateTime}
+        GROUP BY item_key
+        ORDER BY last_ts DESC
+        LIMIT {n:UInt32}
+        """,
+        params={"org": org, "ns": namespace, "run": run_id, "since": since, "n": n},
+    )
+    return [str(r["item_key"]) for r in rows]
+
+
+async def keys_read_in_session(
+    org: str,
+    namespace: str,
+    keys: Sequence[str],
+    since: datetime,
+    *,
+    session_id: str,
+    run_id: str,
+    ch: _CHClient | None = None,
+) -> set[str]:
+    """Those of `keys` (at most `MATCH_ITEMS`) a read served in the namespace since `since`
+    under the session or its run. Only a named id matches: a read that named no session or
+    run is stored under `'-'`, which is no one's. No key or no named id, no statement."""
+    from server.core.repo_base import _default_client
+
+    wanted = list(dict.fromkeys(keys))[:MATCH_ITEMS]
+    ids = {col: v for col, v in (("session_id", named(session_id)), ("run_id", named(run_id))) if v}
+    if not wanted or not ids:
+        return set()
+    # The column names are the literals above; the ids are bound.
+    either = " OR ".join(f"{col} = {{{col}:String}}" for col in ids)
+    rows = await (ch or _default_client()).query_all(
+        f"""
+        SELECT DISTINCT item_key FROM loom.read_receipts
+        WHERE org = {{org:String}} AND namespace = {{ns:String}} AND kind = 'memory'
+          AND item_key IN {{keys:Array(String)}} AND ts >= {{since:DateTime}}
+          AND ({either})
+        LIMIT {{n:UInt32}}
+        """,
+        params={"org": org, "ns": namespace, "keys": wanted, "since": since, "n": len(wanted)}
+        | ids,
+    )
+    return {str(r["item_key"]) for r in rows}

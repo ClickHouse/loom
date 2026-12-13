@@ -108,7 +108,7 @@ Node.js 22 and the worker package's Python environment.
      --missing "Berth note 404" --truncated "Tide table"
    ```
 
-5. Run `make format`, then remove the wiki: `docker rm -f wiki-recording`.
+5. Run `make format`, then remove the wiki: `docker rm -f -v wiki-recording`.
 
 A recording made again holds other times and row numbers, so `expected.json` and the
 `since` argument of `list_changed.json` change with it.

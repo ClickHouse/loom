@@ -181,6 +181,62 @@ describe("Inspector lists", () => {
   });
 });
 
+// A source row of a deleted memory is named in words: the struck key alone reads the same
+// for a superseded row.
+describe("Inspector sources", () => {
+  const fact = (sources: { memory_key: string; status: string }[], stale: boolean) => ({
+    subject: "mergetree",
+    relation: "uses",
+    object: "keeper",
+    co_occur: 1,
+    provenance: "",
+    last_seen: "",
+    stale,
+    source_keys: sources.map((s) => s.memory_key),
+    sources,
+  });
+  const serve = (rows: unknown[]) =>
+    vi.mocked(listFacts).mockImplementation(async () => ({ rows, truncated: false }) as never);
+
+  it("labels a deleted source beside its key, and no other source", async () => {
+    serve([
+      fact(
+        [
+          { memory_key: "notes/gone", status: "deleted" },
+          { memory_key: "notes/kept", status: "active" },
+        ],
+        false,
+      ),
+    ]);
+    const { container } = mount();
+    const gone = await screen.findByRole("button", { name: "Open notes/gone (deleted)" });
+    expect(gone.nextElementSibling).toHaveTextContent(/^deleted$/);
+    expect(screen.getByRole("button", { name: "Open notes/kept (active)" }).nextElementSibling).toBeNull();
+    expect(screen.getAllByText("deleted")).toHaveLength(1);
+    expect(await axeViolations(container)).toEqual([]);
+    vi.mocked(listFacts).mockImplementation(async () => facts as never);
+  });
+
+  it("counts the deleted sources of a stale fact, and says nothing of them when there are none", async () => {
+    serve([
+      fact(
+        [
+          { memory_key: "notes/gone", status: "deleted" },
+          { memory_key: "notes/old", status: "superseded" },
+        ],
+        true,
+      ),
+    ]);
+    const view = mount();
+    expect(await screen.findByText(/stale — 2 source rows, none active · 1 deleted/)).toBeInTheDocument();
+    serve([fact([{ memory_key: "notes/old", status: "superseded" }], true)]);
+    view.rerender(inspector({ selection: { kind: "node", entity: "keeper" } }));
+    const line = await screen.findByText(/stale — 1 source row, none active/);
+    expect(line).not.toHaveTextContent("deleted");
+    vi.mocked(listFacts).mockImplementation(async () => facts as never);
+  });
+});
+
 describe("Inspector hints", () => {
   it("says how each typed fact was found, in the words its badge uses", async () => {
     mount();
@@ -188,6 +244,34 @@ describe("Inspector hints", () => {
     act(() => about.focus());
     expect(await screen.findByRole("tooltip")).toHaveTextContent(
       "with how each was found (extracted, inferred or from a facet), when it was last seen and the source rows behind it.",
+    );
+  });
+
+  it("says what a bracketed type is on a selected edge's rows, naming the end the edge is stored on", async () => {
+    // The walk reached mergetree from another spelling of the seed: the hint names that
+    // spelling, as the pane's header does.
+    const spelled = fromTraverse({
+      seed: "logical",
+      seed_community_id: null,
+      truncated: false,
+      nodes: [
+        {
+          entity: "mergetree",
+          hop: 1,
+          cumulative_weight: 0,
+          via_co_occur: 12,
+          via_relation: "",
+          via_direction: "",
+          community_id: null,
+          path: ["logic", "mergetree"],
+        },
+      ],
+    });
+    mount({ model: spelled, selection: { kind: "edge", parent: "logical", child: "mergetree" } });
+    const about = await screen.findByRole("button", { name: "About Rows behind this edge" });
+    act(() => about.focus());
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      "The facts between logic and mergetree, in both directions. An entity with an accepted entity type has it after its name, in brackets.",
     );
   });
 });
@@ -245,5 +329,67 @@ describe("Inspector failed reads", () => {
     await new Promise((r) => setTimeout(r, 300));
     expect(screen.getByText("Couldn't load the facts")).toBeInTheDocument();
     expect(screen.queryByText("Loading facts")).toBeNull();
+  });
+});
+
+// An entity's accepted type (facts.list's subject_type and object_type) is named after the
+// entity in each fact and after the selected entity's name; an untyped end, or a server a
+// release behind that sends no type, shows none.
+describe("Inspector entity types", () => {
+  const typed = (subject_type?: string, object_type?: string) => ({
+    subject: "mergetree",
+    relation: "uses",
+    object: "keeper",
+    co_occur: 1,
+    provenance: "",
+    last_seen: "",
+    stale: false,
+    source_keys: [],
+    sources: [],
+    ...(subject_type === undefined ? {} : { subject_type }),
+    ...(object_type === undefined ? {} : { object_type }),
+  });
+  const serve = (rows: unknown[]) =>
+    vi.mocked(listFacts).mockImplementation(async () => ({ rows, truncated: false }) as never);
+  /** The selected entity's name in the pane's heading. */
+  const heading = (entity: string) => screen.getByText(entity, { selector: ".font-semibold" });
+
+  it("names the other end's type in the fact and the selected entity's after its name", async () => {
+    serve([typed("table_engine", "service")]);
+    const { container } = mount();
+    const keeper = await screen.findByRole("button", { name: "keeper" });
+    expect(keeper.nextElementSibling).toHaveTextContent(/^\(service\)$/);
+    expect(heading("mergetree")).toHaveTextContent(/^mergetree \(table_engine\)$/);
+    expect(screen.getByLabelText("Node detail")).not.toHaveTextContent("table_engine");
+    expect(await axeViolations(container)).toEqual([]);
+    vi.mocked(listFacts).mockImplementation(async () => facts as never);
+  });
+
+  it("names both ends' types in a selected edge's rows", async () => {
+    vi.mocked(listFacts).mockImplementation(async (_id, opts = {}) =>
+      opts.subject === "logical"
+        ? ({ rows: [{ ...typed("concept", "table_engine"), subject: "logical", object: "mergetree" }] } as never)
+        : ({ rows: [] } as never),
+    );
+    mount({ selection: { kind: "edge", parent: "logical", child: "mergetree" } });
+    const logical = await screen.findByRole("button", { name: "logical" });
+    expect(logical.nextElementSibling).toHaveTextContent(/^\(concept\)$/);
+    const row = logical.closest("li") as HTMLElement;
+    expect(row).toHaveTextContent("(table_engine)");
+    vi.mocked(listFacts).mockImplementation(async () => facts as never);
+  });
+
+  it("names no type for an untyped end or a server that sends none", async () => {
+    serve([typed("", "")]);
+    const view = mount();
+    const keeper = await screen.findByRole("button", { name: "keeper" });
+    expect(keeper.closest("li")).not.toHaveTextContent("(");
+    expect(heading("mergetree")).toHaveTextContent(/^mergetree$/);
+    serve([typed()]);
+    view.rerender(inspector({ selection: { kind: "node", entity: "keeper" } }));
+    const mergetree = await screen.findByRole("button", { name: "mergetree" });
+    expect(mergetree.closest("li")).not.toHaveTextContent("(");
+    expect(heading("keeper")).toHaveTextContent(/^keeper$/);
+    vi.mocked(listFacts).mockImplementation(async () => facts as never);
   });
 });

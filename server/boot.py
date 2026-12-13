@@ -1,12 +1,13 @@
-"""The lifespan's boot and shutdown steps: the fenced boot migration, the
-leader's tracker namespace rows, the one-shot boot tasks, the revocation
-snapshot and signing keyring, the supervisor lease loop, the provider report, the vector
-capability probes, the similarity-gate calibration and the write drain before
-the ClickHouse client closes. `server.main.lifespan` runs them in order."""
+"""The lifespan's boot and shutdown steps: the fenced boot migration, the leader's tracker
+namespace rows, the one-shot boot tasks, the revocation snapshot and signing keyring, the
+embedder build and the startup heap freeze, the supervisor lease loop, the provider report,
+the vector capability probes, the similarity-gate calibration and the write drain before the
+ClickHouse client closes. `server.main.lifespan` runs them in order."""
 
 from __future__ import annotations
 
 import asyncio
+import gc
 import logging
 import time
 from collections.abc import AsyncIterator, Callable, Coroutine
@@ -452,6 +453,19 @@ async def run_fenced_boot_migrations(
     return rc
 
 
+def require_migrated(rc: int, failed: str) -> None:
+    """Refuse to start after a failed boot migration, naming `failed`, the file the runner
+    stopped on (`migrate.FAILED_MIGRATION`): its own line about that file can scroll out
+    of a log tail."""
+    if rc == 0:
+        return
+    at = f" at {failed}" if failed else ""
+    raise RuntimeError(
+        f"schema migrations failed on boot{at} (exit code {rc}); "
+        "refusing to start workers against an inconsistent schema"
+    )
+
+
 async def _fenced_boot_migrations(
     ch: Any,
     migrate: Callable[[list[str]], int],
@@ -837,9 +851,9 @@ def start_probe_listener() -> Listener | None:
 
 async def start_token_state() -> list[asyncio.Task[None]]:
     """Every process that verifies tokens loads the revocation snapshot, the
-    signing keyring, the end-user issuers' JWKS and the grant watermark at boot
-    and re-reads them on their cadence."""
-    from server.auth import end_user_keys, keyring, revocation
+    signing keyring and the grant watermark at boot and re-reads them on their cadence.
+    An issuer's keys are fetched at their first use (`server.auth.issuer_keys`)."""
+    from server.auth import keyring, revocation
     from server.core import grant_cache
     from server.core.ch import query_tag
 
@@ -849,11 +863,9 @@ async def start_token_state() -> list[asyncio.Task[None]]:
         await keyring.refresh()
     with query_tag("grant_cache.poll"):
         await grant_cache.poll()
-    await end_user_keys.refresh()
     return [
         revocation.start_refresh_loop(settings.jwt_revocation_cache_ttl_seconds),
         keyring.start_refresh_loop(),
-        end_user_keys.start_refresh_loop(),
         grant_cache.start_poll_loop(settings.acl_watermark_poll_seconds),
     ]
 
@@ -973,13 +985,15 @@ async def drain_writes() -> None:
 
     if left := await shielded.drain(timeout_s=5.0):
         logging.getLogger(__name__).warning("shutdown: writes left running: %s", ", ".join(left))
-    # Restricted-access audit rows and policy decision rows (an enforced
-    # denial among them) still being written land first.
+    # Restricted-access audit rows, op audit rows chDB writes in tasks and policy
+    # decision rows (an enforced denial among them) still being written land first.
     from server.identity.app import policy_gate as _policy_gate
     from server.identity.app import restricted_access as _restricted_access
     from server.memory.app import drops
+    from server.observability import audit as _audit
 
     await _restricted_access.drain(timeout_s=5.0)
+    await _audit.drain(timeout_s=5.0)
     await _policy_gate.drain(timeout_s=5.0)
     # A write's projected side effects and the memory reads' telemetry
     # (exposure ledger, recall credit, trace log, verify mirror, ask credit).
@@ -1147,3 +1161,24 @@ def install_drain_on_sigterm() -> bool:
 
     signal.signal(signal.SIGTERM, _handler)
     return True
+
+
+def build_embedder() -> None:
+    """Build the process's embedder before the startup heap freeze: it lives until exit, and
+    the local one imports its inference runtime as it is built. On a failure its next use
+    builds it again and raises."""
+    from server.embedding.embedder import get_embedder
+
+    try:
+        get_embedder()
+    except Exception:  # noqa: BLE001 — its next use raises it again; boot goes on
+        pass
+
+
+def freeze_startup_heap() -> None:
+    """Collect, then freeze what is left: startup's objects live until exit, so later full
+    collections need not walk them. Collecting first keeps startup's garbage out of the
+    frozen set, where nothing would free it. Called once the workers are built (their
+    modules live until exit too) and before any has run, so no pass's state is frozen."""
+    gc.collect()
+    gc.freeze()

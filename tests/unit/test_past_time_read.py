@@ -53,6 +53,18 @@ _BEFORE = "before_retained_history"
 # The store's own functions, for a test that counts the statements they send.
 _LEDGER_AND_SIZES = past_time.store.ledger_and_sizes
 _REFUSED_SIZED = past_time.refusal_store.refused_sized
+_HEADS_BEHIND = past_time.store.heads_behind
+
+
+@pytest.fixture(autouse=True)
+def _every_head_has_history(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The scopes these tests stub hold a history row of every head. A test of a head
+    the history holds no row of sets its own heads."""
+
+    async def _none(*_a: Any, **_k: Any) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(past_time.store, "heads_behind", _none)
 
 
 # ------------------------------------------------------------------ the head check
@@ -350,6 +362,33 @@ def test_a_delete_records_no_retirement_whatever_its_stamp() -> None:
         assert _history_row(delete, guard).retired_at is None
     retired = _history_row(_listed(in_the_second, **stored), guard)
     assert retired.retired_at == deleted.replace(tzinfo=UTC)
+
+
+def test_a_rejected_version_carries_its_reason_where_its_text_is_served() -> None:
+    """`memory.history` says why a version was rejected. The reason is a reviewer's own
+    text and can quote the value, and a redaction rewrites the value and leaves the
+    stored reason: a version that is redacted, anonymized by an expiry or withheld as a
+    deletion's match carries none. Fails when a rejected version lacks its stored reason,
+    when a version of another status or one rejected with none carries one, or when a
+    version whose text is not served does."""
+    from server.memory.app.curation import _history_row
+
+    reason = "the board withdrew the budget"
+    stored: dict[str, Any] = {"confidence": 1.0, "source_trace": "", "rejection_reason": reason}
+    served = past_time.HistoryGuard(KEY[3], frozenset(), {}, frozenset())
+    rejected = _listed(7, status="rejected", **stored)
+    assert _history_row(rejected, served).rejection_reason == reason
+    no_reason = _listed(7, status="rejected", confidence=1.0, source_trace="")
+    assert _history_row(no_reason, served).rejection_reason is None
+    # A version that is not rejected carries none, whatever its row holds.
+    assert _history_row(_listed(7, status="active", **stored), served).rejection_reason is None
+    redacted = _listed(7, status="rejected", redacted_at=NOW.replace(tzinfo=None), **stored)
+    assert _history_row(redacted, served).rejection_reason is None
+    refused = replace(served, refused_rows=frozenset({(rejected.memory_id, rejected.version)}))
+    anonymized = replace(served, anonymized={KEY: (rejected.version, None, "expired")})
+    for guard in (refused, anonymized):
+        row = _history_row(rejected, guard)
+        assert (row.value, row.rejection_reason) == (None, None)
 
 
 def _exact(version: int) -> Instants:
@@ -1101,7 +1140,7 @@ async def test_a_served_read_sends_three_statements_and_the_match_for_a_scope_th
     # The ledger leg is the erasure fence's own predicate, and one leg reads the refusal
     # scopes of the read's users, bounded by the longest text served.
     assert "FROM loom.erasure_requests FINAL WHERE org = {org:String} AND (status !=" in ledger
-    assert "scope_type NOT IN ('namespace', 'user_id')" in ledger
+    assert "scope_type NOT IN ('namespace', 'user_id', 'session')" in ledger
     assert "FROM loom.memory_refusals WHERE org={org:String} AND ((scope_kind IN" in ledger
     assert "user_id IN {uids:Array(String)}" in ledger and "units <= {max:UInt32}" in ledger
     assert "{uid:String}" not in ledger.split("FROM loom.memory_refusals", 1)[1]
@@ -1169,6 +1208,115 @@ async def test_a_group_that_lost_a_key_to_the_fence_is_probed_whole(
     assert read.answers["merged"].dropped is True
     assert read.answers["k"].serves_value is True
     assert probed == [["v"]]
+
+
+# Six served keys under three users: (key, user, whether a delete followed the version
+# served, which probes it with the erasure-only scope).
+_SERVED = [
+    ("a", "u1", False),
+    ("b", "u1", True),
+    ("c", "u2", False),
+    ("d", "u2", False),
+    ("e", "u2", True),
+    ("f", "u3", False),
+]
+
+
+def _served_by_three_users() -> dict[str, past_time.KeyAnswer]:
+    version = INSTANTS.record_ns - 1
+    deleted = _bounds(version + 4, last_delete=version + 2)
+    answers = {}
+    for key, user, gone in _SERVED:
+        bounds, head = (deleted, _head(version + 4)) if gone else (_bounds(version), _head(version))
+        row = _row(version, memory_key=key, user_id=user, value=f"text of {key}")
+        answers[key] = _judge(bounds, head, rows=[row])
+        assert answers[key].since == ("deleted" if gone else "current")
+    return answers
+
+
+async def test_under_the_postgres_authority_the_probe_of_many_users_is_one_batch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority every served key is probed in one call, each with
+    its own text in its own user's scope and erasure-only as its group is, so a page
+    takes one pooled connection however many users its keys lie under, and no group
+    or key is probed apart."""
+    from server.memory.domain.refusals import inspect
+
+    answers = _served_by_three_users()
+    calls: list[list[Any]] = []
+
+    async def _no_group_probe(*_a: Any, **_k: Any) -> bool:
+        raise AssertionError("no per-group probe under the Postgres authority")
+
+    def _no_clickhouse() -> Any:
+        raise AssertionError("no ClickHouse client under the Postgres authority")
+
+    async def _many(probes: list[Any]) -> list[bool]:
+        calls.append(list(probes))
+        return [probe.inspected == (inspect("text of d"),) for probe in probes]
+
+    monkeypatch.setattr(past_time.pg, "enabled", lambda: True)
+    monkeypatch.setattr(past_time.refusal_store, "refused_values", _no_group_probe)
+    monkeypatch.setattr(past_time, "get_client", _no_clickhouse)
+    monkeypatch.setattr(past_time.refusal_store, "refused_values_many", _many)
+    assert await past_time._refused("o", "ns", answers, {}) == {"d"}
+    # One call, one probe for each served key, with that key's own text.
+    assert len(calls) == 1
+    assert [(probe.key, probe.erasure_only, probe.inspected) for probe in calls[0]] == [
+        (("o", "ns", user), gone, (inspect(f"text of {key}"),)) for key, user, gone in _SERVED
+    ]
+
+
+async def test_on_clickhouse_alone_the_probe_never_reaches_postgres(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With ClickHouse alone (and on chDB) the groups whose sizes were read are matched
+    in one statement, a group the fence took a key from is probed whole, and each key of
+    a group that matched is probed alone, as before the Postgres batch: no probe goes to
+    Postgres."""
+    from server.memory.store.refusals import read_probe
+
+    answers = _served_by_three_users()
+
+    async def _no_batch(*_a: Any, **_k: Any) -> list[bool]:
+        raise AssertionError("no Postgres batch with ClickHouse alone")
+
+    sized_calls: list[list[Any]] = []
+
+    async def _sized(_ch: Any, reads: list[Any]) -> list[bool]:
+        sized_calls.append([probe.key[2] for probe, _ in reads])
+        return [probe.key[2] == "u2" and not probe.erasure_only for probe, _ in reads]
+
+    whole: list[tuple[str, bool, list[Any]]] = []
+
+    async def _values(_ch: Any, key: Any, values: list[Any], *, erasure_only: bool) -> bool:
+        whole.append((key[2], erasure_only, list(values)))
+        return values == ["text of d"] or values == ["text of f"]
+
+    def _probe(user: str, keys: list[str], erasure_only: bool) -> Any:
+        values = [f"text of {key}" for key in keys]
+        probe = read_probe(("o", "ns", user), values, erasure_only=erasure_only)
+        return past_time._Sized(tuple(keys), probe, (1,))
+
+    monkeypatch.setattr(past_time.refusal_store, "refused_values_many", _no_batch)
+    monkeypatch.setattr(past_time.refusal_store, "refused_sized", _sized)
+    monkeypatch.setattr(past_time.refusal_store, "refused_values", _values)
+    sized = {
+        ("u1", False): _probe("u1", ["a"], False),
+        ("u1", True): _probe("u1", ["b"], True),
+        ("u2", False): _probe("u2", ["c", "d"], False),
+        ("u2", True): _probe("u2", ["e"], True),
+        # The fence took a key from u3's group: its sizes were read for another text.
+        ("u3", False): _probe("u3", ["f", "gone"], False),
+    }
+    assert await past_time._refused("o", "ns", answers, sized) == {"d", "f"}
+    assert sized_calls == [["u1", "u1", "u2", "u2"]]
+    assert whole == [
+        ("u2", False, ["text of c"]),
+        ("u2", False, ["text of d"]),
+        ("u3", False, ["text of f"]),
+    ]
 
 
 async def test_the_folded_statement_splits_the_ledger_from_each_probes_sizes() -> None:
@@ -1665,6 +1813,112 @@ async def test_a_page_counts_its_gaps_and_only_the_entries_it_lists(
     coverage = page.coverage(INSTANTS, "ns")
     assert [(g.reason, g.count) for g in coverage.gaps] == [("pending", 1)]
     assert not coverage.complete
+
+
+_CUT = ("a", "-", "-", "cut")
+
+
+def _a_head_with_no_history(
+    monkeypatch: pytest.MonkeyPatch, fence: past_time.Fence
+) -> list[tuple[Any, ...]]:
+    """A scope whose key `cut` holds a head and no history row, under `fence`; what
+    each read of those heads asked for is appended to the list returned."""
+    asked: list[tuple[Any, ...]] = []
+
+    async def _heads(_query: Any, record_ns: int, **kw: Any) -> Any:
+        asked.append((record_ns, kw["after"], kw["up_to"]))
+        return {_CUT: _head(INSTANTS.record_ns - 1)}
+
+    async def _fence(*_a: Any, **_k: Any) -> past_time.Fence:
+        return fence
+
+    monkeypatch.setattr(past_time.store, "heads_behind", _heads)
+    monkeypatch.setattr(past_time, "_fence", _fence)
+    return asked
+
+
+async def test_a_page_counts_a_head_the_history_holds_no_row_of(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A key whose first write was cut off before its history row is named by no
+    reduction of the history. The page reads the heads with no history over the keys
+    it covers and counts the key under `pending`; a page that says it is complete
+    while it leaves the key out fails."""
+    _stub_page(monkeypatch, "none")
+    asked = _a_head_with_no_history(monkeypatch, past_time.Fence())
+    page = await _page()
+    assert page.listed == (KEY,) and _CUT not in page.answers
+    coverage = page.coverage(INSTANTS, "ns")
+    assert [(g.reason, g.count) for g in coverage.gaps] == [("pending", 1)]
+    assert not coverage.complete
+    # The page ended the scope: it covers every key after its position.
+    assert asked == [(INSTANTS.record_ns, None, None)]
+
+
+async def test_a_head_with_no_history_under_an_erasure_is_not_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The erasure fence is read after the heads: a key it drops answers as one that
+    never existed, so the page counts no gap for it."""
+    _stub_page(monkeypatch, "none")
+    _a_head_with_no_history(monkeypatch, past_time.Fence(whole=True))
+    page = await _page()
+    assert page.behind == ()
+    assert page.coverage(INSTANTS, "ns").gaps == []
+
+
+@pytest.mark.parametrize("postgres", [False, True])
+async def test_the_heads_with_no_history_are_read_in_one_statement(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """The statement reads the live heads of the scope between the page's two
+    positions and leaves out each key the history holds a row of. It reads
+    ClickHouse's head table under either authority."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store.past_time import ScopeQuery
+    from tests.unit.ch_fake import RecordingCH
+
+    monkeypatch.setattr(past_time.store, "heads_behind", _HEADS_BEHIND)
+    row = {
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": "cut",
+        "newest": 7,
+        "first_write": NOW,
+        "head_tombstoned_at": None,
+        "head_expires_at": None,
+    }
+    ch = RecordingCH().on("FROM loom.memory FINAL", [row])
+    query = ScopeQuery("o", "ns", "a", "*", "*", prefix="c")
+
+    async def read() -> Any:
+        return await past_time.store.heads_behind(
+            query,
+            INSTANTS.record_ns,
+            scope=WHOLE_NAMESPACE,
+            after=("a", "-", "-", "b"),
+            up_to=("a", "-", "-", "d"),
+            since_s=0,
+            margin_s=0,
+            ch=ch,  # type: ignore[arg-type]
+        )
+
+    monkeypatch.setattr(past_time.store.pg, "enabled", lambda: postgres)
+    assert await read() == {_CUT: Head(7, None, None, NOW)}
+    (sent,) = ch.calls
+    sql = " ".join(sent.sql.split())
+    assert "tombstoned_at IS NULL" in sql and "LIMIT {page:UInt32}" in sql
+    assert "NOT IN ( SELECT agent, user_id, session_id, memory_key FROM loom.memory_versions" in sql
+    # The scope and the two positions bound the heads and the history alike.
+    assert sql.count("startsWith(memory_key, {prefix:String})") == 2
+    assert sql.count("memory_key > {c_key:String}") == 2
+    assert sql.count("memory_key <= {e_key:String}") == 2
+    assert (sent.params["c_key"], sent.params["e_key"]) == ("b", "d")
+    assert sent.params["page"] == past_time.store.HEADS_BEHIND_MAX
+    # The set of the history's keys is no key condition: built as one, it costs thirty
+    # times the statement's time on a scope of 150,000 keys.
+    assert sql.endswith("SETTINGS use_index_for_in_with_subqueries = 0")
 
 
 def _list_input(**fields: Any) -> Any:
@@ -2922,6 +3176,7 @@ async def test_named_versions_are_read_whole_in_the_one_read_of_their_keys() -> 
     list would then come back twice, or a named version without its text."""
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.store import past_time as store
+    from server.memory.store.sql import SERVED_VALUE
     from tests.unit.ch_fake import RecordingCH
 
     other = ("a", "-", "-", "k2")
@@ -2933,8 +3188,8 @@ async def test_named_versions_are_read_whole_in_the_one_read_of_their_keys() -> 
     sql = " ".join(call.sql.split())
     named = "IN {named:Array(Tuple(String, String, String, String, UInt64))}"
     only = f"if((agent, user_id, session_id, memory_key, version) {named}, "
-    assert f"{only}if(length(toString(value_json)) > 2, toString(value_json), value), '')" in sql
-    assert f"{only}value, '') AS value_text" in sql
+    assert f"{only}{SERVED_VALUE}, '') AS value," in sql
+    assert f"{only}memory_versions.value, '') AS value_text" in sql
     assert f"{only}toString(value_json), '') AS value_json" in sql
     assert sql.count(named) == 3
     assert "version <= {k:UInt64}" in sql

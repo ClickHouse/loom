@@ -24,7 +24,7 @@ from server.knowledge.domain.corrections import (
     MAX_STAGE_USD,
     STAGE_NAME_PATTERN,
 )
-from server.memory.api.models_common import version_number
+from server.memory.api.models_common import IdentityName, version_number
 
 CorrectionStateWire = Literal["open", "closed", "cancelled"]
 CorrectionPlanStateWire = Literal[
@@ -72,8 +72,8 @@ class KnowledgeCorrectionsOpenInput(BaseModel):
     org: str
     namespace: str
     agent: str = "-"
-    user_id: str = "-"
-    session_id: str = "-"
+    user_id: IdentityName = "-"
+    session_id: IdentityName = "-"
     inputs: list[str] = Field(min_length=1, max_length=10, description=_INPUTS_HELP)
     limits: CorrectionLimits = Field(default_factory=CorrectionLimits)
     run_id: str = Field(
@@ -195,8 +195,8 @@ class CorrectionPlanTarget(BaseModel):
     )
     memory_type: str = Field(default="semantic", max_length=64)
     agent: str = Field(default="-", max_length=256)
-    user_id: str = Field(default="-", max_length=256)
-    session_id: str = Field(default="-", max_length=256)
+    user_id: IdentityName = Field(default="-", max_length=256)
+    session_id: IdentityName = Field(default="-", max_length=256)
     graph_digest: str = Field(
         default="",
         max_length=16,
@@ -495,6 +495,11 @@ class Correction(BaseModel):
         description="The person who cancelled the correction, or accepted or rejected its"
         " plan, or that token's own subject when no person stands behind it; '-' with no"
         " token, empty while nobody has.",
+    )
+    decision_reason: str = Field(
+        default="",
+        description="Why the plan was rejected, in the rejecter's words; empty unless"
+        " plan_state is rejected, and once a redaction or the rejecter's erasure removed it.",
     )
     plan: list[CorrectionPlanItemServed] = Field(
         default_factory=list,

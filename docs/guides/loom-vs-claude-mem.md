@@ -9,7 +9,13 @@ seo:
 
 claude-mem is a local worker that records a coding agent's tool activity and indexes it for the next session. ClickHouse Loom is a memory and code-index server for a deployment, where a lesson stays attached to the indexed code it describes. ClickHouse makes ClickHouse Loom.
 
-It does not rank the two. The [comparison hub](compare-coding-agent-memory.md) covers the other tools on the same terms.
+## Short answer
+
+Use ClickHouse Loom when several coding agents share one codebase and a lesson has to stay linked to the code. Use claude-mem when one developer on one machine wants the next session to open with notes from tool activity, and does not want to run a server. This page is ClickHouse Loom's own documentation. claude-mem's facts below are from its own docs. The [comparison hub](compare-coding-agent-memory.md) covers the other tools on the same terms.
+
+## Measured results
+
+On all 500 LongMemEval-S questions, a fixed `gpt-5` reader answered 92.0% correctly from Loom's top 200 memories, and evidence recall@30 was 98.6%. On LoCoMo categories 1–4, Loom's own `memory.ask` answered 89.6% (an external `gpt-4.1-mini` reader scored 79.7% on the same questions). These are Loom's own runs, not a comparison against claude-mem. Methods and artifacts are on the [benchmark results](../benchmarks/results.md#longmemeval-s) page ([LoCoMo](../benchmarks/results.md#locomo-conversational-qa)).
 
 ## What differs
 

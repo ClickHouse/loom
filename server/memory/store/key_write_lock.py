@@ -64,6 +64,11 @@ class KeyWriteLocks:
     def ch(self) -> _CHClient:
         return self._ch or _default_client()
 
+    @property
+    def wait_s(self) -> float:
+        """How long `hold` and `lease` wait for a lock unless told otherwise."""
+        return self._wait_s
+
     @asynccontextmanager
     async def hold(
         self,
@@ -73,9 +78,13 @@ class KeyWriteLocks:
         user_id: str,
         session_id: str,
         memory_key: str,
+        *,
+        wait_s: float | None = None,
     ) -> AsyncIterator[None]:
+        """Hold the key's lock while the body runs, waiting `wait_s` for it (the instance's
+        wait by default). KeyBusy when another holder keeps it past the wait."""
         name = lock_name(org, namespace, agent, user_id, session_id, memory_key)
-        until = time.monotonic() + self._wait_s
+        until = time.monotonic() + (self._wait_s if wait_s is None else wait_s)
         async with self._process_lock(name, until):
             lease = await self._take(name, until)
             try:

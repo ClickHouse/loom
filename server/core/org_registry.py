@@ -3,6 +3,11 @@ in memory, reads the changes in its cell-state read and acknowledges them in
 `loom.cell_readers`; a CLI reads the one row it needs. The fence argument is in
 docs/architecture/cells.md, "The org registry".
 
+With no router under the ClickHouse authority (`org_admins.local`) and auth on, every
+process instead holds the orgs of the deployment's own directory (`loom.org_directory`)
+that are not active, read again each `jwt_revocation_cache_ttl_seconds` and refused, as
+the token state is, once older than `jwt_revocation_max_stale_seconds` (`local_states`).
+
 A worker pass takes an org's work only while the org is active here: `work_refused` once
 before its pick reads, `takes_work` for every item (the rule is in
 server/workers/registry.py).
@@ -18,8 +23,9 @@ import time
 from collections.abc import Callable, Collection, Iterable, Iterator
 from typing import Any
 
-from server.core import ch_params, pg
+from server.core import ch_params, org_names, pg
 from server.core.errors import BackendUnavailableError, caller_text
+from server.core.polled_copy import PolledCopy
 from server.core.provider_process import process_identity
 from server.settings import settings
 
@@ -62,6 +68,7 @@ _ROW = (
     "(SELECT state FROM loom.orgs WHERE org = $1 AND state <> 'deleted') AS state"
 )
 _REFUSED = "SELECT org FROM loom.orgs WHERE state <> 'deleted' AND state <> 'active' ORDER BY org"
+_LOCAL_STATES = "SELECT org, state FROM loom.org_directory FINAL WHERE state != 'active'"
 _SWEEP_READERS = (
     f"DELETE FROM loom.cell_readers WHERE read_at < now() - interval '{READER_ROW_DAYS} day'"
 )
@@ -120,10 +127,54 @@ _pass: contextvars.ContextVar[tuple[str, set[str]] | None] = contextvars.Context
 )
 
 
+async def _read_local_states() -> dict[str, str]:
+    from server.core.ch import get_client, sequential_reads
+
+    # A change made on another replica a moment ago is read here.
+    with sequential_reads():
+        rows = await get_client().query_all(_LOCAL_STATES)
+    return {str(r["org"]): str(r["state"]) for r in rows}
+
+
+# The orgs of the deployment's own directory that are not active, as this process last read
+# them (`local_states`).
+_local = PolledCopy("org directory states", _read_local_states, log)
+
+
+def gates_locally() -> bool:
+    """Whether this process refuses the orgs its deployment's own directory suspended: no
+    router under the ClickHouse authority, with auth on (with auth off no org op runs)."""
+    from server.core import org_admins
+
+    return org_admins.local() and settings.auth_actually_required()
+
+
+async def local_states() -> dict[str, str]:
+    """The orgs of the deployment's own directory that are not active, and their states;
+    refused (503) when this process's copy is older than the stale bound or was never
+    read, as an unread revocation list refuses."""
+    states = await _local.get(
+        refresh_s=settings.jwt_revocation_cache_ttl_seconds,
+        max_stale_s=settings.jwt_revocation_max_stale_seconds,
+    )
+    if states is None:
+        raise BackendUnavailableError(
+            "this deployment could not read its org directory lately: retry",
+            operation="org_registry",
+        )
+    return states
+
+
+def note_local_change() -> None:
+    """A state was written here: the next read of this process's copy reads it."""
+    _local.note_change()
+
+
 def _reset_for_tests() -> None:
     global _holds, _loaded, _orgs, _legacy, _cursor, _required, _swept_at, _acknowledged_at
     _holds = _loaded = _required = False
     _orgs, _legacy, _cursor, _swept_at, _acknowledged_at = {}, set(), 0, -math.inf, -math.inf
+    _local._reset_for_tests(None, read_age_s=None, due_in_s=0)
 
 
 def hold() -> None:
@@ -240,11 +291,15 @@ async def acknowledge() -> bool:
 async def lookup(org: str) -> RegistryAnswer:
     """`org`'s row: from the map in a process that holds one, else one point read, refused
     (503) when Postgres cannot answer it. Off a cell, or for an org-free name, no row and
-    not required: nothing is refused."""
+    not required: nothing is refused, but an org the deployment's own directory does not
+    hold active (`gates_locally`)."""
     from server.core.cell import ORG_FREE
 
-    if not settings.cell or org in ORG_FREE:
+    if org in ORG_FREE:
         return RegistryAnswer(None, required=False)
+    if not settings.cell:
+        state = (await local_states()).get(org) if gates_locally() else None
+        return RegistryAnswer(state, required=False)
     if _loaded:
         return RegistryAnswer(_orgs.get(org), _required)
     return await _read_row(org)
@@ -259,16 +314,18 @@ def org_host_org(org: str) -> bool:
 
 
 async def work_refused() -> list[str] | None:
-    """The sorted live orgs that are not active, which a pass's pick reads leave out; None
-    when this process may pick nothing (its cell gate is shut: no read landed, or the view
-    is older than the stale bound). [] off a cell. A deleted org is not listed: the
-    Postgres picks leave it out by `pg_refused_sql`'s lookup, so the list follows the orgs
-    suspended now, not every org the cell ever deleted. From the map in a process that
-    holds it; else one read, refused (503) when Postgres cannot answer it."""
+    """The sorted orgs a pass's picks leave out: suspended or deleting, never deleted
+    (`takes_work` refuses those); None while this process may pick nothing."""
     from server.core import cell
 
     if not settings.cell:
-        return []
+        if not gates_locally():
+            return []
+        try:
+            states = await local_states()
+        except BackendUnavailableError:
+            return None
+        return sorted(org for org, state in states.items() if state != org_names.DELETED)
     if _holds:
         if cell.gate_reason():
             return None
@@ -283,19 +340,28 @@ async def work_refused() -> list[str] | None:
     return [r["org"] for r in rows]
 
 
+def retired(org: str) -> bool:
+    """Whether this process last read `org` deleting or deleted: on a cell, a `deleting`
+    row or no row in a required registry; with no router, in its copy of the directory."""
+    if not settings.cell:
+        return (_local.in_hand() or {}).get(org) in org_names.RETIRED
+    if not _loaded:
+        return False
+    state = _orgs.get(org)
+    return state == org_names.DELETING or (state is None and _required)
+
+
 def takes_work(org: str, refused: Collection[str] | None) -> bool:
-    """Whether a pass may act on an item of `org` now, after reading or claiming it and
-    before its first write for it; never when `refused` is None (the cell gate was shut).
-    A process that holds the map reads the live map, so a change applied since
-    `work_refused` refuses the next item; another process answers from `refused`, the
-    list its pass read."""
+    """Whether a pass may act on an item of `org` now; never while `refused` is None."""
     from server.core import cell
     from server.core.cell import ORG_FREE
 
     if refused is None:
         return False
-    if not settings.cell or org in ORG_FREE:
+    if org in ORG_FREE:
         return True
+    if not settings.cell:
+        return org not in refused and not retired(org)  # the list leaves out a deleted org
     if not _holds:
         return org not in refused
     if cell.gate_reason():

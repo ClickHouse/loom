@@ -8,8 +8,10 @@ import sys
 
 import pytest
 
+import server.cli._install_common as common
 import server.cli.install as cli
 from server.cli.jsonc_edit import JsoncEditError, upsert_nested_key
+from server.code.domain.clients import HOOK_INSTALL_CLIENTS
 from server.identity.app.token_clients import MCP_CLIENTS, client_config
 
 
@@ -22,12 +24,16 @@ def _no_plugin_home(tmp_path_factory, monkeypatch: pytest.MonkeyPatch):
 
     home = tmp_path_factory.mktemp("home")
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    # The code hook's files (~/.loom/code-hook, ~/.loom/config.json) follow $HOME.
+    monkeypatch.setenv("HOME", str(home))
+    for name in ("CLAUDE_CONFIG_DIR", "COPILOT_HOME", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME"):
+        monkeypatch.delenv(name, raising=False)
     return home
 
 
 def test_install_one_url_form_preserves_keys(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     cfg = tmp_path / "cursor" / "mcp.json"
-    monkeypatch.setattr(cli, "_resolve_install_path", lambda c: cfg)
+    monkeypatch.setattr(cli, "resolve_install_path", lambda c: cfg)
     cfg.parent.mkdir(parents=True)
     cfg.write_text(json.dumps({"other": 1, "mcpServers": {"keep": {"url": "x"}}}))
 
@@ -41,7 +47,7 @@ def test_install_one_url_form_preserves_keys(tmp_path, monkeypatch: pytest.Monke
 
 def test_install_one_npx_form_for_stdio_clients(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     cfg = tmp_path / "cd" / "c.json"
-    monkeypatch.setattr(cli, "_resolve_install_path", lambda c: cfg)
+    monkeypatch.setattr(cli, "resolve_install_path", lambda c: cfg)
     assert cli._install_one(
         "claude-desktop", token="T", server_url="https://h", name="loom", dry_run=False
     )
@@ -53,7 +59,7 @@ def test_install_one_rejects_invalid_json_without_clobbering(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cfg = tmp_path / "cursor" / "mcp.json"
-    monkeypatch.setattr(cli, "_resolve_install_path", lambda c: cfg)
+    monkeypatch.setattr(cli, "resolve_install_path", lambda c: cfg)
     cfg.parent.mkdir(parents=True)
     cfg.write_text("{ not json")
     assert (
@@ -64,8 +70,8 @@ def test_install_one_rejects_invalid_json_without_clobbering(
 
 
 def test_detect_installed_clients(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
-    paths = {c: tmp_path / c / "cfg.json" for c in cli._INSTALL_CLIENTS}
-    monkeypatch.setattr(cli, "_resolve_install_path", lambda c: paths[c])
+    paths = {c: tmp_path / c / "cfg.json" for c in common.INSTALL_CLIENTS}
+    monkeypatch.setattr(cli, "resolve_install_path", lambda c: paths[c])
     monkeypatch.setattr(cli.shutil, "which", lambda name: None)
     (tmp_path / "cursor").mkdir(parents=True)
     (tmp_path / "zed").mkdir(parents=True)
@@ -76,9 +82,9 @@ def test_gemini_is_detected_by_its_settings_or_binary_not_by_the_directory(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Google Antigravity also creates ~/.gemini/, so the directory alone is not Gemini CLI.
-    paths = {c: tmp_path / c / "cfg.json" for c in cli._INSTALL_CLIENTS}
+    paths = {c: tmp_path / c / "cfg.json" for c in common.INSTALL_CLIENTS}
     paths["gemini"] = tmp_path / ".gemini" / "settings.json"
-    monkeypatch.setattr(cli, "_resolve_install_path", lambda c: paths[c])
+    monkeypatch.setattr(cli, "resolve_install_path", lambda c: paths[c])
     monkeypatch.setattr(cli.shutil, "which", lambda name: None)
     (tmp_path / ".gemini" / "antigravity").mkdir(parents=True)
     assert "gemini" not in cli._detect_installed_clients()
@@ -97,7 +103,7 @@ def test_install_one_gemini_writes_http_url_and_keeps_other_settings(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cfg = tmp_path / ".gemini" / "settings.json"
-    monkeypatch.setattr(cli, "_resolve_install_path", lambda c: cfg)
+    monkeypatch.setattr(cli, "resolve_install_path", lambda c: cfg)
     cfg.parent.mkdir(parents=True)
     other = {"command": "node", "args": ["server.js"]}
     cfg.write_text(json.dumps({"ui": {"theme": "Dracula"}, "mcpServers": {"other": other}}))
@@ -110,7 +116,7 @@ def test_install_one_gemini_writes_http_url_and_keeps_other_settings(
         # Gemini CLI reads streamable HTTP from httpUrl, and is a coding agent
         assert d["mcpServers"]["loom"] == {
             "httpUrl": "https://h/mcp?toolset=coding",
-            "headers": {"Authorization": f"Bearer {token}"},
+            "headers": {"Authorization": f"Bearer {token}", "X-Loom-Client": "gemini"},
         }
         assert d["ui"] == {"theme": "Dracula"} and d["mcpServers"]["other"] == other
 
@@ -127,7 +133,7 @@ def test_install_one_refuses_a_settings_file_with_comments_and_prints_the_entry(
     dry_run: bool,
 ) -> None:
     cfg = tmp_path / ".gemini" / "settings.json"
-    monkeypatch.setattr(cli, "_resolve_install_path", lambda c: cfg)
+    monkeypatch.setattr(cli, "resolve_install_path", lambda c: cfg)
     cfg.parent.mkdir(parents=True)
     text = '{\n  // my theme\n  "ui": {"theme": "Dracula"} /* end */\n}\n'
     cfg.write_text(text)
@@ -144,7 +150,7 @@ def test_install_one_refuses_a_settings_file_with_comments_and_prints_the_entry(
     assert pasted == {
         "loom": {
             "httpUrl": "https://h/mcp?toolset=coding",
-            "headers": {"Authorization": "Bearer <token>"},
+            "headers": {"Authorization": "Bearer <token>", "X-Loom-Client": "gemini"},
         }
     }
     assert token not in err
@@ -152,9 +158,9 @@ def test_install_one_refuses_a_settings_file_with_comments_and_prints_the_entry(
 
 
 def test_has_json_comments_ignores_slashes_inside_strings() -> None:
-    assert cli._has_json_comments('{"url": "https://h/mcp", "p": "a/*b*/c"}') is False
-    assert cli._has_json_comments('{"a": "x\\"" // c\n}') is True
-    assert cli._has_json_comments('{"a": 1 /* c */}') is True
+    assert cli.has_json_comments('{"url": "https://h/mcp", "p": "a/*b*/c"}') is False
+    assert cli.has_json_comments('{"a": "x\\"" // c\n}') is True
+    assert cli.has_json_comments('{"a": 1 /* c */}') is True
 
 
 def test_claude_code_capture_writes_env_preserving_settings(
@@ -188,7 +194,7 @@ def test_install_one_toolset_rides_the_url(tmp_path, monkeypatch: pytest.MonkeyP
     (`?toolset=` on the MCP URL) so one deployment serves both archetypes, and a
     named toolset wins over a client's default."""
     cfg = tmp_path / "mcp.json"
-    monkeypatch.setattr(cli, "_resolve_install_path", lambda c: cfg)
+    monkeypatch.setattr(cli, "resolve_install_path", lambda c: cfg)
     assert cli._install_one(
         "windsurf",
         token="T",
@@ -207,7 +213,7 @@ def test_install_one_toolset_rides_the_url(tmp_path, monkeypatch: pytest.MonkeyP
     )
     # the stdio bridge form carries the same URL
     cfg2 = tmp_path / "cd" / "c.json"
-    monkeypatch.setattr(cli, "_resolve_install_path", lambda c: cfg2)
+    monkeypatch.setattr(cli, "resolve_install_path", lambda c: cfg2)
     assert cli._install_one(
         "claude-desktop",
         token="T",
@@ -231,7 +237,7 @@ def test_kiro_entry_goes_under_mcp_servers_in_its_user_file(
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(sys, "platform", "linux")
     cfg = tmp_path / ".kiro" / "settings" / "mcp.json"
-    assert cli._resolve_install_path("kiro") == cfg
+    assert cli.resolve_install_path("kiro") == cfg
     cfg.parent.mkdir(parents=True)
     cfg.write_text(json.dumps({"mcpServers": {"git": {"command": "uvx"}}}))
     p = argparse.ArgumentParser()
@@ -329,7 +335,7 @@ def test_claude_code_install_target_is_not_claude_mcp_json(
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     _no_claude_binary(monkeypatch)
     for key in ("darwin", "linux", "win32"):
-        assert not cli._INSTALL_CLIENTS["claude-code"][key].endswith("mcp.json")
+        assert not common.INSTALL_CLIENTS["claude-code"][key].endswith("mcp.json")
     assert cli._install_one(
         "claude-code", token="T", server_url="https://h", name="loom", dry_run=False
     )
@@ -529,12 +535,12 @@ def test_install_reads_the_saved_token_and_the_shared_base_url(
     args = p.parse_args(["--client", "cursor"])
     assert args.server_url == "https://hosted.example"
     cfg = tmp_path / "cursor" / "mcp.json"
-    monkeypatch.setattr(cli, "_resolve_install_path", lambda c: cfg)
+    monkeypatch.setattr(cli, "resolve_install_path", lambda c: cfg)
     assert cli._cmd_install(args) == 0
     entry = json.loads(cfg.read_text())["mcpServers"]["loom"]
     assert entry == {
         "url": "https://hosted.example/mcp?toolset=coding",
-        "headers": {"Authorization": "Bearer SAVED"},
+        "headers": {"Authorization": "Bearer SAVED", "X-Loom-Client": "cursor"},
     }
 
 
@@ -548,7 +554,7 @@ def test_dry_run_previews_only_the_keys_it_sets_and_masks_the_token(
     credential the file already held. It prints only what it would set."""
     monkeypatch.setenv("HOME", str(tmp_path))
     cfg = tmp_path / "cursor" / "mcp.json"
-    monkeypatch.setattr(cli, "_resolve_install_path", lambda c: cfg)
+    monkeypatch.setattr(cli, "resolve_install_path", lambda c: cfg)
     cfg.parent.mkdir(parents=True)
     other = {"mcpServers": {"other": {"headers": {"Authorization": "Bearer OTHER-SECRET"}}}}
     cfg.write_text(json.dumps(other))
@@ -561,7 +567,9 @@ def test_dry_run_previews_only_the_keys_it_sets_and_masks_the_token(
 
     assert cli._install_one("cursor", token=tok, server_url="https://h", name="loom", dry_run=True)
     assert cli._install_claude_code_capture("https://h", tok, dry_run=True)
-    assert cli._install_codex_capture("https://h", tok, dry_run=True)
+    assert cli._install_codex_capture(
+        "https://h", tok, dry_run=True, record_sessions=cli.RecordSessions(None, ["codex"])
+    )
 
     out = capsys.readouterr().out
     for secret in (tok, "OTHER-SECRET", "sk-ENV-SECRET", "OLD-SECRET"):
@@ -596,13 +604,20 @@ def test_install_gives_each_client_the_toolset_the_server_setup_gives(
     client: str, tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An empty --toolset writes the URL the dashboard's and the token setup's
-    entry for the client carries: `coding` for a coding agent, else bare."""
+    entry for the client carries: `coding` for a coding agent, else bare. A client whose
+    code hook `loom install` installs also gets the `X-Loom-Client` header."""
     cfg = tmp_path / client / "config.json"
-    monkeypatch.setattr(cli, "_resolve_install_path", lambda c: cfg)
+    monkeypatch.setattr(cli, "resolve_install_path", lambda c: cfg)
     assert cli._install_one(client, token="T", server_url="https://h", name="loom", dry_run=False)
     setup = client_config(client, "https://h/mcp", "T")
     key = setup["config_key"]
-    assert json.loads(cfg.read_text())[key] == setup["config"][key]
+    expected = setup["config"][key]
+    if client in HOOK_INSTALL_CLIENTS:
+        held = expected
+        while "loom" not in held:
+            held = next(iter(held.values()))
+        held["loom"]["headers"]["X-Loom-Client"] = client
+    assert json.loads(cfg.read_text())[key] == expected
 
 
 _ZED_SETTINGS = """\
@@ -625,14 +640,14 @@ _ZED_URL = "http://localhost:7777/mcp"
 
 def _zed_path(tmp_path, monkeypatch: pytest.MonkeyPatch):
     cfg = tmp_path / "settings.json"
-    monkeypatch.setattr(cli, "_resolve_install_path", lambda _client: cfg)
+    monkeypatch.setattr(cli, "resolve_install_path", lambda _client: cfg)
     return cfg
 
 
 def test_zed_config_path_is_the_settings_file() -> None:
     """Zed reads context_servers from settings.json. macOS uses the same
     ~/.config/zed path as Linux. Windows uses %APPDATA%\\Zed\\settings.json."""
-    assert cli.CONFIG_PATHS["zed"] == {
+    assert common.INSTALL_CLIENTS["zed"] == {
         "darwin": "~/.config/zed/settings.json",
         "linux": "~/.config/zed/settings.json",
         "win32": "%APPDATA%\\Zed\\settings.json",
@@ -644,9 +659,9 @@ def test_zed_resolve_install_path_follows_the_platform(
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(sys, "platform", "linux")
-    assert cli._resolve_install_path("zed") == tmp_path / ".config" / "zed" / "settings.json"
+    assert cli.resolve_install_path("zed") == tmp_path / ".config" / "zed" / "settings.json"
     monkeypatch.setattr(sys, "platform", "darwin")
-    assert cli._resolve_install_path("zed") == tmp_path / ".config" / "zed" / "settings.json"
+    assert cli.resolve_install_path("zed") == tmp_path / ".config" / "zed" / "settings.json"
 
 
 def test_zed_install_merges_jsonc_and_repeats_without_rewriting(
@@ -1499,6 +1514,8 @@ def test_only_zed_settings_writes_skip_newline_translation(
         return real(path, text, *args, **kwargs)
 
     monkeypatch.setattr(cli, "write_private", wrap)
+    # ~/.loom/config.json, which the Codex capture writes
+    monkeypatch.setattr(common, "write_private", wrap)
     zed = _zed_path(tmp_path, monkeypatch)
     zed.write_bytes(b'{\r\n  "theme": "One Dark",\r\n}\r\n')
     assert cli._install_one(
@@ -1508,21 +1525,26 @@ def test_only_zed_settings_writes_skip_newline_translation(
     assert b"\r\r\n" not in zed.read_bytes()
     seen.clear()
     fresh = tmp_path / "fresh.json"
-    monkeypatch.setattr(cli, "_resolve_install_path", lambda _client: fresh)
+    monkeypatch.setattr(cli, "resolve_install_path", lambda _client: fresh)
     assert cli._install_one(
         "zed", token="T", server_url="http://localhost:7777", name="loom", dry_run=False
     )
     assert seen == [""]
     seen.clear()
     cursor = tmp_path / "mcp.json"
-    monkeypatch.setattr(cli, "_resolve_install_path", lambda _client: cursor)
+    monkeypatch.setattr(cli, "resolve_install_path", lambda _client: cursor)
     assert cli._install_one("cursor", token="T", server_url="https://h", name="loom", dry_run=False)
     assert seen == [None]
     cursor_text = cursor.read_text(encoding="utf-8")
     assert cursor.read_bytes() == _text_stream(tmp_path / "cursor-platform.json", cursor_text, None)
     monkeypatch.setenv("HOME", str(tmp_path))
     assert cli._install_claude_code_capture("https://h", "secret-token", dry_run=False)
-    assert cli._install_codex_capture("https://h", "secret-token", dry_run=False)
+    assert cli._install_codex_capture(
+        "https://h",
+        "secret-token",
+        dry_run=False,
+        record_sessions=cli.RecordSessions(None, ["codex"]),
+    )
     assert seen[1:] == [None, None]
     capsys.readouterr()
 
@@ -1553,7 +1575,7 @@ def test_zed_refuses_a_bad_number_and_still_installs_cursor(
     def resolve(client: str):
         return zed if client == "zed" else cursor
 
-    monkeypatch.setattr(cli, "_resolve_install_path", resolve)
+    monkeypatch.setattr(cli, "resolve_install_path", resolve)
     parser = argparse.ArgumentParser()
     cli._add_install_flags(parser)
     args = parser.parse_args(
@@ -1576,7 +1598,7 @@ def _opencode_entry(token: str) -> dict[str, object]:
     return {
         "type": "remote",
         "url": "https://h/mcp?toolset=coding",
-        "headers": {"Authorization": f"Bearer {token}"},
+        "headers": {"Authorization": f"Bearer {token}", "X-Loom-Client": "opencode"},
     }
 
 
@@ -1584,7 +1606,7 @@ def test_install_one_opencode_writes_mcp_servers_and_keeps_the_rest(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cfg = tmp_path / "opencode" / "opencode.json"
-    monkeypatch.setattr(cli, "_resolve_install_path", lambda c: cfg)
+    monkeypatch.setattr(cli, "resolve_install_path", lambda c: cfg)
     cfg.parent.mkdir(parents=True)
     other = {"type": "local", "command": ["npx", "-y", "other-mcp"]}
     cfg.write_text(
@@ -1614,7 +1636,7 @@ def test_install_one_opencode_creates_the_file_and_the_nesting(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cfg = tmp_path / "opencode" / "opencode.json"
-    monkeypatch.setattr(cli, "_resolve_install_path", lambda c: cfg)
+    monkeypatch.setattr(cli, "resolve_install_path", lambda c: cfg)
     cfg.parent.mkdir(parents=True)
     assert cli._install_one(
         "opencode", token="T", server_url="https://h", name="loom", dry_run=False
@@ -1656,7 +1678,7 @@ def test_install_opencode_merges_into_an_existing_jsonc_and_keeps_its_comments(
     jsonc.parent.mkdir(parents=True)
     jsonc.write_text(_OPENCODE_JSONC)
 
-    assert cli._resolve_install_path("opencode") == jsonc
+    assert cli.resolve_install_path("opencode") == jsonc
     assert cli._install_one(
         "opencode", token="T", server_url="https://h", name="loom", dry_run=False
     )
@@ -1693,7 +1715,7 @@ def test_install_opencode_refuses_a_file_it_cannot_merge_and_prints_the_entry(
     dry_run: bool,
 ) -> None:
     cfg = tmp_path / "opencode" / "opencode.json"
-    monkeypatch.setattr(cli, "_resolve_install_path", lambda c: cfg)
+    monkeypatch.setattr(cli, "resolve_install_path", lambda c: cfg)
     cfg.parent.mkdir(parents=True)
     cfg.write_text('{"mcp": "not an object"}')
     assert (
@@ -1725,7 +1747,7 @@ def test_jsonc_preview_masks_tokens_and_preserves_nesting(
     token: str,
 ) -> None:
     cfg = tmp_path / "settings.jsonc"
-    monkeypatch.setattr(cli, "_resolve_install_path", lambda c: cfg)
+    monkeypatch.setattr(cli, "resolve_install_path", lambda c: cfg)
     original = '{// keep this comment\n"theme": "dark"}\n'
     if existing:
         cfg.write_text(original)
@@ -1752,21 +1774,21 @@ def test_opencode_config_path_follows_opencode_lookup(
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     base = tmp_path / ".config" / "opencode"
     # no config yet: the file `opencode mcp add --global` would create
-    assert cli._resolve_install_path("opencode") == base / "opencode.json"
+    assert cli.resolve_install_path("opencode") == base / "opencode.json"
 
     base.mkdir(parents=True)
     (base / ".opencode").mkdir()
     (base / ".opencode" / "opencode.jsonc").write_text("{}")
-    assert cli._resolve_install_path("opencode") == base / ".opencode" / "opencode.jsonc"
+    assert cli.resolve_install_path("opencode") == base / ".opencode" / "opencode.jsonc"
     (base / "opencode.jsonc").write_text("{}")
-    assert cli._resolve_install_path("opencode") == base / "opencode.jsonc"
+    assert cli.resolve_install_path("opencode") == base / "opencode.jsonc"
     (base / "opencode.json").write_text("{}")
-    assert cli._resolve_install_path("opencode") == base / "opencode.json"
+    assert cli.resolve_install_path("opencode") == base / "opencode.json"
 
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    assert cli._resolve_install_path("opencode") == tmp_path / "xdg" / "opencode" / "opencode.json"
+    assert cli.resolve_install_path("opencode") == tmp_path / "xdg" / "opencode" / "opencode.json"
     monkeypatch.setenv("OPENCODE_CONFIG_DIR", str(tmp_path / "custom"))
-    assert cli._resolve_install_path("opencode") == tmp_path / "custom" / "opencode.json"
+    assert cli.resolve_install_path("opencode") == tmp_path / "custom" / "opencode.json"
 
 
 def test_install_with_no_client_wires_opencode_when_its_config_dir_exists(
@@ -1774,10 +1796,10 @@ def test_install_with_no_client_wires_opencode_when_its_config_dir_exists(
 ) -> None:
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.delenv("OPENCODE_CONFIG_DIR", raising=False)
-    others = {c: tmp_path / "absent" / c / "cfg.json" for c in cli._INSTALL_CLIENTS}
-    real = cli._resolve_install_path
+    others = {c: tmp_path / "absent" / c / "cfg.json" for c in common.INSTALL_CLIENTS}
+    real = cli.resolve_install_path
     monkeypatch.setattr(
-        cli, "_resolve_install_path", lambda c: real(c) if c == "opencode" else others[c]
+        cli, "resolve_install_path", lambda c: real(c) if c == "opencode" else others[c]
     )
     monkeypatch.setattr(cli.shutil, "which", lambda name: None)
     assert "opencode" not in cli._detect_installed_clients()
@@ -1800,7 +1822,7 @@ def test_windsurf_install_targets_its_own_user_file(
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(sys, "platform", platform)
     assert (
-        cli._resolve_install_path("windsurf")
+        cli.resolve_install_path("windsurf")
         == tmp_path / ".codeium" / "windsurf" / "mcp_config.json"
     )
 
@@ -1813,4 +1835,202 @@ def test_devin_install_targets_the_devin_user_file(
     (docs.devin.ai/desktop/cascade/mcp); the Windsurf file is not read by it."""
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(sys, "platform", platform)
-    assert cli._resolve_install_path("devin") == tmp_path / ".config" / "devin" / "mcp_config.json"
+    assert cli.resolve_install_path("devin") == tmp_path / ".config" / "devin" / "mcp_config.json"
+
+
+# ---- record_sessions: the one install question ----
+
+
+def test_record_sessions_copy_is_the_plugin_options() -> None:
+    """Codex's question and Claude Code's plugin option say the same words."""
+    from pathlib import Path
+
+    root = Path(cli.__file__).resolve().parents[2]
+    manifest = json.loads(
+        (root / "integrations/claude-code-plugin/.claude-plugin/plugin.json").read_text()
+    )
+    option = manifest["userConfig"]["record_sessions"]
+    assert option["description"] == common.RECORD_SESSIONS_COPY
+    assert (option["type"], option["default"]) == ("boolean", False)
+
+
+@pytest.mark.parametrize(
+    ("answer", "word"), [(True, "true"), (False, "false"), (None, None)], ids=["on", "off", "unset"]
+)
+def test_claude_code_capture_carries_a_record_sessions_answer(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    answer: bool | None,
+    word: str | None,
+) -> None:
+    """The flag goes into the printed install line and into the settings `env`, which the
+    hooks read before the plugin option; unset, neither, and the plugin's option asks."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr("builtins.input", lambda *_: pytest.fail("claude-code asks nothing"))
+    assert cli._install_claude_code_capture("https://h", "T", dry_run=False, record_sessions=answer)
+    env = json.loads((tmp_path / ".claude" / "settings.json").read_text())["env"]
+    out = capsys.readouterr().out
+    install = next(line for line in out.splitlines() if "claude plugin install" in line)
+    if word is None:
+        assert "LOOM_RECORD_SESSIONS" not in env and "record_sessions" not in install
+    else:
+        assert env["LOOM_RECORD_SESSIONS"] == word
+        assert install.endswith(f'--config "record_sessions={word}"')
+
+
+def _codex_config(home) -> dict:
+    return json.loads((home / ".loom" / "config.json").read_text())
+
+
+@pytest.mark.parametrize("flag", [True, False])
+def test_codex_capture_writes_the_record_sessions_flag_without_asking(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, flag: bool
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda *_: pytest.fail("the flag answers"))
+    assert cli._install_codex_capture(
+        "https://h", "T", dry_run=False, record_sessions=cli.RecordSessions(flag, ["codex"])
+    )
+    assert _codex_config(tmp_path) == {"url": "https://h", "token": "T", "record_sessions": flag}
+    # A flag replaces a stored answer.
+    assert cli._install_codex_capture(
+        "https://h", "T", dry_run=False, record_sessions=cli.RecordSessions(not flag, ["codex"])
+    )
+    assert _codex_config(tmp_path)["record_sessions"] is (not flag)
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_codex_keeps_a_stored_answer_without_asking(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, stored: bool
+) -> None:
+    """A re-run to refresh the token, on a terminal and with no flag, keeps the answer the
+    file holds: an Enter at a [y/N] question would have turned a stored true off."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".loom").mkdir()
+    (tmp_path / ".loom" / "config.json").write_text(json.dumps({"record_sessions": stored}))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    asked: list[str] = []
+    monkeypatch.setattr("builtins.input", lambda prompt: asked.append(prompt) or "")
+    assert cli._install_codex_capture(
+        "https://new", "T2", dry_run=False, record_sessions=cli.RecordSessions(None, ["codex"])
+    )
+    assert _codex_config(tmp_path) == {
+        "url": "https://new",
+        "token": "T2",
+        "record_sessions": stored,
+    }
+    assert asked == []
+
+
+@pytest.mark.parametrize(
+    ("reply", "answer"), [("y", True), ("Yes", True), ("", False), ("n", False)]
+)
+def test_codex_asks_on_a_terminal(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    reply: str,
+    answer: bool,
+) -> None:
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    asked: list[str] = []
+    monkeypatch.setattr("builtins.input", lambda prompt: asked.append(prompt) or reply)
+    sessions = cli.RecordSessions(None, ["codex"])
+    assert sessions.answer("codex", dry_run=False) is answer
+    assert asked == ["Keep full session transcripts? [y/N] "]
+    out = capsys.readouterr().out
+    assert common.RECORD_SESSIONS_COPY in out
+    assert common.CURSOR_RECORD_SESSIONS_COPY not in out and "applies to" not in out
+
+
+def test_one_answer_a_run_shows_the_copy_of_every_client_it_applies_to(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    asked: list[str] = []
+    monkeypatch.setattr("builtins.input", lambda prompt: asked.append(prompt) or "n")
+    sessions = cli.RecordSessions(None, ["cursor", "codex"])
+    assert sessions.answer("codex", dry_run=False) is False
+    assert capsys.readouterr().out == (
+        "\nKeep full session transcripts (record_sessions, off by default)\n"
+        "The answer applies to Codex and Cursor (Grok Build).\n"
+        f"Codex: {common.RECORD_SESSIONS_COPY}\n"
+        f"Cursor (Grok Build): {common.CURSOR_RECORD_SESSIONS_COPY}\n"
+    )
+    # The later client takes that answer, over the one it has stored.
+    assert sessions.answer("cursor", True, dry_run=False) is False
+    assert len(asked) == 1
+
+
+def test_a_client_after_a_stored_answer_is_asked_with_its_own_copy(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda prompt: "y")
+    sessions = cli.RecordSessions(None, ["codex", "cursor"])
+    assert sessions.answer("codex", False, dry_run=False) is None
+    assert sessions.answer("cursor", dry_run=False) is True
+    out = capsys.readouterr().out
+    assert common.CURSOR_RECORD_SESSIONS_COPY in out
+    assert common.RECORD_SESSIONS_COPY not in out and "applies to" not in out
+
+
+def test_codex_without_a_terminal_or_in_a_dry_run_writes_no_answer(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr("builtins.input", lambda *_: pytest.fail("nobody to ask"))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    assert cli.RecordSessions(None, ["codex"]).answer("codex", dry_run=True) is None
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    assert cli.RecordSessions(None, ["codex"]).answer("codex", dry_run=False) is None
+    assert cli._install_codex_capture(
+        "https://h", "T", dry_run=False, record_sessions=cli.RecordSessions(None, ["codex"])
+    )
+    assert "record_sessions" not in _codex_config(tmp_path)
+
+
+def test_install_claude_code_with_the_flag_asks_nothing(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import argparse
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda *_: pytest.fail("claude-code asks nothing"))
+    _no_claude_binary(monkeypatch)
+    p = argparse.ArgumentParser()
+    cli._add_install_flags(p)
+    assert p.parse_args([]).record_sessions is None
+    args = p.parse_args(["--client", "claude-code", "--token", "T", "--record-sessions"])
+    assert cli._cmd_install(args) == 0
+    env = json.loads((tmp_path / ".claude" / "settings.json").read_text())["env"]
+    assert env["LOOM_RECORD_SESSIONS"] == "true"
+    assert '--config "record_sessions=true"' in capsys.readouterr().out
+    off = p.parse_args(["--client", "codex", "--token", "T", "--no-record-sessions"])
+    assert off.record_sessions is False
+
+
+def test_claude_config_dir_holds_the_capture_env_and_the_plugin_record(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With CLAUDE_CONFIG_DIR set, Claude Code reads settings.json and the
+    plugin record there, not in ~/.claude."""
+    from pathlib import Path
+
+    home, config = tmp_path / "home", tmp_path / "config"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    assert cli._install_claude_code_capture("https://h", "T", dry_run=False)
+    assert json.loads((config / "settings.json").read_text())["env"]["LOOM_API_KEY"] == "T"
+    assert not (home / ".claude").exists()
+    assert not cli._plugin_mounts_the_server(force=False)
+    install = [{"scope": "user", "installPath": str(tmp_path / "p")}]
+    (config / "plugins").mkdir()
+    (config / "plugins" / "installed_plugins.json").write_text(
+        json.dumps({"version": 2, "plugins": {"clickhouse-loom@loom": install}})
+    )
+    assert cli._plugin_mounts_the_server(force=False)

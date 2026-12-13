@@ -33,7 +33,8 @@ import { ListRow } from "../components/ui/ListRow";
 import { ListTime } from "../components/ui/ListTime";
 import { ReportProblemButton } from "../flows/ReportProblemButton";
 import { displayLink } from "../lib/displayLink";
-import { andList, parseChTime, relativeTime, truncate } from "../lib/format";
+import { andList, relativeTime, truncate } from "../lib/format";
+import { parseChTime } from "../lib/chTime";
 import {
   type RefusedSearchControl,
   cursorFiltersChanged,
@@ -112,18 +113,32 @@ const SKIP_WORDS = new Map([
   ["failed", "index failed"],
 ]);
 
+// What ranks a search's lexical leg: a namespace's stored term counts, or its chunks'
+// text. A word a later server sends has no label and is not shown.
+const LEXICAL_LABELS = [
+  ["postings", "Postings"],
+  ["text", "Text"],
+] as const;
+
 /** What ranked the vector leg of the search on screen, and why any indexed namespace was
- *  scanned (in a search of several places, with the place); "" for a search with no vector
- *  leg and for a server that does not say. */
+ *  scanned (in a search of several places, with the place), then what ranked its lexical
+ *  leg; "" for a search with neither leg and for a server that does not say. */
 function methodText(found: KnowledgeSearchResult, placeLabel?: (namespace: string) => string): string {
   const ranked = found.vector_methods ?? [];
   const methods = METHOD_LABELS.filter(([method]) => ranked.includes(method)).map(([, label]) => label);
-  if (!methods.length) return "";
   const why = (found.vector_index_skipped ?? []).flatMap((skip) => {
     const words = SKIP_WORDS.get(skip.reason);
     return words ? [placeLabel ? `${words} in ${placeLabel(skip.namespace)}` : words] : [];
   });
-  return `Vector search method: ${andList(methods)}${why.length ? ` (${why.join(", ")})` : ""}.`;
+  const lexical = LEXICAL_LABELS.filter(([method]) => found.lexical_methods?.includes(method)).map(
+    ([, label]) => label,
+  );
+  return [
+    methods.length ? `Vector search method: ${andList(methods)}${why.length ? ` (${why.join(", ")})` : ""}.` : "",
+    lexical.length ? `Lexical search method: ${andList(lexical)}.` : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
 }
 
 /** A hit's name among the others: its document and its chunk. */
@@ -226,7 +241,7 @@ export function LibraryPassages({
 }) {
   const { org, namespace: home } = identity;
   const [query, setQuery] = useState("");
-  // The answer on screen: its hits, how their vector leg was ranked, and what the live
+  // The answer on screen: its hits, how their legs were ranked, and what the live
   // sources it named answered (null: it named some and holds no live section).
   const [answer, setAnswer] = useState<(KnowledgeSearchResult & { live?: KnowledgeLive | null }) | null>(null);
   const hits = answer?.results ?? null;

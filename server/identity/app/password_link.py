@@ -102,10 +102,15 @@ def _closed() -> Response:
 
 
 async def _held(code: str) -> dict[str, Any] | None:
+    from server.auth import org_connections
+
     if settings.oauth_login_provider == "oidc":
         return None  # with SSO on, a password would bypass the provider
     held = await oauth.store.pending(token_id(code))
-    return held if held is not None and held.get("kind") == "set_password" else None
+    if held is None or held.get("kind") != "set_password":
+        return None
+    # Nor in an org whose people sign in through its own identity provider.
+    return None if await org_connections.sso_only(held["org"]) else held
 
 
 @router.get("/oauth/set-password")

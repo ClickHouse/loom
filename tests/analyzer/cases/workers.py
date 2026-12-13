@@ -32,7 +32,11 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import sensitivity_sweep_sql as sweep_sql
     from server.memory.store.sweeps import entity_vectors_live_sql
     from server.memory.workers.orphan_vector_reconcile import orphan_identities_sql
-    from server.memory.workers.usage_fold import ACTED_STATEMENT, IDENTITY_STATEMENT
+    from server.memory.workers.usage_fold import (
+        ACTED_STATEMENT,
+        FOLDED_FOR_STATEMENT,
+        IDENTITY_STATEMENT,
+    )
 
     scoped = c["scoped"]
     # a bound on no column, on one key, and past (or up to the end of) one agent
@@ -76,35 +80,46 @@ async def _pure_builders(ch: RecordingCH, c: dict[str, Any]) -> None:
         orphan_identities_sql(),
         ACTED_STATEMENT,
         IDENTITY_STATEMENT,
+        FOLDED_FOR_STATEMENT,
         RECOUNT_SQL,
     ):
         await ch.query_all(sql, {})
 
 
 async def _recall(ch: RecordingCH, c: dict[str, Any]) -> None:
-    from server.memory.domain.recall import RecallFilter, build_count_sql, build_recall_sql
+    from server.knowledge.domain.session_reach import NamespaceReach, Reach
+    from server.knowledge.store import session_lexical as L
 
-    f = RecallFilter(
-        tokens=["deploy", "window"],
-        match="all" if c["filters"] else "any",
+    f = L.TurnFilter(
+        org=ORG,
+        namespaces=[NS],
+        reach=Reach(
+            me="human:a@x.io",
+            mine=("human:a@x.io",),
+            by_ns={NS: NamespaceReach(NS, False, False, False, 0, "")},
+        ),
+        narrow="all" if c["filters"] else "any",
+        narrow_tokens=["deploy", "window"],
         since=datetime(2026, 1, 1, tzinfo=UTC) if c["filters"] else None,
         until=datetime(2026, 2, 1, tzinfo=UTC) if c["filters"] else None,
-        role="user" if c["filters"] else "",
-        agent="bot" if c["filters"] else "*",
+        role="user" if c["filters"] else None,
+        agent="bot" if c["filters"] else None,
         user_id="alice" if c["user_id"] else None,
-        session_id="s1" if c["user_id"] else None,
+        thread_id="s1" if c["user_id"] else None,
     )
-    scope = {"org": ORG, "ns": NS}
-    sql, params = build_recall_sql(
+    relevance = c["order"] == "relevance"
+    scoring = L.Scoring(tokens=["deploy", "window"], idfs=[1.2, 0.7], avgdl=12.0)
+    await L.evidence_page(
         f,
+        scoring if relevance else None,
+        counted=["deploy", "window"],
         order=c["order"],
-        cursor=(datetime(2026, 1, 15, tzinfo=UTC), "k1") if c["cursor"] else None,
+        limit=21,
         offset=0 if c["cursor"] else 10,
-        limit=20,
+        cursor=(datetime(2026, 1, 15, tzinfo=UTC), "k1") if c["cursor"] else None,
+        ch=ch,
     )
-    await ch.query_all(sql, {**scope, **params})
-    sql, params = build_count_sql(f)
-    await ch.query_one(sql, {**scope, **params})
+    await L.evidence_count(f, ch=ch)
 
 
 async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -142,6 +157,8 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await status_store.failing_streaks(["embedding_worker"], "deploy:web:blue", 3, 6, ch=ch)
     await ops_store.request_errors_by_class(ORG, 15, ch=ch)
+    # The ClickHouse-only mode's read: the failures and the latency objective's windows.
+    await ops_store.request_objectives(ORG, 15, ch=ch)
     # A platform admin's read of every collection, and an org admin's, which leaves out
     # the collections it cannot read (`collection_clause`).
     await source_store.failing_sources(ORG, sample=5, scope="", scope_params={}, ch=ch)
@@ -415,8 +432,8 @@ async def _held_documents(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The retired-version purge's statements: the keyset walk over the retired versions,
-    the documents of a namespace whose versions may go, the two deletes and the read of
-    unfinished mutations."""
+    the documents of a namespace whose versions may go, whether it holds a posting, the
+    deletes of chunks, postings and retirement rows, and the read of unfinished mutations."""
     from datetime import datetime
 
     from server.knowledge.store import retired_purge as store
@@ -428,13 +445,17 @@ async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.purgeable_documents(
         ch, ORG, NS, ["doc://a"], deleted_before=before, written_before=1_900_000_000 * 10**9
     )
+    await store.holds_postings(ch, ORG, NS)
     await store.delete_chunks(ch, ORG, NS, versions)
+    await store.delete_postings(ch, ORG, NS, versions)
     await store.delete_supersessions(ch, ORG, NS, versions)
     await store.unfinished_mutations(ch)
 
 
 async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The relink pass's reads: the namespaces holding key links, a page of key links
+    """The relink pass's statements: the namespaces holding links, a slice of row links
+    with the count of those without their row's key (a leg's first slice, a later one,
+    and the same rows read again), the insert that keys a slice, a page of key links
     with the rows that lack a link (the first page, one after a key link and one inside
     a key link), the rest of what a page's rows lack, the rows linking a fact at another
     value (every row, and those written since a time), the rows retired behind another,
@@ -453,6 +474,11 @@ async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
         (store.TRIPLES, ("alice", "know", "bob", "k1")),
         (store.PAIRS, ("alice", "bob", "k1")),
     ):
+        await store.key_slice(ch, tables, **scope, after="", limit=10)
+        await store.key_slice(ch, tables, **scope, after=row, limit=10)
+        await store.key_slice(ch, tables, **scope, after=row, last=row)
+        await store.key_links(ch, tables, **scope, after="", last=row)
+        await store.key_links(ch, tables, **scope, after=row, last=row)
         await store.unlinked_page(ch, tables, **scope, after=(), limit=10)
         await store.unlinked_page(ch, tables, **scope, after=(*key, ""), limit=10)
         await store.unlinked_page(ch, tables, **scope, after=(*key, row), limit=10)
@@ -534,6 +560,8 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     await sources.assigned_stored_at(
         ORG, NS, item.source_id, [f"source-doc:{item.source_id}:" + "a" * 64], ch=ch
     )
+    # The copy at one address, as a put reads it: whether its chunks are live.
+    await sources.document_at(ORG, NS, f"source-doc:{item.source_id}:" + "a" * 64, ch=ch)
     # The copy age scan: every org's active assigned sources, from the start and from a
     # cursor.
     await sources.assigned_sources_page(("", "", ""), ch=ch)
@@ -735,7 +763,7 @@ def cases() -> list[Case]:
         ),
         Case(
             "memory_recall.builder",
-            "server.memory.domain.recall",
+            "server.knowledge.store.session_lexical",
             _recall,
             {
                 "user_id": (False, True),

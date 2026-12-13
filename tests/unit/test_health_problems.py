@@ -630,6 +630,52 @@ def test_a_keyed_embedder_without_its_key_is_a_degraded_fake(
     assert body["fake_embedding"] is True and body["providers_degraded"] is True
 
 
+def test_health_lists_out_of_date_gaps_as_counts_at_info(
+    health_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`/v1/health` answers anyone: the gaps carry counts, never a repository or a forge
+    host, and as `info` they leave `status` alone and raise no dashboard banner."""
+    from server.memory.app import event_coverage_gaps
+
+    rows = (
+        {
+            "cause": "forge_unsupported",
+            "word": "unavailable",
+            "reason": "{host} remotes have no PR history in Loom",
+            "hosts": ("git.example.internal",),
+            "setting": "",
+            "action": "nothing to do",
+            "names": ("git.example.internal/o/u",),
+        },
+        {
+            "cause": "pr_history_off",
+            "word": "unavailable",
+            "reason": "PR history is off",
+            "hosts": (),
+            "setting": "LOOM_CODE_PR_HISTORY_ENABLED=true",
+            "action": "",
+            "names": ("github.com/o/r", "github.com/o/s"),
+        },
+    )
+    monkeypatch.setattr(event_coverage_gaps, "gaps", lambda: rows)
+    body = health_client.get("/v1/health").json()
+    gaps = {p["code"]: p for p in body["problems"] if p["code"].startswith("out_of_date_checks_")}
+    assert set(gaps) == {
+        "out_of_date_checks_forge_unsupported",
+        "out_of_date_checks_pr_history_off",
+    }
+    assert {p["severity"] for p in gaps.values()} == {"info"}
+    assert body["status"] == "ok"
+    assert "example.internal" not in json.dumps(gaps) and "o/r" not in json.dumps(gaps)
+    assert gaps["out_of_date_checks_pr_history_off"]["message"] == (
+        "unavailable: out-of-date checks — 2 repositories whose memories name a PR or issue: "
+        "PR history is off"
+    )
+    assert gaps["out_of_date_checks_pr_history_off"]["fix"] == (
+        "the Loom operator sets LOOM_CODE_PR_HISTORY_ENABLED=true"
+    )
+
+
 # --- loom doctor -----------------------------------------------------------
 
 
@@ -883,3 +929,27 @@ def test_health_and_its_gauge_show_the_lease_the_beat_read(
     for problems in (body["problems"], health.health_problems()):
         severities = [p["severity"] for p in problems if p["code"] == "workers_lease_absent"]
         assert severities == ([shown] if shown else [])
+
+
+def test_document_anchors_behind_is_a_warning_naming_where_to_look(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Repositories whose document anchors trail their indexed head are one warning, a
+    count only (health answers anyone), with the fix that names the worker's status and
+    the concurrency setting; none trailing (or not read: None) is no problem."""
+    s = _settings(monkeypatch)
+    for unread in (None, 0):
+        problems = collect_problems(s, HealthState(env={}, document_anchors_behind=unread))
+        assert "document_anchors_behind" not in _codes(problems)
+    p = _by_code(
+        collect_problems(s, HealthState(env={}, document_anchors_behind=2)),
+        "document_anchors_behind",
+    )
+    assert (p.severity, p.source) == ("warn", "workers")
+    assert p.message.startswith("The document anchors of 2 repositories have trailed")
+    assert "workers.status" in p.fix and "LOOM_CODE_DOC_ANCHORS_FOLLOW_CONCURRENCY" in p.fix
+    one = _by_code(
+        collect_problems(s, HealthState(env={}, document_anchors_behind=1)),
+        "document_anchors_behind",
+    )
+    assert "of 1 repository have" in one.message

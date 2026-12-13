@@ -89,17 +89,26 @@ logger = logging.getLogger(__name__)
 
 def _placed(inp: BriefInputs, facts: DiffFacts) -> tuple[str, DiffFacts, BriefInputs]:
     """The diff `code.impact` maps, its old side the merge commit for a merged PR (the base
-    for an open one), with the files whose lines `inp.hunks_since_merge` places moved onto
-    the index rows' commit and taken out of `inp.drifted`, and `facts.added` moved the same
-    way (`placed_runs`)."""
-    diff = inp.diff if inp.open else reversed_diff(inp.diff)
+    for an open one, which `build_for_open` reads no hunks since for), with the files whose
+    lines `inp.hunks_since_merge` places moved onto the index rows' commit and taken out of
+    `inp.drifted`, and `facts.added` moved the same way (`placed_runs`)."""
+    if inp.open:
+        return inp.diff, facts, inp
+    diff, unplaced = reversed_on_index(inp.diff, inp.hunks_since_merge)
     if not inp.hunks_since_merge:
         return diff, facts, inp
-    diff, unplaced = placed_old_side(diff, inp.hunks_since_merge)
     placed = {p: h for p, h in inp.hunks_since_merge.items() if p not in unplaced}
     facts = dataclasses.replace(facts, added=placed_runs(facts.added, placed))
     inp = dataclasses.replace(inp, drifted=tuple(p for p in inp.drifted if p not in placed))
     return diff, facts, inp
+
+
+def reversed_on_index(diff: str, since: dict[str, list[lines_since.Hunk]]) -> tuple[str, set[str]]:
+    """(a merged PR's `diff` reversed, so its old side is the merge commit, with the hunks
+    of each file of `since` moved to where their lines are on the index rows' commit; the
+    files of `since` it could not place so), `placed_old_side` over `reversed_diff`."""
+    diff = reversed_diff(diff)
+    return placed_old_side(diff, since) if since else (diff, set())
 
 
 async def build_brief(
@@ -406,7 +415,7 @@ def _paths_section(
     causes = list(unread_diff)
     if inp.diff_empty:
         causes.append("diff_empty")
-    cut = _cut_paths(diff)
+    cut = cut_paths(diff, diff[:MAX_DIFF_CHARS])
     if any(r["class"] == PATH_CLASS_SRC and r["path"] in cut for r in rows):
         causes.append("diff_cut")
     unread = sum(1 for r in rows if r["class"] == PATH_CLASS_SRC and r["path"] not in read)
@@ -427,15 +436,15 @@ def _paths_section(
     return out
 
 
-def _cut_paths(diff: str) -> set[str]:
-    """The paths whose hunks the first `MAX_DIFF_CHARS` of `diff`, the part impact is
-    sent, do not hold in full. A source file an open PR deletes, which impact's parse
-    leaves out, is counted by `_unmapped` over the whole diff."""
-    if len(diff) <= MAX_DIFF_CHARS:
+def cut_paths(diff: str, sent: str) -> set[str]:
+    """The paths whose hunks `sent`, the start of `diff` impact is sent, does not hold in
+    full. A source file an open PR deletes, which impact's parse leaves out, is counted by
+    `_unmapped` over the whole diff."""
+    if len(sent) == len(diff):
         return set()
     whole = _changes(_parse_unified_diff_full(diff)[2])
-    sent = _changes(_parse_unified_diff_full(diff[:MAX_DIFF_CHARS])[2])
-    return {p for p, hunks in whole.items() if sent.get(p) != hunks}
+    held = _changes(_parse_unified_diff_full(sent)[2])
+    return {p for p, hunks in whole.items() if held.get(p) != hunks}
 
 
 def _changes(by_path: dict[str, list[Hunk]]) -> dict[str, list[Hunk]]:
@@ -1669,26 +1678,18 @@ async def build_for_merge(
     with degradations.unit():
         if not author:
             author = await _ledger_author(repo, org, ns, pr_number)
-
-        parent, diff, diff_failed = await _merge_diff(
-            git_dir, merge_sha, parent_sha, changed=bool(changed_paths), gap=gap
+        m = await merged_diff(
+            repo,
+            org,
+            ns,
+            git_dir=git_dir,
+            gap=gap,
+            merge_sha=merge_sha,
+            parent_sha=parent_sha,
+            changed_paths=list(changed_paths or []),
+            path_prefixes=path_prefixes,
+            rows_at=rows_at,
         )
-        # an empty diff git returned counts as read
-        diff_unread = bool(changed_paths and diff_failed)
-        head = await _indexed_head(repo, org, ns)
-        drifted, drift_failed = await _drift(
-            git_dir,
-            merge_sha,
-            rows_at or head,
-            [*(changed_paths or []), *parse_diff(diff).paths],
-            path_prefixes,
-            gap,
-        )
-        # an unread diff has no line to place
-        since, since_failed = (
-            await _hunks_since(git_dir, merge_sha, rows_at or head, drifted) if diff else ({}, "")
-        )
-        drift_failed = drift_failed or since_failed
         inp = BriefInputs(
             org=org,
             ns=ns,
@@ -1696,17 +1697,18 @@ async def build_for_merge(
             merge_sha=merge_sha,
             title=title,
             changed_paths=list(changed_paths or []),
-            diff=diff,
-            diff_unread=diff_unread,
-            parent_sha=parent,
-            indexed_commit=head,
+            diff=m.diff,
+            # an empty diff git returned counts as read
+            diff_unread=bool(changed_paths and m.diff_failed),
+            parent_sha=m.parent_sha,
+            indexed_commit=m.head,
             path_prefixes=path_prefixes,
             author=author,
-            drifted=drifted,
-            drift_failed=drift_failed,
-            hunks_since_merge=since,
+            drifted=m.drifted,
+            drift_failed=m.drift_failed,
+            hunks_since_merge=m.since,
             history_before=history_before,
-            diff_failed=diff_failed,
+            diff_failed=m.diff_failed,
         )
         payload = await build_brief(inp, call=call, repo=repo)
         if provenance:
@@ -1724,6 +1726,66 @@ async def build_for_merge(
                 )
                 payload["stored"] = False
         return payload
+
+
+@dataclasses.dataclass(frozen=True)
+class MergedDiff:
+    """A merged PR's diff and where its files are on the index rows' commit (`merged_diff`)."""
+
+    # the merge's parent, the caller's or its first; '' when unread
+    parent_sha: str
+    # parent..merge as git wrote it; '' when unread
+    diff: str
+    # why the diff was not read (`failure_cause`, `_no_mirror`); '' when read
+    diff_failed: str
+    # the namespace's indexed head (`git_head`); '' when unread
+    head: str
+    # the changed source files that differ between the merge and the rows' commit
+    drifted: tuple[str, ...]
+    # the `-U0` hunks since the merge of those of them whose lines can be placed
+    since: dict[str, list[lines_since.Hunk]]
+    # why the drift or the hunks since were not read; '' when read
+    drift_failed: str
+
+
+async def merged_diff(
+    repo: Any,
+    org: str,
+    ns: str,
+    *,
+    git_dir: str,
+    gap: str,
+    merge_sha: str,
+    parent_sha: str,
+    changed_paths: list[str],
+    path_prefixes: tuple[str, ...],
+    rows_at: str = "",
+    tests: bool = False,
+) -> MergedDiff:
+    """The merge's diff from its parent (`_merge_diff`), the indexed head, the changed
+    files that drifted between the merge and `rows_at`, the commit the index rows are at
+    (else the head), and the hunks since the merge of those it can place (`_hunks_since`).
+    The drift of a test file is read only with `tests`: the brief reads none as a subject.
+    Every read that fails or is not made on a host without the mirror (`git_dir` empty,
+    `gap` why) is noted, so what it built is not kept."""
+    parent, diff, diff_failed = await _merge_diff(
+        git_dir, merge_sha, parent_sha, changed=bool(changed_paths), gap=gap
+    )
+    head = await _indexed_head(repo, org, ns)
+    drifted, drift_failed = await _drift(
+        git_dir,
+        merge_sha,
+        rows_at or head,
+        [*changed_paths, *parse_diff(diff).paths],
+        path_prefixes,
+        gap,
+        tests=tests,
+    )
+    # an unread diff has no line to place
+    since, since_failed = (
+        await _hunks_since(git_dir, merge_sha, rows_at or head, drifted) if diff else ({}, "")
+    )
+    return MergedDiff(parent, diff, diff_failed, head, drifted, since, drift_failed or since_failed)
 
 
 async def _merge_diff(
@@ -1764,11 +1826,13 @@ async def _indexed_head(repo: Any, org: str, ns: str) -> str:
         return ""
 
 
-def _drift_paths(paths: list[str], prefixes: tuple[str, ...]) -> set[str]:
-    """The changed paths inside the indexed `prefixes`, tests aside: those a drift read
-    checks."""
+def _drift_paths(paths: list[str], prefixes: tuple[str, ...], *, tests: bool = False) -> set[str]:
+    """The changed paths inside the indexed `prefixes`, tests aside unless `tests`: those a
+    drift read checks."""
     return {
-        p for p in paths if p and (not prefixes or p.startswith(prefixes)) and not is_test_path(p)
+        p
+        for p in paths
+        if p and (not prefixes or p.startswith(prefixes)) and (tests or not is_test_path(p))
     }
 
 
@@ -1788,17 +1852,19 @@ async def _drift(
     paths: list[str],
     prefixes: tuple[str, ...],
     gap: str = "",
+    *,
+    tests: bool = False,
 ) -> tuple[tuple[str, ...], str]:
-    """(the PR's changed paths inside the indexed `prefixes`, tests aside, that differ
-    between `side`, the commit its diff's old side is, and `rows_at`, the one the index rows
-    are at, by the mirror's `git diff --name-only`; the read's failure, `failure_cause`, or
-    on a host without the mirror (`git_dir` empty, `gap` why) that it was not made,
-    `_no_mirror`). A line of such a file lands on a row of other code, so the symbols section
-    reads a source file among them as unread, unless a merged PR's lines are placed there
-    (`_hunks_since`)."""
+    """(the PR's changed paths inside the indexed `prefixes`, tests aside unless `tests`,
+    that differ between `side`, the commit its diff's old side is, and `rows_at`, the one the
+    index rows are at, by the mirror's `git diff --name-only`; the read's failure,
+    `failure_cause`, or on a host without the mirror (`git_dir` empty, `gap` why) that it
+    was not made, `_no_mirror`). A line of such a file lands on a row of other code, so the
+    symbols section reads a source file among them as unread, unless a merged PR's lines are
+    placed there (`_hunks_since`)."""
     from server.code.app.index import gitrepo
 
-    src = _drift_paths(paths, prefixes)
+    src = _drift_paths(paths, prefixes, tests=tests)
     if not src or side == rows_at:
         return (), ""
     if not rows_at:

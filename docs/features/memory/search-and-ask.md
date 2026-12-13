@@ -24,7 +24,7 @@ and conversations in one call. `memory.search` is not an MCP tool of its own. Se
 | `memory.list`             | Keys and types under the identity, by recency or score; at most 1,000 per call.                                                      |
 | `memory.timeline`         | Rows about an entity, tag set or key prefix, in time order.                                                                          |
 | `memory.related`          | Rows that share entities with a known key, ranked by overlap.                                                                        |
-| `memory.recall`           | The raw conversation turns behind the facts. See [extraction](./extraction.md).                                                      |
+| `memory.recall`           | The raw conversation turns behind the facts. See [below](#memoryrecall).                                                             |
 | `memory.brief`            | Orientation on a task: an answer, its grounding, unknowns, what to read next.                                                        |
 
 All are viewer ops. Reads default to `agent="*"` (every author in the namespace):
@@ -35,19 +35,22 @@ narrow to one author.
 
 ### What a hit carries
 
-| Field                           | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `memory_key`, `content_excerpt` | The row and the text it matched on.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `similarity`                    | Cosine to the query in [0, 1]. Threshold on this; no boost is added to it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `rank_score`                    | The score the list is sorted by: the fused score, under `rrf` a reciprocal-rank sum (about 0.03). After a reranker that changed the order it is the pool's score for the rank the row now holds (above 1.0 where the pool's own was, as a parent-boosted chunk's can be), and its own fused score is `score_components.rank_score_pre_rerank`; a kept order leaves every row its own score. A row moved down because its linked code changed scores between its new neighbours (a decision `loom_search` merges in keeps its own score). A key's newest row in a better-ranked row's place scores as that place (`score_components.newest_of_key`), above its own by `newest_of_key_lift`. |
-| `below_threshold`               | Under the similarity floor but kept (`floor_mode="readmit"`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `source`                        | `fact` (memory embeddings), `chunk` (a passage of a long value) or `summary` (a session digest).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `parent_memory_key`             | For a chunk, the memory it belongs to.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `status`, `superseded_by`       | Lifecycle state; a superseded row served on request names its successor.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `source_class`, `verified`      | How the content entered memory, and whether a live attestation stands.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `valid_at`, `created_at`        | Validity time and record time.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `score_components`              | The main ranking terms (`explain=true` for more; `foreign=1.0` marks a hit from another namespace).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `namespace`                     | The source namespace on a cross-namespace search.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Field                                           | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `memory_key`, `content_excerpt`                 | The row and the text it matched on.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `similarity`                                    | Cosine to the query in [0, 1]. Threshold on this; no boost is added to it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `rank_score`                                    | The score the list is sorted by: the fused score, under `rrf` a reciprocal-rank sum (about 0.03). After a reranker that changed the order it is the pool's score for the rank the row now holds (above 1.0 where the pool's own was, as a parent-boosted chunk's can be), and its own fused score is `score_components.rank_score_pre_rerank`; a kept order leaves every row its own score. A row moved down because its linked code changed scores between its new neighbours (a decision `loom_search` merges in keeps its own score). A key's newest row in a better-ranked row's place scores as that place (`score_components.newest_of_key`), above its own by `newest_of_key_lift`. |
+| `below_threshold`                               | Under the similarity floor but kept (`floor_mode="readmit"`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `source`                                        | `fact` (memory embeddings), `chunk` (a passage of a long value) or `summary` (a session digest).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `parent_memory_key`                             | For a chunk, the memory it belongs to.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `status`, `superseded_by`                       | Lifecycle state; a superseded row served on request names its successor.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `source_class`, `verified`                      | How the content entered memory, and whether a live attestation stands.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `valid_at`, `created_at`                        | Validity time and record time.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `score_components`                              | The main ranking terms (`explain=true` for more; `foreign=1.0` marks a hit from another namespace).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `namespace`                                     | The source namespace on a cross-namespace search.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `fact_scope`, `fact_branch`, `fact_scope_label` | Where a memory kept for one session, branch or person applies, its branch, and the label a line prints ([scoped memories](#memories-kept-for-one-session-branch-or-person)); absent on a row that applies everywhere.                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `fact_scope_ended`                              | A session memory whose session idled, or a branch memory written before its branch merged ([scoped memories](#memories-kept-for-one-session-branch-or-person)); absent otherwise.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `contradicted_by_user`                          | The date of the newest user correction that marks the hit as said to be wrong ([marked memories](user-corrections.md#marked-memories)); `""` when nothing marks it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
 The response adds `abstain`, `abstain_code`, `retrieval_risk`, `candidates_total`,
 `namespaces_searched`, `pending_extraction`, `degraded` and `next`.
@@ -137,7 +140,9 @@ namespace reranker (a reranker is a model call, so only one the request names ru
 | `render="reader"`                                              | Also return the hits as `memory.ask` reads them (`reader_block`).                                                                                 |
 
 `entity_filter` accepts at most 64 names before deduplication. Canonical aliases
-expand the filter to at most 256 names. A full page of 257 distinct aliases or a
+expand the filter to at most 256 names, and so do the other spellings of a name that
+the namespace holds (`repo` for `repos`, a stored `toma` for `Tomas`; see [looking a name up](../entity-graph.md#looking-a-name-up)). Like an
+alias, such a spelling counts in the share of filter names that sets a row's boost. A full page of 257 distinct aliases or a
 larger combined filter returns 422 `VECTOR_INPUT_TOO_LARGE`; aliases are never
 truncated. Entity-summary seeds use the ordered distinct union of that filter,
 query handles and query tokens found in the summary vocabulary. The 257th distinct
@@ -277,6 +282,51 @@ names the sections it did not search or left out
 ([`loom_search`](../unified-search.md#reviewed-rows-only),
 [`context.pack`](../unified-search.md#a-pack-of-reviewed-rows-only)).
 
+#### Memories kept for one session, branch or person
+
+A memory tagged `scope:session`, `scope:branch` (with its `branch:<b>` and
+`repo:<10 hex>` tags) or `scope:person` (with its `person:` tag) applies to one line of
+work. `memory.search`, `memory.get` and `memory.list` serve it on any line, with
+`fact_scope` (`session`, `branch` or `person`), `fact_branch` on a branch memory, and
+`fact_scope_label`, the label a line prints: `(this session only)` on the request's own
+session line, `(applies to: session of 12 Dec)` for another session's, `(branch feat/x
+only)`, `(applies to you)` or `(applies to dana)`, its writer when the writer is the
+person it applies to (`(applies to one person)` when a teammate revised it last, or a
+search could not read the writer). An undecided memory's line names both,
+`(undecided, this session only)`. `memory.list` takes `applies` (`session`, `branch` or
+`person`) to list one scope's memories.
+
+A session memory ends once its session lineage has had no run open for
+`LOOM_MEMORY_SESSION_SCOPE_IDLE_SECONDS` (a day by default); a run opened again in the
+lineage reopens it. A branch memory ends when a pull request from its branch merges at or
+after it was written, as the code namespace's pull request history records it; a pull
+request from a fork ends nothing. An ended memory
+keeps its content and history. The automatic surfaces stop serving a branch memory on
+its branch once the branch merged. `memory.search`, `memory.list` and `loom_search`
+with `include_scoped` mark it with `fact_scope_ended`, and a search hit, in `reader_block`
+too, reads `(session ended)` or `(branch feat/x merged)`; another session's memory that
+has not ended reads
+`(applies to: session of 12 Dec, "fix flaky test")`, with the goal of that session's
+newest run when the run is on the record and the caller may read that user's rows.
+`memory.list` takes `applies: "ended"` to list the ended ones, and the coding plugins
+say once a week at session start how many of your session and branch notes ended. A
+branch whose repository you cannot read reads as never merged.
+
+The automatic surfaces (the startup primer and `context.pack`, `memory.for_file`, the
+memory stack, the procedures a pack or the stack matches, and `loom_search`) serve a
+scoped memory only on its line: the session
+lineage the request names with `X-Loom-Lineage`, the branch it names with
+`X-Loom-Branch` and `X-Loom-Repo`, and its session owner
+([headers](../../reference/http-api.md#headers)). A request that names no line is served
+no session or branch memory. `loom_search` serves every scoped memory, labelled, when the
+call sets `include_scoped: true`, as an agent does to review the notes kept for its task.
+
+`memory.apply_everywhere` makes a scoped memory apply everywhere, as a new version
+without its scope tags; the provenance tags (`lineage:`, `branch:`, `repo:`) stay, and
+`undo: true` restores the scope the last one removed. `loom memory apply-everywhere
+<key or phrase> --namespace <ns>` and the dashboard's memory panel (**More actions**, **Apply
+everywhere**) call it ([scoped memories](../../architecture/memory-architecture.md#scoped-memories)).
+
 ### Kinds
 
 A row's kind is the name in its `kind:<name>` tag (`kind:false_positive`,
@@ -383,21 +433,33 @@ sentence-initial capital is not evidence of how the corpus spells a word, so tit
 counts as plain and `what` never becomes `What`. Lexical matching is case-insensitive
 already and is unchanged.
 
+A caller that may read the whole namespace takes the counts from a roll-up of the
+namespace's served rows (`loom.memory_spelling_freq`), refreshed once a minute, in one read
+by key: a new row counts from the next refresh, the counts are within a few percent, and the
+body's filters do not change them. The roll-up holds the rows an unfiltered search reads:
+served statuses only and no `reflection` rows (`episodic` and `profile` rows have no search
+row at all). A search that names `memory_type="reflection"` or widens the statuses
+(`include_proposed`, `include_superseded`, `include_duplicates`) takes the same counts, so a
+spelling only those rows write does not respell its query. A narrowed caller (`own_user`,
+`own_session`, or a token bound below the namespace) counts its own rows instead, so no
+spelling only other users write reaches its query.
+
 The lookup runs beside the embed of the query as typed, and its answer is cached for a
 minute. A rewrite shows in `retrieval_work.query_spellings` (`memory.search_trace`:
 `query_spellings`). The first time, it costs a second embed, of the respelled text; while
-cached, only the respelled text is embedded, and the text as typed only if that embed
-fails. After a timeout the try as typed gets 0.25 s, time for an embedding-cache hit, so a
-hung provider still answers `EMBED_TIMEOUT` within one embed bound plus 0.25 s. A search
-fails only when every embed it tried failed, so a provider that refuses fails it once the
-lookup has answered (at most 0.4 s). The query embeds as typed, with
+cached, only the respelled text is embedded, and the text as typed only if that embed fails.
+After a timeout the try as typed gets 0.25 s, time for an embedding-cache hit, so a hung
+provider still answers `EMBED_TIMEOUT` within one embed bound plus 0.25 s. A search fails
+only when every embed it tried failed, so a provider that refuses fails it once the lookup
+has answered (at most 0.4 s). The query embeds as typed, with
 `retrieval_work.query_spellings_skipped` set (`memory.search_trace`:
-`query_spellings_skipped`), when the lookup fails or runs past 0.4 s, when the namespace
-is backing off after three such failures in a row (a minute, doubling with each further
-failure up to an hour; a success ends the streak), or when the respelled embed fails.
-`retrieval_cost_estimate` is made before the lookup answers, so it counts one embed even
-when a rewrite adds a second. `loom.search_trace_log` keeps the query as typed, so a
-logged query can score differently from a fresh embed of the same text.
+`query_spellings_skipped`), when the lookup fails or runs past 0.4 s, when the namespace is
+backing off after three such failures of narrowed lookups in a row (a minute, doubling with
+each further failure up to an hour; a success ends the streak), or when the respelled embed
+fails. A whole-namespace lookup never backs off. `retrieval_cost_estimate` is made before
+the lookup answers, so it counts one embed even when a rewrite adds a second.
+`loom.search_trace_log` keeps the query as typed, so a logged query can score differently
+from a fresh embed of the same text.
 
 ### Similarity floor and abstain
 
@@ -527,7 +589,7 @@ When the retrieved memories hold a definition whose name another definition of t
 namespace also holds, the answering model is told to state each definition it is given
 and to prefer none. It is given the other definitions the hit's
 `use_guidance.definition_dispute` lists (at most three, each cut at 600 characters), each
-under its own key, marked as disputed, as an alternative for another team or product, or
+under its own key, marked as disputed, as an alternative for another team, product or period, or
 as applying too, is told when that list is incomplete, and is told that a later date does
 not make one definition replace another. The same holds for a `conflicted` definition
 and for one that could not be compared, which includes every definition a token narrowed
@@ -570,8 +632,9 @@ curl -sX POST http://localhost:7777/v1/memory.ask \
 
 ## `memory.timeline` and `memory.related`
 
-`memory.timeline` returns rows in time order by `coalesce(valid_at, created_at)`, newest
-first unless `order="asc"`. It needs one of `entity`, `tags` or `memory_key_prefix`;
+`memory.timeline` returns rows in time order by `coalesce(valid_at, created_at)`, or by
+`valid_to` for a row with no `valid_at` that ended before it was written, newest first
+unless `order="asc"`. It needs one of `entity`, `tags` or `memory_key_prefix`;
 `since`, `until` and `top_k` (default 50) window it, and `total_matching` says whether
 there is more.
 
@@ -580,6 +643,24 @@ number shared (`min_overlap`, default 1). It depends on entity extraction
 (`LOOM_ENTITY_EXTRACT_ENABLED`, on by default). A source row with no entities answers
 `results=[]` with `reason="source_has_no_entities"`. For multi-hop walks use the
 [entity graph](../entity-graph.md).
+
+## `memory.recall`
+
+`memory.recall` pages the turns [extraction](./extraction.md) kept as evidence
+(`loom.memory_evidence`): user and assistant messages, never the documents an extraction
+read. It needs a `query` with a word of 3 or more characters (stop words do not count), a
+`since`/`until` window, or a `thread`. A turn holds every query word (`match="all"`, the
+default) or any. `order="relevance"` ranks by Okapi BM25 with the evidence's word
+statistics and pages by `offset`; `order="recent"` lists newest first and pages by
+`cursor`. A turn several extraction windows kept is one row, and `total_matched` counts it
+once. `agent` `*` or `-` reads every author; any other value narrows to that one. It reads
+inside the caller's [session reach](../conversations-and-sessions.md#searching-past-sessions)
+and the namespace's retention window, like session search, of which it is the evidence
+leg.
+
+The op is not on MCP: `loom_op` refuses it and names `conversation.search` and
+`loom_search`, whose conversation section finds the same turns with refs to read around
+them. It is callable over HTTP and from the SDKs.
 
 ## After changing the embedding model
 

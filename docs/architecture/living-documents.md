@@ -1,0 +1,846 @@
+# Living documents
+
+A memory that names code holds links to that code, called anchors, and the
+`memory_code_links` worker follows each anchor as the code changes on trunk
+([memories linked to code](../concepts/memory.md#memories-linked-to-code)). A document's
+anchors are followed by the `code_doc_anchors` worker with the same engine: each table of
+anchors is a subject the engine reads and writes through. This page explains how the code
+plane follows anchors, and [marks](#marks-episodes-states-and-the-fetch-unit) how a
+section whose code changed is marked until someone handles it.
+
+A knowledge document is written by people, agents, document sources, ingests and Loom's
+own workers, often at once. [Concurrent writes](#concurrent-writes) describes how those
+writes are kept in order, how a write stores only over the revision its writer read, and
+how each one says what it did. [Browsing documents](#browsing-documents) describes how a
+reader lists documents as folders, reads a range of a document's lines and greps them. A
+document's original can also hide text from its reader; [hidden text](#hidden-text)
+describes how the extractor marks it. [Sections and section keys](#sections-and-section-keys)
+and [anchors](#anchors-channels-forms-repository-scope) describe how a write records the
+document's sections and the code its text says it describes, and [properties](#properties)
+how its frontmatter's values are served and filtered.
+
+| Term         | Meaning                                                                                                                                  |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Document     | One `loom.documents` source, addressed by `(org, namespace, source_uri)`.                                                                |
+| Head         | The source's newest `loom.documents` row, a deleted one included; it is live when it is not deleted.                                     |
+| Claim        | The deployment-wide lease on one source, which every write of the source holds from its read of the head to its last insert.             |
+| Guard        | A write's `expected_revision`: `0` stores only when no document is live, `N` only when the live revision is `N`.                         |
+| Outcome      | What one write did: `published`, `unchanged`, `conflict`, `deleted` or `updated`; a `knowledge.bulk_add` entry may also be `refused`.    |
+| Folder       | The documents whose `source_uri` starts with a prefix; `knowledge.list` with `delimiter` lists one.                                      |
+| Line         | One part of a document's text split at each line feed (`doc_lines.split_lines`), counted from 1.                                         |
+| Section key  | A section's identity inside its document, kept across a heading rename, a move and a level change.                                       |
+| Parse record | The document's `loom.document_parses` row: its sections, repository scope, properties and anchor warnings, for one revision of its text. |
+| Anchor       | One declaration of the code a section describes, stored as `loom.document_anchors` rows.                                                 |
+| Property     | A scalar value of the document's frontmatter, served by key as text and filtered on exactly.                                             |
+| Mark         | One episode of a section that may be stale: it opens when code its anchors name changes and closes when that is handled.                 |
+| Part         | One anchor's change inside a mark, with its state (`moved`, `changed`, `unresolved`, `missing`, `returned`).                             |
+
+## Sections and section keys
+
+`server/knowledge/domain/section_split.py` splits a text on its headings as the chunker
+does (ATX, setext and HTML `<hN>`), with fenced code, HTML blocks and a YAML frontmatter
+opaque. A frontmatter is never a heading: its closing `---` would otherwise underline its
+last line as a setext heading, so the text above a document's first heading, frontmatter
+included, is its preamble, and its chunks carry no section path. The module uses the
+standard library only and stays valid Python 3.11, so it can be copied to run outside
+the server; `tests/fixtures/doc_sections/` pins its answers.
+
+Each section gets three hashes. The body hash reads the section's own text with marker
+lines dropped, NFC-normalized and every run of whitespace one space, so a re-wrap
+changes nothing. A heading whose own body is empty (a parent of subsections) takes the
+subtree hash of everything below it instead. The token hash reads the word tokens alone,
+so a formatting-only edit keeps it.
+
+`sections.keyed` gives each section of a new revision a key, carried from the previous
+parse record in this order:
+
+1. A heading with an explicit `{#id}` takes the key of the previous section with that id,
+   wherever it moved.
+2. A heading at the same path and ordinal takes that section's key, unless its body
+   moved to another heading, which then takes it: a renamed heading whose old name a new
+   heading took, or two swapped headings, keep each body's key.
+3. A section whose body hash exactly one previous section had takes its key, at any
+   depth: a promotion, a demotion, a removed title that re-nests every section. The
+   empty body's hash never carries.
+4. When the caller has the exact text the record was parsed from, a renamed or
+   re-levelled heading with an edited body takes the key of the previous section whose
+   words are the most alike (Jaccard at least 0.6, each the other's best, depths at most
+   one apart), within 64 unmatched sections and 8,000 words on each side.
+5. Any other section gets a key from its path and ordinal, with `~2`, `~3` when taken.
+
+The preamble's key is `^`, the document level's `''`. A section's address is how a
+person names it: its title when no other heading has it, else its heading path, with
+` [n]` for the n-th of same-named siblings.
+
+## Anchors: channels, forms, repository scope
+
+An anchor is declared through a channel: the frontmatter (`paths`, `globs`, `applyTo`,
+`fileMatchPattern`, `covers`; the document level) or an inline `<!-- loom:covers … -->`
+marker (the section it sits in). Its forms are a symbol (`#Name`, `path#Name`), a file
+and a glob, read by `server/knowledge/domain/anchor_grammar.py`; what it cannot read
+becomes a warning, never a refusal. An anchor's key hashes its section key, channel and
+text, so the same declaration in the same section is the same anchor across revisions.
+A `<!-- loom:… -->` line other than `loom:covers` draws `bad_syntax`, except the markers
+Loom writes into an instruction file (the learned section's start, a setup block's ends,
+a memory's marker): the repository documents mirror reads `AGENTS.md` and `CLAUDE.md`,
+and the writer cannot drop those markers without breaking the instruction sync.
+
+The repository scope is the first level that applies: the trunk the document's
+namespace is, then its `repo:` tags, then its `loom-repo:` value. A well-formed
+`loom-repo:` value keeps the frontmatter level even when no repository resolves from it,
+so its anchors are stored refused (`resolvable = 0`, `repository_unknown`) and the
+writer's warning is the one an unreadable repository draws.
+
+### Resolution
+
+Resolution reads the code index of the scope repositories the writer reads
+(`code_readers.CodeReaders`; on a deployment without authentication every caller reads
+every repository, and a worker's write reads its own trunk and, for a source's copy, its
+tagged repositories). A symbol resolves to its one definition, `path#Name` only in that
+file; none is `not_found`, several `ambiguous`. A file or glob that matches no live file
+is `missing`. An anchor of any form that more than one scope repository holds is
+`ambiguous` and placed in none (`repo_id` empty), with the warning detail
+`ambiguous_repositories`. Before a repository's first index its anchors are
+`not_indexed`. The record's rules digest (`AnchorRules`) covers the scope repositories
+that are indexed, so the next write after that index, even one of the same text,
+resolves every anchor that never resolved (`anchor_plan.to_resolve`), as a text write
+does. Rows are anchored at the fetched tip the index pass published
+(`repo_scope.AnchorTarget.tip`), else at the indexed head.
+
+When the scope names a repository the writer cannot read, an anchor found in none of
+the repositories they read is stored refused in the first such repository (in none when
+no such one is configured), since it may be there, rather than `not_found` or `missing`
+in one they read. A row another writer resolved in that repository is kept as it is,
+whatever the writer changes in its section: they cannot see whether it still holds.
+
+A row is placed in its repository's code namespace at `(path, qualified_name)`: a
+resolved symbol at its definition, an unresolved one at `(path, '*')`, a file at its
+path, and a glob at its literal directory prefix under a class key (`#subtree:`,
+`#ext:.ts`, `#basename:Makefile`, `#regex:`, `#all:`). `anchor_globs.buckets(path)`
+lists the points a glob covering a path can sit at, so only `#regex:` rows need their
+RE2 tested.
+
+### Plan and keep rule
+
+`anchoring.plan_revision` reads the previous record and the stored rows, parses,
+resolves what needs it and merges (`anchor_plan.plan`). A declaration in a section whose
+text hash did not change keeps its row untouched, whoever writes, unless resolution now
+decides something else about it; a renamed heading versions only the row's section path.
+A changed section's rows are anchored again at the head, a definition that moved
+tombstones its old place, and a removed declaration or section tombstones its rows with
+the cause. A followed symbol the changed section still cites whose definition is gone,
+or now ambiguous, keeps its place and its follow state and is checked at its own
+repository's commit: `missing`, or `unresolved` when ambiguous. Every new version lands
+past the one read, tombstones included, and carries the actor of the write or delete
+that wrote it.
+
+A metadata-only write in an unchanged scope plans nothing: when the record is current
+for the title and text (`content_sha256` hashes both) and holds the same parse version,
+`repo:` tags, scope and indexed repositories, and no refused repository is now readable
+by the writer, the write inserts no row and answers the record's warnings.
+
+The record stores the warnings its live rows draw, whoever resolved them. A writer who
+does not read every repository of the scope is answered the warnings an unknown
+repository would draw, on the fast path too, where the write then parses the text and
+reads the rows but still inserts nothing: a row in a repository they cannot read draws
+no warning, and, when the document has anchors, each reference to a repository they do
+not read draws one `repository_unknown`, alike for an unknown and an unreadable one, so
+a mistyped tag beside a good one is told. A reader's commits never reach them through a
+kept row or a current record. With several repositories, a writer who reads some is
+answered the warnings of the rows in those, and of the rows this write resolved and
+placed in no repository (an anchor more than one of their repositories holds); a row in
+no repository that a reader of more repositories resolved draws them no warning.
+
+### When it runs
+
+Every route that publishes or deletes a document calls `document_effects.after_publish`
+or `after_delete` inside its claim, right after its insert (a route's list:
+`tests/unit/test_document_effects_wiring.py`). A route of many documents hands them over
+at once: they are planned eight at a time and inserted in waves of 100, one insert per
+table a wave, in four steps: mark episodes, then open marks, then anchors beside the
+repository's `doc_anchors_written` stamp, then parse records beside the mark events. The
+record comes after the anchors since it names the revision its anchors were written
+for; an open mark comes after its episode, so a reader never finds an open mark whose
+history is missing. A failure is logged and counted
+(`loom.knowledge.anchoring{outcome}`), the write stands and answers no warnings, and the
+next write parses again; a nested claim is raised.
+
+`knowledge.outline` reads the record and the live rows of the repositories it names, and
+serves code details (repository, path, name, lines, commits) only to a caller who reads
+the repository's trunk code namespace (`anchor_views`). Anchors are served in the text
+order of their sections, then by channel and declaration, never in the store's key
+order, which would differ between an unreadable repository and none. Erasure deletes a
+namespace's rows with it, and a user's rows by whole key, so FINAL never serves an older
+version of a key whose newest one was the user's.
+
+## Properties
+
+Every top-level key of a document's YAML frontmatter other than the anchor keys, the link
+keys (`replaces`, `supersedes`) and the `loom-repo`, `loom-auto-anchors` and `loom-check`
+switches is a property: its scalar value as text, keyed as written, at most 32 keys of 64
+characters with values of up to 256 (`frontmatter.read_frontmatter`). A list, a mapping,
+a null and anything past a bound is left out and named in the write's
+`properties_skipped`; nothing about properties refuses a write or edits its text.
+
+`knowledge.get` reads the properties from the text it returns. A `knowledge.list` row and
+the `property_equals` filter read them from the parse record, and only from a record
+that is current for the live document, by one rule: the record's `content_sha256` equals
+the document's, or, for a document stored without a hash, its `doc_version` equals the
+document's version (`document_parses.is_current`, and `current_semi_join` as its SQL
+form). Text identity, not the version: a metadata-only write moves the document's version
+but leaves its text and hash, so the record stays current (most such writes write none),
+and the document keeps its properties and stays in the filter. A document whose text no
+record holds yet lists `properties: null` and matches no filter.
+
+`property_equals` (up to 4 pairs) is a semi-join inside the list's statement over
+`loom.documents`: the `(namespace, source_uri, content_sha256)` keys of the listed
+namespaces' current records that hold every pair (`mapContains` first, so a key the
+record lacks never matches). It reads the records' key ranges and their
+`content_sha256`, `doc_version` and `properties` columns, never a document's text. A
+source's mirrored copies are kept by their own records, read in the selection's batches
+(`source_listing`). It selects rather than lists a folder, so it does not combine with
+`delimiter` (`list_filters.DELIMITER_EXCLUSIVE`). The properties and anchor warning counts
+of a page's rows, by time or in a folder, are one point read of the page's records
+(`document_parses.page_parses`), and a row's `properties` ride whatever its `fields` name,
+as its `anchor_warnings` do, so a reader never names a field an older build would refuse.
+
+## Following code
+
+One engine, `server/code/app/anchor_follow.py`, decides how anchored code moved, changed
+or went between the commit an anchor was last checked at and a repository's indexed head:
+a rename in its file, a move to another file, an edit, a removal. The states it gives an
+anchor, and when, are those
+[memories linked to code](../concepts/memory.md#memories-linked-to-code) lists. The engine
+reads no anchor table and no setting: it reads and writes anchors through a subject, and
+it reads the repository through the `RepoReads` the subject's pass makes.
+
+### The subject
+
+A subject is an `AnchorSubject`: one table of anchors, whose rows carry the follow
+columns of `FollowRow` (`server/code/domain/anchor_rows.py`) with these names and types.
+The engine asks it for:
+
+- the rows to recheck: every row of a code namespace, the rows on some paths, the rows
+  last checked at some commits, the rows lost for some days, and a page of the rows no
+  pass has covered;
+- what each file anchor reads at the head (`FileRead`): the fingerprint of the lines
+  that hold a name its subject cites, and the definitions that replace it;
+- the moves still current: a move of a row its writer replaced since the engine read it
+  is dropped;
+- the writes: one new version per moved row, and the rows found unchanged written
+  covered.
+
+A subject keeps its own version arithmetic and decides what a move writes beyond the
+follow columns. `anchor_follow.former_of`, `baseline_moved`, `checked_at` and `anchored`
+compute the follow columns of a moved row the same way for every subject.
+
+Memories' code links are the subject `code_link_recheck.MEMORY_LINKS` over
+`loom.memory_code_links`. `LinkRow` adds the memory's columns to `FollowRow`. Documents'
+anchors are the subject `anchor_subject.DocumentAnchors` over `loom.document_anchors`,
+one per repository pass; it writes a move's marks before its anchor rows.
+
+### Passes and cursors
+
+A pass calls the engine once per repository, under that repository's lease:
+
+- `follow_to` follows the anchors from the checked head to the indexed head and records
+  the new checked head. A pass a deadline cut at another head is finished there first,
+  so every head is followed in turn; one whose head a history rewrite took restarts in
+  full, as after a force-push.
+- `retry_unparsed` rechecks the anchors on paths whose file did not parse, each from
+  the commit it was last checked at.
+- `catch_up` covers the anchors an older build inserted, `batch` of them a call, in key
+  order.
+
+Each subject names the `loom.code_index_state` namespace of its cursors and the state key
+of its checked head, so two subjects never share a cursor:
+
+- `recheck/{org}/{code namespace}`: the head being followed and the last path done,
+  written every 50 paths, so a cut pass resumes;
+- `unparsed/{org}/{code namespace}`: the paths owed a recheck;
+- `seen/{org}/{code namespace}`: where the catch-up resumes;
+- the checked head, in the code namespace's own state row under the subject's mark.
+
+Memories' links keep their cursors under the namespace `memory_code_links` and their
+checked head under `memory_links_checked`; documents' anchors under `code_doc_anchors`
+and `doc_anchors_checked`.
+
+### Repository reads
+
+`RepoReads` (`server/code/app/anchor_reads.py`) makes each git read of a pass once:
+files parsed at a commit, ranges, ancestry, the files a range touched, and the
+successors a search found. A pass makes its own, so no cache crosses passes or
+subjects. The cache of the commit at which a name left its file is shared: it holds
+facts of the repository's history alone.
+
+Its mirror searches are bounded by the subject's `MirrorLimits`: how many files a range
+may change for the mirror to be searched, and how many files may name a lost name for
+the mirror's answer to be used. Memories' links read
+`LOOM_MEMORY_CODE_LINKS_MIRROR_CHANGED_FILES` and
+`LOOM_MEMORY_CODE_LINKS_MIRROR_NAMING_FILES` when their pass starts. The log lines of
+`RepoReads` start with its subject's label (`memory links`).
+
+## Marks: episodes, states and the fetch unit
+
+A mark says that a section may describe code that has since changed. Each section has at
+most one open mark per cause (`code` for a change to the code its anchors name; `source`
+for a change to the source it was copied from), held in `loom.document_open_marks`. Each
+opening starts an episode, a row of `loom.document_marks` keyed by a `mark_id` derived
+from the change that opened it (`marks.episode_id`), so a crash retry that reads the same
+rows writes the same episode and a later opening of the same section gets a new one.
+`loom.document_mark_events` holds one row per repository an episode opened or closed in,
+and one per part closed, kept 400 days.
+
+A mark holds one part per anchor whose code changed, with the part's state:
+
+- `moved`: the code moved to another place; the anchor follows it.
+- `changed`: the code's body or signature changed (`change_kind`). A change to whitespace,
+  comments or a docstring only, or to a member of a class the anchor names that the
+  section does not cite, opens no part (`declaration.py`'s doc-blind and own prints).
+- `unresolved`: the name resolves to nothing at the head.
+- `missing`: the file or definition went away.
+- `returned`: the code came back to the text the section was written against before the
+  part closed; the part stays open and records when (`returned_at`).
+
+A part closes when the document is fixed: its section's text changes (`text_changed`; a
+change of whitespace or markup only sets `format_only`), its anchor declaration changes
+(`anchor_changed`), the section or the document is removed (`section_removed`,
+`document_deleted`), or the document moves (`moved`). A renamed or relocated section keeps
+its mark: its parts are re-keyed with its anchors. The mark closes when its last part
+does. Each close records who wrote the change, the commit that last changed a repository
+document's file and its author, and the channel (`worker` for a worker's write).
+
+A move carries the open marks and the anchors to where the document went. A restore less
+than six days after its delete brings back what the delete closed and tombstoned; a later
+one parses the text again, since the tombstone purge, which pages each table on its own,
+may have taken part of it.
+
+Marks are user state, not derived state: a re-parse of unchanged text closes no part and
+opens none, so a rebuild cannot recreate them. A backup and a cell move carry the three
+tables with the documents.
+
+**The fetch unit.** A commit that changes code and the document describing it lands in
+one fetch. If the follow ran before the mirror wrote the document, it would mark a
+section the same fetch fixed. The worker's gate (`anchor_check.gate`) lets a trunk follow
+to its indexed head only once the repository documents leg has written that head or a
+later commit, or when the repository's documents are off. A gate blocked for 600 seconds
+opens anyway (`gate: forced` in the pass detail), so a stuck mirror delays marks, never
+stops them. Rows a write anchored at a fetched tip the index has not reached ("ahead"
+rows) wait for the index; rows whose baseline print is still owed wait for the baselines
+step.
+
+## The anchor worker
+
+Two registry rows run one module, `server/knowledge/workers/doc_anchors.py`, so a
+reconcile backlog never delays the follow:
+
+- **`code_doc_anchors`**, the follow leg (`anchor_pass.follow_all`): each trunk with work,
+  oldest lag first, `LOOM_CODE_DOC_ANCHORS_FOLLOW_CONCURRENCY` at a time, under the
+  repository's lease, until 0.9 of `LOOM_CODE_DOC_ANCHORS_MAX_PASS_SECONDS`. A trunk has
+  work when its indexed head moved, a write stamped it since its last pass, its last scan
+  is more than an hour old while it holds anchors, a busy document waits on its retry
+  cursor, its daily sweep of names that never resolved is due, or a slice left a backlog.
+  The follow runs first, then the owed baselines and the catch-up of rows no pass has
+  covered, then globs, then the sweep: a name the index now resolves is anchored at the
+  pass's head (a container with the names its section cites) and raises nothing, and an
+  automatic one pending longer than `LOOM_MEMORY_CODE_LINKS_PENDING_DAYS` is dropped. A
+  repository with no mirror on this replica is skipped and says so.
+- **`code_doc_anchors_reconcile`**, the reconcile leg (`anchor_reconcile.reconcile`), with
+  a budget of 300 seconds: turns that each serve every org one page, from
+  `reconcile/{org}`, of up to `LOOM_CODE_DOC_ANCHORS_RECONCILE_BATCH` documents in
+  `(namespace, source_uri)` order, until the org's cycle ends or the budget does. A
+  document whose parse record is missing, not current for its text, of an older parse
+  version, under other rules or inputs, or scoped by a `loom-repo:` name that resolves
+  now, is parsed again; a deleted document whose record is live has its record and marks
+  closed. An org rests `LOOM_CODE_DOC_ANCHORS_RECONCILE_CYCLE_SECONDS` after a cycle that
+  re-parsed nothing; a probe of the documents written since its watermark runs every ten
+  minutes while it rests. The watermark starts two minutes before the cycle that ended
+  started, since that cycle read every document written earlier. A first cycle pages the
+  org's trunk code namespaces first. This is the upgrade backfill, the catch-up of writes
+  no effects followed (a previous build's, or one a crash cut), and the effect of a rules
+  change. An erasure and the Postgres delivery worker ask for documents to be parsed early
+  through focus items (`anchor_reconcile.focus`).
+
+One worker process runs both legs for the whole deployment: raise
+`LOOM_CODE_DOC_ANCHORS_FOLLOW_CONCURRENCY` when `loom workers status` shows repositories
+trailing for lack of time, up to the CPU one process has for parsing changed files. With
+`LOOM_CODE_DOC_ANCHORS_ENABLED` off neither leg runs, and a document write still closes
+and opens the marks it causes.
+
+Every write of either leg goes through `mark_writes.for_each_claimed_wave` or
+`claimed_wave`: it claims each wave's documents (at most 50 for the follow, and at most
+100 and 32 MiB of text for the reconcile) and writes inside the claim, in the order a
+write uses. A document busy under another writer's claim goes to the repository's
+`retry/` cursor and waits for the next pass, which takes it off only once its recheck has
+finished. A re-parse of unchanged text is quiet: it writes only rows whose content
+differs and raises no mark.
+
+Each repository's last pass is its `doc_anchors_pass` state row (`at`, `outcome`, `gate`,
+`error`, `head`, `checked`, `behind_since`, the counts of what it rechecked, raised,
+returned and baselined, `baselined_at_head`, `anchored` and `backlog`;
+`server/knowledge/domain/anchor_check.py` `PassDetail`), written only when a field other
+than `at` changed. A baseline is taken at the commit the anchor was written at; when a
+history rewrite took that commit from the mirror, it is taken at the pass's head and
+counted in `baselined_at_head`, so a change made between the write and the rewrite marks
+nothing. `loom workers status` shows the detail per repository;
+`anchor_lag.refresh` turns it into the `document_anchors_behind` health problem and the
+`loom.knowledge.anchor_repos_behind`, `anchor_repos_failing` and
+`anchor_mark_lag_p95_seconds` gauges. `knowledge_retired_purge` deletes, a page at a time
+from a cursor per org and table, every version of a parse record, anchor or open mark
+whose newest version is a tombstone older than seven days
+(`server/knowledge/store/document_purge.py`).
+
+No step of either leg calls a model.
+
+## Concurrent writes
+
+### The claim
+
+The claim on a source is one key, `knowledge-source:{org}:{namespace}:{source_uri}`, of the
+KeeperMap table `loom._migration_lock` (`server/core/leases.py`): of two inserts of a key
+one lands, so one Loom process holds it at a time. `server/knowledge/app/source_claims.py`
+takes it for every route that writes the source's document rows: `knowledge.add`,
+`knowledge.upsert`, `knowledge.bulk_add`, `knowledge.update_metadata`,
+`knowledge.delete`, `knowledge.bulk_delete`, `knowledge.dedup_resolve`, an ingest's
+publish, `knowledge.restore`, `knowledge.move`, a dataset approval, a source worker's
+row-only rewrite of a copy and a mirror's rewrite of its documents' permission lists.
+The Postgres delivery worker takes none: it publishes rows a claim holder committed.
+
+A text write runs in two parts (`server/knowledge/app/writes.py`):
+
+1. **Before the claim** (`prepare_text`): it reads the head, plans the write over it (the
+   revision it numbers, the author its rows record, whether the source's locks on a
+   sync's tags and metadata let it), answers a guarded write this read settles
+   (`unchanged` or `conflict`, [the guard](#the-guard)), checks the row is storable and
+   admitted by the required regression suites, refuses a source past the org's documents
+   limit, stores the original's new bytes, and chunks and embeds the text. Nothing it
+   plans here is final: it refuses and settles early, and spends the slow steps outside
+   the claim.
+2. **Under the claim** (`commit_text`): it reads the head again with sequential
+   consistency (`heads_under_claim`: one read of every source's version, without its
+   text, and the whole row only for a source whose version moved), plans again over a
+   head that moved, then inserts the chunk rows and the document row, stamped with a
+   version past the head and the revision one past it.
+
+`knowledge.bulk_add` does the same for its entries (`_store_bulk_under_claim`): one
+claim hold over every source it writes, one insert of every chunk and one of every row.
+Entries settled before the claim (unchanged, conflicting) and entries a suite holds take
+no claim. A delete and a duplicate resolution read and write under the claim; a metadata
+edit reads the document before it, to ask the suites about a changed title, and again
+under it.
+
+The claims of several sources are one hold (`leases.holding_all`): the names are taken
+in sorted order, in waves of up to 100 keys, each wave in one strict insert. A wave
+another holder keeps is tried again while the waves already taken stay held; every taker
+goes in the same order, so two never wait on each other. A wave with a stale key is taken
+key by key, which takes the stale key over.
+
+A busy claim is polled from 20 ms, each pause half as long again up to 250 ms, each drawn
+from the upper half of its length, so writers that started together do not poll in step.
+After 10 seconds the write stores nothing and answers 503 `OVERLOADED` with
+`reason: "source_busy"` and `retry_after_s: 2`. A lease store that does not answer
+refuses the write (503 `BACKEND_UNAVAILABLE`): no write goes on unclaimed.
+
+A claim's key lives 60 seconds, and is never renewed. The block it covers must end 24
+seconds after the first take was sent, each statement within 9; every insert in it is a
+synchronous, fenced insert, and one whose answer was lost keeps the key until it can no
+longer land. A block past its bound answers 503 `BACKEND_UNAVAILABLE`; its row may still
+land, and a repeat finds it.
+
+A claim is not re-entrant: a task that asks again for a claim it holds, or one the task
+that started it holds, raises `ClaimNested` (500), since it would wait for itself. So the
+retirement of a deleted source's leftover chunks runs under the delete's claim and takes
+none, and `knowledge.update_metadata` with `reindex` releases its claim before the
+re-index, an upsert, takes its own.
+
+### Why every write claims it
+
+A write decides from the head it reads: the revision it numbers, the version its rows
+carry, the author they record and the original they keep. Two writes of one source hold
+the claim one after the other. Each reads the head under it with sequential consistency,
+so it sees every row an earlier holder inserted, and stamps its version past that head.
+So no write of the source lands between another's read and its insert, the later write
+is the live one, and no two writes number the same revision. Under the ClickHouse
+authority nothing else gives that: `ReplacingMergeTree` keeps the higher version of two
+racing rows, whatever each writer read. Under the Postgres authority the commit's
+compare-and-set on the head already refuses the second of two racing writes
+([storage authority](storage-authority.md#knowledge-documents)); the claim makes that
+refusal one only a writer without the claim can cause, and orders what a write does
+after its row.
+
+A claim for some writes only would not do: one writer that takes none can land between
+another's read and its insert. A lock per namespace would serialize documents that have
+nothing to do with each other.
+
+### The guard
+
+A write with `expected_revision` stores only over the live revision it names
+(`server/knowledge/domain/write_outcome.py`). Every write checks in one order, under the
+claim, on the head read there:
+
+1. **The source's locks**: a writer that may not change a sync-written document's
+   `source:*` tags or `source_*` metadata is refused (422), before anything about the live
+   document is answered.
+2. **Unchanged**: a guarded write whose title, text, description, tags, metadata and
+   original equal the live document's, compared as strings and never by the content hash
+   (which folds whitespace and compatibility characters), stores nothing and answers
+   `unchanged` with the live revision, whatever revision it names. So the repeat of a
+   guarded write whose answer was lost gets the revision it stored. An unguarded write
+   that sends the same text is stored again: a reindex, a rechunk and a new embedding send
+   it on purpose. For `knowledge.update_metadata`, an edit that changes nothing and asks
+   no `reindex`; with `replace`, a `knowledge.bulk_add` entry the live document holds,
+   whose live chunks are that version's alone; an unguarded entry compares only the
+   fields an entry can send, whatever original the document keeps.
+3. **Conflict**: a guarded write whose revision is not live (or, for `0`, that finds a
+   live document) stores nothing and answers `conflict` with `current`, the live
+   revision's number, content hash, writer and write time, and for `knowledge.add` and
+   `knowledge.upsert` a `note` for the agent (`server/knowledge/domain/mark_notes.py`
+   words every such sentence). `knowledge.delete` checks only the conflict, and only on a
+   live document: with nothing live it does what an unguarded delete does. No guard
+   names a live document no write numbered (revision 0, a row older than revision
+   numbers), since `0` means create only: its note says to write it once without the
+   field, and that text write numbers it.
+4. **Store**.
+
+A text write runs the same checks once before it embeds, on a read with sequential
+consistency, and answers from there when they settle it, without an embedding call or a
+claim; under the claim it runs them again only when the head moved since. An unguarded
+write reads before the claim without sequential consistency: that read decides nothing.
+
+Of any number of guarded text writes that name revision `N`, the first to hold the claim
+reads `N`, stores `N + 1` and releases; every later one reads `N + 1` under the claim and
+answers `conflict`. A metadata edit keeps the revision (only its `reindex` moves it), so
+guarded `knowledge.update_metadata` calls that name `N` all pass the guard, which does not
+see a title, description or tag edit made since the caller's read. Once every replica runs
+this build, no other write lands between a guarded write's read and its insert, whoever
+wrote it, so a guarded write replaces exactly the revision it read. Under the Postgres
+authority the commit's compare-and-set gives the same, and a head that moves under a claim
+holder (`HeadMoved`) can only be a writer without the claim: a guarded write answers that
+as a `conflict` naming the head read again, after dropping its own chunks, and an
+unguarded one is refused (409). In `knowledge.bulk_add` each entry is checked alone: a
+conflicting entry answers `conflict` in `outcomes`, and the others are written; under the
+Postgres authority a refused commit is sent again without the guarded entry whose head
+moved.
+
+`knowledge.get` answers what a guarded edit sends back: the revision, and the title,
+description, tags and metadata, which a text write replaces whole, so an edit that left one
+out would clear it.
+
+### What a write answers
+
+Every answer carries `outcome`, `revision` (the live revision after the call, 0 when none
+is live), `written` and `conflict`; a `knowledge.bulk_add` answer carries `outcomes`, one
+per entry in input order (`server/knowledge/domain/write_outcome.py`). The fields default
+to null on the wire, so an SDK decodes the answer of a build that predates them:
+
+| Op                                  | `outcome`                                                                                                                                                               |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `knowledge.add`, `knowledge.upsert` | `published`; with a guard, `unchanged` or `conflict`                                                                                                                    |
+| `knowledge.delete`                  | `deleted`; `unchanged` when there was nothing to delete; with a guard, `conflict`                                                                                       |
+| `knowledge.update_metadata`         | `updated` when the title, description or tags changed or `reindex` rewrote the chunks; else `unchanged`; with a guard, `conflict`                                       |
+| each `knowledge.bulk_add` entry     | `published`; `unchanged` for an entry `replace` skipped or a guarded one the document holds; `conflict`; `refused` (with `refused.code`) for one a required suite holds |
+
+### From the Library
+
+The dashboard guards every Library write of one document through one helper,
+`frontend/src/lib/guardedWrite.ts`, and shows every conflict with one component,
+`frontend/src/components/WriteConflictNotice.tsx`:
+
+- **The guard.** An add sends `expected_revision: 0`. A replace, an edit of details and a
+  delete send the revision the view loaded: the preview's `knowledge.get`, or else one
+  read as the dialog opens or as the delete is confirmed (`liveRevision`, a
+  `knowledge.get` of the first line, so only that line is sent). A delete that finds
+  nothing live sends `0`. A document at revision 0 is written without the field, as
+  [the guard](#the-guard) asks.
+- **The list row.** A row's dialog is filled from its `knowledge.list` row, which serves
+  no revision and can be older than the revision read. `changedSinceListed` compares the
+  row's `ingested_at`, title and tags with the read's: a write of the text renews
+  `ingested_at`, and an edit of details keeps it but can change the title or tags, so a
+  difference means the document changed since the list was read, and the dialog or the
+  delete sends nothing. The check does not compare the description, so it does not see
+  an edit of the description alone, and the guard sees no edit of details, which keeps
+  the revision.
+- **A file.** An ingest meets its guard only when its job publishes, after the
+  extraction, so the dialog compares the live revision with the guard before it uploads,
+  and reads it again when the job fails `revision_conflict`; that read gives the
+  revision but no writer.
+- **The answer.** `conflictOf` reads `outcome: "conflict"` and `current`; the notice
+  prints the live revision, its writer and write time, and the served `note` as it is,
+  and keeps the form as typed. An answer without `outcome` comes from a build a release
+  behind, which stored the write, and is read as stored.
+
+A batch upload sends no guard for the documents it replaces, since `knowledge.list`
+serves no revision, and `expected_revision: 0` for its new files.
+`knowledge.bulk_delete` and `knowledge.move` take no `expected_revision`.
+
+### During a rolling upgrade
+
+A build a release behind takes the same key only for its ingests, restores, moves,
+dataset approvals, metadata edits of ingested documents and a delete's retirement of
+leftover chunks; its other writes take none. So while it serves, one of its writes can
+land between a write's read and its insert, and under the ClickHouse
+authority two writes can number one revision. A write therefore keeps its checks for
+that case: once its row is in it looks for a newer delete at its address and retires its
+own chunks there, and a delete reads its address's live chunks again and retires those
+a write stored after its first retirement. Under the Postgres authority such a write is
+refused with 409 `PRECONDITION_FAILED`, or answered as a `conflict` when it is guarded. A
+build a release behind answers without `outcome` or `outcomes`, which every SDK reads as
+null, and ignores `expected_revision`: it names the field in `ignored_args`, except in a
+`knowledge.bulk_add` entry, which it drops ([rolling upgrades](rolling-upgrades.md)). Its
+`knowledge.get` answers no `description`, so an edit that read there sends none back and
+stores the document without one.
+
+The SDKs tell such an answer by the field only a build that applied the guard sends.
+`server/operations/applied_fields.py` names, per op, the request fields a client checks
+and each one's proof field (`outcome`; `outcomes` for a field of each bulk entry, which no
+`ignored_args` names); the SDK generators copy it into `loom.ops.APPLIED_FIELDS` and each
+TypeScript `OpSpec.appliedFields`, and the Python and TypeScript transports check every
+2xx answer against it. A guarded write answered without its proof, or with the field in
+`ignored_args`, raises `OlderReplicaError`; the write was stored, so the caller reads the
+document back instead of sending it again.
+
+### Cost
+
+One claim is three statements of the lease table (a read and an insert to take it, a
+delete to release it), one key each, and the head read under it reads five narrow columns
+of each source by key. A write of many sources takes the same three statements per wave
+of 100 keys and one head read for all of them; the whole row is read again only for a
+source that moved. On a single-node ClickHouse a claim and the head read under it take
+about 30 ms, 65 ms at the 99th percentile (`tests/integration/test_source_claim_cost.py`
+prints them), which the budgets of `knowledge.add`, `knowledge.upsert` and
+`knowledge.delete` include. The embedding, which the claim does not cover, takes longer
+than all of it.
+
+## Browsing documents
+
+`knowledge.list` with `delimiter` lists one folder, `knowledge.get` with `lines` reads a
+range of a document's lines, and `knowledge.grep` finds the lines that match a pattern
+([browsing documents like files](../features/knowledge.md#browsing-documents-like-files)).
+
+### The folder statement
+
+One statement reads a page of entries (`documents.directory_entries`). For each document
+of the namespaces under the prefix and past the cursor it finds the first `/` after the
+prefix: an address with none is a document entry, and the others are counted under the
+prefix up to that `/`, grouped by namespace and entry and sorted by them. `org`,
+`namespace IN`, `startsWith(source_uri, prefix)` and the cursor's terms are all on the sort
+key `(org, namespace, source_uri)`, so the primary key selects only the folder's granules
+past the cursor, and the statement reads the key columns, `version` and `superseded_at`
+(`tags` and `dated_at` only when filtered), never the text. `FINAL` stays: the latest
+version decides whether a document is deleted. The group key is computed, so every
+document past the cursor is aggregated before the `LIMIT`: about 90 bytes a document. The
+page's document entries are then read by address with their listing columns and chunk
+counts (`documents.list_rows_at`), without a `LIMIT`, which would make ClickHouse read the
+wide columns in a second pass; the 500 addresses of a page bound it.
+
+`substring` and `position` count bytes, so the prefix's length is its UTF-8 length; `/` is
+ASCII and never inside a multi-byte sequence, so each cut is on a character boundary.
+ClickHouse compares `String` by bytes, and UTF-8 byte order is code-point order, so a page
+is in the order Python sorts the same addresses.
+
+### The folder cursor
+
+A page continues from a `PathBound`, `(namespace, address, inclusive)`
+(`list_order.after_path_entry`): after a document entry, past its address; after a prefix
+entry `P…/`, at `P…0` inclusive. Every address under `P…/` sorts below `P…0` because `/`
+(0x2F) is the byte below `0` (0x30), so no other address lies between that subtree and the
+bound; `P…0` may itself be an address (`docs/adr0.md` after `docs/adr/`), so the bound
+includes it. Every page starts at an entry's boundary, so a prefix's count is never split
+across pages. The cursor is bound by its MAC to the org, the prefix and the namespaces, so
+a cursor of another folder is refused, and the cursor of a list by time sent with
+`delimiter` answers `CURSOR_ORDER_CHANGED`.
+
+### What a folder reads
+
+A folder lists the namespaces' own documents with the ordinary leg's exclusion: the copies
+of an assigned source nobody verified within the bound are left out in SQL, of rows and of
+counts. It does not run the checked mirror leg. A mirrored source's copies are reachable
+only through that leg, which pages by time with each reader's proofs; a leg in path order
+would read without a bound. So a folder never marks its request as private work.
+
+### Lines
+
+`doc_lines.split_lines` is the one definition of a line: the text split at each line
+feed, a carriage return before a line feed kept out of the line, no empty line after a
+final line break. `str.splitlines()` is not used, since it also splits at vertical tab,
+form feed, the file, group and record separators, next line and the Unicode line and
+paragraph separators. A range is cut from the whole text after one split, about 1.5 ms
+for 1 MiB of 60-character lines (4.4 ms with carriage returns to strip), and `revision`
+and `content_sha256` stay the whole document's.
+
+### Grep
+
+`knowledge.grep` reads the documents in path order, a batch at a time, in three
+statements (`server/knowledge/store/document_grep.py`):
+
+1. The next keys after the cursor (`grep_keys`): `namespace` and `source_uri` only, under
+   the prefixes, live and not withheld; at most 5,000.
+2. The batch's sizes and whether each text satisfies the condition (`grep_rows`): every
+   live document after the cursor up to the batch's last key, with `length(content)` and
+   the condition over `content`, and no text. The closed key range makes the primary key
+   select the batch's granules alone.
+3. The text of the hits (`grep_texts`), read by key in sub-batches of at most 8 MiB, each
+   scanned before the next is read. A sub-batch's keys also fit one bound parameter
+   (`server/core/ch_params.py`): ClickHouse refuses a longer form field.
+
+The condition is written from the pattern by the code plane's planner
+(`server/code/domain/index/grep_plan.py`): a case-sensitive literal is
+`position(content, needle) > 0`, anything else the literals every match must hold as
+`lower(content) LIKE` terms (`lower` folds ASCII only, and so does the plan), and a pattern
+with no such literal keeps every document. The condition only widens: every text that
+holds a matching line satisfies it, since a line is a substring of the text. RE2 then
+decides line by line in Python, on the lines that hold one of the plan's literals (found
+in the UTF-8 bytes, lowered a 1 MiB window at a time): `^`, `$`, `\A` and `\z` mean a
+line's ends, which a regex over the whole text in SQL would not, and `$` would stop
+before a carriage return. Grep reads no chunk: chunk text leaves out headings, empty
+sections, Loom's marker lines and words split across windows, and merged parts carry no
+text index to prune with.
+
+The statements that read a batch's sizes and its hit text read at most 64 MiB each
+(`max_bytes_to_read`, overflow mode `throw`). A sizes statement past it shrinks the batch
+to a quarter, down to one document, whose statements have no ceiling. The statement that
+reads the next keys carries the call's 512 MiB instead, and a read past it fails the call.
+A call starts no batch once it has read 512 MiB of text or scanned 64 MiB of hit text, nor
+a batch or a read of hit text after 2 seconds. After the first batch, the statement that
+reads a batch's sizes has a 1 second limit, and one past it ends the call. The first batch
+runs whatever the clock says, so every call moves past its cursor. A call stops between
+documents, or at its `limit + 1`th matching line, and its cursor names that place:
+`(namespace, source_uri, line)`, line 0 meaning past the document. The cursor is bound by
+its MAC to the org, the pattern, its mode and case, the prefixes and the namespaces.
+
+Each document is encoded once and scanned as bytes with an index of its line feeds
+(`doc_lines.LineIndex`), so a call holds one sub-batch of text and one document's
+encoding: about 3 × 8 MiB at its peak (`tests/unit/test_grep_memory.py`). A process runs
+4 grep calls at once, a semaphore per event loop (`server/core/slots.py`), and 2 for one
+organization; the next call answers 503 or 429. A batch with more than 64 KiB of hit text
+is scanned off the event loop.
+
+Under the Postgres authority a hit row is scanned only when its source's head serves the
+revision the text read holds (`serving.serves_document`): a deleted head serves nothing,
+and a head of a newer revision no older row. A row dropped so still moves the call's
+position but is not counted in `scanned_documents`. Grep reads the namespaces' own
+documents, as a folder does: withheld copies are left out in SQL, and the copies of a
+source that admits each reader separately are not read, since only the checked mirror
+leg, which pages by time with each reader's proofs, reaches them.
+
+## Hidden text
+
+An original can carry text its reader never sees: a Word run set vanished, white text on a white page, an element
+styled `display:none`, PDF text drawn invisibly. The extracted text holds it like any other text, so it is a way to put
+instructions in front of an agent that no person who read the document saw. Only the extractor still knows the
+original's formatting, so detection happens there, and the artifact carries what it found.
+
+### Detection
+
+- **Marks on blocks.** The extractor lifts hidden text out of the block that holds it into a `paragraph` block of its
+  own, right after it, marked `attrs.hidden_text` with a `reason` and a `place`
+  ([contract](../reference/extractor-contract.md)). The block it came from keeps the text the file shows, and a block
+  of hidden text is never a heading, so hidden text never reaches the section path of the blocks after it. One block
+  per run of one reason keeps each passage whole: what is hidden and what is shown never share a block.
+- **Labels apart from hiding.** A PPTX hidden slide and an XLSX hidden sheet are labelled, not hidden text: their blocks
+  are read and marked with the boolean `attrs.hidden`, in the shape stored artifacts and other extractors write it.
+  `hidden_text` is a key of its own.
+- **Checked, per artifact.** `attrs.hidden_checked` says whether the parser checked the whole file: false when a DOCX's
+  styles cannot be read, an HTML page nests its elements past what their styles are followed for or in a way the reader
+  does not follow, or a PDF page's drawing cannot be read whole. An extractor that does not mark hidden text sets
+  nothing, so its artifacts read as not checked. The capability `hidden_text: true` says a service sets the flag on
+  every DOCX, HTML and PDF artifact.
+- **Same bytes, same marks.** The rules read the file alone, with thresholds fixed in the extractor (contrast under
+  1.2:1, a size of 2 points or less, a scan at 50 pixels per inch or more): a setting would make the marks depend on the
+  deployment.
+- **Scans stay readable.** OCR's text layer is invisible PDF text over the page's image. Invisible text counts as a
+  scan's text layer only over an image of at least 50 pixels per inch under which any visible text holds under a tenth
+  of the invisible text's characters: a stamp or a page number added to a scan leaves it a scan, while the page's own
+  text over a blank image does not make the hidden text beside it readable.
+- **Unsure is said, not guessed.** An HTML page's styles follow its elements as a browser builds them. Where the reader
+  does not follow that (a formatting element's end tag across a block, a table in an open `p` under a doctype whose mode
+  it does not know, a later `<html>` or `<body>` whose attributes restyle text already read, nesting past the depth
+  followed), the artifact says the page was not checked; past the depth, where end tags can only be counted, once an
+  element reads as hidden the rest of the page does too. PDF text pypdf hands over while an invisible operator runs is
+  hidden with it. Text the reader cannot judge (a colour over an unknown background, a shading pattern or a table style
+  that shades, a colour a stylesheet or the browser may set, gradient text, an outline of a colour not known, a colour
+  in a DOCX text box) is not marked.
+
+The rules for each format are in [document extraction](document-extraction.md#hidden-text). Nothing judges what hidden
+text says, and no model reads it.
+
+## Invariants
+
+- The engine imports only the code plane and `server.core`; the memory plane imports the
+  code plane's engine
+  (`tests/unit/test_package_contracts.py::test_the_follow_engine_imports_only_the_code_plane_and_the_core`).
+- A subject's cursor names never change: a rolling upgrade's previous build reads and
+  writes the same ones.
+- A subject writes each move as a version above the row the engine read, so a write
+  made since that read is kept.
+- A source's claim key is `knowledge-source:{org}:{namespace}:{source_uri}` in every
+  build: a rolling upgrade's previous build takes the same key where it takes one.
+- Marks are written only under the document's claim, episodes before open marks, and an
+  "open" read touches `loom.document_open_marks` alone.
+- A re-parse of unchanged text raises no mark: the reconcile can run at any time.
+- `documents.directory_entries` cuts addresses in UTF-8 bytes, and `doc_lines.split_lines`
+  is the only definition of a line.
+- Grep's condition, its candidate lines and RE2 come from one `GrepMatcher`
+  (`grep_match.build`), and a call stops only between documents or at a matching line.
+
+## Source entry points
+
+- `server/knowledge/domain/section_split.py`: `detect_sections`, `hashed_sections`,
+  `blank_markers`, `frontmatter_end`.
+- `server/knowledge/domain/sections.py`: `keyed`, `SectionLookup`, `resolve_address`.
+- `server/knowledge/domain/frontmatter.py`: `read_frontmatter`.
+- `server/knowledge/domain/anchor_grammar.py`: `parse_document`, `repository_scope`.
+- `server/knowledge/domain/anchor_plan.py`: `to_resolve`, `plan`.
+- `server/code/domain/anchor_globs.py`: `compile_glob`, `buckets`.
+- `server/knowledge/app/anchoring.py`: `plan_revision`, `resolve_anchors`, `write_plans`.
+- `server/knowledge/app/document_effects.py`: `after_publish`, `after_publish_many`,
+  `after_delete`.
+- `server/knowledge/app/anchor_views.py`: `read`, `outline`.
+- `server/knowledge/store/document_parses.py`: `is_current`, `current_semi_join`,
+  `page_parses`; `server/knowledge/store/document_anchors.py`.
+- `server/code/app/anchor_follow.py`: `follow_to`, `follow`, `retry_unparsed`,
+  `recheck_rows`, `catch_up`, `AnchorSubject`.
+- `server/code/app/anchor_reads.py`: `RepoReads`, `MirrorLimits`, `Cursor`.
+- `server/code/domain/anchor_rows.py`: `FollowRow`, `Move`, `FileRead`.
+- `server/memory/app/code_link_recheck.py`: `MEMORY_LINKS`, the memory link recheck.
+- `server/knowledge/domain/marks.py`: `raise_parts`, `close_parts`, `episode_id`;
+  `server/knowledge/domain/anchor_check.py`: `gate`, `PassDetail`.
+- `server/knowledge/app/mark_writes.py`: `for_each_claimed_wave`, `claimed_wave`;
+  `server/knowledge/store/document_marks.py`.
+- `server/knowledge/workers/doc_anchors.py`: `run_pass`, `run_reconcile_pass`;
+  `server/knowledge/app/anchor_pass.py`: `follow_all`;
+  `server/knowledge/app/anchor_subject.py`: `DocumentAnchors`;
+  `server/knowledge/app/anchor_baselines.py`; `server/knowledge/app/anchor_reconcile.py`:
+  `reconcile`, `focus`; `server/knowledge/app/anchor_lag.py`: `refresh`.
+- `server/core/tombstone_purge.py`: `purge_tombstones`; `server/core/key_range.py`:
+  `key_range_where`.
+- `server/knowledge/app/source_claims.py`: `claim_source`, `claim_sources`,
+  `holding_source`, `heads_under_claim`, `ClaimNested`; `server/core/leases.py`:
+  `holding_all`.
+- `server/knowledge/app/writes.py`: `prepare_text`, `commit_text`,
+  `_store_bulk_under_claim`; `server/knowledge/domain/write_outcome.py`: `Outcome`,
+  `live_of`.
+- `frontend/src/lib/guardedWrite.ts`: `CREATE_ONLY`, `overRevision`, `conflictOf`,
+  `liveConflict`, `changedSinceListed`, `useOpenedRevision`;
+  `frontend/src/components/WriteConflictNotice.tsx`.
+- `server/knowledge/app/list_directory.py`: `list_directory`, the folder listing and its
+  cursor; `server/knowledge/store/documents.py`: `directory_entries`, `list_rows_at`.
+- `server/knowledge/domain/list_filters.py`: `DELIMITER_EXCLUSIVE`, the filters that refuse
+  `delimiter`; `server/knowledge/domain/doc_lines.py`: `split_lines`, `select_lines`,
+  `LineIndex`.
+- `server/knowledge/app/grep.py`: `handle_knowledge_grep`, the page and its bounds;
+  `server/knowledge/domain/grep_match.py`: `build`, `candidate_lines`, `scan_rows`;
+  `server/knowledge/store/document_grep.py`: `grep_keys`, `grep_rows`, `grep_texts`.
+- `sdk/python/loom/cli_docs.py`, `cli_docs_files.py`: `loom docs ls | cat | grep`.
+- `server/operations/applied_fields.py`: `APPLIED_FIELDS`, checked against the registry
+  by `scripts/codegen/common.py::applied_fields`; `sdk/python/loom/_not_applied.py` and
+  `sdk/typescript/src/not-applied.ts` raise on an answer that did not apply a field.
+- `extractor/loom_extractor/hidden.py`: `REASONS`, the thresholds, `Passages`; each format's
+  rules in its parser module.
+
+## Related
+
+- [Memory architecture](memory-architecture.md), [code index architecture](code-index-architecture.md),
+  [document extraction](document-extraction.md#hidden-text).
+- [Memories linked to code](../concepts/memory.md#memories-linked-to-code).
+- [Concurrent edits of knowledge documents](../features/knowledge.md#concurrent-edits), [storage authority](storage-authority.md#knowledge-documents).

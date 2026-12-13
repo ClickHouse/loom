@@ -1,0 +1,317 @@
+"""`loom.document_anchors`: one row per anchor a document declares.
+
+Keyed by the repository's trunk code namespace and the code's place, so "which anchors
+are on these paths" is a point range. A per-document read goes through the `source_uri`
+bloom index and is always bounded by code namespaces (`for_documents`): the probe then
+touches the granules of the named repositories, never every anchor of the org.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from collections.abc import Mapping, Sequence
+from typing import Any, cast
+
+from server.core.final_reads import keyed_by_index
+from server.core.key_range import after_key_params, after_key_sql
+from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.knowledge.domain.anchor_rows import KEY, AnchorRow
+
+TABLE = "loom.document_anchors"
+_KEY = ", ".join(KEY)
+# not a setting: bounds one read; a document holds at most a few thousand rows
+_ROWS_PER_DOCUMENT = 4_096
+
+
+async def for_documents(
+    org: str,
+    namespace: str,
+    uris: Sequence[str],
+    *,
+    code_namespaces: Sequence[str],
+    with_tombstones: bool = True,
+    ch: _CHClient | None = None,
+) -> dict[str, list[AnchorRow]]:
+    """source_uri -> the anchor rows of each of `uris` in `code_namespaces` (pass ''
+    too: rows that never found a repository), tombstones included unless
+    `with_tombstones` is off. The write path reads tombstones, so a re-declared key
+    versions past them. Live rows come first, so the bound only ever drops tombstones."""
+    wanted = sorted(set(uris))
+    if not wanted or not code_namespaces:
+        return {}
+    ch = ch or _default_client()
+    filters = (
+        "org = {org:String} AND code_namespace IN {cns:Array(String)}"
+        " AND namespace = {ns:String} AND source_uri IN {uris:Array(String)}"
+    )
+    live = "" if with_tombstones else " AND tombstoned_at IS NULL"
+    rows = await ch.query_all(
+        f"SELECT * FROM {TABLE} FINAL WHERE 1{keyed_by_index(TABLE, _KEY, filters)}{live}"
+        " ORDER BY tombstoned_at IS NOT NULL LIMIT {limit:UInt32}",
+        {
+            "org": org,
+            "cns": sorted(set(code_namespaces)),
+            "ns": namespace,
+            "uris": wanted,
+            "limit": _ROWS_PER_DOCUMENT * len(wanted),
+        },
+    )
+    out: dict[str, list[AnchorRow]] = defaultdict(list)
+    for r in rows:
+        out[str(r["source_uri"])].append(cast(AnchorRow, r))
+    return dict(out)
+
+
+async def insert(rows: Sequence[AnchorRow], *, ch: _CHClient | None = None) -> None:
+    """Write `rows` (new rows, versions and tombstones) in one insert, visible to the next
+    FINAL read."""
+    if not rows:
+        return
+    ch = ch or _default_client()
+    await ch.insert(TABLE, cast(list[dict[str, Any]], list(rows)), settings={"async_insert": 0})
+
+
+# the rows the follow engine follows: live, resolved once, not a glob
+FOLLOW = "tombstoned_at IS NULL AND kind != 'glob' AND qualified_name != '*' AND resolvable = 1"
+_KEY_TYPES = ("String",) * len(KEY)
+_AFTER_COLUMNS = KEY[2:]  # the key below (org, code_namespace)
+_REPO = "org = {org:String} AND code_namespace = {cns:String}"
+
+
+def key_of(row: Mapping[str, Any]) -> tuple[str, ...]:
+    """The row's key below its (org, code_namespace): a page cursor and a row's identity
+    within one repository."""
+    return tuple(str(row[k]) for k in _AFTER_COLUMNS)
+
+
+def _rows(found: Sequence[Mapping[str, Any]]) -> list[AnchorRow]:
+    return [cast(AnchorRow, dict(r)) for r in found]
+
+
+async def _follow_read(
+    org: str, cns: str, where: str, params: dict[str, Any], ch: _CHClient | None
+) -> list[AnchorRow]:
+    return _rows(
+        await (ch or _default_client()).query_all(
+            f"SELECT * FROM {TABLE} FINAL WHERE {_REPO} AND {FOLLOW}{where}",
+            {"org": org, "cns": cns, **params},
+        )
+    )
+
+
+async def _follow_read_sliced(
+    org: str, cns: str, column: str, values: Sequence[str], ch: _CHClient | None
+) -> list[AnchorRow]:
+    """The followed rows whose `column` is one of `values`, a range's long list (its
+    paths or its commits), bound a slice at a time."""
+    return _rows(
+        await query_all_sliced(
+            ch or _default_client(),
+            f"SELECT * FROM {TABLE} FINAL WHERE {_REPO}"
+            f" AND {column} IN {{values:Array(String)}} AND {FOLLOW}",
+            {"org": org, "cns": cns, "values": sorted(set(values))},
+            "values",
+        )
+    )
+
+
+async def follow_rows_for_paths(
+    org: str, cns: str, paths: Sequence[str], *, ch: _CHClient | None = None
+) -> list[AnchorRow]:
+    """The followed rows on `paths`: a point range of the key a path."""
+    return await _follow_read_sliced(org, cns, "path", paths, ch)
+
+
+async def follow_rows_in_namespace(
+    org: str, cns: str, *, ch: _CHClient | None = None
+) -> list[AnchorRow]:
+    """Every followed row of the repository: one key-prefix range."""
+    return await _follow_read(org, cns, "", {}, ch)
+
+
+async def follow_rows_for_commits(
+    org: str, cns: str, commits: Sequence[str], *, ch: _CHClient | None = None
+) -> list[AnchorRow]:
+    """The followed rows checked at `commits` (a write anchored them inside a range)."""
+    return await _follow_read_sliced(org, cns, "checked_commit", commits, ch)
+
+
+async def lost_rows(
+    org: str, cns: str, *, days: int, ch: _CHClient | None = None
+) -> list[AnchorRow]:
+    """The followed rows lost (unresolved or missing) and checked in the last `days`."""
+    return await _follow_read(
+        org,
+        cns,
+        " AND state IN ('unresolved', 'missing')"
+        " AND checked_at > now64(3) - INTERVAL {days:UInt32} DAY",
+        {"days": int(days)},
+        ch,
+    )
+
+
+async def _keyed_page(
+    org: str,
+    cns: str,
+    predicate: str,
+    params: dict[str, Any],
+    *,
+    after: tuple[str, ...] | None,
+    limit: int,
+    ch: _CHClient | None,
+) -> tuple[list[AnchorRow], tuple[str, ...] | None]:
+    """Up to `limit` followed rows matching `predicate` in key order after `after`, and
+    the next page's start (None at the end): the keys first without FINAL, stopping at
+    the limit, then FINAL on those keys only. The keys decide the next page: a key whose
+    newest version no longer matches is read and left out, never mistaken for the end."""
+    ch = ch or _default_client()
+    since = f" AND {after_key_sql(_AFTER_COLUMNS, _KEY_TYPES[2:])}" if after else ""
+    where = f"{_REPO} AND {FOLLOW} AND {predicate}"
+    bound = {"org": org, "cns": cns, **params}
+    keys = await ch.query_all(
+        f"SELECT {_KEY} FROM {TABLE} WHERE {where}{since} ORDER BY {_KEY} LIMIT {{lim:UInt32}}",
+        {**bound, "lim": int(limit), **after_key_params(after or ())},
+    )
+    if not keys:
+        return [], None
+    found = await query_all_sliced(
+        ch,
+        f"SELECT * FROM {TABLE} FINAL WHERE {where}"
+        f" AND ({_KEY}) IN {{keys:Array(Tuple({', '.join(_KEY_TYPES)}))}} ORDER BY {_KEY}",
+        {**bound, "keys": [tuple(str(k[c]) for c in KEY) for k in keys]},
+        "keys",
+    )
+    return _rows(found), key_of(keys[-1]) if len(keys) >= int(limit) else None
+
+
+async def owed_baselines(
+    org: str,
+    cns: str,
+    version: str,
+    *,
+    after: tuple[str, ...] | None,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> tuple[list[AnchorRow], tuple[str, ...] | None]:
+    """A page of the rows whose baseline is owed (a write's, `fingerprint_version` '')
+    or was taken under other fingerprint rules than `version`; the next page's start."""
+    return await _keyed_page(
+        org,
+        cns,
+        "fingerprint_version != {v:String}",
+        {"v": version},
+        after=after,
+        limit=limit,
+        ch=ch,
+    )
+
+
+async def uncovered_rows(
+    org: str,
+    cns: str,
+    head: str,
+    *,
+    after: tuple[str, ...] | None,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> tuple[list[AnchorRow], tuple[str, ...] | None]:
+    """A page of the baselined rows no pass has covered and not checked at `head`."""
+    return await _keyed_page(
+        org,
+        cns,
+        "NOT covered AND checked_commit != {head:String} AND state != 'pending'"
+        " AND fingerprint_version != ''",
+        {"head": head},
+        after=after,
+        limit=limit,
+        ch=ch,
+    )
+
+
+async def holds_live(org: str, cns: str, *, ch: _CHClient | None = None) -> bool:
+    """Whether the repository holds a live anchor: one key-prefix range, stopped at the
+    first."""
+    row = await (ch or _default_client()).query_one(
+        f"SELECT count() AS n FROM (SELECT 1 FROM {TABLE} FINAL WHERE {_REPO}"
+        " AND tombstoned_at IS NULL LIMIT 1)",
+        {"org": org, "cns": cns},
+    )
+    return bool(row and int(row["n"]))
+
+
+def followed(row: Mapping[str, Any]) -> bool:
+    """`FOLLOW` for a row read back."""
+    return (
+        row["tombstoned_at"] is None
+        and row["kind"] != "glob"
+        and row["qualified_name"] != "*"
+        and bool(row["resolvable"])
+    )
+
+
+async def unresolved_names(org: str, cns: str, *, ch: _CHClient | None = None) -> list[AnchorRow]:
+    """The live never-resolved names of the repository (`path` '', `qualified_name` '*'):
+    one point range of the key."""
+    return _rows(
+        await (ch or _default_client()).query_all(
+            f"SELECT * FROM {TABLE} FINAL WHERE {_REPO}"
+            " AND path = '' AND qualified_name = '*' AND tombstoned_at IS NULL AND resolvable = 1",
+            {"org": org, "cns": cns},
+        )
+    )
+
+
+async def glob_rows(
+    org: str, cns: str, buckets: Sequence[tuple[str, str]] | None, *, ch: _CHClient | None = None
+) -> list[AnchorRow]:
+    """The live glob rows under `buckets` ((prefix, '#<class>:<key>') pairs, bound a
+    slice at a time: a range's touched paths give many), or every glob row of the
+    repository when `buckets` is None (no range to narrow it)."""
+    ch = ch or _default_client()
+    sql = (
+        f"SELECT * FROM {TABLE} FINAL WHERE {_REPO}"
+        " AND kind = 'glob' AND tombstoned_at IS NULL AND resolvable = 1"
+    )
+    params = {"org": org, "cns": cns}
+    if buckets is None:
+        return _rows(await ch.query_all(f"{sql} AND startsWith(qualified_name, '#')", params))
+    narrow = " AND (path, qualified_name) IN {buckets:Array(Tuple(String, String))}"
+    return _rows(
+        await query_all_sliced(
+            ch, sql + narrow, params | {"buckets": sorted(set(buckets))}, "buckets"
+        )
+    )
+
+
+async def for_documents_many(
+    org: str,
+    keys: Sequence[tuple[str, str]],
+    *,
+    code_namespaces: Sequence[str],
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, str], list[AnchorRow]]:
+    """(namespace, source_uri) -> the live rows of each of `keys` in `code_namespaces`,
+    over the documents of any namespaces, the keys bound a slice at a time."""
+    wanted = sorted(set(keys))
+    if not code_namespaces:
+        return {}
+    filters = (
+        "org = {org:String} AND code_namespace IN {cns:Array(String)}"
+        " AND (namespace, source_uri) IN {docs:Array(Tuple(String, String))}"
+    )
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        f"SELECT * FROM {TABLE} FINAL WHERE 1{keyed_by_index(TABLE, _KEY, filters)}"
+        " AND tombstoned_at IS NULL LIMIT {limit:UInt32}",
+        {
+            "org": org,
+            "cns": sorted(set(code_namespaces)),
+            "docs": wanted,
+            "limit": _ROWS_PER_DOCUMENT * len(wanted),
+        },
+        "docs",
+    )
+    out: dict[tuple[str, str], list[AnchorRow]] = defaultdict(list)
+    for r in rows:
+        out[(str(r["namespace"]), str(r["source_uri"]))].append(cast(AnchorRow, r))
+    return dict(out)

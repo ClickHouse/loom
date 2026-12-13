@@ -14,9 +14,12 @@ from pydantic import (
 )
 
 from server.core.past_time import Coverage
-from server.memory.api.models_common import MemoryType, _Identity
+from server.memory.api.models_common import MemoryType, _Identity, without_unscoped_fields
 from server.memory.api.models_crud import CodeLink
 from server.memory.domain.code_change import CodeState, compared
+from server.memory.domain.event_refs import EventFlag
+from server.memory.domain.fact_scope import FactScope, ServeLine
+from server.memory.domain.memory_stage import MemoryStage, SaidBy
 from server.memory.domain.past_time import StartBasis
 from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.search_types import ChunkRef
@@ -138,7 +141,8 @@ class MemorySearchInput(BaseModel):
     # `used_cited_count` (memory.ask's own credit for citing the key),
     # `harm_count`, `evidence_count`, `acted_count` and `pinned`. Off by
     # default (the keys are absent, not zero); on, three keyed point-reads
-    # over the served fact keys, fail-open.
+    # over the served fact keys, fail-open. With retention_memory_usage_events_days
+    # above 0 the counters count credits of its last N - 1 days.
     include_usage: bool = False
     # A `status='duplicate'` row (set-time dedup at 0.97 cosine
     # named its canonical in `duplicate_of`) is not served; its canonical
@@ -479,6 +483,9 @@ class MemorySearchInput(BaseModel):
     # `unit` or `source` body, since the parent reads every row it serves. The decisions
     # pass pins `bodies` to none or full, so that skip is for the retry.
     _merged_into_parent: bool = False
+    # Internal: the request's first pass settled `namespace_scope`; a pass that re-enters
+    # with this input keeps that scope and reads no deployment default.
+    _scope_settled: bool = False
     # Internal: the caller takes no `body_budget_tokens` (search.query), so a shared row
     # the body budget cut is named no larger budget: its `next` is empty.
     _no_larger_budget: bool = False
@@ -507,6 +514,10 @@ class MemorySearchInput(BaseModel):
     # read spans sessions (context.pack under a read scope wider than own_session). The
     # exposure ledger and the query node name it; no leg filters on it.
     _reader_session_id: str | None = None
+    # Internal: the line of work context.pack serves (`serve_line.current_serve_line`). A
+    # taken-up hit off it gives its place to the next one before the cut to
+    # `TAKEN_UP_HITS`. None (every other search) answers every hit, labelled.
+    _serve_line: ServeLine | None = None
 
 
 # The hit fields that ride only under `include_usage`.
@@ -562,6 +573,8 @@ class _MemorySearchHit(BaseModel):
             data.pop("tags", None)
         if self.use_guidance is None:
             data.pop("use_guidance", None)
+        if self.event is None:
+            data.pop("event", None)
         # Same rule for the reliance counters (`include_usage`).
         for name in _USAGE_FIELDS:
             if getattr(self, name, None) is None:
@@ -576,6 +589,7 @@ class _MemorySearchHit(BaseModel):
         # `author` rides only on a hit of `taken_up_results`.
         if self.author is None:
             data.pop("author", None)
+        without_unscoped_fields(data)
         # `resolved_from` rides only on a hit seated for a
         # hidden duplicate.
         if self.resolved_from is None:
@@ -614,6 +628,13 @@ class _MemorySearchHit(BaseModel):
     # never on the wire: the code annotation reads that memory's links, and a `memory.get`
     # hint in `next` names them so it reads this row. None = not read.
     _row_identity: tuple[str, str, str] | None = None
+    # The stored memory's recorded writer as the head read gave it, private: another
+    # person's person-scoped row is labelled with its name (`serve_line.mark_hits`).
+    # None = no head was read.
+    _row_actor: str | None = None
+    # The stored tags `fact_scope` was read from (the head's, else `_row_tags`), private:
+    # the scope label is judged on them (`serve_line.mark_hits`). None = none were read.
+    _scope_tags: tuple[str, ...] | None = None
     # Private, what `pg_validation` checks. The set chunk whose passage the hit shows.
     _row_chunk: ChunkRef | None = None
     # Private: the version of the stored row the hit's text came from, where that is not
@@ -681,7 +702,8 @@ class _MemorySearchHit(BaseModel):
     # Reliance counters, present only under `include_usage=true`; absent from the
     # payload otherwise. A chunk / digest / derived hit reads 0 / false.
     # `reinforcement_count` is the folded rank signal the fact leg reads; the others are
-    # the usage ledger's sums for every live row of the key.
+    # the usage ledger's sums for every live row of the key, each credit at least zero,
+    # over the last N - 1 days of retention_memory_usage_events_days when it is above 0.
     reinforcement_count: int | None = None
     used_count: int | None = None
     used_cited_count: int | None = None
@@ -755,11 +777,13 @@ class _MemorySearchHit(BaseModel):
     recorded_at: datetime | None = None
     # Who wrote the version served.
     actor: str | None = None
-    # When the version's content starts to hold, and when it ends (null = open).
+    # When the version's content starts to hold (null when it held from an unknown time
+    # until its end), and when it ends (null = open).
     valid_from: datetime | None = None
     valid_to: datetime | None = None
     # Where `valid_from` came from: `stated` by the writer, the time the text is
-    # `anchor`ed to, or the key's `first_write`.
+    # `anchor`ed to, or the key's `first_write`; with a null `valid_from`, where it would
+    # have come from.
     valid_basis: StartBasis | None = None
     # `current` when the key's newest version has this content and status, else
     # `changed`. On a shared copy (agent `_shared`): `current` when the copy is still the
@@ -811,6 +835,10 @@ class _MemorySearchHit(BaseModel):
     verified: bool = False
     # Use guidance for maintained memory, derived from evidence for the served revision.
     use_guidance: UseGuidance | None = None
+    # The PR or issue whose merge or close makes the served revision out of date; off the
+    # wire when none does. A non-empty `writer` names the writer of a row the caller did
+    # not write, on a server with sign-in: tell the user, never change it.
+    event: EventFlag | None = None
     # Compact agent-facing provenance so a hit can be cited without search_trace.
     explanation: str = ""
     # Provenance: the `session_id` the memory was written under; "" when the
@@ -826,6 +854,29 @@ class _MemorySearchHit(BaseModel):
     # than the user (`about:other`), so a caller can keep another person's
     # preference out of the user's personalisation.
     about_other: bool = False
+    # Who said it, from the row's `source_role:user` and `source_role:assistant` tags
+    # (memory_stage.said_by_of): "" for a row with neither (a direct write, or only
+    # `source_role:unattributed` or tool turns).
+    said_by: SaidBy = ""
+    # The day (YYYY-MM-DD) of the newest user correction that says this revision is wrong,
+    # shown to its author, or to everyone once two or more authors made one; "" for none.
+    contradicted_by_user: str = ""
+    # decided | undecided | "" (memory_stage.row_stage): undecided is an idea put forward and
+    # never decided, served but never as a standing rule; "" for a row outside coding
+    # captures and decisions.
+    stage: MemoryStage = ""
+    # Where the row applies (`fact_scope`): `session`, `branch` or `person` for a row kept
+    # for one session, branch or person, else `everywhere`. Only on a scoped hit.
+    fact_scope: FactScope = "everywhere"
+    # The branch a branch row is kept for; only on a branch hit.
+    fact_branch: str = ""
+    # The scope label a printed line carries, such as `(this session only)`; only on a
+    # scoped hit.
+    fact_scope_label: str = ""
+    # A session or branch hit whose session idled or whose branch merged, labelled
+    # `(session ended)` or `(branch feat/x merged)`; set by memory.search and by
+    # search.query with `include_scoped`, only when true.
+    fact_scope_ended: bool = False
     # For a digest hit (source="summary"): the memory keys it compressed;
     # empty for every other row.
     derived_from: list[str] = Field(default_factory=list)
@@ -857,6 +908,8 @@ class MemorySearchOutput(BaseModel):
 
     # The settled input this search ran (None for a parked page); private, never on the wire.
     _settled_input: MemorySearchInput | None = None
+    # The hits `reader_block` was rendered from, in its order; private, never on the wire.
+    _reader_rows: tuple[_MemorySearchHit, ...] = ()
     # The served hits in rank order, with the rows of `kinds_first` ahead on the first page;
     # empty when nothing passed the noise floor.
     results: list[_MemorySearchHit]

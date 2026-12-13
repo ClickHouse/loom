@@ -20,17 +20,13 @@ def _namespace_list_request(
     namespaces: Sequence[str],
     *,
     requester: str,
-    purge: bool,
     external: bool,
 ) -> ErasureRequestInput:
     return ErasureRequestInput(
         org=org,
         scope_type="namespace_list",
-        scope_value=json.dumps(
-            {"namespaces": list(namespaces), "purge": purge, "external": external}
-        ),
+        scope_value=json.dumps({"namespaces": list(namespaces), "external": external}),
         requester=requester,
-        purge=purge,
         external=external,
     )
 
@@ -40,7 +36,6 @@ async def erase_namespaces(
     namespaces: Sequence[str],
     *,
     requester: str,
-    purge: bool,
     external: bool,
 ) -> ErasureRequestOutput:
     """Run a namespace-list erasure to its end and return the terminal request
@@ -48,9 +43,7 @@ async def erase_namespaces(
     from server.erasure.app import handlers
 
     return await handlers.handle_erasure_request(
-        _namespace_list_request(
-            org, namespaces, requester=requester, purge=purge, external=external
-        )
+        _namespace_list_request(org, namespaces, requester=requester, external=external)
     )
 
 
@@ -59,7 +52,6 @@ async def erase_namespaces_detached(
     namespaces: Sequence[str],
     *,
     requester: str,
-    purge: bool,
     external: bool,
 ) -> str:
     """Start a namespace-list erasure in the background and return its
@@ -67,7 +59,5 @@ async def erase_namespaces_detached(
     from server.erasure.app import saga
 
     return await saga.run_erasure_detached(
-        _namespace_list_request(
-            org, namespaces, requester=requester, purge=purge, external=external
-        )
+        _namespace_list_request(org, namespaces, requester=requester, external=external)
     )

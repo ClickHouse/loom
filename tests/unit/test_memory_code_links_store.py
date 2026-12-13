@@ -72,6 +72,50 @@ def test_a_link_row_types_every_column_the_store_writes() -> None:
     assert store.LinkRow.__required_keys__ == set(store.LINK_COLS)
 
 
+def test_link_columns_are_unchanged() -> None:
+    # the follow columns come from the engine's FollowRow, the rest from LinkRow: a row
+    # written by either build carries the same columns and defaults
+    assert store.LINK_COLS == {
+        "org": "",
+        "code_namespace": "",
+        "path": "",
+        "qualified_name": "",
+        "namespace": "",
+        "memory_id": "",
+        "memory_key": "",
+        "agent": "",
+        "user_id": "-",
+        "session_id": "-",
+        "inputs_hash": "",
+        "complete": 1,
+        "body_hash": "",
+        "checked_hash": "",
+        "start_line": 0,
+        "end_line": 0,
+        "state": "fresh",
+        "checked_commit": "",
+        "checked_path": "",
+        "anchored_commit": "",
+        "anchored_path": "",
+        "anchored_hash": "",
+        "anchored_name": "",
+        "baseline_commit": "",
+        "baseline_path": "",
+        "baseline_name": "",
+        "changed_since": "",
+        "former": [],
+        "policy_due": 0,
+        "suggestion": "",
+        "judged_hash": "",
+        "carried": 0,
+        "fingerprint_version": "",
+        "checked_at": None,
+        "tombstoned_at": None,
+        "version": 0,
+        "covered": 0,
+    }
+
+
 @pytest.mark.asyncio
 async def test_a_link_read_back_carries_its_memory_id_as_text() -> None:
     mid = uuid.uuid4()
@@ -189,11 +233,13 @@ async def test_the_queue_is_read_after_the_cursor_up_to_the_cutoff() -> None:
     assert (positions, cutoff[0], heads[0]["pos"]) == ([pos], 100, pos)
     sql, params = ch.sql[1]
     assert "> {after:" in sql and params["cut"] == 100
-    # only the heads of memories that may name code: a repo: tag, a code namespace, a link
+    # only the heads of memories that may name code: a repo: tag, a code namespace, a link,
+    # or a PR or issue ref, which a memory of no repository any more must lose
     read, params = ch.sql[2]
     assert "startsWith(t, 'repo:')" in read and params["cns"] == ["code-a"]
-    # a link is looked for only under the page's identities, not the org's every link
-    assert read.count("memory_key) IN {ident:") == 2
+    assert "FROM loom.memory_event_refs WHERE" in read
+    # a link or a ref is looked for only under the page's identities, not the org's every one
+    assert read.count("memory_key) IN {ident:") == 3
 
 
 @pytest.mark.asyncio

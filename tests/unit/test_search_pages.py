@@ -526,3 +526,13 @@ def test_a_page_without_the_filter_has_no_reviewed_only_key() -> None:
     tail[0]._reviewed = True
     assert "_reviewed" not in json.dumps(json.loads(_encode(1, 2, tail, reviewed_only=True)))
     assert sp.unparked(filtered["hits"][0])._reviewed is False
+
+
+def test_stage_not_parked() -> None:
+    hit = _hit("k", 0.9)
+    hit.said_by, hit.stage = "assistant", "undecided"
+    parked = sp._parked(hit)
+    assert "said_by" not in parked and "stage" not in parked
+    # a page reads them again from the tags and heads, as the first page did
+    back = sp.unparked(parked)
+    assert back is not None and (back.said_by, back.stage) == ("", "")

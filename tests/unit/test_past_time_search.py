@@ -25,6 +25,17 @@ from tests.unit.test_past_time_read import INSTANTS, KEY, NOW, _bounds, _head, _
 A, B, C = (("a", "-", "-", key) for key in ("alpha", "beta", "gamma"))
 
 
+@pytest.fixture(autouse=True)
+def _every_head_has_history(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The scopes these tests stub hold a history row of every head. A test of a head
+    the history holds no row of sets its own heads."""
+
+    async def _none(*_a: Any, **_k: Any) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(reads.store, "heads_behind", _none)
+
+
 def test_fuse_orders_by_reciprocal_rank() -> None:
     """A key both legs return outranks a key one leg returns; a missing leg adds 0; a
     key only the words leg returned has no distance; ties break by key."""
@@ -68,7 +79,7 @@ def _one_key_held(monkeypatch: pytest.MonkeyPatch, embedder: _Embedder) -> list[
         sent.append(measure)
         return [Candidate(KEY, "abc", 0.2 if measure == "value_distance" else 2.0)]
 
-    async def _no_codes() -> str:
+    async def _no_codes(_limit: int) -> str:
         return ""
 
     async def _shares_nothing(*_a: Any) -> reads.SharedSet:
@@ -104,6 +115,34 @@ async def test_embedder_down_words_leg_answers(monkeypatch: pytest.MonkeyPatch) 
     assert sent == ["value_distance", "score"]
     assert [h.matched_on for h in out.results] == ["vector"] and out.degraded == []
     assert out.coverage is not None and out.coverage.complete is True
+
+
+async def test_a_search_counts_a_head_the_history_holds_no_row_of(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The legs rank rows of the history, so a key whose first write was cut off before
+    its history row is no candidate. The search reads the heads with no history in its
+    scope and lists `pending` with their number; an answer that says it is complete
+    while it cannot return the key fails."""
+    asked = MemorySearchInput(org="o", namespace="ns", agent="a", query="when does it ship")
+    _one_key_held(monkeypatch, _Embedder(fails=False))
+    scopes: list[ScopeQuery] = []
+
+    async def _heads(query: ScopeQuery, _record_ns: int, **_k: Any) -> Any:
+        scopes.append(query)
+        return {("a", "-", "-", "cut"): _head(INSTANTS.record_ns - 1)}
+
+    async def _no_fence(*_a: Any, **_k: Any) -> reads.Fence:
+        return reads.Fence()
+
+    monkeypatch.setattr(reads.store, "heads_behind", _heads)
+    monkeypatch.setattr(reads, "_fence", _no_fence)
+    with degradations.unit():
+        out = await past_time.search_at(asked, INSTANTS)
+    assert [h.memory_key for h in out.results] == ["k"]
+    assert out.coverage is not None and out.coverage.complete is False
+    assert [(g.kind, g.reason, g.count) for g in out.coverage.gaps] == [("memory", "pending", 1)]
+    assert [(q.namespace, q.agent, q.user_id) for q in scopes] == [("ns", "a", "*")]
 
 
 async def test_the_two_legs_are_in_flight_together(monkeypatch: pytest.MonkeyPatch) -> None:

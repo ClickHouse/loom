@@ -1362,7 +1362,6 @@ def erase(args: argparse.Namespace) -> None:
                     "scope_type": "user_id",
                     "scope_value": user,
                     "requester": "scale-bench",
-                    "purge": True,
                 },
             )
             out["user"] = {
@@ -1393,9 +1392,8 @@ def erase(args: argparse.Namespace) -> None:
                 json={
                     "org": args.org,
                     "scope_type": "namespace_list",
-                    "scope_value": json.dumps({"namespaces": nss, "purge": True}),
+                    "scope_value": json.dumps({"namespaces": nss}),
                     "requester": "scale-bench",
-                    "purge": True,
                     # Skips the external backends' steps, which on these private stores
                     # are unconfigured stubs that erase nothing.
                     "external": False,

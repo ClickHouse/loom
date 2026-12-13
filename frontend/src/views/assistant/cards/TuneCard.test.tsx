@@ -173,7 +173,7 @@ beforeEach(() => {
       calls.push({ path: url, body, key: new Headers(init.headers).get("Idempotency-Key") });
       const answer = serve[url];
       if (!answer) throw new Error(`no answer set for ${url}`);
-      return new Response(JSON.stringify(answer(body)), { status: 200 });
+      return new Response(JSON.stringify(await answer(body)), { status: 200 });
     }),
   );
 });
@@ -506,5 +506,297 @@ describe("the tune card's apply", () => {
     await confirm(await review(card, ALERTS));
     await waitFor(() => expect(sentTo(APPLY)).toHaveLength(2));
     expect(sentTo(APPLY)[1].key).not.toBe(sentTo(APPLY)[0].key);
+  });
+});
+
+describe("the tune card's ontology drafts", () => {
+  const register = (status: string) => ({
+    op: "namespace.register_ontology",
+    via: "op" as const,
+    args: { org: "dev", namespace: "team", kind: "relation_verb", name: "depends_on", description: "", status },
+    args_complete: true,
+    required_role: "admin",
+    guard: "None.",
+  });
+  const VERB = draft({
+    id: "eeeeeeeeeeeeeee1",
+    target: "namespace.ontology",
+    title: "Accept the relation verb depends_on",
+    proposed: "depends_on",
+    apply: register("accepted"),
+    reject: register("tombstoned"),
+  });
+  const REGISTER = "/v1/namespace.register_ontology";
+
+  beforeEach(() => {
+    serve["/v1/namespace.tune"] = () => ({ ...TUNE, proposals: [VERB] });
+    serve[REGISTER] = () => ({ registered: true });
+    useStore.setState({ myNamespaces: [row("admin")] });
+    resetNamespaceRoleCache();
+  });
+
+  it("accepts a draft with its own write, and has no tick box", async () => {
+    const card = await openTune();
+    const item = draftOf(card, VERB);
+    expect(within(item).queryByRole("checkbox")).toBeNull();
+    expect(within(item).getByTestId("how-to-apply")).toHaveTextContent(
+      "How to apply: An admin on this namespace sends the request below.",
+    );
+    await userEvent.click(within(item).getByRole("button", { name: "Accept depends_on" }));
+    expect(await within(item).findByText("Accepted")).toBeInTheDocument();
+    // The removed button's focus goes to the outcome that replaced it.
+    expect(within(item).getByTestId("tune-outcome")).toHaveFocus();
+    expect(sentTo(REGISTER).map((c) => c.body)).toEqual([{ ...VERB.apply.args, consumer: "loom-ui" }]);
+    expect(within(item).queryByRole("button", { name: "Reject depends_on" })).toBeNull();
+    expect(await axeViolations(card)).toEqual([]);
+  });
+
+  it("rejects a draft with its tombstone write", async () => {
+    const card = await openTune();
+    const item = draftOf(card, VERB);
+    await userEvent.click(within(item).getByRole("button", { name: "Reject depends_on" }));
+    expect(await within(item).findByText("Rejected")).toBeInTheDocument();
+    expect(sentTo(REGISTER).map((c) => c.body)).toEqual([{ ...VERB.reject?.args, consumer: "loom-ui" }]);
+  });
+
+  it.each([
+    ["Accept", "Accepting", "Accepted"],
+    ["Reject", "Rejecting", "Rejected"],
+  ])("keeps both buttons when the %s write fails", async (button, doing, done) => {
+    serve[REGISTER] = () => {
+      throw new Error("connection lost");
+    };
+    const card = await openTune();
+    const item = draftOf(card, VERB);
+    await userEvent.click(within(item).getByRole("button", { name: `${button} depends_on` }));
+    expect(await screen.findByText(new RegExp(`^${doing} the draft failed`))).toBeInTheDocument();
+    expect(within(item).getByRole("button", { name: "Accept depends_on" })).toBeEnabled();
+    expect(within(item).getByRole("button", { name: "Reject depends_on" })).toBeEnabled();
+    expect(within(item).queryByText(done)).toBeNull();
+  });
+
+  it("a caller below admin can neither accept nor reject", async () => {
+    useStore.setState({ myNamespaces: [row("writer")] });
+    resetNamespaceRoleCache();
+    const card = await openTune();
+    const item = draftOf(card, VERB);
+    for (const name of ["Accept depends_on", "Reject depends_on"]) {
+      const button = within(item).getByRole("button", { name });
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      expect(button).toHaveAccessibleDescription(/^Needs admin on .+/);
+      await userEvent.click(button);
+    }
+    expect(sentTo(REGISTER)).toEqual([]);
+  });
+
+  it("decides two drafts at once, each locking only its own buttons", async () => {
+    const OWNS = draft({
+      ...VERB,
+      id: "eeeeeeeeeeeeeee2",
+      title: "Accept the relation verb owns",
+      proposed: "owns",
+      apply: { ...register("accepted"), args: { ...register("accepted").args, name: "owns" } },
+      reject: { ...register("tombstoned"), args: { ...register("tombstoned").args, name: "owns" } },
+    });
+    serve["/v1/namespace.tune"] = () => ({ ...TUNE, proposals: [VERB, OWNS] });
+    const pending: Record<string, () => void> = {};
+    serve[REGISTER] = (body) =>
+      new Promise((done) => {
+        pending[String(body.name)] = () => done({ registered: true });
+      });
+    const card = await openTune();
+    const [verb, owns] = [draftOf(card, VERB), draftOf(card, OWNS)];
+    await userEvent.click(within(verb).getByRole("button", { name: "Accept depends_on" }));
+    await userEvent.click(within(owns).getByRole("button", { name: "Accept owns" }));
+    await waitFor(() => expect(Object.keys(pending)).toHaveLength(2));
+    pending.owns();
+    expect(await within(owns).findByText("Accepted")).toBeInTheDocument();
+    // The other draft's write is still in flight: its buttons stay locked.
+    expect(within(verb).getByRole("button", { name: "Reject depends_on" })).toBeDisabled();
+    pending.depends_on();
+    expect(await within(verb).findByText("Accepted")).toBeInTheDocument();
+  });
+
+  it("a restored card can neither accept nor reject", async () => {
+    const readAt = Date.UTC(2026, 8, 19, 8, 0);
+    const turn: Turn = {
+      id: "restored",
+      question: "What could be improved here?",
+      answer: "",
+      state: "card",
+      card: { op: "namespace.tune", args: {}, data: { ...TUNE, proposals: [VERB] }, readAt },
+      at: readAt,
+    };
+    useChat.setState({ id: "c1", namespace: "team", turns: [turn] });
+    render(<InsightsHarness />);
+    const item = draftOf(await screen.findByTestId("assistant-card"), VERB);
+    for (const name of ["Accept depends_on", "Reject depends_on"]) {
+      const button = within(item).getByRole("button", { name });
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      expect(button).toHaveAccessibleDescription(/^Read again to apply; this read is from /);
+      await userEvent.click(button);
+    }
+    expect(sentTo(REGISTER)).toEqual([]);
+  });
+});
+
+// Entity type drafts take a model call, so the card reads without them until an admin
+// presses "Draft entity types"; the card then reads again with them, keeps them on its
+// own "Read again", and its apply still sends only the inputs apply computes with.
+describe("the tune card's entity type drafts", () => {
+  const TYPE = draft({
+    id: "fffffffffffffff1",
+    target: "namespace.ontology",
+    title: "Accept the entity type service",
+    proposed: "service",
+    apply: {
+      op: "namespace.register_ontology",
+      via: "op",
+      args: { org: "dev", namespace: "team", kind: "entity_type", name: "service", status: "accepted" },
+      args_complete: true,
+      required_role: "admin",
+      guard: "None.",
+    },
+    reject: {
+      op: "namespace.register_ontology",
+      via: "op",
+      args: { org: "dev", namespace: "team", kind: "entity_type", name: "service", status: "tombstoned" },
+      args_complete: true,
+      required_role: "admin",
+      guard: "None.",
+    },
+  });
+  const TUNE_READ = "/v1/namespace.tune";
+  const button = (card: HTMLElement) => within(card).getByRole("button", { name: "Draft entity types" });
+
+  beforeEach(() => {
+    serve[TUNE_READ] = (body) => ({ ...TUNE, proposals: body.draft_entity_types ? [BILLING, TYPE] : [BILLING] });
+    serve[APPLY] = () => ({ results: [result(BILLING, {})] });
+    serve["/v1/namespace.register_ontology"] = () => ({ registered: true });
+    useStore.setState({ myNamespaces: [row("admin")] });
+    resetNamespaceRoleCache();
+  });
+
+  it("reads without them, then again with them for an admin, and keeps them on Read again", async () => {
+    const card = await openTune();
+    expect(sentTo(TUNE_READ).map((c) => c.body.draft_entity_types)).toEqual([undefined]);
+    expect(button(card)).toHaveAttribute("aria-pressed", "false");
+    await userEvent.click(button(card));
+    expect(await within(card).findByRole("listitem", { name: TYPE.title })).toBeInTheDocument();
+    expect(sentTo(TUNE_READ).map((c) => c.body.draft_entity_types)).toEqual([undefined, true]);
+    expect(button(card)).toHaveAttribute("aria-pressed", "true");
+    expect(button(card)).toHaveFocus();
+    await userEvent.click(within(card).getByRole("button", { name: "Read again" }));
+    await waitFor(() => expect(sentTo(TUNE_READ)).toHaveLength(3));
+    expect(sentTo(TUNE_READ)[2].body.draft_entity_types).toBe(true);
+    expect(await axeViolations(card)).toEqual([]);
+  });
+
+  it("reads without them again once pressed off", async () => {
+    const card = await openTune();
+    await userEvent.click(button(card));
+    await within(card).findByRole("listitem", { name: TYPE.title });
+    await userEvent.click(button(card));
+    await waitFor(() => expect(within(card).queryByRole("listitem", { name: TYPE.title })).toBeNull());
+    expect(sentTo(TUNE_READ).map((c) => c.body.draft_entity_types)).toEqual([undefined, true, undefined]);
+    expect(button(card)).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("accepts a drafted type with its own write, and apply sends only apply's inputs", async () => {
+    const card = await openTune();
+    await userEvent.click(button(card));
+    const item = await within(card).findByRole("listitem", { name: TYPE.title });
+    await userEvent.click(within(item).getByRole("button", { name: "Accept service" }));
+    expect(await within(item).findByText("Accepted")).toBeInTheDocument();
+    expect(sentTo("/v1/namespace.register_ontology").map((c) => c.body)).toEqual([
+      { ...TYPE.apply.args, consumer: "loom-ui" },
+    ]);
+    await confirm(await review(card, BILLING));
+    await waitFor(() => expect(sentTo(APPLY)).toHaveLength(1));
+    expect(sentTo(APPLY)[0].body).not.toHaveProperty("draft_entity_types");
+  });
+
+  it("a card restored with them on reads nothing, applies nothing, and reads them again on Read again", async () => {
+    const readAt = Date.UTC(2026, 8, 19, 8, 0);
+    const turn: Turn = {
+      id: "restored-types",
+      question: "What could be improved here?",
+      answer: "",
+      state: "card",
+      card: {
+        op: "namespace.tune",
+        args: { draftEntityTypes: true },
+        data: { ...TUNE, proposals: [TYPE] },
+        readAt,
+      },
+      at: readAt,
+    };
+    useChat.setState({ id: "c1", namespace: "team", turns: [turn] });
+    render(<InsightsHarness />);
+    const card = await screen.findByTestId("assistant-card");
+    expect(button(card)).toHaveAttribute("aria-pressed", "true");
+    expect(sentTo(TUNE_READ)).toEqual([]);
+    const accept = within(draftOf(card, TYPE)).getByRole("button", { name: "Accept service" });
+    expect(accept).toHaveAccessibleDescription(/^Read again to apply; this read is from /);
+    await userEvent.click(within(card).getByRole("button", { name: "Read again" }));
+    await waitFor(() => expect(sentTo(TUNE_READ)).toHaveLength(1));
+    expect(sentTo(TUNE_READ)[0].body.draft_entity_types).toBe(true);
+  });
+
+  it("follows the card's own gate first: a token pinned to one user cannot turn them off", async () => {
+    const b64 = (o: object) => btoa(JSON.stringify(o)).replace(/=+$/, "");
+    localStorage.setItem("loom_token_v1", `${b64({ alg: "HS256" })}.${b64({ sub: "ada", read_user_id: "ada" })}.sig`);
+    const readAt = Date.UTC(2026, 8, 19, 8, 0);
+    const turn: Turn = {
+      id: "pinned-types",
+      question: "What could be improved here?",
+      answer: "",
+      state: "card",
+      card: { op: "namespace.tune", args: { draftEntityTypes: true }, data: { ...TUNE, proposals: [TYPE] }, readAt },
+      at: readAt,
+    };
+    useChat.setState({ id: "c1", namespace: "team", turns: [turn] });
+    render(<InsightsHarness />);
+    const card = await screen.findByTestId("assistant-card");
+    const b = button(card);
+    await waitFor(() => expect(b).toHaveAttribute("aria-disabled", "true"));
+    expect(b).toHaveAccessibleDescription(/^Your token is limited to one user or session/);
+    await userEvent.click(b);
+    expect(sentTo(TUNE_READ)).toEqual([]);
+    expect(b).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("a caller below admin can turn them off, which reads without them", async () => {
+    useStore.setState({ myNamespaces: [row("writer")] });
+    resetNamespaceRoleCache();
+    const readAt = Date.UTC(2026, 8, 19, 8, 0);
+    const turn: Turn = {
+      id: "writer-types",
+      question: "What could be improved here?",
+      answer: "",
+      state: "card",
+      card: { op: "namespace.tune", args: { draftEntityTypes: true }, data: { ...TUNE, proposals: [TYPE] }, readAt },
+      at: readAt,
+    };
+    useChat.setState({ id: "c1", namespace: "team", turns: [turn] });
+    render(<InsightsHarness />);
+    const card = await screen.findByTestId("assistant-card");
+    const b = button(card);
+    expect(b).not.toHaveAttribute("aria-disabled");
+    await userEvent.click(b);
+    await waitFor(() => expect(sentTo(TUNE_READ)).toHaveLength(1));
+    expect(sentTo(TUNE_READ)[0].body).not.toHaveProperty("draft_entity_types");
+    expect(b).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("a caller below admin cannot turn them on", async () => {
+    useStore.setState({ myNamespaces: [row("writer")] });
+    resetNamespaceRoleCache();
+    const card = await openTune();
+    const b = button(card);
+    await waitFor(() => expect(b).toHaveAttribute("aria-disabled", "true"));
+    expect(b).toHaveAccessibleDescription(/^Needs admin on .+/);
+    await userEvent.click(b);
+    expect(sentTo(TUNE_READ)).toHaveLength(1);
   });
 });

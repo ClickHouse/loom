@@ -7,6 +7,7 @@ from __future__ import annotations
 from pydantic import BaseModel, Field
 
 from server.code.api.models_common import _CodeIdentity
+from server.code.domain.event_coverage import EventCoverage
 
 # ============================================================
 # code.index_status
@@ -247,6 +248,11 @@ class CodeIndexStatusOutput(BaseModel):
     chunks_embedded: int = 0
     # Embedded share of the embeddable chunks (0..1); 1.0 when the counts do not carry it.
     embedding_coverage: float = 1.0
+    # Whether memories that name this repository's PRs and issues are checked for being out
+    # of date, and if not why and who fixes it (`line`); null for a namespace no entry indexes.
+    event_coverage: EventCoverage | None = None
+    # The repository groups holding this namespace (code.repo_group.list), in name order.
+    groups: list[str] = Field(default_factory=list)
 
 
 # ============================================================
@@ -259,7 +265,13 @@ class CodeCoverageInput(_CodeIdentity):
 
 
 class CodeLanguageCoverage(BaseModel):
-    lang: str  # cpp | python | shell | sql | config | doc | reference | '' (not in code_files)
+    # cpp | python | typescript | … | config | doc | text | '' (chunks outside code_files)
+    lang: str
+    # How far the index reads this language: compiler (compiler-tier symbols present), fast
+    # (a parser reads symbols and edges), text_search_only (chunked for search and grep, no
+    # symbols; config stays here while host islands give symbols to its host files); '' for
+    # the row of chunks outside code_files.
+    tier: str = ""
     files: int = 0
     files_errored: int = 0
     files_first_at: str = ""
@@ -297,6 +309,23 @@ class CodeCoverageGaps(BaseModel):
     no_symbols_share: float = 0.0
 
 
+class CodeTextLanguage(BaseModel):
+    """A source language whose files the index holds as `lang='text'` line windows,
+    found by code.search and code.grep, with no symbols or edges."""
+
+    # The display name, such as "Dart", or "C# (not re-read yet)" for the rows a language
+    # this build parses still holds as text from before its lane.
+    name: str
+    # The extensions seen, such as [".ex", ".exs"].
+    extensions: list[str]
+    # Live files with these extensions that the index holds as text.
+    files: int = 0
+    tier: str = "text_search_only"
+    # For a language this build parses whose files are still text rows from before its
+    # lane: the operator command that re-reads them; '' otherwise.
+    next_step: str = ""
+
+
 class CodeCoverageOutput(BaseModel):
     """Answers "what is in the index and when was each part done" — for a
     human reading the Health tab and for an agent deciding whether the tier
@@ -308,6 +337,8 @@ class CodeCoverageOutput(BaseModel):
     as_of_commit: str = ""  # git_head
     # One row per language, the most files first.
     languages: list[CodeLanguageCoverage]
+    # Source languages present only as text rows, most files first.
+    text_languages: list[CodeTextLanguage] = []
     # Call-graph edge counts per tier.
     tiers: list[CodeTierCoverage]
     # None when the gap queries failed — absence, never a fabricated zero.

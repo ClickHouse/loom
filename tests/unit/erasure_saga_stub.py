@@ -25,8 +25,8 @@ class _AnyRow(dict[str, Any]):
     """A read row with a value in every column."""
 
     def __missing__(self, key: str) -> str | int:
-        # h is a cityHash64; version an int the summary read parses
-        return 1 if key in ("h", "version") else "x"
+        # h is a cityHash64; version an int the summary read parses; n a count
+        return 1 if key in ("h", "version", "n") else "x"
 
 
 class _TraceCH:
@@ -48,6 +48,10 @@ class _TraceCH:
             return {"stored": 0, "elsewhere": 0}
         if "count()" not in sql:
             return None
+        # The count after the postings step's delete of term rows: the delete is done at
+        # the first poll, so none is left and the step goes on to the chunk rows.
+        if "count() AS term_rows" in sql:
+            return {"term_rows": 0}
         # A rewrite adds newer versions: the older ones still match a count bound by version.
         done = "version <" not in sql and any(
             f"FROM {t} " in sql for step, t in self.rewritten if step == _STEP.get()
@@ -85,7 +89,7 @@ class _TraceCH:
 
 
 def saga_runner(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """`run(scope_type, scope_value, purge=False)`: the saga's trace of (step, statements).
+    """`run(scope_type, scope_value)`: the saga's trace of (step, statements).
     `run.ch.executed` holds every statement, `run.last["out"]` the saga's result."""
     trace: dict[str, list[tuple[str, str]]] = {}
     order: list[str] = []
@@ -116,14 +120,12 @@ def saga_runner(monkeypatch: pytest.MonkeyPatch) -> Any:
 
     monkeypatch.setattr(saga, "_do_step", _traced)
 
-    async def _run(
-        scope_type: str, scope_value: str, purge: bool = False
-    ) -> list[tuple[str, tuple[Any, ...]]]:
+    async def _run(scope_type: str, scope_value: str) -> list[tuple[str, tuple[Any, ...]]]:
         order.clear()
         trace.clear()
         ch.executed.clear()
         inp = ErasureRequestInput(
-            org="o", scope_type=scope_type, scope_value=scope_value, requester="ops", purge=purge
+            org="o", scope_type=scope_type, scope_value=scope_value, requester="ops"
         )
         inp, row, erasure_id, now = await saga.begin_erasure(inp)
         out = await saga.run_saga(
@@ -143,6 +145,6 @@ def saga_runner(monkeypatch: pytest.MonkeyPatch) -> Any:
     return _run
 
 
-def ns_list(purge: bool, external: bool) -> str:
+def ns_list(external: bool) -> str:
     """A namespace_list scope value."""
-    return json.dumps({"namespaces": ["a", "b"], "purge": purge, "external": external})
+    return json.dumps({"namespaces": ["a", "b"], "external": external})

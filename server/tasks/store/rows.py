@@ -243,5 +243,7 @@ class RunLedgerRow(TypedDict, total=False):
     graded_at: datetime | None
     budget_usd: float
     budget_seconds: int
+    # The version named beside each key of `memories_used`; empty when none was named.
+    used_versions: list[int]
     # Set only by a session run's first begin; every other write takes the server's clock.
     version: int

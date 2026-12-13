@@ -1,11 +1,13 @@
 """An op addressed by an org-wide id admits a scoped token and
-authorizes it on the row's own namespace, as does the one op whose named
-namespace only its handler can authorize (`extraction_policy.get`).
+authorizes it on the row's own namespace, as do the ops whose named
+namespace only their handler can authorize (`extraction_policy.get`, and
+`memory.verify` by key).
 
 `memory.get_by_id`, `memory.update_by_id`, `memory.redact`, `erasure.status`
 and `blacklist.remove` carry no `namespace` field: the id names the row, and
-the handler finds the row's namespace and checks it (`row_in_scope`). The
-transport's gate must not answer a scoped (ns_roles) token
+the handler finds the row's namespace and checks it (`row_in_scope`);
+`memory.apply_everywhere` and `memory.verify` read their `namespace` only with
+a key. The transport's gate must not answer a scoped (ns_roles) token
 IDENTITY_INCOMPLETE before the handler runs — these are the ops the MCP core
 roster hands a conflict-resolution flow (`loom_memory_update_by_id`). A
 scoped token must reach the handler, and the
@@ -43,9 +45,13 @@ _ROW_SCOPED = [
     "erasure.status",
     "extraction_policy.get",
     "knowledge.source.worker.claim",
+    "memory.apply_everywhere",
     "memory.get_by_id",
+    "memory.instructions_plan",
+    "memory.instructions_sync",
     "memory.redact",
     "memory.update_by_id",
+    "memory.verify",
 ]
 # Row-scoped ops whose input carries a `namespace` field the transport cannot authorize:
 # the op's `scope` field, not `namespace`, says which row is meant (a transport may fill
@@ -53,6 +59,13 @@ _ROW_SCOPED = [
 # check, and without `row_scoped` a scoped token would be answered IDENTITY_INCOMPLETE
 # before the handler, which authorizes the namespace, runs.
 _SCOPE_FIELD_DECIDES = {"extraction_policy.get"}
+# Row-scoped ops that name a row by id or by namespace and key: the transport authorizes a
+# named namespace as it does any op's, and the handler the namespace of the row an id names.
+_ID_OR_KEY = {"memory.apply_everywhere"}
+# Row-scoped ops that name a row by id or by namespace and key and skip the transport's
+# namespace check: a transport may fill `namespace` on a call by id, so the handler
+# authorizes the named namespace for a key and the id's own namespace for an id.
+_ID_OR_KEY_HANDLER_DECIDES = {"memory.verify"}
 
 
 def _op(name: str):  # type: ignore[no-untyped-def]
@@ -131,6 +144,12 @@ def test_exactly_the_id_addressed_ops_are_row_scoped() -> None:
         if name in _SCOPE_FIELD_DECIDES:
             assert {"scope", "namespace"} <= op.input_model.model_fields.keys(), name
             assert op.skip_namespace_authz, name
+        elif name in _ID_OR_KEY:
+            assert {"memory_id", "namespace", "memory_key"} <= op.input_model.model_fields.keys()
+            assert not op.skip_namespace_authz, name
+        elif name in _ID_OR_KEY_HANDLER_DECIDES:
+            assert {"memory_id", "namespace", "memory_key"} <= op.input_model.model_fields.keys()
+            assert op.skip_namespace_authz, name
         else:
             assert "namespace" not in op.input_model.model_fields, name
         assert not op.deployment_scoped, name
@@ -147,15 +166,24 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
     # (`_worker_subject`).
     # `reads_rules` is the org admin's check, else `row_in_scope` at admin on the
     # namespace the scope names.
+    # An instructions sync names its namespaces in a list; `_sync_namespaces` keeps only
+    # those `row_reach` admits at writer; an instructions plan reads only the namespaces
+    # `resolve_namespaces` admits at viewer.
     gates = (
         "row_in_scope",
         "_authorize_status_read",
         "namespace_for_id",
         "_worker_subject",
         "reads_rules",
+        "_sync_namespaces",
+        "resolve_namespaces",
     )
+    # memory.apply_everywhere authorizes where it resolves the head it revises.
+    from server.memory.app import apply_everywhere
+
+    gated_in = {"memory.apply_everywhere": apply_everywhere._resolve}
     for name in _ROW_SCOPED:
-        src = inspect.getsource(_op(name).handler)
+        src = inspect.getsource(gated_in.get(name, _op(name).handler))
         assert any(g in src for g in gates), name
 
 
@@ -279,6 +307,195 @@ def test_scoped_writer_updates_by_id_over_mcp(
         )
         assert not resp["result"].get("isError"), resp
     assert updates == ["alerts-bot"]
+
+
+# ---- memory.verify ----
+
+
+@pytest.fixture()
+def attested(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The version rows `memory.verify` writes, recorded in place of the insert. The
+    keyed read finds the scoped token's own row and no other."""
+    from server.memory.app import verify as verify_mod
+
+    written: list[dict[str, Any]] = []
+
+    async def _by_key(identity: Any, key: str, **_: Any) -> MemoryRow | None:
+        own = _ROWS[_OWN]
+        return own if (identity.namespace, key) == (own.namespace, own.memory_key) else None
+
+    async def _insert(rows: list[dict[str, Any]], read: Any, **_: Any) -> None:
+        written.extend(rows)
+
+    monkeypatch.setattr(memory_repo, "get_by_key", _by_key)
+    monkeypatch.setattr(memory_repo, "insert_versions_over_heads", _insert)
+    monkeypatch.setattr(verify_mod, "get_client", lambda: None)
+    monkeypatch.setattr(verify_mod, "_schedule_mirror", lambda *a, **k: None)
+    return written
+
+
+_BY_KEY = {"org": "dev", "namespace": "alerts-bot", "agent": "a", "memory_key": "k"}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"org": "dev", "memory_id": _OWN},
+        _BY_KEY,
+        {"org": "dev", "memory_id": _OWN, "namespace": "someone-else"},
+    ],
+    ids=["by id", "by key", "by id with a namespace"],
+)
+def test_scoped_writer_attests_its_own_row(
+    http: TestClient, attested: list[dict[str, Any]], body: dict[str, Any]
+) -> None:
+    """Fails when the gate answers the scoped writer before the handler runs, or when a
+    `namespace` beside a `memory_id` decides which row is attested."""
+    r = _post(http, "memory.verify", body)
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["found"] is True and out["changed"] is True
+    assert out["namespace"] == "alerts-bot" and out["memory_id"] == _OWN
+    assert out["verified_by"] == "process:sa:alerts-bot"
+    (version,) = attested
+    assert version["namespace"] == "alerts-bot"
+    assert version["verified_by"] == "process:sa:alerts-bot"
+
+
+def test_scoped_writer_attests_no_foreign_row(
+    http: TestClient, attested: list[dict[str, Any]]
+) -> None:
+    """A foreign id answers as an unknown id does, and a key in a namespace the token
+    does not write is refused before the lookup."""
+    foreign = _post(http, "memory.verify", {"org": "dev", "memory_id": _FOREIGN})
+    unknown = _post(
+        http, "memory.verify", {"org": "dev", "memory_id": "33333333-3333-3333-3333-333333333333"}
+    )
+    assert foreign.status_code == unknown.status_code == 200, foreign.text
+    assert foreign.json() == unknown.json() == {**foreign.json(), "found": False}
+    assert "someone-else" not in foreign.text
+    by_key = _post(http, "memory.verify", {**_BY_KEY, "namespace": "someone-else"})
+    assert by_key.status_code == 403, by_key.text
+    assert by_key.json()["detail"]["code"] == "FORBIDDEN"
+    assert attested == []
+
+
+def test_scoped_viewer_attests_nothing(http: TestClient, attested: list[dict[str, Any]]) -> None:
+    for body in ({"org": "dev", "memory_id": _OWN}, _BY_KEY):
+        r = _post(http, "memory.verify", body, role="viewer")
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+    assert attested == []
+
+
+def test_scoped_writer_attests_by_id_over_mcp(
+    monkeypatch: pytest.MonkeyPatch, attested: list[dict[str, Any]]
+) -> None:
+    """MCP fills `namespace` with the caller's default: the id's own namespace decides."""
+    import json
+
+    import server.transport.mcp_call as mcp_call
+    from server.auth.jwt import verify_token
+
+    monkeypatch.setattr(memory_repo, "get_by_id", _fake_get_by_id)
+    monkeypatch.setattr(memory_repo, "namespaces_of_id", _fake_namespaces_of_id)
+
+    async def _defaults(auth: Any, client_name: str | None = None) -> dict[str, str]:
+        return {"org": "dev", "namespace": "alerts-bot", "agent": "claude-code"}
+
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    auth = verify_token(_token())
+    found: dict[str, bool] = {}
+    for mid in (_OWN, _FOREIGN):
+        resp = asyncio.run(
+            mcp_call._call_tool(
+                1, {"name": "loom_memory_verify", "arguments": {"memory_id": mid}}, auth=auth
+            )
+        )
+        assert not resp["result"].get("isError"), resp
+        found[mid] = json.loads(resp["result"]["content"][0]["text"])["found"]
+    assert found == {_OWN: True, _FOREIGN: False}
+    assert [v["namespace"] for v in attested] == ["alerts-bot"]
+
+
+# ---- first-write registration follows the namespace the gate authorized ----
+
+
+def _flat_token() -> str:
+    """A flat writer whose claim names `alerts-bot` only."""
+    return mint_token(
+        subject="u-flat",
+        org="dev",
+        namespaces=["alerts-bot"],
+        roles=["writer"],
+        ttl_seconds=300,
+        is_service_account=False,
+    )
+
+
+@pytest.fixture()
+def registered(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, str]]:
+    """Each first-write registration the gate asks for: (namespace, subject, op)."""
+    from server.identity.app import namespace_autoregister
+
+    asked: list[tuple[str, str, str]] = []
+
+    async def _record(org: str, namespace: str, *, subject: str, op_name: str, **_: Any) -> bool:
+        asked.append((namespace, subject, op_name))
+        return True
+
+    monkeypatch.setattr(namespace_autoregister, "ensure_registered", _record)
+    return asked
+
+
+@pytest.mark.parametrize("bearer", [_token, _flat_token], ids=["scoped", "flat"])
+def test_verify_registers_no_namespace(
+    http: TestClient,
+    attested: list[dict[str, Any]],
+    registered: list[tuple[str, str, str]],
+    bearer: Any,
+) -> None:
+    """The transport authorizes no namespace for `memory.verify`, so it registers none:
+    not the one a refused call names, and not the caller's own."""
+    headers = {"Authorization": f"Bearer {bearer()}"}
+    refused = http.post(
+        "/v1/memory.verify", json={**_BY_KEY, "namespace": "no-such-namespace"}, headers=headers
+    )
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["detail"]["code"] == "FORBIDDEN"
+    own = http.post("/v1/memory.verify", json=_BY_KEY, headers=headers)
+    assert own.status_code == 200 and own.json()["changed"] is True, own.text
+    assert registered == []
+
+
+def test_a_write_the_gate_authorized_registers_its_namespace(
+    monkeypatch: pytest.MonkeyPatch, registered: list[tuple[str, str, str]]
+) -> None:
+    """The registration is asked for before the handler runs, for the namespace the
+    transport checked the caller's role on."""
+    from server.memory.api.models_crud import MemorySetOutput
+    from server.transport import http as http_mod
+
+    async def _set(input: Any) -> MemorySetOutput:
+        return MemorySetOutput(version=1)
+
+    ops = [
+        dataclasses.replace(op, handler=_set) if op.name == "memory.set" else op
+        for op in http_mod.ALL_OPERATIONS
+    ]
+    monkeypatch.setattr(http_mod, "ALL_OPERATIONS", ops)
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(http_mod, "_emit_event", lambda *a, **k: None)
+    app = FastAPI()
+    app.include_router(http_mod.build_router())
+    r = _post(
+        TestClient(app),
+        "memory.set",
+        {"org": "dev", "namespace": "alerts-bot", "agent": "a", "memory_key": "k", "value": "v"},
+    )
+    assert r.status_code == 200, r.text
+    assert registered == [("alerts-bot", "sa:alerts-bot", "memory.set")]
 
 
 # ---- memory.redact ----

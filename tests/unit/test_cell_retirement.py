@@ -57,6 +57,7 @@ def test_changed_namespace_does_not_prove_old_container_ended(monkeypatch):
     fields[2] = "c" * 64
     fields[3] = "another-namespace"
     monkeypatch.setattr(provider_process, "_container", lambda: fields[2])
+    monkeypatch.setattr(provider_process, "_host_pidns", lambda proc="/proc": None)
     assert not provider_process.proves_stopped("|".join(fields))
 
 
@@ -619,6 +620,9 @@ async def test_pod_object_death_never_retires_work_that_can_resume(
     monkeypatch.setattr(barrier, "prune_retired", AsyncMock())
     monkeypatch.setattr(barrier, "record_retirement", AsyncMock())
     monkeypatch.setattr(barrier, "_STALE", None)
+    monkeypatch.setattr(barrier, "_last_sweep", -float("inf"))
+    monkeypatch.setattr(barrier, "_sweep_after", None)
+    monkeypatch.setattr(barrier, "_sweep_stale", {})
     resume, admitted = asyncio.Event(), asyncio.Event()
     effects = []
 

@@ -28,6 +28,7 @@ from typing import Any
 import httpx
 
 from loom._logging import logger, redact_headers, redact_secret
+from loom._not_applied import check_applied
 from loom._protected_stream import protect_event_stream
 from loom._version import __version__
 from loom.credentials import StoredLogin
@@ -178,7 +179,7 @@ class CallResult:
     """One successful call with the response metadata the server sends:
     `request_id` finds the call in the server's ledger,
     `schema_version` is the wire schema it answered with, `server_timing_ms`
-    its own measure of the handler, `rate_limit` the `X-RateLimit-*` reading
+    its own measure of the request, `rate_limit` the `X-RateLimit-*` reading
     on this response (None when the endpoint sends none)."""
 
     data: dict[str, Any]
@@ -716,6 +717,8 @@ class Transport:
 
         Raises:
             RateLimited: On a 429 past the pacing budget (see `Transport`).
+            NotAppliedError: On a 2xx answer that shows a field the payload sent
+                was not applied (`OlderReplicaError` for `expected_revision`).
             LoomError: Any other failure, after the policy's retries.
         """
         require_automatic_allowed(self.session_protection)
@@ -908,6 +911,13 @@ class Transport:
                 continue
             result = self._result(op_path, resp, echoed, call.sent, elapsed_ms)
             _require_coverage(op_path, payload, result.data, echoed)
+            check_applied(
+                op_path.rsplit("/", 1)[-1],
+                payload,
+                result.data,
+                request_id=echoed,
+                status=result.status,
+            )
             return result
 
     def _result(
@@ -1100,7 +1110,7 @@ def _op_is_idempotent(op_path: str) -> bool:
 
 def app_duration_ms(server_timing: str | None) -> float | None:
     """The `dur` of the `app` metric in a `Server-Timing` header (the
-    server's own measure of the handler), or None when absent."""
+    server's own measure of the request), or None when absent."""
     for metric in (server_timing or "").split(","):
         name, *params = (p.strip() for p in metric.split(";"))
         if name != "app":

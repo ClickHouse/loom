@@ -19,6 +19,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import math
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -167,14 +168,14 @@ def _clean() -> Any:
 @pytest.fixture
 def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
     clock = ManualClock(t=1000.0)
-    monkeypatch.setattr(vector_index_read.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(time, "monotonic", clock.monotonic)
     return clock
 
 
 def _hold(*states: vi.IndexState, below_age_ms: int = 10**12, read_ago_s: float = 0.0) -> None:
     """Put the org's state in the process's caches, as a read `read_ago_s` ago found it."""
     indexed = frozenset(s.namespace for s in states if s.method == vi.HNSW)
-    now = vector_index_read.time.monotonic()
+    now = time.monotonic()
     index_state._cache[(DOCUMENT_INDEX, ORG)] = (math.inf, index_state._State([], indexed, WIDTH))
     index_state._fleet[DOCUMENT_INDEX] = (now, below_age_ms)
     index_state._verified[(DOCUMENT_INDEX, ORG)] = index_state.Verified(
@@ -896,4 +897,4 @@ async def test_a_namespace_with_a_withheld_source_is_scanned_as_a_filtered_reque
     sql, params, _settings = ch.of("scan")
     assert "NOT (startsWith(source_uri, {wh_prefix:String}) AND (" in sql
     assert params["nss"] == ["docs"]
-    assert degradations.current() == [] and not vector_index_read._skip_until
+    assert degradations.current() == [] and len(vector_index_read._skips) == 0

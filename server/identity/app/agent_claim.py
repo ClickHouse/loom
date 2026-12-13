@@ -31,6 +31,7 @@ from server.auth.self_signup import (
     AGENT_DESCRIPTION,
     AGENT_DESCRIPTION_UNCLAIMED,
 )
+from server.core import write_deadline
 from server.core.background import TaskSet
 from server.core.ch import get_client, own_write_reads
 from server.core.errors import (
@@ -141,12 +142,17 @@ async def agent_claim(request: Request) -> Response:
     if proven is None:
         return _form(namespace, "That code does not claim this namespace, or it was used.", 400)
     org, code_hash = proven
+    from server.auth import org_connections
+
+    if await org_connections.sso_only(org):  # its people sign in through the org's own IdP
+        return _closed()
     # The namespace's rows are this cell's, so its org is held; checked anyway, so
     # a claim never writes for an org the cell does not hold (no principal: no
     # placement).
     from server.auth import tenancy
     from server.core.errors import ORG_REFUSED, OrgSuspendedError, WrongCellError
 
+    write_deadline.start()  # before the check that admits the org
     try:
         await tenancy.ensure_held(org, None)
     except WrongCellError:

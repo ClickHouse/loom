@@ -531,7 +531,7 @@ def test_the_primer_offers_saving_only_where_a_write_is_reachable(
     assert ("**3. Save.**" in primer) is writes
     assert ("memory writes are not available" in primer) is not writes
     assert ("loom_memory_set" in primer or "op `memory.set`" in primer) is writes
-    assert ("write to Loom" in primer) is writes
+    assert ("save them here." in primer) is writes
 
 
 def test_coding_toolset_initialize_instructions_are_the_compact_form() -> None:

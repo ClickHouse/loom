@@ -45,7 +45,7 @@ docker ps --filter "name=^ch-$(basename "$PWD")$" --format '{{.Names}} {{.Ports}
 curl -s "http://loom:loomdev@localhost:18123/?query=SELECT+count()+FROM+system.tables+WHERE+database='loom'"   # 0 before the first migrate
 ```
 
-The script refuses a port that is already taken (pick others and re-run), so a failed start cannot hand your migrations to another server. Remove it when done: `docker rm -f "ch-$(basename "$PWD")"`.
+The script refuses a port that is already taken (pick others and re-run), so a failed start cannot hand your migrations to another server. Remove it when done: `docker rm -f -v "ch-$(basename "$PWD")"` (the image keeps its data in an anonymous volume, which `docker rm -f` alone leaves on the disk).
 
 Keep a list of every container, compose project and volume you start, and remove exactly those, by full name. Never clean up by a pattern (`docker ps --filter name=loom-local-`, `cht-*`): other sessions on the same machine start containers with the same prefixes.
 
@@ -71,11 +71,14 @@ LOOM_EMBEDDING_MODEL=fake-ngram-1024
 LOOM_LLM_PROVIDER=fake
 LOOM_LATENCY_BUDGET_MULTIPLIER=10
 LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS=1
+LOOM_CODE_ORG=ci
+LOOM_CODE_NAMESPACE=code-ci
+LOOM_CODE_REPO=example/ci
 ENV
 make migrate
 ```
 
-The last five lines are the posture of CI's main integration pass (`.github/workflows/ci.yml`). A server with auth on fails dozens of tests written for that pass: that is the posture, not a bug. CI runs `test_cross_principal_leakage.py` a second time against an auth-on server. Workers stay off: a live supervisor drains the tests' rows.
+The last eight lines are the posture of CI's main integration pass (`.github/workflows/ci.yml`). A server with auth on fails dozens of tests written for that pass: that is the posture, not a bug. CI runs `test_cross_principal_leakage.py` and `test_read_scope_isolation.py` only against an auth-on server, in its `tenant-isolation` job. Workers stay off: a live supervisor drains the tests' rows.
 
 ## 5. Server from source
 

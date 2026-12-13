@@ -51,7 +51,7 @@ def test_the_anchor_pool_takes_tied_rows_in_row_order() -> None:
     rows = [_row("u", s) for s in ("s4", "s2", "s3", "s1")]
     got = run(
         _setup(*rows, _row("u", "s1", "user_location")),
-        anchor_pool_sql("e.org = {org:String}"),
+        anchor_pool_sql("e.org = {org:String}", _POOL["limit"]),
         _POOL,
     )
     assert [(r["session_id"], r["memory_key"]) for r in got] == [
@@ -64,7 +64,7 @@ def test_the_anchor_pool_takes_tied_rows_in_row_order() -> None:
 def test_codes_first_the_anchor_pool_returns_its_rows_nearest_first_ties_in_row_order(
     coded: None,
 ) -> None:
-    statement = anchor_pool_sql("e.org = {org:String}")
+    statement = anchor_pool_sql("e.org = {org:String}", _POOL["limit"])
     assert "vector_search_use_quantized_codes = 1" in statement and "WITH TIES" not in statement
     rows = [_row("u", s) for s in ("s4", "s2", "s3", "s1")]
     got = run(_setup(*rows, _row("u", "s1", "user_location")), statement, _POOL)
@@ -103,14 +103,14 @@ def _capped(statement: str) -> str:
 def test_the_anchor_pool_keeps_only_its_pool_of_many_tied_rows() -> None:
     got = run(
         _setup(_TIED),
-        _capped(anchor_pool_sql("e.org = {org:String}")),
+        _capped(anchor_pool_sql("e.org = {org:String}", 30)),
         {**_POOL, "limit": 30},
     )
     assert [r["session_id"] for r in got] == [f"s{n:05d}" for n in range(30)]
 
 
 def test_codes_first_the_anchor_pool_keeps_only_its_pool_of_many_tied_rows(coded: None) -> None:
-    statement = anchor_pool_sql("e.org = {org:String}")
+    statement = anchor_pool_sql("e.org = {org:String}", 30)
     assert "vector_search_use_quantized_codes = 1" in statement
     got = run(_setup(_TIED), _capped(statement), {**_POOL, "limit": 30})
     served = [r["session_id"] for r in got]

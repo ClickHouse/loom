@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.auth.fanout import namespaces_to_search
 from server.core import request_work
+from server.core.cursor_envelope import filters_digest
 from server.core.diagnostics import private_work
 from server.core.errors import ValidationError
 from server.core.vectors.private_first import search_private_first
@@ -35,6 +36,7 @@ from server.knowledge.api.models_live_search import (
 from server.knowledge.app import gaps as gaps_app
 from server.knowledge.app import (
     hit_documents,
+    lexical_leg,
     live_search,
     source_publication,
     vector_index_read,
@@ -97,6 +99,10 @@ class _SearchRenderer:
     ordinary_edge: PageEdge = _READ_TO_THE_END
     # What ranked the search's vector legs, as the passes behind every render recorded it.
     vector: vector_index_read.Report = dataclasses.field(default_factory=vector_index_read.Report)
+    # The pages the search's lexical legs returned, recorded the same way.
+    lexical: lexical_leg.Report = dataclasses.field(default_factory=lexical_leg.Report)
+    # `SearchRequest.source_states`.
+    source_states: bool = False
 
     async def render(
         self,
@@ -137,6 +143,11 @@ class _SearchRenderer:
             await _narrow_spans(self.embedder, self.query_vec, top, proofs=proofs)
         if self.document_fields:
             await hit_documents.fill(self.input.org, top)
+        elif self.source_states:
+            states = await hit_documents.source_states(self.input.org, top)
+            for hit in top:
+                stored = hit._stored_at or (hit.namespace, hit.source_uri)
+                hit._source_state = states.get(stored, "")
         if proofs is not None:
             await proofs.check()
         for hit in top:
@@ -160,6 +171,8 @@ class _SearchRenderer:
                 VectorIndexSkip(namespace=namespace, reason=reason)
                 for namespace, reason in self.vector.vector_index_skipped()
             ],
+            lexical_methods=self.lexical.lexical_methods(),
+            tie_shortlisted_legs=self.lexical.tie_shortlisted_legs(),
         )
         if self.input.order == "recent":
             # Set, null included, only by a search ordered by date: the answer of a
@@ -257,6 +270,9 @@ class SearchRequest:
     document_fields: bool = True
     # The position the request's `cursor` names; None for a first page.
     after: Position | None = None
+    # With `document_fields` off, whether the page still reads its worker copies' source
+    # state: for a caller that serves its hits' use guidance and none of their fields.
+    source_states: bool = False
 
 
 async def handle_knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
@@ -474,7 +490,7 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
         input, embedder, query_vec, pool, dropped, checked=checked, after=request.after
     )
     proofs: SearchProofs | None = None
-    with vector_index_read.reporting() as vector:
+    with vector_index_read.reporting() as vector, lexical_leg.reporting() as lexical:
         if checked is not None:
             results_per_ns, ordinary, ordinary_dropped = await _search_marked(
                 input, namespaces, search, checked, dropped
@@ -498,6 +514,8 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
         request.document_fields,
         dropped.ordinary,
         vector,
+        lexical,
+        source_states=request.source_states,
     )
     lost = False
     try:
@@ -710,7 +728,7 @@ def _cursor_digest(input: KnowledgeSearchInput) -> str:
     # In the digest only when the request sets one, so a cursor of a request that sets
     # neither reads the same on a build without these fields.
     exact = tuple(name for name in ("match", "contains") if _narrows(input, name))
-    return search_cursor.filters_digest(
+    return filters_digest(
         {
             "tokens": knowledge_bm25.tokenize(input.query),
             **{name: getattr(input, name) for name in (*scope, *filters, *kinds, *exact)},
@@ -851,7 +869,7 @@ def _namespaces_search(
             captured[:] = [legs]
             return legs.ranked()
 
-        hits, gone = await pg_serving.served_search(input.org, fetch, page_k)
+        hits, gone = await pg_serving.served_search(input.org, fetch, page_k, by_date=recent)
         dropped.count += gone
         if recent:
             hits = await _unanswered(input.org, captured[0], hits)

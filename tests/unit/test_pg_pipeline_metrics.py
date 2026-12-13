@@ -161,6 +161,7 @@ def test_the_error_code_goes_on_the_error_counter_only(monkeypatch: pytest.Monke
         slo_class="search",
         status_class="server",
         duration_ms=3.0,
+        budget_ms=200,
         error_code="PROJECTION_BEHIND",
     )
     assert errors.points[0][1]["loom.error_code"] == "PROJECTION_BEHIND"

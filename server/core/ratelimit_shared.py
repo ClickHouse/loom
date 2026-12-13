@@ -1,7 +1,7 @@
 """Host-shared token buckets over a memory-mapped file.
 
 `uvicorn --workers N` forks N control-plane processes; with a set of buckets
-each, the limiter would divide every cap by N and a
+each, the limiter would divide every bucket's rate by N and a
 keep-alive client — which the kernel pins to the one process that accepted
 its connection — would see 1/N of the configured rate. This module gives
 the N processes one table.

@@ -5,11 +5,12 @@ authority serves the current one alone, a document written before heads excepted
 
 Every number comes from what is stored: the document rows (one per document, its
 current version, with the coverage its extraction reported), the live chunks and the
-retired ingestions, the knowledge.ingest job rows, the decision rows whose citation
-names a document section, and namespace.audit's findings on memory rows shaped like
-documents, called in process and cited by code and count. Nothing parses a document,
-nothing calls an extractor, and nothing is written but what `knowledge.get`'s read
-repairs under the Postgres authority (below).
+retired ingestions, the postings' chunk rows and the state rows the postings worker and
+a reset write, the knowledge.ingest job rows, the decision rows whose citation names a
+document section, and namespace.audit's findings on memory rows shaped like documents,
+called in process and cited by code and count. Nothing parses a document, nothing calls
+an extractor, and nothing is written but what `knowledge.get`'s read repairs under the
+Postgres authority (below).
 
 Documents are the namespace's under any read scope, as every `knowledge.*` read serves
 them, and so are the job rows, which knowledge.ingest_status serves to any of the
@@ -68,6 +69,7 @@ from server.knowledge.api.models_inspect import (
     KnowledgeInspectInput,
     KnowledgeInspectOutput,
     MemoryFindingRef,
+    PostingsState,
     SourceJobs,
 )
 from server.knowledge.app import (
@@ -78,7 +80,9 @@ from server.knowledge.app import (
     source_titles,
 )
 from server.knowledge.app.ingest_run import JOB_LEASE_S
+from server.knowledge.domain import chunk_terms as terms
 from server.knowledge.domain.ingest_states import OPEN_STATES
+from server.knowledge.store import chunk_terms as chunk_terms_store
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import inspect as store
 from server.knowledge.store import past_time as past_store
@@ -185,23 +189,24 @@ _CHECKS: dict[str, tuple[RuleContract, str, str, str, list[str]]] = {
         RuleContract(
             "usage_heuristic",
             1,
-            uncertainty="Two versions kept on purpose read the same: an add again under the "
-            "ClickHouse authority, or under an older build. Under the Postgres authority an "
-            "older version whose retirement is still owed passes through it. An ingestion "
-            "passes through this state when it publishes: it inserts the new version's chunks "
-            "before it writes the document and retires the old ones, and an insert whose "
-            "outcome it could not confirm leaves both live until the job's next run.",
+            uncertainty="A write passes through this state: it inserts the new version's "
+            "chunks before it writes the document and retires the old ones. Under the "
+            "ClickHouse authority a build one release behind keeps the earlier version when "
+            "a document is added again at its source. Under the Postgres authority an older "
+            "version whose retirement is still owed passes through it. An ingestion passes "
+            "through this state when it publishes, and an insert whose outcome it could not "
+            "confirm leaves both live until the job's next run.",
         ),
         "mixed_versions",
         "Live documents with live chunks of more than one version under the server's "
-        "model: search serves both texts (under the Postgres authority it serves the "
-        "current one alone, a document written before heads excepted, and the older one's "
-        "chunks stay live until their retirement lands). Adding a document again at the "
-        "same source keeps the earlier version beside it under the ClickHouse authority; "
-        "replacing the document at that source retires it.",
-        "Under the ClickHouse authority, replace a changed text document, not add it again "
-        "(under the Postgres authority the next write that inserts the source's chunks "
-        "retires the older version, and the delivery worker retires one still owed). For "
+        "model. Search serves one of them: the newest version among the passages it ranked "
+        "under the ClickHouse authority, the current one under the Postgres authority (a "
+        "document written before heads excepted). Every write that stores a new version "
+        "at a source retires the earlier one, so two live versions mean a write in flight, "
+        "a write of an older build, or an insert whose outcome was not confirmed.",
+        "Write a text document again at that source, by adding or replacing it: the write "
+        "retires the older version (under the Postgres authority the delivery worker "
+        "retires one still owed). For "
         "an ingested one, an ingestion of the source still at its publish stage settles "
         "this state on its next run (its status, by the id the ingestion returned, shows "
         "the stage); only when no ingestion of the source is open, upload its original "
@@ -218,6 +223,56 @@ _CHECKS: dict[str, tuple[RuleContract, str, str, str, list[str]]] = {
         ],
     ),
 }
+
+# The finding on a namespace a search ranks from its chunks' text and not from its
+# postings (`terms.text_ranking_reason`, the rule the search applies), and the rankable
+# chunks above which it is reported: below it, a ranking from chunk text reads under
+# 200 MB a search.
+TEXT_RANKING = "lexical_ranks_from_text"
+# not a setting: the rule's built-in threshold, which `rule_version` versions.
+TEXT_RANKING_CHUNKS = 100_000
+_TEXT_RANKING_CONTRACT = RuleContract(
+    "system_state",
+    1,
+    exceptions="A namespace of 100,000 rankable chunks or fewer is not reported.",
+    uncertainty="A namespace whose documents were written in the last minutes waits for "
+    "the worker's next check. A search keeps the state for 30 s and the two counts for "
+    "the time its corpus statistics are kept, so it can follow this report by that long.",
+)
+# What the finding says, by the reason a search ranks the namespace from text. The
+# second names the block's two counts.
+_TEXT_RANKING_COST = (
+    "The scores are the same either way and the cost is not: each search of this "
+    "namespace reads the text of every rankable chunk."
+)
+_TEXT_RANKING_DETAIL = {
+    terms.TEXT_NOT_COMPLETE: "The postings of this namespace, the stored term counts of "
+    "each chunk, are not complete, and it holds more than 100,000 rankable chunks. "
+    "Lexical search ranks a namespace from its postings once they are complete and from "
+    "chunk text until then. " + _TEXT_RANKING_COST,
+    terms.TEXT_CHUNK_ROWS_SHORT: "The postings of this namespace, the stored term counts "
+    "of each chunk, are complete, and it holds {chunk_rows:,} chunk rows for "
+    "{rankable_chunks:,} rankable chunks. Lexical search ranks a complete namespace from "
+    "its postings only while it holds a chunk row for each rankable chunk, and from "
+    "chunk text otherwise. " + _TEXT_RANKING_COST,
+}
+_TEXT_RANKING_REMEDY = (
+    "Wait for the worker that fills the postings: it writes the ones that are missing and "
+    "checks the namespace, and this report's postings section says how far it is. The "
+    "status command lists the state of every namespace of the org. If a namespace's "
+    "postings stay incomplete or short of its chunks across checks, the reset command "
+    "has the worker delete them and write them again; it touches no chunk, and searches "
+    "of the namespace rank from chunk text until the worker has refilled it."
+)
+_TEXT_RANKING_REFS = [
+    "knowledge.search",
+    "postings.state",
+    "postings.chunk_rows",
+    "postings.rankable_chunks",
+    "knowledge_chunk_terms",
+    "loom lexical-postings-status --org <org>",
+    "loom lexical-postings-reset --org <org> --namespace <namespace>",
+]
 
 
 # Where the remedies below send a caller for one job, and how a failed source is ingested
@@ -672,6 +727,64 @@ class _Inspect:
             out.searchable = sum(m.embedded for m in out.by_model if m.model == model)
         return out
 
+    async def postings(self, model: str) -> tuple[PostingsState | None, DocumentFinding | None]:
+        """The state of the namespace's postings with its counts, and the finding on a
+        namespace above `TEXT_RANKING_CHUNKS` rankable chunks that a search ranks from
+        its text: one whose postings are not complete, or are complete with fewer chunk
+        rows than rankable chunks. The rule is the search's own
+        (`terms.text_ranking_reason`) over the state and the counts read now, where a
+        search keeps both for a while. A namespace that holds neither a chunk nor a
+        state row reads `none` with zero counts."""
+        i = self.inp
+        rows = await self.guarded(
+            "postings",
+            lambda: chunk_terms_store.postings(i.org, i.namespace, model=model),
+            None,
+        )
+        if rows is None:
+            self.rules.skip(TEXT_RANKING, "the postings read failed")
+            return None, None
+        self.rules.ran(TEXT_RANKING)
+        if not rows:
+            return PostingsState(), None
+        row = rows[0]
+        checked, reset = row["checked_at"], row["reset_requested_at"]
+        out = PostingsState(
+            state=row["state"],
+            chunk_rows=int(row["chunk_rows"]),
+            rankable_chunks=int(row["rankable_chunks"]),
+            checked_at=as_aware_utc(checked) if checked else None,
+            filled_by_last_check=int(row["filled_by_last_check"]),
+            orphans_found_by_last_check=int(row["orphans_found_by_last_check"]),
+            reset_requested_at=as_aware_utc(reset) if reset else None,
+        )
+        reason = terms.text_ranking_reason(
+            out.state, rankable=out.rankable_chunks, chunk_rows=out.chunk_rows
+        )
+        if reason is None or out.rankable_chunks <= TEXT_RANKING_CHUNKS:
+            return out, None
+        contract = _TEXT_RANKING_CONTRACT
+        return out, DocumentFinding(
+            code=TEXT_RANKING,
+            kind=contract.kind,
+            rule_version=contract.version,
+            source_op=SOURCE_OP,
+            severity="info",
+            count=out.rankable_chunks,
+            population=out.rankable_chunks,
+            share=1.0,
+            sample_limit=i.sample_limit,
+            # It names no document: the count is of chunks.
+            samples_complete=False,
+            detail=_TEXT_RANKING_DETAIL[reason].format(
+                chunk_rows=out.chunk_rows, rankable_chunks=out.rankable_chunks
+            ),
+            remedy=_TEXT_RANKING_REMEDY,
+            refs=_TEXT_RANKING_REFS,
+            exceptions=contract.exceptions,
+            uncertainty=contract.uncertainty,
+        )
+
     async def findings(self, model: str) -> list[DocumentFinding]:
         i = self.inp
         health = await self.guarded(
@@ -1097,6 +1210,7 @@ def _document_chunks(c: dict[str, Any] | None) -> DocumentChunks:
 _NAMESPACE_SECTIONS = (
     "documents",
     "chunks",
+    "postings",
     "decisions",
     "findings",
     "ingestions",
@@ -1181,14 +1295,19 @@ async def _ordinary_inspect(input: KnowledgeInspectInput) -> KnowledgeInspectOut
     model = await run.guarded("embedder", _embedder_model, "")
     await run.unpublished()
     documents = await run.documents()
+    postings: PostingsState | None = None
     if model:
         chunks = await run.chunks(model)
         findings = await run.findings(model)
+        postings, text_ranking = await run.postings(model)
+        if text_ranking is not None:
+            findings.append(text_ranking)
     else:
         # Without the server's model, nothing says which chunks search reads.
         chunks, findings = ChunkTotals(), []
-        for code in _CHECKS:
+        for code in (*_CHECKS, TEXT_RANKING):
             run.rules.skip(code, "the embedder could not be built")
+        run.skipped.append("postings: not read without the server's embedding model")
     await run.unprojected_jobs()
     ingestions, ingest_findings = await run.ingestions()
     extraction, incomplete = await run.extraction()
@@ -1213,6 +1332,7 @@ async def _ordinary_inspect(input: KnowledgeInspectInput) -> KnowledgeInspectOut
         computed_at=computed_at,
         documents=documents,
         chunks=chunks,
+        postings=postings,
         decisions=decisions,
         listed=listed,
         listed_complete=run.documents_whole

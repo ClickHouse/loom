@@ -28,9 +28,11 @@ from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.knowledge.app import vector_index_build as build
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from tests.integration import _vector_index
+from tests.integration import _in_process, _vector_index
 from tests.integration._eventually import eventually, overrides_adopted
 from tests.integration._resources import past_rate_limit, unique_org
+
+pytestmark = pytest.mark.oldest_clickhouse
 
 NS = "docs"
 MIN_CHUNKS = "knowledge_vector_index_min_chunks"
@@ -176,7 +178,8 @@ async def test_a_namespace_set_to_hnsw_is_searched_through_its_index_and_back(
     assert (again["changed"], again["state"]) == (False, "building"), again
 
     # The build copies the documents the namespace held before the set.
-    state = await _vector_index.build_until_ready(ns.org, NS, model=added["embedding_model"])
+    async with _in_process.stores():
+        state = await _vector_index.build_until_ready(ns.org, NS, model=added["embedding_model"])
     assert state.detail["rows"] == chunks, state.detail
     through = await ns.ranked_by(query, "hnsw")
     assert through["vector_index_skipped"] == [] and "degraded" not in through

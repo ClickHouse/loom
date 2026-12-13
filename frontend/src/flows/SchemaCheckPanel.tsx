@@ -21,7 +21,7 @@ import { ListTime } from "../components/ui/ListTime";
 import { ApiError } from "../lib/errors";
 import { errorLine } from "../lib/errorWords";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
-import { isOpAbsent } from "../lib/opAbsent";
+import { isOpAbsentNotMissing } from "../lib/opAbsent";
 import {
   ABSENT,
   detachConfirm,
@@ -342,9 +342,7 @@ export function SchemaCheckPanel({ place, target, read }: SchemaCheckProps) {
       } catch (e) {
         if (!live()) return;
         reading.current = false;
-        // A server without the op answers 404 with no code of a missing row.
-        const absent = isOpAbsent(e) && !(e instanceof ApiError && e.code === "RESOURCE_NOT_FOUND");
-        setView(absent ? { kind: "absent" } : { kind: "error", error: e });
+        setView(isOpAbsentNotMissing(e) ? { kind: "absent" } : { kind: "error", error: e });
       }
     },
     [readReason, place.org, place.namespace, target.kind, name, agent, read.sha, attempt],

@@ -144,6 +144,7 @@ EXTRACTION_CONTENT_FIELDS = frozenset(
         "session_values",
         "changed_files",
         "extra_tags",
+        "served_keys",
         "extraction_instructions",
         "record_schema",
         "pipeline_steps",
@@ -167,6 +168,9 @@ EXTRACTION_PROTOCOL_FIELDS = frozenset(
         "agent_learnings",
         "defer",
         "valid_at",
+        "proposed",
+        "expire_offered_before",
+        "count_user_corrections",
     }
 )
 
@@ -204,7 +208,7 @@ def transcript_content(payload: Mapping[str, Any]) -> list[Any]:
             }:
                 result.append(role)
     # `recalled_keys`: a capture queued by a build that took the field still holds it.
-    for field in ("session_values", "extra_tags", "recalled_keys"):
+    for field in ("session_values", "extra_tags", "served_keys", "recalled_keys"):
         result.extend(payload.get(field) or [])
     for changed_file in payload.get("changed_files") or []:
         result.extend(

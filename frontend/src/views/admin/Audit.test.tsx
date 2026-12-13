@@ -131,6 +131,7 @@ describe("Audit rows", () => {
       rows: [
         row("process:loom", '{"reason":"conflict_resolver","count":3,"retired":[]}', "memory.auto_supersede"),
         row("process:loom", '{"reason":"value_update","count":1,"retired":[]}', "memory.auto_supersede"),
+        row("alice", '{"reason":"kept_in_review","count":2,"retired":[]}', "memory.auto_supersede"),
         row("alice", '{"memory_key":"user_city","memory_id":"m1"}', "memory.unsupersede"),
       ],
     });
@@ -141,6 +142,9 @@ describe("Audit rows", () => {
       ),
     ).toBeTruthy();
     expect(screen.getByText("Loom retired 1 memory automatically (replaced by an updated value)")).toBeTruthy();
+    expect(
+      screen.getByText("Loom retired 2 memories automatically (replaced by a session memory kept in review)"),
+    ).toBeTruthy();
     expect(screen.getByText('Restored "user_city" after it was retired')).toBeTruthy();
   });
 
@@ -164,6 +168,22 @@ describe("Audit rows", () => {
         "Loom kept 2 memories that a lower-standing source would have replaced, and flagged them for review",
       ),
     ).toBeTruthy();
+  });
+
+  it("describes a restates_flagged event", async () => {
+    const flagged = (count: number) =>
+      `{"memory_id":"s1","memory_key":"staging_deploy_day","count":${count},"flagged":[],"already":[]}`;
+    vi.mocked(api.listAuditLog).mockResolvedValueOnce({
+      rows: [
+        row("process:loom", flagged(1), "memory.restates_flagged"),
+        row("human:ana", flagged(3), "memory.restates_flagged"),
+      ],
+    });
+    render(<Audit />);
+    expect(
+      await screen.findByText('Flagged 1 memory that restates the replaced value of "staging_deploy_day"'),
+    ).toBeTruthy();
+    expect(screen.getByText('Flagged 3 memories that restate the replaced value of "staging_deploy_day"')).toBeTruthy();
   });
 
   it("does not count a retirement the re-read could not confirm as done", async () => {

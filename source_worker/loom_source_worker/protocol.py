@@ -28,6 +28,8 @@ _MAX_GRANT_BYTES = 24_576
 # Bytes of the query a search grant carries.
 MAX_QUERY_BYTES = 4000
 MAX_GRANT_SECONDS = 30
+# The longest a watch grant asks the worker to keep watching one source.
+MAX_LEASE_SECONDS = 3600
 # A grant issued by a clock this far ahead is still fresh; expiry has no leeway.
 ISSUER_CLOCK_LEAD_SECONDS = 2
 
@@ -68,8 +70,8 @@ class ReadGrant(Wire):
 
 
 class AccountBinding(Wire):
-    """The account a listing or a search reads. It names no source, selection or
-    resource."""
+    """The account a listing, a search or a capability report reads. It names no source,
+    selection or resource."""
 
     worker_id: UUID
     org: Principal
@@ -85,12 +87,13 @@ def _plain(value: str, maximum: int) -> bool:
 
 
 class AccountGrant(Wire):
-    """One page of an account's resources: `list` asks the upstream's own listing and
-    carries no query; `search` carries the query for the profile's search mapping."""
+    """One call on an account. `list` asks the upstream's own listing for a page and
+    carries no query; `search` carries the query for the profile's search mapping;
+    `capabilities` asks what the server offers and carries no query and no cursor."""
 
     version: Literal[1] = 1
     request_id: UUID
-    operation: Literal["list", "search"]
+    operation: Literal["list", "search", "capabilities"]
     binding: AccountBinding
     query: str
     cursor: str | None
@@ -101,8 +104,53 @@ class AccountGrant(Wire):
             self.query
         ):
             raise ValueError("invalid query")
-        if self.cursor is not None and not (self.cursor and _plain(self.cursor, MAX_CURSOR_BYTES)):
+        if self.cursor is not None and not (
+            self.operation != "capabilities"
+            and self.cursor
+            and _plain(self.cursor, MAX_CURSOR_BYTES)
+        ):
             raise ValueError("invalid cursor")
+        return self
+
+
+class WatchGrant(Wire):
+    """One call that names the resources of one source to watch. `source_id` and
+    `selection_generation` are keys Loom chose: the worker cannot check them and only
+    keeps what it remembers apart by them. `lease_seconds` is how long the worker keeps
+    watching for the source, not the grant's life. `ids_sha256` is the SHA-256 of the
+    request body's bytes."""
+
+    version: Literal[1] = 1
+    request_id: UUID
+    operation: Literal["watch"]
+    binding: AccountBinding
+    source_id: UUID
+    selection_generation: Generation
+    lease_seconds: Annotated[int, Field(ge=1, le=MAX_LEASE_SECONDS)]
+    ids_sha256: Digest
+
+
+Offered = Literal["supported", "unsupported"]
+
+
+class CapabilityReport(Wire):
+    """What the server behind one account offers, a closed word a key. No server proves
+    that a resource is gone or says who may see a document, and no listing promises to
+    be everything, so those three keys never hold `supported`."""
+
+    listing: Offered
+    search: Offered
+    revisions: Offered
+    removal_evidence: Literal["unsupported"] = "unsupported"
+    subscriptions: Offered
+    list_changes: Offered
+    complete_enumeration: Literal["unknown", "unsupported"]
+    document_permissions: Literal["unsupported"] = "unsupported"
+
+    @model_validator(mode="after")
+    def _enumeration_follows_listing(self) -> CapabilityReport:
+        if (self.complete_enumeration == "unknown") != (self.listing == "supported"):
+            raise ValueError("invalid complete_enumeration")
         return self
 
 
@@ -121,6 +169,13 @@ class _AccountClaims(_Claims):
     grant: AccountGrant
 
 
+class _WatchClaims(_Claims):
+    grant: WatchGrant
+
+
+_Grant = ReadGrant | AccountGrant | WatchGrant
+
+
 class ConnectionBinding(Wire):
     worker_id: UUID
     org: Principal
@@ -129,7 +184,7 @@ class ConnectionBinding(Wire):
     generation: Generation
     profile_digest: Digest
 
-    def authorize(self, grant: ReadGrant | AccountGrant) -> None:
+    def authorize(self, grant: _Grant) -> None:
         binding = grant.binding
         expected = (
             binding.worker_id,
@@ -156,8 +211,8 @@ def worker_audience(worker_id: UUID) -> str:
 
 
 def _issue(
-    model: type[_GrantClaims] | type[_AccountClaims],
-    grant: ReadGrant | AccountGrant,
+    model: type[_GrantClaims] | type[_AccountClaims] | type[_WatchClaims],
+    grant: _Grant,
     *,
     issuer: str,
     key: Ed25519PrivateKey,
@@ -181,12 +236,12 @@ def _issue(
     return signed
 
 
-def _verify[Claims: (_GrantClaims, _AccountClaims)](
+def _verify[Claims: (_GrantClaims, _AccountClaims, _WatchClaims)](
     token: str, model: type[Claims], *, issuer: str, worker_id: UUID, key: Ed25519PublicKey
 ) -> Claims:
     """The claims of one grant: exactly the model's, signed by the pinned issuer for this
     worker and alive at most `MAX_GRANT_SECONDS`. The models forbid unknown keys, so a
-    grant of the other kind is refused."""
+    grant of another kind is refused."""
     if not token or not token.isascii() or len(token) > _MAX_GRANT_BYTES:
         raise ReadGrantRefused("invalid grant")
     try:
@@ -230,8 +285,8 @@ def verify_read_grant(
 def issue_account_grant(
     grant: AccountGrant, *, issuer: str, key: Ed25519PrivateKey, lifetime_seconds: int
 ) -> str:
-    """A signed listing or search grant. A query and cursor whose signed form passes the
-    grant's byte bound are refused whole."""
+    """A signed listing, search or capabilities grant. A query and cursor whose signed
+    form passes the grant's byte bound are refused whole."""
     return _issue(_AccountClaims, grant, issuer=issuer, key=key, lifetime_seconds=lifetime_seconds)
 
 
@@ -239,4 +294,17 @@ def verify_account_grant(
     token: str, *, issuer: str, worker_id: UUID, key: Ed25519PublicKey
 ) -> tuple[AccountGrant, int]:
     claims = _verify(token, _AccountClaims, issuer=issuer, worker_id=worker_id, key=key)
+    return claims.grant, claims.exp
+
+
+def issue_watch_grant(
+    grant: WatchGrant, *, issuer: str, key: Ed25519PrivateKey, lifetime_seconds: int
+) -> str:
+    return _issue(_WatchClaims, grant, issuer=issuer, key=key, lifetime_seconds=lifetime_seconds)
+
+
+def verify_watch_grant(
+    token: str, *, issuer: str, worker_id: UUID, key: Ed25519PublicKey
+) -> tuple[WatchGrant, int]:
+    claims = _verify(token, _WatchClaims, issuer=issuer, worker_id=worker_id, key=key)
     return claims.grant, claims.exp

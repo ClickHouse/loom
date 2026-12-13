@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
@@ -12,6 +12,7 @@ import { useAbortableEffect } from "../../lib/hooks";
 import { colorFor, HOP_COLORS, HOP_EMPHASIS } from "./Canvas";
 import {
   asOfInstant,
+  edgeSource,
   relationLabel,
   shorten,
   type Provenance,
@@ -24,14 +25,15 @@ import type { ExpandNotice } from "./notices";
 
 /**
  * Inspector — the right pane (300 px, its own scroll). Empty: the legend,
- * short. A node: entity, community, degree (the taxonomy's mention count
- * when it has one, else the edge weight that reached it), the typed facts
- * about it (`facts.list` with `entity=`, sources, provenance tier, the
- * stale mark), the memories naming it with the seed (one clamped line each: excerpt,
- * type, namespace chip when foreign), "why it is here" (the chain from the seed), and the
- * actions: walk from here, path to here, open in Memories, copy, pin, expand, collapse.
- * An edge: relation, direction, co-mentions, validity, provenance, and the rows behind it
- * (`facts.list` with `subject` + `object`, both directions), each with its stale flag.
+ * short. A node: entity and its accepted entity type, community, degree (the taxonomy's
+ * mention count when it has one, else the edge weight that reached it), the typed facts
+ * about it (`facts.list` with `entity=`, sources, provenance tier, the stale mark, each
+ * other end's accepted type), the memories naming it with the seed (one clamped line
+ * each: excerpt, type, namespace chip when foreign), "why it is here" (the chain from the
+ * seed), and the actions: walk from here, path to here, open in Memories,
+ * copy, pin, expand, collapse. An edge: relation, direction, co-mentions, validity,
+ * provenance, and the rows behind it (`facts.list` with `subject` + `object`, both
+ * directions), each with its stale flag and both ends' accepted types.
  *
  * Reads run 250 ms after the selection (so the first click of a
  * double-click never reads) and are aborted when the selection moves on.
@@ -160,6 +162,19 @@ function isSearchMemoryType(t: string): t is "semantic" | "procedural" | "prefer
   return t === "semantic" || t === "procedural" || t === "preference";
 }
 
+/** What a fact list's bracketed word after an entity is, said by both panes' hints. */
+const BRACKETED_TYPE = "An entity with an accepted entity type has it after its name, in brackets.";
+
+/** The entity's accepted type as a fact of the read names it, "" when none does: a type
+ *  belongs to the entity, so every fact that names it carries the same one. */
+function entityType(facts: FactRow[] | null, entity: string): string {
+  for (const f of facts ?? []) {
+    if (f.subject === entity && f.subject_type) return f.subject_type;
+    if (f.object === entity && f.object_type) return f.object_type;
+  }
+  return "";
+}
+
 function FactList({
   facts,
   error,
@@ -187,6 +202,7 @@ function FactList({
       <ul ref={listRef} className="space-y-1">
         {shown.map((f) => {
           const rel = relationLabel(f.relation);
+          const deleted = f.sources.filter((sref) => sref.status === "deleted").length;
           const link = (e: string) => (
             <Link
               component="button"
@@ -199,21 +215,29 @@ function FactList({
               {e}
             </Link>
           );
+          // An end with an accepted type names it after its link.
+          const end = (e: string, type: string | undefined) => (
+            <>
+              {link(e)}
+              {type && <span className="text-text-muted"> ({type})</span>}
+            </>
+          );
           return (
             <li key={`${f.subject}|${f.relation}|${f.object}`} className="pane-card text-xs">
               <div className="flex items-start gap-1.5">
                 <span className="flex-1 min-w-0 leading-snug break-words">
                   {about && f.subject === about ? (
                     <>
-                      <span className="text-text-muted">{rel}</span> {link(f.object)}
+                      <span className="text-text-muted">{rel}</span> {end(f.object, f.object_type)}
                     </>
                   ) : about && f.object === about ? (
                     <>
-                      {link(f.subject)} <span className="text-text-muted">{rel}</span>
+                      {end(f.subject, f.subject_type)} <span className="text-text-muted">{rel}</span>
                     </>
                   ) : (
                     <>
-                      {link(f.subject)} <span className="text-text-muted">{rel}</span> {link(f.object)}
+                      {end(f.subject, f.subject_type)} <span className="text-text-muted">{rel}</span>{" "}
+                      {end(f.object, f.object_type)}
                     </>
                   )}
                 </span>
@@ -227,20 +251,24 @@ function FactList({
                     <Icon name="warning" size="xs" color="var(--color-warn)" aria-hidden="true" /> stale —{" "}
                     {f.sources.length} source row
                     {f.sources.length === 1 ? "" : "s"}, none active
+                    {deleted > 0 && ` · ${deleted} deleted`}
                   </span>
                 ) : f.sources.length > 0 ? (
                   <span className="flex items-center gap-1 min-w-0">
                     {f.sources.slice(0, 2).map((sref) => (
-                      <Chip
-                        key={sref.memory_key}
-                        label={sref.memory_key}
-                        mono
-                        outline
-                        tip={`${sref.memory_key} · ${sref.status || "status unknown"}`}
-                        ariaLabel={`Open ${sref.memory_key} (${sref.status || "status unknown"})`}
-                        onClick={() => onOpenMemory(sref.memory_key)}
-                        className={`max-w-[110px] ${sref.status === "active" || sref.status === "conflicted" ? "" : "line-through"}`}
-                      />
+                      <Fragment key={sref.memory_key}>
+                        <Chip
+                          label={sref.memory_key}
+                          mono
+                          outline
+                          tip={`${sref.memory_key} · ${sref.status || "status unknown"}`}
+                          ariaLabel={`Open ${sref.memory_key} (${sref.status || "status unknown"})`}
+                          onClick={() => onOpenMemory(sref.memory_key)}
+                          className={`max-w-[110px] ${sref.status === "active" || sref.status === "conflicted" ? "" : "line-through"}`}
+                        />
+                        {/* The struck key alone does not say why: a deleted memory is named. */}
+                        {sref.status === "deleted" && <span className="shrink-0">deleted</span>}
+                      </Fragment>
                     ))}
                     {f.sources.length > 2 && <span>+{f.sources.length - 2}</span>}
                   </span>
@@ -425,7 +453,7 @@ export function Inspector({
             <div className="min-w-0 flex-1">
               <SectionHeading level={2} label="Edge" />
               <div className="text-sm font-semibold font-mono break-words">
-                {edge.parent} — {c.entity}
+                {edgeSource(c) ?? edge.parent} — {c.entity}
               </div>
             </div>
             <IconButton label="Clear selection" onClick={() => onSelect(null)} icon="cross" size="sm" />
@@ -443,7 +471,9 @@ export function Inspector({
           </MetaRow>
           {c.via_relation && (
             <MetaRow label="direction" mono>
-              {c.via_direction === "in" ? `${c.entity} → ${edge.parent}` : `${edge.parent} → ${c.entity}`}
+              {c.via_direction === "in"
+                ? `${c.entity} → ${edgeSource(c) ?? edge.parent}`
+                : `${edgeSource(c) ?? edge.parent} → ${c.entity}`}
             </MetaRow>
           )}
           <MetaRow label="co-mentions">{c.via_co_occur}×</MetaRow>
@@ -477,14 +507,22 @@ export function Inspector({
           />
           <IconButton
             label="Copy the pair"
-            onClick={() => copy(`${edge.parent} ${c.via_relation ? relationLabel(c.via_relation) : "—"} ${c.entity}`)}
+            onClick={() =>
+              copy(
+                `${edgeSource(c) ?? edge.parent} ${c.via_relation ? relationLabel(c.via_relation) : "—"} ${c.entity}`,
+              )
+            }
             icon="copy"
             size="sm"
           />
           {copied && <span className="text-xs text-text-muted">copied</span>}
         </div>
         <div className="mt-3">
-          <SectionHeading label="Rows behind this edge" count={facts ? facts.length : undefined} />
+          <SectionHeading
+            label="Rows behind this edge"
+            count={facts ? facts.length : undefined}
+            hint={`The facts between ${edgeSource(c) ?? edge.parent} and ${c.entity}, in both directions. ${BRACKETED_TYPE}`}
+          />
           {/* Keyed by the edge: another edge starts capped again. */}
           <FactList
             key={`e:${edge.parent}>${c.entity}`}
@@ -537,7 +575,8 @@ export function Inspector({
             walks from it
           </li>
           <li>
-            a typed fact with no active row left is marked <span className="text-warn">stale</span>
+            a typed fact with no active row left is marked <span className="text-warn">stale</span>; a source whose
+            memory was deleted is labeled deleted
           </li>
           <li>the outline under the picture reads the same tree by keyboard</li>
         </ul>
@@ -547,6 +586,7 @@ export function Inspector({
 
   const isSeed = n.entity === model.seed;
   const parent = n.parent;
+  const nodeType = entityType(facts, n.entity);
   const deg = degree(n.entity, n.via_co_occur);
   const isPinned = pinned.has(n.entity);
   const isCollapsed = collapsed.has(n.entity);
@@ -555,10 +595,10 @@ export function Inspector({
     typed && n.via_relation ? (
       <>
         <DirectionIcon direction={n.via_direction} />
-        {relationLabel(n.via_relation)} with {n.parent}
+        {relationLabel(n.via_relation)} with {edgeSource(n)}
       </>
     ) : (
-      `co-mentioned ${n.via_co_occur}× with ${n.parent}`
+      `co-mentioned ${n.via_co_occur}× with ${edgeSource(n)}`
     );
   return (
     <Panel
@@ -570,7 +610,10 @@ export function Inspector({
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0 flex-1">
             <SectionHeading level={2} label={isSeed ? "Seed" : "Selected"} />
-            <div className="text-sm font-semibold font-mono break-words">{n.entity}</div>
+            <div className="text-sm font-semibold font-mono break-words">
+              {n.entity}
+              {nodeType && <span className="font-normal text-text-muted"> ({nodeType})</span>}
+            </div>
           </div>
           <IconButton label="Clear selection" onClick={() => onSelect(null)} icon="cross" size="sm" />
         </div>
@@ -694,7 +737,7 @@ export function Inspector({
                         type="button"
                         size="sm"
                         weight="mono"
-                        onClick={() => onSelect({ kind: "node", entity: e })}
+                        onClick={() => onSelect({ kind: "node", entity: i === 0 ? model.seed : e })}
                         className="min-w-0 break-words text-left"
                       >
                         {e}
@@ -718,7 +761,7 @@ export function Inspector({
           label="Typed facts"
           count={facts ? facts.length : undefined}
           caption={provenance.size ? [...provenance].join(", ") : undefined}
-          hint={`Typed facts with ${n.entity} as subject or object, with how each was found (extracted, inferred or from a facet), when it was last seen and the source rows behind it.`}
+          hint={`Typed facts with ${n.entity} as subject or object, with how each was found (extracted, inferred or from a facet), when it was last seen and the source rows behind it. ${BRACKETED_TYPE}`}
         />
         <FactList
           key={`n:${n.entity}`}

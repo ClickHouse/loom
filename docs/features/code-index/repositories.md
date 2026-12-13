@@ -268,6 +268,31 @@ restricted repository's documents are as restricted as its code. `code.search` s
 returns the same files' sections for someone reading code; no search op reads both
 stores, so no file answers twice.
 
+### Sections whose code changed
+
+A document's anchors (`paths:` and `covers:` in its frontmatter, or a
+`<!-- loom:covers … -->` marker in a section) name the code each section describes. The
+`code_doc_anchors` worker follows them as the trunk moves: once the index reaches a new
+head, it compares each anchored definition and file with the commit it was last checked
+at and marks the sections whose code moved, changed or went away. A change to
+whitespace, comments or a docstring only marks nothing. A later edit of the section's
+text clears its mark.
+
+The worker waits for this pass: it follows a head only once the pass has brought over
+the Markdown files of the same fetch, so a commit that changes code and the document
+describing it marks nothing. A pass that has not caught up within ten minutes no longer
+holds it back. With the option off the worker follows at once.
+
+`loom workers status` lists each repository under the worker with its last pass: the
+commit checked, how far it trails the indexed head, the marks raised and cleared, how
+many anchors were measured from the head because a history rewrite removed the commit
+their section was written against, and an error or the reason it was skipped. A repository
+whose anchors trail the index longer than a pass may take is counted in the
+`document_anchors_behind` health problem. The worker is on by default
+(`LOOM_CODE_DOC_ANCHORS_ENABLED`); the
+[configuration reference](../../reference/configuration.md) lists its settings, and
+[living documents](../../architecture/living-documents.md#the-anchor-worker) how it works.
+
 ### On the repository's card
 
 The dashboard's **Repositories** page shows the option on an opened repository, under
@@ -395,6 +420,33 @@ the token and grant any change to its row takes
 A `code.repo.set_access` row wins over the configured classification and join policy
 and survives restarts. `code.refresh` (writer) and the admin ops always need a grant.
 
+## Repository groups
+
+The Repositories page lists the org's [repository groups](repository-groups.md) that hold
+a branch you read, under the repositories, each with its description and its members. A
+member you read is a chip. A member you cannot read shows its name with **Join** when its
+repository is open or **Request access** when a maintainer approves readers; either opens
+the page's join dialog, where **Join** admits you at once and **Request access** goes to a
+maintainer. A member you already asked for shows "requested". The members you cannot see
+are counted, never named.
+
+**New group** opens a dialog with a name, an optional description and every branch you
+read. A group holds 2 to 16 branches, and you must maintain each one: **Create group**
+stays unavailable while a chosen branch is one you do not maintain, and **Ask to maintain**
+beside that branch requests the maintainer role through the join dialog. When a group you
+cannot see already has the name, the dialog says so on the name field; choose another.
+
+**Edit** in a group's menu opens the same dialog with the name fixed. It keeps the members
+in their stored order, adds the branches you tick at the end, and drops the members no
+longer indexed. If someone changed the group after the page read it, the save is refused
+and the dialog says so: close it and open the group again. **Delete** asks first; the
+repositories and their indexes stay as they are. Edit and Delete need maintainer on every
+member, and the menu names the members you do not maintain.
+
+On a server without the group operations the section says that this server does not
+serve repository groups yet. The fields, limits and refusals, and `loom repo-group` for
+the same edits from a terminal, are in [repository groups](repository-groups.md).
+
 ## Failure modes
 
 | Symptom                                                  | Cause and fix                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
@@ -417,3 +469,4 @@ and survives restarts. `code.refresh` (writer) and the admin ops always need a g
 - [Freshness](freshness.md) and [history and PRs](history-and-prs.md)
 - [Code index operations runbook](../../operations/code-index-operations.md)
 - [Index an org's repositories for its members](../../guides/code-index-for-an-org.md)
+- [Repository groups](repository-groups.md): named sets of an org's repositories

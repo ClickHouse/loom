@@ -52,6 +52,48 @@ boot fails the step as `RefreshGrantMissing`, the server log names the `GRANT`, 
 recovery worker abandons the erasure after its five attempts, to be requested again after
 the grant. The `n` rows stay, as the cost rollups do.
 
+## Each process's read
+
+A process keeps one entry per namespace, read in one statement (`spend_sql`): the
+namespace's caps and alert inbox, its spend by operation and, where a positive user cap
+applies or a status call asks for a user, its spend by named user. An entry answers every
+check for `LOOM_BUDGET_SPEND_CACHE_SECONDS` (60 s). Past that, a check that goes ahead
+uncapped when its read fails (a request's paid call, the code index) is still answered
+from it, up to `LOOM_BUDGET_SPEND_STALE_SECONDS` (600 s), while the process reads it again
+in the background: the namespaces that went stale within one second are read again in one
+statement, and a check that must read one of them in line waits for that read. Every other
+check reads again in line, so the assistant's share and `cost.budget_status` still refuse
+when the read fails. A worker that does not spend on an unread cap (`fail_open=False`)
+flushes its own ledger rows and reads uncached, reading no user's spend unless it names
+one. No read waits for Keeper: none is sequentially consistent.
+
+A read that fails backs its namespace off for a random half to one TTL, at least a
+second, and no background read of it is sent until then: an entry inside the stale window
+answers a fail-open check (`loom.budget.backoff_served_total`). A check that no entry can
+answer sends no read for a second after the failure: a fail-open check goes ahead
+uncapped (`loom.budget.unverified_total`), and the assistant's share and status answer
+503 `BACKEND_UNAVAILABLE`, to be asked again in a second. After that second, such a check
+reads in line again, sharing a read in flight that covers the figures it needs. A TTL of 0
+reads on every check.
+
+Another process's spend counts here after its ledger flush and this process's next read:
+normally within the TTL plus the read, and within the stale window while reads fail.
+Across P processes (replicas times web workers, plus the workers process), a namespace
+can pass its cap by up to P - 1 times each process's spend rate over that window, plus
+the rollup's missed spend. `namespace.register` and `collection.budget_set` drop the
+writing process's entry and its reads in flight, so the next check there reads the
+namespace again. A read sees a changed cap or inbox once the write has reached the
+replica it lands on: on a single ClickHouse server at once, so the writing process
+applies the change at its next check; on a replicated cluster every process, the writing
+one included, applies it within the TTL plus the replica's lag. Status reads the guards'
+entry, so its figures are as old as theirs, and two processes can answer with figures
+that differ by the spend neither has read. The entries hold at most 500,000 user figures
+per process; a process with more paid users reads the namespaces it dropped again.
+
+A user erasure drops the saga's process's entries of the org, and their reads in flight,
+after `agent_events.scrub`. Another process answers an erased user's figure in status for
+at most the TTL, and in a guard's check of that user for at most the stale window.
+
 ## Status and warnings
 
 `cost.budget_status` shares the policy and spend read with the guards. User mode requires
@@ -73,8 +115,9 @@ task event stream, with at most 32 pending deliveries per process. Deliveries fo
 org run serially within the process so a namespace and user warning do not compete
 with each other. There is no discovery worker. The event ID includes org, namespace, inbox, selected user, cap, warning share
 and UTC day. A distributed claim and strongly consistent event read serialize the
-check and insert; a deduplication token plus readback handles an uncertain retry.
-Notification failures cannot change a cap verdict.
+check and insert; a deduplication token plus readback handles an uncertain retry. A
+process keeps, for a day, the event IDs it found stored or wrote, and schedules no
+delivery for them again. Notification failures cannot change a cap verdict.
 
 User warning payloads carry the selected user, cap and warning share, with
 `spent_24h_usd: null`. This applies to the inbox, polling, streams and webhook, even
@@ -146,7 +189,7 @@ must therefore preserve and restore policy rather than rely on it surviving roll
 
 ## Source entry points
 
-- `server/observability/budget.py`: `budget_snapshot` reads policy and spend for the guards and status; `spend_sql` is the spend statement.
+- `server/observability/budget.py`: `budget_snapshot` answers the guards and status from the process's entry; `spend_sql` is the one statement that reads it.
 - `schemas/migrations/170_agent_spend_hourly.sql`: the hourly spend rollup and its view.
 - `server/tasks/app/budget_notifications.py`: `deliver` owns warning claims and erasure fences.
 - `server/tasks/store/repo.py`: `events_since` applies warning scope before cursor pagination.

@@ -14,6 +14,7 @@ import logging
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -50,7 +51,12 @@ from server.identity.api.models import (
     _BrowseEntry,
     _NamespaceEntry,
 )
-from server.identity.app import registration, retention_stamp
+from server.identity.app import (
+    namespace_kinds,
+    registration,
+    retention_stamp,
+    user_corrections_switch,
+)
 from server.identity.domain import join_policy as _jp
 from server.identity.domain.account_ties import owner_moved
 from server.identity.store import grants as grants_repo
@@ -64,7 +70,7 @@ from server.knowledge.app.sources import (
 )
 from server.memory.app import namespace_retrieval_defaults as _rd
 from server.memory.domain import code_change, curator, review_policy
-from server.observability import audit
+from server.observability import audit, budget
 from server.observability.budget_shape import note_budget_shape
 from server.operations.base import Role, grant_rank
 
@@ -177,6 +183,15 @@ def registry_row(
         tags.append(f"{TAG_PREFIX}{input.traffic_class}")
         if kind is None and input.traffic_class == "bench":
             kind = "bench"
+    # Preserve the logging toggle on omit (None) — a settings-only re-register must not
+    # silently re-enable a disabled namespace. A BRAND-NEW namespace starts False:
+    # transcript capture is opt-in, so it waits for someone to ask for it rather than
+    # arriving on and relying on the owner to notice and refuse.
+    logging_on = (
+        input.conversation_logging_enabled
+        if input.conversation_logging_enabled is not None
+        else (bool(existing["conversation_logging_enabled"]) if existing else False)
+    )
     return {
         "org": input.org,
         "namespace": input.namespace,
@@ -217,22 +232,17 @@ def registry_row(
         "active": _set_or_stored(input.active, existing, "active", True),
         # No reader left; the full row still carries the stored value.
         "auto_promote_enabled": bool((existing or {}).get("auto_promote_enabled") or False),
-        # Preserve the logging toggle on omit (None) — a settings-only
-        # re-register must not silently re-enable a disabled namespace.
-        # A BRAND-NEW namespace starts False: transcript capture is
-        # opt-in, so it waits for someone to ask for it rather than
-        # arriving on and relying on the owner to notice and refuse.
-        "conversation_logging_enabled": (
-            input.conversation_logging_enabled
-            if input.conversation_logging_enabled is not None
-            else (bool(existing["conversation_logging_enabled"]) if existing else False)
-        ),
+        "conversation_logging_enabled": logging_on,
+        "conversation_logging_set_at": _logging_set_at(input, existing, logging_on),
         # Tri-state (None = inherit the server default): an omitted value keeps the
         # stored choice, so an unrelated settings write never resets someone's
         # privacy choice; an explicit null returns it to inherit. The write below
         # calls `capture_consent.invalidate`, so a toggle skips the 60 s cache.
         "capture_generation_io": _sent_or_stored(input, existing, "capture_generation_io"),
         "coverage_sweep": _sent_or_stored(input, existing, "coverage_sweep"),
+        "user_corrections": _set_or_stored(
+            input.user_corrections, existing, "user_corrections", None
+        ),
         "consolidation_enabled": _set_or_stored(
             input.consolidation_enabled, existing, "consolidation_enabled", False
         ),
@@ -304,6 +314,26 @@ def registry_row(
     }
 
 
+def _logging_set_at(
+    input: NamespaceRegisterInput, existing: dict[str, Any] | None, logging_on: bool
+) -> int:
+    """When the Record conversations switch was last changed, in epoch milliseconds: now
+    when this write sends the flag and the row is new or held the other value, else the
+    stored stamp (0 for a new row). A settings save that leaves the switch alone keeps
+    the stamp, so no member is told about recording again. An off sent to a row that is
+    off with no stamp is stamped too: `logging_never_set` would otherwise rest on this
+    call's audit row, which lands after the answer."""
+    stored = int((existing or {}).get("conversation_logging_set_at") or 0)
+    if input.conversation_logging_enabled is None:
+        return stored
+    unchanged = (
+        existing is not None and bool(existing.get("conversation_logging_enabled")) == logging_on
+    )
+    if unchanged and (logging_on or stored):
+        return stored
+    return int(time.time() * 1000)
+
+
 def _retention_change(
     input: NamespaceRegisterInput,
     existing: dict[str, Any] | None,
@@ -359,6 +389,11 @@ def _set_or_stored(value: Any, existing: dict[str, Any] | None, column: str, fre
         return value
     stored = (existing or {}).get(column)
     return fresh if stored is None else stored
+
+
+def _switch(value: Any) -> bool | None:
+    """A stored tri-state switch as served: None when never set."""
+    return None if value is None else bool(value)
 
 
 def _sent_or_stored(
@@ -630,6 +665,29 @@ async def _applies_by(ch: Any, org: str, lowers: bool, lengthens: bool) -> datet
         return None
 
 
+def _forget_cached_settings(org: str, namespace: str) -> None:
+    """Drop this replica's cached copies of the namespace's settings, so a change a user
+    just made applies to its next request here instead of waiting out each cache's 60 s
+    TTL. Non-fatal: the caches expire on their own regardless."""
+    try:
+        from server.observability import capture_consent as _consent
+
+        _consent.invalidate(org, namespace)
+    except Exception:  # noqa: BLE001 — the cache expires on its own
+        pass
+    try:
+        from server.memory.app import coverage_sweep_gate as _sweep_gate
+
+        _sweep_gate.invalidate(org, namespace)
+    except Exception:  # noqa: BLE001 — the cache expires on its own
+        pass
+    from server.memory.app.proposals import invalidate_policy
+
+    invalidate_policy(org, namespace)
+    user_corrections_switch.forget(org, namespace)
+    budget.forget(org, namespace)
+
+
 async def handle_namespace_register(
     input: NamespaceRegisterInput,
 ) -> NamespaceRegisterOutput:
@@ -673,6 +731,7 @@ async def handle_namespace_register(
             input, existing, now, retention_lowered=lowers, retention_lengthened=lengthens
         )
         refuse_curator_mode(row)
+        await user_corrections_switch.admit_user_corrections_change(input, existing, ch)
         rule_was = str((existing or {}).get("review_policy") or "")
         rule_by = (
             await admit_review_policy_change(row["review_policy"], ch)
@@ -736,24 +795,7 @@ async def handle_namespace_register(
             settings={"async_insert": 0, "wait_for_async_insert": 1},
         )
 
-    # Drop the cached capture-consent for this namespace so a user who just
-    # toggled it in the UI sees it apply on the next request instead of waiting
-    # out the 60s TTL. Non-fatal: the cache expires on its own regardless.
-    try:
-        from server.observability import capture_consent as _consent
-
-        _consent.invalidate(input.org, input.namespace)
-    except Exception:  # noqa: BLE001 — the cache expires on its own
-        pass
-    try:
-        from server.memory.app import coverage_sweep_gate as _sweep_gate
-
-        _sweep_gate.invalidate(input.org, input.namespace)
-    except Exception:  # noqa: BLE001 — the cache expires on its own
-        pass
-    from server.memory.app.proposals import invalidate_policy
-
-    invalidate_policy(input.org, input.namespace)
+    _forget_cached_settings(input.org, input.namespace)
 
     # Per-namespace TTL policy is NOT re-applied here. The namespace row is the source of
     # truth; the supervisor's retention_reconcile worker recomposes the table TTLs on its
@@ -802,6 +844,7 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
                toString(visibility) AS visibility,
                curator_mode,
                review_policy,
+               user_corrections,
                created_at, updated_at
         FROM loom.namespaces FINAL
         WHERE {" AND ".join(where)}
@@ -836,6 +879,7 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
                 visibility=r.get("visibility") or "private",
                 curator_mode=curator.stored_mode(r.get("curator_mode")),
                 review_policy=review_policy.served(r.get("review_policy")),
+                user_corrections=_switch(r.get("user_corrections")),
                 created_at=r["created_at"],
                 # An auto-registered row's version is the epoch; it was last changed when made.
                 updated_at=max(r["updated_at"], r["created_at"]),
@@ -851,7 +895,7 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
     row = await get_client().query_one(
         """
         SELECT namespace, kind, owner_email, description, tags, active,
-               conversation_logging_enabled,
+               conversation_logging_enabled, conversation_logging_set_at,
                capture_generation_io,
                coverage_sweep,
                consolidation_enabled,
@@ -872,6 +916,7 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
                code_change_policy,
                curator_mode,
                review_policy,
+               user_corrections,
                toString(classification) AS classification,
                created_at, updated_at,
                (SELECT any(retention_days) FROM loom.org_retention FINAL
@@ -898,9 +943,10 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         or max(0, settings.retention_conversations_days)
     )
 
-    tag_registry, guides = await asyncio.gather(
+    tag_registry, guides, ownership = await asyncio.gather(
         list_type_configs(input.org, input.namespace),
         namespace_guides.summaries(input.org, [input.namespace]),
+        _ownership(input.org, input.namespace, row),
     )
     guide = guides.get(input.namespace) or {"revision": 0, "summary": ""}
     return NamespaceGetOutput(
@@ -911,14 +957,9 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         description=row["description"],
         tags=list(row["tags"]),
         active=bool(row["active"]),
-        capture_generation_io=(
-            None
-            if row.get("capture_generation_io") is None
-            else bool(row.get("capture_generation_io"))
-        ),
-        coverage_sweep=(
-            None if row.get("coverage_sweep") is None else bool(row.get("coverage_sweep"))
-        ),
+        capture_generation_io=_switch(row.get("capture_generation_io")),
+        coverage_sweep=_switch(row.get("coverage_sweep")),
+        user_corrections=_switch(row.get("user_corrections")),
         conversation_logging_enabled=(
             # Absent column reads as off, matching the gate in
             # conversation_repo.namespace_logging_enabled — the dashboard's
@@ -928,6 +969,10 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
             if row.get("conversation_logging_enabled") is None
             else bool(row["conversation_logging_enabled"])
         ),
+        conversation_logging_set_at=int(row.get("conversation_logging_set_at") or 0),
+        own=ownership.own,
+        own_with_personal_token=ownership.own_with_personal_token,
+        logging_never_set=ownership.logging_never_set,
         consolidation_enabled=bool(row.get("consolidation_enabled") or False),
         daily_cost_cap_usd=float(row.get("daily_cost_cap_usd") or 0.0),
         daily_user_cost_cap_usd=float(row.get("daily_user_cost_cap_usd") or 0.0),
@@ -962,6 +1007,71 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         created_at=row["created_at"],
         updated_at=max(row["updated_at"], row["created_at"]),
     )
+
+
+@dataclass(frozen=True, slots=True)
+class _Ownership:
+    own: bool
+    own_with_personal_token: bool
+    logging_never_set: bool
+
+
+async def _ownership(org: str, namespace: str, row: dict[str, Any]) -> _Ownership:
+    """Whether the namespace is the caller's own and, if not, whether a "My coding agent"
+    token of this token's person would be; and, in an own namespace whose recording is
+    off with no stored change time, whether anybody ever set the switch. A soft-deleted
+    namespace is nobody's own, as `check_may_set_logging` reads it."""
+    from server.auth.context import current_auth
+    from server.auth.own_namespace import caller_owns, creator_owns
+
+    auth = current_auth()
+    owner = str(row.get("owner_email") or "") if row.get("active") else ""
+    if not await caller_owns(org, namespace, owner, auth):
+        return _Ownership(
+            own=False,
+            own_with_personal_token=await creator_owns(org, namespace, owner, auth),
+            logging_never_set=False,
+        )
+    unset = not row.get("conversation_logging_enabled") and not row.get(
+        "conversation_logging_set_at"
+    )
+    return _Ownership(
+        own=True,
+        own_with_personal_token=False,
+        logging_never_set=unset and await _never_audited(org, namespace),
+    )
+
+
+async def _never_audited(org: str, namespace: str) -> bool:
+    """No audit row ever set the namespace's recording switch. An unread audit log
+    answers False: "never set" lets a plugin turn recording on, so it fails closed."""
+    try:
+        return not await namespaces_repo.logging_ever_set(org, namespace)
+    except Exception as e:  # noqa: BLE001 — an unread audit reads as "set" and never fails the get
+        log.warning("recording switch audit unread for %s/%s: %s", org, namespace, e)
+        return False
+
+
+async def namespace_is_own(org: str, namespace: str, auth: AuthInfo | None = None) -> bool:
+    """Whether `namespace` is the caller's own (`caller_owns`), for a caller that holds only
+    its name: one primary-key read of its directory row, no cache, so a changed owner
+    applies on the next call. A failed read, an unknown and a soft-deleted namespace are
+    not own: own is a privilege."""
+    from server.auth.context import current_auth
+    from server.auth.own_namespace import caller_owns
+    from server.settings import settings
+
+    auth = current_auth() if auth is None else auth
+    if not settings.auth_actually_required():
+        return True
+    try:
+        row = await namespaces_repo.fetch_row(org, namespace)
+    except Exception as e:  # noqa: BLE001 — own is a privilege: an unread row is not own
+        log.warning("own-namespace read failed for %s/%s: %s", org, namespace, e)
+        return False
+    if not row or not row.get("active"):
+        return False
+    return await caller_owns(org, namespace, str(row.get("owner_email") or ""), auth)
 
 
 async def handle_namespace_delete(
@@ -1019,6 +1129,7 @@ async def delete_namespace(org: str, namespace: str) -> NamespaceDeleteOutput:
             row["updated_at"] = max(now, existing["updated_at"])
             with identity_write(org):
                 await ch.insert("loom.namespaces", [row])
+            namespace_kinds.forget(org, namespace)  # its fan-outs here stop reading it at once
         if existing.get("kind") == "collection":
             # The tree last, and on every delete: only it decides access, so a
             # delete cut short before it is retried (the gate still admits it)

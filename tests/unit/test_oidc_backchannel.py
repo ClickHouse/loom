@@ -22,7 +22,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 from pydantic import ValidationError
 
-from server.auth import oidc
+from server.auth import issuer_keys, oidc
 from server.settings import settings
 from server.settings.catalog import AuthSettings
 
@@ -37,8 +37,8 @@ def _cfg(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "oidc_client_id", "loom")
     monkeypatch.setattr(settings, "oidc_client_secret", "shh")
     monkeypatch.setattr(settings, "oidc_backchannel_base_url", _BASE)
-    monkeypatch.setattr(oidc, "_discovery_cache", {})
-    monkeypatch.setattr(oidc, "_jwk_clients", {})
+    oidc._discovery_cache.clear()
+    issuer_keys.clear()
 
 
 def _doc(issuer: str = _ISS, **endpoints: str) -> dict[str, Any]:
@@ -211,7 +211,7 @@ async def test_the_issuer_is_still_the_configured_one(monkeypatch) -> None:
     _serve(monkeypatch, lambda request: httpx.Response(200, json=_doc(issuer=f"{_BASE}/oauth")))
     with pytest.raises(ValueError, match="discovery issuer"):
         await oidc._discover()
-    assert oidc._discovery_cache == {}
+    assert len(oidc._discovery_cache) == 0
 
 
 async def test_the_token_and_revocation_calls_go_to_the_base(monkeypatch) -> None:
@@ -278,7 +278,7 @@ async def test_no_call_follows_a_redirect(monkeypatch) -> None:
     seen = _serve(monkeypatch, lambda request: moved)
     with pytest.raises(httpx.HTTPStatusError):
         await oidc._discover()
-    assert len(seen) == 1 and oidc._discovery_cache == {}
+    assert len(seen) == 1 and len(oidc._discovery_cache) == 0
 
     def token_moved(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json=_doc()) if "openid" in request.url.path else moved
@@ -298,7 +298,7 @@ async def test_without_a_base_the_calls_go_to_the_issuer(monkeypatch) -> None:
     assert not any(name.startswith("x-forwarded-") for name in seen[0].headers)
 
 
-# ── the signing keys, fetched by PyJWT over a real socket ──────────────────
+# ── the signing keys, fetched over a real socket ──────────────────────────
 
 
 class _Keys(BaseHTTPRequestHandler):
@@ -348,7 +348,7 @@ async def test_the_signing_keys_come_through_the_base(key_server: str, monkeypat
     key, public = _es256()
     _Keys.jwks = {"keys": [public]}
 
-    async def discover() -> dict[str, Any]:
+    async def discover(p: Any = None) -> dict[str, Any]:
         return {**_doc(), "id_token_signing_alg_values_supported": ["ES256"]}
 
     monkeypatch.setattr(oidc, "_discover", discover)
@@ -359,29 +359,29 @@ async def test_the_signing_keys_come_through_the_base(key_server: str, monkeypat
     assert _Keys.seen == [("/oauth/jwks.json", "idp.example")]
 
 
-def test_a_signing_key_fetch_follows_no_redirect(key_server: str) -> None:
+async def test_a_signing_key_fetch_follows_no_redirect(key_server: str) -> None:
     key, _ = _es256()
     token = jwt.encode({"sub": "x"}, key, algorithm="ES256", headers={"kid": "k1"})
-    with pytest.raises(jwt.PyJWKClientConnectionError):
-        oidc.signing_key(f"{_ISS}/moved", token, sign_in=True)
+    with pytest.raises(issuer_keys.KeysUnavailable):
+        await oidc.signing_key(oidc.env(), f"{_ISS}/moved", token)
     assert _Keys.seen == [("/oauth/moved", "idp.example")]  # asked once, never followed
 
 
-def test_a_bot_trusts_keys_never_go_through_the_base(monkeypatch) -> None:
+async def test_a_bot_trusts_keys_never_go_through_the_base(monkeypatch) -> None:
     """A trust's https `jwks_uri` on the issuer's host is fetched from that
     address, never over the base: only the sign-in's own keys are rerouted."""
+    key, public = _es256()
     built: list[tuple[str, dict[str, str]]] = []
 
-    class _Client:
-        def __init__(self, uri: str, *, timeout: float, headers: dict[str, str], **_: Any) -> None:
-            built.append((uri, headers))
+    async def read(url: str, tenant: bool, headers: dict[str, str]) -> dict[str, Any]:
+        built.append((url, headers))
+        return issuer_keys.keys_of({"keys": [public]})
 
-        def get_signing_key_from_jwt(self, token: str) -> Any:
-            return type("K", (), {"key": "k"})()
-
-    monkeypatch.setattr(oidc, "PyJWKClient", _Client)
-    oidc.signing_key(f"{_ISS}/jwks.json", "t")  # as `machines` asks for a trust's keys
-    oidc.signing_key(f"{_ISS}/jwks.json", "t", sign_in=True)
+    monkeypatch.setattr(issuer_keys, "_read", read)
+    token = jwt.encode({"sub": "x"}, key, algorithm="ES256", headers={"kid": "k1"})
+    # As `machines` asks for a trust's keys, then as a sign-in asks for its own.
+    assert await issuer_keys.key_for(f"{_ISS}/jwks.json", "k1", sign_in=False) is not None
+    assert await oidc.signing_key(oidc.env(), f"{_ISS}/jwks.json", token) is not None
     assert built == [
         (f"{_ISS}/jwks.json", {}),
         (

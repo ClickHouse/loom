@@ -1,6 +1,14 @@
 import { expect, test, type Page } from "@playwright/test";
 import { violations } from "./axe";
-import { boxOf, HEALTH_WARNING, installApi, MIN_TARGET_PX, ROUTES } from "./fixtures";
+import {
+  boxOf,
+  codeReposFixture,
+  HEALTH_WARNING,
+  installApi,
+  MIN_TARGET_PX,
+  repoGroupsFixture,
+  ROUTES,
+} from "./fixtures";
 
 // axe-core on the rendered dashboard (e2e/axe.ts): every route at desktop and phone width,
 // and the shell's dialog and menu open. Any violation fails. Contrast is only measurable
@@ -272,6 +280,8 @@ test.describe("open overlays", () => {
         },
       });
     });
+    // A signed-in person picks the credential type before Create token is enabled.
+    await page.getByRole("radio", { name: "Standard token" }).click();
     const create = page.getByRole("button", { name: "Create token" });
     await create.focus();
     await page.keyboard.press("Enter");
@@ -502,6 +512,38 @@ test.describe("open overlays", () => {
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "New collection" }).click();
     await expect(page.getByRole("dialog", { name: "New collection" })).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+  });
+
+  test("the Repositories page's groups, a group's menu and the New group dialog", async ({ page }) => {
+    // The caller maintains the trunk and 25.8, so it may group them.
+    const repos = codeReposFixture().map((r) =>
+      r.branch === "25.7" ? r : { ...r, my_status: "member" as const, my_role: "admin" as const },
+    );
+    await installApi(page, { codeRepos: repos, repoGroups: repoGroupsFixture() });
+    await page.goto("/repositories");
+    const groups = page.getByRole("region", { name: "Repository groups" });
+    await expect(groups.getByRole("button", { name: "Request access: ClickHouse/ClickHouse @ 25.7" })).toBeVisible();
+    await expect(groups.getByText("and 1 repository you cannot see")).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+    await groups.getByRole("button", { name: "Actions for clickhouse-releases" }).click();
+    await expect(page.getByRole("menuitem", { name: /Edit/ })).toHaveAttribute("aria-disabled", "true");
+    expect(await violations(page)).toEqual([]);
+    await page.keyboard.press("Escape");
+    await groups.getByRole("button", { name: "New group" }).click();
+    await expect(page.getByRole("dialog", { name: "New repository group" })).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+  });
+
+  test("a repository's Agent use tab", async ({ page }) => {
+    const repos = codeReposFixture().map((r) =>
+      r.branch === "25.7" ? r : { ...r, my_status: "member" as const, my_role: "viewer" as const },
+    );
+    await installApi(page, { codeRepos: repos });
+    await page.goto("/repositories?repo=code-clickhouse&tab=agent-use");
+    await expect(page.getByRole("tab", { name: "Agent use" })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("table", { name: "By client" })).toBeVisible();
+    await expect(page.getByText("Reads and searches checked", { exact: true }).first()).toBeVisible();
     expect(await violations(page)).toEqual([]);
   });
 

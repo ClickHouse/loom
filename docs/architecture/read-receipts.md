@@ -20,7 +20,7 @@ flowchart LR
     R["the read's legs<br/>(hold the rows)"] -->|"note the revision held"| N["notes of the request"]
     A["the op's answer"] -->|"its items"| W["the op's wrapper"]
     N --> W
-    W -->|"after the answer"| Q["queue of the process"]
+    W -->|"after the answer"| Q["the process's read batch"]
     Q -->|"one sender, one insert each half second"| T["loom.read_receipts"]
 ```
 
@@ -134,6 +134,14 @@ moves the row and its search document to different versions, and the version his
   one for a value whose stored form differs from the written one: an object with a null
   member or an empty nested object, a float with no fraction, a dotted key, an ISO
   timestamp string.
+
+`memory.ask` answers the version its receipt records for each key it cites
+(`memory_key_versions`, parallel to `memory_keys`, as decimal text): the value a client
+sends beside the key in `run.complete`'s `used_versions`. It is read from the same hit
+the receipt is built from (`cited_versions` beside `hit_item` in
+`server/memory/app/read_receipts.py`), so it is the stored row's version where the
+answer's text came from a row other than the hit's own, and `"0"` for a key cited from a
+passage of its row or from a hit of another namespace.
 
 The hash is left empty, and the version still recorded, for:
 
@@ -328,8 +336,10 @@ sends there, lets `run.complete` overwrite it, and drops the server's value on a
 sent again ([rolling upgrades](#rolling-upgrades)). The value may therefore choose which
 receipts a run is read by and never whose ([invariants](#invariants)).
 
-A reader string that UTF-8 cannot hold (a `run_id`, `agent`, `user_id` or `session_id`
-the caller named with a lone surrogate) is stored with `?` in place of the surrogate.
+A request that names its `run_id`, `agent`, `user_id` or `session_id` with a lone
+surrogate is refused with 422 `VALIDATION_FAILED`
+([security invariants](security.md#invariants)). A reader string from a token's claim
+that UTF-8 cannot hold is stored with `?` in place of the surrogate.
 
 ### A read scope that does not resolve
 
@@ -412,6 +422,17 @@ ORDER BY ts
 For a document, filter `kind = 'document'` with the source URI as `item_key`, and select
 `version AS revision, doc_version, chunk_idx`.
 
+A session capture that counts [user corrections](../features/memory/user-corrections.md)
+reads the memory keys its run was served, newest first (`keys_served_to_run`): the start
+pack, prompt recall and file context the session's reads were labelled with. The plugin's
+file-context lookups (`memory.for_file`) send the session's run in `X-Loom-Run-Id`, so
+the rows they print are filed under that run. The statement
+filters on `run_id` alone, which `run_id_bloom_idx` serves; an `OR session_id` would read
+the namespace's receipts of the whole month. For a correction of a memory the corrections
+call was shown but the session was not served, one more statement asks whether the session
+or its run read that key (`keys_read_in_session`). Both return key names only, which never leave the
+server.
+
 A [copy rule](copy-rules.md#candidates) whose conditions hold `served_to` reads the table
 when it is evaluated: the receipts of kind `memory` in the rule's source namespace, by
 key and content hash, inside the rule's window. It counts distinct readers, where a
@@ -420,6 +441,34 @@ readers uses. A receipt with no content hash is not counted. While
 `read_receipts_enabled` is off such a rule is refused when its conditions are saved and
 when it is previewed or run, and its unattended run is recorded `refused`,
 `usage_unavailable`: stored receipts alone would undercount.
+
+A [knowledge report](knowledge-reports.md#the-search-a-report-names) that names a search
+and its hits reads the table once, as it is filed (`recorded` in
+`server/memory/app/read_receipts.py`, `request_items` in
+`server/memory/store/read_receipts.py`). One statement asks which of the hits, at most
+20 `(kind, item_key)` pairs, have a receipt of the last day in the report's namespace
+under the reference's `request_id` and, as `actor`, the subject of the token that files
+the report. Each pair with the day is a range of the sort key, so the statement reads
+the receipts of those items in that day and no others; `LIMIT 1 BY kind, item_key`
+answers one row a pair. The report marks the pairs found. The match has limits the
+report states by serving the mark as a hint:
+
+- It compares no version: a receipt holds the version of the row the answer's text came
+  from ([the version and the hash](#the-version-and-the-hash)), which can differ from the
+  one the search served.
+- A receipt is written after the answer, so a report filed before the receipt lands
+  finds none, and the report is not matched again.
+- A request id is the caller's to choose, so the match also holds the token's subject:
+  another caller's receipts under the same id match nothing. Two reads one caller made
+  under one request id are not told apart.
+- A hit of another namespace has its receipt in that namespace, which the statement does
+  not read.
+- A passage hit is recorded under its parent row's key, so a passage sent by its own key
+  is not marked.
+- A search that read a mirrored source writes no receipt, so none of its hits is marked.
+- With authentication off every caller has the empty subject, so a receipt any caller
+  left under the request id marks the hit.
+- With `read_receipts_enabled` off the statement does not run and nothing is marked.
 
 Which runs were served a revision, by its hash:
 
@@ -609,8 +658,12 @@ gives the answer's states and limits.
 
 ```sql
 SELECT namespace, kind, item_key, max(ts) AS last_served,
-       arraySlice(arrayReverseSort(p -> (p.2, NOT p.3, p.1),
-                                   groupUniqArray((content_sha256, version, as_of_ns != 0))),
+       arraySlice(arrayReverseSort(
+                      p -> (p.2 != 0 AND kind = 'memory' AND namespace = {ns:String}
+                                AND p.2 = transform(item_key, {reported:Array(String)},
+                                                    {named:Array(UInt64)}, toUInt64(0)),
+                            p.2, NOT p.3, p.1),
+                      groupUniqArray((content_sha256, version, as_of_ns != 0))),
                   1, {pairs:UInt32}) AS seen
 FROM loom.read_receipts
 WHERE org = {org:String} AND namespace IN {nss:Array(String)}
@@ -625,6 +678,17 @@ LIMIT {lim:UInt32}
 ```
 
 `{ns}` is the run's namespace and `{nss}` holds it and the others the call named.
+`{reported}` holds the report's keys and `{named}` the version each one names, 0 for a
+key that names none.
+
+The report is read from the run's row: `memories_used` with `used_versions`, the version
+the client named beside each key (`reported_entries` in
+`server/tasks/domain/reliance.py`). The row stores no versions or one for each key; a
+row whose two lists have different lengths is read as one that names no version. A
+reported key reads `reported_and_served` only when the version it names is among the
+versions of a revision this statement returned for the item, so the state is derived
+from the record and never from the report alone. The answer carries the named version
+as `reported_version`, and no content hash.
 
 - **The named namespaces are checked before anything is read.** The handler passes the
   run's namespace and every name to `readable_namespaces`, the check a document search
@@ -651,12 +715,15 @@ LIMIT {lim:UInt32}
   namespace together, so a cut answer still holds every reported item's receipts: a
   report reads as not recorded only when the run has no receipt of the item.
 - **The pairs are sorted before they are cut.** An item keeps its 32 highest pairs by
-  version. An aggregate that stops at the first pairs it meets can keep a different set
-  from one run of the statement to the next, and can drop the newest revision. A
-  version read both as a current read and about a past time is two entries or more,
-  and its current reads sort first whatever hash each entry recorded: a cut between
-  them keeps a current read, so a version the run read as it stood is never listed as
-  `past_time`.
+  version. A reported item of the run's namespace keeps the pairs of the version its
+  report names first, then the highest: a run served one key at more than 32 pairs
+  whose report names an older one still reads `reported_and_served`, where a cut by
+  version alone would answer that the run was not served it. An aggregate that stops
+  at the first pairs it meets can keep a different set from one run of the statement
+  to the next, and can drop the newest revision. A version read both as a current read
+  and about a past time is two entries or more, and its current reads sort first
+  whatever hash each entry recorded: a cut between them keeps a current read, so a
+  version the run read as it stood is never listed as `past_time`.
 - **No time bound on the run's own id**, although a statement written by hand should
   carry one. A run's labels can be older than its row: a header names any id, and
   `run.begin` can take that id later. A lower bound from the run's start would answer
@@ -1073,7 +1140,12 @@ groups by the set of the two revisions each label was served.
   ledger's key, so ClickHouse applies a bound on it after `FINAL`
   (`defer_partition_pruning_after_final`, on by default) and skips no part for it.
   Past the caller-shaped ceilings it answers 422, which says to send a shorter window
-  or a narrower task set.
+  or a narrower task set. This statement and the one that counts the sides each return
+  `groupBitXor` of `sipHash64` of the labels of a side's runs, a value of fixed size
+  that is the same in any order. `_cost` (`server/tasks/domain/revision_comparison.py`)
+  takes the cost row only when the two values are equal, so a side whose runs differ
+  between the two statements has an unknown cost on that call, and no turn of a run that
+  entered the side between them reaches its figures.
 - **Suite result sets are another plane's read.** For a memory, `sets_for_contents`
   (`server/knowledge/app/suite_results.py`) answers the result-set groups of the key
   under the two stored content hashes to an administrator of the namespace, the role
@@ -1089,17 +1161,19 @@ groups by the set of the two revisions each label was served.
   recent reads; `version` and `redacted_at` in the file read; `version` in the
   governed-definition read. No read is added. While `read_receipts_enabled` is off,
   nothing is noted either.
-- **After the answer**, the op queues its rows. One sender per process waits half a
-  second and sends what has queued in one insert (a waited async insert,
-  [batched inserts](clickhouse.md#batched-inserts)). Receipts therefore hold one pooled
-  connection and send at most two inserts a second whatever the read rate; the batch
-  grows with the rate instead. A receipt can be read about a second after its answer.
+- **After the answer**, the op queues its rows in the process's read batch
+  (`server/memory/app/read_batch.py`), which the exposure ledger's rows join. One sender
+  per process waits half a second and sends what each table has queued in one insert (a
+  waited async insert, [batched inserts](clickhouse.md#batched-inserts)), one table after
+  the other. Receipts therefore share one pooled connection with the exposure rows and send
+  at most two inserts a second whatever the read rate; the batch grows with the rate
+  instead. A receipt can be read about a second after its answer.
 - **CPU.** An insert costs the process about two milliseconds whatever it carries, which
   is why the answers of half a second share one. Measured in one process against a local
   ClickHouse with two items an answer, receipts cost 0.5 ms of process CPU a read at 18
   reads a second and 0.2 ms at 200 reads a second.
 - **A slow or failing store loses receipts, not reads.** The queue holds at most 10,000
-  rows; past that an answer's rows are dropped. The client sends an insert again once
+  receipts; past that an answer's rows are dropped. The client sends an insert again once
   when its connection drops; an insert that fails after that, or times out, loses its
   batch, which is not queued again: a store that is down gets no backlog, and a batch
   that landed late is not written twice. Dropped rows and failed inserts are counted
@@ -1132,8 +1206,8 @@ When reads answer and this returns nothing, the server log says why:
 | --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `read receipts not written: a live replica is older than migration …` | A replica of an older build still serves. The line carries the answers not recorded since the process started.                                                                                                                                      |
 | `read receipts not written: no recent read of the replica list`       | The process's heartbeat has no recent read of the list of live replicas. The line carries the answers not recorded since the process started.                                                                                                       |
-| `read receipts dropped past the queue bound`                          | The store is slower than the reads. The line carries the rows dropped since the process started.                                                                                                                                                    |
-| `read-receipt write failed`                                           | An insert failed. The line carries the inserts failed since the process started, the rows this insert lost and the error.                                                                                                                           |
+| `loom.read_receipts rows dropped past the queue bound`                | The store is slower than the reads. The line carries the rows dropped since the process started.                                                                                                                                                    |
+| `loom.read_receipts insert failed`                                    | An insert failed. The line carries the inserts failed since the process started, the rows this insert lost and the error.                                                                                                                           |
 | `read-receipt note failed`                                            | A note raised. The read answered, and that revision was not noted.                                                                                                                                                                                  |
 | `read receipts of <handler> not recorded`                             | Building or queueing one answer's receipts raised. The read answered, and that answer has none. The line names the handler function of the answer it is written for, and carries the answers lost this way since the process started and the error. |
 
@@ -1144,11 +1218,13 @@ carries its total since the process started, so two lines of one kind subtract t
 loss between them. The `note failed` line alone is written each time. No line says that
 receipts are written again: rows from the statement above are the sign.
 
-A heartbeat that read load refuses a connection-pool slot stops receipts while reads
-still answer: the heartbeat reads the list of live replicas and waits for a slot as a
-read does. When the `no recent read` line repeats and the store answers, the process is
-short of pool slots for its read load (`LOOM_CH_POOL_MAXSIZE`,
-[statement deadlines](clickhouse.md#statement-classes-deadlines-and-traffic-classes)).
+The heartbeat's statements take a connection slot of their own beside the request pool
+([the client's gates](clickhouse.md#statement-classes-deadlines-and-traffic-classes)), so
+read load that fills the pool does not stop receipts. The `no recent read` line means
+that no beat of the process has read the list of live replicas for three heartbeat
+intervals (30 s by default). A beat writes the process's row before it reads the list,
+so a failed write leaves the list unread. When the line repeats while reads answer, the
+`instance heartbeat failed` log line names the error.
 
 No line in the last few minutes and no rows: `read_receipts_enabled` is off, or the
 requests run a mirror leg.
@@ -1269,11 +1345,15 @@ only when every live replica's schema is at the table's migration or later
 (`every_live_replica_at` in `server/core/instances.py`). A receipt already in the
 process's receipt queue stays there until the process's sender writes it. The gate also
 closes while the process has no recent read of the list of live replicas: with none, it
-cannot tell that no older replica serves. The process's heartbeat reads the list and
-waits for a connection-pool slot as a read does, so read load that fills the pool closes
-the gate while reads still answer. Answers in that time get no receipt. The process logs
-which of the two causes closed the gate, at most once a minute, with the answers not
-recorded since it started. That line and its total are the sign
+cannot tell that no older replica serves. The process's heartbeat reads the list on a
+connection slot of its own beside the request pool
+([the client's gates](clickhouse.md#statement-classes-deadlines-and-traffic-classes)), so
+read load that fills the pool does not close the gate. It closes when no beat has read
+the list for three heartbeat intervals (30 s by default): a beat writes the process's
+row before it reads the list, so a failed write leaves the list unread. Answers given
+while the gate is closed get no receipt. The process logs which of the two causes closed
+the gate, at most once a minute, with the answers not recorded since it started. That
+line and its total are the sign
 ([checking that receipts are written](#checking-that-receipts-are-written)).
 
 Before a rollback to an older build, the operator turns `read_receipts_enabled` off for
@@ -1388,7 +1468,8 @@ and the rows an older build wrote stay as they are.
 ## Source entry points
 
 - `server/memory/app/read_receipts.py` (`records_receipts`, the `note_*` helpers, the
-  per-op item extractors, `document_item`, the sender)
+  per-op item extractors, `document_item`) and `server/memory/app/read_batch.py` (the
+  queue and the sender)
 - `server/memory/app/context_pack.py` (`_put_knowledge`, `_put_memory_stack`),
   `server/memory/app/stack.py` (`_render`) and `server/memory/app/ask/context_blocks.py`
   (`knowledge_block`, `AskBlock`): where a packed answer names the passages it shows

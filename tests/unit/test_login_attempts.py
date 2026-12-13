@@ -442,7 +442,7 @@ def test_a_release_leaves_the_window_with_its_attempt(
 def test_the_keys_known_over_their_limit_stay_bounded(
     auth_attempts: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(attempts._known_over, "maxsize", 3)
+    monkeypatch.setattr(attempts._known_over, "_maxsize", 3)
 
     def known() -> list[int]:
         return [i for i in range(6) if ("login.address", f"k{i}") in attempts._known_over]

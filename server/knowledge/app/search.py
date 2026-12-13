@@ -151,18 +151,17 @@ def fuse_rrf(
     top_k: int,
     w_lex: float = 1.0,
     keyed: list[ChunkHit] | None = None,
-    by_version: bool = False,
 ) -> list[ChunkHit]:
     """Reciprocal-rank fusion of the legs: score = 1/(k + rank_sem) +
     w_lex/(k + rank_lex) + 1/(k + rank_key), k = 60, over the union of candidates.
     A hit present in one leg only takes that leg's term. Ties break on distance,
-    then on the chunk key, so the order is a function of the inputs. `by_version` keys
-    a chunk by its version too, so two versions read as live stay two candidates for a
-    check that keeps one (`pg_serving`), not one merged from both."""
+    then on the chunk key, so the order is a function of the inputs. A chunk is keyed
+    by its version too, so two versions read as live stay two candidates for the check
+    that keeps one (`pg_serving`), not one merged from both."""
     keyed = keyed or []
 
     def chunk_key(h: ChunkHit) -> tuple[str, str, int, int]:
-        return (h.namespace, h.source_uri, h.chunk_idx, h.doc_version if by_version else 0)
+        return (h.namespace, h.source_uri, h.chunk_idx, h.doc_version)
 
     by_key: dict[tuple[str, str, int, int], ChunkHit] = {}
     for h in [*semantic, *lexical, *keyed]:
@@ -276,7 +275,7 @@ async def _scan(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
         WHERE {" AND ".join(where)}
         ORDER BY distance ASC
         LIMIT {{top_k:UInt32}}
-        {vector_search_settings(table="loom.chunks")}
+        {vector_search_settings(limit=q.top_k, table="loom.chunks")}
     """
     rows = await ch.query_all(sql, params=params, **lexical.text_index_settings(where))
     return [vector_hit(r, float(r["distance"])) for r in rows]

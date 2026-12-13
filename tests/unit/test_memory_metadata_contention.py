@@ -10,12 +10,14 @@ from server.core import lease_writes
 from server.memory import store as memory_repo
 from server.memory.api.models_crud import MemoryVerifyInput
 from server.memory.api.models_lock import MemoryLockInput, MemoryUnlockInput
+from server.memory.api.ops_crud import memory_update, memory_update_by_id
 from server.memory.app import lock, verify
 from server.memory.store import rows
 from server.memory.store.inserts import insert_memory_versions
-from server.memory.store.pg_memory import AdmissionContendedError
+from server.memory.store.pg_memory import AdmissionContendedError, ContendedBeforeCommitError
 from tests.unit.claims_fake import keys_one_by_one
 from tests.unit.test_memory_verify import _row
+from tests.unit.test_procedure_contention import _answered
 
 
 class Replica:
@@ -222,6 +224,57 @@ async def test_ordinary_writes_wait_for_the_current_holder(monkeypatch, memory_i
     await asyncio.gather(first, *followers)
     assert len(table) == 4
     assert not memory_insert_keeper.keys
+
+
+@pytest.mark.asyncio
+async def test_source_publication_takes_its_source_keys_write_fence(
+    memory_insert_keeper: Any,
+) -> None:
+    """Fails when a promotion on the ClickHouse authority checks its source's head under
+    its refusal stripes alone. A value write of the source key, such as a relabel to
+    `high`, holds that key's `memory_insert/` fence. The promotion takes it too, so the
+    write cannot land between the promotion's head check and its shared send, whichever
+    stripes the two take."""
+    from server.memory.store import refusals, write_fence
+
+    source = _row()
+    head = memory_repo.build_memory_version_row(source)
+    key_fence = write_fence.lease_name(rows.identity_key(head))
+    async with refusals.source_publication(Replica([head]), source, "k"):
+        assert set(memory_insert_keeper.keys) == {key_fence, *refusals.fence_names([head])}
+    memory_insert_keeper.seed(key_fence, "a-value-writer")
+    with pytest.raises(lease_writes.FenceUnavailableError):
+        async with refusals.source_publication(Replica([head]), source, "k"):
+            pass
+
+
+@pytest.mark.asyncio
+async def test_source_publication_takes_no_key_fence_under_postgres(
+    monkeypatch: pytest.MonkeyPatch, memory_insert_keeper: Any
+) -> None:
+    """Under Postgres a value writer takes no `memory_insert/` fence, and the promotion's
+    locked read of its source head orders it after them. The promotion holds its refusal
+    stripes alone when it reads that head."""
+    from server.core import pg
+    from server.memory.store import pg_memory, refusals
+
+    class HeadRead(Exception):
+        """The promotion holds its fences and reads its source's durable head."""
+
+    held: set[str] = set()
+
+    async def heads_by_keys(*args: Any, **kw: Any) -> Any:
+        held.update(memory_insert_keeper.keys)
+        raise HeadRead
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "heads_by_keys", heads_by_keys)
+    source = _row()
+    head = memory_repo.build_memory_version_row(source)
+    with pytest.raises(HeadRead):
+        async with refusals.source_publication(Replica([head]), source, "k"):
+            pass
+    assert held == set(refusals.fence_names([head]))
 
 
 @pytest.mark.parametrize("change", [{"value": "rejected"}, {"tags": ["revised"]}])
@@ -436,10 +489,10 @@ class Sent(Replica):
 
 
 class Revising:
-    """memory.update_by_id and memory.verify on one key, each on its own client, under
-    either authority. `between_read_and_insert` runs inside the update, after it read the
-    head and drew its version and before its insert; `after_verify_read` inside the
-    verify, after it read the head."""
+    """memory.update_by_id, memory.update and memory.verify on one key, each on its own
+    client, under either authority. `between_read_and_insert` runs inside the update,
+    after it read the head and drew its version and before its insert;
+    `after_verify_read` inside the verify, after it read the head."""
 
     def __init__(self, source: Any, keeper: Any, authority: str) -> None:
         self.source = source
@@ -491,6 +544,19 @@ class Revising:
             MemoryUpdateByIdInput(org=self.source.org, memory_id=self.source.memory_id, value=value)
         )
 
+    def update_by_key(self, value: str) -> Any:
+        from server.memory.api.models_crud import MemoryUpdateInput
+        from server.memory.app import update
+
+        return update.handle_memory_update(
+            MemoryUpdateInput(
+                org=self.source.org,
+                namespace=self.source.namespace,
+                memory_key=self.source.memory_key,
+                value=value,
+            )
+        )
+
     def verify(self) -> Any:
         return verify.handle_memory_verify(
             MemoryVerifyInput(
@@ -525,6 +591,9 @@ def revising(
         assert kw["strong"]  # the head feeds a write
         return race.read()
 
+    async def keyed(input: Any, ch: Any) -> list[dict[str, Any]]:
+        return [{"memory_id": race.source.memory_id}]
+
     async def verify_read(input: Any) -> Any:
         head = race.read()
         if race.after_verify_read is not None:
@@ -551,6 +620,7 @@ def revising(
     monkeypatch.setattr(memory_repo, "namespaces_of_id", holders)
     monkeypatch.setattr("server.auth.authz.row_reach", reach)
     monkeypatch.setattr(memory_repo, "get_by_id", update_read)
+    monkeypatch.setattr(update, "live_rows_for_key", keyed)
     monkeypatch.setattr(verify, "_resolve_row", verify_read)
     monkeypatch.setattr("server.memory.app.blacklist_guard.enforce_on_insert", guard)
     monkeypatch.setattr(conflicts, "prefetch_write_config", no_config)
@@ -576,16 +646,12 @@ def revising(
     return race
 
 
-@pytest.mark.asyncio
-async def test_update_is_refused_when_a_verify_lands_between_its_read_and_its_insert(
-    revising: Revising,
-) -> None:
-    """Fails when the update writes without comparing the head it read with the key's
-    head: the verify read the old head and drew a later version, so the update answers
-    200 and its row sits below a head that holds the old value."""
+async def _refused_over_a_moved_head(revising: Revising, update: Any) -> AdmissionContendedError:
+    """The error `update` raises when a verify lands between its read and its write,
+    once the store shows that the update wrote nothing."""
     revising.between_read_and_insert = revising.verify
-    with pytest.raises(AdmissionContendedError):
-        await revising.update("Mon and Wed only.")
+    with pytest.raises(AdmissionContendedError) as refused:
+        await update("Mon and Wed only.")
     attested = revising.head
     # The verify's row landed, so the table shows a write; the update left none.
     assert len(revising.table) == 2 and attested["verified_by"] == "human:reviewer"
@@ -593,6 +659,70 @@ async def test_update_is_refused_when_a_verify_lands_between_its_read_and_its_in
     assert revising.documents == []
     assert "insert loom.memory" not in revising.updater.fenced()
     assert not revising.updater.keeper.keys
+    return refused.value
+
+
+@pytest.mark.asyncio
+async def test_update_is_refused_when_a_verify_lands_between_its_read_and_its_insert(
+    revising: Revising,
+) -> None:
+    """Fails when the update writes without comparing the head it read with the key's
+    head: the verify read the old head and drew a later version, so the update answers
+    200 and its row sits below a head that holds the old value."""
+    await _refused_over_a_moved_head(revising, revising.update)
+
+
+@pytest.mark.asyncio
+async def test_update_by_key_refused_over_a_moved_head_answers_the_retryable_503(
+    revising: Revising,
+) -> None:
+    """Fails when memory.update, which is not idempotent, answers the refusal of a
+    revision that stored nothing as a 503 its caller must not send again: a raise site
+    of the moved head raises the base class, or the handler leaves the error unmarked."""
+    error = await _refused_over_a_moved_head(revising, revising.update_by_key)
+    status, body = _answered(error, memory_update)
+    assert (status, body["code"], body["category"]) == (503, "ADMISSION_CONTENDED", "capacity")
+    assert body["retryable"] is True and body["retry_after_s"] == 1
+    assert type(error) is ContendedBeforeCommitError
+    assert body["message"] == (
+        "the memory or its policy changed during this write"
+        if revising.authority == "postgres"
+        else "the memory changed while it was read"
+    )
+
+
+@pytest.mark.asyncio
+async def test_update_by_id_refused_over_a_moved_head_answers_the_retryable_503(
+    revising: Revising,
+) -> None:
+    """Fails when memory.update_by_id, which is idempotent, stops answering the same
+    refusal as a 503 its caller can send again."""
+    error = await _refused_over_a_moved_head(revising, revising.update)
+    status, body = _answered(error, memory_update_by_id)
+    assert (status, body["code"], body["category"]) == (503, "ADMISSION_CONTENDED", "capacity")
+    assert body["retryable"] is True and body["retry_after_s"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_contention_raised_after_the_revision_is_in_is_not_retryable(
+    revising: Revising, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when memory.update marks every contention retryable: a follow-up's write
+    that loses its head raises the same class with the same message once the revision is
+    in, and a call sent again would write the value a second time."""
+    from server.memory.app import update
+
+    async def loses_its_head(*args: Any, **kw: Any) -> None:
+        raise AdmissionContendedError("the memory changed while it was read")
+
+    monkeypatch.setattr(update, "project_stated_relations", loses_its_head)
+    with pytest.raises(AdmissionContendedError) as raised:
+        await revising.update_by_key("Mon and Wed only.")
+    assert type(raised.value) is AdmissionContendedError
+    assert len(revising.table) == 2 and revising.head["value"] == '"Mon and Wed only."'
+    status, body = _answered(raised.value, memory_update)
+    assert (status, body["code"]) == (503, "ADMISSION_CONTENDED")
+    assert body["retryable"] is False
 
 
 @pytest.mark.asyncio

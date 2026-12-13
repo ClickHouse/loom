@@ -13,6 +13,10 @@ category are written once, a repeat changes nothing, a write to the namespace be
 preview and the apply leaves the guide draft applicable, the answer's undo puts the guide
 back, no stored memory or document is rewritten, and two parallel applies of one plan
 write each draft once.
+
+A relation three rows state through memory.bulk_set drafts a relation verb under the name
+facts.list serves for it; the draft's reject, sent as written, keeps the next tune from
+drafting it again.
 """
 
 from __future__ import annotations
@@ -30,6 +34,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
+from tests.integration._eventually import eventually  # noqa: E402
 from tests.integration._resources import (  # noqa: E402
     memory_rows,
     past_rate_limit,
@@ -151,6 +156,52 @@ async def test_tune_drafts_from_the_rows_and_changes_nothing(
             )
             for s in out["skipped"]
         ), out["skipped"]
+
+
+@pytest.mark.asyncio
+async def test_a_stated_relation_drafts_its_verb_and_the_reject_stops_the_next_draft(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    ns = f"tv-{uuid.uuid4().hex[:6]}"
+    admin = mint_test_token(org=ORG, namespaces=[ns], roles=["admin"], subject="tune-admin")
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
+
+        async def post(op: str, body: dict[str, Any]) -> dict[str, Any]:
+            r = await past_rate_limit(
+                lambda: c.post(
+                    f"/v1/{op}",
+                    json={"org": ORG, "namespace": ns, **body},
+                    headers={"Authorization": f"Bearer {admin}"},
+                )
+            )
+            assert r.status_code == 200, (op, r.text[:400])
+            return r.json()
+
+        async def verb_drafts() -> list[dict[str, Any]]:
+            tuned = await post("namespace.tune", {"min_rows": 3})
+            return [p for p in tuned["proposals"] if p["target"] == "namespace.ontology"]
+
+        entries = [
+            {
+                "memory_key": f"ownership/service-{n}",
+                "value": f"Team {n} maintains service {n}.",
+                "memory_type": "semantic",
+                "relations": [[f"team-{n}", "maintains", f"service-{n}"]],
+            }
+            for n in range(3)
+        ]
+        await post("memory.bulk_set", {"agent": "importer", "entries": entries})
+        drafts: list[dict[str, Any]] = []
+        deadline = asyncio.get_running_loop().time() + 30
+        while not drafts and asyncio.get_running_loop().time() < deadline:
+            drafts = await verb_drafts()
+            await asyncio.sleep(0.2)
+        stored = {r["relation"] for r in (await post("facts.list", {"limit": 10}))["rows"]}
+        (draft,) = drafts
+        assert draft["apply"]["args"]["kind"] == "relation_verb"
+        assert {draft["proposed"]} == stored  # the verb as the triples store it
+        await post(draft["reject"]["op"], draft["reject"]["args"])
+        assert await verb_drafts() == []
 
 
 @pytest.mark.asyncio
@@ -315,14 +366,21 @@ async def test_selected_drafts_apply_and_a_repeat_changes_nothing(
         assert ns.stored_categories(ch_client) == ["billing"]
 
         admin = mint_test_token(org=ORG, namespaces=[ns.ns], roles=["admin"], subject="auditor")
-        r = await past_rate_limit(
-            lambda: c.post(
-                "/v1/audit.list",
-                json={**ns.base, "limit": 100},
-                headers={"Authorization": f"Bearer {admin}"},
+
+        async def listed() -> httpx.Response | None:
+            r = await past_rate_limit(
+                lambda: c.post(
+                    "/v1/audit.list",
+                    json={**ns.base, "limit": 100},
+                    headers={"Authorization": f"Bearer {admin}"},
+                )
             )
-        )
-        assert r.status_code == 200, r.text[:300]
+            assert r.status_code == 200, r.text[:300]
+            applied = [x for x in r.json()["rows"] if x["event_type"] == "namespace.tune_apply"]
+            return r if len(applied) >= 2 else None
+
+        # The transport's row lands after the call answers.
+        r = await eventually(listed, description="the two applies' audit rows")
         rows = [x for x in r.json()["rows"] if x["event_type"] == "namespace.tune_apply"]
         assert len(rows) == 2, r.text[:600]
         assert guide["proposed"] not in r.text and "Memories tagged" not in r.text

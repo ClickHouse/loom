@@ -91,9 +91,9 @@ async def passages_at(
     """The document's chunks that were live at the stamp `k`, in document order. Each
     ingestion live then is read once: under `model` when it has chunks of it, else under
     the model whose name sorts last, so one written under another embedding model is not
-    left out. Two ingestions live then are both returned, as the live read returns two
-    live ingestions; `newest_only` returns the newest alone, as the Postgres authority
-    serves a document's current ingestion alone."""
+    left out. Two ingestions live then are both returned: a read at a past time under
+    the ClickHouse authority serves every ingestion live then. `newest_only` returns the
+    newest alone, as the Postgres authority serves a document's current ingestion alone."""
     newest = " AND doc_version = newest" if newest_only else ""
     return await (ch or _default_client()).query_all(
         f"""

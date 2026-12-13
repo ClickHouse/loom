@@ -5,7 +5,7 @@ Documents have one clock, the record time. `loom.chunks` keeps the chunks of eve
 published ingestion and `loom.chunk_supersessions` when each was retired, so the
 passages a namespace served at a record time are read with `live_chunk_at_sql`. A
 document unchanged since the time asked answers its current row (`exact`); one written
-since answers the passages of then with today's title, tags and metadata
+since answers the passages of then with today's title, description, tags and metadata
 (`identified`): the full text of an earlier ingestion is not stored.
 
 What such a read never returns: a chunk an erasure stamped, a document an unfinished
@@ -54,7 +54,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeSearchOutput,
     _SearchHit,
 )
-from server.knowledge.app import copy_freshness, search, vector_index_read
+from server.knowledge.app import copy_freshness, lexical_leg, search, vector_index_read
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import past_time as store
@@ -67,10 +67,15 @@ from server.settings import settings
 # Why the block of a document read names every other kind at `none`.
 _ONE_KIND = "this read answers one kind"
 _NO_ORDINARY_ROW = "mirrored copies keep no history"
-_IDENTIFIED = KIND_LEVELS["documents"][1]
+# Why passages answer at `identified`. A get answers the head row's description beside its
+# title and tags; a search hit carries none, so a search gives the kind's own reason.
+_IDENTIFIED_PASSAGES = "the passages recorded then, with today's title, description and tags"
+# A document deleted since answers its passages with none of today's fields.
+_IDENTIFIED_DELETED = "the passages recorded then, of a document deleted since"
+_IDENTIFIED_SEARCH = KIND_LEVELS["documents"][1]
 
 _TODAYS_EXACT = ["access"]
-_TODAYS_PASSAGES = ["access", "title", "tags"]
+_TODAYS_PASSAGES = ["access", "title", "description", "tags"]
 _TODAYS_SEARCH = ["access", "title", "tags", "ranking", "vectors"]
 # The words of the gap `cut` on a search that left out a document it could return.
 _UNSEARCHED = (
@@ -113,9 +118,9 @@ class _Found:
     """What a read learned beside its answer, for the coverage block."""
 
     level: Level = "identified"
-    reason: str | None = _IDENTIFIED
+    reason: str | None = _IDENTIFIED_PASSAGES
     todays: list[str] = dataclasses.field(default_factory=lambda: list(_TODAYS_PASSAGES))
-    # Answers whose text is an earlier ingestion's while their title and tags are today's.
+    # Answers whose text is an earlier ingestion's while what `todays` names is today's.
     todays_count: int = 0
     # Documents served although a restore without a recorded delete followed the time.
     unrecorded: int = 0
@@ -259,7 +264,9 @@ def _now() -> _Asked:
 async def _missing(
     input: KnowledgeGetInput, asked: _Asked, found: _Found | None = None
 ) -> KnowledgeGetOutput:
-    block = await _coverage(input.org, input.namespace, asked, found or _Found())
+    # An answer that holds no document names only `access` as today's.
+    found = dataclasses.replace(found or _Found(), todays=list(_TODAYS_EXACT))
+    block = await _coverage(input.org, input.namespace, asked, found)
     return KnowledgeGetOutput(found=False, source_uri=input.source_uri, history_coverage=block)
 
 
@@ -341,8 +348,8 @@ async def _identified(
     asked: _Asked,
     found: _Found,
 ) -> KnowledgeGetOutput:
-    """The passages of an earlier ingestion with the head row's title, tags and
-    metadata, which are today's; none of the three for a document deleted now, whose
+    """The passages of an earlier ingestion with the head row's title, description, tags
+    and metadata, which are today's; none of the four for a document deleted now, whose
     row is no longer the document's."""
     from server.knowledge.domain.sources import json_object
 
@@ -384,11 +391,12 @@ async def _identified(
     note_document(ns, uri, revision=newest.revision, doc_version=newest.doc_version)
     found.todays_count = 0 if deleted else 1
     if deleted:
-        found.todays = list(_TODAYS_EXACT)
+        found.reason, found.todays = _IDENTIFIED_DELETED, list(_TODAYS_EXACT)
     return KnowledgeGetOutput(
         found=True,
         source_uri=uri,
         title=None if deleted else head.title,
+        description=None if deleted else head.description,
         content=None,
         tags=None if deleted else head.tags,
         metadata=None if deleted else json_object(head.metadata),
@@ -519,10 +527,15 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
             endpoint = live._rerank_endpoint(input)
             pool = live._rerank_pool(endpoint)
             query = _query_at(input, asked, embedder.model_name, query_vec, pool)
-            with vector_index_read.reporting() as vector:
+            with vector_index_read.reporting() as vector, lexical_leg.reporting() as lexical:
                 hits = await _ranked_at(input, query)
             restores = await _Restores.after(org, ns, asked)
-            found = _Found(todays=list(_TODAYS_SEARCH), searched=True, cut=restores.cut)
+            found = _Found(
+                reason=_IDENTIFIED_SEARCH,
+                todays=list(_TODAYS_SEARCH),
+                searched=True,
+                cut=restores.cut,
+            )
             kept, heads = await _kept(input, asked, query.embedding_model, hits, restores)
             results = live._as_search_hits([(ns, kept)])
             results.sort(key=lambda hit: (hit.score, hit.similarity), reverse=True)
@@ -546,6 +559,8 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
                 embedding_model=embedder.model_name,
                 reranked_by=reranked_by,
                 vector_methods=vector.vector_methods(),
+                lexical_methods=lexical.lexical_methods(),
+                tie_shortlisted_legs=lexical.tie_shortlisted_legs(),
                 coverage=await _coverage(org, ns, asked, found),
             )
 
@@ -604,12 +619,12 @@ async def _left_out(
     (`search._where`), are judged as hits are (`_kept`), so a document absent then,
     deleted since, without a row or fenced does not count, nor, under the Postgres
     authority, an ingestion a newer one stands for; under the ClickHouse authority an
-    ingestion live then beside a newer one counts, as two live ingestions are both
-    served. An ingestion with chunks under the legs' model too is one they read: it does
-    not count, but it takes a place among those judged. The ingestions are judged a step
-    at a time and a kept one ends the judging. More of them than one read takes, none
-    kept, is a read cut at its bound. No address and no number of them reaches the
-    answer."""
+    ingestion live then beside a newer one counts: a search at a past time serves every
+    ingestion live then. An ingestion with chunks under the legs' model too is one they
+    read: it does not count, but it takes a place among those judged. The ingestions are
+    judged a step at a time and a kept one ends the judging. More of them than one read
+    takes, none kept, is a read cut at its bound. No address and no number of them
+    reaches the answer."""
     ch = _default_client()
     where, params = await search._where(query, ch, other_models=True)
     unread = await store.other_model_ingestions(where, params, limit=store.UNREAD_BOUND + 1, ch=ch)

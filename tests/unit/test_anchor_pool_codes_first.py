@@ -41,7 +41,7 @@ _ROW_ORDER = " ) ORDER BY distance ASC, agent, user_id, session_id, memory_key"
 def test_codes_first_the_inner_read_has_one_bare_sort_key_and_the_pools_limit(
     coded: None,
 ) -> None:
-    text = _text(anchor_pool_sql("e.org = {org:String}"))
+    text = _text(anchor_pool_sql("e.org = {org:String}", 30))
     assert "cosineDistance(e.embedding, {qv:Array(Float32)}) AS distance," in text
     # nothing between the sort and the LIMIT, and no WITH TIES: the shape the codes serve
     assert _FROM + "ORDER BY distance ASC LIMIT {limit:UInt32}" + _ROW_ORDER + " SETTINGS " in text
@@ -63,7 +63,7 @@ def _exact_form(text: str) -> None:
 def test_a_server_without_the_codes_setting_reads_the_pool_exact() -> None:
     quantized_setting.set_quantized_codes_supported(False)
     try:
-        _exact_form(_text(anchor_pool_sql("e.org = {org:String}")))
+        _exact_form(_text(anchor_pool_sql("e.org = {org:String}", 30)))
     finally:
         quantized_setting.set_quantized_codes_supported(None)
 
@@ -72,14 +72,14 @@ def test_the_deployment_switch_off_reads_the_pool_exact(
     coded: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "vector_search_quantized_codes", False)
-    _exact_form(_text(anchor_pool_sql("e.org = {org:String}")))
+    _exact_form(_text(anchor_pool_sql("e.org = {org:String}", 30)))
 
 
 def test_the_pools_codes_follow_the_table_it_reads(coded: None) -> None:
     """A patch part on `loom.memory_embeddings`, or a plain column there, turns the codes
     off for the pool as for every other read of the table (`codes_state.codes_apply`)."""
     patch_parts.set_reading(1, "loom.memory_embeddings")
-    _exact_form(_text(anchor_pool_sql("e.org = {org:String}")))
+    _exact_form(_text(anchor_pool_sql("e.org = {org:String}", 30)))
     patch_parts.reset()
     codes_state.set_coded(set())  # a reading that found no coded column
-    _exact_form(_text(anchor_pool_sql("e.org = {org:String}")))
+    _exact_form(_text(anchor_pool_sql("e.org = {org:String}", 30)))

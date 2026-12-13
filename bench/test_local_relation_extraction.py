@@ -693,13 +693,12 @@ def test_a_retirement_check_that_fails_or_is_interrupted_erases_the_namespaces_i
     with pytest.raises(KeyboardInterrupt):
         lre.check_retire([first, second], _loom_args(loom_run="cut"))
     # The first note's last step erased its namespace. The second was registered and never
-    # reached that step: one purging erasure on the way out names both.
+    # reached that step: one erasure on the way out names both.
     own, on_exit = _erasures(loom)
     assert (own["scope_type"], own["scope_value"]) == ("namespace", f"cut-retire-{first.id}")
     assert on_exit["scope_type"] == "namespace_list" and on_exit["external"] is False
     assert json.loads(on_exit["scope_value"]) == {
         "namespaces": [f"cut-retire-{first.id}", f"cut-retire-{second.id}"],
-        "purge": True,
     }
     assert loom.calls[-1] == ("erasure.request", on_exit), "after the interrupt"
 
@@ -813,7 +812,6 @@ def test_a_loom_arm_erases_the_namespaces_it_registered_when_it_ends_or_is_inter
     assert erasure["scope_type"] == "namespace_list" and erasure["external"] is False
     assert json.loads(erasure["scope_value"]) == {
         "namespaces": ["ends-loom-extract-n", "ends-loom-extract-m"],
-        "purge": True,
     }
     assert loom.calls[-1] == ("erasure.request", erasure), "after the last note"
 
@@ -2055,8 +2053,16 @@ def test_a_drafted_type_recovers_a_label_most_of_its_members_carry_and_covers() 
     assert (scores["typed"]["all_precision"], scores["typed"]["all_recall"]) == (1.0, 0.4)
     assert scores["typed"]["null_precision"] == 0.5
     assert (scores["typed_entities"], scores["latency_p95_s"]) == (4, 3.0)
+    # The first namespace, scored on the same layout: every labelled name, none typed.
+    first_ns = scores["untyped"]
+    assert (first_ns["span_precision"], first_ns["span_recall"], first_ns["all_recall"]) == (
+        1.0,
+        1.0,
+        0.0,
+    )
     assert lre.rescore(DRAFTED, notes)[0]["scores"] == scores
-    assert "types recovered 2/4" in lre.render_drafts({**DRAFTED, "scores": scores})
+    shown = lre.render_drafts({**DRAFTED, "scores": scores})
+    assert "types recovered 2/4" in shown and "| loom-extract |" in shown
 
 
 def test_a_drafted_type_covers_a_label_held_by_more_names_than_a_draft_lists() -> None:

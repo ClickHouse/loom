@@ -45,7 +45,7 @@ from server.code.app.index.bootstrap import awaits_first_index, restrict_entry
 from server.code.domain.index import repos as code_repos
 from server.code.domain.index.remote import repo_key
 from server.code.domain.index.repos import registry_repos
-from server.core import org_quota
+from server.core import org_quota, write_deadline
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.errors import (
     AuthInsufficientError,
@@ -53,6 +53,7 @@ from server.core.errors import (
     GrantBusyError,
     LoomServerError,
     RepoQuotaError,
+    RequestDeadlineError,
     ValidationError,
     caller_text,
 )
@@ -586,7 +587,7 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
     who may call. Refuses an entry the operator's LOOM_CODE_REPOS_JSON owns — that one is
     retired by editing the deployment — and needs `confirm` equal to the namespace, so a
     mis-clicked op cannot purge an index. The rows leave through an erasure saga: a detached
-    `namespace_list` purge over the one namespace, loom-only, checkpointed, resumed by
+    `namespace_list` erasure of the one namespace, loom-only, checkpointed, resumed by
     erasure_recovery if the process dies, and proven by the residue census."""
     # Not behind the code switch: a retirement only deletes, so a maintainer can
     # remove an index on a deployment that has code intelligence off.
@@ -625,6 +626,13 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
         # Sources before the registry row, so a failure in between leaves the repository
         # registered to retry.
         sources_off = await deactivate_namespace_sources(input.org, input.namespace)
+        # Past the registry row a retry finds no repository to purge, so the namespace
+        # delete and the purge's registration after it start with a minute in hand.
+        left = write_deadline.left_s()
+        if left is not None and left <= write_deadline.HANDOFF_BEFORE_DEADLINE_S:
+            raise RequestDeadlineError(
+                "too close to the request's write deadline to retire the repository; retry it"
+            )
         registry_off = await retire.deactivate_registry_row(ch, input.org, input.namespace)
     await reg.refresh_db_repos(force=True)
     from server.identity.app.namespace import handle_namespace_delete
@@ -637,7 +645,6 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
         input.org,
         [input.namespace],
         requester=current_caller()[0] or "code.repo.remove",
-        purge=True,
         external=False,
     )
     mirror_removed = await retire.remove_mirror_if_orphaned(cfg, configured_repos())

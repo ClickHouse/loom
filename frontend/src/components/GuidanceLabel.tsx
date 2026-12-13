@@ -14,11 +14,20 @@ export const DisputeStateBadge = memo(function DisputeStateBadge({ state }: { st
   return BADGES[state !== undefined && state in BADGES ? (state as DisputeState) : "suspected"];
 });
 
-/** The team and product a definition declares it applies to, as one line; a key this build
- *  does not know is not shown, and a definition that declares neither reads "not declared". */
-export const appliesTo = (scope: { team?: string; product?: string } | undefined) =>
-  [scope?.team && `team ${scope.team}`, scope?.product && `product ${scope.product}`].filter(Boolean).join(" · ") ||
-  "not declared";
+/** The team, the product and the period a definition declares it applies to, as one line; a
+ *  key this build does not know is not shown, and a definition that declares none of the
+ *  four reads "not declared". */
+export const appliesTo = (
+  scope: { team?: string; product?: string; effective_from?: string; effective_to?: string } | undefined,
+) =>
+  [
+    scope?.team && `team ${scope.team}`,
+    scope?.product && `product ${scope.product}`,
+    scope?.effective_from && `from ${scope.effective_from}`,
+    scope?.effective_to && `to ${scope.effective_to}`,
+  ]
+    .filter(Boolean)
+    .join(" · ") || "not declared";
 
 /** The line that closes the list of the other definitions, by the dispute's state. */
 const CLOSING: Record<DisputeState, string> = {
@@ -85,6 +94,9 @@ function OtherDefinitions({ detail, closing }: { detail: DefinitionDisputeDetail
   );
 }
 
+// The reason an out-of-date hit carries. `SuggestedUse` words its event in full.
+const EVENT_REASON = "event_recheck_needed";
+
 /** How the server suggests a hit is used, with its reasons. A disputed definition also
  *  shows its state and lists the other definitions of the name. The header search shows
  *  `SuggestedUse` alone: no control sits inside its option button. */
@@ -93,11 +105,13 @@ export function GuidanceLabel({ hit }: { hit: SearchHit }) {
   if (!guidance) return null;
   const state = shownState(guidance);
   const detail = guidance.definition_dispute;
+  // The suggested use already says which event made the hit out of date, and when.
+  const reasons = hit.event ? guidance.reasons.filter((reason) => reason !== EVENT_REASON) : guidance.reasons;
   return (
     <div className="text-xs text-text-muted">
       <SuggestedUse hit={hit} />
-      {guidance.reasons.length > 0 && (
-        <span className="block">{guidance.reasons.map((reason) => reason.replaceAll("_", " ")).join(", ")}</span>
+      {reasons.length > 0 && (
+        <span className="block">{reasons.map((reason) => reason.replaceAll("_", " ")).join(", ")}</span>
       )}
       {state && detail && <OtherDefinitions detail={detail} closing={CLOSING[state]} />}
     </div>

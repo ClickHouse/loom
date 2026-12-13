@@ -5,6 +5,8 @@ than 4 KiB into the request body), and ClickHouse refuses a field longer than it
 `http_max_field_value_size`, 128 KiB by default: "Field value too long". A statement
 that binds a list whole (keys to read, groups to order last) takes it in chunks that
 each fit, measured as the driver renders them.
+
+A parameter is sent only when UTF-8 can encode every string it holds (`encodes`).
 """
 
 from __future__ import annotations
@@ -12,6 +14,8 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator, Sequence
 
 from clickhouse_connect.driver.binding import format_bind_value
+
+from server.core.hashing import valid_unicode
 
 # Half the server's default field limit: room for the driver's quoting and for a
 # server configured lower.
@@ -65,3 +69,29 @@ def fitting[T](values: Sequence[T], *, limit: int = FIELD_BYTES) -> list[T]:
 def fits[T](values: Sequence[T], *, limit: int = FIELD_BYTES) -> bool:
     """Whether one parameter of at most `limit` bytes carries all of `values`."""
     return len(format_bind_value(list(values)).encode()) <= limit
+
+
+def encodes(value: object) -> bool:
+    """Whether UTF-8 can encode every string a bound parameter holds: the value itself,
+    the items of a list or tuple, the keys and values of a map, at any depth. Bytes,
+    numbers, dates and None hold none.
+
+    A lone surrogate (half of a UTF-16 pair, which JSON can carry) is the string it
+    cannot. The driver fails to plan a read that binds one, an internal error for what is
+    a client's input, and sends a command's parameters in the URL, where the surrogate is
+    dropped and the statement carries another string."""
+    if isinstance(value, str):
+        return value.isascii() or valid_unicode(value)
+    if isinstance(value, (list, tuple)):
+        # A loop with the string case inline: a key list is thousands of strings, and a
+        # call for each costs more than the check.
+        for item in value:
+            if isinstance(item, str):
+                if not (item.isascii() or valid_unicode(item)):
+                    return False
+            elif not encodes(item):
+                return False
+        return True
+    if isinstance(value, dict):
+        return all(encodes(key) and encodes(item) for key, item in value.items())
+    return True

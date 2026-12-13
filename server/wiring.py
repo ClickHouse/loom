@@ -29,10 +29,12 @@ def wire() -> None:
     from server.erasure.store.consent import ConsentPolicy, use_policy
     from server.identity.app import retention_stamp
     from server.identity.app.directory import IdentityDirectory
+    from server.knowledge.app import anchor_lag
     from server.knowledge.domain.live_chunks import live_chunk_sql
     from server.memory.app import (
         blacklist_guard,
         code_link_lag,
+        graph_settle,
         graph_write_marks,
         provenance,
         suite_holds,
@@ -52,6 +54,7 @@ def wire() -> None:
     from server.tasks.app.budget_notifications import schedule
 
     add_insert_observer(graph_write_marks.observe_insert)
+    add_insert_observer(graph_settle.observe_insert)
     set_row_stamper(retention_stamp.stamp_rows)
     use_directory(IdentityDirectory())
     use_observer(schedule)
@@ -100,5 +103,10 @@ def wire() -> None:
             ),
             code_tier_counts=lambda: tier_health.fleet_counts(),
             code_link_counts=lambda: (code_link_lag.behind(), code_link_lag.followed()),
+            doc_anchor_counts=lambda: (
+                anchor_lag.behind(),
+                anchor_lag.failing(),
+                anchor_lag.mark_lag_p95(),
+            ),
         )
     )

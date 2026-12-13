@@ -39,6 +39,7 @@ from server.observability import cost_accumulator, degradations
 from server.observability.budget import budget_snapshot
 from server.workers.status import get_registry
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.principals import principal
 
 
 class StubCH:
@@ -246,7 +247,9 @@ async def test_replay_runs_under_the_stored_scope_and_unbinds_after(
     seen: list[Any] = []
     before = customer.attribution()
 
-    async def _handler(input, *, rule_agent):
+    async def _handler(input, *, rule_agent, replayed):
+        # A replay has no token: it never settles capture review again.
+        assert replayed is True
         seen.append((request_scope(), customer.attribution(), writer_actor(), rule_agent))
         return MemorySetFromMessagesOutput()
 
@@ -283,9 +286,7 @@ async def test_a_deferred_write_replays_under_its_tokens_capture_origin(
     from server.memory.api.models_bulk import MemorySetFromMessagesOutput
     from server.memory.app.provenance import capture_origin
 
-    token = current_auth_var.set(
-        SimpleNamespace(subject="sa:cc", is_service_account=True, capture_origin="claude-code")
-    )
+    token = current_auth_var.set(principal(subject="sa:cc", capture_origin="claude-code"))
     try:
         payload, _, _ = q.payload_for(_input(), scope=WHOLE_NAMESPACE)
     finally:
@@ -294,7 +295,7 @@ async def test_a_deferred_write_replays_under_its_tokens_capture_origin(
     assert q.CAPTURE_ORIGIN_KEY not in queue.rebuild_input({"payload": payload}).model_dump()
     seen: list[str] = []
 
-    async def _handler(input, *, rule_agent):
+    async def _handler(input, *, rule_agent, replayed):
         seen.append(capture_origin())
         return MemorySetFromMessagesOutput()
 
@@ -522,7 +523,7 @@ async def test_a_replay_with_a_fact_its_writer_deleted_ends_done_with_no_attempt
 
     wrote: list[str] = []
 
-    async def _fenced_write(bulk_input: Any) -> MemoryBulkSetOutput:
+    async def _fenced_write(bulk_input: Any, **_kw: Any) -> MemoryBulkSetOutput:
         scope = bulk_input.model_dump(exclude={"entries"})
         await refusals.check_clickhouse(
             ch, [refusals.content_policy_row(scope, e.value) for e in bulk_input.entries]
@@ -993,8 +994,10 @@ async def test_a_replays_stored_row_is_spend_of_its_namespace_and_its_user(
     del row["args"]  # empty, the column's default: the local insert cannot type an empty map
     await ch.insert("loom.agent_events", [row])
 
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+
     async def spent(user_id: str) -> tuple[float, float]:
-        read = await budget_snapshot("org-a", "one", user_id=user_id, read_uncapped=True, ch=ch)
+        read = await budget_snapshot("org-a", "one", user_id=user_id, for_status=True)
         return read.spent, read.user_spent
 
     assert await spent("user-s1") == (0.0015, 0.0015)
@@ -1322,11 +1325,16 @@ async def test_a_held_replay_is_marked_held_with_its_reason_until_its_hold_ends(
 
 @pytest.fixture
 def at_limit(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """Org `o` under the ClickHouse authority, with a memories limit of 1."""
-    from server.core import org_quota, pg
+    """Org `o` with a memories limit of 1, counted at 1, its early check run as under the
+    Postgres authority (the queue here is the ClickHouse fake)."""
+    from server.core import org_quota
+
+    async def counted(org: str, unit: str) -> int:
+        return 1
 
     org_quota.reset()
-    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(org_quota, "pg", SimpleNamespace(enabled=lambda: True))
+    monkeypatch.setattr(org_quota, "counted_usage", counted)
     org_quota.set_limit("o", org_quota.MEMORIES, 1)
     yield org_quota
     org_quota.reset()
@@ -1338,8 +1346,9 @@ async def test_a_refusal_after_the_extraction_spends_an_attempt(
 ) -> None:
     from server.core.errors import QuotaExceededError
 
-    # The org had room for one more: the extraction ran and its facts did not fit.
-    error = QuotaExceededError("memories", 1, 0, 3, None)
+    # No commit of this process found the org at its limit: the extraction ran, and its
+    # facts did not fit.
+    error = QuotaExceededError("memories", 1, 0, 3, "2026-01-01T00:00:00+00:00")
     ch = _replaying(monkeypatch, error)
     res = await worker.run_pass(worker.ExtractionQueueConfig(max_attempts=3))
     written = ch.inserts[-1][1][0]
@@ -1353,7 +1362,7 @@ async def test_an_org_with_no_room_makes_no_extraction_call(
     monkeypatch: pytest.MonkeyPatch, at_limit: Any
 ) -> None:
     ch = _replaying(monkeypatch, AssertionError("the extraction ran"))
-    at_limit.record("o", at_limit.MEMORIES, 1)
+    at_limit.hold("o", at_limit.MEMORIES)  # a commit of this process was refused
     res = await worker.run_pass(worker.ExtractionQueueConfig(max_attempts=3))
     written = ch.inserts[-1][1][0]
     assert (res.skipped, res.failures) == (1, [])
@@ -1802,7 +1811,7 @@ async def _replay(monkeypatch: pytest.MonkeyPatch, handler: Any, *, run_id: str 
     import server.memory.app.extract.handler as mx
     from server.memory.api.models_bulk import MemorySetFromMessagesOutput
 
-    async def stub(input: Any, *, rule_agent: str) -> MemorySetFromMessagesOutput:
+    async def stub(input: Any, *, rule_agent: str, replayed: bool) -> MemorySetFromMessagesOutput:
         assert input.run_id == run_id
         return MemorySetFromMessagesOutput(written=await handler())
 

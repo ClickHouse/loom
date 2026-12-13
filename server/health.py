@@ -99,8 +99,9 @@ def _health_provider_fields(
     from server.embedding.embedder import effective_embedding_dim, embedder_is_fake
     from server.insights.app import provider_runtime
     from server.insights.app.analysis import analysis_state
+    from server.knowledge.app import anchor_lag
     from server.llm.client import llm_is_fake
-    from server.memory.app import code_link_lag
+    from server.memory.app import code_link_lag, event_coverage_gaps
     from server.observability import instance as _instance
     from server.observability import provider_health
     from server.observability.problems import HealthState, collect_problems, derive_status
@@ -153,6 +154,8 @@ def _health_provider_fields(
             code_repos=known_repo_count(),
             code_repos_untriggered=ingest_trigger.untriggered(),
             memory_links_behind=code_link_lag.behind(),
+            document_anchors_behind=anchor_lag.behind(),
+            out_of_date_gaps=event_coverage_gaps.gaps(),
         ),
     )
     return {
@@ -166,6 +169,9 @@ def _health_provider_fields(
         "providers_degraded": fake_embedding or fake_llm or provider_status["degraded"],
         "fake_embedding": fake_embedding,
         "fake_llm": fake_llm,
+        # The deferred extraction worker writes the turns a client sends with `defer`, the
+        # only past-session turns a namespace keeps with recording off.
+        "extraction_queue_enabled": settings.extraction_queue_enabled,
         "providers": provider_status["providers"],
         "problems": [p.as_dict() for p in problems],
     }
@@ -239,12 +245,15 @@ def _calibration_block(fake_embedding: bool) -> dict[str, object]:
         "abstain_threshold": round(calibration.abstain_threshold, 4),
         "conflict_threshold": round(calibration.conflict_threshold, 4),
         "duplicate_threshold": round(calibration.duplicate_threshold, 4),
+        "rule_paraphrase_p10": round(calibration.rule_paraphrase_p10, 4),
+        "rule_distractor_p90": round(calibration.rule_distractor_p90, 4),
+        "instruction_close_threshold": round(calibration.instruction_close_threshold, 4),
     }
 
 
 def _ratelimit_block() -> dict[str, Any]:
     """Which backend holds the rate buckets: "shared" means the web workers of
-    this server draw from one table; "per-process" means the cap is divided by
+    this server draw from one table; "per-process" means the rate is divided by
     replicas × workers and a keep-alive client sees 1/N."""
     try:
         from server.core.ratelimit import get_limiter
@@ -409,6 +418,7 @@ async def health(
     opts in to per-subsystem checks, each reported independently: only `clickhouse` makes
     the whole response degraded. `capacity` answers only an unscoped platform admin.
     """
+    from server.core import pg
     from server.core.provider_process import process_identity
     from server.observability import instance as _instance
 
@@ -442,11 +452,9 @@ async def health(
         "ch_ok": ch_ok,
         "mode": _mode(),
         # Which store holds live memory; under postgres, whether it answers.
-        "storage_authority": settings.storage_authority,
+        "storage_authority": pg.authority(),
         **prov,
     }
-    from server.core import pg
-
     if pg.enabled():
         out["pg_ok"] = await _pg_ok()
         # The detail is opt-in: the default answer stays one ping for a liveness probe.

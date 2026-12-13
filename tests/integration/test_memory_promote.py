@@ -138,6 +138,27 @@ async def test_promote_does_not_affect_private(detector) -> None:
 
 
 @pytest.mark.asyncio
+async def test_promote_copies_an_object_whose_rendering_is_not_its_text(
+    detector, ch_client
+) -> None:
+    """Fails when the promotion compares its source's stored text with the rendering a
+    read serves: a whole float, a null member and an empty object member differ between
+    the two, and the promotion answers 503 `ADMISSION_CONTENDED` on every call."""
+    value = {"whole": 1.0, "none": None, "empty": {}, "kept": "x"}
+    await detector.memory.set("odd_object", value, memory_type="semantic")
+    result = await detector.memory.promote("odd_object", rationale="x")
+    assert result["shared_memory_key"] == "odd_object"
+    rows = ch_client.query(
+        """
+        SELECT memory_key FROM loom.shared FINAL
+        WHERE org = 'clickhouse' AND namespace = {ns:String}
+        """,
+        parameters={"ns": detector.namespace},
+    ).result_rows
+    assert rows == [("odd_object",)]
+
+
+@pytest.mark.asyncio
 async def test_promote_nonexistent_source_returns_404(detector) -> None:
     """Promoting a memory that doesn't exist raises NotFound."""
     with pytest.raises(Exception) as ei:
@@ -233,20 +254,24 @@ async def test_demote_then_re_promote_works(detector) -> None:
 @pytest.mark.asyncio
 async def test_promote_and_demote_emit_audit_rows(detector, ch_client) -> None:
     """Both memory.promote and memory.demote are flagged audit=True."""
+    from tests.integration._eventually import eventually
+
     await detector.memory.set("audited", {"v": 1}, memory_type="semantic")
     await detector.memory.promote("audited", rationale="for the audit trail")
     await detector.memory.demote("audited", rationale="rolled back")
 
-    rows = ch_client.query(
-        """
-        SELECT event_type FROM loom.audit_log
-        WHERE namespace = {ns:String} AND event_type IN ('memory.promote', 'memory.demote')
-        """,
-        parameters={"ns": detector.namespace},
-    ).result_rows
-    event_types = {r[0] for r in rows}
-    assert "memory.promote" in event_types
-    assert "memory.demote" in event_types
+    async def both() -> bool:
+        rows = ch_client.query(
+            """
+            SELECT event_type FROM loom.audit_log
+            WHERE namespace = {ns:String} AND event_type IN ('memory.promote', 'memory.demote')
+            """,
+            parameters={"ns": detector.namespace},
+        ).result_rows
+        return {r[0] for r in rows} == {"memory.promote", "memory.demote"}
+
+    # The transport's row lands after the call answers.
+    await eventually(both, description="the promote and demote audit rows")
 
 
 @pytest.mark.asyncio

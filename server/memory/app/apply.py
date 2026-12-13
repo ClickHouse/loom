@@ -23,9 +23,9 @@ session]) with the filters and `LIMIT n + 1` so truncation is reported,
 or one search call, over-fetched per key, read up to one past `limit` of
 the caller's rows, or for `rows` one bulk read of the named keys under the
 call's exact identity, or one per part when the keys exceed one statement
-parameter. Execution goes through the same
-handlers a single-row call uses — the versioned delete, touch, lock — so every
-guard (locks, policy, blacklist) fires per row; a 423 becomes a `refused` row,
+parameter. Execution goes through the same handlers a single-row call uses —
+the delete (on ClickHouse the versioned delete), touch, lock — so every guard
+(locks, policy, blacklist) fires per row; a 423 becomes a `refused` row,
 never a failed batch. Label and demote are the two writes loom had no
 single-row op for; they are version rows here, mirrored onto the
 embeddings table the way touch mirrors expiry. Never an ALTER UPDATE on
@@ -47,6 +47,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from server.core import pg
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now, to_naive_utc_second
 from server.core.datetimes import to_naive_utc as _naive
@@ -64,11 +65,18 @@ from server.memory.api.models_apply import (
     ApplyRowRef,
     ApplyTarget,
 )
-from server.memory.api.models_crud import MemoryDeleteVersionInput, MemoryTouchInput
+from server.memory.api.models_crud import (
+    MemoryDeleteInput,
+    MemoryDeleteOutput,
+    MemoryDeleteVersionInput,
+    MemoryDeleteVersionOutput,
+    MemoryTouchInput,
+)
 from server.memory.api.models_lock import MemoryLockInput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.domain import lock as _lock
 from server.memory.domain import trust
+from server.memory.domain.request_repo import without_request_repo
 from server.memory.domain.resolved_head import (
     NO_LIVE_HEAD_DETAIL,
     ROW_CHANGED_DETAIL,
@@ -272,17 +280,20 @@ async def resolve(input: Any) -> tuple[list[Any], bool]:
     # No `session_id`: a session filter would leave out a long value's set chunks. One row
     # past `limit` says `truncated`.
     top_k = per_key_fetch(limit + 1)
-    out = await handle_memory_search(
-        MemorySearchInput(
-            org=input.org,
-            namespace=input.namespace,
-            agent=input.agent,
-            user_id=input.user_id,
-            query=target.search.query,
-            top_k=top_k,
-            namespace_scope="this",
+    # Every match, those an instruction file of the request's repository carries
+    # included: a wide write reaches each row it matched.
+    with without_request_repo():
+        out = await handle_memory_search(
+            MemorySearchInput(
+                org=input.org,
+                namespace=input.namespace,
+                agent=input.agent,
+                user_id=input.user_id,
+                query=target.search.query,
+                top_k=top_k,
+                namespace_scope="this",
+            )
         )
-    )
     rows = []
     seen: set[str] = set()
     mine = (input.agent, input.user_id, input.session_id)
@@ -423,10 +434,33 @@ async def apply_named(head: Any | None, ref: ApplyRowRef, input: Any) -> ApplyRo
     return await apply_one(head, input)
 
 
+async def _delete(row: Any, ident: dict[str, str], base: dict[str, Any]) -> ApplyRow:
+    """Tombstone `row` only while it is its key's live head. Under Postgres the delete's
+    commit checks the head in its own transaction, so it takes no key lease and runs no
+    check after the tombstone; on ClickHouse the versioned delete does both."""
+    from server.memory.app.handlers import handle_memory_delete, handle_memory_delete_version
+
+    out: MemoryDeleteOutput | MemoryDeleteVersionOutput
+    if pg.enabled():
+        out = await handle_memory_delete(
+            MemoryDeleteInput(**ident, memory_key=row.memory_key), expected_version=row.version
+        )
+    else:
+        out = await handle_memory_delete_version(
+            MemoryDeleteVersionInput(**ident, memory_key=row.memory_key, version=row.version)
+        )
+        if out.reason == "version_changed":
+            return ApplyRow(**base, status="refused", detail=ROW_CHANGED_DETAIL)
+    if out.tombstoned:
+        return ApplyRow(**{**base, "version": out.version}, status="applied")
+    # `found: false`: the key holds no live row, which is what a delete asks for.
+    return ApplyRow(**base, status="noop")
+
+
 async def apply_one(row: Any, input: Any) -> ApplyRow:
     """Apply `input.action` to one resolved row through the single-row
     handlers, each held to `row.version`, translating a refusal into a row status."""
-    from server.memory.app.handlers import handle_memory_delete_version, handle_memory_touch
+    from server.memory.app.handlers import handle_memory_touch
     from server.memory.app.lock import handle_memory_lock
 
     base = _selected(row)
@@ -449,15 +483,7 @@ async def apply_one(row: Any, input: Any) -> ApplyRow:
         return ApplyRow(**base, status="would_apply")
     try:
         if input.action == "delete":
-            out = await handle_memory_delete_version(
-                MemoryDeleteVersionInput(**ident, memory_key=row.memory_key, version=row.version)
-            )
-            if out.tombstoned:
-                return ApplyRow(**{**base, "version": out.version}, status="applied")
-            if out.reason == "version_changed":
-                return ApplyRow(**base, status="refused", detail=ROW_CHANGED_DETAIL)
-            # `found: false`: the key holds no live row, which is what a delete asks for.
-            return ApplyRow(**base, status="noop")
+            return await _delete(row, ident, base)
         if input.action == "expire":
             spec: ApplyExpire = input.expire
             out_t = await handle_memory_touch(

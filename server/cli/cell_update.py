@@ -13,7 +13,7 @@ from typing import Any
 from server.cli import cell as cell_cli
 from server.cli._ch import run_control_connected, writes
 from server.cli.cell_prepare import _WAIT_MAX_S
-from server.core import cell_identity
+from server.core import cell_identity, pg
 from server.settings import settings
 
 
@@ -22,7 +22,7 @@ def _args_problem(args: argparse.Namespace) -> str:
         return "--cell names 1 to 32 of a-z, 0-9, -"
     if settings.cell != args.cell:
         return f"update runs with this cell's configuration: set LOOM_CELL={args.cell}"
-    if settings.storage_authority != "postgres" or not settings.pg_dsn:
+    if not pg.enabled() or not settings.pg_dsn:
         return "update needs LOOM_STORAGE_AUTHORITY=postgres and this cell's LOOM_PG_DSN"
     if not math.isfinite(args.wait) or not 0 <= args.wait <= _WAIT_MAX_S:
         return f"--wait is finite, nonnegative and at most {_WAIT_MAX_S} seconds"

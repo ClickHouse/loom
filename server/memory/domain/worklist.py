@@ -69,6 +69,18 @@ KINDS: tuple[Kind, ...] = (
         row=False,
     ),
     Kind(
+        kind="user_contradicted",
+        reason=(
+            "Two or more people said in coding sessions that were served this memory that "
+            "it is wrong, and it still holds the text they saw. A writer revises it, which "
+            "clears the mark; if it still holds, an admin dismisses the corrections with "
+            "memory.user_corrections.dismiss."
+        ),
+        settle_op="memory.update_by_id",
+        settle_role="writer",
+        row=False,
+    ),
+    Kind(
         kind=EVIDENCE_CHANGED,
         reason=(
             "The fact cites a document whose title or text has changed since it was "
@@ -120,19 +132,20 @@ KINDS: tuple[Kind, ...] = (
         kind="proposal",
         reason=(
             "The row was written as a proposal and waits for a person to accept or reject "
-            "it. Its served count holds the reads of every live copy of its key; 0 means "
-            "no read returned the key, and a read returns a proposal only when it asks for "
-            "proposals."
+            "it. An admin of the namespace decides it; in a namespace that is its writer's "
+            "own, the writer keeps or drops a session memory it wrote. Its served count "
+            "holds the reads of every live copy of its key; 0 means no read returned the "
+            "key, and a read returns a proposal only when it asks for proposals."
         ),
         settle_op="memory.proposal_decide",
-        settle_role="admin",
+        settle_role="writer",
     ),
     Kind(
         kind=CURATOR_DRAFT_KIND,
         reason=(
-            "The curator drafted an answer to a repeated question from a shared document. "
-            "It is a candidate, not a fact, and no reader is served it until an admin "
-            "accepts or rejects it."
+            "The curator drafted an answer to a repeated question or to a missing-knowledge "
+            "report from a shared document. It is a candidate, not a fact, and no reader "
+            "is served it until an admin accepts or rejects it."
         ),
         settle_op="learnings.review",
         settle_role="admin",
@@ -150,7 +163,24 @@ KINDS: tuple[Kind, ...] = (
         row=False,
         listing_role="writer",
     ),
+    Kind(
+        kind="correction",
+        reason=(
+            "The correction stopped before it ended, or ended with a change plan that waits "
+            "for review. A signed-in admin of the namespace who did not prepare the plan "
+            "accepts it; the correction's opener or an admin rejects it, or cancels a "
+            "correction that stopped."
+        ),
+        settle_op="knowledge.corrections.apply",
+        settle_role="admin",
+        row=False,
+        listing_role="writer",
+    ),
 )
+
+# The kinds that count a caller below admin only its own. A stored count is an admin's
+# read, so `finding_history.shown_worklist` shows it to an admin alone.
+OWN_BELOW_ADMIN: frozenset[str] = frozenset({"correction"})
 
 # What the served count holds, said once on every answer.
 SERVED_COVERS = (

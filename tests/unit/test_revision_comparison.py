@@ -38,6 +38,8 @@ KEY = "metric/active-users"
 TEAM = "team-metrics"
 HOME = "alice-home"
 ANY: dict[str, list[str]] = {field: [] for field in rc.TASK_SET_FIELDS}
+# The digests of the two sides' runs in the rows a test builds by hand.
+D1, D2 = 0x1D1D1D1D1D1D1D1D, 0xD2D2D2D2D2D2D2D2
 
 
 def _run(run_id: str, namespace: str = TEAM, grade: str = "", **columns: Any) -> str:
@@ -64,22 +66,28 @@ def _compared(
     kind: str = MEMORY,
     task_set: dict[str, list[str]] | None = None,
     turns: list[str] | None = None,
+    entered: tuple[list[tuple[str, int]], list[str]] | None = None,
 ) -> rc.Comparison:
     """The answer for version 1 against version 2 of `KEY` in `TEAM`. `served` holds
     one (run label, version) for each receipt, `runs` the run rows stored, `read` the
     namespaces whose run rows are read. With `turns`, the rows of the turn ledger, the
-    cost read runs too, a run row that has not ended lasting until `CALL`."""
+    cost read runs too, a run row that has not ended lasting until `CALL`. `entered`
+    holds what was written between the two reads, which the cost read alone sees:
+    receipts as `served` holds them, then run rows and turns."""
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
-    values = ", ".join(
-        f"('{now}', 'o', '{TEAM}', '{kind}', '{KEY}', {version}, '{label}')"
-        for label, version in served
-    )
-    receipts = (
-        "INSERT INTO loom.read_receipts (ts, org, namespace, kind, item_key, version, run_id)"
-        f" VALUES {values}"
-    )
+
+    def receipts(labels: list[tuple[str, int]]) -> str:
+        values = ", ".join(
+            f"('{now}', 'o', '{TEAM}', '{kind}', '{KEY}', {version}, '{label}')"
+            for label, version in labels
+        )
+        return (
+            "INSERT INTO loom.read_receipts"
+            f" (ts, org, namespace, kind, item_key, version, run_id) VALUES {values}"
+        )
+
     ledger = [] if turns is None else [ddl("agent_turn_usage"), *turns]
-    ch = LocalCH(ddl("read_receipts"), ddl("agent_runs"), receipts, *runs, *ledger)
+    ch = LocalCH(ddl("read_receipts"), ddl("agent_runs"), receipts(served), *runs, *ledger)
     item: tuple[Any, ...] = (ch, "o", TEAM, kind, KEY)
     asked: dict[str, Any] = {
         "since": now - timedelta(hours=1),
@@ -89,6 +97,8 @@ def _compared(
         "task_set": {**ANY, **(task_set or {})},
     }
     rows = asyncio.run(receipt_reads.run_comparison(*item, **asked, listed=rc.VALUES_LISTED))
+    if entered is not None:
+        ch.setup += [receipts(entered[0]), *entered[1]]
     costs = [] if turns is None else asyncio.run(receipt_reads.runs_cost(*item, **asked, now=CALL))
     return rc.comparison(kind, ((1,), (2,)), rows, (0, 0), costs=costs)
 
@@ -516,17 +526,69 @@ def test_a_run_outside_the_task_set_in_the_same_window_makes_the_cost_unknown() 
     assert _cost(answer.compared) == (0.25, 1, 1, 2)
 
 
+# A run of known cost whose receipt, row and turns land after the comparison read.
+_LATE = [_session_run("late", "s-late", 0, 10), _turn("s-late", 5, "3"), _turn("s-late", 6, "4")]
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    ("entered", "baseline"),
+    [
+        (None, (0.5, 1, 1, 1)),
+        (([("late", 1)], _LATE), (None, 0, 0, 2)),
+        # `open` is served the compared revision too and leaves the side as `late`
+        # enters it: both reads count two runs.
+        (([("late", 1), ("open", 2)], _LATE), (None, 0, 0, 2)),
+        (([("late", 1)], [_session_run("late", "s-late", 0, None)]), (None, 0, 0, 2)),
+        (([("open", 2)], []), (None, 0, 0, 2)),
+    ],
+    ids=[
+        "the_same_runs",
+        "a_run_of_known_cost_entered",
+        "one_entered_as_one_left",
+        "a_run_that_has_not_ended_entered",
+        "a_run_left",
+    ],
+)
+def test_a_side_whose_runs_differ_between_the_two_reads_has_unknown_cost(
+    entered: tuple[list[tuple[str, int]], list[str]] | None,
+    baseline: tuple[float | None, int, int, int],
+) -> None:
+    """The baseline holds a run that has not ended and one of known cost, and rows land
+    between the comparison read and the cost read. Fails when the turns or the amount
+    of a run the side does not count are in its figures, when a side whose runs changed
+    keeps a figure, or when the side whose runs did not change loses its own."""
+    answer = _compared(
+        [("open", 1), ("known", 1), ("other", 2)],
+        [
+            _session_run("open", "s-open", 0, None),
+            _session_run("known", "s-known", 0, 10),
+            _session_run("other", "s-other", 0, 10),
+        ],
+        turns=[_turn("s-open", 5), _turn("s-known", 5, "0.5"), _turn("s-other", 5, "0.25")],
+        entered=entered,
+    )
+
+    assert (answer.baseline.runs, answer.compared.runs) == (2, 1)
+    assert _cost(answer.baseline) == baseline
+    assert _cost(answer.compared) == (0.25, 1, 1, 0)
+
+
 def test_unknown_cost_is_null_never_zero() -> None:
     """Fails when `agent_execution_usd` is 0 with `runs_with_cost` 0, or a known cost of
     nothing is printed as unknown."""
-    rows = [_counted(1, runs=3), _counted(2, runs=2)]
+    rows = [_counted(1, runs=3, runs_digest=D1), _counted(2, runs=2, runs_digest=D2)]
     unknown = rc.comparison(MEMORY, ((1,), (2,)), rows, (0, 0))
     for side in (unknown.baseline, unknown.compared):
         assert side.cost.agent_execution_usd is None
         assert (side.cost.turns, side.cost.runs_with_cost) == (0, 0)
 
     free = rc.comparison(
-        MEMORY, ((1,), (2,)), rows, (0, 0), costs=[RunsCost(1, runs=2, turns=5, cost=0.0)]
+        MEMORY,
+        ((1,), (2,)),
+        rows,
+        (0, 0),
+        costs=[RunsCost(1, runs=2, turns=5, cost=0.0, side_digest=D1)],
     )
     assert _cost(free.baseline) == (0.0, 5, 2, 1)
     assert _cost(free.compared) == (None, 0, 0, 2)
@@ -536,25 +598,31 @@ def test_unknown_cost_is_null_never_zero() -> None:
 
 
 def test_the_cost_counts_sum_to_the_sides_runs() -> None:
-    """Fails when `runs_with_cost` and `runs_cost_unknown` do not sum to `runs`, also
-    when the cost read counted a run the comparison read did not."""
-    rows = [_counted(1, runs=12), _counted(2, runs=4)]
-    for known in (
-        [],
-        [RunsCost(1, 9, 41, 1.2500004)],
-        [RunsCost(1, 12, 50, 3), RunsCost(2, 5, 9, 1)],
-    ):
+    """Fails when `runs_with_cost` and `runs_cost_unknown` do not sum to `runs` or one
+    is negative, when a cost row whose digest is not the side's gives the side a
+    figure, or when a row with the side's digest and no more runs than the side does
+    not."""
+    rows = [_counted(1, runs=12, runs_digest=D1), _counted(2, runs=4, runs_digest=D2)]
+
+    def answered(*known: RunsCost) -> rc.Comparison:
         answer = rc.comparison(MEMORY, ((1,), (2,)), rows, (0, 0), costs=known)
         for side in (answer.baseline, answer.compared):
             assert side.cost.runs_with_cost + side.cost.runs_cost_unknown == side.runs
             assert side.cost.runs_with_cost >= 0 and side.cost.runs_cost_unknown >= 0
-    partial = rc.comparison(
-        MEMORY, ((1,), (2,)), rows, (0, 0), costs=[RunsCost(1, 9, 41, 1.2500004)]
-    )
+        return answer
+
+    answered()
+    whole = answered(RunsCost(1, 12, 50, 3, D1), RunsCost(2, 4, 9, 1, D2))
+    assert (_cost(whole.baseline), _cost(whole.compared)) == ((3, 50, 12, 0), (1, 9, 4, 0))
+    partial = answered(RunsCost(1, 9, 41, 1.2500004, D1))
     assert _cost(partial.baseline) == (1.25, 41, 9, 3)
-    # More runs of known cost than the side counts: a run entered between the reads.
-    entered = rc.comparison(MEMORY, ((1,), (2,)), rows, (0, 0), costs=[RunsCost(2, 5, 9, 1)])
-    assert _cost(entered.compared) == (None, 0, 0, 4)
+    # Ten runs of known cost under another digest: the cost read held other runs than
+    # the side's twelve, so none of its figures is the side's.
+    other = answered(RunsCost(1, 10, 48, 4.25, D2))
+    assert _cost(other.baseline) == (None, 0, 0, 12)
+    # The side's digest with more runs of known cost than the side counts.
+    more = answered(RunsCost(1, 13, 50, 3, D1), RunsCost(2, 5, 9, 1, D2))
+    assert (_cost(more.baseline), _cost(more.compared)) == ((None, 0, 0, 12), (None, 0, 0, 4))
 
 
 # ------------------------------------------------------------------ the suites
@@ -708,8 +776,8 @@ _COST_ONLY = (
 def test_the_statement_says_the_cost_and_what_it_leaves_out() -> None:
     """Fails when a cost sentence differs from the pinned text, a side with no run or
     an answer with no run says a cost, or a suite sentence appears with `suites` null."""
-    rows = [_counted(1, runs=12), _counted(2, runs=12)]
-    known = [RunsCost(1, runs=9, turns=41, cost=1.25)]
+    rows = [_counted(1, runs=12, runs_digest=D1), _counted(2, runs=12, runs_digest=D2)]
+    known = [RunsCost(1, runs=9, turns=41, cost=1.25, side_digest=D1)]
 
     def said(**given: Any) -> str:
         answer = rc.comparison(MEMORY, ((3,), (7,)), given.pop("rows", rows), (0, 0), **given)
@@ -722,8 +790,11 @@ def test_the_statement_says_the_cost_and_what_it_leaves_out() -> None:
         " Compared: the agent execution cost of its 12 runs is unknown."
         f" {_COST_ONLY}"
     )
-    whole = [RunsCost(1, runs=12, turns=1, cost=0.000001), RunsCost(2, runs=1, turns=7, cost=3.0)]
-    assert said(costs=whole, rows=[_counted(1, runs=12), _counted(2, runs=2)]) == (
+    whole = [
+        RunsCost(1, runs=12, turns=1, cost=0.000001, side_digest=D1),
+        RunsCost(2, runs=1, turns=7, cost=3.0, side_digest=D2),
+    ]
+    assert said(costs=whole, rows=[rows[0], _counted(2, runs=2, runs_digest=D2)]) == (
         "Baseline: agent execution cost 0.000001 USD over 1 turn of 12 runs."
         " Compared: agent execution cost 3 USD over 7 turns of 1 run; the cost of 1 run is"
         " unknown."
@@ -836,6 +907,7 @@ def _set(served: int, **changed: Any) -> dict[str, Any]:
         "ambiguous": 0,
         "outside": 0,
         "runs": 1,
+        "runs_digest": D1 if served == 1 else D2,
         "passed": 0,
         "failed": 0,
         "ungraded": 1,
@@ -873,7 +945,9 @@ def test_the_four_reads_bind_the_item_the_two_revisions_and_the_task_set(env) ->
             _set(3, labels=4, model_differs=1),
         ]
     )
-    fake.all.append([{"served": 2, "runs": 1, "turns": 6, "cost": Decimal("0.4200004")}])
+    fake.all.append(
+        [{"served": 2, "runs": 1, "turns": 6, "cost": Decimal("0.4200004"), "side_digest": D2}]
+    )
 
     out = _call(h, task_set={"model": ["m-large", ""]}, run_namespaces=["team"])
 
@@ -926,9 +1000,10 @@ def test_the_four_reads_bind_the_item_the_two_revisions_and_the_task_set(env) ->
     }
     assert (out.served_both, out.differs, out.note) == (4, ["model"], rc.NOTE)
     assert (out.since, out.until) == ("2026-05-02T09:30:15.000Z", "2026-06-01T09:30:15.000Z")
-    # The answer names no run, no reader and no content hash.
+    # The answer names no run, no reader and no content hash, and serves no digest.
     text = out.model_dump_json()
     assert H1 not in text and H2 not in text and "run_id" not in text
+    assert "digest" not in text and str(D2) not in text
 
 
 def test_an_execution_in_the_run_ledger_and_a_procedure_ledger_counts_once(env) -> None:
@@ -1112,7 +1187,7 @@ def test_result_sets_are_read_for_an_administrator_and_by_the_stored_hashes() ->
 
         gate.return_value = True
         found = asyncio.run(sr.sets_for_contents("o", "n", KEY, {H1, H2}))
-        reads.assert_awaited_once_with("o", "n", [KEY], ch=None)
+        reads.assert_awaited_once_with("o", "n", [KEY], target_kind="memory", ch=None)
         assert found == [groups[0], groups[2]]
         # A record that stored neither hash matches no set, and reads none.
         assert asyncio.run(sr.sets_for_contents("o", "n", KEY, set())) == []
@@ -1398,5 +1473,6 @@ def test_the_op_is_viewer_read_only_experimental_unlisted_and_refused_to_narrowe
     assert not listed_under_all(op) and op.name not in _MCP_HIDDEN_OPS
     # An item's receipts count reads other users made: a narrowed token is refused.
     assert not honours_read_scope(op.name)
-    assert op.name in NOT_IN_DASHBOARD
+    # The Compare button of the dashboard's Served revisions section reads it.
+    assert op.name not in NOT_IN_DASHBOARD
     assert op.budget_p99_ms == 800

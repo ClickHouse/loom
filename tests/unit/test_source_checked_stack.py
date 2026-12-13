@@ -13,14 +13,23 @@ import pytest
 
 from server.auth.reader_identity import ReaderIdentity
 from server.core import pg, request_work
-from server.knowledge.app import pg_serving, search, source_access, source_search_passes
+from server.knowledge.app import (
+    hit_documents,
+    pg_serving,
+    search,
+    source_access,
+    source_search_passes,
+    synced_from,
+)
 from server.knowledge.app.search import ChunkHit
 from server.knowledge.app.source_search import Hydrated
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.store import source_candidates
 from server.memory.api.models_lifecycle import MemoryStackInput, _StackEntry
 from server.memory.app import stack
+from server.observability import degradations
 from server.settings import settings
+from tests.unit.test_knowledge_search_synced_from import _address, _copy, _state, _Store
 
 NS = "acl-" + "1" * 24
 SID = "11111111-1111-4111-8111-111111111111"
@@ -206,6 +215,27 @@ async def test_private_token_overflow_cannot_leave_the_ordinary_stack_truncated(
     assert actual.model_dump() == (await baseline.current()).model_dump()
 
 
+async def test_a_lost_proof_serves_the_ordinary_copy_with_its_source_state(world, monkeypatch):
+    """A marked stack reads its copies' source state once, for its mixed selection and
+    the ordinary one together. Fails when the read covers the mixed selection alone: a
+    worker's copy only the ordinary selection holds reads `unknown` once the proof is
+    lost."""
+    copy = replace(hit(_address("page-1")), source_class="imported")
+    world.state.first = [hit("first-a"), copy]
+    store = _Store([_copy("docs", "page-1")], {"docs": {"notes": _state(status="blocked")}})
+    monkeypatch.setattr(hit_documents.documents, "page_documents", store.page_documents)
+    monkeypatch.setattr(synced_from.store, "read_states", store.read_states)
+    reads = ([("acme", [("docs", copy.source_uri)])], [("acme", "docs", ["notes"])])
+    checked = await stack.run_checked_stack(request(), world.plan)
+    assert [e.value for e in checked.output.entries] == ["prefix", "private", "first-a"]
+    assert (store.document_reads, store.state_reads) == reads
+    world.state.revoked = True
+    served = (await checked.current()).entries[-1]
+    assert served.memory_key == copy.source_uri
+    assert served.use_guidance.freshness.source == "not_syncing"
+    assert (store.document_reads, store.state_reads) == reads
+
+
 async def test_suppressed_mixed_widening_uses_saved_complete_ordinary_wider_pass(world):
     world.state.first = [
         hit("rule", tags=("source-kind:assistant_turn", "agent:other")),
@@ -217,6 +247,88 @@ async def test_suppressed_mixed_widening_uses_saved_complete_ordinary_wider_pass
     output = await checked.current()
     assert [entry.value for entry in output.entries] == ["prefix", "wide-a", "wide-b"]
     assert world.state.queries == [2, 8]
+
+
+async def test_a_copy_only_the_mixed_selection_holds_is_served_with_its_source_state(
+    world, monkeypatch
+):
+    """The one read of a marked stack covers its mixed selection. Another agent's rule
+    sends the ordinary selection to the wider pass, which holds no copy, so the worker's
+    copy ranked ahead of the rule is in the mixed selection alone. Fails when the read
+    covers the ordinary selection alone: no document is read and the served copy reads
+    `unknown`."""
+    copy = replace(hit(_address("page-1"), distance=0.2), source_class="imported")
+    world.state.first = [copy, hit("rule", tags=("source-kind:assistant_turn", "agent:other"))]
+    store = _Store([_copy("docs", "page-1")], {"docs": {"notes": _state(status="blocked")}})
+    monkeypatch.setattr(hit_documents.documents, "page_documents", store.page_documents)
+    monkeypatch.setattr(synced_from.store, "read_states", store.read_states)
+    reads = ([("acme", [("docs", copy.source_uri)])], [("acme", "docs", ["notes"])])
+    checked = await stack.run_checked_stack(request(), world.plan)
+    served = checked.output.entries[-1]
+    assert [e.value for e in checked.output.entries] == ["prefix", "private", copy.source_uri]
+    assert served.use_guidance.freshness.source == "not_syncing"
+    assert (store.document_reads, store.state_reads) == reads
+    # The ordinary selection, served once the proof is lost, holds no copy.
+    world.state.revoked = True
+    output = await checked.current()
+    assert [entry.value for entry in output.entries] == ["prefix", "wide-a", "wide-b"]
+    assert (store.document_reads, store.state_reads) == reads
+
+
+async def test_the_procedures_and_the_knowledge_section_run_together(world, monkeypatch):
+    """A stack that matches procedures collects its knowledge beside them, so the
+    knowledge section's reads run beside the procedure match. The procedures here end
+    only once the knowledge section's first search has begun. Fails when the two run one
+    after the other: the procedures wait out their bound. The entries keep their order,
+    the procedure ahead of the knowledge."""
+    searching = asyncio.Event()
+    ranked = search.hybrid_search
+
+    async def searched(query):
+        searching.set()
+        return await ranked(query)
+
+    async def procedures(_input, fill):
+        await asyncio.wait_for(searching.wait(), 5)
+        fill.add(
+            _StackEntry(
+                section="procedure",
+                memory_key="deploy",
+                memory_type="procedure",
+                value="matched",
+                tokens=1,
+            )
+        )
+
+    monkeypatch.setattr(search, "hybrid_search", searched)
+    monkeypatch.setattr(stack, "_stack_procedures", procedures)
+    asked = request().model_copy(update={"procedure_limit": 2})
+    checked = await stack.run_checked_stack(asked, world.plan)
+    values = [entry.value for entry in checked.output.entries]
+    assert values == ["prefix", "matched", "private", "first-a"]
+    assert world.state.queries == [2, 8]
+
+
+@pytest.mark.parametrize(
+    "asked", [{"seed_query": "", "procedure_limit": 3}, {"procedure_limit": 0}]
+)
+async def test_a_stack_that_asks_for_no_procedure_matches_none(monkeypatch, asked):
+    """The procedure section holds its own condition, so the stack collects it beside the
+    knowledge whatever the request asks: with no `seed_query`, or a `procedure_limit` of
+    0, it matches no procedure and notes nothing. Fails when the section leaves the
+    condition to its caller: the match refuses its input and the stack is noted
+    `procedures_dropped`."""
+    matched = []
+
+    async def match(match_input):
+        matched.append(match_input)
+        raise RuntimeError("no match is asked for")
+
+    monkeypatch.setattr("server.memory.app.procedure.handle_procedure_match", match)
+    fill = stack._StackFill(budget=1000)
+    with degradations.scoped() as noted:
+        await stack._stack_procedures(request().model_copy(update=asked), fill)
+    assert (matched, fill.entries, noted) == ([], [], [])
 
 
 async def test_optional_wider_failure_keeps_the_first_ordinary_pass_without_retry(world, caplog):

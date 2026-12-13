@@ -41,6 +41,7 @@ from typing import Any
 from uuid import UUID
 
 from server.core import org_quota, pg, usage_counts
+from server.knowledge.domain.suites import PG_TABLES
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -715,6 +716,8 @@ async def delete_pg_idempotency(org: str) -> int:
     return int(n or 0)
 
 
+# A namespace's regression suites: no user axis, as their ClickHouse tables have none.
+_PG_SUITES = tuple(PG_TABLES.values())
 # The census of the Postgres tables that can hold memory content: what a saga
 # must leave at zero in its scope, and the step that owns each.
 PG_CENSUS: dict[str, str] = {
@@ -729,9 +732,10 @@ PG_CENSUS: dict[str, str] = {
     "pg:loom.mcp_worker_approvals": "pg_knowledge.delete",
     "pg:loom.mcp_worker_source_readers": "pg_knowledge.delete",
     "pg:loom.knowledge_datasets": "pg_knowledge.delete",
+    **{f"pg:{table}": "knowledge_suites.delete" for table in _PG_SUITES},
 }
 # Substrates of PG_CENSUS a user scope holds no row of, so counts only in a namespace's.
-PG_NAMESPACE_ONLY = frozenset("pg:" + t for t in _PG_WORKER_METADATA)
+PG_NAMESPACE_ONLY = frozenset("pg:" + t for t in (*_PG_WORKER_METADATA, *_PG_SUITES))
 
 
 def pg_census(scope_type: str) -> dict[str, str]:
@@ -772,9 +776,19 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "a revoked grant is, and no erasure deletes a row: org.update remove_org_admin "
         "revokes one. Move class: fenced."
     ),
+    "loom.org_oidc_connections": (
+        "auth plane: an org's own OIDC sign-in connections (issuer, client id, the sealed "
+        "client secret, email domains, roles, admin group), which the org's admin writes "
+        "with org.sso.set; no memory content; deleted with the org. Move class: fenced."
+    ),
     "loom.org_usage_counts": (
         "each org's counts of live memory heads and live sources, sharded, and when the org "
         "was last recounted; no memory content. An erasure's own deletes lower the counts."
+    ),
+    "loom.org_deletions": (
+        "the org_delete job's record of each org it erases: its step, its place in each "
+        "step, the time its stop wait started and the org's final usage sums; no memory "
+        "content, kept after the org is deleted. Move class: fenced."
     ),
     "loom.org_sync_state": (
         "the org directory sync worker's place in the router's feed; no tenant data. Move "
@@ -792,6 +806,18 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.namespace_write_stamps": (
         "the last ClickHouse write time per (org, namespace) on the Postgres clock; no "
         "content; erasure raises and deletes none."
+    ),
+    "loom.graph_inflight": (
+        "a random token and a start time per graph projection in flight; no content; "
+        "deleted at the projection's end, or by the namespace's next begin once stale."
+    ),
+    "loom.graph_writes": "a graph-write counter and its last time per namespace; no content.",
+    "loom.suites_backfill": (
+        "when the boot's copy of the ClickHouse suite rows ended, or the copy in progress "
+        "with the last (org, namespace) it copied; no content."
+    ),
+    "loom.suite_sends": (
+        "a random token and a deadline per row; no content, and no build writes it."
     ),
     "loom.memory_usage_counters": (
         "the usage fold's counts and last recall time per (org, namespace, memory_id); no "
@@ -836,6 +862,7 @@ PG_IN_USE_TABLES = (
     "loom.knowledge_jobs",
     *_PG_WORKER_METADATA,
     "loom.knowledge_datasets",
+    *_PG_SUITES,
 )
 
 

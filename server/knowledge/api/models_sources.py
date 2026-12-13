@@ -9,6 +9,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from server.knowledge.api.models_knowledge import DocumentChecksHeld
 from server.knowledge.domain.assigned_source import (
     DEFAULT_MAX_DOCUMENTS,
     MAX_ASSIGNED_ITEMS,
@@ -169,6 +170,23 @@ class KnowledgeSourceSync(BaseModel):
     # an incomplete listing, an unreadable item, new files held back at the bound);
     # '' when neither.
     error: str = ""
+    checks_held: list[DocumentChecksHeld] = Field(
+        default_factory=list,
+        description="The files whose write a required regression suite holds, by address, "
+        "at most 20: each with the suite, its revision, the state and counts of the "
+        "file's text under it, and the `content_sha256` results are recorded under. A "
+        "held file of a source Loom syncs is not fetched again until the suite passes "
+        "its text or stops covering it, or the file changes; its stored copy stays "
+        "served. A source assigned to a worker subject lists the documents whose upload "
+        "the suite refused, each with the state and counts of its last refused upload. "
+        "Empty when none is held, and for a source whose copies are in a mirror.",
+    )
+    checks_held_total: int = Field(
+        default=0,
+        description="How many files a required regression suite holds, the ones "
+        "`checks_held` does not list included. 0 when none is held, and for a source "
+        "whose copies are in a mirror.",
+    )
     cut_reason: str = Field(
         default="",
         description="Which bound cut the last turn short: documents (the pass's document "
@@ -269,6 +287,10 @@ class KnowledgeSourceWorker(BaseModel):
     status: str | None = None
     last_synced_at: str | None = None
     requested_at: str | None = None
+    # When a turn last read a resource early because its server said it had changed,
+    # ISO UTC. None unless the caller is its owner with the writer role or a namespace
+    # administrator; '' to them when no turn did.
+    hinted_at: str | None = None
     # The selected resource ids in stored order, on inspect alone; None on the list and
     # unless the caller is its owner with the writer role.
     resources: list[str] | None = None
@@ -1124,3 +1146,35 @@ class KnowledgeSourceWorkerAssignOutput(BaseModel):
     created: bool = False
     # Whether this call wrote a row; false when the assignment was already as sent.
     changed: bool = False
+
+
+class KnowledgeSourceWorkerAssignPreviewInput(KnowledgeSourceWorkerAssignInput):
+    """Preview an assignment of a document source to a worker subject and write nothing.
+    Send the exact input of knowledge.source.worker_assign: the call makes every check
+    the assignment makes, answers the refusal the assignment would, and otherwise says
+    who will read the source's copies, whether a copy is stored, whether documents that
+    match later are included and how many items are named. It takes no lease, so it
+    describes the moment it read: the assignment makes every check again."""
+
+
+class KnowledgeSourceWorkerAssignPreviewOutput(BaseModel):
+    # The source's name as the assignment would store it.
+    name: str
+    # The stored source's id when the assignment would change it or leave it as it is;
+    # '' when it would make the source, whose id the assignment makes.
+    source_id: str = ""
+    # Whether the assignment would make the source.
+    created: bool
+    # Whether the assignment would write a row; false when the stored assignment is
+    # already as sent.
+    changed: bool
+    # Who will read the copies, as knowledge.source.list and knowledge.source.inspect
+    # then answer it for the source.
+    access_rule: KnowledgeSourceAccessRule
+    # Whether a copy of each document is stored; true for an assigned source.
+    stores_copy: bool
+    # Whether documents the items do not name now are included later: true for `listed`,
+    # whose container the worker lists on each pass; false for `selected`.
+    includes_later_matches: bool
+    # How many items the assignment names.
+    item_count: int

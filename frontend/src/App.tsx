@@ -29,6 +29,7 @@ import {
   deepLinkNamespace,
   isCollectionName,
   isMemoryNamespace,
+  landableClaims,
   landingTarget,
   needsMemoryNamespace,
   needsNamespace,
@@ -67,7 +68,6 @@ import { Sidebar } from "./layout/Sidebar";
 import { Header } from "./layout/Header";
 import { MobileNav } from "./layout/MobileNav";
 import { ToastViewport, toast, toastError } from "./components/Toast";
-import { ConfirmViewport } from "./components/ConfirmDialog";
 import { PendingRequestBanner } from "./components/PendingRequestBanner";
 import {
   assistantAddress,
@@ -80,6 +80,7 @@ import {
 
 import { reloadPage } from "./lib/navigation";
 import { endSession, lostReason, sessionEndedNote, whoamiWhenReady } from "./lib/session";
+import { takeWorkerConnectReturn } from "./lib/workerConnect";
 
 onSignInRejected(endSession);
 // A call carries only the token of the person whose page this is.
@@ -114,6 +115,9 @@ const Setup = lazy(() => VIEW_LOADERS.setup().then((m) => ({ default: m.Setup })
 const ConnectedAccounts = lazy(() =>
   VIEW_LOADERS["connected-accounts"]().then((m) => ({ default: m.ConnectedAccounts })),
 );
+const WorkerConnectCallback = lazy(() =>
+  VIEW_LOADERS["worker-connect"]().then((m) => ({ default: m.WorkerConnectCallback })),
+);
 const Tasks = lazy(() => VIEW_LOADERS.tasks().then((m) => ({ default: m.Tasks })));
 const ReviewQueue = lazy(() => VIEW_LOADERS["admin:review_queue"]().then((m) => ({ default: m.ReviewQueue })));
 const Health = lazy(() => VIEW_LOADERS["admin:health"]().then((m) => ({ default: m.Health })));
@@ -124,6 +128,7 @@ const Audit = lazy(() => VIEW_LOADERS["admin:activity"]().then((m) => ({ default
 const Spending = lazy(() => VIEW_LOADERS["admin:usage"]().then((m) => ({ default: m.Spending })));
 const Agents = lazy(() => VIEW_LOADERS["admin:agents"]().then((m) => ({ default: m.Agents })));
 const AdminUsersView = lazy(() => VIEW_LOADERS["admin:users"]().then((m) => ({ default: m.Users })));
+const Orgs = lazy(() => VIEW_LOADERS["admin:orgs"]().then((m) => ({ default: m.Orgs })));
 const DeploymentSettings = lazy(() =>
   VIEW_LOADERS["admin:settings"]().then((m) => ({ default: m.DeploymentSettings })),
 );
@@ -151,6 +156,14 @@ const sessionCard = import("./components/SessionExpiredBar").catch(() => ({
 const SessionExpiredBar = optionalLazy(
   () => sessionCard,
   (m) => m.default,
+);
+// The confirm dialog and Click UI's Modal load apart from the shell, asked for at the first
+// render. Every caller of confirmAction is in a chunk that imports this one, so the viewport's
+// code has arrived before a caller's has. Should the chunk not load, confirmAction asks with
+// the browser's own confirm.
+const ConfirmViewport = optionalLazy(
+  () => import("./components/ConfirmDialog"),
+  (m) => m.ConfirmViewport,
 );
 // The health problems banner shows on a degraded deployment only, from its own chunk.
 const ProblemsBanner = optionalLazy(
@@ -189,6 +202,9 @@ export default function App() {
   // Back and Forward do not count: they restore the place the entry remembers (below).
   // A navigation also moves the focus to the new page's h1 and says where it went.
   const navSeq = useStore((s) => s.navSeq);
+  // What a source worker profile's authorization server returned leaves the address in
+  // the first effect, before any effect below sends a request that would carry it.
+  useEffect(takeWorkerConnectReturn, []);
   useEffect(() => {
     if (navSeq === 0) return;
     mainRef.current?.scrollTo({ top: 0, behavior: "auto" });
@@ -506,7 +522,10 @@ export default function App() {
         // first (`reachAtBoot`). Loaded on demand, as `collectionPlaces` is: only such a boot
         // needs it, and a failed load leaves the link as the claims and grants decided.
         const savedUnreached =
-          !!known && !!saved && !isCollectionName(saved) && !reachableNamespaces(claims, known).has(saved);
+          !!known &&
+          !!saved &&
+          !isCollectionName(saved) &&
+          !reachableNamespaces(landableClaims(claims, known), known).has(saved);
         if (known && hasPlatformAdminClaim(w) && !readable && (linked !== null || savedUnreached)) {
           readable = await import("./lib/platformReach").then(
             (m) => m.reachAtBoot(effectiveOrg, linked, savedUnreached ? saved : null),
@@ -523,7 +542,7 @@ export default function App() {
         const denied = linked !== null && !readable && !collectionLink ? linked : null;
         const opened = readable ? linked : null;
         const pick = opened ?? saved;
-        const reach = opened ? [opened] : claims;
+        const reach = opened ? [opened] : membershipRead ? landableClaims(claims, mine) : claims;
         // URL routing: an explicit path (e.g. /memories) always wins — the landing rule decides a
         // view only for the bare root. A deep link keeps its view; its namespace is the
         // default-namespace chain's answer, else the first reachable namespace of the
@@ -646,7 +665,9 @@ export default function App() {
           <TokenGate onLogin={() => location.reload()} reason={gateReason} ssoAsked={ssoAsked} />
         </Suspense>
         <ToastViewport />
-        <ConfirmViewport />
+        <Suspense fallback={null}>
+          <ConfirmViewport />
+        </Suspense>
       </>
     );
   }
@@ -757,7 +778,9 @@ export default function App() {
           ) : null
         }
       />
-      <ConfirmViewport />
+      <Suspense fallback={null}>
+        <ConfirmViewport />
+      </Suspense>
     </div>
   );
 }
@@ -768,7 +791,8 @@ export function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState
   const denied = useStore((s) => s.deniedNamespace);
   // A link to a namespace the account cannot read shows that, never the view: on the
   // namespace under it the view would read data the link did not ask for.
-  if (denied && view !== "connected-accounts") return <NamespaceNoAccess namespace={denied} />;
+  if (denied && view !== "connected-accounts" && view !== "worker-connect")
+    return <NamespaceNoAccess namespace={denied} />;
   // A view that reads the memory plane never mounts on a code or tracker namespace, or on
   // no namespace — it would fire memory.* reads the token cannot make against a namespace
   // that holds no memories. One empty state, one place, says what the namespace is and
@@ -809,6 +833,8 @@ export function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState
       return <Setup />;
     case "connected-accounts":
       return <ConnectedAccounts />;
+    case "worker-connect":
+      return <WorkerConnectCallback />;
     case "tasks":
       return <Tasks />; // task inbox board
     case "admin:review_queue":
@@ -829,6 +855,8 @@ export function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState
       return <Agents />;
     case "admin:users":
       return <AdminUsersView />;
+    case "admin:orgs":
+      return <Orgs />;
     case "admin:settings":
       return <DeploymentSettings />;
     case "admin:transfers":

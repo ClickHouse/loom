@@ -4,10 +4,15 @@ import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { IconButton } from "../components/IconButton";
 import { Tip } from "../components/ui/Tooltip";
 import { useStore, viewHref, type AdminBadges, type View } from "../lib/state";
-import { countNewAgents, countReview, type MyNamespaceEntry, type WhoAmI } from "../api";
+import { countNewAgents, type MyNamespaceEntry, type WhoAmI } from "../api";
 import { readSession, useAfterPaint, writeSession } from "../lib/afterPaint";
-import { sharedBudgetStatus, sharedHasAutoResolved, sharedSkillDraftCount } from "../lib/sharedReads";
-import { hasOrgAdminClaim, hasPlatformAdminClaim, isNamespaceAdmin } from "../lib/role";
+import {
+  sharedBudgetStatus,
+  sharedHasAutoResolved,
+  sharedReviewCount,
+  sharedSkillDraftCount,
+} from "../lib/sharedReads";
+import { canAdministerOrgs, hasOrgAdminClaim, hasPlatformAdminClaim, isNamespaceAdmin } from "../lib/role";
 import { useNamespaceRoleRead, type NamespaceRoleRead } from "../lib/namespaceRole";
 import { canCall } from "../lib/canCall";
 import { DOCS_URL } from "../lib/docsLinks";
@@ -178,10 +183,13 @@ export function isDrawerView(v: View): boolean {
 // PLATFORM_ADMIN / ORG_ADMIN. The Users view is the most-load-bearing
 // of these (you can't manage who has access without seeing the list).
 export const ADMIN_OPERATOR_ONLY: NavItem[] = [{ id: "admin:users", label: "Users", icon: "users", scope: "org" }];
-/** Platform-admin-only items: the deployment's own settings, which apply to every org and
- *  which `/v1/admin/settings.*` serves to a platform admin alone, and its instance
+// The deployment's orgs: the org ops serve a platform admin with auth on alone.
+const ORGS_ITEM: NavItem = { id: "admin:orgs", label: "Orgs", icon: "building", scope: "deployment" };
+/** Platform-admin-only items: the deployment's orgs; its own settings, which apply to every
+ *  org and which `/v1/admin/settings.*` serves to a platform admin alone; and its instance
  *  transfers, which move whole orgs. */
 export const ADMIN_PLATFORM_ONLY: NavItem[] = [
+  ORGS_ITEM,
   { id: "admin:settings", label: "Deployment settings", icon: "settings", scope: "deployment" },
   { id: "admin:transfers", label: "Instance transfers", icon: "share-network", scope: "deployment" },
 ];
@@ -190,12 +198,10 @@ const ACCESS_GROUP: NavGroup = { label: "Access", items: ADMIN_OPERATOR_ONLY };
 const DEPLOYMENT_GROUP: NavGroup = { label: "Deployment", items: ADMIN_PLATFORM_ONLY };
 
 /** The operator entries the caller's claims open: Users for an org or platform admin,
- *  Deployment settings for a platform admin. */
+ *  the Deployment pages for a platform admin, Orgs only with auth on. */
 export function operatorItems(whoami: WhoAmI | null): NavItem[] {
-  return [
-    ...(hasOrgAdminClaim(whoami) ? ADMIN_OPERATOR_ONLY : []),
-    ...(hasPlatformAdminClaim(whoami) ? ADMIN_PLATFORM_ONLY : []),
-  ];
+  const platform = ADMIN_PLATFORM_ONLY.filter((i) => i !== ORGS_ITEM || canAdministerOrgs(whoami));
+  return [...(hasOrgAdminClaim(whoami) ? ADMIN_OPERATOR_ONLY : []), ...(hasPlatformAdminClaim(whoami) ? platform : [])];
 }
 
 /** The drawer items a caller may see, in their groups — Users in the Access group only for
@@ -305,8 +311,9 @@ export function Sidebar() {
         tasks.push(
           // The badge asks for the numbers, not 100 rows with their values (33 MB per tick
           // on a large namespace). The same read counts the pending proposals. A decision drops
-          // only its own replica's cache, so the first read after one counts fresh.
-          countReview({ org: identity.org, namespace: identity.namespace }, { fresh })
+          // only its own replica's cache, so the first read after one counts fresh. Shared
+          // with the Review queue page, whose fresh count it takes.
+          sharedReviewCount({ org: identity.org, namespace: identity.namespace }, fresh)
             .then((r) => {
               next.conflicts = r.total ?? 0;
               next.proposals = r.proposals;

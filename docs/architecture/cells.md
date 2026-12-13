@@ -474,7 +474,10 @@ org host the same way (`server/auth/org_host.py`):
   client, whose callback is registered at `LOOM_OAUTH_ISSUER`, those endpoints answer 404
   naming the own host's issuer, `GET /oauth/sso` answers 303 to the own host, and the
   protected-resource metadata names the org host's resource with the own host's issuer, so
-  an MCP client given the org host's URL signs in at the own host. `/oauth/token` and
+  an MCP client given the org host's URL signs in at the own host. An org with its own
+  serving sign-in connection is the exception: its provider calls back on the org host,
+  which is then its issuer whatever the deployment's sign-in
+  ([security](security.md#an-orgs-own-sign-in-connection)). `/oauth/token` and
   `/oauth/revoke` answer on every org host either way: grants carry no host and tokens keep
   `iss` = `LOOM_JWT_ISSUER`, so a session refreshes where it signed in, and a bot's key
   signs for the token endpoint of the issuer the 404 names. Flows whose callback and
@@ -1395,7 +1398,8 @@ read-only scope, lists any tenancy row the directory does not place.
 - **Rows are never deleted.** A tenancy row and a placement name an org, not its memory:
   both are classified for erasure as holding no memory content, as a namespace's claim
   is, and stay after any erasure, so an org name never comes free for another cell. A
-  process keeps the orgs it has seen held, and a kept org is never wrong to serve.
+  process keeps the orgs it has seen held, and a kept org is never wrong to route; the
+  gate refuses one that is not active ([suspending an org](#suspending-an-org)).
 - **One org name limit.** A cell records or places no new org longer than
   `ORG_MAX_BYTES` (2048 UTF-8 bytes, `server/core/cell.py`, below Postgres's index entry
   limit): a recording cell's tenancy check refuses one with 422 and writes nothing, and
@@ -1414,7 +1418,8 @@ judge an org by its row before they serve a call in it. The gate never writes th
 which only the cell's sync worker copies from the router ([the org
 directory](#the-org-directory)), and while it is empty and not required the gate refuses
 nothing. With `LOOM_CELL` unset, and under the ClickHouse authority, there is no registry:
-an org is a claim its tokens carry.
+an org is a claim its tokens carry, and only an org the deployment's own directory
+suspended is refused ([with no router](#with-no-router)).
 
 - **The map.** Every server process and the workers child of a cell hold the live rows
   (every state but `deleted`) in memory (`server/core/org_registry.py`). Their first
@@ -1494,6 +1499,10 @@ an org is a claim its tokens carry.
   an erasure its writer asked for runs for a suspended org too. Workers that walk a cursor
   step past a refused org's rows rather than hold the cursor for it, and hold the cursor
   when their gate is shut.
+- **Calls too.** A call admitted before a stop may still run. Its writes start only before
+  its write deadline, 600 s after the check that admitted it, and land within the insert
+  bound; its reads go on, and an erasure it runs stops before the deadline and is left to
+  the recovery worker ([the write deadline](failure-and-recovery.md#the-write-deadline)).
 
 A build ships the gate one release before anything writes a state other than `active` to
 `loom.orgs`: an active row and a missing row admit the same calls on a build with no gate,
@@ -1555,12 +1564,12 @@ Postgres deployment with no router has none, and its org ops answer 503
   `CELL_FULL`, nothing written) and writes the row: `active`, origin `admin`, version 1. A
   cell not reconciled (below) is never chosen, and a create that no cell takes answers 409
   `DIRECTORY_RECONCILING` when a cell refused only for that, since that cell opens once it
-  reconciles. `org.update` changes the display name at a version (409 `PRECONDITION_FAILED`
-  for a stale one); it has no state in this build, so the directory holds only `active`
-  rows. `org.get` and `org.list` read the directory, and every row they answer carries
-  `host`, the host of the org's cell, which no route takes back. A router replica of the
-  previous build answers the org routes 404, which the first cell answers as 503 with a
-  Retry-After.
+  reconciles. `org.update` changes the display name or the state
+  ([suspending an org](#suspending-an-org)) at a version (409 `PRECONDITION_FAILED` for a
+  stale one). `org.get` and `org.list` read the directory, and every row they answer
+  carries `host`, the host of the org's cell, which no route takes back. A router replica
+  of the previous build answers the org routes 404, which the first cell answers as 503
+  with a Retry-After.
 - **The sync worker.** Every 2 s, each cell reads its feed after the generation and seq it
   stored (`loom.org_sync_state`), 1,000 entries a page, and in one transaction writes each
   listed org's row into `loom.orgs`, its `loom.tenancy` row and the new position. Each
@@ -1584,6 +1593,16 @@ Postgres deployment with no router has none, and its org ops answer 503
   `org.create`. A trailing-star end-user pattern's orgs are created with `org.create`; with
   `LOOM_ORG_REGISTRY_REQUIRED` on, boot refuses a pattern whose literal prefix cannot begin
   a name the rule accepts.
+
+A platform admin runs the org ops from the API, an SDK, `loom call` or the dashboard's
+**Orgs** page (`/admin/orgs`), which lists the directory, creates orgs, changes one at its
+row's version (its display name, a new owner claim, a suspension or a reactivation) and
+deletes a suspended one. The page and its entry show only to a token that wields
+`platform_admin` on a deployment that requires sign-in, since with auth off no org op runs
+([the admin drawer](../features/dashboard.md#the-admin-drawer)). A Postgres deployment with
+no router, and a router cell other than the first, answer the page's org ops 503
+`ORG_REGISTRY_UNAVAILABLE`, so there the page says it has no org directory and offers no
+action.
 
 ### Where new orgs go
 
@@ -1631,7 +1650,11 @@ posted back whole through the carry, under the name lock, as a version above bot
 refuses an org the restored directory does not place on the cell; `loom doctor` names such a
 row. A cell of the build before owner claims posts no claim columns: its carry keeps the
 directory's `claimed_at` and claim version and drops a live claim, since the restore may
-have rewound its redeem, and a platform admin reissues it. At the feed's end the cell posts
+have rewound its redeem, and a platform admin reissues it. The carry posts the cell's state
+too, so a suspension or a reactivation the restore rewound comes back; it goes only to a
+router whose feed answers `suspended_at`, since one of the build before suspension refuses
+it, and the directory's state stays on an org a later build moved past suspended. At the
+feed's end the cell posts
 `reconciled` with the generation it read under, and the router sets the cell's
 `reconciled_generation` to it only while it is still the cell's `mutation_generation`: a
 claim that commits meanwhile costs one more reload. Until they are equal, `org.update` and
@@ -1772,10 +1795,10 @@ refuses it with no router), the first cell, or with no router every process, ser
 sign-up of its own (`server/identity/app/org_signup.py`). It mints no token and makes no
 account, so it skips self-signup's gate and is served under both sign-in methods, whatever
 `LOOM_SELF_SIGNUP` is; the owner's account is made only at the claim's redeem. Its routes
-answer 503 `MAIL_UNAVAILABLE` while the deployment cannot send email, and 503
-`ORG_SIGNUP_NEEDS_QUOTA` until both `LOOM_ORG_DEFAULT_MAX_MEMORIES` and
+answer 503 `MAIL_UNAVAILABLE` while the deployment cannot send email, and under the Postgres
+authority 503 `ORG_SIGNUP_NEEDS_QUOTA` until both `LOOM_ORG_DEFAULT_MAX_MEMORIES` and
 `LOOM_ORG_DEFAULT_MAX_DOCUMENTS` are set, so every signed-up org is held to a limit
-([org quotas](org-quotas.md)).
+([org quotas](org-quotas.md)); a ClickHouse-only deployment holds no org to one.
 
 - `POST /v1/auth/org-signup` names an org, a display name and an email. The cell checks the
   name rule and the reserved names, answers `ORG_EXISTS` for a name already placed, and mails
@@ -1802,12 +1825,122 @@ answer 503 `MAIL_UNAVAILABLE` while the deployment cannot send email, and 503
   `loom.signup.orgs_created`, and `LOOM_SELF_SIGNUP_NEW_ORG=false` stops new sign-ups at
   once.
 
+### Suspending an org
+
+A platform admin suspends an org with `org.update` (`state: "suspended"`) and makes it
+active again with `state: "active"`, at the row's version, as the update's one change.
+Nothing is deleted: a suspended org's calls, its workers' items and its sign-in sessions
+wait until it is active. A token cannot suspend the org it acts in (422), since the gate
+would then refuse its reactivation too.
+
+- **The write.** On a cell, the router writes the state in the directory row's transaction
+  with an `org_update` audit row naming it, and sets `suspended_at` (router migration
+  `008_org_suspension.sql`): a suspension sets it, a repeated one keeps the first time, and
+  a reactivation clears it. `org.get` and `org.list` answer it. Only an active or suspended
+  row changes; a state a later build writes answers 409 `PRECONDITION_FAILED` with
+  `reason: "state"`, which no retry at another version changes. A router replica of the
+  build before suspension refuses an update that names a state, which the first cell
+  answers as 503.
+- **What refuses it.** The feed carries the row to the org's cell, and the sync worker
+  writes the state into `loom.orgs`. Each process then refuses the org as it refuses any
+  row that is not active ([the org registry](#the-org-registry)): a call answers 403
+  `ORG_SUSPENDED`, a worker pass takes none of the org's items, and the
+  authorization-code, refresh and device grants of `/oauth/token`, which mint with no call
+  the gate checks, answer 403 `access_denied` before they mint. A refresh is refused before
+  it calls the identity provider, and its token is put back, so the session refreshes again
+  once the org is active. A process refuses it within one sync interval and one cell-state
+  read, and every org once its view is older than the stale bound.
+- **The release.** The build before the one that writes a suspension already refuses every
+  state but `active`, in its gate and in its workers' check, so a process of either build
+  refuses a suspended org during the rollout and after a rollback
+  ([rolling upgrades](rolling-upgrades.md#the-rules), rule 3).
+- **With no router**, the deployment's own directory holds the state (ClickHouse migration
+  `197_org_directory_state.sql`), and with auth on every process reads the orgs it holds
+  not active every `LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`, the process that wrote a change
+  at its next call (`org_registry.gates_locally`). A call in such an org answers 403
+  `ORG_SUSPENDED`, the grants answer `access_denied`, and each worker pass leaves out the
+  orgs it read before its picks (`org_registry.work_refused`), so a suspension made
+  during a pass stops the org's items at the next pass. A copy older than
+  `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` refuses every call in an org with 503 and every
+  pass takes nothing, as an unread revocation list refuses every token. A build before
+  that migration neither refuses the org nor keeps the state when it rewrites the row, so a
+  suspension answers 503 while a live replica runs one (`instances.every_live_replica_at`).
+  With auth off no org op runs, and nothing is read.
+
+### Deleting an org
+
+A platform admin deletes a suspended org with `org.delete`. The org moves to `deleting`
+at once, which every process refuses as it refuses a suspended org, and the `org_delete`
+worker then erases its rows and moves it to `deleted`. Both states are final: no op makes
+the org active again, and its name is never given to another org.
+
+- **The grace.** `org.delete` refuses an active org with 409 `ORG_NOT_SUSPENDED`, and an
+  org suspended less than `LOOM_ORG_DELETE_GRACE_DAYS` ago with 409 `ORG_DELETE_GRACE`,
+  whose `deletable_at` says when it may be deleted. `immediate` with a `reason` skips the
+  grace, and the audit row records both. A resend answers the org as it is.
+- **The write.** On a cell, the first cell asks the router, which writes `deleting` and
+  `deleting_at` in the directory row's transaction with an `org_delete` audit row (router
+  migration `009_org_deletion.sql`). The first cell refuses `org.delete` with 409
+  `ORG_REGISTRY_REQUIRED` until its registry is required, since a deleted org has no live
+  row and only a required registry refuses an org with none ([backfill and the required
+  registry](#backfill-and-the-required-registry)). The feed carries the row to the org's
+  cell like any other change.
+- **The stop wait.** The worker runs on each cell, and with no router on the deployment.
+  It finds the orgs deleting or deleted in the deployment's own record of them (a cell's
+  `loom.orgs`), writes a record per org (`org_deletions`), and erases nothing before
+  `stop_from + S + D`: `stop_from` is the store's clock after the read that found the
+  org, S is `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`, past which every process refuses the
+  org, and D is the largest pass deadline of the enabled workers and of their last passes,
+  which ends any pass that took an item of the org before. A larger D read when the wait
+  ends extends it (`tests/unit/test_org_stop_model.py`). A cell whose registry is not
+  required starts no deletion, and says so in a log line each pass.
+- **The erasure.** On a cell, the source workers first delete the tokens of the org's worker
+  accounts, as for a namespace erasure ([worker account
+  stores](mcp-source-worker-boundary.md#worker-account-stores)): an account's row goes once
+  its worker confirmed, and one no worker can be asked about goes with the Postgres tables.
+  While an account is unconfirmed the org stays at this step, and a pass that confirmed none
+  counts as a round. Then the Postgres tables, in bounded transactions of
+  `LOOM_ORG_DELETE_BATCH_ROWS` rows walked in primary-key order, each saving its place in
+  the record. A removed delivery's publisher is waited out, and the audit rows it still owed
+  move to the outbox, which the worker publishes for the org, since every other pass refuses
+  it; a row parked after its attempts is left for the count to find. Then the steps no `org`
+  column reaches (instance transfers, the document bucket, the external backends), the org's
+  usage meter totals, kept in the record, and one delete a ClickHouse table naming every org
+  due, up to 1,000, never while the table's last one runs. The audit trail, the directory
+  row and the record are kept (`server/erasure/store/org_scope.py` classes every table).
+- **The count.** Once the insert bound has passed after the delete, the worker counts the
+  org's rows in every org-keyed table, the Postgres batch tables, the outbox and the bucket.
+  Rows found send the org back to the erasure, and a step that failed for the org, or a
+  delete found still failing, runs again at the next pass; after three such rounds the org
+  stays, named in a log line and the `loom.org_delete.stuck` gauge, and
+  `loom org erase --org <org>` runs it again. A delete still failing is found again by
+  every org that reaches its table, so clear it first: fix its cause, or end it with
+  `KILL MUTATION` on the table's mutation whose command names `loom.org_delete`. One
+  org's failed erase step holds up no other org. The calls a deleting or deleted org's
+  clients still send are refused, and their request rows name no org, so the count does
+  not find them.
+- **The close.** The org's cell posts `POST /cells/v1/cells/<cell>/orgs/deleted` to the
+  router, which moves the row to `deleted`, clears its display name and claim, frees its
+  placement slot (`placed - 1`) and writes an `org_deleted` audit row. The placement stays,
+  so `org.create` of the name answers 409 `ORG_NAME_RETIRED`, a configuration update that
+  names it is refused, and an instance import naming it is refused. The worker writes one
+  `org.deleted` audit row.
+- **With no router**, `org.delete` writes `deleting` to the deployment's own directory
+  (ClickHouse migration `215_org_deletion.sql`), and the record is ClickHouse
+  `loom.org_deletions`. Nothing runs in Postgres, and the close writes `deleted` to the
+  directory row. The worker runs only where every process refuses what that directory holds
+  not active (auth on). A build before migration 215 has no worker and does not keep the
+  new columns when it rewrites the row, so `org.delete` answers 503 while a live replica
+  runs one. A Postgres deployment with no router has no directory, and its `org.delete`
+  answers 503 `ORG_REGISTRY_UNAVAILABLE`.
+
 ### With no router
 
 With `LOOM_CELL` unset under the ClickHouse authority, on a ClickHouse server or embedded,
 owner claims and the org sign-up work as above, from ClickHouse tables of the deployment's
-own (migration `175_local_org_directory.sql`). Nothing in them gates a request: an org with
-no row still serves as the claim its tokens carry.
+own (migration `175_local_org_directory.sql`). An org with no row still serves as the claim
+its tokens carry; one a platform admin suspended or deleted is refused ([suspending an
+org](#suspending-an-org), [deleting an org](#deleting-an-org)).
 
 - **The directory** is `loom.org_directory`, a row per org with the router directory's
   columns and no cell (`server/auth/local_orgs.py`). Each write reads the org's row and
@@ -2134,7 +2267,10 @@ leases, health and readiness (a pod's readiness is its cell's), erasure and its 
 audit checkpoints, backups and restores. A cell's restore is a single deployment's
 ([backup and recovery](../operations/backup-and-recovery.md)), with the same limits:
 what the backup holds (its keys, revocations, sessions, bots and SCIM rows) comes back
-as it was. A cell adds one step after the store restore and before anything else that
+as it was. The ClickHouse backup must carry the marks of document sections
+(`document_open_marks`, `document_marks`, `document_mark_events`) with the documents: they
+are user state under either authority, and a re-parse does not raise them again. A cell
+adds one step after the store restore and before anything else that
 page runs: `loom cell restore`, with the cell stopped, run where the operator runs
 `loom cell place` and attach, with the router's operator credential, which no cell's
 configuration holds (a CLI command declared org-free: it writes the cell's own rows),
@@ -2387,6 +2523,14 @@ While it is `attaching` and the sole directory cell, restore preserves and repor
 tenancy rows and directs the operator to resume attach. A serving cell, a later cell, or a
 cell with another registered cell refuses an unexpected local tenancy row. It neither
 creates a placement from restored content nor deletes an extra row.
+
+Run with the cell's own `LOOM_CELL` and `LOOM_CELL_ROUTER_TOKEN`, the command then reads the
+router's org feed into the restored `loom.orgs`, so an org suspended or deleted since the
+backup is refused from the first request (`org_rows_loaded` in its result); without them it
+says so, and the sync worker loads the feed at start. When the restore rewound ClickHouse,
+`loom reconcile` runs the ClickHouse delete again for every org whose deletion completed
+after the restore point, at the next `org_delete` pass ([deleting an
+org](#deleting-an-org)).
 
 Run the ordinary
 [restore reconciliation](../operations/backup-and-recovery.md#restoring-one-store) after

@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -26,6 +27,8 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     launcher's fixed directories are switched off in `_checks`."""
     monkeypatch.setattr(dc, "GUI_PATH", str(tmp_path / "gui-path"))
     monkeypatch.setattr(dc, "DARWIN", True)
+    monkeypatch.setitem(dc._CLAUDE_MANAGED_DIRS, sys.platform, tmp_path / "managed")
+    monkeypatch.setitem(dc._CLAUDE_MDM_DIRS, sys.platform, tmp_path / "mdm")
     _settings(tmp_path, {})
     return tmp_path
 
@@ -106,6 +109,12 @@ def test_a_node_only_on_the_shell_path_warns_for_claude_code(home: Path) -> None
     assert grade == dc.WARN
     assert line.startswith(f"Loom hook runtime ready: {node} (v24.0.0), but only with this shell")
     assert "set PATH in the `env` block of ~/.claude/settings.json" in line
+    # With CLAUDE_CONFIG_DIR, the settings.json Claude Code reads is in that folder.
+    cfg = home / ".claude"
+    line = _checks(home, PATH=str(node.parent), CLAUDE_CONFIG_DIR=str(cfg))[
+        "client:claude-code:node"
+    ][1]
+    assert f"set PATH in the `env` block of {cfg / 'settings.json'}" in line
 
 
 def test_off_macos_a_shell_path_node_passes_with_no_gui_run(
@@ -183,6 +192,13 @@ def test_loom_node_reaches_codex_hooks_but_not_its_header_helper(home: Path) -> 
     grade, line = _checks(home, LOOM_NODE=str(node))["client:codex:node"]
     assert grade == dc.WARN
     assert "the MCP header helper, which Codex runs without LOOM_NODE" in line
+
+
+def test_a_codex_config_tomllib_cannot_read_names_no_codex_node(home: Path) -> None:
+    """codex_checks reports the file; the node check reads it as no plugin on."""
+    _install(home, ".codex", "1.3.0")
+    (home / ".codex" / "config.toml").write_text('[plugins."loom@loom"]\nenabled = true\n[x\n')
+    assert "client:codex:node" not in _checks(home)
 
 
 def test_an_old_node_on_the_path_fails(home: Path) -> None:
@@ -278,7 +294,8 @@ def test_a_renamed_install_is_told_its_own_commands(home: Path) -> None:
     assert _checks(home)["client:claude-code:node"][1].endswith(
         "Fix: `claude plugin marketplace update loom && claude plugin uninstall "
         "clickhouse-loom@loom && claude plugin install clickhouse-loom@loom "
-        '--config "server_url=<endpoint>"`.'
+        '--config "server_url=<endpoint>"`, with a `--config` for each other option that '
+        "was set, `token=…` too if one was set."
     )
 
 
@@ -366,8 +383,16 @@ def test_a_plugin_with_the_launcher_wiring_is_named(home: Path) -> None:
         f"the installed plugin at {install} starts its hooks through an older wiring this "
         "check does not judge. Fix: `claude plugin marketplace update loom && "
         "claude plugin uninstall loom@loom && claude plugin install clickhouse-loom@loom "
-        '--config "server_url=<endpoint>"`.',
+        '--config "server_url=<endpoint>"`, with a `--config` for each other option that '
+        "was set, `token=…` too if one was set.",
     )
+    # The managed settings keep clickhouse-loom@loom off: moving first would
+    # leave no plugin, so whoever sets them comes first.
+    remote = home / ".claude" / "remote-settings.json"
+    remote.write_text(json.dumps({"enabledPlugins": {"clickhouse-loom@loom": False}}))
+    line = _checks(home)["client:claude-code:node"][1]
+    assert f"The managed settings in {remote}, which override every other settings file" in line
+    assert "ask whoever sets them to turn it on, then `claude plugin marketplace update" in line
 
 
 def test_an_install_that_is_not_on_disk_is_named(home: Path) -> None:
@@ -378,8 +403,15 @@ def test_an_install_that_is_not_on_disk_is_named(home: Path) -> None:
         f"the installed plugin at {launcher.parent.parent} is not on disk. Fix: "
         "`claude plugin marketplace update loom && claude plugin uninstall loom@loom && "
         "claude plugin install clickhouse-loom@loom "
-        '--config "server_url=<endpoint>"`.',
+        '--config "server_url=<endpoint>"`, with a `--config` for each other option that '
+        "was set, `token=…` too if one was set.",
     )
+    # The managed settings keep clickhouse-loom@loom off: whoever sets them first.
+    remote = home / ".claude" / "remote-settings.json"
+    remote.write_text(json.dumps({"enabledPlugins": {"clickhouse-loom@loom": False}}))
+    line = _checks(home)["client:claude-code:node"][1]
+    assert f"The managed settings in {remote}, which override every other settings file" in line
+    assert "ask whoever sets them to turn it on, then `claude plugin marketplace update" in line
 
 
 @pytest.mark.parametrize("settings", ["{not json", "[]", '{"enabledPlugins": []}'])

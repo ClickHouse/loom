@@ -44,10 +44,12 @@ from server.core.naming import SENTINEL
 from server.identity.app.request_scope import request_scope
 from server.identity.app.skill_worklist import waiting_drafts
 from server.identity.domain.read_scope import ReadFilters
-from server.knowledge.app.worklist import open_reports
+from server.knowledge.app.worklist import corrections_waiting, open_reports
 from server.memory.api.models_stewardship import StewardshipItem
 from server.memory.app import definition_disputes, stewardship
 from server.memory.app.curator_citing import stale_citing
+from server.memory.app.provenance import acting_actor
+from server.memory.app.user_corrections_worklist import contradicted_by_users
 from server.memory.domain.definition_disputes import BOTH_STAND
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.stewardship import WAITING_STATES
@@ -229,18 +231,27 @@ async def _curator_drafts(
 # Kind name → the lister of a kind that is not a memory row. A lister of another plane
 # lives in that plane's `app` package and is named here.
 LISTERS: dict[str, Lister] = {
+    "correction": corrections_waiting,
     CURATOR_DRAFT_KIND: _curator_drafts,
     "definition_dispute": _definition_disputes,
     "report": open_reports,
     "review": _reviews,
     "skill_draft": waiting_drafts,
+    "user_contradicted": contradicted_by_users,
 }
 
 # The kinds whose lister answers every caller of a namespace the same: one read of such
 # a kind answers the calls of them all. The read of a kind not named here is shared by
 # the calls of one caller only, so a lister that reads its caller is left out.
 ANY_CALLER: frozenset[str] = frozenset(
-    {CURATOR_DRAFT_KIND, "definition_dispute", "report", "review", "skill_draft"}
+    {
+        CURATOR_DRAFT_KIND,
+        "definition_dispute",
+        "report",
+        "review",
+        "skill_draft",
+        "user_contradicted",
+    }
 )
 
 
@@ -289,13 +300,13 @@ async def _rows(
     # After the limit: a row whose head the Postgres authority no longer serves at this
     # version leaves the list and stays in its kind's count.
     kept = await served_rows([r for r in ranked if r["kind"] in listed])
-    totals_by_id = await usage.used_harm_totals(org, namespace, [str(r["id"]) for r in kept])
+    totals_by_id = await usage.usage_totals(org, namespace, [str(r["id"]) for r in kept])
     # Every served read of the window, of any key: what a row's served count is a share
     # of, and what tells an unserved list from a namespace that records nothing.
     served_total = await served.served_sum(org, namespace, since)
     items: list[Listed] = []
     for r in kept:
-        used, harm = totals_by_id.get(str(r["id"]), (0, 0))
+        used, harm, _ = totals_by_id.get(str(r["id"]), (0, 0, 0))
         items.append(
             Listed(
                 kind=str(r["kind"]),
@@ -351,10 +362,10 @@ async def _with_runs(
 
 
 # What one read of a lister answers for: the kind, the arguments the lister's answer
-# depends on (the caller only for a kind outside `ANY_CALLER`), the request's read scope
-# and whether the request reads sequentially. Two calls with the same key are answered
-# the same.
-_ReadKey = tuple[str, str, str, int, Caller | None, ReadFilters, bool]
+# depends on (the caller, with the request's principal, only for a kind outside
+# `ANY_CALLER`), the request's read scope and whether the request reads sequentially.
+# Two calls with the same key are answered the same.
+_ReadKey = tuple[str, str, str, int, tuple[Caller, str] | None, ReadFilters, bool]
 # What one read answers the calls that share it: the lister's answer and the notes the
 # read made.
 _Noted = tuple[_Read, list[degradations.Entry]]
@@ -432,7 +443,9 @@ async def _entries(
             org,
             namespace,
             limit,
-            None if kind.kind in ANY_CALLER else caller,
+            # A lister that reads its caller may read the request's principal: one
+            # subject is two principals under a person's token and an agent's.
+            None if kind.kind in ANY_CALLER else (caller, acting_actor()),
             request_scope(),
             # Under the Postgres authority a call the barrier sends to sequential reads
             # shares no read with a call that reads plain.

@@ -5,9 +5,24 @@
  */
 
 import { PROVIDER_LABELS } from "./connections";
-import { listTimeTitle, parseChTime } from "./format";
+import { listTimeTitle } from "./format";
+import { parseChTime } from "./chTime";
 import { wieldedRoles } from "./role";
 import type { AppState } from "./state";
+
+/** A file whose write a required regression suite holds, as a source's status lists it. */
+export interface HeldDocument {
+  source_uri: string;
+  suite: string;
+  revision: number;
+  /** "" for a token narrowed below the namespace, which is served no counts either. */
+  state: string;
+  passed?: number | null;
+  failed?: number | null;
+  unavailable?: number | null;
+  /** The hash results are recorded under. */
+  content_sha256: string;
+}
 
 /** A source's sync state: a request waiting for the worker, and what its last turn did. */
 export interface KnowledgeSourceSync {
@@ -63,6 +78,11 @@ export interface KnowledgeSourceSync {
   error: string;
   /** Which bound cut the last turn short; empty or absent when none did. */
   cut_reason?: string;
+  /** The files a required regression suite holds, by address, at most 20. Absent from an
+   *  older server and empty for a source whose copies are in a mirror: read as none. */
+  checks_held?: HeldDocument[];
+  /** How many files a suite holds, the ones `checks_held` does not list included. */
+  checks_held_total?: number;
 }
 
 /** Who reads the copies a source stores, as the server states it in codes. A later server
@@ -85,7 +105,8 @@ export interface KnowledgeSource {
   kind: string;
   /** "shared", "connected", "crawl" or "worker"; a later build may write another, which
    *  this one serves no action for but Retire. A worker source is paused, resumed,
-   *  refreshed and retired (`sourceActions`). */
+   *  refreshed and retired, a registration's selection is edited and an assigned source's
+   *  assignment is edited by the subject that assigned it (`sourceActions`). */
   credential_mode: string;
   /** Who connected a connected source, as the server answers its verified owner and the
    *  place's administrators; "" or absent to anyone else. */
@@ -111,9 +132,11 @@ export interface KnowledgeSource {
   created_by: string;
   created_at: string;
   sync: KnowledgeSourceSync;
-  /** Only on a source assigned to a worker subject: the subject whose token syncs it and
-   *  the subject that assigned it, which alone changes it. Absent or "" on any other. */
+  /** Only on a source assigned to a worker subject: the subject whose token syncs it, the
+   *  reader that worker runs, and the subject that assigned it, which alone changes it.
+   *  Absent or "" on any other. */
   worker_subject?: string;
+  reader?: string;
   managed_by?: string;
   /** Only on an assigned source: the most documents it imports. */
   max_documents?: number;
@@ -139,6 +162,16 @@ export interface KnowledgeSource {
     status?: string | null;
     last_synced_at?: string | null;
     requested_at?: string | null;
+    /** When a turn last read a resource early because its server said it had changed:
+     *  answered as the state above is, "" when no turn did; absent from an older server. */
+    hinted_at?: string | null;
+    /** The registration's id, which a replacement of its selection names, and whether
+     *  other members read it through their own accounts: answered to its owner with the
+     *  writer role alone, by a server that replaces selections. */
+    source_id?: string | null;
+    team_access?: boolean | null;
+    /** The selected resource ids in stored order: to that owner, on inspect alone. */
+    resources?: string[] | null;
   } | null;
 }
 
@@ -165,6 +198,16 @@ export interface KnowledgeSourceDocument {
 /** knowledge.source.inspect: the source and the documents it wrote. */
 export interface KnowledgeSourceDetail extends KnowledgeSource {
   documents: KnowledgeSourceDocument[];
+  /** What the subject that assigned a source wrote for it, answered to that subject alone:
+   *  the host's connection and its generation, the approved profile, how the items are
+   *  read and whether a pass asks only for changes. Null or absent to anyone else. */
+  assignment?: {
+    ref: string;
+    generation: number;
+    profile_digest: string;
+    selection: string;
+    changed_since: boolean;
+  } | null;
   /** Whether the read check holds a current listing of the provider's permissions:
    *  "fresh", "stale" or "unknown". The server answers a connected source's to its owner,
    *  and that of a shared or crawl source those permissions decide to the place's
@@ -757,8 +800,8 @@ export function syncBadge(
   }
 }
 
-/** "40 documents listed · 3 written · 1 retired · 2 not converted · 1 skipped"; "" before a
- *  first turn. Every count is information: nothing here waits for a person. */
+/** "40 documents listed · 3 written · 1 retired · 2 not converted · 1 skipped · 2 held by a
+ *  suite"; "" before a first turn. The source's details list the held files. */
 export function syncCounts(sync: KnowledgeSourceSync): string {
   if (!sync.status) return "";
   const parts = [`${sync.documents_seen} ${sync.documents_seen === 1 ? "document" : "documents"} listed`];
@@ -766,6 +809,7 @@ export function syncCounts(sync: KnowledgeSourceSync): string {
   if (sync.removed) parts.push(`${sync.removed} retired`);
   if (sync.unconverted) parts.push(`${sync.unconverted} not converted`);
   if (sync.skipped) parts.push(`${sync.skipped} skipped`);
+  if (sync.checks_held_total) parts.push(`${sync.checks_held_total} held by a suite`);
   return parts.join(" · ");
 }
 
@@ -774,6 +818,7 @@ const REASON_LABEL: Record<string, string> = {
   no_extractor: "file type not readable",
   too_large: "over the size limit",
   extractor_unavailable: "file reading unavailable",
+  "write_refused:CHECKS_REQUIRED": "held by a required suite",
 };
 
 /** Why documents were not converted, most first: "file type not readable: 2; http_404: 1".
@@ -1057,11 +1102,19 @@ function configProblems(f: SourceForm): string[] {
   }
 }
 
+/** What is wrong with a source's name as typed; "" when the server takes it as
+ *  `normalisedName` sends it. */
+export function sourceNameProblem(name: string): string {
+  return NAME_RE.test(normalisedName(name))
+    ? ""
+    : "Name: 2-32 lower-case letters, digits, - or _, starting with a letter.";
+}
+
 /** What keeps the form from being checked, one line each; [] when it can be. */
 export function sourceFormProblems(f: SourceForm): string[] {
   const problems: string[] = [];
-  if (!NAME_RE.test(normalisedName(f.name)))
-    problems.push("Name: 2-32 lower-case letters, digits, - or _, starting with a letter.");
+  const name = sourceNameProblem(f.name);
+  if (name) problems.push(name);
   problems.push(...configProblems(f));
   if (f.credentialMode === "shared" && !f.credential.trim()) problems.push(KIND_FORM[f.kind].noCredential);
   return problems;
@@ -1161,15 +1214,16 @@ export function actorScope(s: Pick<AppState, "identity" | "whoami">): string {
   ]);
 }
 
-/** A row a source worker owns: the server pauses, resumes, refreshes and removes it,
- *  serves no other change of it and shows none of its details, and answers its kind as
- *  `mcp` whichever marker the row carries. */
+/** A row a source worker owns: the server pauses, resumes, refreshes and removes it and
+ *  replaces a registration's selection, serves no other change of it and shows none of
+ *  its details, and answers its kind as `mcp` whichever marker the row carries. */
 export function isWorkerSource(s: Pick<KnowledgeSource, "kind">): boolean {
   return s.kind === "mcp";
 }
 
 /** A worker row an administrator assigned to a worker subject: the server names who syncs
- *  it and who manages it. The subject that assigned it pauses, resumes and removes it. */
+ *  it and who manages it. The subject that assigned it edits, pauses, resumes and removes
+ *  it. */
 export function isAssignedSource(s: Pick<KnowledgeSource, "kind" | "worker_subject" | "managed_by">): boolean {
   return isWorkerSource(s) && !!s.worker_subject && !!s.managed_by;
 }
@@ -1199,7 +1253,7 @@ export interface SourceCaller {
 
 /** One item of a worker source's row menu. `reason`: why it cannot be used now. */
 export interface SourceAction {
-  action: "pause" | "resume" | "sync" | "retire";
+  action: "edit-assignment" | "edit-selection" | "pause" | "resume" | "sync" | "retire";
   reason?: string;
 }
 
@@ -1218,10 +1272,15 @@ function syncRefusal(s: Pick<KnowledgeSource, "paused" | "managed_by" | "sync">,
  *  source and for a caller with no standing on it. It decides only what to offer: the
  *  server authorizes each call and its refusal is shown.
  *  - A source worker's registration, to its owner holding the writer role or to the
- *    place's administrator: Pause or Resume, Sync now unless it reads live, Retire.
- *  - A source assigned to a worker subject: to the subject that assigned it, Pause with
- *    the writer role and Resume with the admin role, as the server asks of each; Sync now
- *    to any writer; Retire to that subject or a platform admin.
+ *    place's administrator: Pause or Resume, Sync now unless it reads live, Retire. To
+ *    that owner alone, Edit selection first, when the entry carries the registration's
+ *    id: the server answers it only where it replaces selections, and answers an
+ *    administrator's replacement `denied`.
+ *  - A source assigned to a worker subject: to the subject that assigned it, Edit
+ *    assignment first with the admin role (the server refuses everyone else, a platform
+ *    admin included), then Pause with the writer role and Resume with the admin role, as
+ *    the server asks of each; Sync now to any writer; Retire to that subject or a platform
+ *    admin.
  *  - Pause, Resume and a registration's Sync now need the entry's `paused`: a server that
  *    sends none does not serve them. A registration's also need its `worker` block: a
  *    worker row the server reads as neither kind carries none, and is only removed.
@@ -1243,8 +1302,11 @@ export function sourceActions(
     typeof s.paused === "boolean" &&
     (kind === "assigned" ? registrant && (s.paused ? caller.admin : caller.writer) : retires && !!s.worker);
   const syncs = kind === "assigned" ? caller.writer : pauses && s.worker?.mode !== "live";
+  const edits = kind === "registered" && s.owned_by_caller === true && caller.writer && !!s.worker?.source_id;
   const reason = syncRefusal(s, kind);
   return [
+    ...(registrant && caller.admin ? [{ action: "edit-assignment" } as const] : []),
+    ...(edits ? [{ action: "edit-selection" } as const] : []),
     ...(pauses ? [{ action: s.paused ? "resume" : "pause" } as const] : []),
     ...(syncs ? [{ action: "sync", ...(reason ? { reason } : {}) } as const] : []),
     ...retire,
@@ -1270,6 +1332,71 @@ export function copiesWords(out: SourceCopies, action?: SourceAction["action"]):
   }
   const words = COPIES_WORDS.get(word) ?? word;
   return word === "kept" && action === "pause" ? `${words} They are not served while it is paused.` : words;
+}
+
+/** What the server behind a worker account supports, as its panel shows it: the keys of
+ *  the answer in the panel's order, each with its label and one sentence. A key that is
+ *  not listed here has no row. */
+export const CAPABILITY_ROWS = [
+  {
+    key: "listing",
+    label: "Lists its resources",
+    sentence: "Loom can show what this account can read, so you can pick from a list.",
+  },
+  { key: "search", label: "Search", sentence: "Loom can search this server for resources by words." },
+  {
+    key: "revisions",
+    label: "Revisions",
+    sentence: "A read names a revision. Without one, Loom tells a change by comparing content.",
+  },
+  {
+    key: "subscriptions",
+    label: "Change notices for a resource",
+    sentence: "The server can tell Loom that a resource changed, so a refresh comes sooner.",
+  },
+  {
+    key: "list_changes",
+    label: "Change notices for the list",
+    sentence: "The server can tell Loom that its list of resources changed.",
+  },
+  {
+    key: "complete_enumeration",
+    label: "A complete list",
+    sentence: "Nothing in a list promises to be everything this account can read.",
+  },
+  {
+    key: "removal_evidence",
+    label: "Proof that a resource was removed",
+    sentence:
+      "The server gives no proof that a resource is gone. A stored copy is removed only when the server denies the read.",
+  },
+  {
+    key: "document_permissions",
+    label: "Per-document permissions",
+    sentence: "Loom cannot read who may see a document on this server, so copies stay with their owner.",
+  },
+] as const;
+
+export type CapabilityKey = (typeof CAPABILITY_ROWS)[number]["key"];
+
+export interface CapabilityWord {
+  text: string;
+  tone: Extract<SyncTone, "ok" | "muted">;
+}
+
+// A map, so a word that happens to name an object member reads as not known.
+const CAPABILITY_WORDS = new Map<unknown, CapabilityWord>([
+  ["supported", { text: "Yes", tone: "ok" }],
+  ["unsupported", { text: "No", tone: "muted" }],
+]);
+
+const NOT_KNOWN: CapabilityWord = { text: "Not known", tone: "muted" };
+
+/** One capability's word and its tone. Whatever this dashboard cannot place (`unknown`, a
+ *  later server's word, an absent key) reads "Not known", so nothing but `supported` is
+ *  ever shown as support. */
+export function capabilityWord(value: unknown): CapabilityWord {
+  return CAPABILITY_WORDS.get(value) ?? NOT_KNOWN;
 }
 
 /** What a pause, a resume or a refresh of a worker source says when the server that

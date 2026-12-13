@@ -92,6 +92,8 @@ describe("StructureTab", () => {
     expect(await screen.findByText("invoice")).toBeInTheDocument();
     expect(screen.getByText("Billing")).toBeInTheDocument();
     expect(screen.getByText("works_at")).toBeInTheDocument();
+    // A term's description shows under its name.
+    expect(screen.getByText("employer")).toBeInTheDocument();
     const admin = "Needs admin on team. An admin of it can grant that.";
     const writer = "Needs writer on team. An admin of it can grant that.";
     for (const [name, reason] of [

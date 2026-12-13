@@ -36,6 +36,22 @@ export interface DefinitionDisputeDetail {
   incomplete?: boolean;
 }
 
+/** What makes a served memory out of date: a PR or issue that merged or closed after the
+ *  memory called it unfinished, or a branch that merged (the fields of
+ *  `server/memory/domain/event_refs.py::EventFlag` the dashboard reads). */
+export interface EventFlag {
+  /** "#4127", or a branch name. */
+  ref: string;
+  kind: "pr" | "issue" | "branch";
+  state: "merged" | "closed";
+  /** "not_planned" for an issue closed as not planned. */
+  state_reason?: string;
+  /** When the item merged or closed. */
+  at: string;
+  /** For a branch: the PR that merged it; 0 otherwise. */
+  pr?: number;
+}
+
 export interface SearchHit {
   use_guidance?: {
     next_step: string;
@@ -44,6 +60,9 @@ export interface SearchHit {
     dispute?: string;
     definition_dispute?: DefinitionDisputeDetail | null;
   } | null;
+  /** The event that makes the served text out of date; absent when none does, and from a
+   *  server a release behind. */
+  event?: EventFlag | null;
   memory_key: string;
   memory_type: string;
   content_excerpt: string;
@@ -128,6 +147,9 @@ export async function searchMemory(
     // only when true; a server that does not know the field answers unfiltered hits and
     // names it in `ignored_args`.
     reviewed_only?: boolean;
+    // Hears the answer's `X-Request-Id` ("" without the header), which a report of this
+    // search names.
+    onRequestId?: (id: string) => void;
   } & RequestOpts = {},
 ): Promise<{
   results: SearchHit[];
@@ -155,7 +177,11 @@ export async function searchMemory(
   // threshold — surface it so weak hits aren't shown as confident answers.
   abstain?: boolean;
   abstain_reason?: string;
+  /** Why the search abstained, as a code; "" when it did not. */
+  abstain_code?: string;
   retrieval_risk?: string;
+  /** What the term leg did. */
+  term_leg?: string;
 }> {
   const body: Record<string, unknown> = {
     // Operator browse: span every agent's memories by default (an explicit
@@ -188,7 +214,9 @@ export async function searchMemory(
   if (opts.as_of) body["as_of"] = opts.as_of;
   if (opts.stated_dates_only) body["stated_dates_only"] = true;
   if (opts.reviewed_only) body["reviewed_only"] = true;
-  return post("/v1/memory.search", body, opts.signal);
+  return opts.onRequestId
+    ? post("/v1/memory.search", body, opts.signal, { onRequestId: opts.onRequestId })
+    : post("/v1/memory.search", body, opts.signal);
 }
 
 /** One past search, as recorded in `loom.search_trace_log`. */

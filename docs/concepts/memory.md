@@ -147,6 +147,35 @@ One row is one version of one memory.
 | Provenance | `actor`, `source_class`, `content_sha256`, `verified_by`, `verified_sha256`     | Who wrote it, how Loom learned it, whether anyone attested it |
 | Guards     | `lock_mode`, `lock_until`, `sensitivity`, `on_expire`                           | Which writes it refuses and how it is read                    |
 
+A value that is a JSON object is served with every string it holds as written. A string
+that reads as a date or a time (`2024-1-1`, `2025-02-30`, a date with spaces around it)
+is stored and served as that string: no op answers it in another spelling, and
+`memory.aggregate` groups and filters a string field by its text. Such a string leaves
+the hash `memory.get` serves, which `if_match_sha256` takes, equal to the one the write
+answered.
+
+An op reads the object from the row's text. Three reads take it from the row's JSON column
+instead: the [SQL views](../reference/sql-surface.md#sql_v1_memories), the `value_json`
+field of `namespace.snapshot`, and an op's read of a row whose text is no object (an
+import that keeps an object beside a string value). The column of a row stored with
+ClickHouse's date inference on holds such a string as a date or a time, and a version
+written without a new value (a lock, a verification, a delete) copies the column's
+rendering, so those reads render it in ClickHouse's spelling (`2024-01-01`, `2025-03-02`)
+until `memory.set` stores the key's value again. A row whose string that spelling changes
+holds no embedding row from the build that stored it, and `memory.search` and
+`context.pack` return it once its embedding row is written, as a `memory.set` of its key
+does. A build that stores rows with the inference on serves an object from the
+column, and a version it writes without a new value copies that rendering into the row's
+text: such a row holds ClickHouse's spelling in its text as well, and every read serves it
+in that spelling until `memory.set` stores its value again. Loom parses a value it stores
+with the inference off ([rolling upgrades](../architecture/rolling-upgrades.md)).
+
+A version written without a new value (a lock or an unlock, a verification, a touch, a
+delete, a restore) carries the row's text byte for byte: the spacing and key order its
+writer stored, a whole float as `1.0`, a null member. A row whose text was written by a
+build that copies the served value holds the object as ClickHouse renders it, and keeps
+that text until `memory.set` stores the key's value again.
+
 The full column list is in the [schema reference](../reference/schema.md). A searchable
 memory also has a row in `loom.memory_embeddings`: vectors for the value and the key,
 lowercased, stemmed and lemmatised copies of the excerpt for lexical matching, and the
@@ -346,7 +375,9 @@ Every arrow is a new version; the old one stays in `loom.memory_versions`.
   [kinds](../features/memory/search-and-ask.md#kinds).
 - `entities` are the named things the value mentions, stored in the canonical form search
   reads them in (lowercased; articles, possessives and punctuation dropped; the head noun
-  singular), so `Billing Services` and `billing service` are one entity. A writer may pass
+  singular), so `Billing Services` and `billing service` are one entity. A name keeps a
+  final "s" that is not a plural ending: `Texas`, `Tomas` and `Kubernetes` stay as written
+  (see [the entity graph](../features/entity-graph.md)). A writer may pass
   them; otherwise the `entity_extractor` worker fills them. They drive the entity boost
   and the [entity graph](../features/entity-graph.md).
 - `files` are repository paths the memory is about; `memory.for_file` serves them before
@@ -830,6 +861,13 @@ The links are read where the code is:
 - `namespace.validate` lists memories whose code changed, was not found again or is
   gone, in the repositories the caller may read, and the edits that bring a memory's
   text up to a rename its link followed.
+- A memory that calls a PR or issue unfinished ("until #4127 lands") is out of date once
+  the item merges or closes after the text was written, until its writer rewrites it or
+  keeps it with `memory.verify`, and so is one that calls work on a branch unfinished once a
+  PR from that branch merges. `memory.get` serves each PR, issue and branch the text names
+  as `events`, with its state; `namespace.validate` lists the out-of-date memories as
+  `event_stale` and `memory.health` counts them, in the repositories the caller may read
+  ([memories made stale by an event](../architecture/memory-architecture.md#memories-made-stale-by-an-event)).
 
 A memory with no link carries no link state: a read marks it `unlinked` when its text
 names a file by its path, and serves it without a label otherwise. `namespace.validate`
@@ -848,6 +886,35 @@ given), and only in an org that indexes a repository; a raw tool observation, wh
 never linked, is not counted. How far each repository's links trail its
 index is a gauge, and a health warning when it lasts
 ([monitoring](../operations/monitoring.md#what-to-alert-on)).
+
+### Memories made stale by a PR or issue
+
+A memory that calls a PR or issue unfinished ("until #4127 lands", "PR #4130 is not merged
+yet") is out of date once the item merges or closes after the text was written. The wording
+that counts is "until … lands", "in progress", "draft" and "not merged"; "waiting on",
+"blocked by", "still open" and "TODO" do not count. One that calls work on a branch
+unfinished ("in progress on branch feat/auth-tokens") is out of date once
+a PR from that branch merges after the text was written, and its label reads
+`(out of date: branch feat/auth-tokens merged in PR #4127 2026-12-09)`. Every read
+that serves it labels its line, for example `(out of date: PR #4127 merged 2026-12-09)`,
+under one legend line that says what the label asks: `memory.search` and its reader
+block, the `loom_search` text, `context.pack` (its startup listing, memories, decisions,
+`memory_stack` and `other_namespaces` sections), `memory.stack` and `memory.for_file`.
+A hit, entry or row in JSON carries the item as `event`, and its `use_guidance` asks
+for a recheck (`next_step: recheck_source`, reason `event_recheck_needed`). The label
+stays until the writer rewrites the memory or keeps it with `memory.verify`; a pin
+keeps it.
+
+On a server with sign-in, a labelled memory the caller did not write names its writer
+(`by=<writer>`), and the legend adds that a line with `by=` is a teammate's: the agent
+tells the user about it and never changes it. A server without sign-in has one user, so
+every memory is that user's and the legend never adds this.
+
+Only repositories Loom indexes with PR history, and that the caller may read, label a
+memory. A read that cannot reach the items in time serves its lines unlabelled and
+names `use_guidance: event_state_unknown` in `degraded`; one that cannot read the branches
+serves only the branch lines unlabelled and names `event_refs: branch_state_unknown`
+([memories made stale by an event](../architecture/memory-architecture.md#memories-made-stale-by-an-event)).
 
 ### A memory's text after a rename
 
@@ -1035,14 +1102,17 @@ number written in its text is edited, and `files` only by the link pass's own re
 
 A read or a search with a time field answers from the version history. `as_of` asks
 what held at T in the world: the versions whose content applied then, by `valid_at`,
-else the event date the row carries, else its first write. `known_as_of` asks what Loom
-had recorded by T: each key's newest version at T
+else the event date the row carries, else its first write, each of those two only when
+it is before the row's `valid_to`. With neither, the row held from an unknown time until
+that end, and reads as one stated to hold from the earliest time. `known_as_of` asks
+what Loom had recorded by T: each key's newest version at T
 ([past-time reads](../features/memory/past-time-reads.md)).
 
 Under `newest_wins`, a templated substitution retires the peer only if the peer's
-`valid_at` is not later than the new row's, so a backfill of old facts does not retire
-current ones. This is valid time plus a retirement stamp, not a bi-temporal model:
-supersession, not exclusion by date, decides which of two rows is current. A full
+`valid_at` is not later than the new row's (a new row with a `valid_to` and no start is
+dated a second before it), so a backfill of old facts does not retire current ones.
+This is valid time plus a retirement stamp, not a bi-temporal model: supersession, not
+exclusion by date, decides which of two rows is current. A full
 interval model would need every writer to state when each fact ended, which agents
 rarely know.
 

@@ -26,7 +26,7 @@ otherwise dropped before the row.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Final, Literal, NamedTuple, TypeGuard, get_args
@@ -181,23 +181,33 @@ pipeline_actor_var: ContextVar[str] = ContextVar("loom_pipeline_actor", default=
 pipeline_capture_origin_var: ContextVar[str] = ContextVar(
     "loom_pipeline_capture_origin", default=""
 )
+# Whom the raw turns a pipeline writes belong to (`session_owner()`): the owner a deferred
+# extraction stored at enqueue, so a replay stamps the person, not the worker.
+pipeline_session_owner_var: ContextVar[str] = ContextVar("loom_pipeline_session_owner", default="")
 
 # The worker's own principal when the queue row names nobody (a payload with
 # no `enqueued_by`, or a row a dev-mode server enqueued).
 EXTRACTION_WORKER_ACTOR: Final = "process:extraction-worker"
+# The opener of every correction the curator's pass prepares.
+CURATOR_ACTOR: Final = "process:curator"
 
 
 @contextmanager
-def pipeline_actor(actor: str, *, capture_origin: str = "") -> Iterator[None]:
+def pipeline_actor(
+    actor: str, *, capture_origin: str = "", session_owner: str = ""
+) -> Iterator[None]:
     """Run a block as `actor` (`kind:subject`) for every write that has no
     auth context of its own. Empty `actor` leaves the fallback chain as it
     was. `capture_origin` is the verified origin of the token the block acts
-    for; a nested stage acts for no token's, so it starts again from ''."""
+    for, and `session_owner` whom the raw turns it writes belong to; a nested
+    stage acts for no token, so both start again from ''."""
     token = pipeline_actor_var.set(str(actor or ""))
     origin = pipeline_capture_origin_var.set(str(capture_origin or ""))
+    owner = pipeline_session_owner_var.set(str(session_owner or ""))
     try:
         yield
     finally:
+        pipeline_session_owner_var.reset(owner)
         pipeline_capture_origin_var.reset(origin)
         pipeline_actor_var.reset(token)
 
@@ -220,12 +230,15 @@ PIPELINE_ACTORS: Final = frozenset(
         "process:session_contrast",
         EXTRACTION_WORKER_ACTOR,
         "process:budget_warning",
+        "process:capture_review",
         "process:code_coverage_notify",
         "process:code_rename",
         "process:consolidation",
         "process:copy-rule-runs",
+        CURATOR_ACTOR,
         "process:embedding-rebuild",
         "process:erasure",
+        "process:knowledge-chunk-terms",
         "process:knowledge-vector-index",
         "process:knowledge-write",
         "process:loom",
@@ -287,3 +300,17 @@ def source_class_for(
     if default not in SOURCE_CLASSES:
         raise ValueError(f"bad default source_class {default!r}")
     return default
+
+
+REPO_TAG_PREFIX = "repo:"
+
+
+def repo_from_tags(tags: Iterable[str]) -> str:
+    """The repository id the first `repo:<id>` tag of a capture names (the plugin tags every
+    capture from a checkout with one), '' when none does: what a kept turn's `metadata.repo`
+    holds, so session search can keep to one repository."""
+    for tag in tags:
+        text = str(tag).strip()
+        if text.startswith(REPO_TAG_PREFIX) and len(text) > len(REPO_TAG_PREFIX):
+            return text[len(REPO_TAG_PREFIX) :]
+    return ""
