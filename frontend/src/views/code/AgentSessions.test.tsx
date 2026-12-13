@@ -55,6 +55,7 @@ function show(over: Partial<Parameters<typeof AgentSessions>[0]> = {}) {
     branch: "",
     days: 28,
     client: "",
+    refresh: 0,
     onDays: vi.fn(),
     ...over,
   };
@@ -208,6 +209,23 @@ describe("the session list", () => {
     await act(async () => answer(sessionsPage([dana, lee])));
     expect(checkbox(/^Select the session of dana/)).not.toBeChecked();
     expect(screen.queryByRole("button", { name: "Compare" })).toBeNull();
+  });
+
+  it("drops a Load more page of the read before a Refresh", async () => {
+    const user = userEvent.setup();
+    let page: (v: CodeAgentSessions) => void = () => {};
+    vi.mocked(codeAgentSessions)
+      .mockResolvedValueOnce(sessionsPage([mine], { next_cursor: "c2" }))
+      .mockReturnValueOnce(new Promise((res) => (page = res)))
+      .mockResolvedValueOnce(sessionsPage([lee]));
+    const { rerender, props } = show();
+    await user.click(await screen.findByRole("button", { name: "Load more" }));
+    rerender(<AgentSessions {...props} refresh={1} />);
+    expect(await screen.findByText("1 session")).toBeInTheDocument();
+    expect(asked()[2]).toEqual(asked()[0]);
+    await act(async () => page(sessionsPage([dana])));
+    expect(screen.getByText("1 session")).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: /^Select the session of dana/ })).toBeNull();
   });
 
   it("offers a shorter window when the list is too busy to read in time", async () => {

@@ -237,6 +237,7 @@ export function AgentUseTab({ repo, siblings }: { repo: CodeRepoSummary; sibling
         branch={branch}
         days={days}
         client={client}
+        refresh={reads}
         onDays={pickDays}
       />
     </div>

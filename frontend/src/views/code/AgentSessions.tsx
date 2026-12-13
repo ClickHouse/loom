@@ -1,9 +1,9 @@
 /**
  * AgentSessions — the Agent use tab's sessions: the coding-agent sessions on the repository
  * the caller may see (everyone's where it maintains the repository, its own elsewhere), read
- * with the tab's filters, latest first, a page at a time. A row opens the session's timeline;
- * two checked rows open the first compared with the second. The server decides who sees which
- * session; the list draws what it answers.
+ * with the tab's filters and again at its Refresh, latest first, a page at a time. A row opens
+ * the session's timeline; two checked rows open the first compared with the second. The server
+ * decides who sees which session; the list draws what it answers.
  */
 import { memo, useCallback, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
@@ -44,6 +44,7 @@ export function AgentSessions({
   branch,
   days,
   client,
+  refresh,
   onDays,
 }: {
   repo: CodeRepoSummary;
@@ -53,6 +54,8 @@ export function AgentSessions({
   branch: string;
   days: number;
   client: string;
+  /** The tab's Refresh and Retry presses, counted: each reads the list again, as it reads the report. */
+  refresh: number;
   /** The tab's window: "Last 28 days" sets it when the list is too busy to read. */
   onDays: (days: number) => void;
 }) {
@@ -62,13 +65,14 @@ export function AgentSessions({
   const [reads, setReads] = useState(0);
   const [loadingMore, setLoadingMore] = useState(false);
   const [moreError, setMoreError] = useState<unknown>(null);
-  const key = `${branch}\n${days}\n${client}`;
+  // A Refresh is a read of its own: a Load more page of the read before it is dropped.
+  const key = `${branch}\n${days}\n${client}\n${refresh}`;
   const keyRef = useRef(key);
   keyRef.current = key;
   const list = useRef<HTMLDivElement | null>(null);
   const rowNav = useRowNav();
 
-  // A change of filter drops the rows read for the last ones, and with them the selection.
+  // A change of filter or a Refresh drops the rows read before, and with them the selection.
   useAbortableEffect(
     (signal, live) => {
       setRead(null);

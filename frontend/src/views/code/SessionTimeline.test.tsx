@@ -199,6 +199,21 @@ describe("a session's timeline", () => {
     expect(screen.queryByText(/a3f9c2d1e0/)).toBeNull();
   });
 
+  it("shows no query of a restricted repository's code call, in the row or its details", async () => {
+    const user = userEvent.setup();
+    vi.mocked(codeSessionTimeline).mockResolvedValue(timeline([{ ...search, query: "9f2c41ab", redacted: true }]));
+    show();
+    const call = must(
+      (await screen.findByText("query hidden: restricted repository")).closest<HTMLElement>(".list-row"),
+      "the row",
+    );
+    act(() => head(call).focus());
+    await user.keyboard("{Enter}");
+    expect(head(call)).toHaveAttribute("aria-expanded", "true");
+    expect(within(call).getByText("code.search")).toBeInTheDocument();
+    expect(call).not.toHaveTextContent("9f2c41ab");
+  });
+
   it("draws re-ran and worked around as warnings, and an answer's outcome", async () => {
     show();
     await screen.findByText("4 steps", { exact: false });
@@ -356,6 +371,37 @@ describe("a session's timeline", () => {
         "No step of sess-pasted- is recorded in the repositories you can read in the last 2 days, so nothing is compared.",
       ),
     ).toBeInTheDocument();
+  });
+
+  it("reads a failed compare again at Try again, and draws the compare from that read", async () => {
+    const user = userEvent.setup();
+    vi.mocked(codeSessionTimeline)
+      .mockResolvedValueOnce(timeline(STEPS))
+      .mockRejectedValueOnce(new ApiError({ status: 500, message: "boom" }))
+      .mockResolvedValueOnce(
+        timeline(STEPS, {
+          compare: {
+            session_id: "sess-pasted-1",
+            only_here: { paths: ["src/total.py"], symbols: [] },
+            only_there: { paths: ["src/other.py"], symbols: [] },
+          },
+        }),
+      );
+    vi.mocked(codeAgentSessions).mockResolvedValue(sessionsPage([]));
+    show(`/repositories?session=${SESSION}&hours=48`);
+    await screen.findByText("4 steps", { exact: false });
+    await user.click(screen.getByRole("button", { name: "Compare with…" }));
+    const dialog = screen.getByRole("dialog", { name: "Compare with another session" });
+    await user.type(within(dialog).getByRole("textbox", { name: "Session id" }), "sess-pasted-1");
+    await user.click(within(dialog).getByRole("button", { name: "Compare" }));
+    expect(await screen.findByText(/^Showing the last read; couldn't refresh the session: /)).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /^Only in / })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(askedTimeline()).toHaveLength(3);
+    expect(askedTimeline()[2]).toEqual(askedTimeline()[1]);
+    expect(askedTimeline()[2]).toMatchObject({ compare_with: "sess-pasted-1", since_hours: 48 });
+    expect(await screen.findByRole("heading", { name: "Only in sess-pasted-" })).toBeInTheDocument();
+    expect(screen.queryByText(/couldn't refresh the session/)).toBeNull();
   });
 
   it("offers Load more only on the read the address names, and loads the new read's next page", async () => {

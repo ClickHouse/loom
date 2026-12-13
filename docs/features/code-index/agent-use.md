@@ -185,7 +185,7 @@ A repository's **Agent use** tab on the dashboard's **Repositories** page (`/rep
 - **Branch**: every branch, or one.
 - **Client**: every coding agent client, or one; a client's name in the **By client** table picks it too. People's own code calls from the dashboard are not part of the report.
 
-**Refresh** reads the report again; the server caches it for 60 seconds. When the repository has too much activity to report in time and nothing is on screen, the tab offers **Last 28 days** when the window is longer, and **Retry**; with a report on screen, it keeps that report and says the read was too big.
+**Refresh** reads the report and the **Sessions** list again; the server caches the report for 60 seconds. When the repository has too much activity to report in time and nothing is on screen, the tab offers **Last 28 days** when the window is longer, and **Retry**; with a report on screen, it keeps that report and says the read was too big.
 
 The funnel draws three steps: the reads and searches the code hook checked, the share of them the index could have answered, and the share it answered. Under it come the calls that ran locally by design, the calls the index had no full answer for, the answers the agent re-ran or worked around, the estimated tokens saved (with how they are estimated), the sessions, and the calls only recorded, when there are any.
 
@@ -254,7 +254,7 @@ Each row is one step, in order: its time after the session's first step, the ope
 
 **Compare with…** picks a second session from the sessions of this repository or of every repository you read over the last 28 days, filtered by person or branch, or takes a pasted session id. The page then lists the files and symbols only one of the two sessions touched, and marks each step that touched one the other did not "only in this session". **Stop comparing** on the compared session's chip removes it, and **Open** opens the compared session's own timeline.
 
-When the page shows no step, it says why: the deployment records no code lookups, or nothing of the session is recorded in the repositories you read within the window, with **Look back 180 days** to read further back.
+When the page shows no step, it says why: the deployment records no code lookups, or nothing of the session is recorded in the repositories you read within the window, with **Look back 180 days** to read further back. When a read fails after the page has shown the session, the page keeps what it showed, says the read failed, and offers **Try again**.
 
 ## What the numbers do not say
 

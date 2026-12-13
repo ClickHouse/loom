@@ -67,7 +67,7 @@ export const TimelineStepRow = memo(function TimelineStepRow({
   const at = parseChTime(step.ts);
   const call = step.kind === "code_call";
   const tool = toolWords(step.tool);
-  const answered = step.outcome ? followBadge(step.outcome) : null;
+  const answered = followBadge(step.outcome);
   const follow = followBadge(step.follow);
   const decided = call ? null : decisionBadge(step.decision, step.reason);
   const repo = branch ? `${step.repo} @ ${branch}` : step.repo;

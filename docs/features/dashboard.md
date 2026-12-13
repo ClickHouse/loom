@@ -2488,13 +2488,14 @@ routes serve the dashboard; they are not an integration surface.
   opens and at each filter change or **Refresh**, with the viewer role on each repository
   it reports.
 - `code.agent_sessions` (hidden from MCP): the tab's **Sessions** list reads it with the
-  tab's filters and at **Load more**, and **Compare with…** on a session's timeline reads
-  it for the sessions to pick from; it lists everyone's sessions on a repository the caller
-  maintains and the caller's own elsewhere.
+  tab's filters, at the tab's **Refresh** and at **Load more**, and **Compare with…** on a
+  session's timeline reads it for the sessions to pick from; it lists everyone's sessions
+  on a repository the caller maintains and the caller's own elsewhere.
 - `code.session_timeline` (hidden from MCP): a session's timeline at
-  `/repositories?session=<id>` reads it when it opens, at each compare or window change and
-  at **Load more**, with the steps of every repository the caller reads that the caller
-  may see, as `code.agent_sessions` decides.
+  `/repositories?session=<id>` reads it when it opens, at each compare or window change, at
+  **Load more**, and at **Retry** or **Try again** after a failed read, with the steps the
+  caller may see in every repository it reads, under the same rule as `code.agent_sessions`:
+  everyone's steps on a repository the caller maintains, the caller's own elsewhere.
 - `code.repo_group.set` and `code.repo_group.delete` (hidden from MCP): the Repositories
   page's **Repository groups** section creates, edits and deletes a group with them, with
   the maintainer role on every member, stored and sent.

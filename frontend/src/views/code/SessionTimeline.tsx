@@ -33,7 +33,7 @@ import { ScopeBadge } from "../../components/ScopeBadge";
 import { RowSkeleton } from "../../components/Skeleton";
 import { Alert, Chip, fieldError, ListRow, LoadingSkeleton, PageHeader, SectionHeading } from "../../components/ui";
 import { BusyButton } from "../../components/ui/BusyButton";
-import { ListState } from "../../components/ui/ListState";
+import { focusInMain, ListState } from "../../components/ui/ListState";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { PageContainer } from "../../layout/PageContainer";
 import { elapsedText } from "../../lib/agentUse";
@@ -311,10 +311,25 @@ export function SessionTimelinePage({
     <PageContainer>
       {backLink}
       {header}
+      {/* The page has no Refresh, and picking the failed read's compare or window again
+          changes nothing: Try again reads it again. */}
       {shown && error !== null && (
-        <p role="status" className="mb-2 text-xs text-text-muted">
-          {`Showing the last read; couldn't refresh the session: ${errorLine(error, { read: true })}`}
-        </p>
+        <div className="mb-2 flex flex-wrap items-center gap-x-2 text-xs text-text-muted">
+          <p role="status">
+            {`Showing the last read; couldn't refresh the session: ${errorLine(error, { read: true })}`}
+          </p>
+          <Button
+            type="empty"
+            htmlType="button"
+            onClick={() => {
+              // Try again leaves with this line: focus goes to the page's heading, as ListState's Retry does.
+              focusInMain(null);
+              reread();
+            }}
+          >
+            Try again
+          </Button>
+        </div>
       )}
       {data ? (
         <div className="space-y-5" aria-busy={loading || undefined}>

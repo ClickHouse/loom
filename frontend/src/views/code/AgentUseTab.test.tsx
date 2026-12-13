@@ -252,6 +252,25 @@ describe("the Agent use tab", () => {
     await waitFor(() => expect(document.querySelector("[aria-busy]")).toBeNull());
   });
 
+  it("reads the sessions again on Refresh, with the same filters", async () => {
+    const user = userEvent.setup();
+    const sessions = () => vi.mocked(codeAgentSessions).mock.calls.map(([q]) => q);
+    show();
+    await screen.findByText("By client");
+    await pick(user, "Client", "cursor");
+    await waitFor(() => expect(sessions().at(-1)).toMatchObject({ client: "cursor" }));
+    const before = sessions().length;
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(sessions()).toHaveLength(before + 1));
+    expect(sessions().at(-1)).toEqual({
+      org: "dev",
+      namespace: "code-app",
+      branch: "",
+      since_days: 28,
+      client: "cursor",
+    });
+  });
+
   it("words each reason with its count, the code in its tip, fixable reasons first as warnings", async () => {
     show();
     await screen.findByText("Why calls ran locally");
