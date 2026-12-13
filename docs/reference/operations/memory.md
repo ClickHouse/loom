@@ -2604,8 +2604,8 @@ Run LLM extraction on `messages` and write the extracted facts.
 | `extra_tags` | `list[str]` | *(computed)* | Applied to every extracted fact, merged with the LLM-extracted tags. |
 | `session_values` | `list[str]` | *(computed)* | The text the session's own Loom tool calls carried — the values they wrote, the queries they asked, the results they got (the plugin reads them from the transcript at SessionEnd). |
 | `changed_files` | `list[_ChangedFile] \| None` | `None` | The files of the checkout that differ from their state when the session began, with the time each was last written (the plugin reads them from git at SessionEnd). |
-| `count_user_corrections` | `bool` | `False` | True records the turns where the user corrects the agent as that person's user-correction events (a coding plugin's capture); default false. |
-| `served_keys` | `list[str]` | *(computed)* | The memory keys the session was served, first served first, which the extractor sees when count_user_corrections is true; default none. |
+| `count_user_corrections` | `bool` | `False` | True records the turns where the user corrects the agent as that person's user-correction events, for a coding session's capture; default false. |
+| `served_keys` | `list[str]` | *(computed)* | The memory keys the session was served, first served first, which the corrections call sees when count_user_corrections is true; default none. |
 | `max_tokens` | `int` | `4096` | Ceiling on the extraction call; default gives headroom for ~40+ facts. |
 | `judge_extraction` | `bool` | `False` | Optional second-pass extractor judge (adds an LLM call); off by default. |
 | `record_schema` | `dict[str, str \| list[str]] \| None` | `None` | Typed extraction. |
@@ -2922,7 +2922,7 @@ List the user corrections session captures recorded in a namespace, with the nam
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `counting` | `bool` | Whether captures here count user corrections: the server setting is on and the namespace's switch is not off. |
+| `counting` | `bool` | Whether a session capture here that declares it counts user corrections now: the server settings allow it, the namespace's switch is not off and every replica is ready. |
 | `shown` | `Literal['own', 'all', 'totals']` | "own" (the caller's events), "all" (every author's) or "totals" (no event). |
 | `corrections` | `int` | The namespace's corrections over `weeks`, dismissed ones left out. |
 | `turns` | `int` | The namespace's user turns captures examined over `weeks`. |

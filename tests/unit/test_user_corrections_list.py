@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from server.memory.api.models_user_corrections import UserCorrectionsListInput
+from server.memory.app import user_corrections
 from server.memory.app import user_corrections_ops as ops
 from server.memory.domain import user_corrections as uc
 from server.settings import settings
@@ -64,6 +65,8 @@ def _caller(
     monkeypatch.setattr(ops, "row_in_scope", row_in_scope)
     monkeypatch.setattr(ops, "session_owner", lambda: owner)
     monkeypatch.setattr(ops, "request_narrowed", lambda: narrowed)
+    # Every live replica runs the migration, unless a test says otherwise.
+    monkeypatch.setattr(user_corrections, "every_live_replica_at", lambda migration: True)
     return asked
 
 
@@ -134,3 +137,23 @@ async def test_counting_reflects_switches(monkeypatch: pytest.MonkeyPatch) -> No
     user_corrections_switch._switch.clear()
     out = await _list()
     assert out.counting is False and (out.corrections, out.turns) == (0, 0)
+
+
+@pytest.mark.parametrize("gate", ["session_captures_off", "fleet_behind"])
+async def test_counting_reads_every_gate_a_capture_does(
+    monkeypatch: pytest.MonkeyPatch, gate: str
+) -> None:
+    """`counting` says whether a capture that declares it is counted now, so a gate that
+    holds every capture back answers false too; the totals are listed either way."""
+    from server.identity.app import user_corrections_switch
+
+    _caller(monkeypatch)
+    _ch(monkeypatch)
+    user_corrections_switch._switch.clear()
+    assert (await _list()).counting is True
+    if gate == "session_captures_off":
+        monkeypatch.setattr(settings, "memory_extract_session_captures", False)
+    else:
+        monkeypatch.setattr(user_corrections, "every_live_replica_at", lambda migration: False)
+    out = await _list()
+    assert out.counting is False and out.corrections == 3

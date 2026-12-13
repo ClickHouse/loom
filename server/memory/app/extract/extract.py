@@ -17,7 +17,6 @@ from server.memory.app.extract.client import (
     _extractor_client,
     _merge_llm_results,
 )
-from server.memory.app.extract.corrections_parse import FactsAndCorrections
 from server.memory.app.extract.coverage import statement_dense_turns, uncovered_statement_count
 from server.memory.app.extract.dates import (
     _apply_relative_date_grounding,
@@ -43,6 +42,7 @@ from server.memory.app.extract.models import (
 )
 from server.memory.app.extract.parse import (
     _looks_truncated,
+    _parse_fact_list,
     _salvage_fact_objects,
 )
 from server.memory.app.extract.prompts import (
@@ -170,7 +170,6 @@ def _extraction_system_prompt(
     agent_learnings: bool = False,
     coding_session: bool = False,
     fix_record: bool = False,
-    ask_user_corrections: bool = False,
     types_block: str = "",
 ) -> str:
     """The extractor's system prompt: the base prompt (under the strict-examples
@@ -183,7 +182,6 @@ def _extraction_system_prompt(
         agent_learnings=agent_learnings,
         coding_session=coding_session,
         fix_record=fix_record,
-        ask_user_corrections=ask_user_corrections,
     )
     # The preamble binds the reply to numbered examples and rules out judging
     # whether a case is worth a fact; a coding session's prompt has no such
@@ -523,7 +521,6 @@ async def extract_from_messages(
     agent_learnings: bool = False,
     coding_session: bool = False,
     fix_record: bool = False,
-    ask_user_corrections: bool = False,
 ) -> ExtractionResult:
     """Run one LLM completion to extract memorable facts from messages.
 
@@ -561,14 +558,16 @@ async def extract_from_messages(
 
     `coding_session` marks a coding plugin's session capture: its system prompt is the
     coding-session prompt alone, under which zero facts is an answer, not a misfire.
-    `fix_record` adds that prompt's rules for the record of a change its tests passed on,
-    `ask_user_corrections` its USER CORRECTIONS section (a capture that counts them).
+    `fix_record` adds that prompt's rules for the record of a change its tests passed on.
     """
     if not messages:
         return _no_messages_result()
     client = _extractor_client(org=org, namespace=namespace, llm_cache=llm_cache)
     user_prompt = _build_extraction_user_prompt(
-        messages, observation_date, existing_memories, last_messages
+        messages,
+        observation_date,
+        existing_memories,
+        last_messages,
     )
     compact = _use_compact_prompt(messages) if compact_prompt is None else compact_prompt
     # The prompt without the operator's policy; each call appends the policy
@@ -581,22 +580,23 @@ async def extract_from_messages(
         agent_learnings=agent_learnings,
         coding_session=coding_session,
         fix_record=fix_record,
-        ask_user_corrections=ask_user_corrections,
         types_block=types_block,
     )
     system_prompt = with_policy(base_prompt, operator_policy)
     # JSON mode keeps the reply valid JSON; one failed parse is retried on top of it.
     json_format = {"type": "json_object"}
     prompt_key = scoped_key(system_prompt, user_prompt, max_tokens, json_format, org=org)
-    # Discards belong to the parse that produced `facts`; the corrections to the first reply.
-    _parse = FactsAndCorrections()
-    parse_discards = _parse.discards
+    parse_discards: list[str] = []
 
-    retry_addendum = _retry_addendum(coding_session, ask_user_corrections)
+    def _parse(text: str) -> list[ExtractedFact]:
+        # Discards belong to the parse that produced `facts`; reset per call.
+        parse_discards.clear()
+        return _parse_fact_list(text, discards=parse_discards)
+
     accumulated, facts, truncation = await _complete_and_parse(
         client,
         base_prompt=base_prompt,
-        retry_addendum=retry_addendum,
+        retry_addendum=_retry_addendum(coding_session),
         user_prompt=user_prompt,
         max_tokens=max_tokens,
         json_format=json_format,
@@ -609,7 +609,7 @@ async def extract_from_messages(
     if not facts and (not coding_session or parse_discards) and _is_nontrivial(messages):
         facts, accumulated = await _zero_fact_retry(
             client,
-            system=with_policy(base_prompt + retry_addendum, operator_policy),
+            system=with_policy(base_prompt + _retry_addendum(coding_session), operator_policy),
             user=user_prompt,
             max_tokens=max_tokens,
             response_format=json_format,
@@ -697,6 +697,5 @@ async def extract_from_messages(
         relations_backfilled=relations_backfilled,
         coverage_swept=coverage_swept,
         prompt_key=prompt_key,
-        user_corrections=_parse.user_corrections,
         **_client_cache_counts(client),
     )

@@ -247,8 +247,8 @@ async def _step_fetch_existing_memories(
         state.existing_memories = []
         # `memory.set_from_messages` returns these as `pipeline_errors`: the kind.
         state.errors.append(f"fetch_existing_failed:{caller_text(e)}")
-    # Whether the extractor is asked for user corrections, and what one may name: the
-    # served memories, beside the nearest rows and never among them.
+    # Whether the capture is asked for user corrections, and what one may name: the served
+    # memories, which only the corrections call is shown.
     state.ask_user_corrections = await user_corrections.asked(state)
     state.served_keys, state.served_heads = await user_corrections.served_context(state)
     return state
@@ -275,6 +275,7 @@ async def _step_llm_extract(
         _use_compact_prompt,
         extract_from_messages,
     )
+    from server.memory.app.extract.client import _merge_llm_results
     from server.memory.app.extract.prompts import entity_types_block
 
     if _is_session_capture(state) and not settings.memory_extract_session_captures:
@@ -319,7 +320,7 @@ async def _step_llm_extract(
             seg_messages,
             max_tokens=state.max_tokens,
             observation_date=state.observation_date,
-            existing_memories=state.prompt_memories() or None,
+            existing_memories=state.existing_memories or None,
             last_messages=last or None,
             custom_instructions=state.extraction_instructions,
             operator_policy=state.operator_policy,
@@ -342,17 +343,14 @@ async def _step_llm_extract(
             agent_learnings=_agent_learnings_on(state),
             coding_session=_is_session_capture(state),
             fix_record=activity is not None,
-            ask_user_corrections=state.ask_user_corrections,
         )
 
-    if len(segments) == 1:
-        parts = [(0, await _one(state.messages, state.last_messages or None))]
-    else:
+    async def _facts() -> list[tuple[int, Any]]:
+        if len(segments) == 1:
+            return [(0, await _one(state.messages, state.last_messages or None))]
         # One extraction per segment, concurrently (bounded). Each
         # segment after the first sees the tail of the previous one as
         # `last_messages` so a reference across the boundary still resolves.
-        import asyncio
-
         sem = asyncio.Semaphore(4)
 
         async def _run(k: int, seg: Any) -> tuple[int, Any]:
@@ -365,7 +363,13 @@ async def _step_llm_extract(
             async with sem:
                 return seg.start, await _one(msgs, last)
 
-        parts = list(await asyncio.gather(*[_run(k, s) for k, s in enumerate(segments)]))
+        return list(await asyncio.gather(*[_run(k, s) for k, s in enumerate(segments)]))
+
+    # User corrections are asked for in a call of their own, beside the fact call, so the
+    # fact call's prompt and input are the same whether or not the capture counts them.
+    parts, (state.user_corrections, corrections_call) = await asyncio.gather(
+        _facts(), user_corrections.ask(state)
+    )
     extraction = _merge_extractions(parts)
     state.extract_prompt_keys = [
         str(getattr(ex, "prompt_key", "") or "")
@@ -374,14 +378,19 @@ async def _step_llm_extract(
     ]
     state.llm_cache_hits = sum(int(getattr(ex, "llm_cache_hits", 0) or 0) for _, ex in parts)
     state.llm_cache_misses = sum(int(getattr(ex, "llm_cache_misses", 0) or 0) for _, ex in parts)
-    state.tokens_in = extraction.llm_result.tokens_in
-    state.tokens_out = extraction.llm_result.tokens_out
-    state.cached_tokens_in = int(getattr(extraction.llm_result, "cached_input_tokens", 0) or 0)
-    state.llm_provider = extraction.llm_result.provider
-    state.llm_model = extraction.llm_result.model
+    # The corrections call's tokens are the capture's spend too.
+    llm = (
+        extraction.llm_result
+        if corrections_call is None
+        else _merge_llm_results(corrections_call, extraction.llm_result)
+    )
+    state.tokens_in = llm.tokens_in
+    state.tokens_out = llm.tokens_out
+    state.cached_tokens_in = int(getattr(llm, "cached_input_tokens", 0) or 0)
+    state.llm_provider = llm.provider
+    state.llm_model = llm.model
     state.dropped_parse = int(getattr(extraction, "dropped_parse", 0) or 0)
     state.dropped_judge_wrong = int(getattr(extraction, "dropped_judge_wrong", 0) or 0)
-    state.user_corrections = extraction.user_corrections
     from server.memory.app.drops import record_drop
 
     if state.dropped_parse:
@@ -1147,17 +1156,14 @@ async def _forget_plan(
     # those fifty rows. Each request fetches
     # the rows nearest its own clause as well.
     candidates = list(state.existing_memories) + await _fetch_for_forget_requests(state, resolved)
-    rows = {str(r.get("memory_key") or "") for r in candidates}
     # What the user said instead is written, never retired.
     facts, keep, linked_old = replacement_facts(
         facts, forget_requests, candidates, state.messages, keep_said=not state.operator_policy
     )
-    # A served head is shown for user corrections only, and its row may be another agent's:
-    # a forget entry's link to it retires nothing; the entry's own key still does.
-    asked = user_corrections.without_head_links(facts + resolved, state.served_heads, rows)
-    forget_keys = forget_targets(asked, candidates, keep) | linked_old
+    forget_keys = forget_targets(facts + resolved, candidates, keep) | linked_old
     # A replacement's own key is retired only when a live row holds it (the
     # old version); otherwise the "retire" would be a no-op reported as forgotten.
+    rows = {str(r.get("memory_key") or "") for r in candidates}
     forget_keys -= {k for k in keep if k not in rows}
     if forget_keys:
         state.forgotten = await _retire_forgotten(state, forget_keys)

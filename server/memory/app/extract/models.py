@@ -158,9 +158,6 @@ class ExtractionResult:
     prompt_key: str = ""
     llm_cache_hits: int = 0
     llm_cache_misses: int = 0
-    # The user corrections the reply listed (`user_corrections`, the coding-session prompt's
-    # second key), unchecked; None when no reply carried the list: the turns were not examined.
-    user_corrections: list[dict[str, Any]] | None = None
 
 
 class ExtractionError(Exception):

@@ -45,14 +45,15 @@ class WorkflowState:
     existing_memories: list[dict[str, str]] = field(default_factory=list)
     # Whether the capture declared that it counts user corrections (`count_user_corrections`).
     count_user_corrections: bool = False
-    # Whether its extractor is asked for them: declared, and every switch open (the fetch
-    # step decides, `user_corrections.asked`). Only then are heads read and events written.
+    # Whether it is asked for them: declared, and every switch open (the fetch step
+    # decides, `user_corrections.asked`). Only then are heads read, the corrections call
+    # made and events written.
     ask_user_corrections: bool = False
     # The memory keys the session was served: the plugin's stash, then (fetch step) the run's
     # receipt keys too. Empty unless the capture counts user corrections.
     served_keys: list[str] = field(default_factory=list)
-    # The heads of served keys the extractor is shown for user corrections. Never part of
-    # existing_memories: no forget, dedup, premise or key-echo step reads them.
+    # The heads of served keys the corrections call is shown. Never part of
+    # existing_memories: the fact call and every step after it read none of them.
     served_heads: list[dict[str, str]] = field(default_factory=list)
 
     # Populated by fetch_namespace_categories step. Each entry:
@@ -66,8 +67,8 @@ class WorkflowState:
 
     # Populated by llm_extract step
     extracted_facts: list[dict[str, Any]] = field(default_factory=list)
-    # The user corrections the extraction reply listed, unchecked; None when it carried no
-    # list (the turns were not examined).
+    # The user corrections the corrections call listed, unchecked; None when the capture
+    # was not asked or the call went unanswered (the turns were not examined).
     user_corrections: list[dict[str, Any]] | None = None
     # Per-call override of the coverage sweep.
     coverage_sweep: bool | None = None
@@ -164,7 +165,7 @@ class WorkflowState:
     key_collisions: int = 0
 
     def prompt_memories(self) -> list[dict[str, str]]:
-        """The existing memories the extractor is shown, in the order its indices name them:
+        """The memories the corrections call is shown, in the order its indices name them:
         the nearest rows, then the served heads."""
         return [*self.existing_memories, *self.served_heads]
 

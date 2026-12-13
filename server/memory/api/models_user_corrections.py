@@ -67,8 +67,8 @@ class UserCorrectionsListInput(BaseModel):
 class UserCorrectionsListOutput(BaseModel):
     """A namespace's correction totals and the events the caller may read."""
 
-    # Whether captures here count user corrections: the server setting is on and the
-    # namespace's switch is not off.
+    # Whether a session capture here that declares it counts user corrections now: the
+    # server settings allow it, the namespace's switch is not off and every replica is ready.
     counting: bool
     # "own" (the caller's events), "all" (every author's) or "totals" (no event).
     shown: Literal["own", "all", "totals"]

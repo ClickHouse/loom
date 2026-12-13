@@ -2886,8 +2886,9 @@ person. Tags match as stored, case-sensitively.
 
 ## User corrections
 
-A coding plugin's session capture records the turns where the person corrected the agent
-in `loom.memory_user_corrections` ([user corrections](../features/memory/user-corrections.md)).
+A session capture that declares it (`count_user_corrections`) records the turns where the
+person corrected the agent in `loom.memory_user_corrections`
+([user corrections](../features/memory/user-corrections.md)).
 The table is not memory: no read path serves it as a fact, no belief-revision operation
 changes it, and a row is replaced only by a replay of its own window (`event_id` is a hash
 of the scope, the session, the turn and the row kind) or, in a later rewrite, at a higher
@@ -2900,16 +2901,22 @@ failure never fails the capture.
   whose claim, instruction or excerpt is a value its writer deleted. The recorder checks
   those first (`refusals.without_forgotten`) and blanks the text of such an event, so one
   deleted value does not refuse the window's other rows.
+- **A call of its own.** The corrections come from one more model call,
+  `user_corrections.ask` (stage `extract_user_corrections`), which `_step_llm_extract`
+  runs at the same time as the fact extraction. The fact call's prompt and input are the
+  same whether or not the capture declared it, so what a capture writes as memory does not
+  depend on whether it counts corrections. A corrections call that fails or answers
+  without its list leaves `WorkflowState.user_corrections` at None and notes
+  `user_corrections_unread`; the facts are written as usual and the window records no row.
 - **Served heads.** The fetch step reads the heads of up to 8 keys the session was served
   (`served_context`: the plugin's stash, then the run's read receipts) into
-  `WorkflowState.served_heads`, beside `existing_memories` and never in it. The extractor
-  is shown both (`prompt_memories`); the dedup, premise and forget steps read the nearest
-  rows only, and `_forget_plan` drops each forget entry's links to a head its candidates
-  lack (`without_head_links`) before `forget_targets` runs. The heads are read across
-  agents under the request's read scope, so a link to one must not reach
-  `_retire_forgotten`, which deletes under `agent="*"`.
-- **The fleet.** No extractor is asked for corrections and no row is written until every
-  live replica runs the table's migration (`instances.every_live_replica_at`): an older
+  `WorkflowState.served_heads`, beside `existing_memories` and never in it. Only the
+  corrections call is shown them (`prompt_memories`); the fact call and every step after
+  it read the nearest rows only. The heads are read across agents under the request's read
+  scope, so no write step may read them: `_retire_forgotten`, for one, deletes under
+  `agent="*"`.
+- **The fleet.** No corrections call is made and no row is written until every live
+  replica runs the table's migration (`instances.every_live_replica_at`): an older
   replica's erasure has no step for it ([rolling upgrades](rolling-upgrades.md#the-rules)).
 
 ## Audit rows

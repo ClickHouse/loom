@@ -66,7 +66,7 @@ live in the fixture header; every rate prints its numerator and denominator, and
 writes one CSV row per item per repeat.
 
 Every capture counts user corrections and names its case's seed keys as the keys the
-session was served, so the extractor sees the seeds as served heads. A session marked
+session was served, so the corrections call sees the seeds as served heads. A session marked
 `"served": "written"` also names the keys the case's namespace holds before it is posted,
 as its prompt recall would have served what the earlier windows wrote; `served_written`
 prints how many such sessions sent a key beyond the seeds. In a fixture with a correction
@@ -1042,8 +1042,8 @@ def correction_precision_line(
 
 
 def key_share_line(trials: Sequence[Trial], minimum: float) -> Line:
-    """The trials whose captures examined a user turn: the reply carried the corrections
-    key, so the capture wrote its turn rows."""
+    """The trials whose captures examined a user turn: the corrections call answered with
+    its list, so the capture wrote its turn rows."""
     read = [t for t in trials if t.turns is not None]
     keyed = sum(bool(t.turns) for t in read)
     detail = f"{keyed}/{len(read)} trials recorded their user turns"

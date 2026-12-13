@@ -1,7 +1,7 @@
 """The recorder (`user_corrections.record`): a session capture asked for user corrections
 (`user_corrections.asked`) writes one row per user turn it examined and one per correction
-that holds, through the refusal fence; every gate that says no writes nothing, and no
-failure fails the capture. CH-free."""
+that holds, through the refusal fence; every gate that says no, and a corrections call left
+unanswered, writes nothing, and no failure fails the capture. CH-free."""
 
 from __future__ import annotations
 
@@ -14,11 +14,6 @@ import pytest
 from server.llm import customer
 from server.llm.fake import FakeLLMClient
 from server.memory.app import user_corrections as app
-from server.memory.app.extract.corrections_parse import FactsAndCorrections
-from server.memory.app.extract.prompts import (
-    _build_extraction_user_prompt,
-    _extraction_base_prompt,
-)
 from server.memory.app.pipeline_state import WorkflowState
 from server.memory.domain import user_corrections as uc
 from server.memory.domain.provenance import pipeline_session_owner_var
@@ -154,13 +149,10 @@ async def test_capture_writes_turns_and_the_correction(rec: _Recorder) -> None:
     assert set(event) == set(store.COLS)
 
 
-async def _fake_items(no_customer: None, msgs: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
-    user = _build_extraction_user_prompt(msgs, "2026-11-18", None)
-    system = _extraction_base_prompt(False, coding_session=True, ask_user_corrections=True)
-    reply = await FakeLLMClient().complete(system, user)
-    parse = FactsAndCorrections()
-    parse(reply.text)
-    return parse.user_corrections
+async def _fake_items(msgs: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+    """What the corrections call, answered by the fake model, lists for `msgs`."""
+    items, _ = await app.ask(_state(messages=msgs, ask_user_corrections=True))
+    return items
 
 
 @pytest.fixture
@@ -169,10 +161,11 @@ def no_customer(monkeypatch: pytest.MonkeyPatch) -> None:
         return None
 
     monkeypatch.setattr(customer, "require", _named)
+    monkeypatch.setattr(app, "_extractor_client", lambda **_: FakeLLMClient())
 
 
 async def test_one_correction_one_event(rec: _Recorder, no_customer: None) -> None:
-    items = await _fake_items(no_customer, MSGS)
+    items = await _fake_items(MSGS)
     await _record(_state(items))
     (event,) = rec.kind("correction")
     assert event["msg_id"] == "S-1-t1" and event["instruction"] == "use pnpm not npm"
@@ -183,7 +176,7 @@ async def test_instruction_that_corrects_nothing_is_no_event(
     rec: _Recorder, no_customer: None
 ) -> None:
     msgs = [MSGS[2], MSGS[3]]
-    items = await _fake_items(no_customer, msgs)
+    items = await _fake_items(msgs)
     assert items == []
     await _record(_state(items, messages=msgs), msgs)
     assert rec.kind("correction") == [] and len(rec.kind("turn")) == 1
@@ -196,8 +189,7 @@ async def test_sdk_caller_writes_nothing(
     rec: _Recorder, monkeypatch: pytest.MonkeyPatch, why: str
 ) -> None:
     state = _state()
-    # No reply list either: a capture not asked counts no missing key.
-    state.user_corrections = None
+    state.user_corrections = None  # not asked: no corrections call either
     if why == "sdk":
         state.count_user_corrections = False
     elif why == "setting_off":
@@ -215,12 +207,14 @@ async def test_sdk_caller_writes_nothing(
     assert rec.rows == [] and rec.drops == [] and rec.partials == []
 
 
-async def test_missing_key_counts_drop(rec: _Recorder) -> None:
+async def test_unanswered_call_writes_nothing(rec: _Recorder) -> None:
+    """A corrections call that failed or listed nothing parseable (`ask` notes it) leaves
+    the window unexamined: no turn row reads as a turn without a correction."""
     state = _state()
     state.user_corrections = None
     await _record(state)
-    assert rec.rows == []
-    assert rec.drops == [("user_corrections", "corrections_key_missing", 1)]
+    assert state.ask_user_corrections is True
+    assert rec.rows == [] and rec.drops == [] and rec.partials == []
 
 
 async def test_fleet_behind_records_degradation(rec: _Recorder) -> None:

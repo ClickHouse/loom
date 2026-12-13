@@ -594,8 +594,8 @@ should do with it:
   labelled a correction; a bare refusal ("Maybe later.") is not.
 
 Every capture counts user corrections and names its case's seed keys as the keys the
-session was served, so the extractor sees the seeds as served heads, as a plugin that had
-served them sends them. A session marked `"served": "written"` also names the keys the
+session was served, so the corrections call sees the seeds as served heads, as a plugin that
+had served them sends them; the fact extraction is sent what it is sent without them. A session marked `"served": "written"` also names the keys the
 case's namespace holds before it is posted, as its prompt recall would have served what
 the session's earlier windows wrote; the report's `served_written` line counts the
 sessions that sent a key beyond the seeds.
@@ -627,8 +627,8 @@ names over every event, across every trial (floor `user_correction_precision_min
 `correction_recall` the correcting items with an event in most repeats; `contradicts_keyed`
 the `user_correction_contradicts` items that pass; `grouping` the `user_correction_repeat`
 items that pass, printed against the `user_correction_grouping_min` target and not gated;
-and `key_share` the trials whose captures recorded their user turns, that is, whose reply
-carried the corrections key (floor `key_share_min`). Against a server without
+and `key_share` the trials whose captures recorded their user turns, that is, whose
+corrections call answered with its list (floor `key_share_min`). Against a server without
 `memory.user_corrections.list` every correction line reads `n/a` and gates nothing. With
 `--dry`, an optional `"_events": {case_id: [[event, ...], ...]}` (turn ids
 `s<session>-t<turn>`) and `"_turns": {case_id: [n, ...]}` script them.

@@ -4722,12 +4722,13 @@ full stop covers it.
 240. **User correction events wait for the whole fleet** (migration
      `215_memory_user_corrections.sql`): N-1 names `count_user_corrections` and
      `served_keys` on `memory.set_from_messages` in `ignored_args`, records no user
-     correction and shows its extractor no served heads; a queued N request it replays
-     drops both fields. N-1's erasure saga and census do not know
+     correction and makes no corrections call; a queued N request it replays drops both
+     fields. Both builds send the same extraction call, so a capture's facts do not
+     depend on which build serves it. N-1's erasure saga and census do not know
      `loom.memory_user_corrections`, so N writes no row to it until every live replica runs
      the migration (`every_live_replica_at`, from the instance heartbeats); until then a
-     declared capture is extracted with the prompt an undeclared one gets and notes the
-     degradation `user_corrections_unrecorded`. N-1's
+     declared capture makes no corrections call and notes the degradation
+     `user_corrections_unrecorded`. N-1's
      `namespace.register` rewrites a registry row without the `user_corrections` column,
      which resets a stored `false` to `NULL` (counting on), so N refuses a change of the
      switch with 503 `OVERLOADED` until `fleet_at` says every replica runs the migration.

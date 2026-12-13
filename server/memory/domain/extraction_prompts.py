@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Final
-
 # Prepended to every example-heavy system prompt. Tells the model the
 # examples are canonical templates, not illustrations. Applied
 # unconditionally rather than gated on a model-name list (which rots as
@@ -2016,36 +2014,6 @@ None from `parse_header` crashed request construction. Fixed in
 # schema only the fields a coding fact uses and the two that end a state the
 # user bounds (the parser defaults the rest).
 CODING_SESSION_ANCHOR = "CODING SESSION — REUSABLE CODEBASE KNOWLEDGE ONLY"
-# What a capture that counts user corrections is asked beside its facts, after the
-# coding-session prompt (`_extraction_base_prompt`) and after its retry addendum. Any
-# other capture is sent that prompt alone, so its facts are asked for as they were.
-USER_CORRECTIONS_SECTION: Final = """
-==============================================================
-USER CORRECTIONS
-==============================================================
-
-The JSON object has a second key, "user_corrections". It changes nothing
-about "facts": every rule above still applies to them, the stage,
-decision and hedge rules included.
-
-"user_corrections" has one item for each current user turn that says
-something you did, said or suggested was wrong and says or plainly
-implies what is right ("no, use pnpm, not npm"). Not one: a bare refusal
-("no", "skip that", "not now"), a request that corrects nothing ("run the
-tests first"), a turn that starts with "loom:", or a correction of anyone
-but you. List a correction even when an existing memory states it. An
-item: "turn" (the turn's integer index in current_messages), "subject"
-(snake_case name of what was wrong, as a memory key names it), "claim"
-and "instruction" (what was wrong and what is right, at most 12 words
-each), "contradicts" (index of the existing memory it says is wrong, else
-null) and "stated_by" (index of an existing memory that already states
-the instruction, else null):
-{"turn": 1, "subject": "package_manager", "claim": "install with npm", "instruction": "use pnpm, not npm", "contradicts": null, "stated_by": null}
-
-Every answer has both keys: "user_corrections" is [] when no turn
-corrects you.
-"""
-USER_CORRECTIONS_RETRY: Final = 'Keep the "user_corrections" key: [] when no turn corrects you.\n'
 
 
 def _coding_session_prompt(fix_record: str = "") -> str:

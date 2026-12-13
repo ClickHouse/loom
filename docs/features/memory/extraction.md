@@ -115,11 +115,9 @@ every capture size. It holds no conversation rule or example, and is under 10,50
 characters, less than a fifth of the conversation prompt for an input of either size,
 because most captures hold nothing to keep and the prompt is then what the call costs. A
 session that made a tested change is sent about 1,200 characters more (the
-[fix record](#the-fix-record) rules), and a capture that counts user corrections about
-1,400 more ([user corrections](#user-corrections)). What the user states that holds
-beyond the session is kept: a standing rule, a preference, a decision, a fact about their
-setup. What the user asks for the task alone is not. An option a turn put forward that
-no user turn decided is one fact with
+[fix record](#the-fix-record) rules). What the user states that holds beyond the session is kept: a standing rule, a
+preference, a decision, a fact about their setup. What the user asks for the task alone is
+not. An option a turn put forward that no user turn decided is one fact with
 `"stage": "proposed"`, written as the option, then the hedge: "Move CI caching to a Redis
 sidecar — floated by the assistant; the user said maybe later". The parser writes the
 hedge in that form whatever punctuation the model used, and the write types the fact
@@ -796,22 +794,15 @@ write is named in `pipeline_errors` and the rule is dropped.
 ## User corrections
 
 A capture that counts user corrections (it sends `count_user_corrections: true` and every
-[switch](user-corrections.md#switches) is on) gets the coding-session prompt followed by a
-USER CORRECTIONS section. The section asks for a second key, `user_corrections`: the
-current user turns that tell the agent it was wrong and say or plainly imply what is
-right, where a bare refusal ("not now") is not one. It says the key changes nothing about
-`facts`. The capture records the list as private events
-([user corrections](user-corrections.md)). Every other capture gets the coding-session
-prompt alone, and the coverage sweep is sent the prompt without the section, so neither
-is asked for corrections.
-
-A capture that counts user corrections is also shown the heads of up to 8 memories the
-session was served (from `served_keys` and the run's read receipts), after the nearest
-rows and whatever the window's length, so that a correction can name the memory it
-contradicts. The heads are read by the extractor only: hash dedup, premise facts, user
-names, key echoes and the forget step read the nearest rows, and a forget entry's link to
-a head retires nothing unless the capture's own candidates hold that key
-([which memories the extractor sees](user-corrections.md#which-memories-the-extractor-sees)).
+[switch](user-corrections.md#switches) is on) makes a second model call at the same time
+as its extraction, the corrections call, with the extraction model and a prompt of its own:
+the user turns that answer an assistant turn, each after the end of that assistant turn,
+and the memories a correction can name, among them the heads of up to 8 memories the
+session was served (from `served_keys` and the run's read receipts). The extraction itself
+is sent the same prompt and the same input as for any other capture, and every step after
+it reads the nearest rows only. A corrections call that fails costs the capture its
+corrections, never its facts. The capture records what the call lists as private events
+([user corrections](user-corrections.md)).
 
 ## Echoes: `session_values`
 
@@ -1287,7 +1278,7 @@ Field lists: [operations reference](../../reference/operations.md#memory),
 | `proposed`                     | With a `session_id`: every fact waits for its writer's review, in a namespace that is the caller's own ([held for the writer's review](#held-for-the-writers-review)).     |
 | `expire_offered_before`        | When the writer was last offered a review: its offered waiting session memories past the period or the cap are rejected first ([expiry and the cap](#expiry-and-the-cap)). |
 | `count_user_corrections`       | `true` (a coding plugin's capture) records the turns where the user corrects the agent ([user corrections](#user-corrections)).                                            |
-| `served_keys`                  | Up to 200 memory keys the session was served; with `count_user_corrections`, the extractor sees their heads.                                                               |
+| `served_keys`                  | Up to 200 memory keys the session was served; with `count_user_corrections`, the corrections call sees their heads.                                                        |
 
 ### Response fields
 

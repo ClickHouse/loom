@@ -24,7 +24,6 @@ from server.memory.app.extract.models import ExtractedFact, ExtractionError
 from server.memory.app.extract.parse import _parse_fact_list
 from server.memory.app.extract.turns import _format_indexed_turns
 from server.memory.domain.extraction_policy import with_policy
-from server.memory.domain.extraction_prompts import USER_CORRECTIONS_SECTION
 from server.observability import degradations
 from server.observability.genai import generation_attrs, llm_stage
 from server.settings import settings
@@ -57,8 +56,6 @@ def slim_sweep_system_prompt(system_prompt: str, types_block: str) -> str:
     namespace's entity types block (`entity_types_block`, "" without types).
     Falls back to the full prompt, which already holds the block, when the
     schema header is not found. Pure."""
-    # The sweep is never asked for user corrections; the rest of the prompt it keeps.
-    system_prompt = system_prompt.replace(USER_CORRECTIONS_SECTION, "")
     i = system_prompt.find("OUTPUT SCHEMA")
     if i < 0:
         return system_prompt + _COVERAGE_SWEEP_ADDENDUM

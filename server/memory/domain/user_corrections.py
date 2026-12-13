@@ -1,7 +1,7 @@
 """User corrections: the turns of a coding session where the user tells the agent it was
-wrong and what to do instead. The extractor reports them beside its facts
-(`USER CORRECTIONS` in the coding-session prompt); this module checks what it reported,
-names the rows and picks the served memories it is shown. Pure: no I/O.
+wrong and what to do instead. A model call of their own reports them
+(`USER_CORRECTIONS_PROMPT`); this module picks the turns and the served memories that call
+is shown, checks what it reported and names the rows. Pure: no I/O.
 
 docs/features/memory/user-corrections.md describes the whole path."""
 
@@ -16,6 +16,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, Final
 
 from server.core.datetimes import naive_utc_now, parse_iso_dt
+from server.memory.domain.prompt_fence import FENCE_NOTE
 
 # The number of schemas/migrations/215_memory_user_corrections.sql: no row is written, and
 # `namespace.register` takes no `user_corrections`, until every live replica runs it.
@@ -23,8 +24,12 @@ MIGRATION: Final = 215
 # The version of a row a capture writes; a rewrite (dismiss, decision) takes `time_ns()`,
 # so a replayed capture never revives a dismissed row.
 CAPTURE_VERSION: Final = 1
-# The most corrections one extraction reply is read for: one window holds a few at most.
+# The most corrections one reply is read for: one window holds a few at most.
 MAX_ITEMS: Final = 10
+# The corrections call's output budget: MAX_ITEMS items of about 60 tokens each.
+REPLY_TOKENS: Final = 1024
+# The end of the assistant turn a user turn answers, as the corrections call is shown it.
+CONTEXT_CHARS: Final = 800
 # `claim` and `instruction` are one line of model text each, clipped to this.
 TEXT_CHARS: Final = 80
 # The turn's text an event keeps for its author (only while the namespace records).
@@ -37,8 +42,47 @@ SUBJECT_RE: Final = re.compile(r"^[a-z0-9_]{3,80}$")
 # A plugin switch turn ("loom: off-record") is an instruction to Loom, never a correction.
 SWITCH_PREFIX: Final = "loom:"
 OFFER_PREFIX: Final = "uc_"
+# The `loom.memory.drops` stage of a reported correction that does not hold, or of text
+# blanked out of one.
+DROP_STAGE: Final = "user_corrections"
 
 _WORD_RE = re.compile(r"[a-z0-9]+")
+
+# The corrections call's system prompt. The fact call never sees it: its prompt and input
+# are the same whether or not a capture counts user corrections.
+PROMPT: Final = f"""\
+USER CORRECTIONS IN A CODING SESSION
+
+You read the user turns of a session between a user and an AI coding assistant. Each
+turn under user_turns is shown after the end of the assistant turn it answers, under
+its index in the session. List the user corrections among them.
+
+A user correction is a user turn that says something the assistant said, did or
+suggested was wrong and says, or plainly implies, what is right ("no, use pnpm, not
+npm", "actually the API is v2"). Not a correction: a bare refusal of a suggestion,
+which states nothing to remember ("no", "skip that", "not now"); a new request, or an
+instruction that corrects nothing ("run the tests first"); a correction of anyone but
+the assistant. List a correction even when an existing memory already states what is
+right.
+
+existing_memories, when shown, are stored memories, each under an integer index. An
+item names by index the one the correction says is wrong and one that already states
+what is right.
+
+Answer with one JSON object and nothing else: {{"user_corrections": [...]}}, at most
+one item per user turn, and {{"user_corrections": []}} when no turn corrects the
+assistant. An item:
+{{"turn": 3, "subject": "package_manager", "claim": "install with npm",
+ "instruction": "use pnpm, not npm", "contradicts": null, "stated_by": null}}
+- "turn": the user turn's index, as shown
+- "subject": snake_case name of what was wrong, as a memory key names it
+- "claim": what was wrong, at most 12 words
+- "instruction": what is right, at most 12 words
+- "contradicts": index of the existing memory the turn says is wrong, else null
+- "stated_by": index of an existing memory that already states the instruction, else null
+
+{FENCE_NOTE}
+"""
 
 
 @dataclass(frozen=True)
@@ -72,6 +116,29 @@ def _index(value: Any, size: int) -> int | None:
     return value if 0 <= value < size else None
 
 
+def answered_turns(
+    msgs: Sequence[Mapping[str, Any]], last_messages: Sequence[Mapping[str, Any]]
+) -> list[tuple[int, str]]:
+    """The user turns of `msgs` a correction can be, each with the end of the assistant turn
+    it answers (its last `CONTEXT_CHARS` characters, after "…" when cut): a user turn after
+    an assistant turn (the last of `last_messages` for turn 0), neither empty nor a switch
+    turn."""
+    out: list[tuple[int, str]] = []
+    for i, m in enumerate(msgs):
+        before = msgs[i - 1] if i else (last_messages[-1] if last_messages else None)
+        said = str(m.get("content") or "").strip()
+        if (
+            m.get("role") == "user"
+            and said
+            and not is_switch_turn(said)
+            and before is not None
+            and before.get("role") == "assistant"
+        ):
+            told = str(before.get("content") or "").strip()
+            out.append((i, told if len(told) <= CONTEXT_CHARS else "…" + told[-CONTEXT_CHARS:]))
+    return out
+
+
 def validate(
     items: Sequence[Mapping[str, Any]],
     msgs: Sequence[Mapping[str, Any]],
@@ -82,7 +149,7 @@ def validate(
     `turn` is a user turn of `msgs` that answers an assistant turn (the last of
     `last_messages` for turn 0), is no switch turn, and names a subject and an instruction;
     one item per turn, the first. `contradicts` and `stated_by` index `existing`, the list
-    the extractor was shown (an index out of range names nothing)."""
+    the corrections call was shown (an index out of range names nothing)."""
     kept: list[Correction] = []
     drops: Counter[str] = Counter()
     seen: set[int] = set()
@@ -105,52 +172,26 @@ def validate(
             drops["second_item"] += 1
         else:
             seen.add(turn)
-            wrong = _index(item.get("contradicts"), len(existing))
-            stated = _index(item.get("stated_by"), len(existing))
+            wrong = _named(existing, item.get("contradicts"))
+            stated = _named(existing, item.get("stated_by"))
             kept.append(
                 Correction(
                     turn=turn,
                     subject=subject,
                     claim=_one_line(item.get("claim")),
                     instruction=instruction,
-                    memory_key=""
-                    if wrong is None
-                    else str(existing[wrong].get("memory_key") or ""),
-                    memory_sha256=(
-                        "" if wrong is None else str(existing[wrong].get("content_sha256") or "")
-                    ),
-                    stated_key=""
-                    if stated is None
-                    else str(existing[stated].get("memory_key") or ""),
+                    memory_key=str(wrong.get("memory_key") or ""),
+                    memory_sha256=str(wrong.get("content_sha256") or ""),
+                    stated_key=str(stated.get("memory_key") or ""),
                 )
             )
     return kept, drops
 
 
-def merge_user_corrections(parts: Sequence[tuple[int, Any]]) -> list[dict[str, Any]] | None:
-    """The corrections of a window extracted in segments, each item's `turn` moved to the
-    whole window (`turn + start`), in segment order; None when any segment's reply did not
-    carry the list, so the window counts as not examined rather than as correction-free."""
-    ordered = sorted(parts, key=lambda p: p[0])
-    out: list[dict[str, Any]] = []
-    for i, (start, ex) in enumerate(ordered):
-        # A segment ends where the next starts; the last one where the window does (`validate`).
-        end = ordered[i + 1][0] if i + 1 < len(ordered) else None
-        items = getattr(ex, "user_corrections", None)
-        if items is None:
-            return None
-        for item in items:
-            turn = item.get("turn")
-            # Not a turn of this segment: left for `validate` to drop, never shifted onto a
-            # turn of the next one, which this reply never saw.
-            index = (
-                isinstance(turn, int)
-                and not isinstance(turn, bool)
-                and turn >= 0
-                and (end is None or turn + start < end)
-            )
-            out.append({**item, "turn": turn + start if index else None})
-    return out
+def _named(existing: Sequence[Mapping[str, Any]], index: Any) -> Mapping[str, Any]:
+    """The memory of `existing` an item names by index, {} for none."""
+    i = _index(index, len(existing))
+    return {} if i is None else existing[i]
 
 
 def _words(text: str) -> set[str]:

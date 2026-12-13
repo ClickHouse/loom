@@ -1,7 +1,7 @@
-"""The served memories a session capture asked for user corrections shows its extractor
-beside the nearest rows (`user_corrections.served_context`): read from the plugin's stash
-and the run's read receipts, whatever the window's length, and kept out of
-`existing_memories`. CH-free."""
+"""The served memories a session capture asked for user corrections shows its corrections
+call beside the nearest rows (`user_corrections.served_context`): read from the plugin's
+stash and the run's read receipts, whatever the window's length, and kept out of
+`existing_memories`, which the fact call reads. CH-free."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ import server.memory.store as memory_repo
 from server.core.hashing import sha256_value
 from server.memory.app import pipeline
 from server.memory.app import user_corrections as app
-from server.memory.app.extract.prompts import _build_extraction_user_prompt
+from server.memory.app.extract.prompts import existing_memory_lines
 from server.memory.app.pipeline_state import WorkflowState
 from server.memory.store import read_receipts
 from server.settings import settings
@@ -155,6 +155,32 @@ async def test_served_heads_include_prompt_recall_receipts(
     assert event["memory_sha256"] == SHA
 
 
+async def test_every_served_key_marks_served(
+    served: _Served, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The heads come from the newest served keys only, but an event is served when any key
+    of the stash names its memory: here the oldest of 40, shown as a nearest row."""
+    from server.memory.app import handlers
+
+    async def nearest(*a: Any, **kw: Any) -> list[Any]:
+        return [_row("key_00", "Install packages with npm.")]
+
+    monkeypatch.setattr(handlers, "nearest_existing_rows", nearest)
+    stash = [f"key_{i:02d}" for i in range(40)]
+    state = _state(served_keys=stash, messages=[{"role": "user", "content": "no, use pnpm"}])
+    await pipeline._step_fetch_existing_memories(state, {})
+    assert state.served_keys == stash
+    ((keys, _),) = served.key_calls
+    assert keys == stash[-32:]  # the head candidates: the newest of the stash
+    state.user_corrections = [
+        {"turn": 0, "subject": "package_manager", "instruction": "Use pnpm.", "contradicts": 0}
+    ]
+    state.last_messages = [{"role": "assistant", "content": "I'll run npm install."}]
+    rows = await _record(monkeypatch, state)
+    (event,) = [r for r in rows if r["kind"] == "correction"]
+    assert event["memory_key"] == "key_00" and event["served"] == 1
+
+
 async def _record(monkeypatch: pytest.MonkeyPatch, state: WorkflowState) -> list[dict[str, Any]]:
     from server.memory.store import refusals
     from server.memory.store import user_corrections as store
@@ -279,7 +305,7 @@ async def test_served_session_head_is_marked(served: _Served, no_ann: None) -> N
     by_key = {h["memory_key"]: h for h in state.served_heads}
     assert by_key["staging_url"]["scope"].startswith("session|")
     assert by_key["package_manager"]["scope"] == "everywhere"
-    prompt = _build_extraction_user_prompt(state.messages, None, state.prompt_memories(), None)
+    prompt = "\n".join(existing_memory_lines(state.prompt_memories()))
     at = {h["memory_key"]: i for i, h in enumerate(state.prompt_memories())}
     assert f"  [{at['staging_url']}] [this session only] <<memory {at['staging_url']} " in prompt
     assert f"  [{at['package_manager']}] <<memory {at['package_manager']} " in prompt

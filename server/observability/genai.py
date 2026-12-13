@@ -112,6 +112,8 @@ _KNOWN_STAGES: frozenset[str] = frozenset(
         "extract_typed",
         "extract_relations",
         "extract_coverage_sweep",
+        # A session capture's user corrections, in a call of their own beside the fact call.
+        "extract_user_corrections",
         "judge_facts",
         # A code-linked memory's claim re-checked against its changed code.
         "code_link_revise",

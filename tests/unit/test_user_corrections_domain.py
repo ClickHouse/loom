@@ -1,11 +1,10 @@
-"""The pure half of user corrections (`server.memory.domain.user_corrections`): what a
-reported correction must hold, the rows' keys, which served memories the extractor is
-shown, and the week math. CH-free."""
+"""The pure half of user corrections (`server.memory.domain.user_corrections`): the turns
+and the served memories the corrections call is shown, what a reported correction must
+hold, the rows' keys and the week math. CH-free."""
 
 from __future__ import annotations
 
 from datetime import date, datetime
-from types import SimpleNamespace as NS
 
 from server.memory.domain import user_corrections as uc
 
@@ -94,32 +93,24 @@ def test_out_of_range_index_names_nothing() -> None:
     assert c.memory_key == "" and c.memory_sha256 == "" and c.stated_key == ""
 
 
-def test_merge_shifts_turns_and_none_if_any_segment_none() -> None:
-    parts = [
-        (4, NS(user_corrections=[{"turn": 1, "subject": "b"}, {"turn": "x"}])),
-        (0, NS(user_corrections=[{"turn": 2, "subject": "a"}])),
+def test_answered_turns_are_the_ones_a_correction_can_be() -> None:
+    msgs = [
+        {"role": "user", "content": "no, the other branch"},
+        {"role": "assistant", "content": "Done."},
+        {"role": "user", "content": "loom: off-record"},
+        {"role": "assistant", "content": "Done."},
+        {"role": "user", "content": "  "},
+        {"role": "assistant", "content": "Next?"},
+        {"role": "user", "content": "wrong, use make"},
+        {"role": "user", "content": "and run it twice"},
     ]
-    assert uc.merge_user_corrections(parts) == [
-        {"turn": 2, "subject": "a"},
-        {"turn": 5, "subject": "b"},
-        {"turn": None},
-    ]
-    assert uc.merge_user_corrections([*parts, (8, NS(user_corrections=None))]) is None
-    assert uc.merge_user_corrections([]) == []
-
-
-def test_merge_keeps_an_index_inside_its_segment() -> None:
-    """An index past its segment's end would land on a turn of the next segment, which
-    that reply never saw: it names no turn. The last segment ends with the window."""
-    parts = [
-        (0, NS(user_corrections=[{"turn": 3}, {"turn": 4, "subject": "past_end"}])),
-        (4, NS(user_corrections=[{"turn": 1}, {"turn": 9}])),
-    ]
-    assert uc.merge_user_corrections(parts) == [
-        {"turn": 3},
-        {"turn": None, "subject": "past_end"},
-        {"turn": 5},
-        {"turn": 13},
+    # Turn 0 answers the last prior turn only when it is the assistant's.
+    assert uc.answered_turns(msgs, [ASSISTANT]) == [(0, ASSISTANT["content"]), (6, "Next?")]
+    assert uc.answered_turns(msgs, [USER]) == [(6, "Next?")]
+    # The assistant turn is cut to its end.
+    told = "x" * (uc.CONTEXT_CHARS + 50)
+    assert uc.answered_turns([{"role": "assistant", "content": told}, USER], []) == [
+        (1, "…" + "x" * uc.CONTEXT_CHARS)
     ]
 
 

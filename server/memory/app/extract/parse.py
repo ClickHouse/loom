@@ -20,20 +20,10 @@ from server.memory.domain import memory_stage
 from server.memory.domain import temporal_confidence as _temporal_confidence
 
 
-def _parse_fact_list(
-    text: str,
-    *,
-    discards: list[str] | None = None,
-) -> list[ExtractedFact]:
-    """The facts of an extraction reply (`reply_payload`, `facts_in`)."""
-    return facts_in(reply_payload(text), discards=discards)
-
-
 def reply_payload(text: str) -> dict[str, Any]:
-    """The JSON object of an extraction reply. The LLM may wrap JSON in markdown fences or
-    add a preamble — strip those defensively before parsing."""
+    """The JSON object of a model reply: the first `{` to the last `}`, the most
+    permissive reading. Raises `ExtractionError` when there is none."""
     candidate = strip_code_fence(text)
-    # First { to last } — most permissive JSON extraction.
     start = candidate.find("{")
     end = candidate.rfind("}")
     if start == -1 or end == -1 or end <= start:
@@ -45,17 +35,19 @@ def reply_payload(text: str) -> dict[str, Any]:
     return payload
 
 
-def facts_in(
-    payload: dict[str, Any],
+def _parse_fact_list(
+    text: str,
     *,
     discards: list[str] | None = None,
 ) -> list[ExtractedFact]:
-    """The facts of a reply's JSON object.
+    """The LLM may wrap JSON in markdown fences or add a preamble — strip
+    those defensively before parsing.
 
     `discards`, when given, receives one short reason per fact object the
     parser dropped (non-dict, or missing key/value) — the caller counts
     them as `dropped_parse` instead of losing them silently.
     """
+    payload = reply_payload(text)
     raw_facts = payload.get("facts", [])
     if not isinstance(raw_facts, list):
         raise ExtractionError(

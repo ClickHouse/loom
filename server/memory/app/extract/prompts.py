@@ -14,8 +14,6 @@ from server.memory.domain.extraction_prompts import (
     _EXTRACTION_SYSTEM_PROMPT,
     _RETRY_PROMPT_ADDENDUM,
     _STRUCTURED_ANSWER_PROMPT_BLOCK,
-    USER_CORRECTIONS_RETRY,
-    USER_CORRECTIONS_SECTION,
     compact_extraction_prompt,
 )
 from server.settings import settings
@@ -37,17 +35,14 @@ def _extraction_base_prompt(
     agent_learnings: bool = False,
     coding_session: bool = False,
     fix_record: bool = False,
-    ask_user_corrections: bool = False,
 ) -> str:
     """The extraction system prompt before the preamble: a coding session's own
     prompt at every input size, which takes no flag-gated block (`agent_learnings`
-    is not read for it), asks for a `fix_record` only when the session made a
-    change its tests passed on and for user corrections only when the capture counts
-    them (`ask_user_corrections`), else the full or the compact examples plus the
+    is not read for it) and asks for a `fix_record` only when the session made a
+    change its tests passed on, else the full or the compact examples plus the
     flag-gated blocks."""
     if coding_session:
-        prompt = _CODING_SESSION_FIX_PROMPT if fix_record else _CODING_SESSION_SYSTEM_PROMPT
-        return prompt + USER_CORRECTIONS_SECTION if ask_user_corrections else prompt
+        return _CODING_SESSION_FIX_PROMPT if fix_record else _CODING_SESSION_SYSTEM_PROMPT
     base_prompt = (
         compact_extraction_prompt(_EXTRACTION_SYSTEM_PROMPT)
         if compact
@@ -112,11 +107,30 @@ def _offered(name: str, description: str) -> str:
     return f"  - {name}: {text}" if text else f"  - {name}"
 
 
-def _retry_addendum(coding_session: bool, ask_user_corrections: bool = False) -> str:
+def _retry_addendum(coding_session: bool) -> str:
     """What the retry of a misfired call appends to the base prompt."""
-    if not coding_session:
-        return _RETRY_PROMPT_ADDENDUM
-    return _CODING_SESSION_RETRY_ADDENDUM + (USER_CORRECTIONS_RETRY if ask_user_corrections else "")
+    return _CODING_SESSION_RETRY_ADDENDUM if coding_session else _RETRY_PROMPT_ADDENDUM
+
+
+def existing_memory_lines(memories: list[dict[str, str]]) -> list[str]:
+    """Each memory as a model is shown it: `  [i] <scope mark><fenced value>`.
+
+    The existing memories are agent-written text read by the model that
+    writes the next rows, a write-side injection channel. Each body sits
+    between nonce-carrying markers the body cannot forge; the index label
+    stays outside so `linked_keys` is unchanged. A session or branch memory
+    (its `scope` id) is marked outside the fence too, so a body can neither forge
+    nor hide the mark."""
+    from server.memory.domain.fact_scope import scope_mark
+    from server.memory.domain.prompt_fence import fence, new_nonce
+
+    values = [str(m.get("value", "") or "") for m in memories]
+    nonce = new_nonce("extract", *values)
+    return [
+        f"  [{idx}] {scope_mark(str(m.get('scope') or '').partition('|')[0])}"
+        f"{fence(str(idx), v, nonce)}"
+        for idx, (m, v) in enumerate(zip(memories, values, strict=True))
+    ]
 
 
 def _build_extraction_user_prompt(
@@ -142,26 +156,10 @@ def _build_extraction_user_prompt(
         # back to the real memory_key. This stops the LLM from
         # inventing or misspelling memory_keys when linking (a typo
         # like "user_dog_nam", or a wholesale fabricated key).
-        # The existing memories are agent-written text read by the model that
-        # writes the next rows, a write-side injection channel. Each body sits
-        # between nonce-carrying markers the body cannot forge; the index label
-        # stays outside so `linked_keys` is unchanged. A session or branch memory
-        # (its `scope` id) is marked outside the fence too, so a body can neither forge
-        # nor hide the mark.
-        from server.memory.domain.fact_scope import scope_mark
-        from server.memory.domain.prompt_fence import fence, new_nonce
-
-        values = [str(m.get("value", "") or "") for m in existing_memories]
-        nonce = new_nonce("extract", *values)
-        memory_lines = [
-            f"  [{idx}] {scope_mark(str(m.get('scope') or '').partition('|')[0])}"
-            f"{fence(str(idx), v, nonce)}"
-            for idx, (m, v) in enumerate(zip(existing_memories, values, strict=True))
-        ]
         parts.append(
             "existing_memories (refer to these by integer index when "
             "linking — e.g. `linked_keys: [3]` means the existing "
-            "memory at index 3):\n" + "\n".join(memory_lines),
+            "memory at index 3):\n" + "\n".join(existing_memory_lines(existing_memories)),
         )
     if last_messages:
         parts.append(

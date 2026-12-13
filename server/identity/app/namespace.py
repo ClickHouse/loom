@@ -942,14 +942,8 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         description=row["description"],
         tags=list(row["tags"]),
         active=bool(row["active"]),
-        capture_generation_io=(
-            None
-            if row.get("capture_generation_io") is None
-            else bool(row.get("capture_generation_io"))
-        ),
-        coverage_sweep=(
-            None if row.get("coverage_sweep") is None else bool(row.get("coverage_sweep"))
-        ),
+        capture_generation_io=_switch(row.get("capture_generation_io")),
+        coverage_sweep=_switch(row.get("coverage_sweep")),
         user_corrections=_switch(row.get("user_corrections")),
         conversation_logging_enabled=(
             # Absent column reads as off, matching the gate in

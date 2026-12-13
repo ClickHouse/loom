@@ -11,13 +11,13 @@ from typing import Any, Literal
 from server.auth.authz import row_in_scope
 from server.core.datetimes import naive_utc_now
 from server.identity.app.request_scope import request_narrowed
-from server.identity.app.user_corrections_switch import counting
 from server.memory.api.models_user_corrections import (
     UserCorrectionEvent,
     UserCorrectionsListInput,
     UserCorrectionsListOutput,
 )
 from server.memory.app.provenance import session_owner
+from server.memory.app.user_corrections import counts_now
 from server.memory.domain import user_corrections as uc
 from server.memory.store import user_corrections as store
 from server.operations.base import Role
@@ -52,7 +52,7 @@ async def handle_user_corrections_list(
         )
         if shown != "totals"
         else _no_events(),
-        counting(input.org, input.namespace),
+        counts_now(input.org, input.namespace),
     )
     return UserCorrectionsListOutput(
         counting=on,
