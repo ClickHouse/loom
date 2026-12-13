@@ -232,7 +232,12 @@ reads:
   prefix.
 
 A parameter keeps its name without its constraint or optional mark (`{id:int}`, `{id?}` and
-`{id<\d+>}` are `{id}`), and a route whose path is not a string literal is left out.
+`{id<\d+>}` are `{id}`), and a route whose path is not a string literal is left out. A C#
+controller with no `[Route]` of its own that derives from a class other than `Controller` or
+`ControllerBase` keeps only its absolute templates, since the `[Route]` it may inherit is not
+read; a `Map*` call on a `RouteGroupBuilder` parameter is left out, since the prefix its
+caller gives the group is not read; and a Laravel resource route expands to every action
+whatever `only` or `except` keep. A file keeps its first 400 routes.
 
 **After upgrading** to a build with a new language lane, files indexed before the lane
 existed stay text until re-read. Run

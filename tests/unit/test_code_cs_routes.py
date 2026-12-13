@@ -183,6 +183,26 @@ static class Endpoints
     ]
 
 
+def test_a_group_passed_in_as_a_parameter_is_skipped() -> None:
+    src = b"""var group = app.MapGroup("/v1");
+group.MapGet("/a", A);
+app.MapGroup("/todos").MapTodosApi();
+static void Register(IEndpointRouteBuilder group) { group.MapGet("/b", B); }
+
+public static class TodoEndpoints
+{
+    public static RouteGroupBuilder MapTodosApi(this RouteGroupBuilder group)
+    {
+        group.MapGet("/{id}", GetTodo);
+        return group;
+    }
+}
+"""
+    # the prefix the caller gives a `RouteGroupBuilder` (`/todos`) is not read, and a
+    # parameter does not take the prefix of an earlier variable of its name
+    assert _routes("Program.cs", src) == [("GET /v1/a", 2, 1.0), ("GET /b", 4, 1.0)]
+
+
 def test_map_methods_gives_each_listed_verb() -> None:
     src = b"""app.MapMethods("/x", new[] { "PUT", "PATCH" }, Handle);
 app.MapMethods("/y", new List<string> { "get" }, Handle);
@@ -221,6 +241,18 @@ app.MapGet(\"\"\"/raw\"\"\", H);
         ("GET /absolute", 10, 1.0),
         ("GET /verbatim", 15, 1.0),
         ("GET /raw", 16, 1.0),
+    ]
+
+
+def test_a_file_keeps_its_first_400_routes() -> None:
+    prefixes = "".join(f'[Route("a{i}")]\n' for i in range(10))
+    verbs = ", ".join(f'"V{i}"' for i in range(10))
+    routes = "".join(f'[Route("b{i}")]\n' for i in range(10))
+    src = f"{prefixes}class AController\n{{\n[AcceptVerbs({verbs})]\n{routes}void M() {{ }}\n}}\n"
+    # 10 class routes, 10 verbs and 10 method routes name 1,000 routes: verb by verb, each
+    # method route under each class route
+    assert _routes("AController.cs", src.encode()) == [
+        (f"V{v} /a{a}/b{b}", 14 + b, 1.0) for v in range(4) for b in range(10) for a in range(10)
     ]
 
 

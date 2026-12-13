@@ -17,10 +17,13 @@ minimal APIs' `Map*` registrations.
   (`ANY`) and `MapMethods("/x", new[] { "PUT", "PATCH" }, …)` on the line of the call,
   under the `MapGroup("/p")` prefixes of the receiver it is called on: a chain
   (`app.MapGroup("/v1").MapGet(…)`) or a variable a chain was assigned to earlier in the
-  file (`var v1 = app.MapGroup("/v1");`). Any other receiver adds no prefix.
+  file (`var v1 = app.MapGroup("/v1");`). A parameter typed `RouteGroupBuilder`
+  (`MapTodosApi(this RouteGroupBuilder group)`) carries its caller's prefix, which is not
+  read: its `Map*` calls are skipped, as a relative template under a class route that is not
+  read is. Any other parameter or receiver adds no prefix.
 
 A template, group or verb that is not a string literal is skipped. Literal segments keep
-their case. Pure over the parse.
+their case. A file keeps its first `lane_tree.MAX_ROUTE_FACETS` routes. Pure over the parse.
 """
 
 from __future__ import annotations
@@ -51,6 +54,7 @@ _MAP_VERBS: dict[str, str] = {
     "Map": "ANY",
 }
 _MAP_METHODS, _MAP_GROUP = "MapMethods", "MapGroup"
+_GROUP_BUILDER = "RouteGroupBuilder"
 # the framework's controller bases, which carry no `[Route]` a class could inherit
 _FRAMEWORK_BASES = frozenset({"Controller", "ControllerBase"})
 # the declarations whose methods are no controller's actions
@@ -70,15 +74,15 @@ class _CsRoutes:
     def __init__(self, source: bytes) -> None:
         self.source = source
         self.out = RouteFacets()
-        # the group prefix of each variable a `MapGroup` chain was assigned to, None for one
-        # that is not a literal
+        # the group prefix of each variable a `MapGroup` chain was assigned to and of each
+        # parameter, None for one that is not a literal or not read
         self.groups: dict[str, str | None] = {}
         # the group prefix of each receiver chain read, by node id: a chain is read once
         self._chains: dict[int, str | None] = {}
 
     def run(self, root: Any) -> list[Facet]:
         stack: list[tuple[Any, _Controller | None]] = [(root, None)]
-        while stack:
+        while stack and not self.out.full:
             node, controller = stack.pop()
             t = node.type
             if t == "class_declaration":
@@ -91,6 +95,8 @@ class _CsRoutes:
                 self._map(node)
             elif t == "variable_declarator":
                 self._bind(node)
+            elif t == "parameter":
+                self._parameter(node)
             elif t in ("comment", "using_directive"):
                 continue
             stack.extend((kid, controller) for kid in reversed(node.named_children))
@@ -108,10 +114,8 @@ class _CsRoutes:
                 continue
             for attr in attrs.named_children:
                 name = attr.child_by_field_name("name") if attr.type == "attribute" else None
-                if name is not None and name.type in ("qualified_name", "alias_qualified_name"):
-                    name = name.child_by_field_name("name")
-                if name is not None and name.type == "identifier":
-                    yield self.text(name).removesuffix("Attribute"), attr, attrs.start_point[0] + 1
+                if text := _last_identifier(name, self.source):
+                    yield text.removesuffix("Attribute"), attr, attrs.start_point[0] + 1
 
     def _attribute_arguments(self, attr: Any) -> tuple[list[Any], dict[str, Any]]:
         """An attribute's positional argument values, and its named ones by name
@@ -149,11 +153,7 @@ class _CsRoutes:
         its base list's first entry, where C# puts the base class."""
         bases = next((c for c in node.named_children if c.type == "base_list"), None)
         base = bases.named_children[0] if bases is not None and bases.named_children else None
-        if base is None:
-            return False
-        if base.type in ("qualified_name", "alias_qualified_name"):
-            base = base.child_by_field_name("name")
-        return base is None or self.text(base) not in _FRAMEWORK_BASES
+        return base is not None and _last_identifier(base, self.source) not in _FRAMEWORK_BASES
 
     def _action(self, node: Any, controller: _Controller) -> None:
         verbs: list[tuple[str, str | None, int]] = []
@@ -173,24 +173,27 @@ class _CsRoutes:
             verbs = [("ANY", "", routes[0][1])]
         ident = node.child_by_field_name("name")
         action = self.text(ident).removesuffix("Async").lower() if ident is not None else ""
-        for verb, template, line in verbs:
+        for verb, template, line in self.out.each(verbs):
             # a verb's own template, else the method's routes, else the class's alone
             templates = [(template, line)] if template != "" else routes or [("", line)]
-            for path, at in templates:
-                for full in self._paths(path, controller):
-                    self.out.add(verb, self._tokens(full, controller.token, action), at, 1.0)
+            for path, at in self.out.each(templates):
+                for joined in self._paths(path, controller):
+                    self.out.add(verb, self._tokens(joined, controller.token, action), at, 1.0)
 
-    def _paths(self, template: str | None, controller: _Controller) -> list[str]:
+    def _paths(self, template: str | None, controller: _Controller) -> Iterator[str]:
         """A method template joined after each class prefix: alone when it is absolute or the
         class has none, none when it or every prefix is not a literal, or when neither names a
         route (conventional routing)."""
         if template is None:
-            return []
+            return
         if template.startswith(("/", "~/")):
-            return [template]
-        if controller.prefixes:
-            return [route_join(p, template) for p in controller.prefixes if p is not None]
-        return [template] if template else []
+            yield template
+        elif controller.prefixes:
+            for prefix in self.out.each(controller.prefixes):
+                if prefix is not None:
+                    yield route_join(prefix, template)
+        elif template:
+            yield template
 
     def _tokens(self, path: str, controller: str, action: str) -> str:
         values = {"controller": controller, "action": action[:MAX_ROUTE_PATH], "area": "{area}"}
@@ -215,7 +218,7 @@ class _CsRoutes:
         else:
             verbs = [v for v in map(self._string, _elements(args[1])) if v] if len(args) > 1 else []
         line = node.start_point[0] + 1
-        for verb in verbs:
+        for verb in self.out.each(verbs):
             self.out.add(verb, route_join(prefix, path), line, 1.0)
 
     def _bind(self, node: Any) -> None:
@@ -225,6 +228,15 @@ class _CsRoutes:
         value = node.named_children[-1] if node.named_children else None
         if name is not None and value is not None and value.id != name.id:
             self.groups[self.text(name)] = self._prefix(value)
+
+    def _parameter(self, node: Any) -> None:
+        """A parameter stands for no group prefix in the `Map*` calls after it, or for one
+        that is not read (None) when its type is `RouteGroupBuilder`: a group passed in
+        carries the prefix its caller gave it."""
+        name = node.child_by_field_name("name")
+        if name is not None:
+            group = _last_identifier(node.child_by_field_name("type"), self.source)
+            self.groups[self.text(name)] = None if group == _GROUP_BUILDER else ""
 
     def _prefix(self, receiver: Any) -> str | None:
         """The `MapGroup` prefixes of a receiver chain, outermost last: '' when it holds none,
@@ -283,6 +295,14 @@ class _CsRoutes:
             content = next((c for c in node.named_children if c.type == "raw_string_content"), None)
             return self.text(content)[:MAX_ROUTE_PATH] if content is not None else ""
         return None
+
+
+def _last_identifier(node: Any, source: bytes) -> str:
+    """The identifier a simple or qualified name ends in (`Route`, `Mvc.Controller`), '' for
+    any other node."""
+    if node is not None and node.type in ("qualified_name", "alias_qualified_name"):
+        node = node.child_by_field_name("name")
+    return node_text(node, source) if node is not None and node.type == "identifier" else ""
 
 
 def _member(fn: Any, source: bytes) -> str:

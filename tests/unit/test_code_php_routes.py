@@ -264,6 +264,18 @@ Route::post('/shown', Handler::class);
     assert _routes("routes/web.php", src) == [("GET /tags/z", 19, 1.0), ("POST /shown", 22, 1.0)]
 
 
+def test_a_file_keeps_its_first_400_routes() -> None:
+    prefixes = "".join(f"#[Route('/a{i}')]\n" for i in range(10))
+    verbs = ", ".join(f"'V{i}'" for i in range(5))
+    routes = "".join(f"    #[Route('/b{i}', methods: [{verbs}])]\n" for i in range(10))
+    src = f"<?php\n{prefixes}class A\n{{\n{routes}    public function m() {{}}\n}}\n"
+    # 10 class routes, 10 method routes and 5 methods each name 500 routes: route by route,
+    # under each class route, each method
+    assert _routes("src/Controller/A.php", src.encode()) == [
+        (f"V{v} /a{a}/b{b}", 14 + b, 1.0) for b in range(8) for a in range(10) for v in range(5)
+    ]
+
+
 def test_truncated_routes_file_does_not_raise() -> None:
     src = b"""<?php
 Route::prefix('v1')->group(function () {

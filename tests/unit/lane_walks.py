@@ -453,6 +453,41 @@ def _routes(path: str) -> Callable[[str], object]:
     return walk
 
 
+def _cs_route_product(prefix: str) -> Callable[[int], str]:
+    """About n characters of a controller: k `[Route]`s of `prefix` (`{}` numbered) on the
+    class, and one action with k `AcceptVerbs` strings and k `[Route]`s, k cubed routes."""
+
+    def text(n: int) -> str:
+        k = n // 45
+        return (
+            "".join(f"[Route({prefix.format(i)})]\n" for i in range(k))
+            + "class AController {\n[AcceptVerbs("
+            + ", ".join(f'"V{i}"' for i in range(k))
+            + ")]\n"
+            + "".join(f'[Route("b{i}")]\n' for i in range(k))
+            + "void M() { }\n}\n"
+        )
+
+    return text
+
+
+def _php_route_product(prefix: str) -> Callable[[int], str]:
+    """About n characters of a Symfony controller: k `#[Route]`s of `prefix` (`{}` numbered)
+    on the class, and one method with k `#[Route]`s of three `methods:` each."""
+
+    def text(n: int) -> str:
+        k = n // 70
+        return (
+            "<?php\n"
+            + "".join(f"#[Route({prefix.format(i)})]\n" for i in range(k))
+            + "class A {\n"
+            + "".join(f"#[Route('/b{i}', methods: ['GET', 'POST', 'PUT'])]\n" for i in range(k))
+            + "public function m() {}\n}\n"
+        )
+
+    return text
+
+
 def _inline_templates(n: int) -> str:
     return "".join(f"@Component({{template:`<a-b{i}>`}})class A{i}{{}}\n" for i in range(n // 40))
 
@@ -651,6 +686,14 @@ WALKS: list[tuple[str, Callable[[str], object], Callable[[int], str]]] = [
             + "}\n"
         ),
     ),
+    # a cross product of attributes stops with the file's routes, and one that names no route
+    # (a class route that is not a literal) at the file's steps
+    ("csharp-route-cross-product", _routes("Api/AController.cs"), _cs_route_product('"a{}"')),
+    (
+        "csharp-unread-route-cross-product",
+        _routes("Api/AController.cs"),
+        _cs_route_product("R.A{}"),
+    ),
     (
         "php-route-prefix-chain",
         _routes("routes/web.php"),
@@ -670,6 +713,8 @@ WALKS: list[tuple[str, Callable[[str], object], Callable[[int], str]]] = [
             + " */\npublic function m() {}\n}\n"
         ),
     ),
+    ("php-route-cross-product", _routes("src/A.php"), _php_route_product("'/a{}'")),
+    ("php-unread-route-cross-product", _routes("src/A.php"), _php_route_product("R::A{}")),
     ("python-unclosed-add-url-rule", _py_routes, _run("", "a.add_url_rule('a'")),
     ("python-unclosed-route", _py_routes, _run("import starlette.routing\n", "Route('a'")),
     ("python-env-reads", _env, _run("", "os.environ['A']\n")),

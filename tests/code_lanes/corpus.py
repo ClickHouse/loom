@@ -106,7 +106,9 @@ LANES: tuple[Lane, ...] = (
         limits="a `using` names a namespace: no include edges; a partial class keeps one row "
         "per file, so its members do not fold across files; a controller with no `[Route]` "
         "of its own whose base class is not `Controller` or `ControllerBase` records only "
-        "its absolute route templates, since the `[Route]` it may inherit is not read",
+        "its absolute route templates, since the `[Route]` it may inherit is not read; a "
+        "`Map*` call on a `RouteGroupBuilder` parameter records no route, since the prefix "
+        "its caller gives the group is not read",
     ),
     Lane(
         "fbs/",

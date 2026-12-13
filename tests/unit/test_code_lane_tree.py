@@ -11,7 +11,9 @@ pytest.importorskip("tree_sitter_c_sharp")
 
 from server.code.domain.extract.lane_tree import (
     MAX_DOC,
+    MAX_ROUTE_FACETS,
     MAX_ROUTE_NAME,
+    MAX_ROUTE_STEPS,
     MAX_SIGNATURE,
     RouteFacets,
     route_join,
@@ -148,3 +150,16 @@ def test_route_facets_normalise_and_dedupe() -> None:
     assert routes.facets[-1].name == "GET /api/v1"
     routes.add("get", "/" + "a" * 1000, 12, 1.0)
     assert len(routes.facets[-1].name) == MAX_ROUTE_NAME
+
+
+def test_route_facets_stop_when_the_file_is_full() -> None:
+    routes = RouteFacets()
+    for i in range(MAX_ROUTE_FACETS + 5):
+        routes.add("get", f"/r{i}", 1, 1.0)
+    assert routes.full and [f.name for f in routes.facets] == [
+        f"GET /r{i}" for i in range(MAX_ROUTE_FACETS)
+    ]
+    # loops that add no route stop at the file's steps
+    idle = RouteFacets()
+    assert sum(1 for _ in idle.each(range(2 * MAX_ROUTE_STEPS))) == MAX_ROUTE_STEPS
+    assert idle.full and not idle.facets

@@ -11,13 +11,14 @@ two files that declare one namespace and class keep apart in `code_symbols`, who
 holds no path.
 
 A lane that serves HTTP routes collects them in a `RouteFacets` (`cs_routes`, `php_routes`):
-`http_route` facets named `<METHOD> <path>`, as the TypeScript and Python route facets are.
+`http_route` facets named `<METHOD> <path>`, as the TypeScript and Python route facets are,
+at most `MAX_ROUTE_FACETS` per file.
 """
 
 from __future__ import annotations
 
 import codecs
-from collections.abc import Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -37,6 +38,11 @@ MAX_ROUTE_NAME = 200
 # not a setting: a path is cut to this before it is read, so a prefix that every route of a
 # class or group joins costs each route a constant
 MAX_ROUTE_PATH = 2 * MAX_ROUTE_NAME
+MAX_ROUTE_FACETS = 400  # not a setting: a file's route facets are cut here, as py_routes'
+# not a setting: the steps a file's route loops take in all, so a cross product of class,
+# method and verb attributes stops at a constant cost even where it repeats one route or
+# names none
+MAX_ROUTE_STEPS = 16 * MAX_ROUTE_FACETS
 
 
 class Skip:
@@ -184,13 +190,32 @@ def squash(text: str) -> str:
 class RouteFacets:
     """The `http_route` facets of one file, in the order they are added: each named
     `<METHOD> <path>` with the path as `route_path` writes it, cut at `MAX_ROUTE_NAME`; one
-    name on one line is one facet, and ordinals count from 1."""
+    name on one line is one facet, and ordinals count from 1. A file keeps its first
+    `MAX_ROUTE_FACETS`, and every loop that adds routes steps through `each`, so the loops of
+    a cross product stop together once the file is full."""
 
     def __init__(self) -> None:
         self.facets: list[Facet] = []
         self._seen: set[tuple[str, int]] = set()
+        self._steps = 0
+
+    @property
+    def full(self) -> bool:
+        """Whether the file takes no more routes: `MAX_ROUTE_FACETS` kept or `MAX_ROUTE_STEPS`
+        taken."""
+        return len(self.facets) >= MAX_ROUTE_FACETS or self._steps >= MAX_ROUTE_STEPS
+
+    def each[T](self, items: Iterable[T]) -> Iterator[T]:
+        """`items` one step apiece, until the file is full."""
+        for item in items:
+            if self.full:
+                return
+            self._steps += 1
+            yield item
 
     def add(self, method: str, path: str, line: int, confidence: float) -> None:
+        if self.full:
+            return
         name = f"{method.upper()} {route_path(path[:MAX_ROUTE_PATH])}"[:MAX_ROUTE_NAME]
         if (name, line) in self._seen:
             return
@@ -245,8 +270,10 @@ __all__ = [
     "FACET_ROUTE",
     "KIND_FUNCTION",
     "MAX_DOC",
+    "MAX_ROUTE_FACETS",
     "MAX_ROUTE_NAME",
     "MAX_ROUTE_PATH",
+    "MAX_ROUTE_STEPS",
     "MAX_SIGNATURE",
     "SITE_BARE",
     "SITE_CALL",
