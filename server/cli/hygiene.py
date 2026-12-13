@@ -481,7 +481,7 @@ def _cmd_erasure_re_verify(args: argparse.Namespace) -> int:
     docs/architecture/rolling-upgrades.md) and the read receipts that landed after their
     census (docs/architecture/read-receipts.md). With `--purge`, the completed sagas an
     older build may have tombstoned: the rows each one's scope holds stamped at or before
-    its census (rule 246).
+    its census (rule 249).
 
     Read-only by default: for every such saga, print the last step-named
     reason and a fresh residue census over its scope. `--resume` re-runs each

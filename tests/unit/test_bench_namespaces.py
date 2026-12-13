@@ -93,7 +93,7 @@ def test_erasure_bodies_batch_the_names_into_list_scoped_erasures() -> None:
 
 
 def test_namespace_scope_erases_each_name_on_its_own() -> None:
-    # Admin on a namespace may erase it; the server takes neither purge nor external there.
+    # Admin on a namespace may erase it; the server takes no `external` there.
     assert erasure_bodies("dev", ["a", "b"], scope="namespace") == [
         {
             "org": "dev",
@@ -136,8 +136,7 @@ async def test_erase_on_exit_with_namespace_scope_and_its_refusals(
         assert (
             await erase_bench_namespaces(_post, org="dev", namespaces=["x"], scope="namespace") == 1
         )
-    # The server tombstones a one-namespace erasure: the log does not claim a purge.
-    assert "(scope=namespace, purge=False)" in caplog.text
+    assert "erased 1 bench namespace(s) in dev (scope=namespace)" in caplog.text
 
 
 def _names_sent(bodies: list[dict[str, Any]]) -> list[list[str]]:
@@ -213,7 +212,6 @@ def test_gc_command_names_the_real_cli_and_includes_registered_rows() -> None:
     assert cmd.endswith("--namespace lme-1 --namespace lme-2")
     names = [f"lme-{i}" for i in range(7)]
     assert gc_command("dev", names).endswith("--namespace lme-4 …")
-    assert gc_command("dev", names, shown=7).endswith("--namespace lme-6")
 
 
 @pytest.mark.asyncio
