@@ -27,6 +27,11 @@ from contextvars import ContextVar
 from server.core.errors import RequestDeadlineError
 
 DEADLINE_S = 600.0  # not a setting: an org's deletion waits this long for calls already admitted
+# The time a call keeps after work it stops short of the deadline, for the writes that follow:
+# an erasure's terminal rows and collection.delete's removal of the collection
+# (`server.erasure.app.saga.run_saga`), code.repo.remove's namespace delete and purge
+# registration, memory.reindex's page, then each call's audit and replay rows.
+HANDOFF_BEFORE_DEADLINE_S = 60.0  # not a setting: a share of the fixed write deadline
 
 _deadline: ContextVar[float | None] = ContextVar("loom_write_deadline", default=None)
 

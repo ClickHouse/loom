@@ -126,6 +126,20 @@ test("relayLine: T15", () => {
   assert.equal(relayLine(waiting, {}), "Nothing was applied. 2 stay waiting (not in your reply).");
 });
 
+test("relayLine: a kept row nobody had decided is now recorded as the user's decision", () => {
+  const row = (n, records_decision) => ({ quote: `quote ${n}`, records_decision });
+  const round = (kept) => ({ kept, edited: [], dropped: [], waiting: [] });
+  assert.equal(
+    relayLine(round([row(1, true), row(2, false)]), { replacing: 1, leftServedKept: 0, leftServedEdited: 0 }),
+    'Kept 2 ("quote 1…" is now recorded as your decision; 1 replaces an older memory).',
+  );
+  assert.equal(
+    relayLine(round([1, 2, 3, 4].map((n) => row(n, true))), {}),
+    'Kept 4 ("quote 1…", "quote 2…", "quote 3…", and 1 more are now recorded as your decisions).',
+  );
+  assert.equal(relayLine(round([row(1, false)]), {}), "Kept 1.");
+});
+
 test("baseKey: a held capture's sibling suffix goes", () => {
   assert.equal(baseKey("project/rule/x_r0a1b2c"), "project/rule/x");
   assert.equal(baseKey("project/rule/x"), "project/rule/x");
@@ -202,6 +216,35 @@ test("buildList: header, refs, notes, and sensitive rows that take no row's plac
   assert.match(hidden.out.sensitive, /^2 sensitive memories \(k\/1, k\/2\)/);
 });
 
+const LEGEND =
+  "undecided: put forward, never decided; said=assistant: said by the assistant, adopted by no user turn; " +
+  "lines marked undecided are not rules: ask the user before acting on one.";
+const ASSISTANT_IDEA = { said_by: "assistant", stage: "undecided", label: "(undecided, said=assistant)" };
+
+test("buildList: a row's label prints inside its one note, under the server's legend", () => {
+  const replaced = { memory_id: "old-1", content_sha256: sha("e"), value_preview: "the old rule", kept_tags: [] };
+  const proposals = [
+    proposal(1, { ...ASSISTANT_IDEA, replaces: [replaced], replaces_total: 1, seen_count: 3, expiring: true }),
+    proposal(2, { said_by: "assistant", stage: "decided" }),
+    proposal(3, { said_by: "user", stage: "undecided", label: "(undecided)" }),
+    proposal(4, { said_by: "user", stage: "decided" }),
+  ];
+  const { out, saved: list } = buildList(page(proposals, { legend: LEGEND }));
+  assert.deepEqual(
+    out.rows.map((r) => r.note),
+    ['replaces: "the old rule"; undecided, said=assistant; seen 3 times; dropped in 3 days', "", "undecided", ""],
+  );
+  assert.equal(out.legend, LEGEND);
+  // A keep records the user's decision on what the assistant alone said or nobody decided.
+  assert.deepEqual(
+    list.rows.map((r) => r.records_decision),
+    [true, true, true, false],
+  );
+  // The legend explains the server's whole page: a sensitive row's label is not shown here.
+  const sensitive = proposal(2, { ...ASSISTANT_IDEA, content_sha256: "" });
+  assert.equal(buildList(page([proposal(1), sensitive], { legend: LEGEND })).out.legend, "");
+});
+
 // --- the script as a process, against a stand-in server ----------------------------------
 
 /** A server that answers each op with `answers[op](body)`: a body, or {http, body} for another status. */
@@ -274,7 +317,10 @@ test("list, apply and undo: one round against the server", async () => {
     kept_tags: ["kept:x"],
   };
   const server = await standIn({
-    "memory.proposals": () => page([proposal(1), proposal(2), proposal(3, { replaces: [old] }), proposal(4)]),
+    "memory.proposals": () =>
+      page([proposal(1, ASSISTANT_IDEA), proposal(2), proposal(3, { replaces: [old] }), proposal(4)], {
+        legend: LEGEND,
+      }),
     "memory.update_by_id": () => ({ memory_id: "old-3", status: "active" }),
     "memory.proposal_decide": decideAll,
   });
@@ -284,6 +330,7 @@ test("list, apply and undo: one round against the server", async () => {
     assert.equal(listed.code, 0);
     const out = JSON.parse(listed.text);
     assert.equal(out.header, "4 memories from your recent sessions are waiting for review (oldest first):");
+    assert.deepEqual([out.rows[0].note, out.legend], ["undecided, said=assistant", LEGEND]);
     assert.deepEqual(server.calls[0].body, {
       org: "acme",
       namespace: "personal-dev",
@@ -305,7 +352,8 @@ test("list, apply and undo: one round against the server", async () => {
     });
     assert.equal(
       applied.text,
-      'Kept 1, edited 1, dropped 1 ("memory 2…"). 1 stays waiting (not in your reply). ' +
+      'Kept 1 ("memory 1…" is now recorded as your decision), edited 1, dropped 1 ("memory 2…"). ' +
+        "1 stays waiting (not in your reply). " +
         'Say "undo" to bring back the dropped ones; edits stay saved.',
     );
     assert.equal(applied.code, 0);

@@ -960,7 +960,7 @@ module ClickHouse
       CODE = "SCHEMA_REQUIRES_KEY"
     end
 
-    # `SCOPE_TOO_LARGE`: HTTP 422. 422 — a memory.search or memory.search_trace reads the whole namespace and the namespace holds more vector rows than `search_scope_ceiling_rows`.
+    # `SCOPE_TOO_LARGE`: HTTP 422. 422 — the scope is too large: a memory.search or memory.search_trace over a namespace with more vector rows than `search_scope_ceiling_rows`, or a `code.agent_use` report past its latency budget.
     class ScopeTooLarge < Error
       CODE = "SCOPE_TOO_LARGE"
     end

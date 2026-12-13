@@ -1046,6 +1046,12 @@ later extraction by the same identity found its exact text again, which is folde
 it ([held for the writer's review](./extraction.md#held-for-the-writers-review)); 0
 when the usage counts could not be read.
 
+Each listed proposal also carries `said_by` and `stage`, read as `memory.get` reads them
+([stage and speaker](./extraction.md#stage-and-speaker)), and `label`, the one
+parenthetical a printed line puts before its text: `(undecided)`, `(undecided, said=assistant)`
+or `""`. The answer's `legend` is one line explaining the labels its page carries, `""`
+when none carries one.
+
 On every page in a namespace that is the caller's own, `mine` or not, a session memory
 names the rows its keep replaces: its writer's live rows at the key it was captured over
 and its sibling keys ([held for the writer's review](./extraction.md#held-for-the-writers-review)).

@@ -41,6 +41,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "code.agent_use": (
+        "sdk_method",
+        "dashboard",
+    ),
     "code.ask": ("sdk_method",),
     "code.backport_gap": ("sdk_method",),
     "code.backport_gaps": ("sdk_method",),
@@ -510,7 +514,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "plugin_hook",
         "dashboard",
     ),
-    "knowledge.bulk_add": ("sdk_method",),
+    "knowledge.bulk_add": (
+        "sdk_method",
+        "sdk_example",
+    ),
     "knowledge.bulk_delete": (
         "sdk_method",
         "dashboard",

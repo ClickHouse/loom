@@ -26,7 +26,7 @@ import {
   unknownRecallValue,
 } from "../lib/loom-client.mjs";
 import { claudeStartDir } from "../lib/claude-start-dir.mjs";
-import { captureReviewCheck, entryKey, tokenHash } from "../lib/capture-review.mjs";
+import { captureReviewCheck, entryKey, tokenId } from "../lib/capture-review.mjs";
 import { untrustedHooks } from "../lib/hook-trust.mjs";
 import { EndpointError } from "../lib/mcp-endpoint.mjs";
 import {
@@ -196,7 +196,7 @@ export async function clientStatus({
           });
           return res.status >= 200 && res.status < 300 ? res.body : null;
         };
-        const review = await captureReviewCheck({ ...captureReview, scope, digest: tokenHash(token), ask, now });
+        const review = await captureReviewCheck({ ...captureReview, scope, digest: tokenId(token), ask, now });
         add("capture review", review.grade, review.detail);
       }
     } else if (auth.status === 401 || auth.status === 403) {

@@ -60,6 +60,7 @@ CACHE_NAMES = frozenset(
         "auth.tenancy_absent",
         "auth.tenancy_elsewhere",
         "auth.tenancy_not_held",
+        "code.agent_use",
         "code.as_of",
         "code.barrels",
         "code.blame",

@@ -21,7 +21,7 @@ import { appendRecalledStash, readRecalledStash, recalledStashPath } from "../li
 import { readCursor, sessionStatePath } from "../lib/tmp-state.mjs";
 import { appendTurn, journalTurns, parseJournal } from "../lib/turn-journal.mjs";
 import { hostEnv } from "./host-env.mjs";
-import { entryKey, tokenHash } from "../lib/capture-review.mjs";
+import { entryKey, tokenId } from "../lib/capture-review.mjs";
 
 const scope = { org: "o", namespace: "coding", agent: "claude-code", project: "loom", tags: ["project:loom"] };
 const objs = [
@@ -979,7 +979,7 @@ async function windows(extra = {}) {
     TMPDIR: tmp,
     HOME: tmp,
     LOOM_BASE_URL: `http://127.0.0.1:${server.address().port}`,
-    LOOM_API_KEY: `${b64({ alg: "none" })}.${b64({ org: "o", namespaces: ["coding"], sub: "t" })}.sig`,
+    LOOM_API_KEY: `${b64({ alg: "none" })}.${b64({ org: "o", namespaces: ["coding"], sub: "t", jti: "t1" })}.sig`,
     LOOM_NAMESPACE: "coding",
     LOOM_PROJECT_NAME: "x",
     ...extra,
@@ -1309,7 +1309,7 @@ test("capture review: a window carries proposed while on, and nothing where this
     const entry = {
       own: false,
       own_at: Date.now(),
-      own_token: tokenHash(w.env.LOOM_API_KEY),
+      own_token: tokenId(w.env.LOOM_API_KEY),
       offer_at: 1,
       offer_session: "x",
     };
@@ -1325,7 +1325,9 @@ test("capture review: a window carries proposed while on, and nothing where this
 
     // Another token: the server decides, so the window holds and bounds the expiry by the last offer.
     w.say("other", 4);
-    await w.fire("SessionEnd", "other", { vars: { LOOM_API_KEY: `${w.env.LOOM_API_KEY}x` } });
+    const [head, , sig] = w.env.LOOM_API_KEY.split(".");
+    const claims = Buffer.from(JSON.stringify({ org: "o", namespaces: ["coding"], sub: "t", jti: "t2" }));
+    await w.fire("SessionEnd", "other", { vars: { LOOM_API_KEY: `${head}.${claims.toString("base64url")}.${sig}` } });
     const [other] = await w.sent("other");
     assert.equal(other.proposed, true);
     assert.equal(other.expire_offered_before, new Date(1).toISOString());

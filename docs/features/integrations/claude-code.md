@@ -377,7 +377,7 @@ claude plugin install clickhouse-loom@loom \
 ```
 
 The plugin name is `clickhouse-loom`. An install listed as `loom@loom` gets no updates; replace it with
-`claude plugin marketplace update loom && claude plugin uninstall loom@loom && claude plugin install clickhouse-loom@loom --config "server_url=<endpoint>"`, adding `--config token=…` if one was set: options are stored per plugin id.
+`claude plugin marketplace update loom && claude plugin uninstall loom@loom && claude plugin install clickhouse-loom@loom --config "server_url=<endpoint>"`, adding `--config token=…` if one was set: options are stored per plugin id. If your organization's managed settings keep `clickhouse-loom@loom` off, ask whoever sets them to turn it on first: the move would leave no plugin.
 
 Install either this plugin or `loom-code-skill`, not both; the plugin already ships the
 `loom-code` skill. Update with `claude plugin update clickhouse-loom@loom`: hooks ship with the
@@ -1464,13 +1464,16 @@ before.
 
 **Going through them.** Say "review Loom memories". The agent runs the plugin's script
 (`bin/loom-memories-waiting.mjs`, through the `loom-memory` skill), shows up to ten
-memories, oldest first, and suggests keeping, dropping or rewriting each. Nothing is
-applied until you answer: "ok" applies the suggestion, "ok, but keep 4" changes one,
+memories, oldest first, and suggests keeping, dropping or rewriting each. A memory nobody
+decided says `undecided` in its note, `undecided, said=assistant` when the assistant
+alone said it, and one legend line under the list explains them. Nothing is applied
+until you answer: "ok" applies the suggestion, "ok, but keep 4" changes one,
 "2: <new text>" rewrites one, and "later" applies nothing. Keeping a memory that updates
-an older one replaces the older one. The agent relays one line of what
-was kept, edited and dropped; say "undo" to bring the dropped ones back. Ask for another
-round whenever you like. A sensitive memory is never listed in the session: the line
-names its key for `loom proposals show` or the dashboard.
+an older one replaces the older one. The agent relays one line of what was kept, edited
+and dropped, which quotes each kept memory that the assistant alone said or nobody
+decided as now recorded as your decision; say "undo" to bring the dropped ones back. Ask
+for another round whenever you like. A sensitive memory is never listed in the session:
+the line names its key for `loom proposals show` or the dashboard.
 
 **Waiting and dropping.** A memory that was offered to you and has waited 14 days is
 dropped, with one last offer 3 days before. The session start counts what waits with one

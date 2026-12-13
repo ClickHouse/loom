@@ -1479,6 +1479,23 @@ def test_the_correction_modules_import_no_model_client() -> None:
         assert not model, (module, model)
 
 
+def test_the_newest_correction_on_each_report_is_read_with_sequential_consistency() -> None:
+    """Fails when a replica behind a reject, a close or an open can answer the read: a
+    reported fact would show its correction's earlier state beside a report that is
+    read sequentially."""
+    asked: list[tuple[str, dict[str, Any]]] = []
+
+    class _Ch:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            asked.append((sql, params))
+            return []
+
+    assert asyncio.run(corrections_store.newest_by_reports(ORG, NS, ["r1", "r2"], ch=_Ch())) == []
+    ((sql, params),) = asked
+    assert sql.endswith(" LIMIT 1 BY report_id SETTINGS select_sequential_consistency = 1")
+    assert params == {"org": ORG, "ns": NS, "ids": ["r1", "r2"]}
+
+
 def test_the_live_versions_leave_out_a_deleted_row_and_one_past_its_retention() -> None:
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.store import reads

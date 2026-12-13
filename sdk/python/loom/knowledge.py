@@ -79,6 +79,12 @@ def _source_fields(source_link: str | None, source_modified_at: str | None) -> d
     return {name: value for name, value in given.items() if value}
 
 
+def _guard(expected_revision: int | None) -> dict[str, int]:
+    """The `expected_revision` of a write, sent only when given, so an unguarded write
+    carries no field a server a release behind would name in `ignored_args`."""
+    return {} if expected_revision is None else {"expected_revision": expected_revision}
+
+
 def _date_range(since: datetime | str | None, until: datetime | str | None) -> dict[str, str]:
     """The `since` and `until` of a search or a list, each sent only when given: a
     datetime as its ISO 8601 text, a text as it is."""
@@ -117,9 +123,17 @@ class KnowledgeClient:
         metadata: dict[str, Any] | None = None,
         source_link: str | None = None,
         source_modified_at: str | None = None,
+        expected_revision: int | None = None,
     ) -> dict[str, Any]:
         """Add a document. `source_link` is an https link to where it came from;
-        `source_modified_at` is when its source last changed, ISO 8601 with an offset."""
+        `source_modified_at` is when its source last changed, ISO 8601 with an offset.
+        `expected_revision=0` stores only when no document is live at `source_uri`.
+
+        The answer's `outcome` says what the call did: `published`, or with
+        `expected_revision`, `unchanged` (the live document already holds this write)
+        or `conflict` (another revision is live; nothing was stored, `current` names
+        it). Raises `OlderReplicaError` when the server that answered did not check
+        `expected_revision`, and stored the write anyway."""
         payload: dict[str, Any] = self._scope()
         payload.update(
             {
@@ -131,6 +145,7 @@ class KnowledgeClient:
             }
         )
         payload.update(_source_fields(source_link, source_modified_at))
+        payload.update(_guard(expected_revision))
         return await self._agent.transport.post("/v1/knowledge.add", payload)
 
     async def dedup_list(
@@ -181,11 +196,18 @@ class KnowledgeClient:
         metadata: dict[str, Any] | None = None,
         source_link: str | None = None,
         source_modified_at: str | None = None,
+        expected_revision: int | None = None,
     ) -> dict[str, Any]:
         """Insert (or replace) content for a source_uri. Prior chunks are
         soft-superseded; search returns the latest content by default. The title,
         tags, metadata, `source_link` and `source_modified_at` are replaced whole: an
-        upsert that omits the link or the date stores a document with none."""
+        upsert that omits the link or the date stores a document with none.
+
+        `expected_revision` stores only over that live revision: the `revision` your
+        `get` returned (0 creates only). `outcome` is as `add` answers it: on
+        `conflict` nothing was stored, so read the document again and redo the edit
+        on it. Raises `OlderReplicaError` when the server that answered did not check
+        `expected_revision`."""
         payload: dict[str, Any] = self._scope()
         payload.update(
             {
@@ -197,6 +219,7 @@ class KnowledgeClient:
             }
         )
         payload.update(_source_fields(source_link, source_modified_at))
+        payload.update(_guard(expected_revision))
         return await self._agent.transport.post("/v1/knowledge.upsert", payload)
 
     async def bulk_delete(
@@ -228,10 +251,14 @@ class KnowledgeClient:
         `replace=True` reloads a corpus: each entry replaces the document at its
         `source_uri`, and one its live document already matches is skipped.
         `source_class` declares content that is not the writer's own (`derived`,
-        `external` or `imported`).
+        `external` or `imported`). An entry's `expected_revision` stores it only over
+        that live revision, as `upsert`'s does.
         Returns {"written": [{source_uri, doc_id, chunks_created}, ...],
-        "unchanged": [source_uri, ...]}. A result whose `ignored_args` names `replace`
-        came from a server that added the entries without replacing."""
+        "unchanged": [source_uri, ...], "outcomes": [...]}: one outcome per entry, in
+        input order (`published`, `unchanged`, `conflict` or `refused`). A result whose
+        `ignored_args` names `replace` came from a server that added the entries without
+        replacing. Raises `OlderReplicaError` when an entry sent `expected_revision` and
+        the answer has no `outcomes`: the server dropped the guard."""
         payload = self._scope()
         payload["entries"] = entries
         if replace:
@@ -470,14 +497,20 @@ class KnowledgeClient:
     async def delete(
         self,
         source_uri: str,
+        *,
+        expected_revision: int | None = None,
     ) -> dict[str, Any]:
         """Soft-delete a document by source_uri.
 
         Tombstones live chunks; searches stop returning them immediately.
         Idempotent — calling on an already-deleted document is a no-op
-        and returns `deleted=False, chunks_tombstoned=0`."""
+        and returns `deleted=False, chunks_tombstoned=0`. `expected_revision`
+        deletes only that live revision; another one answers `outcome: conflict`
+        and is kept. Raises `OlderReplicaError` when the server that answered did
+        not check `expected_revision`."""
         payload = self._scope()
         payload["source_uri"] = source_uri
+        payload.update(_guard(expected_revision))
         return await self._agent.transport.post("/v1/knowledge.delete", payload)
 
     async def restore(

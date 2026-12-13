@@ -59,6 +59,7 @@ import {
   withLevel,
 } from "./logging.js";
 import type { TokenProvider } from "./machine.js";
+import { checkApplied } from "./not-applied.js";
 import { protectEventStream } from "./protected-stream.js";
 import {
   backoffDelayMs,
@@ -350,6 +351,7 @@ export class Transport {
   async postWithMeta<T = unknown>(op: string, body: unknown, opts: CallOptions = {}): Promise<CallResult<T>> {
     const result = await this.send<T>("POST", op, body, opts);
     requireCoverage(op, body, result);
+    checkApplied(op, body, result);
     return result;
   }
 
