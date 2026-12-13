@@ -9,7 +9,9 @@ recording worker channel and the stand-ins of `test_worker_source_controls.py`."
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -34,8 +36,13 @@ _NEW_TEXT = "The tide table hangs in the harbour office from the first of the mo
 
 
 def _refreshed(org: str) -> Any:
-    """A registration that reads each resource once a day, its owner a writer."""
-    row = _registration(org, mode="selected_refresh", interval_seconds=86400)
+    """A registration that reads each resource once a day, its owner a writer. It was
+    added an hour ago, so its `created_at`, which every reader is shown, never falls in
+    the second of a pass's hint time."""
+    row = dataclasses.replace(
+        _registration(org, mode="selected_refresh", interval_seconds=86400),
+        created_at=datetime.now(UTC) - timedelta(hours=1),
+    )
     _store(row)
     return row
 
