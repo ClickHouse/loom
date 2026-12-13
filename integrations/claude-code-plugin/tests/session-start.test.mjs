@@ -39,7 +39,8 @@ import { HEADER, WEEK_MS, compose, endedScopeAttention, tokensOf } from "../lib/
 import { writeRecording } from "../lib/recording.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
 import { SWITCHES_LINE } from "../lib/session-switches.mjs";
-import { sessionStatePath } from "../lib/tmp-state.mjs";
+import { readJsonFile, sessionStatePath, tmpStatePath } from "../lib/tmp-state.mjs";
+import { IDLE_MS, eventId, tokenId } from "../lib/code-events.mjs";
 import { processIdentity, projectReceiptKey } from "../lib/mcp-project.mjs";
 import {
   dropClaim,
@@ -2347,7 +2348,7 @@ test("the base notice says why the code hook answers nothing in a checkout, and 
   const asOf = "b".repeat(40);
   const unknown = (cause) => ({ mode: "unknown", cause, base: head, head, asOf });
   const lead = "The Loom code hook answers nothing in this checkout: ";
-  const notice = codeBaseNotice("/w/x", unknown("base_unknown"), { cap: 20_000 });
+  const notice = codeBaseNotice("/w/x", unknown("base_unknown"), { localCap: 20_000 });
   assert.equal(
     notice.text,
     `${lead}the server does not hold its base commit aaaaaaa. Push or pull, then the index can answer.`,
@@ -2357,21 +2358,55 @@ test("the base notice says why the code hook answers nothing in a checkout, and 
   assert.equal(notice.once, undefined, "repeats at most once a day");
   assert.deepEqual(notice.state, { cause: "base_unknown" });
   assert.equal(
-    codeBaseNotice("/w/x", unknown("old_server"), { cap: 20_000 }).text,
-    `${lead}the server does not hold its base commit aaaaaaa. The Loom server is older than this plugin; ` +
-      "the hook starts answering once the server is upgraded.",
+    codeBaseNotice("/w/x", unknown("old_server"), { localCap: 20_000 }).text,
+    `${lead}the Loom server is older than this plugin; the code hook starts answering once the server is upgraded.`,
   );
+  // Each cap is the one that cause hit: git's here, or the 5,000 paths code.changed_paths lists.
   const capped = { mode: "capped", cause: "local_diff", head, asOf };
   assert.equal(
-    codeBaseNotice("/w/x", capped, { cap: 20_000 }).text,
+    codeBaseNotice("/w/x", capped, { localCap: 20_000 }).text,
     `${lead}more than 20,000 files differ between this checkout and the indexed commit bbbbbbb.`,
+  );
+  assert.equal(
+    codeBaseNotice("/w/x", { ...capped, cause: "capped" }, { localCap: 20_000 }).text,
+    `${lead}more than 5,000 files differ between this checkout and the indexed commit bbbbbbb.`,
   );
   // A passing failure, or a checkout the index answers for, says nothing.
   for (const state of [unknown("no_mirror"), unknown("unreachable"), unknown("no_time"), { mode: "local" }]) {
-    assert.equal(codeBaseNotice("/w/x", state, { cap: 20_000 }), null, JSON.stringify(state));
+    assert.equal(codeBaseNotice("/w/x", state, { localCap: 20_000 }), null, JSON.stringify(state));
   }
-  assert.equal(codeBaseNotice("/w/x", { ...capped, cause: "git_failed" }, { cap: 20_000 }), null);
-  assert.equal(codeBaseNotice("", unknown("base_unknown"), { cap: 1 }), null);
+  assert.equal(codeBaseNotice("/w/x", { ...capped, cause: "git_failed" }, { localCap: 20_000 }), null);
+  assert.equal(codeBaseNotice("", unknown("base_unknown"), { localCap: 1 }), null);
   // One key per checkout.
-  assert.notEqual(notice.key, codeBaseNotice("/w/y", unknown("base_unknown"), { cap: 1 }).key);
+  assert.notEqual(notice.key, codeBaseNotice("/w/y", unknown("base_unknown"), { localCap: 1 }).key);
+});
+
+test("a session start in an indexed checkout computes its local changes ahead of the first judged call, and posts a spool left idle", async (t) => {
+  const { home, dir } = checkout(t);
+  execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "c"], {
+    cwd: dir,
+  });
+  const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir }).toString().trim();
+  const loom = await fakeLoom({
+    repos: { repos: [{ ...REPOS.repos[0], git_head: head }] },
+    status: { git_head: head },
+  });
+  t.after(loom.close);
+  // Another session's spool, last written before the idle time.
+  const tid = tokenId(TOKEN);
+  const spool = tmpStatePath("code-events", `${loom.url}|${tid}|o/code-x|old`, { ext: ".jsonl", tmp: home });
+  const line = { v: 1, srv: loom.url, tid, org: "o", namespace: "code-x", session_id: "old", client: "claude-code" };
+  const ev = { event_id: eventId(), ts_ms: Date.now(), tool: "Read" };
+  fs.writeFileSync(spool, `${JSON.stringify({ ...line, hook_version: "1.0.0", ev })}\n`, { mode: 0o600 });
+  const idle = (Date.now() - IDLE_MS - 60_000) / 1000;
+  fs.utimesSync(spool, idle, idle);
+  await startSession(loom.url, dir, home);
+  const state = readJsonFile(tmpStatePath("code-local", `${dir}|${head}|${head}`, { tmp: home }), null);
+  assert.deepEqual([state?.mode, state?.committed], ["local", []]);
+  for (let i = 0; i < 100 && !loom.ops.includes("code.hook_events"); i++) await new Promise((r) => setTimeout(r, 50));
+  assert.equal(fs.existsSync(spool), false);
+  assert.deepEqual(
+    [loom.bodies["code.hook_events"]?.session_id, loom.bodies["code.hook_events"]?.events.map((e) => e.event_id)],
+    ["old", [ev.event_id]],
+  );
 });

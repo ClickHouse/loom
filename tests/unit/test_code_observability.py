@@ -323,8 +323,8 @@ def test_outcome_pass_reason_is_the_source_from_a_fixed_vocabulary() -> None:
         "repeat_allowed",  # The call repeats or works around an answer
         "shunt_off",  # The hook is turned off for the client or the repository
     }
-    # A plugin now records hook events instead (tests/unit/test_code_hook_contract.py);
-    # these reasons stay for the code.outcome rows an older plugin posts.
+    # A plugin records hook events (tests/unit/test_code_hook_contract.py); these reasons
+    # serve the code.outcome rows an older plugin posts.
     for reason in sorted(SHUNT_PASS_REASONS):
         row = CodeOutcomeInput(action="shunt_pass", targets=["Read"], source=reason)
         assert row.pass_reason == reason

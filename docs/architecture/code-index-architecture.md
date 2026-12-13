@@ -1518,8 +1518,9 @@ session in `$TMPDIR`. A spool is flushed at 20 lines, a minute after its last po
 Stop and SessionEnd (the capture hook), and once it has been idle ten minutes (any
 judged call or SessionStart, at most once per ten minutes). A flush renames the spool to
 a claim, so of two flushers one posts a line, and starts `hooks/loom-code-events-flush.mjs`
-detached, so the hook waits on no request. A line leaves the spool only once the server
-stored or refused it:
+detached with the hook's environment and client, so the hook waits on no request and the
+flusher posts to the server the hook resolved. A line leaves the spool only once the
+server stored or refused it:
 
 | Answer of `code.hook_events` | The chunk                                                                                          |
 | ---------------------------- | -------------------------------------------------------------------------------------------------- |
@@ -1529,7 +1530,11 @@ stored or refused it:
 | none, 408, 429, 5xx          | kept unchanged in a retry file, which the next flush posts first: the server may have stored it    |
 
 Lines are posted in chunks of 200 per scope, and a line older than seven days is dropped.
-Posting a chunk again unchanged lets the server drop what it already stored.
+Posting a chunk again unchanged lets the server drop what it already stored. A flush
+takes each retry file by a rename, as it takes a spool, oldest first, and once a post
+gets no answer it posts nothing more: the rest of its claims go back to their spools. A
+spool keeps its newest 2,000 lines and a user the newest ten retry files, so a server
+that never answers costs bounded files.
 
 The hook runs on its own too: `scripts/codegen/agent_plugin_sync.py` writes
 `integrations/code-hook/`, the closure of the entry's and the flusher's imports with a

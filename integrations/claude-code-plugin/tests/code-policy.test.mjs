@@ -831,6 +831,74 @@ test("a call that follows up a hook answer names it: re_ran, worked_around, foll
   });
 });
 
+test("a whole read of the file a symbol answer named works around it and runs, asking the index nothing", async () => {
+  await inSession({ ...OUTLINE, ...SYMBOL }, {}, async ({ dir, seen }) => {
+    const grep = await judge(grepCall(dir, { pattern: "renameTempPartAndAdd", path: "src/a.h" }), ample());
+    assert.equal(grep.action, "deny");
+    const asked = seen.length;
+    const read = await judge(readCall(dir, "src/a.cpp"), ample());
+    assert.equal(read.action, "allow");
+    assert.deepEqual(followOf(read), ["ran_locally/repeat_allowed", "worked_around", grep.events[0].event_id]);
+    assert.equal(seen.length, asked);
+  });
+});
+
+test("an answer another call of the session kept during a lookup stays, and so does its repeat", async () => {
+  let release;
+  const held = new Promise((r) => (release = r));
+  let outlines = 0;
+  // The read's outline waits until the symbol grep beside it has its answer; the grep's own does not.
+  const answers = {
+    ...SYMBOL,
+    "/v1/code.outline": (asOf) => {
+      const outline = OUTLINE["/v1/code.outline"](asOf);
+      return outlines++ === 0 ? held.then(() => outline) : outline;
+    },
+  };
+  await inSession(answers, {}, async ({ dir }) => {
+    const reading = judge(readCall(dir, "src/a.cpp"), ample());
+    while (!outlines) await new Promise((r) => setTimeout(r, 5));
+    const grepped = grepCall(dir, { pattern: "renameTempPartAndAdd", path: "src/a.h" });
+    const grep = await judge(grepped, ample());
+    assert.equal(grep.action, "deny");
+    release();
+    const read = await reading;
+    assert.equal(read.action, "deny");
+    // Both answers are kept: the identical repeat of each runs.
+    assert.deepEqual(followOf(await judge(grepped, ample())), [
+      "ran_locally/repeat_allowed",
+      "re_ran",
+      grep.events[0].event_id,
+    ]);
+    assert.deepEqual(followOf(await judge(readCall(dir, "src/a.cpp"), ample())), [
+      "ran_locally/repeat_allowed",
+      "re_ran",
+      read.events[0].event_id,
+    ]);
+  });
+});
+
+test("a path longer than the server takes is recorded as none, the decision kept", async () => {
+  await inSession(OUTLINE, {}, async ({ dir }) => {
+    // Five 200-character folders and a file: 1,024 characters, then 1,025.
+    const folders = Array.from({ length: 5 }, (_, i) => String(i).repeat(200)).join("/");
+    const longest = 1024 - folders.length - 1;
+    for (const name of ["x".repeat(longest), "x".repeat(longest + 1)]) {
+      const rel = `${folders}/${name}`;
+      fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      fs.writeFileSync(path.join(dir, rel), "int x;\n");
+    }
+    const kept = await judge(readCall(dir, `${folders}/${"x".repeat(longest)}`), ample());
+    assert.equal(kept.events[0].path.length, 1024);
+    const cut = await judge(readCall(dir, `${folders}/${"x".repeat(longest + 1)}`), ample());
+    assert.deepEqual(
+      [cut.action, cut.events[0].decision, cut.events[0].reason, cut.events[0].path],
+      ["allow", "ran_locally", "under_max_lines", ""],
+    );
+    assertContract(cut);
+  });
+});
+
 test("a read of a path an MCP answer returned follows it; a grep after an empty answer falls back", async () => {
   await inSession(OUTLINE, {}, async ({ dir }) => {
     const stash = (rows) =>

@@ -4,13 +4,13 @@
 // policy) and removes the job file. The code hook, the capture hook and the
 // session-start hook start it, never the host, so the host waits on none of
 // its requests. Each starts it only while the code plane runs, and it posts
-// nothing otherwise: the claims wait for a later sweep.
+// nothing otherwise: the claims wait for a later sweep. It runs in the
+// environment of the hook that started it, so it resolves that hook's server.
 //
 // Usage: node loom-code-events-flush.mjs <job-file.json>
 
 import { postClaims } from "../lib/code-events.mjs";
 import { planeEnabled, runHookMain, scheduleExit } from "../lib/loom-client.mjs";
-import { useHooksServer } from "../lib/plugin-options.mjs";
 import { readPrivateFile, removeFile } from "../lib/tmp-state.mjs";
 
 // Each post is bounded at 10 s; a flusher still running past this exits, and
@@ -20,8 +20,6 @@ const FLUSH_DEADLINE_MS = 120_000;
 async function main() {
   const jobPath = process.argv[2];
   if (!jobPath) return;
-  // A replay from the agent's shell goes to the hooks' server.
-  useHooksServer();
   scheduleExit(0, FLUSH_DEADLINE_MS);
   let job = null;
   try {

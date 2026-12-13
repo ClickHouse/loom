@@ -76,7 +76,7 @@ import {
   symbolAnswer,
   symbolInPattern,
 } from "./code-shunt.mjs";
-import { NO_FULL_ANSWER_REASONS } from "./code-contract.mjs";
+import { NO_FULL_ANSWER_REASONS, PATH_MAX, PATTERN_MAX } from "./code-contract.mjs";
 import { resolveTimeoutMs } from "./hook-bounds.mjs";
 import { lookupDue, readCache } from "./repo-due.mjs";
 import { resolveIndexedRepo, writeCache } from "./repo-scope.mjs";
@@ -685,7 +685,8 @@ export async function judge(call, ctx) {
   if (answer) {
     const { kind, path: rel, sym, spans, lineCount, tool } = answer.answer;
     const row = { k: key, e: answer.event.event_id, ts: answer.event.ts_ms, kind, path: rel, sym, spans, lineCount };
-    keepAnswers(sessionId, [...answers, { ...row, tool, asOf: repo.asOf, ...scope }]);
+    // Read again: an answer another hook of the session kept during the lookup stays.
+    keepAnswers(sessionId, [...recentAnswers(sessionId, Date.now()), { ...row, tool, asOf: repo.asOf, ...scope }]);
   }
   appendEvents(scope, call, events);
   sweepIdleSpools();
@@ -704,7 +705,8 @@ function decided(job, tool, verdict, { tokens = 0, path: rel = "", span = { star
   const { asOf } = job.repo;
   const event = hookEvent({
     tool,
-    path: rel,
+    // A longer path would cost the server the whole event.
+    path: rel.length > PATH_MAX ? "" : rel,
     start_line: span.start,
     end_line: span.end,
     pattern: pattern ? redactHead(pattern, PATTERN_MAX).slice(0, PATTERN_MAX) : "",
@@ -723,9 +725,6 @@ function decided(job, tool, verdict, { tokens = 0, path: rel = "", span = { star
   });
   return text ? { event, text, answer } : { event };
 }
-
-// The longest search pattern an event keeps, after redaction.
-const PATTERN_MAX = 256;
 
 function countLines(abs) {
   try {
@@ -910,9 +909,9 @@ async function readShapedItem(job, opts) {
   if (verdict.reason !== "hit") return ran(verdict, await readFollow(job, shape));
   const local = await localVerdict(job, rel);
   if (local) return ran(local);
-  const answered = ranged ? null : job.answers.findLast((r) => r.kind === "read" && r.path === rel);
-  if (answered) return ran(REPEAT_ALLOWED, followsAnswer(answered, "worked_around"));
   const follow = await readFollow(job, shape, true);
+  // Working around an answer is a decision too: the call would be refused again.
+  if (follow.follow === "worked_around") return ran(REPEAT_ALLOWED, follow);
   if (compound) return ran(COMPOUND_COMMAND, follow);
   if (verdict.capped && capBudgetSpent(readCapCounts(job.sessionId), rel)) return ran({ reason: "cap_spent" }, follow);
   const found = await readDeclarations(

@@ -1,8 +1,8 @@
-"""The code hook's closed sets (`lib/code-contract.mjs` in the Claude Code plugin) are
-the server's: the clients (`server/code/domain/clients.py`), the decisions, reasons,
-follow-ups, tool grammar and answer ops of `code.hook_events`
-(`server/code/domain/hook_events.py`). The server drops an event whose values it does
-not hold, so a drift loses events without an error. Also: the hook entry has an adapter
+"""The code hook's closed sets and limits (`lib/code-contract.mjs` in the Claude Code
+plugin) are the server's: the clients (`server/code/domain/clients.py`), the decisions,
+reasons, follow-ups, tool grammar, answer ops and field lengths of `code.hook_events`
+(`server/code/domain/hook_events.py`), and the cap of `code.changed_paths`. The server
+drops an event whose values it does not hold, so a drift loses events without an error. Also: the hook entry has an adapter
 for every client whose plugin ships the hook, and `index_unanswered`, which only the
 code.outcome rows of an older plugin carry, is gone from the plugin. CH-free."""
 
@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from server.code.api.models_hooks import CHANGED_PATHS_CAP
 from server.code.api.models_outcome import SHUNT_PASS_REASONS
 from server.code.domain import clients, hook_events
 
@@ -30,6 +31,18 @@ def _regex(name: str) -> str:
     found = re.search(rf"export const {name} =\s*/(.*)/;", _CONTRACT)
     assert found, f"code-contract.mjs has no {name}"
     return found.group(1)
+
+
+def _number(name: str) -> int:
+    """The value of `export const <name> = <digits>;`."""
+    found = re.search(rf"export const {name} = (\d+);", _CONTRACT)
+    assert found, f"code-contract.mjs has no {name}"
+    return int(found.group(1))
+
+
+def _max_length(field: str) -> int:
+    meta = hook_events.CodeHookEvent.model_fields[field].metadata
+    return next(m.max_length for m in meta if hasattr(m, "max_length"))
 
 
 def test_the_clients_are_the_server_s_in_order() -> None:
@@ -56,6 +69,12 @@ def test_the_id_rule_takes_what_the_server_takes() -> None:
     server = re.compile(clients.ID_RE)
     for probe in [chr(c) for c in range(32, 127)] + ["a" * 128, "a" * 129, "", "s-1:2.x_Y"]:
         assert bool(plugin.match(probe)) == bool(server.match(probe)), repr(probe)
+
+
+def test_the_limits_are_the_server_s() -> None:
+    assert _number("PATH_MAX") == _max_length("path")
+    assert _number("PATTERN_MAX") == _max_length("pattern")
+    assert _number("CHANGED_PATHS_CAP") == CHANGED_PATHS_CAP
 
 
 def test_each_hook_client_s_tools_are_the_server_s() -> None:

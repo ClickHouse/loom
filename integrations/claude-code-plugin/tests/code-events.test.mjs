@@ -15,6 +15,8 @@ import {
   FLUSH_LINES,
   IDLE_MS,
   MAX_AGE_MS,
+  RETRY_FILES_KEPT,
+  SPOOL_MAX_LINES,
   appendEvents,
   estimateTokensRead,
   eventId,
@@ -189,6 +191,22 @@ test("a spool is flushed at its first line, then at 20 lines or a minute after i
   });
 });
 
+test("past 2,000 lines a spool drops its oldest", async () => {
+  await inTmp(({ tmp, jobs, spawn }) => {
+    // A server that answers 404: nothing is flushed, so the spool only grows.
+    writeJsonFile(tmpStatePath("code-events-n1", URL_, { tmp }), { ts: Date.now() });
+    const now = Date.now();
+    const events = Array.from({ length: SPOOL_MAX_LINES + 10 }, (_, i) => event(now + i));
+    appendEvents(SCOPE, CALL, events.slice(0, SPOOL_MAX_LINES - 5), { tmp, now, spawn });
+    appendEvents(SCOPE, CALL, events.slice(SPOOL_MAX_LINES - 5), { tmp, now, spawn });
+    assert.deepEqual(jobs, []);
+    assert.deepEqual(
+      spoolLines(tmp).map((l) => l.ev.event_id),
+      events.slice(10).map((e) => e.event_id),
+    );
+  });
+});
+
 test("while the server answers 404 nothing is flushed for an hour, and the lines wait in their spool", async () => {
   await inTmp(({ tmp, jobs, spawn }) => {
     writeJsonFile(tmpStatePath("code-events-n1", URL_, { tmp }), { ts: Date.now() });
@@ -286,6 +304,78 @@ test("a flush posts the retry files first, each as the chunk it holds; one that 
       "the retry goes first, unchanged",
     );
     assert.deepEqual(named(tmp, RETRY_RE), []);
+  });
+});
+
+/** A retry file in `tmp` of one line of SCOPE and CALL, written `ageMs` ago:
+ *  its event. */
+function retryFile(tmp, ageMs) {
+  const ev = event();
+  const line = { v: 1, srv: URL_, tid: tokenId("t"), ...SCOPE, ...CALL, hook_version: "1.0.0", ev };
+  const file = path.join(tmp, `loom-code-events-retry-${ev.event_id.slice(4)}.jsonl`);
+  fs.writeFileSync(file, `${JSON.stringify(line)}\n`, { mode: 0o600 });
+  const at = (Date.now() - ageMs) / 1000;
+  fs.utimesSync(file, at, at);
+  return ev;
+}
+
+const postedIds = (posts) => posts.flatMap((p) => p.events.map((e) => e.event_id));
+
+test("of two flushers at once, each spool line and each retry file is posted by one", async () => {
+  await inTmp(async ({ tmp, jobs, spawn }) => {
+    const retried = retryFile(tmp, 1000);
+    const now = Date.now();
+    const lines = ["s1", "s2"].map((session_id) => {
+      const ev = event(now);
+      postedAt(tmp, now, SCOPE, { ...CALL, session_id });
+      appendEvents(SCOPE, { ...CALL, session_id }, [ev], { tmp, now, spawn });
+      return ev;
+    });
+    assert.equal(flushSession("s1", { tmp, spawn }), true);
+    assert.equal(flushSession("s1", { tmp, spawn }), false, "the spool is claimed once");
+    assert.equal(flushSession("s2", { tmp, spawn }), true);
+    const posts = [];
+    const post = async (op, body) => {
+      await new Promise((r) => setTimeout(r, 20));
+      posts.push(body);
+      return { status: 200, body: {} };
+    };
+    await Promise.all(jobs.map((claims) => postClaims(claims, { tmp, post })));
+    assert.deepEqual(postedIds(posts).sort(), [retried, ...lines].map((e) => e.event_id).sort());
+    assert.deepEqual(named(tmp, RETRY_RE), []);
+  });
+});
+
+test("a flush stops at the first post the server leaves unanswered, oldest retry first; its claims go back to their spools", async () => {
+  await inTmp(async ({ tmp, jobs, spawn }) => {
+    const oldest = retryFile(tmp, 2000);
+    retryFile(tmp, 1000);
+    const claims = claimed(tmp, jobs, spawn, [event()]);
+    const { posts, post } = server(0);
+    await postClaims(claims, { tmp, post });
+    assert.deepEqual(postedIds(posts), [oldest.event_id], "one wait for the timeout");
+    assert.equal(named(tmp, RETRY_RE).length, 2, "the retry files stay");
+    assert.equal(fs.existsSync(claims[0]), false);
+    assert.equal(spoolLines(tmp).length, 1, "the claim's line is back in its spool, never posted");
+  });
+});
+
+test("a user keeps the newest ten retry files", async () => {
+  await inTmp(async ({ tmp, jobs, spawn }) => {
+    const kept = Array.from({ length: RETRY_FILES_KEPT + 1 }, (_, i) => retryFile(tmp, (20 - i) * 1000));
+    const claims = claimed(tmp, jobs, spawn, [event()]);
+    await postClaims(claims, { tmp, post: server(503).post });
+    const left = named(tmp, RETRY_RE).flatMap((n) =>
+      fs
+        .readFileSync(path.join(tmp, n), "utf8")
+        .split("\n")
+        .filter(Boolean)
+        .map((l) => JSON.parse(l).ev.event_id),
+    );
+    assert.equal(left.length, RETRY_FILES_KEPT);
+    // The two oldest went; the chunk that just failed is kept.
+    for (const ev of kept.slice(0, 2)) assert.ok(!left.includes(ev.event_id));
+    for (const ev of kept.slice(2)) assert.ok(left.includes(ev.event_id));
   });
 });
 

@@ -15,6 +15,7 @@
 
 import { createHash } from "node:crypto";
 import { WEEK_MS, durableStateDir, markWeekly, tokensOf, weeklyShownAt } from "./attention.mjs";
+import { CHANGED_PATHS_CAP } from "./code-contract.mjs";
 import { hookClient } from "./hook-client.mjs";
 import { envNumber, envSwitch, planeEnabled, promptRecallMode } from "./loom-client.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
@@ -464,24 +465,24 @@ export function codeRecordingNotice(entry, env = process.env) {
 
 /** Why the code hook answers nothing in the checkout at `root`, by its local
  *  state (lib/code-policy.mjs localChanges): the server does not hold the
- *  base commit, the server is older than the plugin, or more than `cap` files
- *  differ from the indexed commit. At most once a day per checkout, sooner
- *  when the cause changes; null for any other state, a passing failure among
- *  them. */
-export function codeBaseNotice(root, state, { cap }) {
+ *  base commit, the server is older than the plugin, or more files differ
+ *  from the indexed commit than git lists here (`localCap`, cause
+ *  local_diff) or code.changed_paths lists (CHANGED_PATHS_CAP, cause capped).
+ *  At most once a day per checkout, sooner when the cause changes; null for
+ *  any other state, a passing failure among them. */
+export function codeBaseNotice(root, state, { localCap }) {
   if (!root || !state) return null;
   const lead = "The Loom code hook answers nothing in this checkout: ";
   const base = String(state.base || state.head || "").slice(0, 7);
+  const cap = { local_diff: localCap, capped: CHANGED_PATHS_CAP }[state.cause];
   let text = "";
-  if (state.mode === "capped" && (state.cause === "local_diff" || state.cause === "capped")) {
+  if (state.mode === "capped" && cap) {
     const files = Number(cap).toLocaleString("en-US");
     text = `${lead}more than ${files} files differ between this checkout and the indexed commit ${String(state.asOf).slice(0, 7)}.`;
   } else if (state.mode === "unknown" && state.cause === "base_unknown") {
     text = `${lead}the server does not hold its base commit ${base}. Push or pull, then the index can answer.`;
   } else if (state.mode === "unknown" && state.cause === "old_server") {
-    text =
-      `${lead}the server does not hold its base commit ${base}. The Loom server is older than this plugin; ` +
-      "the hook starts answering once the server is upgraded.";
+    text = `${lead}the Loom server is older than this plugin; the code hook starts answering once the server is upgraded.`;
   }
   if (!text) return null;
   const checkout = createHash("sha1").update(String(root)).digest("hex").slice(0, 12);

@@ -656,7 +656,7 @@ async function buildCodeBlock(scope, token, cwd, endpoint, project) {
     prewarmLocalChanges(root, entry),
   ]);
   const text = [block, buildingLine(entry)].filter(Boolean).join("\n");
-  const notices = [codeRecordingNotice(entry), local && codeBaseNotice(root, local.state, { cap: local.cap })];
+  const notices = [codeRecordingNotice(entry), local && codeBaseNotice(root, local.state, { localCap: local.cap })];
   return { text, indexed: true, entry, bound, notices: notices.filter(Boolean) };
 }
 

@@ -1210,9 +1210,9 @@ than its working directory. It sends:
   captures). The server leaves out of the agent's memory searches and context packs the
   memories that the repository's instruction file already carries for the client, as it
   does for the primer's pack, the prompt recall and the file lookup, whose requests carry
-  the same two headers. Code mode lists no memory tool and sends none. Codex's fixed
-  entry names the repository of its working directory. A server that does not read these
-  headers ignores them.
+  the same `X-Loom-Repo` and `X-Loom-Client` headers. Code mode lists no memory tool and
+  sends no `X-Loom-Repo`. Codex's fixed entry names the repository of its working
+  directory. A server that does not read these headers ignores them.
 
 The MCP header helper uses the latest SessionStart checkout directory, held with the
 session identifier, client PID, parent PID, process name and OS process creation marker

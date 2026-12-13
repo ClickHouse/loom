@@ -8,7 +8,8 @@
 //                                      repository and session
 //   loom-code-events-claim-<h>.jsonl   lines a flusher took to post
 //   loom-code-events-retry-<h>.jsonl   one chunk the server may have stored:
-//                                      posted again unchanged
+//                                      posted again unchanged; the newest
+//                                      RETRY_FILES_KEPT are kept
 //   loom-code-events-job-<ms>-<pid>.json   a detached flusher's claims
 //   loom-code-events-{posted,n1,sweep}-<h>.json   the last post of a spool, the
 //                                      last 404 of a server, the last idle sweep
@@ -19,8 +20,8 @@
 // last post, at the session's end (flushSession), and when it has been idle
 // for IDLE_MS (sweepIdleSpools, at most once per SWEEP_EVERY_MS). A flush
 // claims the spool by renaming it, so of two flushers only one posts a line,
-// and hands the claim to hooks/loom-code-events-flush.mjs, started detached:
-// the hook replies without waiting for the server.
+// and hands the claim to hooks/loom-code-events-flush.mjs, started detached
+// with the hook's client: the hook replies without waiting for the server.
 
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
@@ -31,6 +32,7 @@ import { fileURLToPath } from "node:url";
 import { ID_RE } from "./code-contract.mjs";
 import { readSpan } from "./code-shunt.mjs";
 import { spawnDetached } from "./flush-job.mjs";
+import { hookClient } from "./hook-client.mjs";
 import { envSwitch, postBoundedResult, resolveServerUrl, resolveToken } from "./loom-client.mjs";
 import { pluginVersion } from "./server-version.mjs";
 import {
@@ -46,9 +48,12 @@ const FLUSHER = fileURLToPath(new URL("../hooks/loom-code-events-flush.mjs", imp
 const MINUTE_MS = 60 * 1000;
 export const FLUSH_LINES = 20;
 export const FLUSH_EVERY_MS = MINUTE_MS;
-// Past it the oldest lines are dropped: a server that never answers costs a
-// bounded file.
+// Past it the oldest lines are dropped. With RETRY_FILES_KEPT, a server that
+// never answers costs bounded files.
 export const SPOOL_MAX_LINES = 2000;
+// A user's retry files past this many are dropped, the oldest first: as many
+// lines as one spool holds.
+export const RETRY_FILES_KEPT = 10;
 export const MAX_AGE_MS = 7 * 24 * 60 * MINUTE_MS;
 export const IDLE_MS = 10 * MINUTE_MS;
 const SWEEP_EVERY_MS = 10 * MINUTE_MS;
@@ -125,9 +130,10 @@ function parsed(raw) {
   }
 }
 
-/** This user's regular files in `tmp` whose name matches `re`, with their
- *  stat: a link, a hard link or another user's file is left alone. */
-function ownFiles(tmp, re) {
+/** This user's regular files in `tmp` whose name matches one of `res`, as
+ *  {name, file, st}, from one listing: a link, a hard link or another user's
+ *  file is left alone. */
+function ownFiles(tmp, ...res) {
   let names = [];
   try {
     names = fs.readdirSync(tmp);
@@ -135,11 +141,11 @@ function ownFiles(tmp, re) {
     return [];
   }
   return names.flatMap((name) => {
-    if (!re.test(name)) return [];
+    if (!res.some((re) => re.test(name))) return [];
     const file = path.join(tmp, name);
     try {
       const st = fs.lstatSync(file);
-      return st.isFile() && st.nlink === 1 && (UID === null || st.uid === UID) ? [{ file, st }] : [];
+      return st.isFile() && st.nlink === 1 && (UID === null || st.uid === UID) ? [{ name, file, st }] : [];
     } catch {
       return [];
     }
@@ -178,10 +184,12 @@ function oldServer(srv, tmp, now) {
   return Boolean(marker) && now - Number(marker.ts) < OLD_SERVER_MS;
 }
 
-/** Start the detached flusher on `claims`; true when it started. A claim
- *  whose flusher never starts is taken over by a later sweep. */
+/** Start the detached flusher on `claims`; true when it started. It is
+ *  given this hook's client, so it resolves the server this hook resolved. A
+ *  claim whose flusher never starts is taken over by a later sweep. */
 function startFlusher(claims, { tmp, spawn = spawnDetached }) {
-  return claims.length > 0 && spawn([FLUSHER], JSON.stringify({ v: 1, claims }), { kind: "code-events-job", tmp });
+  const env = { ...process.env, LOOM_CLIENT: hookClient() };
+  return claims.length > 0 && spawn([FLUSHER], JSON.stringify({ v: 1, claims }), { kind: "code-events-job", env, tmp });
 }
 
 /**
@@ -259,29 +267,33 @@ function newestEvent(file) {
   return fileLines(file).reduce((n, raw) => Math.max(n, Number(parsed(raw)?.line.ev.ts_ms) || 0), 0);
 }
 
+/** Whether a sweep hands file `name` to a flusher: a spool not written for
+ *  `idleMs`, or a claim older than CLAIM_STALE_MS, whose flusher was lost. */
+const sweepDue = (name, st, now, idleMs) =>
+  (SPOOL_RE.test(name) && now - st.mtimeMs >= idleMs) ||
+  // A rename leaves the mtime: ctime is when the claim was taken.
+  (CLAIM_RE.test(name) && now - st.ctimeMs >= CLAIM_STALE_MS);
+
 /**
- * At most once per SWEEP_EVERY_MS: remove this user's spool, claim and retry
- * files whose newest line is older than MAX_AGE_MS, and markers and jobs
- * older than that; then flush every spool not written for `idleMs`, whatever
- * its session, and take over every claim older than CLAIM_STALE_MS. True when
- * a flusher started.
+ * At most once per SWEEP_EVERY_MS, from one listing of `tmp`: remove this
+ * user's spool, claim and retry files whose newest line is older than
+ * MAX_AGE_MS, and markers and jobs older than that; then flush every spool
+ * not written for `idleMs`, whatever its session, and take over every claim
+ * older than CLAIM_STALE_MS. True when a flusher started.
  */
 export function sweepIdleSpools({ idleMs = IDLE_MS, tmp = os.tmpdir(), now = Date.now(), spawn } = {}) {
   const marker = tmpStatePath("code-events-sweep", UID ?? "", { tmp });
   const last = readJsonFile(marker, null);
   if (last && now - Number(last.ts) < SWEEP_EVERY_MS) return false;
   writeJsonFile(marker, { ts: now });
-  for (const re of [SPOOL_RE, CLAIM_RE, RETRY_RE]) {
-    for (const { file } of ownFiles(tmp, re)) if (newestEvent(file) < now - MAX_AGE_MS) removeFile(file);
+  const due = [];
+  for (const { name, file, st } of ownFiles(tmp, SPOOL_RE, CLAIM_RE, RETRY_RE, AGED_RE)) {
+    const old = AGED_RE.test(name) ? now - st.mtimeMs >= MAX_AGE_MS : newestEvent(file) < now - MAX_AGE_MS;
+    if (old) removeFile(file);
+    else if (sweepDue(name, st, now, idleMs)) due.push(file);
   }
-  for (const { file, st } of ownFiles(tmp, AGED_RE)) if (now - st.mtimeMs >= MAX_AGE_MS) removeFile(file);
   if (oldServer(resolveServerUrl(), tmp, now)) return false;
-  const due = [
-    ...ownFiles(tmp, SPOOL_RE).filter(({ st }) => now - st.mtimeMs >= idleMs),
-    // A rename leaves the mtime: ctime is when the claim was taken.
-    ...ownFiles(tmp, CLAIM_RE).filter(({ st }) => now - st.ctimeMs >= CLAIM_STALE_MS),
-  ];
-  return startFlusher(due.map(({ file }) => claim(file, tmp)).filter(Boolean), { tmp, spawn });
+  return startFlusher(due.map((file) => claim(file, tmp)).filter(Boolean), { tmp, spawn });
 }
 
 /**
@@ -289,8 +301,9 @@ export function sweepIdleSpools({ idleMs = IDLE_MS, tmp = os.tmpdir(), now = Dat
  * stored (2xx) or never storable (another 4xx) → "done"; 404 (a server
  * without the op) → back to the spool, and the server is left alone for an
  * hour; 401 or 403 → back to the spool, posted again by the identity that
- * judged them; no answer, 408, 429 or 5xx (the server may have stored them)
- * → "retry", and the caller keeps them unchanged in a retry file.
+ * judged them; 408, 429 or 5xx → "retry", and no answer → "unanswered": the
+ * server may have stored them, and the caller keeps them unchanged in a
+ * retry file.
  */
 async function postChunk(head, lines, { tmp, now, post }) {
   const body = {
@@ -302,21 +315,36 @@ async function postChunk(head, lines, { tmp, now, post }) {
     events: lines.map((l) => l.line.ev),
   };
   const { status } = await post("code.hook_events", body, { timeoutMs: POST_TIMEOUT_MS });
-  if (status === 0 || status === 408 || status === 429 || status >= 500) return "retry";
+  if (status === 0) return "unanswered";
+  if (status === 408 || status === 429 || status >= 500) return "retry";
   if (status === 404) writeJsonFile(oldServerPath(head.srv, tmp), { ts: now });
   if (status === 404 || status === 401 || status === 403) reappend(head, lines, tmp);
   return "done";
 }
 
 /** A retry file of `lines` (the chunk's own bytes, so a post of it again
- *  sends what the server may have stored). */
+ *  sends what the server may have stored), and of the others the newest
+ *  RETRY_FILES_KEPT - 1. */
 function keepForRetry(lines, tmp) {
   const text = lines.map((l) => `${l.raw}\n`).join("");
   const name = `loom-code-events-retry-${createHash("sha256").update(text).digest("hex").slice(0, 16)}.jsonl`;
   try {
     writePrivateFile(path.join(tmp, name), text);
   } catch {
-    /* tmp not writable: the chunk is lost */
+    return; // tmp not writable: the chunk is lost
+  }
+  const others = ownFiles(tmp, RETRY_RE).filter((f) => f.name !== name);
+  others.sort((a, b) => b.st.mtimeMs - a.st.mtimeMs);
+  for (const { file } of others.slice(RETRY_FILES_KEPT - 1)) removeFile(file);
+}
+
+/** Give a claimed retry file back its name, and so its place among the
+ *  oldest; a claim left behind is taken over by a later sweep. */
+function putBack(taken, file) {
+  try {
+    fs.renameSync(taken, file);
+  } catch {
+    /* left as a claim */
   }
 }
 
@@ -325,35 +353,58 @@ function keepForRetry(lines, tmp) {
 const ownedBy = (head, current) => head.srv === current.srv && head.tid === current.tid;
 
 /**
- * The flusher's body: post this user's retry files, each as the one chunk it
- * holds, then every line of `claims` (paths of claim files in `tmp`) in
- * chunks of CHUNK_EVENTS per scope. A line older than MAX_AGE_MS is dropped;
- * one of another server or token goes back to its spool. A claim is removed
- * once each of its chunks is settled; a retry file that fails again stays.
- * `post` is for tests.
+ * Post this user's retry files of the `current` identity, oldest first, each
+ * as the one chunk it holds and taken by a rename, so of two flushers only
+ * one posts it; one that fails again keeps its name. Stops at the first post
+ * the server leaves unanswered: false then.
+ */
+async function postRetries(current, opts) {
+  const retries = ownFiles(opts.tmp, RETRY_RE).sort((a, b) => a.st.mtimeMs - b.st.mtimeMs);
+  for (const { file } of retries) {
+    const taken = claim(file, opts.tmp);
+    if (!taken) continue;
+    const lines = fileLines(taken).map(parsed).filter(Boolean);
+    const head = lines[0]?.line;
+    const settled = head && ownedBy(head, current) ? await postChunk(head, lines, opts) : "";
+    if (settled === "done") removeFile(taken);
+    else putBack(taken, file);
+    if (settled === "unanswered") return false;
+  }
+  return true;
+}
+
+/** The lines of claim `file` not older than MAX_AGE_MS, in groups that
+ *  share the fields of one post. */
+function claimGroups(file, now) {
+  const groups = new Map();
+  for (const l of fileLines(file).map(parsed)) {
+    if (!l || !(Number(l.line.ev.ts_ms) >= now - MAX_AGE_MS)) continue;
+    const key = JSON.stringify(GROUP.map((f) => l.line[f]));
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(l);
+  }
+  return groups.values();
+}
+
+/**
+ * The flusher's body: post this user's retry files (postRetries), then every
+ * line of `claims` (paths of claim files in `tmp`) in chunks of CHUNK_EVENTS
+ * per scope. A line older than MAX_AGE_MS is dropped; one of another server
+ * or token goes back to its spool. Once a post is left unanswered nothing
+ * more is posted, each post being one more wait for the timeout: the claims'
+ * lines go back to their spools. A claim is removed once each of its chunks
+ * is settled. `post` is for tests.
  */
 export async function postClaims(claims, { tmp = os.tmpdir(), now = Date.now(), post = postBoundedResult } = {}) {
   const token = resolveToken();
   if (!token) return;
   const current = { srv: resolveServerUrl(), tid: tokenId(token) };
   const opts = { tmp, now, post };
-  for (const { file } of ownFiles(tmp, RETRY_RE)) {
-    const lines = fileLines(file).map(parsed).filter(Boolean);
-    const head = lines[0]?.line;
-    if (!head || !ownedBy(head, current)) continue;
-    if ((await postChunk(head, lines, opts)) === "done") removeFile(file);
-  }
+  let answering = await postRetries(current, opts);
   for (const file of claims) {
     // A job names claims of this tmp only; anything else is not this module's to read or remove.
     if (path.dirname(file) !== tmp || !CLAIM_RE.test(path.basename(file))) continue;
-    const groups = new Map();
-    for (const l of fileLines(file).map(parsed)) {
-      if (!l || !(Number(l.line.ev.ts_ms) >= now - MAX_AGE_MS)) continue;
-      const key = JSON.stringify(GROUP.map((f) => l.line[f]));
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(l);
-    }
-    for (const lines of groups.values()) {
+    for (const lines of claimGroups(file, now)) {
       const head = lines[0].line;
       if (!ownedBy(head, current)) {
         reappend(head, lines, tmp);
@@ -361,7 +412,13 @@ export async function postClaims(claims, { tmp = os.tmpdir(), now = Date.now(), 
       }
       for (let i = 0; i < lines.length; i += CHUNK_EVENTS) {
         const chunk = lines.slice(i, i + CHUNK_EVENTS);
-        if ((await postChunk(head, chunk, opts)) === "retry") keepForRetry(chunk, tmp);
+        if (!answering) {
+          reappend(head, chunk, tmp);
+          continue;
+        }
+        const settled = await postChunk(head, chunk, opts);
+        if (settled !== "done") keepForRetry(chunk, tmp);
+        answering = settled !== "unanswered";
       }
     }
     removeFile(file);

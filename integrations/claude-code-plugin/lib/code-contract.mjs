@@ -1,9 +1,10 @@
-// The code hook's closed sets. Constants only, with no imports, so an adapter
-// reads them without loading the policy. lib/code-policy.mjs re-exports them.
-// Each equals the server's (server/code/domain/clients.py and
-// server/code/domain/hook_events.py), which drops an event whose decision,
-// reason or follow it does not hold; tests/unit/test_code_hook_contract.py
-// checks that they agree.
+// The code hook's closed sets and limits. Constants only, with no imports, so
+// an adapter reads them without loading the policy. lib/code-policy.mjs
+// re-exports them. Each equals the server's (server/code/domain/clients.py,
+// server/code/domain/hook_events.py and server/code/api/models_hooks.py),
+// which drops an event whose decision, reason or follow it does not hold, or
+// whose path or pattern is longer than it takes;
+// tests/unit/test_code_hook_contract.py checks that they agree.
 
 /** Every client a code call can come from. */
 export const CLIENT_IDS = Object.freeze([
@@ -91,3 +92,10 @@ export const ANSWER_TOOLS = Object.freeze([
 
 /** A session, call or prompt id the server stores. */
 export const ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
+
+/** The longest path and search pattern an event may carry. */
+export const PATH_MAX = 1024;
+export const PATTERN_MAX = 256;
+
+/** The most paths code.changed_paths lists; a longer diff answers `capped`. */
+export const CHANGED_PATHS_CAP = 5000;

@@ -2,7 +2,7 @@
 // scripts/codegen/agent_plugin_sync.py writes): a copy of the bundle, away
 // from any plugin, loads every module, judges a Codex shell read in an
 // indexed checkout, keeps its event with the bundle's own version, and its
-// flusher posts the session's events.
+// flusher posts the session's events to the server the hook resolved.
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -157,6 +157,60 @@ test("a copy of the bundle judges a Codex shell read, keeps its event and posts 
     assert.equal(posted()[0].body.client, "codex");
   } finally {
     server.close();
+    cleanup();
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("the bundle's flusher posts to the hook's server, whatever install a Claude Code session saved", async () => {
+  const { root, cleanup } = bundleCopy();
+  const { dir, head } = checkout();
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-code-hook-bundle-tmp-")));
+  const entries = [{ kind: "function", qualified_name: "f0", signature: "int f0()", start_line: 1, end_line: 1 }];
+  const server = await stub({
+    "/v1/code.outline": { entries, total: 1, returned: 1, elided: 0, as_of: { commit: head } },
+    "/v1/code.hook_events": { accepted: 1 },
+  });
+  const other = await stub({ "/v1/code.hook_events": { accepted: 1 } });
+  try {
+    seedCache(dir, tmp, {
+      ts: Date.now(),
+      indexed: true,
+      org: "o",
+      namespace: "code-x",
+      repo: "x/y",
+      prefixes: [],
+      asOf: head,
+    });
+    placeCache(tmp, server.url, "t");
+    // What a Claude Code session start saves for the agent's shell, keyed by the scripts' root.
+    writeJsonFile(tmpStatePath("install", `${root}${path.sep}`, { tmp }), {
+      url: other.url,
+      mode: "memory",
+      plugin: true,
+    });
+    const env = { PATH: process.env.PATH, HOME: tmp, TMPDIR: tmp, LOOM_BASE_URL: server.url, LOOM_API_KEY: "t" };
+    const read = {
+      hook_event_name: "PreToolUse",
+      tool_name: "Read",
+      tool_input: { file_path: path.join(dir, "src", "a.cpp") },
+      cwd: dir,
+      session_id: "cc",
+      tool_use_id: "toolu_1",
+    };
+    const r = await run(path.join(root, "hooks", "loom-code-shunt.mjs"), ["PreToolUse", "claude-code"], read, env);
+    assert.equal(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision, "deny");
+    const posted = () => server.seen.filter((s) => s.url === "/v1/code.hook_events");
+    for (let i = 0; i < 100 && !posted().length; i++) await new Promise((r) => setTimeout(r, 100));
+    assert.deepEqual(
+      posted().map((p) => [p.body.client, p.body.session_id, p.body.events.map((e) => e.decision)]),
+      [["claude-code", "cc", ["answered"]]],
+    );
+    assert.deepEqual(other.seen, []);
+  } finally {
+    server.close();
+    other.close();
     cleanup();
     fs.rmSync(dir, { recursive: true, force: true });
     fs.rmSync(tmp, { recursive: true, force: true });
