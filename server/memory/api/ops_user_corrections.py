@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
-from server.core.hashing import sha256_text
 from server.memory.api.models_user_corrections import (
-    OFFER_ID_PATTERN,
     UserCorrectionsAcceptInput,
     UserCorrectionsAcceptOutput,
     UserCorrectionsDeclineInput,
@@ -25,6 +22,7 @@ from server.memory.app.user_corrections_ops import (
     handle_user_corrections_dismiss,
     handle_user_corrections_list,
     handle_user_corrections_undecline,
+    undecline_audit_subject,
 )
 from server.operations.base import Operation, Role
 
@@ -44,16 +42,6 @@ def _accept_subject(input: UserCorrectionsAcceptInput, response: Any) -> dict[st
         "apply_to": input.apply_to,
         **{k: response.get(k, "") for k in ("memory_key", "status", "reason")},
     }
-
-
-def _undecline_subject(input: UserCorrectionsUndeclineInput, response: Any) -> dict[str, Any]:
-    # A subject is model output from the user's session text: only its hash is kept.
-    named = (
-        {"offer_id": input.subject}
-        if re.match(OFFER_ID_PATTERN, input.subject)
-        else {"subject_sha256": sha256_text(input.subject)}
-    )
-    return {**named, "undeclined": response.get("undeclined", 0)}
 
 
 user_corrections_list = Operation(
@@ -111,7 +99,7 @@ user_corrections_undecline = Operation(
     idempotent=True,
     required_role=Role.WRITER,
     audit=True,
-    audit_subject=_undecline_subject,
+    audit_subject=undecline_audit_subject,
 )
 
 

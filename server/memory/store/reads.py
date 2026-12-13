@@ -961,8 +961,9 @@ async def rows_at_keys(
     """What the namespace holds at each of `memory_keys`, in at most two rows a key: the
     namespace's own row (no agent, user or session) first, then rows of other
     identities, live ones before deleted ones. Tombstones and every status are included,
-    with no value: the identity, `memory_id`, `status`, `tombstoned_at`, the stored
-    `content_sha256` and the copy lineage. ClickHouse's rows under either authority.
+    with no value: the identity, `memory_id`, `status`, `duplicate_of`, `tombstoned_at`,
+    the stored `content_sha256` and the copy lineage. ClickHouse's rows under either
+    authority.
     Two rows tell whether the key is free, whatever number of agents, users and sessions
     hold it, so the answer never exceeds twice the keys."""
     keys = sorted({k for k in memory_keys if k})
@@ -970,8 +971,9 @@ async def rows_at_keys(
         return []
     rows = await (ch or _default_client()).query_all(
         f"""
-        SELECT memory_id, agent, user_id, session_id, memory_key, status, tombstoned_at,
-               content_sha256, cross_promoted_from_memory_id, cross_promoted_from_namespace
+        SELECT memory_id, agent, user_id, session_id, memory_key, status, duplicate_of,
+               tombstoned_at, content_sha256, cross_promoted_from_memory_id,
+               cross_promoted_from_namespace
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND memory_key IN {{keys:Array(String)}}

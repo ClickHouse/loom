@@ -199,16 +199,18 @@ person](search-and-ask.md#memories-kept-for-one-session-branch-or-person)), and 
 ends in that tag's 16 hex: two authors who accept the same correction for themselves keep
 two rows. The team row's value
 is the instruction followed by the dates of its sessions. A team key that already holds
-other text (another author's row, a proposal, a memory written by hand) is never written
-over: the accept answers `team_key_held` and names the key. A write that another memory of
-the same scope absorbs, merged into its key or stored as its duplicate, pins that memory
-instead, as for a stated memory; when the caller may not pin it, the accept answers `merged`
-or `duplicate` and records no accept. An accept replayed after it succeeded answers
-`already_accepted` with the key. A refused write answers the refusal's code and records no
-accept, so the offer stays open.
+other text (another author's row, a proposal, a memory written by hand), or this text in a
+memory that serves nothing (rejected or superseded), is never written over: the accept
+answers `team_key_held` and names the key. A write that another memory of the same scope
+absorbs, merged into its key or stored as its duplicate, pins that memory instead, as for a
+stated memory; when the caller may not pin it, the accept answers `merged` or `duplicate`
+and records no accept. A team accept retried after its row was written answers from that
+row, so a row stored as a duplicate pins the memory it repeats. An accept replayed after it
+succeeded answers `already_accepted` with the key. A refused write answers the refusal's
+code and records no accept, so the offer stays open.
 
 An id the caller has no open offer for answers `not_found`. Accept, decline, undecline and
-dismiss are audited with ids only.
+dismiss are audited with ids, and a subject only as its SHA-256.
 
 ## Marked memories
 

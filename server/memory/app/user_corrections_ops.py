@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from collections import defaultdict
 from datetime import date, datetime, timedelta
@@ -25,6 +26,7 @@ from server.identity.app.request_scope import request_narrowed, request_scope
 from server.memory.api.models_admin import UserCorrectionRate, UserCorrectionWeek
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput, MemoryUpdateInput
 from server.memory.api.models_user_corrections import (
+    OFFER_ID_PATTERN,
     UserCorrectionEvent,
     UserCorrectionOffer,
     UserCorrectionsAcceptInput,
@@ -45,11 +47,12 @@ from server.memory.app.search import user_contradicted
 from server.memory.app.user_corrections import blank_forgotten, counts_now
 from server.memory.domain import fact_scope
 from server.memory.domain import user_corrections as uc
+from server.memory.domain.temporal_sql import served_statuses
 from server.memory.domain.trust import row_content_sha256
 from server.memory.store import reads
 from server.memory.store import user_corrections as store
 from server.memory.store.rows import MemoryRow, version_time
-from server.observability import degradations
+from server.observability import audit, degradations
 from server.operations.base import Role
 from server.tasks.app.run import run_goals
 
@@ -73,6 +76,8 @@ _SAYS = {
     "already_accepted": "Already accepted as {key}.",
     "held": "Not pinned: another memory you cannot pin already holds it.",
 }
+# The statuses of the row at a team key a retried accept answers from.
+_RETRIED = served_statuses(include_duplicates=True, include_proposed=True)
 
 
 class _Offer(NamedTuple):
@@ -298,6 +303,18 @@ async def handle_user_corrections_undecline(
     return UserCorrectionsUndeclineOutput(undeclined=len(rows))
 
 
+def undecline_audit_subject(input: UserCorrectionsUndeclineInput, response: Any) -> dict[str, Any]:
+    """What an undecline's audit row records: an offer id as sent, and a subject, model
+    output from the user's session text, only as its digest, because `loom.audit_log`
+    outlives an erasure of the events."""
+    named = (
+        {"offer_id": input.subject}
+        if re.fullmatch(OFFER_ID_PATTERN, input.subject)
+        else {"subject": audit.digest(input.subject)}
+    )
+    return {**named, "undeclined": response.get("undeclined", 0)}
+
+
 async def handle_user_corrections_accept(
     input: UserCorrectionsAcceptInput,
 ) -> UserCorrectionsAcceptOutput:
@@ -509,8 +526,9 @@ async def _write_team(
     input: UserCorrectionsAcceptInput, offer: UserCorrectionOffer, repo: str, owner: str
 ) -> UserCorrectionsAcceptOutput:
     """The team row at the group's key, written only where the key is free: a key that
-    holds other text (another author's row, a proposal, a hand-written row) is never
-    written over, and a key holding this text (a retry) is answered as it stands."""
+    holds other text (another author's row, a proposal, a hand-written row) or this text
+    in a row that serves nothing (rejected, superseded) is never written over, and a key
+    holding this text (a retry) is answered as it stands."""
     from server.memory.app.write import handle_memory_set
 
     key = uc.team_key(uc.offer_group(offer.offer_id))
@@ -521,15 +539,20 @@ async def _write_team(
         for r in await reads.rows_at_keys(input.org, input.namespace, [key])
         if r["tombstoned_at"] is None
     ]
-    if any(r["content_sha256"] != served_content_sha256(value) for r in held):
+    if any(r["content_sha256"] != served_content_sha256(value) for r in held) or (
+        held and held[0]["status"] not in _RETRIED
+    ):
         return UserCorrectionsAcceptOutput(
             memory_key=key,
             reason="team_key_held",
             says=_SAYS["team_key_held"].format(key=key),
         )
     if held:
-        # A retry: answered as the write that stored the row would have been.
-        stored = MemorySetOutput(version=0, status=str(held[0]["status"]))
+        # A retry: answered as the write that stored the row would have been, so a
+        # duplicate pins the row it repeats.
+        stored = MemorySetOutput(
+            version=0, status=str(held[0]["status"]), duplicate_of=str(held[0]["duplicate_of"])
+        )
         return await _settled(input, key, stored, owner)
     out = await handle_memory_set(
         _accepted_set(

@@ -282,11 +282,11 @@ async def test_undecline_by_subject_or_offer_id(
     ).undeclined == 0
 
 
-def test_decisions_are_audited_with_ids_only() -> None:
+def test_decisions_are_audited_with_ids_and_a_subject_digest() -> None:
     """`loom.audit_log` outlives an erasure of the events: an undecline keeps an offer id
-    as sent and a subject, model output from the user's session text, as its hash."""
-    from server.core.hashing import sha256_text
+    as sent and a subject, model output from the user's session text, as its digest."""
     from server.memory.api import ops_user_corrections
+    from server.observability import audit
 
     subject = ops_user_corrections.user_corrections_undecline.audit_subject
     assert subject is not None
@@ -296,10 +296,12 @@ def test_decisions_are_audited_with_ids_only() -> None:
         return subject(sent, {"undeclined": undeclined})
 
     assert undecline("use_internal_db01_host", 1) == {
-        "subject_sha256": sha256_text("use_internal_db01_host"),
+        "subject": audit.digest("use_internal_db01_host"),
         "undeclined": 1,
     }
     assert undecline(OFFER, 0) == {"offer_id": OFFER, "undeclined": 0}
+    # An id followed by a newline is a subject: the whole text must be the id.
+    assert undecline(f"{OFFER}\n", 0) == {"subject": audit.digest(f"{OFFER}\n"), "undeclined": 0}
     for op in ops_user_corrections.OPERATIONS:
         if op.audit and op.audit_subject is None:
             # Shaped by `audit.input_subject`, which keeps a naming field as sent.
@@ -429,7 +431,7 @@ class _Writes:
         return self.live
 
     async def get_by_id(self, memory_id: str, **kw: Any) -> MemoryRow | None:
-        return self.row
+        return self.row if self.row is not None and self.row.memory_id == memory_id else None
 
     async def rows_at_keys(self, org: str, namespace: str, keys: list[str]) -> list[dict[str, Any]]:
         return self.held
@@ -467,6 +469,20 @@ async def _accept(apply_to: str = "me", **kw: Any) -> Any:
             org="o", namespace="n", agent="claude-code", offer_id=OFFER, apply_to=apply_to, **kw
         )
     )
+
+
+# The team row `_group()`'s accept writes.
+TEAM_VALUE = "use pnpm, not npm (the user corrected this in 2 sessions: 2026-11-03, 2026-11-01)"
+
+
+def _held(sha: str, status: str = "active", duplicate_of: str = "") -> dict[str, Any]:
+    """A live row at the team key as `reads.rows_at_keys` answers it."""
+    return {
+        "tombstoned_at": None,
+        "content_sha256": sha,
+        "status": status,
+        "duplicate_of": duplicate_of,
+    }
 
 
 def _stated(table: _Store, writes: _Writes, row: MemoryRow) -> None:
@@ -549,10 +565,7 @@ async def test_stated_scoped_row_team_writes_team_row(
     assert writes.pins == []
     ((written, _),) = writes.sets
     assert written.memory_key == uc.team_key(GROUP) and written.if_match_sha256 == "absent"
-    assert (
-        written.value
-        == "use pnpm, not npm (the user corrected this in 2 sessions: 2026-11-03, 2026-11-01)"
-    )
+    assert written.value == TEAM_VALUE
     assert "scope:person" not in written.tags
 
 
@@ -606,11 +619,23 @@ async def test_team_accept_refuses_held_key(
 ) -> None:
     _caller(monkeypatch)
     table.groups[DANA] = [_group()]
-    writes.held = [{"tombstoned_at": None, "content_sha256": "f" * 64, "status": "stored"}]
+    writes.held = [_held("f" * 64)]
     out = await _accept("team")
     key = uc.team_key(GROUP)
     assert (out.reason, out.memory_key) == ("team_key_held", key)
     assert out.says.startswith(f"The team already has {key} with other text")
+    assert writes.sets == [] and table.inserted == []
+
+
+@pytest.mark.parametrize("status", ["rejected", "superseded"])
+async def test_team_accept_refuses_a_key_holding_this_text_in_a_row_that_serves_nothing(
+    monkeypatch: pytest.MonkeyPatch, table: _Store, writes: _Writes, status: str
+) -> None:
+    _caller(monkeypatch)
+    table.groups[DANA] = [_group()]
+    writes.held = [_held(served_content_sha256(TEAM_VALUE), status)]
+    out = await _accept("team")
+    assert (out.reason, out.memory_key) == ("team_key_held", uc.team_key(GROUP))
     assert writes.sets == [] and table.inserted == []
 
 
@@ -619,10 +644,7 @@ async def test_team_accept_retry_writes_accept_row(
 ) -> None:
     _caller(monkeypatch)
     table.groups[DANA] = [_group()]
-    value = "use pnpm, not npm (the user corrected this in 2 sessions: 2026-11-03, 2026-11-01)"
-    writes.held = [
-        {"tombstoned_at": None, "content_sha256": served_content_sha256(value), "status": "stored"}
-    ]
+    writes.held = [_held(served_content_sha256(TEAM_VALUE))]
     out = await _accept("team")
     assert writes.sets == [] and out.reason == "" and out.says == "Pinned for everyone in n."
     (accept,) = table.inserted
@@ -662,10 +684,10 @@ async def test_a_team_write_stored_as_a_duplicate_pins_the_row_it_repeats(
 
 
 @pytest.mark.parametrize(
-    "answer, reason",
+    "status, answer, reason",
     [
-        ({"noop": True, "memory_id": ""}, "merged"),
-        ({"status": "duplicate", "duplicate_of": ""}, "duplicate"),
+        ("", {"noop": True, "memory_id": ""}, "merged"),
+        ("duplicate", {"duplicate_of": ""}, "duplicate"),
     ],
     ids=["merged_unreadable", "duplicate_unreadable"],
 )
@@ -673,6 +695,7 @@ async def test_a_write_absorbed_by_a_row_the_caller_cannot_pin_records_no_accept
     monkeypatch: pytest.MonkeyPatch,
     table: _Store,
     writes: _Writes,
+    status: str,
     answer: dict[str, Any],
     reason: str,
 ) -> None:
@@ -680,29 +703,28 @@ async def test_a_write_absorbed_by_a_row_the_caller_cannot_pin_records_no_accept
     nothing is pinned, the answer says so and the offer stays open."""
     _caller(monkeypatch)
     table.groups[DANA] = [_group()]
-    writes.status, writes.answer = answer.pop("status", ""), answer
+    writes.status, writes.answer = status, answer
     out = await _accept()
     assert (out.reason, out.status, out.memory_key) == (reason, "", "")
     assert out.says == "Not pinned: another memory you cannot pin already holds it."
     assert writes.pins == [] and table.inserted == []
 
 
-async def test_a_team_key_holding_this_text_as_a_duplicate_records_no_accept(
+async def test_a_retried_team_accept_held_as_a_duplicate_pins_the_row_it_repeats(
     monkeypatch: pytest.MonkeyPatch, table: _Store, writes: _Writes
 ) -> None:
+    """The first accept's team row was stored as a duplicate and its accept row was not
+    written: the retry pins the row the duplicate names and records the accept at its
+    key, with no second write."""
     _caller(monkeypatch)
     table.groups[DANA] = [_group()]
-    value = "use pnpm, not npm (the user corrected this in 2 sessions: 2026-11-03, 2026-11-01)"
-    writes.held = [
-        {
-            "tombstoned_at": None,
-            "content_sha256": served_content_sha256(value),
-            "status": "duplicate",
-        }
-    ]
+    writes.held = [_held(served_content_sha256(TEAM_VALUE), "duplicate", duplicate_of="m-1")]
+    writes.row = _row("package manager", [])
     out = await _accept("team")
-    assert (out.reason, out.status) == ("duplicate", "")
-    assert writes.sets == [] and table.inserted == []
+    assert [p.memory_key for p in writes.pins] == ["package manager"] and writes.sets == []
+    assert (out.memory_key, out.status, out.reason) == ("package manager", "pinned", "")
+    assert out.says == "Pinned package manager for everyone in n."
+    assert [r["memory_key"] for r in table.inserted] == ["package manager"]
 
 
 async def test_accept_twice_answers_already_accepted(
