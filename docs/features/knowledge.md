@@ -2791,8 +2791,8 @@ chunks' text, and a chunk scores the same either way. A search over several name
 ranks each as its postings allow and merges the pages. A query word longer than 128
 bytes is dropped: no count is stored for one. Under a filter, and inside the sources
 named by `uri_prefix`, the ranking still reads the namespace's counts of the query's
-words and keeps the chunks the filter holds; `shared_only` is read from the counts
-themselves ([postings](../architecture/clickhouse.md#postings)).
+words and keeps the chunks the filter holds
+([postings](../architecture/clickhouse.md#postings)).
 
 A lexical leg needs corpus statistics; a namespace with none yet (or a failed read)
 degrades to the vector leg (and, in hybrid mode, the exact-key leg). `loom

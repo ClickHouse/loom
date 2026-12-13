@@ -4304,8 +4304,13 @@ full stop covers it.
      `delete_versions` removes and the scope of an erasure it runs keep their postings,
      the words of the text and their counts; its saga and its census do not know the
      table, so the saga still records `completed` (rule 14), and
-     `loom erasure-re-verify` does not reach the table. No search of either build reads
-     a posting, so one whose chunk is gone ranks nothing. N's check of a new namespace
+     `loom erasure-re-verify` does not reach the table. N-1's search reads no posting.
+     N's search ranks a namespace from its postings once N's worker has called it
+     complete ([rank, then read rows](clickhouse.md#rank-then-read-rows)), so a posting
+     whose chunk N-1 deleted ranks an id whose row read returns nothing: the search
+     skips it and reads the next window, five at most, then returns a short page
+     (`loom.knowledge.lexical_page_short`), until N removes the posting. N's check of a
+     new namespace
      name reads the chunk rows, so a name whose erasure N-1 ran is in use for as long as
      its postings stay. They stay until N removes them. N's worker
      `knowledge_chunk_terms` checks a namespace it called complete every hour, and at

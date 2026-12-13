@@ -592,7 +592,8 @@ These catch a search that is fast and wrong, which HTTP metrics cannot see.
 - `method` of `loom.knowledge.lexical_rank`: `postings` (the namespace's postings are
   complete, and the ranking read the stored counts of the query's words) and `text`
   (the ranking split the chunks' text: the namespace's postings are still being
-  written, its state could not be read, or the search reads a past time). One search
+  written, it holds fewer chunk rows than live chunks with a vector, its state or its
+  counts could not be read, or the search reads a past time). One search
   adds one for each namespace it ranked. A share of `text` that does not fall means
   namespaces stay `filling`:
   [`loom.knowledge.chunk_terms.namespaces`](#backlogs-and-process-state) says how many.

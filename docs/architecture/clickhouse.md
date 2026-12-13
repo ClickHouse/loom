@@ -1753,7 +1753,8 @@ posting's `shared` flag. Any other filter of the request (tags, a source prefix,
 a source whose copies are withheld) is a key set inside the statement:
 `(version_id, chunk_idx) IN (SELECT sipHash64(namespace, source_uri, doc_version),
 chunk_idx FROM chunks WHERE …)` under the request's whole scope, which reads the key
-columns and the filter's columns of `chunks` and never its text or its vectors. A
+columns and the filter's columns of `chunks`: never its vectors, and its lower-case text
+columns only for `match: "all"` and `contains`. A
 source prefix narrows that key set to a key range of `chunks`; the postings read is
 still the namespace's ranges of the query's terms.
 
@@ -1773,8 +1774,11 @@ the rows found do not decide a full page and the last window was full, the next 
 is read after the last id of the one before, by keyset on
 `(score bits, version_id, chunk_idx)`, twice as large each time. A search reads five
 windows at most, `62 × top_k` ids. Past that the page is returned short and
-`loom.knowledge.lexical_page_short` counts it. The text ranking is never sent for a
-namespace ranked from postings.
+`loom.knowledge.lexical_page_short` counts it. The retired-version purge and a retention
+delete chunks and leave their postings, so the ids of those versions are ranked and
+skipped until the [postings fill](#postings) removes them: at most 500 versions of a
+namespace every two minutes, and 1,000 a pass over the deployment. The text ranking is
+never sent for a namespace ranked from postings.
 
 **Which ranking.** A namespace is ranked from postings when its `terms` row says
 `complete` ([state](#postings)), as the process's 30 s cache of the org's state holds
