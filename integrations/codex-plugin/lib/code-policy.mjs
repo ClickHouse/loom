@@ -89,7 +89,8 @@ import { readJsonFile, readSessionState, tmpStatePath, writeJsonFile, writeSessi
 
 export * from "./code-contract.mjs";
 // A host that runs the policy in its own process (opencode/plugin.mjs) marks
-// it as the host's, so no agent token is renewed there, and posts the spool there.
+// it as the host's, so an agent token is renewed there with no child, and
+// posts the spool there.
 export { markHostProcess } from "./loom-client.mjs";
 export { startInlineFlush } from "./code-events.mjs";
 

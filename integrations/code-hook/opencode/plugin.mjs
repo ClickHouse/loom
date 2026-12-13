@@ -9,8 +9,8 @@
 // recorded (offView, lib/session-switches.mjs).
 //
 // In the host's process the hook never exits the process and never starts
-// its binary (process.execPath is OpenCode, not Node): an agent's saved token
-// serves without renewal (markHostProcess), and the spool posts in this
+// its binary (process.execPath is OpenCode, not Node): an agent's token is
+// renewed in this process (markHostProcess), and the spool posts in this
 // process (startInlineFlush). Calls are judged one at a time, each once the
 // judge before it has finished, because lib/loom-client.mjs keeps the call a
 // judge's requests belong to in module state. No call waits past the entry's

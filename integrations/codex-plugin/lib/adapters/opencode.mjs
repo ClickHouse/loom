@@ -19,8 +19,10 @@ export const SHELL_PREFIX = "Shell";
 
 /** What OpenCode shows of one call: a read returns at most 2,000 lines and
  *  50 KB, 12,800 tokens at 4 bytes a token (lib/code-events.mjs
- *  estimateTokensRead). */
-export const READ_CAPS = Object.freeze({ read: Object.freeze({ lines: 2000, tokens: 12_800 }) });
+ *  estimateTokensRead), and so does a shell command, whose longer output
+ *  OpenCode cuts to its first and last lines within those limits. */
+const SHOWN = Object.freeze({ lines: 2000, tokens: 12_800 });
+export const READ_CAPS = Object.freeze({ read: SHOWN, shell: SHOWN });
 
 // The Loom MCP server's key under `loom install`'s default `--name loom`.
 // OpenCode serves an MCP server's tools through Code Mode unless the server's

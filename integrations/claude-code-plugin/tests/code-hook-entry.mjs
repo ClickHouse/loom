@@ -39,6 +39,11 @@ export function clientRefusal(client) {
   return clientFixture(client, "refusal").model_sees;
 }
 
+/** What `client`'s model got of shell commands whose output it cut, as recorded. */
+export function clientShellOutputs(client) {
+  return clientFixture(client, "shell-output").outputs;
+}
+
 /** A temp copy of the plugin's entry, its OpenCode module and its library,
  *  with each file `replaced` names (relative to the plugin, as
  *  `lib/code-policy.mjs`) holding the text given. Returns the copy's entry

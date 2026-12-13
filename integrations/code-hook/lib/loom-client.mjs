@@ -344,8 +344,8 @@ export function resolveToken() {
 // --- an agent with no Loom token of its own ------------------------------------
 // LOOM_CLIENT_ID names a workload trust (`loom bot create --agent-claim`), and
 // LOOM_WORKLOAD_TOKEN or LOOM_WORKLOAD_TOKEN_FILE holds the OIDC token the
-// agent's control plane issued it. bin/loom-agent-token.mjs exchanges that for
-// a Loom token (RFC 8693; it never outlives the workload token) and saves it
+// agent's control plane issued it. exchangeAgentToken exchanges that for a
+// Loom token (RFC 8693; it never outlives the workload token) and saves it
 // here, so nothing long-lived sits on the agent's machine.
 
 export function agentMode(env = process.env) {
@@ -397,33 +397,92 @@ function renewDue(saved) {
 
 // Set by markHostProcess: this is a host's process, not a hook's.
 let _hostProcess = false;
+// The exchange a host's process has running, so that one runs at a time.
+let _exchanging = null;
 
 /** Mark this process as that of a host running the hook in it (OpenCode),
- *  whose process.execPath starts the host, not Node: from now on no agent
- *  token is renewed, since a renewal runs a child of it. */
+ *  whose process.execPath starts the host, not Node: from now on an agent
+ *  token is renewed in this process, never by a child of it. */
 export function markHostProcess() {
   _hostProcess = true;
 }
 
-/** In agent mode, the saved token, renewed first when it is due; in a host's
- *  process (markHostProcess), the saved token while it is usable. */
-export function agentToken({ env = process.env, renew = renewAgentToken, now = Date.now() / 1000 } = {}) {
+/** Note on the saved token that a renewal for this proof failed at `now`:
+ *  none is tried again for AGENT_RETRY_S. The mark names the proof that
+ *  failed, never the saved token's. */
+function markRetry(path, env, now) {
+  try {
+    const saved = readConfigFile(path);
+    writePrivateFile(path, JSON.stringify({ ...saved, retry_proof: proofHash(env), retry_at: now + AGENT_RETRY_S }));
+  } catch {
+    // nowhere to note it: the next call tries again
+  }
+}
+
+/** In agent mode, the saved token, renewed first when it is due. In a host's
+ *  process (markHostProcess) the renewal runs in the background, one at a
+ *  time (`exchange`), and the saved token serves meanwhile while it is
+ *  usable. */
+export function agentToken({
+  env = process.env,
+  renew = renewAgentToken,
+  exchange = exchangeAgentToken,
+  now = Date.now() / 1000,
+} = {}) {
   if (!agentMode(env)) return "";
   const path = agentTokenPath(env);
   let saved = readConfigFile(path);
   if (usable(saved, env, now, renewDue(saved))) return String(saved.token);
-  // The retry mark names the proof that failed, never the saved token's.
-  if (!_hostProcess && !(Number(saved.retry_at) > now && saved.retry_proof === proofHash(env))) {
-    renew(env);
-    saved = readConfigFile(path);
-    if (usable(saved, env, now, renewDue(saved))) return String(saved.token);
-    try {
-      writePrivateFile(path, JSON.stringify({ ...saved, retry_proof: proofHash(env), retry_at: now + AGENT_RETRY_S }));
-    } catch {
-      // nowhere to note it: the next call tries again
+  if (!(Number(saved.retry_at) > now && saved.retry_proof === proofHash(env))) {
+    if (_hostProcess) {
+      _exchanging ??= exchange({ env })
+        .catch(() => false)
+        .then((ok) => ok || markRetry(path, env, now))
+        .finally(() => (_exchanging = null));
+    } else {
+      renew(env);
+      saved = readConfigFile(path);
+      if (usable(saved, env, now, renewDue(saved))) return String(saved.token);
+      markRetry(path, env, now);
     }
   }
   return usable(saved, env, now, AGENT_LAST_S) ? String(saved.token) : "";
+}
+
+const TOKEN_EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange";
+
+/** Exchange the agent's workload token for a Loom token and save it 0600
+ *  where agentToken reads it. Resolves true when it did; writes nothing
+ *  else. */
+export async function exchangeAgentToken({ env = process.env, fetchImpl = httpFetch, now = Date.now() / 1000 } = {}) {
+  const workload = workloadToken(env);
+  if (!workload) return false;
+  const server = resolveServerUrl();
+  // httpFetch follows no redirect: one would carry the workload's proof elsewhere.
+  const r = await fetchImpl(`${server}/oauth/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: TOKEN_EXCHANGE,
+      client_id: env.LOOM_CLIENT_ID,
+      subject_token: workload,
+      subject_token_type: "urn:ietf:params:oauth:token-type:jwt",
+    }).toString(),
+    signal: AbortSignal.timeout(2500),
+  });
+  const body = r.ok ? await r.json() : {};
+  if (!body.access_token) return false;
+  const ttl = Number(body.expires_in || 0);
+  const saved = {
+    server,
+    client_id: env.LOOM_CLIENT_ID,
+    proof: proofHash(env, workload), // the proof sent, not the file as it is now
+    token: body.access_token,
+    exp: now + ttl,
+    ttl,
+  };
+  writePrivateFile(agentTokenPath(env), JSON.stringify(saved));
+  return true;
 }
 
 function renewAgentToken(env) {
@@ -984,8 +1043,11 @@ const _noCall = new AsyncLocalStorage();
 const hookCall = () => (_noCall.getStore() ? NO_CALL : _hookCall);
 // The line of work of each payload, read on the first request that needs it:
 // a hook that sends nothing runs no git.
-let _hookLines = new Map();
+const _hookLines = new Map();
 const _lineHeaders = new WeakMap();
+// A host's process judges calls of many sessions and directories for as long
+// as it runs: past this many lines the memo starts again.
+export const HOOK_LINES_MAX = 256;
 
 /** The line of work of `payload`'s session and checkout (lib/line-of-work.mjs),
  *  computed once per session and directory in a process: `PreToolUse` runs on
@@ -993,7 +1055,10 @@ const _lineHeaders = new WeakMap();
 export function hookLine(payload = hookCall().payload) {
   if (!payload) return null;
   const key = `${String(payload.session_id ?? "")}\0${dirOf(payload.cwd)}`;
-  if (!_hookLines.has(key)) _hookLines.set(key, lineOf(payload, { git, resolveScope, lineageOf }));
+  if (!_hookLines.has(key)) {
+    if (_hookLines.size >= HOOK_LINES_MAX) _hookLines.clear();
+    _hookLines.set(key, lineOf(payload, { git, resolveScope, lineageOf }));
+  }
   return _hookLines.get(key);
 }
 
@@ -1406,7 +1471,7 @@ export async function runHooksTogether(raw, urls, payload, waits) {
   const exitMs = 2 * requestTimeoutMs() + 10000;
   scheduleExit(0, exitMs);
   _hookCall = NO_CALL;
-  _hookLines = new Map();
+  _hookLines.clear();
   shared = { raw, payload, mains: [], scopes: new Map(), tops: new Map() };
   for (const [i, url] of urls.entries()) {
     shared.script = basename(url);

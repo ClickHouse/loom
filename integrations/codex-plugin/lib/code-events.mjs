@@ -78,6 +78,9 @@ const OLD_SERVER_MS = 60 * MINUTE_MS;
 // code.hook_events takes at most this many events per post.
 export const CHUNK_EVENTS = 200;
 const POST_TIMEOUT_MS = 10_000;
+// What one post of the inline flush at the host's exit may wait: the host's
+// exit waits for it. A post past it keeps its chunk for a retry.
+const EXIT_POST_TIMEOUT_MS = 2_000;
 // The fields every line of one post shares, in the order of the group key.
 const GROUP = ["srv", "tid", "org", "namespace", "session_id", "client", "hook_version"];
 
@@ -217,14 +220,15 @@ let inline = null;
 
 /** Start the detached flusher on `claims`, or post them in this process
  *  after startInlineFlush, as the flusher's script and so naming none of the
- *  calls this process judges (asHookScript); true when it started. The flusher is given this
+ *  calls this process judges (asHookScript), each post there waiting at most
+ *  `timeoutMs` (postClaims); true when it started. The flusher is given this
  *  hook's client, so it resolves the server this hook resolved. Either posts
  *  only while the code plane runs. A claim whose flusher never starts, or
  *  posts nothing, is taken over by a later sweep. */
-function startFlusher(claims, { tmp, spawn = spawnDetached }) {
+function startFlusher(claims, { tmp, spawn = spawnDetached, timeoutMs }) {
   if (!claims.length) return false;
   if (inline) {
-    const post = () => planeEnabled("code") && postClaims(claims, { tmp });
+    const post = () => planeEnabled("code") && postClaims(claims, { tmp, timeoutMs });
     inline.posts = inline.posts.then(() => asHookScript(FLUSHER, post)).catch(() => {});
     return true;
   }
@@ -232,39 +236,48 @@ function startFlusher(claims, { tmp, spawn = spawnDetached }) {
   return spawn([FLUSHER], JSON.stringify({ v: 1, claims }), { kind: "code-events-job", env, tmp });
 }
 
-/** Claim `files`, spools in `tmp`, and flush them; nothing while the server
- *  answers 404. True when a flusher started. */
-function flushFiles(files, { tmp, now, spawn }) {
+/** Claim `files`, spools in `tmp`, and flush them in one flush; nothing
+ *  while the server answers 404. True when a flusher started. */
+function flushFiles(files, { tmp, now, spawn, timeoutMs }) {
   if (oldServer(resolveServerUrl(), tmp, now)) return false;
-  return startFlusher(files.map((file) => claim(file, tmp)).filter(Boolean), { tmp, spawn });
+  return startFlusher(files.map((file) => claim(file, tmp)).filter(Boolean), { tmp, spawn, timeoutMs });
 }
 
 /**
  * From now on, flush in this process and start no child: for a host that
  * runs the hook in its own process (OpenCode), where process.execPath starts
  * the host, not the flusher. Every FLUSH_EVERY_MS the spools this process
- * wrote are flushed when due (maybeFlush), and all of them when the host
- * disposes the hook or its process runs out of work. Returns that dispose,
- * which resolves once the posts settle and leaves the minute's flush running:
- * its timer never holds the process, and a host that sets the hook up again
- * keeps it. Once per process; a second call returns the first's.
+ * wrote are flushed when due (claimDue), and all of them when the host
+ * disposes the hook or its process runs out of work, each post then bounded
+ * by EXIT_POST_TIMEOUT_MS. Returns that dispose, which resolves once the
+ * posts settle and leaves the minute's flush running: its timer never holds
+ * the process, and a host that sets the hook up again keeps it. Once per
+ * process; a second call returns the first's.
  */
 export function startInlineFlush() {
   if (inline) return inline.dispose;
   const spools = new Map();
-  // Flush each spool, and forget one a flush took or another process did:
-  // appendEvents adds it again at its next line. A throw here would reach the
-  // host's process.
+  // Flush the spools of each tmp in one flush, whose posts stop at the first
+  // that fails (postClaims), and forget each spool a flush took or another
+  // process did: appendEvents adds it again at its next line. A throw here
+  // would reach the host's process.
   const each = (flush) => {
+    const byTmp = new Map();
+    for (const [spool, tmp] of spools) byTmp.set(tmp, [...(byTmp.get(tmp) ?? []), spool]);
     try {
-      for (const [spool, tmp] of spools) if (flush(spool, tmp) || !fs.existsSync(spool)) spools.delete(spool);
+      for (const [tmp, files] of byTmp) flush(files, tmp);
     } catch {
       /* an unresolvable server: the spools wait for a later flush or sweep */
     }
+    for (const spool of spools.keys()) if (!fs.existsSync(spool)) spools.delete(spool);
   };
-  setInterval(() => each((spool, tmp) => maybeFlush(spool, { tmp })), FLUSH_EVERY_MS).unref();
+  const flushDue = (files, tmp) => {
+    const now = Date.now();
+    startFlusher(files.map((file) => claimDue(file, { tmp, now })).filter(Boolean), { tmp });
+  };
+  setInterval(() => each(flushDue), FLUSH_EVERY_MS).unref();
   const dispose = () => {
-    each((spool, tmp) => flushFiles([spool], { tmp, now: Date.now() }));
+    each((files, tmp) => flushFiles(files, { tmp, now: Date.now(), timeoutMs: EXIT_POST_TIMEOUT_MS }));
     return inline.posts;
   };
   inline = { spools, posts: Promise.resolve(), dispose };
@@ -318,23 +331,25 @@ export function appendEvents(scope, call, events, { tmp = os.tmpdir(), now = Dat
   }
 }
 
-/** Flush `spool` when it is due: FLUSH_LINES lines, or a line and no post in
+/** Claim `spool` when it is due: FLUSH_LINES lines, or a line and no post in
  *  FLUSH_EVERY_MS. Nothing while its server answers 404. `lines` is the
- *  spool's count when the caller has it; the file is read without one. True
- *  when a flusher started. */
-export function maybeFlush(
-  spool,
-  { srv = resolveServerUrl(), tmp = os.tmpdir(), now = Date.now(), spawn, lines } = {},
-) {
-  if (oldServer(srv, tmp, now)) return false;
+ *  spool's count when the caller has it; the file is read without one. The
+ *  claim, or null. */
+function claimDue(spool, { srv = resolveServerUrl(), tmp, now, lines }) {
+  if (oldServer(srv, tmp, now)) return null;
   lines ??= fileLines(spool).length;
   const marker = tmpStatePath("code-events-posted", spool, { tmp });
   const last = readJsonFile(marker, null);
-  if (!lines || (lines < FLUSH_LINES && last && now - Number(last.ts) < FLUSH_EVERY_MS)) return false;
+  if (!lines || (lines < FLUSH_LINES && last && now - Number(last.ts) < FLUSH_EVERY_MS)) return null;
   const taken = claim(spool, tmp);
-  if (!taken) return false;
-  writeJsonFile(marker, { ts: now });
-  return startFlusher([taken], { tmp, spawn });
+  if (taken) writeJsonFile(marker, { ts: now });
+  return taken;
+}
+
+/** Flush `spool` when it is due (claimDue). True when a flusher started. */
+export function maybeFlush(spool, { srv, tmp = os.tmpdir(), now = Date.now(), spawn, lines } = {}) {
+  const taken = claimDue(spool, { srv, tmp, now, lines });
+  return taken ? startFlusher([taken], { tmp, spawn }) : false;
 }
 
 /** Flush every spool of session `sessionId` (Stop, SessionEnd). True when a
@@ -400,7 +415,7 @@ const ABSENT = "absent";
  * alone for an hour; FAILED on no answer, 408, 429 or 5xx: the server may
  * have stored them, and the caller keeps them unchanged in a retry file.
  */
-async function postChunk(head, lines, { tmp, now, post }) {
+async function postChunk(head, lines, { tmp, now, post, timeoutMs }) {
   const body = {
     org: head.org,
     namespace: head.namespace,
@@ -409,7 +424,7 @@ async function postChunk(head, lines, { tmp, now, post }) {
     hook_version: head.hook_version,
     events: lines.map((l) => l.line.ev),
   };
-  const { status } = await post("code.hook_events", body, { timeoutMs: POST_TIMEOUT_MS });
+  const { status } = await post("code.hook_events", body, { timeoutMs });
   if (status === 0 || status === 408 || status === 429 || status >= 500) return FAILED;
   if (status === 404) writeJsonFile(oldServerPath(head.srv, tmp), { ts: now });
   if (status === 404 || status === 401 || status === 403) reappend(head, lines, tmp);
@@ -498,13 +513,17 @@ function claimGroups(file, now) {
  * 5xx) or answers 404, nothing more is posted to that server: the claims'
  * other lines go back to their spools, which SPOOL_MAX_LINES bounds, so an
  * outage leaves at most one new retry file per flush. A claim is removed once
- * each of its chunks is settled. `post` is for tests.
+ * each of its chunks is settled. Each post waits at most `timeoutMs`.
+ * `post` is for tests.
  */
-export async function postClaims(claims, { tmp = os.tmpdir(), now = Date.now(), post = postBoundedResult } = {}) {
+export async function postClaims(
+  claims,
+  { tmp = os.tmpdir(), now = Date.now(), post = postBoundedResult, timeoutMs = POST_TIMEOUT_MS } = {},
+) {
   const tid = tokenId(resolveToken());
   if (!tid) return;
   const current = { srv: resolveServerUrl(), tid };
-  const opts = { tmp, now, post };
+  const opts = { tmp, now, post, timeoutMs };
   let answer = await postRetries(current, opts);
   for (const file of claims) {
     // A job names claims of this tmp only; anything else is not this module's to read or remove.

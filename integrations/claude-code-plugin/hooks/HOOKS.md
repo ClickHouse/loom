@@ -986,7 +986,8 @@ in.
   minute after its last post, at Stop and SessionEnd unless the session is
   off the record, and once it has been idle ten minutes; under OpenCode,
   whose process.execPath is OpenCode, not Node, the plugin posts the spools
-  in OpenCode's own process instead (startInlineFlush). A line leaves the
+  in OpenCode's own process instead (startInlineFlush), at its exit in one
+  flush whose posts wait at most 2 s each. A line leaves the
   spool only once the server stored or refused it: after a 404 the spool
   waits an hour, a chunk that got no answer, a 408, 429 or 5xx is posted
   again unchanged, and a line older than seven days is dropped. Under Codex,
@@ -2921,11 +2922,12 @@ after `LOOM_API_KEY`, the hooks and the MCP headers helper then use the token
 `bin/loom-agent-token.mjs` exchanges it for (RFC 8693), which never outlives the
 workload token: saved 0600 in ~/.loom/agent-token-<hash of LOOM_CLIENT_ID>.json,
 bound to the workload token it was exchanged for, renewed halfway through its
-life, and not retried for 30 s after a failed renewal. The OpenCode plugin never
-renews it, since a renewal would start OpenCode's binary: it uses the saved token
-while that token is usable, and its calls run unjudged after that until another
-client's hook renews it. Agents of one client that share a home overwrite each
-other's file and exchange on every call; give each its own `HOME`. Use the file
+life, and not retried for 30 s after a failed renewal. The OpenCode plugin
+exchanges it in OpenCode's process, one exchange at a time, since a child would
+start OpenCode's binary, and no call waits for it: a call uses the token saved
+when it starts, so an agent's first call, with none saved yet, runs unjudged.
+Agents of one client that share a home overwrite each other's file and exchange
+on every call; give each its own `HOME`. Use the file
 form for a workload token that lives minutes and is rotated: one in
 `LOOM_WORKLOAD_TOKEN` serves only until it expires. When the exchange fails the
 agent has no credential: never `~/.loom/config.json`, never `~/.loom/token`, never

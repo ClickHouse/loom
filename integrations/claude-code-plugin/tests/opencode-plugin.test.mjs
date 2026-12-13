@@ -115,7 +115,11 @@ test("the plugin registers execute.before; a deny throws the refusal, anything e
     const { ctx } = spy.calls[0];
     assert.deepEqual(
       [ctx.readCaps, ctx.shellPrefix, ctx.mcpTool("code.symbol")],
-      [{ read: { lines: 2000, tokens: 12_800 } }, "Shell", "tools.loom.loom_code_symbol"],
+      [
+        { read: { lines: 2000, tokens: 12_800 }, shell: { lines: 2000, tokens: 12_800 } },
+        "Shell",
+        "tools.loom.loom_code_symbol",
+      ],
     );
     // The policy's deadline comes 150 ms before the call stops waiting.
     assert.ok(ctx.deadline > Date.now() && ctx.deadline <= Date.now() + 3850, String(ctx.deadline - Date.now()));
@@ -245,7 +249,8 @@ test("a policy that fails to load leaves no hook: every call runs", async () => 
 });
 
 // The host: loads the plugin as OpenCode does and runs the steps on stdin, a
-// hook event, a file to write or remove, or the dispose; prints what each
+// hook event, a file to write, remove or wait for (at most 3 s), or the
+// dispose; prints what each
 // did, the ms each event took, and every child started of the host's own
 // binary (process.execPath, which under OpenCode is OpenCode). With
 // LOOM_TEST_STALL_MS set, its event loop stalls as OpenCode's own work can:
@@ -289,6 +294,9 @@ const ms = [];
 for (const step of steps) {
   if (step.remove) fs.rmSync(step.remove);
   else if (step.write) fs.writeFileSync(step.write, step.text);
+  else if (step.waitFor) {
+    for (let i = 0; i < 60 && !fs.existsSync(step.waitFor); i++) await new Promise((r) => setTimeout(r, 50));
+  }
   else if (step.dispose) {
     await dispose();
     results.push({ disposed: true });
@@ -331,7 +339,7 @@ const CHILD = "ses_d90a99d46ffeKv1F1YmqJuR72f";
 
 /** Run `fn({dir, tmp, server, event, run})` beside an indexed checkout whose
  *  lookup the cache holds for TOKEN, and a server that answers its
- *  outline and takes events. `event(name)` is the recorded event as a step;
+ *  outline, takes events and exchanges a workload token for TOKEN. `event(name)` is the recorded event as a step;
  *  `run(steps, env)` runs a host for the checkout, started in `tmp`, outside
  *  any checkout, with `tmp` as its home and temp directory, and `env` on
  *  top. All three are removed after. */
@@ -339,7 +347,11 @@ async function besideIndexed(fn) {
   const { dir, head } = checkout();
   execFileSync("git", ["remote", "add", "origin", "https://github.com/x/y.git"], { cwd: dir });
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-opencode-tmp-")));
-  const server = await stub({ "/v1/code.outline": outlineAt(head), "/v1/code.hook_events": { accepted: 3 } });
+  const server = await stub({
+    "/v1/code.outline": outlineAt(head),
+    "/v1/code.hook_events": { accepted: 3 },
+    "/oauth/token": { access_token: TOKEN, expires_in: 3600 },
+  });
   try {
     seedCache(dir, tmp, {
       ts: Date.now(),
@@ -479,36 +491,28 @@ test("in OpenCode's process a read of a session off the record runs unjudged, an
   });
 });
 
-test("in OpenCode's process an agent's saved token serves without renewal, and no call starts OpenCode's binary", async () => {
+test("in OpenCode's process an agent's token is exchanged in the process, the call that started it runs, and no call starts OpenCode's binary", async () => {
   await besideIndexed(async ({ tmp, server, event, run }) => {
     const agent = { HOME: tmp, LOOM_CLIENT_ID: "fleet", LOOM_WORKLOAD_TOKEN: "w1" };
     const file = agentTokenPath(agent);
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    // Due for renewal, under five minutes left, and still usable.
-    const saved = {
-      client_id: "fleet",
-      server: server.url,
-      proof: proofHash(agent),
-      token: TOKEN,
-      exp: Date.now() / 1000 + 120,
-      ttl: 3600,
-    };
-    const got = await run(
-      [event("read"), { write: file, text: JSON.stringify(saved) }, event("subagent-read"), { dispose: true }],
-      agent,
-    );
+    const got = await run([event("read"), { waitFor: file }, event("subagent-read"), { dispose: true }], agent);
     assert.deepEqual([got.status, got.stderr, got.exits, got.selfStarts], [0, "", [], []]);
     const [unsigned, signed, disposed] = got.results;
-    // With no saved token the read runs unjudged; with one, it is answered.
+    // With no saved token the read runs unjudged and starts the exchange; once it is saved, a read is answered.
     assert.deepEqual(unsigned, { ran: true });
     assert.match(signed.threw, /^Answered from the Loom code index/);
     assert.deepEqual(disposed, { disposed: true });
-    // Short of the 3 s a renewal could hold the host.
+    // Neither call waited for the exchange.
     assert.ok(
       got.ms.every((ms) => ms < 3000),
       String(got.ms),
     );
-    // No renewal was tried: the saved token carries no retry mark.
-    assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), saved);
+    const exchanges = server.seen.filter((s) => s.url === "/oauth/token");
+    assert.deepEqual(
+      exchanges.map((s) => [s.body.client_id, s.body.subject_token]),
+      [["fleet", "w1"]],
+    );
+    const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+    assert.deepEqual([saved.token, saved.proof, saved.ttl], [TOKEN, proofHash(agent), 3600]);
   });
 });

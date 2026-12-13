@@ -8,6 +8,7 @@ import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -128,6 +129,10 @@ test("tokens a read puts into the context: a 300 KB file under each client's cap
   assert.equal(estimateTokensRead({ bytes, lineCount: 3000, offset: 2001, cap: GEMINI_CAPS.read_file }), 25600);
   assert.equal(estimateTokensRead({ bytes, lineCount: 3000, cap: OPENCODE_CAPS.read }), 12800);
   assert.equal(estimateTokensRead({ bytes, lineCount: 3000, offset: 1, limit: 100, cap: OPENCODE_CAPS.read }), 2560);
+  // OpenCode cuts a shell command's output to 2,000 lines and 50 KB too: a `cat` of the file,
+  // and of an 18,000-byte file of 3,000 short lines, of which it shows 2,000.
+  assert.equal(estimateTokensRead({ bytes, lineCount: 3000, cap: OPENCODE_CAPS.shell }), 12800);
+  assert.equal(estimateTokensRead({ bytes: 18000, lineCount: 3000, cap: OPENCODE_CAPS.shell }), 3000);
   assert.equal(estimateTokensRead({ bytes: 0, lineCount: 0 }), 0);
 });
 
@@ -677,6 +682,45 @@ test("in process, a dispose leaves the minute's flush running for a host that se
     );
   } finally {
     server.close();
+  }
+});
+
+test("in process, the dispose posts every spool in one flush whose posts wait 2 s each, so a server that never answers holds it once", async (t) => {
+  const asked = [];
+  const silent = http.createServer((req) => void asked.push(req.url));
+  await new Promise((r) => silent.listen(0, "127.0.0.1", r));
+  const url = `http://127.0.0.1:${silent.address().port}`;
+  try {
+    await inTmp(
+      async ({ tmp }) => {
+        const { events, dispose } = await inProcess(t, "silent");
+        const now = Date.now();
+        for (const session_id of ["s1", "s2"]) {
+          postedAt(tmp, now, SCOPE, { ...CALL, session_id }, url);
+          events.appendEvents(SCOPE, { ...CALL, session_id }, [event(now)], { tmp, now });
+        }
+        assert.equal(named(tmp, SPOOL_RE).length, 2);
+        const started = Date.now();
+        await dispose();
+        // One post of 2 s, where a flush per spool waited 10 s for each.
+        const took = Date.now() - started;
+        assert.ok(took < 4000, String(took));
+        assert.deepEqual(asked, ["/v1/code.hook_events"]);
+        // That chunk waits in a retry file, and the other spool's lines are back in their spool.
+        assert.deepEqual(
+          linesOf(tmp, RETRY_RE).map((l) => l.session_id),
+          ["s1"],
+        );
+        assert.deepEqual(
+          spoolLines(tmp).map((l) => l.session_id),
+          ["s2"],
+        );
+      },
+      { LOOM_BASE_URL: url },
+    );
+  } finally {
+    silent.closeAllConnections();
+    silent.close();
   }
 });
 

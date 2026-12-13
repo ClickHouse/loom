@@ -1714,6 +1714,9 @@ No Loom command installs the Cursor, Copilot CLI, Gemini CLI and OpenCode hook e
   no permission, where `{"permission":"allow"}` would grant one past the user's own
   rules; no hook has run in Cursor, so whether Cursor accepts `{}` is not verified.
 - Copilot CLI denies a call whose hook exits non-zero, which the entry never does.
+- A call a Copilot CLI program makes (`run_program`) is judged like any other call, since
+  no recorded payload shows how Copilot CLI marks one, and a refusal of one reaches the
+  program, not the model.
 - The payloads of Copilot CLI and Gemini CLI name no call, so the call's id is a digest
   of the session, the time, the tool and its arguments.
 - Only the Loom plugins (Claude Code, Codex) answer a GitHub issue search from the
@@ -1730,8 +1733,9 @@ hold a call: the hook throws only a refusal, and a policy that fails to load reg
 hook. As the entry does, it judges and records no call of a session off the record. It
 never starts OpenCode's binary, which is `process.execPath` there: the spool posts in
 OpenCode's process (below), and an agent signed in by its workload token
-(`LOOM_CLIENT_ID`) uses its saved Loom token unrenewed, since a renewal runs a child, so
-its calls run unjudged once that token has run out. Calls are judged one at a time, each
+(`LOOM_CLIENT_ID`) exchanges it for a Loom token in that process, one exchange at a time,
+which no call waits for: a call uses the token saved when it starts, so an agent's first
+call, with none saved yet, runs unjudged. Calls are judged one at a time, each
 once the judge before it has finished (`lib/loom-client.mjs` keeps the call a request
 belongs to in module state), and none waits past the entry's deadline: a call the policy
 has not judged by then runs. The policy's own deadline is 150 ms earlier: a call whose turn
@@ -1763,7 +1767,9 @@ the span asks for, a `tail -n N`'s included, at the mean line length of the file
 adapter's `READ_CAPS` (Claude Code: a `Read` to 25,000 tokens, a whole `Read` of a file
 over 256 KB, which Claude Code refuses, to 100, and a `Bash` output to 30,000
 characters; Codex, Cursor and Copilot CLI document no cap; Gemini CLI: a `read_file` to
-its first 2,000 lines; OpenCode: a `read` to 2,000 lines and 50 KB).
+its first 2,000 lines; OpenCode: a `read`, and a shell command's output, which it cuts to
+its first and last lines, to 2,000 lines and 50 KB, as recorded in
+`tests/fixtures/hook-clients/opencode/shell-output.json`).
 
 A call after an answer of the same session follows it, in this order:
 
@@ -1794,10 +1800,11 @@ detached with the hook's environment and client, so the hook waits on no request
 flusher posts to the server the hook resolved. Under OpenCode, whose `process.execPath`
 starts OpenCode, not Node, the plugin posts the claims in OpenCode's process instead
 (`startInlineFlush`), one flush at a time, only while the code plane runs, naming no
-call, as the detached flusher does, and never awaited by a judged call: the spools it wrote are flushed
-when due each minute, and all of them when OpenCode disposes the plugin or its process
-runs out of work. A line leaves the spool only once the server stored or
-refused it:
+call, as the detached flusher does, and never awaited by a judged call: the spools it
+wrote are flushed when due each minute, and all of them when OpenCode disposes the plugin
+or its process runs out of work, each time in one flush. OpenCode's exit waits for the
+last one, so each of its posts waits at most 2 s. A line leaves the spool only once the
+server stored or refused it:
 
 | Answer of `code.hook_events` | The chunk                                                                                          |
 | ---------------------------- | -------------------------------------------------------------------------------------------------- |
