@@ -4719,8 +4719,8 @@ full stop covers it.
      new in N, so no N-1 reader of it exists. It stores nothing, so a rollback leaves
      nothing behind.
 
-240. **User correction events wait for the whole fleet** (migration
-     `215_memory_user_corrections.sql`): N-1 names `count_user_corrections` and
+242. **User correction events wait for the whole fleet** (migration
+     `216_memory_user_corrections.sql`): N-1 names `count_user_corrections` and
      `served_keys` on `memory.set_from_messages` in `ignored_args`, records no user
      correction and makes no corrections call; a queued N request it replays drops both
      fields. Both builds send the same extraction call, so a capture's facts do not
