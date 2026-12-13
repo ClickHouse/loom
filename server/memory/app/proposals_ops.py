@@ -415,12 +415,14 @@ def _advise_page(page: list[MemoryProposal], *, usage_read: bool) -> None:
 
 
 def _advise(p: MemoryProposal, *, usage_read: bool, now: datetime) -> None:
-    """Sets the advice on `p` and the reasons for it, from the fields `p` serves."""
+    """Sets the advice on `p` and the reasons for it, from the fields `p` serves. A
+    conflict counts when an accept flags a row beside it (`flagged_total`): a peer
+    retired since, or one a keep replaces, is in `conflict_with` and is not flagged."""
     p.advice, reasons = proposal_advice.advise(
         ready=p.ready,
         graded_passes=p.graded_passes,
         graded_fails=p.graded_fails,
-        conflict_with=p.conflict_with,
+        conflicted=p.flagged_total > 0,
         harm_count=p.harm_count,
         used_count=p.used_count,
         sensitivity=p.sensitivity,

@@ -758,6 +758,14 @@ def _lost(conn: Any) -> bool:
         return True
 
 
+def raise_if_unavailable_on(conn: Any, e: Exception, *, committing: bool = False) -> None:
+    """`transaction`'s answer for `e`, raised in a transaction the caller runs itself on
+    `conn` (a dedicated session's): 503 POSTGRES_UNAVAILABLE for an error a retry may
+    clear or a lost connection, `outcome_unknown` when `committing`; otherwise the
+    caller re-raises `e`."""
+    _raise_if_unavailable(e, lost=_lost(conn), outcome_unknown=committing)
+
+
 def _terminate(conn: Any) -> None:
     """Close a pooled connection now. One whose connection was lost is already detached
     from the pool, and a call on it would replace the block's error."""
@@ -1420,6 +1428,32 @@ KNOWLEDGE_LOCK_KEY = "hashtextextended('loom.knowledge/' || $1::text || '/' || $
 # a source write holds it for the length of `sources_lease`, and a live source frame
 # holds it shared, so no source change commits while a frame is handed off.
 SOURCES_LOCK_KEY = "hashtextextended('loom.sources/' || $1::text || '/' || $2::text, 0)"
+
+
+async def lock_suites(
+    conn: Any,
+    org: str,
+    namespaces: list[str],
+    *,
+    exclusive: bool,
+    client_s: float | None = None,
+) -> None:
+    """The advisory lock of each of `namespaces`' regression suites, to the end of the
+    transaction. A result or draft write and a backfill copy hold it shared, so they do
+    not wait for each other; a publish, an erasure and `loom hygiene erasure-re-verify`
+    hold it exclusive, so no write of the namespace commits beside them. One per distinct
+    key, in ascending key order, so two holders of several never wait in a cycle."""
+    fn = "pg_advisory_xact_lock" if exclusive else "pg_advisory_xact_lock_shared"
+    keys = await conn.fetch(
+        "SELECT DISTINCT hashtextextended('loom.suites/' || $1::text || '/' || n, 0) AS k "
+        "FROM unnest($2::text[]) AS n ORDER BY k",
+        org,
+        namespaces,
+        timeout=client_s,
+    )
+    for row in keys:
+        await conn.execute(f"SELECT {fn}($1::bigint)", row["k"], timeout=client_s)
+
 
 # The advisory lock of a policy scope (`k.org`, `k.scope`), one key per scope.
 POLICY_LOCK_KEY = "hashtextextended('loom.policy/' || k.org || '/' || k.scope, 0)"

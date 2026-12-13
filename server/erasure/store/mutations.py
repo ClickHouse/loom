@@ -19,6 +19,7 @@ from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
 from typing import Any, cast
 
+from server.core.ch import write_limit_s
 from server.core.ch_errors import MEMORY_LIMIT_EXCEEDED_CODE, error_code
 from server.core.ch_names import split_table
 from server.core.datetimes import as_aware_utc, to_naive_utc
@@ -532,6 +533,13 @@ async def tombstone_scoped(
 # A row tombstoned at or before `{cut}`: what an older build's erasure stamped
 # (`stamped.py`).
 TOMBSTONED_BY = "tombstoned_at <= {cut:DateTime}"
+
+
+def scoped_delete_bound_s() -> float:
+    """The longest one `delete_scoped` runs under `statement_timeout(write_limit_s())`:
+    its count, its read for a pending mutation, its submit and its last poll, each under
+    the write limit, and its wait for the mutation with the slow poll that may pass it."""
+    return 4 * write_limit_s() + settings.erasure_mutation_wait_s + _MUTATION_POLL_SLOW_S
 
 
 async def delete_scoped(
