@@ -124,6 +124,14 @@ def _use(source: str) -> dict[int, str]:
             {5: "dynamic_dispatch"},
         ),
         ("from .gone import Foo\nFoo()\n", {1: "unbound_import", 2: "unbound_import"}),
+        # a function-scope import binds a local, renamed with its reads
+        ("def f():\n    from pkg.models import Foo\n    return Foo()\n", {2: "edit", 3: "edit"}),
+        # a class-body import binds a class attribute, which `self.Foo` and `C.Foo` read
+        (
+            "class C:\n    from pkg.models import Foo\n    x = Foo()\n"
+            "    def make(self):\n        return self.Foo()\n",
+            {2: "unbound_import", 3: "unbound_import"},
+        ),
         ("import importlib\nm = importlib.import_module(x)\nm.Foo\n", {3: "dynamic_dispatch"}),
         ("import importlib\nimportlib.import_module(x).Foo\n", {2: "dynamic_dispatch"}),
         ('__import__("pkg.models").models.Foo\n', {1: "dynamic_dispatch"}),

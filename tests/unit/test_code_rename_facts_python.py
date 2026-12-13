@@ -640,6 +640,19 @@ def test_star_specs_fixture_names_and_line_text() -> None:
     assert not ff.has_error and ff.status == "ok"
 
 
+@pytest.mark.parametrize(
+    "block",
+    [
+        "while True:\n    from compat import *\n    break\n",
+        "for _ in range(1):\n    from compat import *\n",
+        "match x:\n    case 1:\n        from compat import *\n",
+        "try:\n    pass\nexcept* OSError:\n    from compat import *\n",
+    ],
+)
+def test_a_star_import_in_a_module_level_loop_or_match_is_a_star_spec(block: str) -> None:
+    assert _facts(f"class Foo: ...\n{block}", "Foo").star_specs == ("compat",)
+
+
 def test_a_file_that_could_not_be_read_has_its_status_and_nothing_else() -> None:
     ff = failed_facts("a.py", "blob", "python", ("Foo",), "parse_failed")
     assert (ff.status, ff.occs, ff.variables, ff.weight()) == ("parse_failed", (), (), 512)

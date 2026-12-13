@@ -286,16 +286,16 @@ def module_set(
     resolve: Resolver,
     followed: Set[str] = frozenset(),
 ) -> ModuleSet:
-    """The files that define or re-export `name`, and the import variables, in any scope,
-    whose every binding is an import of it from one of them. `decls` holds the (path, occ
-    index) of the name's declaration tokens: a module target's own (`Placement.decls`),
-    or its owner class's for a member target (`Placement.owner_decls`); their files start
-    the set when the set can trace them (`_traced`). Imports resolve with `resolve`, the
-    plan's one `resolver`. `facts` holds the parsed candidates and the files followed so
-    far (`followed`, read or not); an import whose file is not in `facts` asks for it in
-    `follow`, up to MAX_FOLLOW files a plan, and is unbound until it is read, or past
-    that cap. Rounds run until one adds no file: the sets only grow, so there are at most
-    as many rounds as files. The caller's rounds of reading `follow` and calling again
+    """The files that define or re-export `name`, and the import variables, at module or
+    function scope, whose every binding is an import of it from one of them. `decls` holds
+    the (path, occ index) of the name's declaration tokens: a module target's own
+    (`Placement.decls`), or its owner class's for a member target (`Placement.owner_decls`);
+    their files start the set when the set can trace them (`_traced`). Imports resolve with
+    `resolve`, the plan's one `resolver`. `facts` holds the parsed candidates and the files
+    followed so far (`followed`, read or not); an import whose file is not in `facts` asks
+    for it in `follow`, up to MAX_FOLLOW files a plan, and is unbound until it is read, or
+    past that cap. Rounds run until one adds no file: the sets only grow, so there are at
+    most as many rounds as files. The caller's rounds of reading `follow` and calling again
     are bounded apart (MODULE_ROUNDS)."""
     defs, untraced = _traced(name, decls, facts, resolve)
     g = _Growth(set(defs))
@@ -375,6 +375,10 @@ def _grow(name: str, path: str, ff: FileFacts, resolve: Resolver, g: _Growth) ->
         if not imported_only(v) or not all(into(imp.module_spec) for imp in v.imports):
             continue
         if v.scope == 0 and not alone:
+            continue
+        # a class-body import binds a class attribute, read through `self` or the class,
+        # which no import resolution follows
+        if ff.scopes[v.scope].kind == "class":
             continue
         if v.name != name:
             g.aliases.add(key)

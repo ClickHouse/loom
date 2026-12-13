@@ -58,10 +58,12 @@ _PARAMETER_LISTS = frozenset({"parameters", "lambda_parameters", "typed_paramete
 _DEFAULTED = frozenset({"default_parameter", "typed_default_parameter"})
 _ANNOTATED = _DEFAULTED | {"typed_parameter"}
 _IMPORTS = frozenset({"import_statement", "import_from_statement", "aliased_import"})
-# Module-level statements whose blocks still run at module scope.
+# Module-level statements whose blocks still run at module scope (`except*` parses as an
+# `except_clause`).
 _COMPOUND = frozenset(
     "block if_statement elif_clause else_clause try_statement except_clause"
-    " finally_clause with_statement".split()
+    " finally_clause with_statement for_statement while_statement match_statement"
+    " case_clause".split()
 )
 # What a literal on the right of `x = ...` makes `x`, for typing its members.
 _LITERAL_TYPES = {
