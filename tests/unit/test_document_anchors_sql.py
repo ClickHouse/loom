@@ -2,7 +2,8 @@
 row written comes back with every field, reads are bounded by code namespace and see
 the latest version, a glob's RE2 is matched against the index's paths, the globs a write
 stores are found from a path by their buckets, a user's erasure deletes their keys whole,
-and a re-verified namespace erasure keeps what was written since its census."""
+and a re-verified namespace or user erasure keeps what was written since its
+census."""
 
 from __future__ import annotations
 
@@ -438,6 +439,48 @@ async def test_re_verify_keeps_what_a_namespace_wrote_since_the_census(ch: KeptC
     assert anchors == [
         {"anchor_key": "a1", "state": "missing"},
         {"anchor_key": "b1", "state": "fresh"},
+    ]
+    parses = await ch.query_all("SELECT source_uri FROM loom.document_parses")
+    assert parses == [{"source_uri": "doc://since.md"}]
+
+
+async def test_re_verify_keeps_what_was_written_since_a_users_census(ch: KeptCH) -> None:
+    """A user erased by a build that missed these tables: each key holding a version of
+    theirs from before the census loses every version from before it, another writer's
+    older one included, and keeps what anyone wrote since; a key only someone else wrote
+    stays."""
+    cut = datetime(2026, 1, 5, 12, 0)
+    before = version_ns(cut - timedelta(hours=1))
+    after = version_ns(cut + timedelta(hours=1))
+    await document_anchors.insert(  # type: ignore[arg-type]
+        [
+            _anchor("a1", user_id="alice", version=before),
+            _anchor("a1", user_id="bob", version=after, state="missing"),
+            _anchor("b1", user_id="alice", version=after),
+            _anchor("c1", user_id="bob", version=before - 1),
+            _anchor("c1", user_id="alice", version=before),
+            _anchor("d1", user_id="bob", version=before),
+        ],
+        ch=ch,
+    )
+    await document_parses.insert(  # type: ignore[arg-type]
+        [
+            {**_record("doc://erased.md", "alice"), "version": before},
+            {**_record("doc://since.md", "alice"), "version": after},
+        ],
+        ch=ch,
+    )
+    left = await hygiene._living_documents_left(
+        ch, {"org": "acme", "id": "e1"}, "user_id", "alice", ["alice"], cut, resume=True
+    )
+    assert left == 0
+    anchors = await ch.query_all(
+        "SELECT anchor_key, user_id, state FROM loom.document_anchors ORDER BY ALL"
+    )
+    assert anchors == [
+        {"anchor_key": "a1", "user_id": "bob", "state": "missing"},
+        {"anchor_key": "b1", "user_id": "alice", "state": "fresh"},
+        {"anchor_key": "d1", "user_id": "bob", "state": "fresh"},
     ]
     parses = await ch.query_all("SELECT source_uri FROM loom.document_parses")
     assert parses == [{"source_uri": "doc://since.md"}]

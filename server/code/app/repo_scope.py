@@ -178,10 +178,13 @@ def resolve_repository(org: str, ref: str) -> Repository | None:
 
 async def anchor_targets(org: str, repo_ids: Sequence[str]) -> dict[str, AnchorTarget]:
     """The configured repositories among `repo_ids` with their indexed head, their fetched
-    tip and their `repo_documents` option, in one state read. Unknown ids are absent."""
+    tip and their `repo_documents` option, in one state read. Unknown ids are absent; the
+    registry is not read for none."""
     from server.code.app.index_status import published_clone_head
     from server.code.store.index import CodeRepo
 
+    if not repo_ids:
+        return {}
     by_id = repositories_by_id(org)
     known = [by_id[rid] for rid in dict.fromkeys(repo_ids) if rid in by_id]
     if not known:

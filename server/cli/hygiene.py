@@ -644,10 +644,9 @@ async def _living_documents_left(
 ) -> int:
     """The parse records and anchors in the saga's scope written before its census, which
     an erasure run by a build with no step for them leaves: counted, and with `resume`
-    deleted. A namespace's rows go up to the census, so a document written since keeps its
-    own; a user's go by the saga's own `living_documents.delete` step, whose keys go whole
-    (the census time bounds the count only). How many are left."""
-    from server.erasure.app import saga_steps
+    deleted up to the census, so a document written since keeps its own. For a user, each
+    key holding one of theirs loses every version before the census, so FINAL serves no
+    other writer's older one. How many are left."""
     from server.erasure.store import mutations as erasure_mutations
     from server.erasure.store import steps_living_documents
 
@@ -671,7 +670,9 @@ async def _living_documents_left(
                 org, scope, before=cut, ch=ch
             )
         else:
-            deleted = await saga_steps._step_delete_living_documents_by_user(org, str(scope))
+            deleted, _documents = await steps_living_documents.delete_by_user(
+                org, spellings, before=cut, ch=ch
+            )
     left = await count()
     print(f"    parse records and anchors before the census: deleted {deleted}; left {left}")
     return left
@@ -1061,13 +1062,14 @@ def _add_namespace_hygiene_parsers(sub: Any) -> None:
         help="Re-verify the completed sagas whose census ran at or after this time, not "
         "the failed ones (UTC unless it names an offset): after a rollout, the erasures "
         "the previous build ran, and any erasure whose census a read receipt landed after. "
-        "Three things are counted: their orphan row links (entity_triple_rows, "
+        "Four things are counted: their orphan row links (entity_triple_rows, "
         "entity_edge_rows, entity_type_rows and memory_event_refs rows whose memory has no "
         "live row and no row written since the census), the read receipts that landed after "
         "the census (a namespace's stamped before the second the census finished in, a "
-        "user's stamped up to the second the erasure was recorded in) and the "
-        "shared_versions rows of the scope stamped before that second, which a build "
-        "without the table left; --resume deletes them",
+        "user's stamped up to the second the erasure was recorded in), the "
+        "shared_versions rows of the scope stamped before that second, and the "
+        "document_parses and document_anchors rows of the scope written before the census, "
+        "which a build without those tables left; --resume deletes them",
     )
     p_erv.add_argument(
         "--orphan-graph",

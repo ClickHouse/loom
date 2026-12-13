@@ -89,6 +89,7 @@ class _Index:
     code_namespace: str
     head: str
     by_name: Mapping[str, list[Definition]]
+    defined: Mapping[str, set[str]]  # path -> the names of by_name defined there
     present: set[str]
     globs: set[int]
 
@@ -270,6 +271,10 @@ async def _parse(
 
 
 def _code_namespaces(org: str, repo_ids: Sequence[str]) -> set[str]:
+    """The trunk code namespaces of the configured repositories among `repo_ids`; the
+    registry is not read for none."""
+    if not repo_ids:
+        return set()
     by_id = repositories_by_id(org)
     return {by_id[rid].code_namespace for rid in repo_ids if rid in by_id}
 
@@ -395,15 +400,6 @@ def _plan_input(
     )
 
 
-def _symbol_names(parsed: ParsedDocument, section_key: str) -> set[str]:
-    """The bare names a section anchors as symbols: a file anchor there does not track them."""
-    return {
-        bare_name(d.name)
-        for d in parsed.explicit
-        if d.kind == "symbol" and d.section_key == section_key
-    }
-
-
 async def _read_index(
     org: str,
     repo_id: str,
@@ -420,9 +416,12 @@ async def _read_index(
         memory_links.glob_hits(org, code_namespace, globs) if globs else _no_hits(),
     )
     by_name: dict[str, list[Definition]] = {}
+    defined: dict[str, set[str]] = {}
     for c in found:
-        by_name.setdefault(c.name or bare_name(c.qualified_name), []).append(c)
-    return _Index(repo_id, code_namespace, head, by_name, present, hits)
+        name = c.name or bare_name(c.qualified_name)
+        by_name.setdefault(name, []).append(c)
+        defined.setdefault(c.path, set()).add(name)
+    return _Index(repo_id, code_namespace, head, by_name, defined, present, hits)
 
 
 async def _none() -> list[Definition]:
@@ -501,6 +500,12 @@ class _Resolver:
         self.readable = readable
         self.known = known  # repo id -> trunk code namespace, for the configured ones
         self.sections = {s.key: s for s in parsed.sections}
+        # section key -> the bare names it anchors as symbols, which its file anchors do
+        # not track
+        self.symbols: dict[str, set[str]] = {}
+        for d in parsed.explicit:
+            if d.kind == "symbol":
+                self.symbols.setdefault(d.section_key, set()).add(bare_name(d.name))
 
     def base(self, d: Declared) -> AnchorRowIn:
         section = self.sections.get(d.section_key)
@@ -631,10 +636,8 @@ class _Resolver:
         anchor as symbols; none for a document-level file anchor."""
         if d.section_key == DOCUMENT_KEY:
             return []
-        anchored = _symbol_names(self.parsed, d.section_key)
-        defined = {
-            name for name, defs in idx.by_name.items() if any(c.path == d.path for c in defs)
-        }
+        anchored = self.symbols.get(d.section_key, set())
+        defined = idx.defined.get(d.path, set())
         cited = (n for n in self.parsed.cited.get(d.section_key, ()) if n not in anchored)
         return sorted(n for n in cited if n in defined)[: grammar.CITED_NAMES_MAX]
 

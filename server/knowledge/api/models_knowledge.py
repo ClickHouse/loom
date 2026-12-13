@@ -1058,7 +1058,8 @@ class _KnowledgeListEntry(ProjectedRow):
     # When the document's source last changed, ISO 8601 in UTC; None when it has no
     # source date.
     source_modified_at: str | None = None
-    # How many anchor warnings the document's current parse holds; 0 without one.
+    # How many anchor warnings the document's latest parse record holds, 0 without one;
+    # the record can be of an older text (knowledge.outline's `anchors_current`).
     anchor_warnings: int = 0
 
 

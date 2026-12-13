@@ -126,8 +126,6 @@ def _classify(text: str) -> tuple[str, GlobClass, str]:
 def compile_glob(text: str) -> CompiledGlob:
     """The stored form of a glob; GlobSyntax for one Loom does not read."""
     t = text.strip()
-    if len(t) > GLOB_CHARS_MAX:
-        raise GlobSyntax("glob_too_long")
     if fault := path_fault(t):
         raise GlobSyntax(fault)
     t = t.removeprefix("/")
@@ -135,6 +133,9 @@ def compile_glob(text: str) -> CompiledGlob:
         raise GlobSyntax("empty")
     if t.endswith("/"):
         t += "**"
+    # the stored form is bounded, as glob_to_re2 bounds what it is given
+    if len(t) > GLOB_CHARS_MAX:
+        raise GlobSyntax("glob_too_long")
     try:
         re2 = search_scope.glob_to_re2(t)
     except ValidationError:  # its length and emptiness are checked above

@@ -1364,12 +1364,12 @@ async def test_completed_since_refuses_a_row_with_no_census_time(monkeypatch) ->
 
 
 @pytest.mark.parametrize("scope_type", ["namespace", "user"])
-async def test_completed_since_deletes_parse_records_and_anchors_through_the_sagas_step(
+async def test_completed_since_deletes_parse_records_and_anchors_up_to_the_census(
     monkeypatch, capsys, scope_type
 ) -> None:
     """A saga a build with no step for them completed left the parse records and anchors
-    in its scope: a namespace's go up to the census, a user's keys whole by the saga's own
-    step, then a recount."""
+    in its scope: a namespace's and a user's go up to the census under the saga's step
+    name, then a recount."""
     from datetime import datetime
 
     from server.cli import hygiene
@@ -1388,24 +1388,20 @@ async def test_completed_since_deletes_parse_records_and_anchors_through_the_sag
         steps.append((org, namespace, before, erasure_mutations.current_saga()))
         return 5
 
-    async def by_user(org, folded, *, ch=None):
-        steps.append((org, list(folded), None, erasure_mutations.current_saga()))
+    async def by_user(org, folded, *, before=None, ch=None):
+        steps.append((org, list(folded), before, erasure_mutations.current_saga()))
         return 5, {("docs", "doc://a.md")}
-
-    async def folded_spellings(org, user_id):
-        return spellings
 
     monkeypatch.setattr(living_steps, "count_before", counted)
     monkeypatch.setattr(living_steps, "delete_by_namespace", by_namespace)
     monkeypatch.setattr(living_steps, "delete_by_user", by_user)
-    monkeypatch.setattr(saga_steps, "folded_spellings", folded_spellings)
     row = {"org": "o", "id": "c1"}
     left = await hygiene._living_documents_left(
         object(), row, scope_type, scope, spellings, since, resume=True
     )
     assert left == 0
-    named, bound = (scope, since) if scope_type == "namespace" else (spellings, None)
-    assert steps == [("o", named, bound, ("c1", "living_documents.delete"))]
+    named = scope if scope_type == "namespace" else spellings
+    assert steps == [("o", named, since, ("c1", "living_documents.delete"))]
     assert "parse records and anchors before the census: deleted 5; left 0" in (
         capsys.readouterr().out
     )

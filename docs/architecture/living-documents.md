@@ -560,7 +560,7 @@ text says, and no model reads it.
 
 - `server/knowledge/domain/section_split.py`: `detect_sections`, `hashed_sections`,
   `blank_markers`, `frontmatter_end`.
-- `server/knowledge/domain/sections.py`: `keyed`, `address`, `resolve_address`.
+- `server/knowledge/domain/sections.py`: `keyed`, `SectionLookup`, `resolve_address`.
 - `server/knowledge/domain/frontmatter.py`: `read_frontmatter`.
 - `server/knowledge/domain/anchor_grammar.py`: `parse_document`, `repository_scope`.
 - `server/knowledge/domain/anchor_plan.py`: `to_resolve`, `plan`.

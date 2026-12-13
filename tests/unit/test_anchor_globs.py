@@ -81,6 +81,17 @@ def test_a_glob_is_bounded_at_200_characters():
     assert raised.value.reason == "glob_too_long"
 
 
+def test_a_directory_glob_is_bounded_as_it_is_stored():
+    """A trailing `/` reads as `/**`: the bound holds for that form, and a leading `/`
+    the stored form drops does not count."""
+    directory = "a" * (GLOB_CHARS_MAX - len("/**")) + "/"
+    assert compile_glob(directory).text == directory + "**"
+    assert compile_glob("/" + directory).cls == "subtree"
+    with pytest.raises(GlobSyntax) as raised:
+        compile_glob("a" + directory)
+    assert raised.value.reason == "glob_too_long"
+
+
 def test_lookup_keys_list_every_directory_then_the_path():
     assert lookup_keys("src/billing/invoice.py") == [
         "",

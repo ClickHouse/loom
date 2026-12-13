@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from server.code.app import memory_links
+from server.code.app import memory_links, repo_scope
 from server.code.app.repo_scope import AnchorTarget, Repository
 from server.code.domain.anchor import Definition
 from server.code.domain.anchor_globs import matches_re2
@@ -210,9 +210,18 @@ async def test_declarations_resolve_on_the_index_at_its_head(world: _World) -> N
 async def test_a_file_anchor_tracks_the_names_its_section_cites_that_it_defines(
     world: _World,
 ) -> None:
-    text = "# Guide\n\n<!-- loom:covers src/billing.py -->\n\nSee `charge` and `refund`.\n"
-    row = _by_declared(await _plan(_doc(text)))["src/billing.py"]
-    assert (row["cited_names"], row["tracks"]) == (["charge"], 1)
+    # `charge` is defined in two files; each file anchor tracks the names of its own file
+    world.defs.append(Definition("src/b.py", "charge", "charge", start_line=1, end_line=2))
+    text = (
+        "# Guide\n\n<!-- loom:covers src/billing.py -->\n\nSee `charge` and `refund`.\n"
+        "## Twin\n\n<!-- loom:covers src/b.py -->\n\nSee `charge` and `total`.\n"
+    )
+    rows = _by_declared(await _plan(_doc(text)))
+    assert (rows["src/billing.py"]["cited_names"], rows["src/billing.py"]["tracks"]) == (
+        ["charge"],
+        1,
+    )
+    assert (rows["src/b.py"]["cited_names"], rows["src/b.py"]["tracks"]) == (["charge"], 1)
 
 
 async def test_a_container_symbol_follows_the_names_its_section_cites(world: _World) -> None:
@@ -283,6 +292,19 @@ async def test_anchors_with_no_repository_scope_are_stored_unresolved(world: _Wo
     assert {(r["reason"], r["repo_id"], r["resolvable"]) for r in plan.anchors} == {
         ("no_repository_scope", "", 1)
     }
+    assert plan.outcome.warnings == [AnchorWarning("no_repository_scope")]
+
+
+async def test_a_document_with_no_repository_scope_never_reads_the_registry(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unread(org: str) -> dict[str, Repository]:
+        raise AssertionError("the registry is read for a document with no scope")
+
+    monkeypatch.setattr(anchoring, "anchor_targets", repo_scope.anchor_targets)
+    monkeypatch.setattr(anchoring, "repositories_by_id", unread)
+    monkeypatch.setattr(repo_scope, "repositories_by_id", unread)
+    plan = await _plan(_doc(GUIDE, namespace="docs"))
     assert plan.outcome.warnings == [AnchorWarning("no_repository_scope")]
 
 

@@ -5,7 +5,9 @@ document text (section paths, declarations) and the identity of the writer.
 A namespace's rows go with it. A user's rows go by whole key: every version of a row
 shares its key, so deleting only the versions the user wrote would let FINAL serve an
 older version again. The documents a user's rows belonged to are returned, for the
-caller to have them parsed again.
+caller to have them parsed again. A repair after a completed erasure (`before`) deletes
+only the versions written before its census, of every writer, so FINAL serves a key's
+version written since and never an older one.
 """
 
 from __future__ import annotations
@@ -70,9 +72,7 @@ def _keys_where(table: str) -> str:
     return f"org = {{org:String}} AND ({cols}) IN {{keys:Array(Tuple({types}))}}"
 
 
-async def _delete_keys(ch: _CHClient, table: str, org: str, keys: Sequence[tuple[str, ...]]) -> int:
-    where = _keys_where(table)
-    params: dict[str, Any] = {"org": org, "keys": list(keys)}
+async def _delete_rows(ch: _CHClient, table: str, where: str, params: dict[str, Any]) -> int:
     row = await ch.query_one(f"SELECT count() AS n FROM {table} WHERE {where}", params)
     n = int((row or {}).get("n") or 0)
     if n:
@@ -81,12 +81,22 @@ async def _delete_keys(ch: _CHClient, table: str, org: str, keys: Sequence[tuple
 
 
 async def delete_by_user(
-    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+    org: str,
+    spellings: Sequence[str],
+    *,
+    before: datetime | None = None,
+    ch: _CHClient | None = None,
 ) -> tuple[int, set[tuple[str, str]]]:
     """Delete every key that holds a row of the user (`spellings`: every spelling of its
-    user id, lower-cased), whole; the rows deleted and the (namespace, source_uri) of
-    every document whose rows went."""
+    user id, lower-cased), whole; with `before`, only the versions written before that
+    time of the keys holding one of the user's. The rows deleted and the
+    (namespace, source_uri) of every document whose rows went."""
     ch = ch or _default_client()
+    bound = ""
+    params: dict[str, Any] = {"org": org}
+    if before is not None:
+        bound = f" AND {_BEFORE}"
+        params["cut"] = before
     n = 0
     touched: set[tuple[str, str]] = set()
     for table in LIVING_TABLES:
@@ -95,13 +105,14 @@ async def delete_by_user(
             found = await query_all_sliced(
                 ch,
                 f"SELECT DISTINCT {', '.join(cols)} FROM {table}"
-                f" WHERE org = {{org:String}} AND {_USER_IN}",
-                {"org": org, "uids": list(spellings)},
+                f" WHERE org = {{org:String}} AND {_USER_IN}{bound}",
+                params | {"uids": list(spellings)},
                 "uids",
             )
         keys = [tuple(str(r[c]) for c in cols) for r in found]
+        where = _keys_where(table) + bound
         for part in batched(keys, _KEYS_PER_DELETE):
-            n += await _delete_keys(ch, table, org, part)
+            n += await _delete_rows(ch, table, where, params | {"keys": list(part)})
         touched |= {(str(r["namespace"]), str(r["source_uri"])) for r in found}
     return n, touched
 
